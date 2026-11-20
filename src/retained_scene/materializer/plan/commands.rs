@@ -82,7 +82,7 @@ impl PersistentSceneMaterializer {
                     fragment,
                 }
             }
-            NodeKind::Layer(RetainedLayerDescriptor::Mask(mask)) => {
+            NodeKind::Layer(RetainedLayerDescriptor::Mask(_)) => {
                 let content = self.allocate_command_lists(1).start;
                 let mask_commands = self.allocate_command_lists(1).start;
                 self.append_children(scene, id, RetainedChildBranch::Content, content);
@@ -90,7 +90,7 @@ impl PersistentSceneMaterializer {
                 self.layer_command_locations.insert(id, location);
                 Command::MaskLayer {
                     retained: Some(PersistentLayerKey::new(id, revision)),
-                    layer: mask.clone(),
+                    layer: self.compiled_mask(id),
                     content,
                     mask: mask_commands,
                 }
@@ -182,6 +182,16 @@ impl PersistentSceneMaterializer {
         Rc::make_mut(plan).patch_retained_scene_position(id, &fragment)
     }
 
+    fn compiled_mask(&self, id: RetainedNodeId) -> crate::Mask {
+        // The chunk runs the same authored-to-device conversion as an immediate mask.
+        // Publishing the logical descriptor directly clips cached content at the wrong DPI.
+        let template = &self.chunks[&id].canvas.command_lists[ROOT_COMMAND_LIST_ID].commands[0];
+        let Command::MaskLayer { layer, .. } = template else {
+            unreachable!("mask layer chunk has one mask command");
+        };
+        layer.clone()
+    }
+
     /// Replaces one retained layer descriptor. Content stays owned by the new command;
     /// leaving Mask releases its retired branch rather than keeping an unreachable list.
     pub(crate) fn patch_layer_command(
@@ -194,7 +204,7 @@ impl PersistentSceneMaterializer {
             .clone();
         let revision = NodeRevision::new(scene.nodes[&id].instance, scene.nodes[&id].generation);
         let command = match &scene.nodes[&id].kind {
-            NodeKind::Layer(RetainedLayerDescriptor::Mask(mask)) => {
+            NodeKind::Layer(RetainedLayerDescriptor::Mask(_)) => {
                 let (content, mask_commands) = match old.clone() {
                     Command::MaskLayer { content, mask, .. } => (content, mask),
                     Command::Layer { children, .. } => {
@@ -204,7 +214,7 @@ impl PersistentSceneMaterializer {
                 };
                 Command::MaskLayer {
                     retained: Some(PersistentLayerKey::new(id, revision)),
-                    layer: mask.clone(),
+                    layer: self.compiled_mask(id),
                     content,
                     mask: mask_commands,
                 }

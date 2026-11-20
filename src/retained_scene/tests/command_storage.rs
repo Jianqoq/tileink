@@ -191,6 +191,61 @@ fn repeated_non_tail_root_removal_reclaims_command_lists() {
 }
 
 #[test]
+fn retained_mask_regions_use_device_geometry_on_insert_and_update() {
+    let surface = crate::CanvasSurface::from_logical((40, 20), 2.0).unwrap();
+    let mut scene = RetainedScene::with_surface(surface, id(0)).unwrap();
+    let layer = id(1);
+    let clip = Rect::new(4.0, 1.0, 28.0, 14.0);
+    let mask = |region| {
+        RetainedLayerDescriptor::Mask(crate::Mask {
+            region,
+            kind: crate::MaskKind::Alpha,
+        })
+    };
+    scene
+        .transaction()
+        .insert_layer(
+            RetainedParent::content(id(0)),
+            None,
+            layer,
+            mask(Region::rect(clip, Radius::ZERO)),
+        )
+        .commit()
+        .unwrap();
+    let mut state = PersistentSceneMaterializer::new(&scene);
+    let [Command::MaskLayer { layer: source, .. }] =
+        state.canvas.command_lists[0].commands.as_slice()
+    else {
+        panic!("expected one retained mask command");
+    };
+    let Region::Rect { rect, .. } = source.region else {
+        panic!("expected a rectangle mask");
+    };
+    assert_eq!(rect, Affine::scale(2.0).transform_rect_bbox(clip));
+
+    let transform = Affine::translate((3.0, 2.0));
+    let path = peniko::kurbo::Shape::to_path(&clip, 0.1);
+    scene
+        .transaction()
+        .update_layer(layer, mask(Region::path(path, transform, 0.1)))
+        .commit()
+        .unwrap();
+    assert!(update_materializer(&mut state, &scene));
+    let [Command::MaskLayer { layer: source, .. }] =
+        state.canvas.command_lists[0].commands.as_slice()
+    else {
+        panic!("expected one updated retained mask command");
+    };
+    let Region::Path {
+        transform: actual, ..
+    } = source.region
+    else {
+        panic!("expected a path mask");
+    };
+    assert_eq!(actual, Affine::scale(2.0) * transform);
+}
+
+#[test]
 fn repeated_mask_kind_changes_reclaim_the_retired_branch() {
     let mut scene = scene();
     let mut state = PersistentSceneMaterializer::new(&scene);

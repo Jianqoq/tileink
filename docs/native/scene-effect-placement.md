@@ -82,3 +82,11 @@ The complete Windows DX12 release suite passes (1044 tests, 228 existing opt-in
 tests ignored), all examples build, and strict all-target release Clippy passes.
 All 1712 SVG fixtures were rendered with both the unmodified `d534fb31` baseline
 and the repaired renderer on the same machine; their PNG files are byte-identical.
+
+## Retained mask regions
+
+Both immediate and retained mask regions are authored in logical coordinates. Retained insertion
+and descriptor updates use the compiled mask command from the layer chunk, which converts the
+rectangle or path to device coordinates at the current surface scale. Publishing the logical
+descriptor directly clipped the already-scaled source and content at the wrong location. The
+normalization fixes that rendering error while keeping both retained branches independent.
