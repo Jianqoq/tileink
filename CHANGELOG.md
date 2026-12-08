@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prepared text rows can supply an independent line height and baseline offset. Mixed inline leading needs both values, while visibility still uses the shaped glyph extents and the caller keeps the original glyphs and decorations.
 - CPU tile memberships and GPU draw references use compact contiguous arenas with local dirty-range uploads. Retained geometry scan/cumsum reuses accepted unchanged paths and dispatches complete changed paths, rebuilding after version gaps, abandoned batches or output-buffer growth.
 - Retained version gaps refresh draw/paint/text/layer uploads and derived spatial metadata together, fixing stale colors, placements and geometry after a materialized frame was skipped.
 - Incrementally inserted retained subtrees preserve every draw batch and filter input, including sources outside the canvas. Filter localization now reads current retained order and membership instead of stale compilation tables.
