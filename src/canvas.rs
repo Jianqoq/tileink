@@ -5,6 +5,7 @@ mod effect_placement;
 mod journal;
 mod layers;
 mod offset;
+mod paint_bounds;
 mod painter;
 mod paths;
 mod primitives;

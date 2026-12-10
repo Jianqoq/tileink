@@ -576,14 +576,15 @@ pub(crate) fn filter_outset(filter: &Filter) -> u32 {
 }
 
 pub(crate) fn region_bounds(region: &Region) -> Bounds {
+    rect_bounds(region_rect(region))
+}
+
+pub(crate) fn region_rect(region: &Region) -> peniko::kurbo::Rect {
     match region {
-        Region::Rect { rect, .. } => rect_bounds(*rect),
+        Region::Rect { rect, .. } => *rect,
         Region::Path {
             path, transform, ..
-        } => {
-            let path = *transform * path;
-            rect_bounds(path.bounding_box())
-        }
+        } => (*transform * path).bounding_box(),
     }
 }
 
@@ -596,8 +597,12 @@ const fn rect_bounds(rect: peniko::kurbo::Rect) -> Bounds {
     )
 }
 
-pub(crate) fn blur_outset(std_dev: f32) -> u32 {
-    (std_dev.max(0.0) * 3.0).ceil() as u32
+pub(crate) const fn blur_outset(std_dev: f32) -> u32 {
+    blur_extent(std_dev).ceil() as u32
+}
+
+pub(crate) const fn blur_extent(std_dev: f32) -> f32 {
+    std_dev.max(0.0) * 3.0
 }
 
 #[derive(Clone, Debug)]

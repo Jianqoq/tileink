@@ -358,6 +358,10 @@ pub(crate) fn encoded_brush_word_len(brush: &Brush) -> usize {
         }
 }
 
+pub(crate) const fn encoded_brush_is_transparent(data: &[u32]) -> bool {
+    matches!(data, [GPU_BRUSH_SOLID, _, _, _, 0, ..])
+}
+
 pub(crate) fn decode_encoded_brush(blob: &[u32], offset: u32, len: u32) -> Option<Brush> {
     let start = offset as usize;
     let record = blob.get(start..start.checked_add(len as usize)?)?;

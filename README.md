@@ -33,6 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Choose `NativeBackend::Vulkan` or `NativeBackend::Metal` with the corresponding Cargo feature and platform. To render directly into a host target, use `NativeRenderer::render_to_target`; see `examples/native_window/`. For long-lived scenes, see [retained scenes](RETAINED_SCENE.md).
 
+Consumers that place recorded canvases can use `Canvas::recorded_paint_bounds` to query
+their logical paint extent, including clips and effects. GPU damage remains pixel-aligned.
+At a fractional device scale, deriving a layout origin from the integer damage rectangle
+can shift the origin to the previous logical pixel. The geometry query preserves fractional
+edges where the recorder retains them and runs only when requested.
+
 ## Development
 
 - `cargo fmt --all`
