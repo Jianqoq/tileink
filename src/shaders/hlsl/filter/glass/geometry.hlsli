@@ -2,6 +2,8 @@
 #define TILEINK_FILTER_GLASS_GEOMETRY_HLSLI
 #include "constants.hlsli"
 #include "../config.hlsli"
+// Oversized corner radii use rect_sdf_distance even when this header is compiled on its own.
+#include "../../shared/sdf/basic.hlsli"
 float liquid_glass_edge(float inside_distance, float refraction_thickness, float refraction_factor) {
     float thickness = max(refraction_thickness, LIQUID_GLASS_EPSILON);
     float factor = max(refraction_factor, 1.0);
