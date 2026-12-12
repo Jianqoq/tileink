@@ -22,6 +22,10 @@ impl ShadowOptions {
         }
     }
 
+    pub(crate) const fn paint_outset(self) -> f32 {
+        self.expand * 4.0
+    }
+
     pub(crate) fn normalized(self) -> Option<Self> {
         let intensity = self.intensity.clamp(0.0, 1.0);
         (intensity > 0.0).then_some(Self {
@@ -33,7 +37,7 @@ impl ShadowOptions {
 }
 
 pub(crate) fn shadow_bounds(bounds: Bounds, options: ShadowOptions) -> Bounds {
-    let outset = options.expand * 4.0 + 1.0;
+    let outset = options.paint_outset() + 1.0;
     Bounds::new(
         (bounds.x0 as f32 + options.offset_x - outset).floor() as i32,
         (bounds.y0 as f32 + options.offset_y - outset).floor() as i32,

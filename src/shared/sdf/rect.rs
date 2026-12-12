@@ -133,6 +133,11 @@ impl Rect {
         self
     }
 
+    pub(crate) const fn geometry_rect(&self) -> peniko::kurbo::Rect {
+        let (x0, y0, x1, y1) = self.axis_bounds();
+        peniko::kurbo::Rect::new(x0, y0, x1, y1)
+    }
+
     pub(crate) const fn axis_bounds(&self) -> (f64, f64, f64, f64) {
         (
             self.start.x.min(self.end.x),
@@ -144,6 +149,15 @@ impl Rect {
 }
 
 impl RectShadow {
+    pub(crate) fn geometry_rect(&self) -> peniko::kurbo::Rect {
+        let outset = f64::from(self.options.paint_outset());
+        self.rect.geometry_rect().inflate(outset, outset)
+            + peniko::kurbo::Vec2::new(
+                f64::from(self.options.offset_x),
+                f64::from(self.options.offset_y),
+            )
+    }
+
     pub(crate) fn bounds(&self) -> Bounds {
         let (x0, y0, x1, y1) = self.rect.axis_bounds();
         shadow_bounds(
@@ -182,7 +196,7 @@ impl RectStroke {
         self
     }
 
-    fn outer_rect(&self) -> Rect {
+    pub(crate) fn outer_rect(&self) -> Rect {
         let (x0, y0, x1, y1) = self.rect.axis_bounds();
         let half = self.widths.half();
         Rect {
