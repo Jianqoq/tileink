@@ -31,13 +31,19 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 | P1 已实施 | 窗内停靠与浮动布局、预制体、动画预览、构建日志与终端、独立游戏目录导出 | [工作流和限制](docs/native/studio-projects.zh-CN.md)。预制体同步同一结构的值，发行目录包含启动场景与工程资源 |
 | P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节矩阵与形态权重。Tileink GPU 先做 Morph 再蒙皮，主视图和阴影读取同一结果，TAA 读取逐顶点历史 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
 | P0 已实施 | [本轮架构复审](docs/native/audits/studio-game.md)、柔和浮层阴影与第三人称游戏 [Cloudstep](games/cloudstep/README.md) | Studio 和独立宿主共用关卡、输入与 Canvas HUD。自动回放覆盖通关、掉落重生与重新开始 |
-| P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](bevy_tileink/tests/compression.rs)。当前转为 RGBA8 后生成材质 mip。原生压缩纹理直传与保留源 mip 仍待实现 |
+| P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](bevy_tileink/tests/compression.rs)。已支持 BC1–BC7、ETC2、EAC 和 ASTC LDR 原生块采样、保留源 mip、按设备能力选择 Basis 转码格式。[限制与回退](bevy_tileink/README.md) |
 | P0 已实施 | 实例合批、逐通道视锥剔除、静态模型最多三级简化、DX12 和 Vulkan 上的大批量间接绘制 | [可见性回读测试](tests/scene_scale.rs)。GPU 生成可见实例和绘制参数，CPU 负责 LOD 和网格绑定。小场景及 Metal 使用直接绘制 |
+| P0 已实施 | [资源与间接绘制审查](docs/native/audits/studio-resources.md)、Canvas 游戏 UI 和可视化编辑、1 万到 10 万实例压力测试 | [交互与编辑测试](tileink_runtime/tests/ui.rs)、[分项耗时与显存](docs/native/audits/scene-stress.md) |
+| P1 已实施 | 每视口独立控制 GTAO、SSR、Bloom、景深、运动模糊和体积雾 | [处理顺序与限制](viewer/README.md#viewport-effects)、[像素回读测试](tests/core_materials.rs) |
+| P1 已实施 | Avian 碰撞体、刚体与角色控制，局部变换时间轴和状态切换，缩略图、多选、搜索与拖放材质 | [物理](tileink_runtime/tests/physics.rs)、[关键帧与混合](tileink_runtime/tests/timeline.rs)、[批量操作](tileink_runtime/tests/batch.rs) |
+| P2 已实施 | [Cloudstep](games/cloudstep/README.md) 第三人称游戏 | [真实输入回放](games/cloudstep/tests/game.rs)覆盖移动、脉冲战斗、受伤重试、暂停与通关。守卫使用物理查询与关键帧动画，游戏共用 Canvas 菜单和合成音效 |
 | 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
 
 **职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机和光源。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
 
 **接口依据**　Bevy 的[默认渲染模块](https://docs.rs/bevy/latest/bevy/render/index.html)使用 wgpu。后端接入以 [窗口句柄](https://docs.rs/bevy/latest/bevy/window/struct.RawHandleWrapper.html)、[资产系统](https://docs.rs/bevy/latest/bevy/asset/index.html)、[动画图](https://docs.rs/bevy/latest/bevy/animation/graph/struct.AnimationGraph.html)、[关节与逆绑定矩阵](https://docs.rs/bevy/latest/bevy/mesh/skinning/struct.SkinnedMesh.html)和[形态权重](https://docs.rs/bevy/latest/bevy/mesh/morph/struct.MorphWeights.html)为数据边界。集成时固定实际验证的 Bevy 版本。
+
+游戏 UI 已接入组件编辑与播放，见[工程指南](docs/native/studio-projects.zh-CN.md)。[大场景压测](docs/native/audits/scene-stress.md)覆盖双后端 1 万、5 万和 10 万实例，分开记录复杂材质、角色姿势、提交和显存。
 
 ## 1. 当前能力与缺口
 

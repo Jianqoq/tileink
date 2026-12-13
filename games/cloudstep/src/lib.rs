@@ -13,7 +13,14 @@ use glam::{Quat, Vec2, Vec3};
 use tileink_runtime::{
     bevy_tileink::SceneObject, camera::Orbit, editor::Components, project::GameProject,
 };
+mod combat;
 mod hud;
+mod menu;
+mod sound;
+pub use combat::{Guard, Pulse};
+pub use menu::Screen;
+use sound::Cue;
+pub use sound::Silent;
 
 #[derive(Default)]
 pub struct Game;
@@ -52,7 +59,10 @@ impl GameProject for Game {
         t.register::<Island>()?;
         t.register::<Prism>()?;
         t.register::<Summit>()?;
-        t.register::<Limb>()
+        t.register::<Limb>()?;
+        t.register::<Guard>()?;
+        t.register::<Pulse>()?;
+        t.register_ui_action("cloudstep.continue", "Start / resume / retry")
     }
 }
 #[derive(Resource, Default)]
@@ -65,7 +75,12 @@ pub struct Run {
     grace: f32,
     pub count: usize,
     pub total: usize,
-    pub won: bool,
+    pub screen: Screen,
+    pub health: u8,
+    pub cleared: usize,
+    pub guards: usize,
+    pub pulse: f32,
+    immunity: f32,
     pub falls: u32,
     pub elapsed: f32,
 }
@@ -74,15 +89,33 @@ struct Controls {
     axis: Vec2,
     jump: f32,
     restart: bool,
+    attack: bool,
 }
 impl Plugin for Game {
     fn build(&self, app: &mut App) {
+        sound::install(app);
         app.init_resource::<Run>()
             .init_resource::<Controls>()
-            .add_systems(Startup, start)
-            .add_systems(PreUpdate, controls.after(InputSystems))
-            .add_systems(FixedUpdate, (simulate, collect, animate, follow).chain())
-            .add_systems(Update, hud::update);
+            .add_systems(Startup, (start, menu::spawn))
+            .add_systems(
+                PreUpdate,
+                (menu::keys, controls).chain().after(InputSystems),
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    combat::reset,
+                    simulate,
+                    combat::fight,
+                    combat::wave,
+                    collect,
+                    animate,
+                    follow,
+                )
+                    .chain()
+                    .run_if(|r: Res<Run>| r.screen == Screen::Playing),
+            )
+            .add_systems(Update, (menu::show, hud::update).chain());
     }
 }
 pub fn camera(position: Vec3) -> Orbit {
@@ -99,12 +132,15 @@ fn start(
     mut run: ResMut<Run>,
     player: Query<&Transform, With<Pilot>>,
     prisms: Query<(), With<Prism>>,
+    guards: Query<(), With<Guard>>,
     views: Query<(), With<Orbit>>,
 ) {
     let Ok(p) = player.single() else { return };
     run.start = p.translation;
     run.checkpoint = run.start;
     run.total = prisms.iter().count();
+    run.health = combat::HEALTH;
+    run.guards = guards.iter().count();
     run.grounded = true;
     if views.is_empty() {
         commands.spawn(camera(run.start));
@@ -115,9 +151,13 @@ fn controls(
     buttons: Res<ButtonInput<MouseButton>>,
     mouse: Res<AccumulatedMouseMotion>,
     wheel: Res<AccumulatedMouseScroll>,
+    run: Res<Run>,
     mut input: ResMut<Controls>,
     mut views: Query<&mut Orbit>,
 ) {
+    if run.screen != Screen::Playing {
+        return;
+    }
     let axis = |a, b| (keys.pressed(a) as i8 - keys.pressed(b) as i8) as f32;
     let Ok(mut view) = views.single_mut() else {
         return;
@@ -136,7 +176,7 @@ fn controls(
     if keys.just_pressed(Key::Space) {
         input.jump = 0.14;
     }
-    input.restart |= keys.just_pressed(Key::KeyR);
+    input.attack |= keys.just_pressed(Key::KeyE);
 }
 type Platforms<'w, 's> = Query<'w, 's, &'static Transform, (With<Island>, Without<Pilot>)>;
 fn simulate(
@@ -146,29 +186,26 @@ fn simulate(
     mut view: Query<&mut Orbit>,
     mut player: Query<(&mut Transform, &Pilot)>,
     islands: Platforms,
-    mut gems: Query<&mut SceneObject, With<Prism>>,
+    mut cues: MessageWriter<Cue>,
 ) {
     let (Ok((mut t, cfg)), Ok(mut cam)) = (player.single_mut(), view.single_mut()) else {
         return;
     };
     if std::mem::take(&mut input.restart) {
-        for mut g in &mut gems {
-            g.visible = true
-        }
         *run = Run {
             start: run.start,
             checkpoint: run.start,
             grounded: true,
             total: run.total,
+            guards: run.guards,
+            screen: Screen::Playing,
+            health: combat::HEALTH,
             ..Default::default()
         };
         t.translation = run.start;
         t.rotation = Quat::IDENTITY;
         *cam = camera(run.start);
-        input.jump = 0.;
-        return;
-    }
-    if run.won {
+        *input = Controls::default();
         return;
     }
     let dt = time.delta_secs();
@@ -190,6 +227,7 @@ fn simulate(
         (run.grace - dt).max(0.)
     };
     if input.jump > 0. && run.grace > 0. {
+        cues.write(Cue::Jump);
         run.speed.y = cfg.jump.clamp(1., 20.);
         input.jump = 0.;
         run.grace = 0.;
@@ -217,6 +255,8 @@ fn simulate(
         t.translation = run.checkpoint;
         run.speed = Vec3::ZERO;
         run.falls += 1;
+        run.immunity = 1.;
+        cues.write(Cue::Hurt);
         cam.center = camera(t.translation).center;
     }
 }
@@ -225,21 +265,28 @@ fn collect(
     player: Query<&Transform, With<Pilot>>,
     mut gems: Query<(&Transform, &mut SceneObject), With<Prism>>,
     goal: Query<&Transform, With<Summit>>,
+    mut cues: MessageWriter<Cue>,
 ) {
     let Ok(p) = player.single() else { return };
-    if run.won {
+    if run.health == 0 {
         return;
     }
     for (t, mut g) in &mut gems {
         if g.visible && (p.translation + Vec3::Y * 0.92).distance(t.translation) < 1.18 {
             g.visible = false;
             run.count += 1;
+            cues.write(Cue::Prism);
         }
     }
-    run.won = run.count == run.total
+    if run.cleared == run.guards
+        && run.count == run.total
         && goal
             .iter()
-            .any(|t| t.translation.distance(p.translation) < 1.38);
+            .any(|t| t.translation.distance(p.translation) < 1.38)
+    {
+        run.screen = Screen::Summit;
+        cues.write(Cue::Victory);
+    }
 }
 fn animate(
     time: Res<Time<Fixed>>,
@@ -249,7 +296,7 @@ fn animate(
 ) {
     let speed = Vec2::new(run.speed.x, run.speed.z).length();
     run.phase += speed * time.delta_secs() * 2.35;
-    let swing = if run.won {
+    let swing = if run.screen != Screen::Playing {
         0.
     } else if run.grounded {
         run.phase.sin() * (speed * 0.115).min(0.82)

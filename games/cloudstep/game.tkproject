@@ -2,5 +2,5 @@
   "version": 1,
   "name": "Cloudstep",
   "assets": "assets",
-  "scene": "scenes/garden.tkscene"
+  "scene": "scenes/summit.tkscene"
 }

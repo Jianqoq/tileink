@@ -1,4 +1,4 @@
-use super::Run;
+use super::{Run, Screen};
 use bevy_ecs::prelude::*;
 use peniko::{
     Color, Gradient,
@@ -53,6 +53,9 @@ thread_local! {
     };
 }
 fn label(c: &mut Canvas, x: f64, y: f64, size: f32, s: &str, color: Color) {
+    draw_text(c, x, y, size, s, color, false);
+}
+fn draw_text(c: &mut Canvas, x: f64, y: f64, size: f32, s: &str, color: Color, center: bool) {
     FONTS.with(|font| {
         let (fonts, text) = &mut *font.borrow_mut();
         let layout = text.layout(
@@ -66,7 +69,14 @@ fn label(c: &mut Canvas, x: f64, y: f64, size: f32, s: &str, color: Color) {
             text,
             fonts,
             &layout,
-            Point::new(x, y),
+            Point::new(
+                if center {
+                    x - f64::from(layout.bounds().x0 + layout.bounds().x1) * 0.5
+                } else {
+                    x
+                },
+                y,
+            ),
             color,
             peniko::kurbo::Affine::IDENTITY,
             0.12,
@@ -98,80 +108,160 @@ fn game_text_renders_without_the_host_font_database() -> Result<(), Box<dyn std:
     );
     Ok(())
 }
-type HudState = (usize, usize, bool, u32, u32);
-
+#[derive(PartialEq, Clone, Copy)]
+pub(super) struct HudState {
+    screen: Screen,
+    count: usize,
+    total: usize,
+    guards: usize,
+    cleared: usize,
+    health: u8,
+    hurt: bool,
+    ready: bool,
+    falls: u32,
+    seconds: u32,
+}
 pub fn update(run: Res<Run>, mut current: Local<Option<HudState>>, mut commands: Commands) {
-    let state = (run.count, run.total, run.won, run.falls, run.elapsed as u32);
+    let state = HudState {
+        screen: run.screen,
+        count: run.count,
+        total: run.total,
+        guards: run.guards,
+        cleared: run.cleared,
+        health: run.health,
+        hurt: run.immunity > 0.9,
+        ready: run.pulse == 0.,
+        falls: run.falls,
+        seconds: run.elapsed as u32,
+    };
     if *current == Some(state) {
         return;
     }
     *current = Some(state);
-    let (count, total, won, falls, seconds) = state;
-    let mut layer = Overlay::new(move |c, [width, height]| {
-        let (w, h) = (width as f64, height as f64);
-        let gold = Color::from_rgb8(255, 205, 82);
-        let panel = Color::from_rgba8(18, 31, 57, 220);
-        let white = Color::WHITE;
-        c.push_rect(Rect::new(16., 16., 178., 66.), Radius::all(15.), panel);
-        c.push_circle(Circle::new((42., 41.), 10.), gold);
-        c.push_circle(Circle::new((42., 41.), 5.), panel);
-        label(
-            c,
-            62.,
-            29.,
-            16.,
-            &format!("Prisms   {count} / {total}"),
-            white,
-        );
-        if w > 350. {
-            c.push_rect(
-                Rect::new(w - 113., 16., w - 16., 66.),
-                Radius::all(15.),
-                panel,
-            );
-            label(
-                c,
-                w - 90.,
-                29.,
-                16.,
-                &format!("{:02}:{:02}", seconds / 60, seconds % 60),
-                white,
-            );
-        }
-        if won {
-            let (x, y) = (w * 0.5, h * 0.5);
-            c.push_rect(
-                Rect::new(x - 140., y - 72., x + 140., y + 72.),
-                Radius::all(18.),
-                panel,
-            );
-            label(c, x - 99., y - 51., 24., "Summit reached!", gold);
-            label(
-                c,
-                x - 95.,
-                y - 5.,
-                15.,
-                &format!("{seconds}s     {falls} falls     {total} prisms"),
-                white,
-            );
-            label(c, x - 81., y + 29., 15., "Press R to play again", white);
-        } else if w > 455. {
-            let (message, len) = if count == total {
-                ("Reach the summit gate", 202.)
-            } else if count == 0 {
-                ("WASD   Move      Space   Jump      RMB   Orbit", 354.)
-            } else {
-                ("Collect all prisms     R   Restart", 260.)
-            };
-            let x = (w - len) * 0.5;
-            c.push_rect(
-                Rect::new(x, h - 56., w - x, h - 18.),
-                Radius::all(14.),
-                panel,
-            );
-            label(c, x + 18., h - 48., 14., message, white);
-        }
-    });
+    let mut layer =
+        Overlay::new(move |c, [width, height]| paint(c, width as f64, height as f64, state));
     layer.background = sky;
     commands.insert_resource(layer);
+}
+fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
+    let gold = Color::from_rgb8(255, 209, 90);
+    let teal = Color::from_rgb8(92, 235, 220);
+    let panel = Color::from_rgba8(18, 31, 57, 233);
+    let white = Color::WHITE;
+    let clock = format!("{:02}:{:02}", s.seconds / 60, s.seconds % 60);
+    if s.screen != Screen::Playing {
+        let (x, y) = (w / 2., h / 2.);
+        c.push_rect(
+            Rect::new(0., 0., w, h),
+            Radius::ZERO,
+            Color::from_rgba8(9, 24, 51, 82),
+        );
+        let r = Rect::new(x - 177., y - 113., x + 177., y + 112.);
+        c.push_rect(
+            Rect::new(r.x0, r.y0 + 7., r.x1, r.y1 + 7.),
+            Radius::all(28.),
+            Color::from_rgba8(9, 24, 51, 40),
+        );
+        c.push_rect(r, Radius::all(28.), panel);
+        let (title, desc) = match s.screen {
+            Screen::Title => (
+                "Cloudstep",
+                format!(
+                    "Collect {} prisms and clear {} guardians",
+                    s.total, s.guards
+                ),
+            ),
+            Screen::Paused => (
+                "Paused",
+                format!(
+                    "{} / {} prisms     {} / {} guardians     {clock}",
+                    s.count, s.total, s.cleared, s.guards
+                ),
+            ),
+            Screen::Down => (
+                "Out of energy",
+                "Press E near a guardian to send a pulse".into(),
+            ),
+            Screen::Summit => (
+                "Summit reached",
+                format!(
+                    "{clock}     {} falls     {} guardians cleared",
+                    s.falls, s.cleared
+                ),
+            ),
+            Screen::Playing => unreachable!(),
+        };
+        centered(c, x, y - 92., 12., "S K Y   G A R D E N", teal);
+        centered(c, x, y - 68., 32., title, white);
+        centered(c, x, y - 9., 14., &desc, white);
+        return;
+    }
+    if s.hurt {
+        c.push_rect(
+            Rect::new(0., 0., w, h),
+            Radius::ZERO,
+            Color::from_rgba8(255, 73, 56, 53),
+        );
+    }
+    c.push_rect(Rect::new(16., 16., 237., 78.), Radius::all(16.), panel);
+    for i in 0..super::combat::HEALTH {
+        c.push_circle(
+            Circle::new((35. + f64::from(i) * 18., 34.), 6.),
+            if i < s.health {
+                Color::from_rgb8(255, 112, 96)
+            } else {
+                Color::from_rgb8(75, 88, 117)
+            },
+        );
+    }
+    label(
+        c,
+        91.,
+        24.,
+        13.,
+        if s.ready {
+            "Pulse ready"
+        } else {
+            "Charging…"
+        },
+        teal,
+    );
+    label(
+        c,
+        29.,
+        46.,
+        14.,
+        &format!(
+            "Prisms  {}/{}     Guards  {}/{}",
+            s.count, s.total, s.cleared, s.guards
+        ),
+        white,
+    );
+    if w > 355. {
+        c.push_rect(
+            Rect::new(w - 110., 16., w - 16., 60.),
+            Radius::all(16.),
+            panel,
+        );
+        centered(c, w - 63., 26., 16., &clock, white);
+    }
+    if w > 440. {
+        let msg = if s.count == s.total && s.cleared == s.guards {
+            "Reach the summit gate"
+        } else if s.count == s.total {
+            "Return to the remaining guardians"
+        } else {
+            "WASD  Move     Space  Jump     E  Pulse     P  Pause"
+        };
+        let x = w * 0.5;
+        c.push_rect(
+            Rect::new(x - 196., h - 56., x + 196., h - 18.),
+            Radius::all(14.),
+            panel,
+        );
+        centered(c, x, h - 48., 14., msg, gold);
+    }
+}
+fn centered(c: &mut Canvas, x: f64, y: f64, size: f32, s: &str, color: Color) {
+    draw_text(c, x, y, size, s, color, true);
 }

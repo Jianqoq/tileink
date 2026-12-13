@@ -3,7 +3,7 @@ use bevy_input::{
     ButtonState,
     keyboard::{Key, KeyCode as K, KeyboardInput},
 };
-use cloudstep::{Game, Run};
+use cloudstep::{Game, Run, Screen, Silent};
 use std::time::Duration;
 use tileink_runtime::{
     bevy_tileink::RenderFrame, input::Input, playback::Playback, project::Project,
@@ -31,14 +31,84 @@ fn position(p: &Playback) -> glam::Vec3 {
         .w_axis
         .truncate()
 }
-fn start() -> anyhow::Result<Playback> {
+fn menu() -> anyhow::Result<Playback> {
     let s = Project::open(env!("CARGO_MANIFEST_DIR"))?
         .load::<Game>()?
         .activate();
     let mut play = Playback::default();
-    assert!(play.play(&s));
+    assert!(play.play_with(&s, |app| {
+        app.insert_resource(Silent);
+    }));
     assert_eq!(play.world().unwrap().resource::<Run>().total, 5);
     Ok(play)
+}
+fn tap(play: &mut Playback, k: K) {
+    key(play, k, true);
+    frame(play);
+    key(play, k, false);
+}
+fn start() -> anyhow::Result<Playback> {
+    let mut p = menu()?;
+    tap(&mut p, K::Enter);
+    assert_eq!(p.world().unwrap().resource::<Run>().screen, Screen::Playing);
+    Ok(p)
+}
+#[test]
+fn menus_freeze_and_resume_the_run() -> anyhow::Result<()> {
+    let mut p = menu()?;
+    let origin = position(&p);
+    key(&mut p, K::KeyW, true);
+    for _ in 0..30 {
+        frame(&mut p);
+    }
+    assert_eq!(position(&p), origin);
+    tap(&mut p, K::Enter);
+    for _ in 0..15 {
+        frame(&mut p);
+    }
+    tap(&mut p, K::KeyP);
+    let paused = position(&p);
+    assert!(paused.z < origin.z);
+    let before = p.world().unwrap().resource::<Run>().elapsed;
+    for _ in 0..40 {
+        frame(&mut p);
+    }
+    assert_eq!(position(&p), paused);
+    assert_eq!(p.world().unwrap().resource::<Run>().elapsed, before);
+    tap(&mut p, K::KeyP);
+    for _ in 0..5 {
+        frame(&mut p);
+    }
+    assert!(position(&p).z < paused.z);
+    Ok(())
+}
+#[test]
+fn a_guard_chases_and_drains_health_until_retry() -> anyhow::Result<()> {
+    let mut p = start()?;
+    key(&mut p, K::KeyW, true);
+    for i in 0..72 {
+        if i == 31 {
+            key(&mut p, K::Space, true);
+        }
+        frame(&mut p);
+    }
+    key(&mut p, K::Space, false);
+    key(&mut p, K::KeyW, false);
+    for _ in 0..230 {
+        frame(&mut p);
+    }
+    let r = p.world().unwrap().resource::<Run>();
+    assert_eq!(
+        (r.screen, r.health, r.cleared),
+        (Screen::Down, 0, 0),
+        "pos {:?}",
+        position(&p)
+    );
+    tap(&mut p, K::Enter);
+    frame(&mut p);
+    let r = p.world().unwrap().resource::<Run>();
+    assert_eq!((r.screen, r.health, r.count), (Screen::Playing, 3, 0));
+    Ok(())
 }
 #[test]
 fn crossing_the_edge_respawns_and_restart_clears_progress() -> anyhow::Result<()> {
@@ -92,11 +162,18 @@ fn complete_the_course_with_real_preview_input() -> anyhow::Result<()> {
                 key(&mut p, K::Space, true);
                 jumped = true
             }
+            let pulse = p.world().unwrap().resource::<Run>().pulse == 0.;
+            if pulse {
+                key(&mut p, K::KeyE, true);
+            }
             frame(&mut p);
+            if pulse {
+                key(&mut p, K::KeyE, false);
+            }
             if jump {
                 key(&mut p, K::Space, false)
             }
-            if p.world().unwrap().resource::<Run>().won {
+            if p.world().unwrap().resource::<Run>().screen == Screen::Summit {
                 break;
             }
         }
@@ -104,10 +181,16 @@ fn complete_the_course_with_real_preview_input() -> anyhow::Result<()> {
         assert_eq!(r.falls, 0, "leg {i}, {:?}", position(&p));
         assert_eq!(r.count, (i + 1).min(5), "leg {i}, {:?}", position(&p));
     }
-    assert!(p.world().unwrap().resource::<Run>().won);
+    let r = p.world().unwrap().resource::<Run>();
+    assert_eq!(r.cleared, 3);
+    assert_eq!(r.screen, Screen::Summit);
     key(&mut p, K::KeyR, true);
     frame(&mut p);
+    frame(&mut p);
     let r = p.world().unwrap().resource::<Run>();
-    assert!(!r.won && r.count == 0);
+    assert_eq!(
+        (r.screen, r.count, r.cleared, r.health),
+        (Screen::Playing, 0, 0, 3)
+    );
     Ok(())
 }
