@@ -29,6 +29,16 @@ The Windows build defaults to DX12. For Vulkan replace `--features editor` with 
 - Adjust antialiasing and effects in Render for each viewport. Screen-space reflections see only visible geometry. Defocus and fog start disabled.
 - Game UI buttons expose project actions. Call `Components::register_ui_action` in `GameProject::register` and read `UiClick` in a gameplay system. The compositor draws screen UI after depth of field.
 
+## Streaming, materials and performance
+
+Drag the hierarchy, inspector and asset panels to a dock or leave them floating. Open the waveform control above the viewport and freeze a Scene or Game frame in Profiler to compare CPU recording, GPU execution, draw counts and attachment memory.
+
+Use **File → Import model…** to add a `.tkscene`, or add **WorldCell** to an empty anchor for distance-based streaming. Keep leaf scenes and their dependencies under project assets. Unloading discards transient state.
+
+Use **Material** to connect nodes or edit a bounded fragment expression with up to 24 instructions. In **Render → Lighting**, enable shadows for point and spot lights or bake indirect diffuse and local reflections. Probes capture static mesh positions and material constants. Rebake after moving a light.
+
+Press **1** or **2** at the Cloudstep title to select a route. Jump and press **Shift** to dash between islands in Moonrise. Press **E** to send a pulse. Continue from the last saved island on the next launch.
+
 ## Headless tests
 
 Use `studio.game_app()` for manual calls to `App::update` or `studio.game_app_with` for additional plugin setup before initialization finishes. Both include unsaved edits and defer Startup until the first update. The desktop runner handles its own plugin initialization.

@@ -29,14 +29,20 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 | P0 已实施 | [架构复审](docs/native/audits/studio-projects.md)、Bevy 原生组件、场景创建与层级、可信工程的 Rust 自动重编译与会话恢复 | [组件测试](bevy_tileink/tests/native.rs)、[创建与恢复测试](tileink_runtime/tests/creation.rs)覆盖原生网格、材质、相机、灯光、撤销及未保存文档 |
 | P1 光照已实施 | HDRI、预积分 IBL、多光源与主光四级阴影。编辑器可载入 HDR 和 EXR，调整补光与阴影 | [渲染验证](viewer/tests/lighting.rs) 与[精度边界](docs/native/physical-lighting.md) |
 | P1 已实施 | 窗内停靠与浮动布局、预制体、动画预览、构建日志与终端、独立游戏目录导出 | [工作流和限制](docs/native/studio-projects.zh-CN.md)。预制体同步同一结构的值，发行目录包含启动场景与工程资源 |
-| P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节矩阵与形态权重。Tileink GPU 先做 Morph 再蒙皮，主视图和阴影读取同一结果，TAA 读取逐顶点历史 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
+| P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节世界变换、逆绑定与形态权重。Tileink GPU 计算蒙皮矩阵，先做 Morph 再蒙皮，主视图和阴影读取同一结果，TAA 读取逐顶点历史 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
 | P0 已实施 | [本轮架构复审](docs/native/audits/studio-game.md)、柔和浮层阴影与第三人称游戏 [Cloudstep](games/cloudstep/README.md) | Studio 和独立宿主共用关卡、输入与 Canvas HUD。自动回放覆盖通关、掉落重生与重新开始 |
 | P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](bevy_tileink/tests/compression.rs)。已支持 BC1–BC7、ETC2、EAC 和 ASTC LDR 原生块采样、保留源 mip、按设备能力选择 Basis 转码格式。[限制与回退](bevy_tileink/README.md) |
-| P0 已实施 | 实例合批、逐通道视锥剔除、静态模型最多三级简化、DX12 和 Vulkan 上的大批量间接绘制 | [可见性回读测试](tests/scene_scale.rs)。GPU 生成可见实例和绘制参数，CPU 负责 LOD 和网格绑定。小场景及 Metal 使用直接绘制 |
+| P0 已实施 | 实例合批、逐通道视锥剔除、静态模型最多三级简化、DX12 和 Vulkan 上的大批量间接绘制 | [可见性回读测试](tests/scene_scale.rs)。GPU 生成可见实例和绘制参数，大批量不透明场景由 GPU 选择 LOD，CPU 负责网格绑定。小场景及 Metal 使用直接绘制 |
 | P0 已实施 | [资源与间接绘制审查](docs/native/audits/studio-resources.md)、Canvas 游戏 UI 和可视化编辑、1 万到 10 万实例压力测试 | [交互与编辑测试](tileink_runtime/tests/ui.rs)、[分项耗时与显存](docs/native/audits/scene-stress.md) |
 | P1 已实施 | 每视口独立控制 GTAO、SSR、Bloom、景深、运动模糊和体积雾 | [处理顺序与限制](viewer/README.md#viewport-effects)、[像素回读测试](tests/core_materials.rs) |
 | P1 已实施 | Avian 碰撞体、刚体与角色控制，局部变换时间轴和状态切换，缩略图、多选、搜索与拖放材质 | [物理](tileink_runtime/tests/physics.rs)、[关键帧与混合](tileink_runtime/tests/timeline.rs)、[批量操作](tileink_runtime/tests/batch.rs) |
 | P2 已实施 | [Cloudstep](games/cloudstep/README.md) 第三人称游戏 | [真实输入回放](games/cloudstep/tests/game.rs)覆盖移动、脉冲战斗、受伤重试、暂停与通关。守卫使用物理查询与关键帧动画，游戏共用 Canvas 菜单和合成音效 |
+| P0 性能 | [内置 Profiler](viewer/README.md#profiler)、持久化绘制与增量上传、GPU LOD、当前帧 Hi-Z、批量姿态与动画 LOD | [双后端测量和回退边界](docs/native/audits/studio-production.md#measurements) |
+| P0 审查 | [热重载与历史、输入、动画缓存、角色控制和视口隔离](docs/native/audits/studio-production.md) | [重载](tileink_runtime/tests/reload.rs)、[视口](tileink_runtime/tests/views.rs)和[变换操作](viewer/tests/gizmo.rs)回归测试 |
+| P1 工作区 | 三面板停靠、调整尺寸、层级树折叠与右键菜单、资源缩略图网格、[可视化材质图](viewer/README.md#material-graph) | 节点编辑和自定义片元表达式共享 24 条指令的有界程序，接入预览、存档和游戏执行 |
+| P1 场景 | 异步叠加场景、嵌套预制体、按相机或角色加载世界分区 | [场景合并](tileink_runtime/tests/layers.rs)、[分区与卸载](tileink_runtime/tests/partition.rs)、[预制体](tileink_runtime/tests/prefab.rs) |
+| P1 光照 | GTAO 仅影响环境光，点光源和聚光灯阴影、局部反射探针与单次反弹漫反射烘焙 | [使用方法与精度边界](viewer/README.md#baked-lighting)、[捕获、撤销和重开](viewer/tests/lighting.rs) |
+| P2 游戏 | [Cloudstep 第二关 Moonrise](games/cloudstep/README.md)，加入冲刺、俯冲守卫、粒子、配乐和存档 | [按键回放](games/cloudstep/tests/game.rs)从第二座收集岛中断并读档，随后完成全部目标和终点 |
 | 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
 
 **职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机和光源。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
