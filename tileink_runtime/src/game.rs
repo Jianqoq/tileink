@@ -35,16 +35,29 @@ impl Studio {
     pub fn game_app(&self) -> App {
         let mut scene = Scene::empty(self.scene.catalog().clone());
         scene.restore(&self.scene.snapshot());
-        let mut app = scene.app;
-        app.add_plugins((TimePlugin, bevy_input::InputPlugin, bevy_gilrs::GilrsPlugin))
+        scene
+            .app
+            .add_plugins((
+                bevy_app::TaskPoolPlugin::default(),
+                bevy_asset::AssetPlugin::default(),
+                TimePlugin,
+                bevy_animation::AnimationPlugin,
+                bevy_input::InputPlugin,
+                bevy_gilrs::GilrsPlugin,
+            ))
             .init_resource::<crate::input::GamePointer>()
             .insert_resource(Time::<Fixed>::from_hz(60.))
             .add_systems(FixedUpdate, spin);
+        crate::animation::bind(&mut scene, &self.model);
+        let mut app = scene.app;
         let world = app.world_mut();
-        world.spawn(self.game_camera());
+        if let Some(camera) = self.game_view.camera {
+            world.spawn(camera);
+        }
         let model = world
             .resource_mut::<Assets<SharedModel>>()
             .add(self.model.clone());
+        crate::library::track(world, self, model.clone());
         world.insert_resource(WindowScene {
             model,
             settings: self.game_settings(),

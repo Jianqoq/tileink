@@ -6,6 +6,7 @@ use crate::{
     settings::{Filter, Settings},
 };
 use glam::Vec3;
+use std::rc::Rc;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -30,7 +31,9 @@ fn studio_sky() -> Vec<u8> {
     }
     sky
 }
+mod skin;
 struct Geometry {
+    deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
     simplified: Option<(Mesh, f32)>,
 }
@@ -76,7 +79,11 @@ impl Geometry {
                 }
             }
         }
-        Ok(Self { full, simplified })
+        Ok(Self {
+            full,
+            simplified,
+            deformer: skin::upload(ctx, p, attributes)?,
+        })
     }
     fn chain(&self) -> Result<LodChain<'_>> {
         let mut chain = LodChain::new(&self.full);
@@ -103,14 +110,16 @@ pub struct View<'a> {
 
 pub struct Gpu {
     pub stats: String,
-    local_bounds: Vec<Option<(Vec3, Vec3)>>,
+    local_bounds: Rc<Vec<Option<update::Extent>>>,
     pub ctx: NativeContext,
     renderer: Renderer3D,
-    meshes: Vec<Geometry>,
+    meshes: Vec<Rc<Geometry>>,
+    previous: std::collections::HashMap<u64, Rc<tileink::scene3d::deform::Stream>>,
+    streams: Rc<std::cell::RefCell<skin::Streams>>,
     color_set: usize,
-    atlas: pbr::Atlas,
+    atlas: Rc<pbr::Atlas>,
     sky: NativeTexture,
-    environment: Option<(std::rc::Rc<pbr::EnvironmentMap>, pbr::Environment)>,
+    environment: Option<(std::rc::Rc<pbr::EnvironmentMap>, Rc<pbr::Environment>)>,
     target: Option<NativeTexture>,
     pending: VecDeque<Vec<NativeSubmission>>,
     last: Option<Instant>,
@@ -129,23 +138,37 @@ impl Drop for Gpu {
     }
 }
 impl Gpu {
-    /// Transform cached local bounds in O(instances), independent of triangle count.
+    /// Bound animated geometry with cached morph extrema and the convex hull
+    /// of joint-transformed boxes. No per-frame vertex walk or GPU readback.
     pub fn bounds(&self, frame: &RenderFrame) -> Option<(Vec3, f32)> {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = -min;
         for o in &frame.instances {
-            let Some(Some((center, half))) = self.local_bounds.get(o.source) else {
+            let Some(Some(extent)) = self.local_bounds.get(o.source) else {
                 continue;
             };
-            let c = o.world.transform_point3(*center);
-            let h = glam::Mat3::from_mat4(o.world).abs() * *half;
-            min = min.min(c - h);
-            max = max.max(c + h);
+            let (mut center, mut half) = (extent.center, extent.half);
+            let pose = frame.poses.get(&o.motion_key);
+            if let Some(p) = pose {
+                for (&w, &(lo, hi)) in p.weights.iter().zip(&extent.morph) {
+                    center += (lo + hi) * (0.5 * w);
+                    half += (hi - lo) * (0.5 * w.abs());
+                }
+            }
+            let joints = pose.map_or(&[][..], |p| p.joints.as_slice());
+            for &joint in joints.iter().chain(std::iter::once(&glam::Mat4::IDENTITY)) {
+                let m = o.world * joint;
+                let c = m.transform_point3(center);
+                let h = glam::Mat3::from_mat4(m).abs() * half;
+                min = min.min(c - h);
+                max = max.max(c + h);
+            }
         }
         let radius = (max - min).length() * 0.5;
         (radius.is_finite() && radius > 0.).then_some(((min + max) * 0.5, radius))
     }
     pub fn reset_history(&mut self) {
+        self.previous.clear();
         self.renderer.reset_history();
     }
     pub fn new(ctx: &NativeContext, model: &Model) -> Result<Self> {
@@ -155,7 +178,7 @@ impl Gpu {
         let meshes = model
             .primitives
             .iter()
-            .map(|p| Geometry::new(&ctx, p, 0))
+            .map(|p| Geometry::new(&ctx, p, 0).map(Rc::new))
             .collect::<Result<_>>()?;
         let (atlas, receipt) = pbr::Atlas::upload(
             &ctx,
@@ -173,11 +196,13 @@ impl Gpu {
         };
         Ok(Self {
             stats: String::new(),
-            local_bounds: update::bounds(model),
+            local_bounds: Rc::new(update::bounds(model)),
             renderer: Renderer3D::new(&ctx),
             meshes,
+            previous: Default::default(),
+            streams: Default::default(),
             color_set: 0,
-            atlas,
+            atlas: Rc::new(atlas),
             sky,
             environment: None,
             target: None,
@@ -189,6 +214,54 @@ impl Gpu {
         })
     }
 
+    /// Only immutable assets cross a view boundary. Queue receipts, surfaces
+    /// and temporal histories remain owned by the viewport which produced them.
+    pub fn fork_view(&self) -> Self {
+        Self {
+            stats: String::new(),
+            local_bounds: self.local_bounds.clone(),
+            ctx: self.ctx.clone(),
+            renderer: Renderer3D::new(&self.ctx),
+            meshes: self.meshes.clone(),
+            previous: Default::default(),
+            streams: Default::default(),
+            color_set: self.color_set,
+            atlas: self.atlas.clone(),
+            sky: self.sky.clone(),
+            environment: self.environment.clone(),
+            target: None,
+            pending: VecDeque::new(),
+            last: None,
+            gpu_ms: None,
+            attachment_bytes: 0,
+        }
+    }
+    /// Rebind a companion view after a transactional upload. The existing
+    /// pipeline cache and render targets continue to serve the same viewport.
+    pub fn sync_view(&mut self, source: &Gpu) {
+        if !self.ctx.shares_device(&source.ctx) {
+            *self = source.fork_view();
+            return;
+        }
+        self.streams = source.streams.clone();
+        if !Rc::ptr_eq(&self.local_bounds, &source.local_bounds)
+            || self.color_set != source.color_set
+        {
+            self.local_bounds = source.local_bounds.clone();
+            self.meshes.clone_from(&source.meshes);
+            self.color_set = source.color_set;
+            self.atlas = source.atlas.clone();
+            self.reset_history();
+        }
+        if source.environment.as_ref().is_some_and(|(src, _)| {
+            self.environment
+                .as_ref()
+                .is_none_or(|(dst, _)| !Rc::ptr_eq(src, dst))
+        }) {
+            self.environment = source.environment.clone();
+            self.reset_history();
+        }
+    }
     pub fn finish_frame(&mut self) -> Result<(Option<f64>, u64)> {
         self.retire(true)?;
         Ok((self.gpu_ms, self.attachment_bytes))
@@ -226,6 +299,14 @@ impl Gpu {
     }
 
     pub fn draw(&mut self, s: View<'_>, size: [u32; 2]) -> Result<NativeTexture> {
+        self.draw_camera(s, size, None)
+    }
+    pub fn draw_camera(
+        &mut self,
+        s: View<'_>,
+        size: [u32; 2],
+        camera: Option<tileink::scene3d::View>,
+    ) -> Result<NativeTexture> {
         let start = Instant::now();
         self.retire(false)?;
         if let Some(map) = s.environment_map {
@@ -236,7 +317,7 @@ impl Gpu {
             {
                 let (sky, upload) = map.upload(&self.ctx)?;
                 self.pending.push_back(vec![upload]);
-                self.environment = Some((map.clone(), sky));
+                self.environment = Some((map.clone(), Rc::new(sky)));
                 self.reset_history();
             }
         } else if self.environment.take().is_some() {
@@ -252,7 +333,7 @@ impl Gpu {
                 .map(|(id, p)| Ok((id, Geometry::new(&self.ctx, p, s.color_set)?)))
                 .collect::<Result<Vec<_>>>()?;
             for (id, mesh) in changes {
-                self.meshes[id] = mesh;
+                self.meshes[id] = Rc::new(mesh);
             }
             self.color_set = s.color_set;
             self.reset_history();
@@ -262,12 +343,10 @@ impl Gpu {
             self.target = Some(self.ctx.create_texture(w, h)?);
         }
         let target = self.target.as_ref().expect("allocated view");
-        let chains = self
-            .meshes
-            .iter()
-            .map(Geometry::chain)
-            .collect::<Result<Vec<_>>>()?;
-        let mut instances = Vec::new();
+        let mut streams = self.streams.borrow_mut();
+        streams.prepare(s.frame, s.model, &self.meshes, &mut self.pending)?;
+        let mut current = std::collections::HashMap::new();
+        let mut draws = vec![];
         let mut last = 0;
         for object in &s.frame.instances {
             if object.id <= last {
@@ -283,14 +362,32 @@ impl Gpu {
                 NativeError::Recording("object references a missing model node".into())
             })?;
             for j in n.primitives.clone() {
-                instances.push(pbr::Instance {
-                    motion_id: (u64::from(object.motion_key) << 32) | j as u64,
-                    geometry: &chains[j],
-                    model: object.world,
-                    material: s.model.primitives[j].selected(s.variant),
-                });
+                let id = (u64::from(object.motion_key) << 32) | j as u64;
+                let mut chain = self.meshes[j].chain()?;
+                if let Some(stream) = streams.get(id) {
+                    let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));
+                    if s.settings.filter == Filter::Taa {
+                        current.insert(id, stream.clone());
+                    }
+                    chain = chain.with_stream(stream, old.map(|p| &**p))?;
+                }
+                draws.push((
+                    chain,
+                    id,
+                    object.world,
+                    s.model.primitives[j].selected(s.variant),
+                ));
             }
         }
+        let instances: Vec<_> = draws
+            .iter()
+            .map(|(geometry, id, world, material)| pbr::Instance {
+                geometry,
+                motion_id: *id,
+                model: *world,
+                material: *material,
+            })
+            .collect();
         let mut cfg = s.settings;
         cfg.filter = cfg.filter.on_device(|mode| self.ctx.supports_msaa(mode));
         let mut lighting = Lighting::new(&self.sky);
@@ -345,14 +442,18 @@ impl Gpu {
             &mut self.renderer,
             target,
             size,
-            s.camera.view(light),
+            camera.map_or_else(
+                || s.camera.view(light),
+                |v| tileink::scene3d::View { light, ..v },
+            ),
             pbr::Illumination {
                 primary: lighting,
-                environment: self.environment.as_ref().map(|(_, env)| env),
+                environment: self.environment.as_ref().map(|(_, env)| &**env),
                 lights: &lights,
                 cascades: cfg.cascades,
             },
         )?;
+        self.previous = current;
         self.attachment_bytes = frame.stats.surface_bytes + 4 * u64::from(w) * u64::from(h);
         self.pending.push_back(frame.submissions);
         let interval = self

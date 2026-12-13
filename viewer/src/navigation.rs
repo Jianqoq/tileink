@@ -50,6 +50,7 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
                 op.finish(s, e.event.cancelled);
             });
             finish.update_title();
+            finish.try_compile()?;
             finish.inspect()?;
         }
         Ok(())

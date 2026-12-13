@@ -1,6 +1,6 @@
 //! A producer decodes a consistent candidate away from the window. Only
 //! compatible source layouts can reuse the document's entity and material IDs.
-use super::{Factors, Import, Mount, Origin, assets::MountModel};
+use super::{Factors, Mount, Origin, assets::MountModel};
 use crate::{asset::Model, gpu::UploadPlan, studio::Studio};
 use anyhow::{Result, ensure};
 use std::{path::PathBuf, rc::Rc};
@@ -9,7 +9,9 @@ use tileink::scene3d::pbr::EnvironmentMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sources {
     pub base: Option<PathBuf>,
-    pub imports: Vec<PathBuf>,
+    pub imports: Vec<super::Source>,
+    pub blank: bool,
+    pub prefabs: Vec<PathBuf>,
     pub panorama: Option<PathBuf>,
 }
 pub struct Reload {
@@ -19,17 +21,22 @@ pub struct Reload {
 }
 impl Sources {
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
-        self.base.iter().chain(&self.imports).chain(&self.panorama)
+        self.base
+            .iter()
+            .chain(self.imports.iter().filter_map(super::Source::file))
+            .chain(&self.panorama)
+            .chain(&self.prefabs)
     }
     pub fn decode(&self, models: bool, sky: bool) -> Result<Reload> {
         let geometry = if models && (self.base.is_some() || !self.imports.is_empty()) {
             let mut model = match &self.base {
                 Some(file) => Model::load(file)?,
+                None if self.blank => super::creation::blank_model(),
                 None => bevy_tileink::sample(),
             };
             let mut mounts = Vec::new();
             for file in &self.imports {
-                mounts.push(model.mount(Import::read(file)?)?);
+                mounts.push(model.mount(file.read()?)?);
             }
             Some((model, mounts))
         } else {
@@ -54,23 +61,44 @@ impl Sources {
 impl Factors {
     /// Rebase only values which still follow the old file. Saved documents and
     /// undo entries carry the baseline from the time of the edit.
-    pub(super) fn rebase(&mut self, old: &Self, new: &Self) {
-        for (i, value) in self.color.iter_mut().enumerate() {
-            if *value == old.color[i] {
-                *value = new.color[i];
+    pub(super) fn rebase(&mut self, old: &Self, new: &mut Self) {
+        // Preserve intent even when an intermediate source happens to match an override.
+        new.overrides = old.overrides;
+        for (bit, (value, (before, after))) in self
+            .channels_mut()
+            .zip(old.channels().zip(new.channels()))
+            .enumerate()
+        {
+            if *value != before {
+                new.overrides |= 1 << bit;
+            }
+            if new.overrides & (1 << bit) == 0 {
+                *value = after;
             }
         }
-        if self.metallic == old.metallic {
-            self.metallic = new.metallic;
-        }
-        if self.roughness == old.roughness {
-            self.roughness = new.roughness;
-        }
+    }
+    fn channels(&self) -> std::array::IntoIter<f32, 6> {
+        [
+            self.color[0],
+            self.color[1],
+            self.color[2],
+            self.color[3],
+            self.metallic,
+            self.roughness,
+        ]
+        .into_iter()
+    }
+    fn channels_mut(&mut self) -> impl Iterator<Item = &mut f32> {
+        self.color
+            .iter_mut()
+            .chain([&mut self.metallic, &mut self.roughness])
     }
 }
 impl Studio {
     pub fn sources(&self) -> Sources {
         Sources {
+            prefabs: self.prefabs.iter().map(|l| l.file.clone()).collect(),
+            blank: matches!(self.source, Origin::Blank),
             base: match &self.source {
                 Origin::File(p) => Some(p.clone()),
                 _ => None,
@@ -108,7 +136,7 @@ impl Studio {
                 .history
                 .redo
                 .iter()
-                .any(|entry| entry.detached.is_some())
+                .any(|entry| !entry.detached.is_empty())
             {
                 ensure!(
                     model.images.len() == self.model.images.len()
@@ -123,10 +151,23 @@ impl Studio {
                 .max()
                 .unwrap_or(0);
             ensure!(self.color_set <= available, "active color set was removed");
-            let defaults: Vec<_> = model.materials.iter().map(Factors::from).collect();
+            for record in self.history.undo.iter().chain(&self.history.redo) {
+                let end = mounts
+                    .get(record.mounts)
+                    .map_or(model.primitives.len(), |m| m.primitives);
+                ensure!(
+                    record.mounts > mounts.len()
+                        || record.state.color_set == 0
+                        || model.primitives[..end]
+                            .iter()
+                            .any(|p| p.colors.len() >= record.state.color_set),
+                    "removed color set is used by undo history"
+                );
+            }
+            let mut defaults: Vec<_> = model.materials.iter().map(Factors::from).collect();
             for (i, mat) in model.materials.iter_mut().enumerate() {
                 let mut f = Factors::from(&self.model.materials[i]);
-                f.rebase(&self.defaults[i], &defaults[i]);
+                f.rebase(&self.defaults[i], &mut defaults[i]);
                 mat.color = f.color;
                 mat.roughness = f.roughness;
                 mat.metallic = f.metallic;
@@ -137,7 +178,6 @@ impl Studio {
             } else {
                 UploadPlan::between(&self.model, &model)
             });
-            self.preview = None;
             self.model = model.into();
             self.defaults = defaults;
             self.imports = mounts;

@@ -35,7 +35,7 @@ pub(super) fn write(path: &Path) -> Result<()> {
     fs::write(
         path.join("src/bin/game.rs"),
         r#"fn main() -> anyhow::Result<bevy_app::AppExit> {
-    tileink_runtime::project::Project::open(env!("CARGO_MANIFEST_DIR"))?.run::<game_project::Game>()
+    tileink_runtime::project::Project::runtime(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))?.run::<game_project::Game>()
 }
 "#,
     )?;

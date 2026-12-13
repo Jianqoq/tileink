@@ -66,6 +66,8 @@ impl Pipelines {
 pub(crate) struct Draw {
     pub geometry: Rc<Geometry>,
     pub count: u32,
+    pub stream: Option<ResourceId>,
+    pub prior: Option<ResourceId>,
     pub texture: ResourceId,
     pub constants: [[f32; 4]; 8],
 }
@@ -89,12 +91,23 @@ impl Pass {
         data.resize(data.len().next_multiple_of(128), [[0.; 4]; 8]);
         Ok(data)
     }
-    pub(crate) fn textures(&self, first: ResourceId) -> impl Iterator<Item = ResourceId> {
-        std::iter::once(first).chain(self.lighting.into_iter().flatten())
+    pub(crate) fn textures(&self, run: &TextureRun<'_>) -> impl Iterator<Item = ResourceId> {
+        std::iter::once(run.texture)
+            .chain(self.lighting.into_iter().flatten())
+            .chain(
+                self.lighting
+                    .map(|_| run.draws[0].stream.unwrap_or(run.texture)),
+            )
+            .chain(self.lighting.map(|_| {
+                run.draws[0]
+                    .prior
+                    .or(run.draws[0].stream)
+                    .unwrap_or(run.texture)
+            }))
     }
 
     pub(crate) const fn slots(&self) -> u32 {
-        if self.lighting.is_some() { 7 } else { 1 }
+        if self.lighting.is_some() { 9 } else { 1 }
     }
 
     // Keep submission order (including equal-depth ties) while binding the
@@ -102,7 +115,11 @@ impl Pass {
     pub(crate) fn runs(&self) -> impl Iterator<Item = TextureRun<'_>> {
         self.draws
             .chunks(128)
-            .flat_map(|chunk| chunk.chunk_by(|a, b| a.texture == b.texture))
+            .flat_map(|chunk| {
+                chunk.chunk_by(|a, b| {
+                    a.texture == b.texture && a.stream == b.stream && a.prior == b.prior
+                })
+            })
             .map(|draws| TextureRun {
                 texture: draws[0].texture,
                 draws,

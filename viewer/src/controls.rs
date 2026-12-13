@@ -134,6 +134,35 @@ impl Panel {
                 },
                 ButtonEvents::new(move |_| on.select(index)),
             )?;
+            panel
+                .tree_rows
+                .borrow_mut()
+                .push((btn.root.id(), Some(index)));
+            let drag = panel.clone();
+            btn.root.on_drag_ended(ctx, move |e| {
+                if e.event.cancelled || !drag.transport.editing.get_val() {
+                    return Ok(());
+                }
+                let rows = drag.tree_rows.borrow().clone();
+                for (target, parent) in rows {
+                    if parent == Some(index) {
+                        continue;
+                    }
+                    let Some((x, y)) = e.global_pos(target) else {
+                        continue;
+                    };
+                    let (w, h) = e.size(target)?;
+                    if (x..x + w).contains(&e.event.x) && (y..y + h).contains(&e.event.y) {
+                        let result = drag.studio.borrow_mut().reparent(index, parent);
+                        if let Err(err) = result {
+                            drag.status.set(err.to_string());
+                            return Ok(());
+                        }
+                        return drag.rebuild();
+                    }
+                }
+                Ok(())
+            });
             btn.surface
                 .justify_content(justify_flex_start())
                 .pad_left(px(10. + 12. * depth.min(4) as f32));

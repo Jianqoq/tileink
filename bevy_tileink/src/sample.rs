@@ -32,6 +32,7 @@ fn lathe(profile: &[(f32, f32)], material: usize, flutes: f32, segments: usize) 
         }
     }
     Primitive {
+        bind: None,
         attributes: vec![crate::asset::Attributes::default(); vertices.len()],
         variants: vec![],
         colors: vec![],
@@ -50,6 +51,7 @@ pub fn sample() -> Model {
         primitives: vec![],
         images: vec![],
         warnings: vec![],
+        rigs: vec![],
     };
     let mut part = |name: &str, color, metal, rough, profile: &[(f32, f32)], flutes| {
         let id = model.nodes.len();

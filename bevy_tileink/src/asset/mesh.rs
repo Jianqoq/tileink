@@ -98,6 +98,32 @@ pub fn read(
             attr.tangent = value;
         }
     }
+    // Corner splits for flat shading and mirrored UVs must duplicate every
+    // skin and morph stream exactly as they duplicate the base vertex.
+    let deform = reader.read_joints(0).is_some() || p.morph_targets().next().is_some();
+    let mut origins = if deform {
+        Some(if reader.read_normals().is_some() {
+            (0..count).collect::<Vec<_>>()
+        } else {
+            ensure!(
+                indices.iter().all(|&i| (i as usize) < count),
+                "invalid triangle indices"
+            );
+            indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|tri| {
+                    let [a, b, c] = tri.map(|i| Vec3::from(positions[i as usize]));
+                    (b - a).cross(c - a).try_normalize().is_some()
+                })
+                .flatten()
+                .map(|&i| i as usize)
+                .collect()
+        })
+    } else {
+        None
+    };
     let mut primitive = assemble(
         positions,
         indices,
@@ -122,14 +148,18 @@ pub fn read(
                     .find_map(|s| mat.maps[s as usize])
             });
         if let Some(map) = map {
-            super::tangents::generate(&mut primitive, map)?;
+            super::tangents::generate(&mut primitive, map, origins.as_mut())?;
         }
+    }
+    if let Some(ids) = origins {
+        primitive.bind =
+            Some(super::animation::bind_mesh(&primitive, &p, buffers, count, &ids)?.into());
     }
     Ok(primitive)
 }
 
 type Streams = (Vec<super::Attributes>, Vec<Vec<[f32; 4]>>);
-pub(super) fn assemble(
+pub(crate) fn assemble(
     positions: Vec<[f32; 3]>,
     indices: Vec<u32>,
     uv: Vec<[f32; 2]>,
@@ -206,6 +236,7 @@ pub(super) fn assemble(
         (vertices, indices)
     };
     Ok(Primitive {
+        bind: None,
         vertices,
         indices,
         material,

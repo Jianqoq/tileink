@@ -22,7 +22,11 @@ impl<'a> GameInput<'a> {
         let config = world.get_resource::<WindowScene>()?;
         let assets = world.get_resource::<Assets<SharedModel>>()?;
         Some(Self {
-            model: assets.get(&config.model)?,
+            model: world
+                .get_resource::<RenderFrame>()?
+                .native_model
+                .as_ref()
+                .or_else(|| assets.get(&config.model))?,
             frame: world.get_resource::<RenderFrame>()?,
             config,
             environment: world.get_non_send(),
@@ -33,8 +37,18 @@ impl<'a> GameInput<'a> {
 #[derive(Default)]
 pub struct GameRenderer {
     scene: Option<(SharedModel, Gpu)>,
+    observer: Option<Gpu>,
 }
 impl GameRenderer {
+    pub fn from_view(model: &SharedModel, gpu: &Gpu) -> Self {
+        Self {
+            scene: Some((model.clone(), gpu.fork_view())),
+            observer: None,
+        }
+    }
+    pub fn observer_stats(&self) -> &str {
+        self.observer.as_ref().map_or("", |g| &g.stats)
+    }
     pub fn stats(&self) -> &str {
         self.scene.as_ref().map_or("", |(_, g)| &g.stats)
     }
@@ -74,12 +88,19 @@ impl GameRenderer {
             self.scene = Some((model.clone(), Gpu::new(ctx, model)?));
         }
         let (_, gpu) = self.scene.as_mut().unwrap();
+        let gpu = if view.is_some() {
+            let observer = self.observer.get_or_insert_with(|| gpu.fork_view());
+            observer.sync_view(gpu);
+            observer
+        } else {
+            gpu
+        };
         let bounds = gpu.bounds(frame).unwrap_or((glam::Vec3::ZERO, 1.));
         let camera = frame
             .camera
             .unwrap_or_else(|| Orbit::fit(bounds, size[0] as f32 / size[1] as f32));
         let (camera, settings) = view.unwrap_or((camera, config.settings));
-        gpu.draw(
+        gpu.draw_camera(
             View {
                 model,
                 frame,
@@ -92,6 +113,11 @@ impl GameRenderer {
                 lights: &config.lights,
             },
             size,
+            if view.is_none() {
+                frame.native_camera
+            } else {
+                None
+            },
         )
     }
 }

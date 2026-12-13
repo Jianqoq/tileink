@@ -5,7 +5,7 @@ use windows::core::PCSTR;
 fn root_signature(device: &ID3D12Device, pbr: bool) -> Result<ID3D12RootSignature> {
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-        NumDescriptors: if pbr { 7 } else { 1 },
+        NumDescriptors: if pbr { 9 } else { 1 },
         ..Default::default()
     };
     let parameters = [
@@ -17,7 +17,7 @@ fn root_signature(device: &ID3D12Device, pbr: bool) -> Result<ID3D12RootSignatur
                     pDescriptorRanges: &raw const range,
                 },
             },
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         },
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,

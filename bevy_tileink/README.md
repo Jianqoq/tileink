@@ -20,6 +20,12 @@ cargo run --release --manifest-path bevy_tileink/Cargo.toml --no-default-feature
 
 For embedding, install only `TileinkPlugin` and use `GameRenderer` with `GameInput::from_world`. A host owns presentation and can place the resulting texture in its Canvas. The [shared scene runtime](../tileink_runtime) builds a game from Studio documents and supplies this path to editor playback.
 
+## Native meshes and animation
+
+See the [native component tests](tests/native.rs) for a minimal setup. Spawn `Mesh3d` with a Bevy mesh handle, `Transform` and optionally `Surface3d` with a handle to a Tileink `SurfaceMaterial`. Store linear material factors and texture references in `surface` and the corresponding RGBA images in `images`. The renderer also extracts hierarchical visibility, point, spot and directional lights. The active perspective `Camera3d` with the highest order takes precedence over an authored `Lens`. Orthographic projection is outside this path.
+
+The game supplies joint transforms, `SkinnedMesh` and morph weights. The adapter extracts mesh-local joint matrices and weights. Tileink computes morph deltas, then skinning on the GPU. Shadow and surface passes consume the same stream. Each view retains its own previous pose for TAA. The glTF loader supports four joint influences per vertex and up to 256 morph targets.
+
 ## Boundaries
 
-The desktop host currently presents one primary view. Each game renderer owns its own temporal history. A changed Bevy asset collection refreshes GPU assets on the next draw, including after suspension. Import uses the shared static model decoder. File watching, automatic conversion from Bevy StandardMaterial, skeletal animation and concurrent multi-camera presentation are outside this integration. The smoke example requests minimize and restore, changes a material and resizes the window, then exits after verifying presentation at the new extent.
+The desktop host currently presents one primary view. Each game renderer owns its own temporal history. A changed Bevy asset collection refreshes GPU assets on the next draw, including after suspension. The shared runtime owns file watching, animation playback and the two Studio views. Game materials use Tileink's asset type directly. The smoke example requests minimize and restore, changes a material and resizes the window, then exits after verifying presentation at the new extent.

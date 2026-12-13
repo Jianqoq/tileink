@@ -232,12 +232,32 @@ fn keyboard(k: &ui::KeyInput) -> KeyboardInput {
         window: bevy_ecs::entity::Entity::PLACEHOLDER,
     }
 }
+#[test]
+fn stationary_press_sets_pointer_relative_to_game_canvas() {
+    assert_eq!(
+        position((128., 192.), (28., 32.), (200., 200.)),
+        Some(Vec2::new(0.5, 0.8))
+    );
+    assert_eq!(position((1., 1.), (0., 0.), (0., 10.)), None);
+}
 
+fn position(
+    (x, y): (f32, f32),
+    (left, top): (f32, f32),
+    (width, height): (f32, f32),
+) -> Option<Vec2> {
+    (width > 0. && height > 0.).then(|| Vec2::new((x - left) / width, (y - top) / height))
+}
 pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, p: &Panel) {
     view.interaction_handle().set_focus_target(true);
     let keys = p.transport.clone();
     view.on_keyboard_input(ctx, move |e, _| {
         keys.game.borrow_mut().input(Input::Key(keyboard(&e.event)));
+        Ok(())
+    });
+    let focus = p.transport.clone();
+    view.on_focused(ctx, move |_| {
+        focus.game.borrow_mut().input(Input::Focus);
         Ok(())
     });
     let blur = p.transport.clone();
@@ -251,12 +271,9 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, p: &Panel) {
             return Ok(());
         }
         let id = e.event.id;
-        let (w, h) = e.size(id)?;
-        if w > 0.
-            && h > 0.
-            && let Some((x, y)) = e.global_pos(id)
+        if let Some(origin) = e.global_pos(id)
+            && let Some(position) = position((e.event.x, e.event.y), origin, e.size(id)?)
         {
-            let position = Vec2::new((e.event.x - x) / w, (e.event.y - y) / h);
             mouse.game.borrow_mut().input(Input::Motion {
                 position,
                 delta: Vec2::new(e.event.movement_x, e.event.movement_y),
@@ -289,6 +306,15 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, p: &Panel) {
         view.on_mouse_down(ctx, button, move |e| {
             if press.mode() == Mode::Playing {
                 e.request_focus(e.event.id);
+                if let Some(origin) = e.global_pos(e.event.id)
+                    && let Some(position) =
+                        position((e.event.x, e.event.y), origin, e.size(e.event.id)?)
+                {
+                    press.game.borrow_mut().input(Input::Motion {
+                        position,
+                        delta: Vec2::ZERO,
+                    });
+                }
                 press
                     .game
                     .borrow_mut()

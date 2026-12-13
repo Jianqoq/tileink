@@ -10,6 +10,13 @@ pub(super) fn build(
     [w, h]: [u32; 2],
     mode: AntiAliasing,
 ) -> Result<ShaderPipeline, Box<dyn std::error::Error>> {
+    build_with_warp([w, h], mode, false)
+}
+pub(super) fn build_with_warp(
+    [w, h]: [u32; 2],
+    mode: AntiAliasing,
+    warp: bool,
+) -> Result<ShaderPipeline, Box<dyn std::error::Error>> {
     let common = include_str!("../../../shaders/reconstruct.hlsli")
         .replace(
             "/* SMAA */",
@@ -84,7 +91,11 @@ pub(super) fn build(
         }
         AntiAliasing::Taa => {
             resources.extend([R::Texture(F::Rgba8Unorm); 5]);
-            resources.extend([R::Buffer, R::Texture(F::Rgba8Unorm)]);
+            resources.extend([
+                R::Buffer,
+                R::Texture(F::Rgba8Unorm),
+                R::Texture(if warp { F::Rgba16Float } else { F::Rgba8Unorm }),
+            ]);
             pass(
                 "temporal",
                 &[
@@ -96,6 +107,7 @@ pub(super) fn build(
                     (6, "prior_objects", B::Texture),
                     (7, "transforms", B::ReadBuffer),
                     (8, "temporal_out", write),
+                    (9, "pose_delta", B::Texture),
                 ],
             )?;
         }

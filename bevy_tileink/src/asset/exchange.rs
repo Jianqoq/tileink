@@ -56,6 +56,7 @@ pub fn stl(name: String, bytes: &[u8]) -> Result<Model> {
         nodes: vec![node(name.clone(), 0)],
         name,
         primitives: vec![super::Primitive {
+            bind: None,
             attributes: vec![super::Attributes::default(); vertices.len()],
             variants: vec![],
             colors: vec![],
@@ -68,6 +69,7 @@ pub fn stl(name: String, bytes: &[u8]) -> Result<Model> {
         variants: vec![],
         images: Vec::new(),
         warnings: vec![],
+        rigs: vec![],
     })
 }
 
@@ -182,5 +184,6 @@ pub fn obj(name: String, bytes: &[u8], root: &Path) -> Result<Model> {
         material_names,
         variants: vec![],
         warnings: vec![],
+        rigs: vec![],
     })
 }

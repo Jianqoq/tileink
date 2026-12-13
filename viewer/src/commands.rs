@@ -121,6 +121,7 @@ impl Panel {
         }
     }
     pub fn hierarchy_tools(&self, bar: &DynChildrenHandle) -> Result<()> {
+        self.button(bar, "Add", true, Self::create_menu)?;
         for (name, remove) in [("Duplicate", false), ("Delete", true)] {
             self.button(bar, name, false, move |p| {
                 let result = if remove {
@@ -142,7 +143,7 @@ impl Panel {
         let path = if import {
             dialog
                 .set_title("Add model to this scene")
-                .add_filter("Model", &["glb", "gltf", "obj", "stl"])
+                .add_filter("Model", &["glb", "gltf", "obj", "stl", "tkprefab"])
                 .pick_file()
         } else {
             dialog
@@ -161,6 +162,17 @@ impl Panel {
         self.open_path(path, import)
     }
     pub fn open_path(&self, path: std::path::PathBuf, import: bool) -> Result<()> {
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("tkprefab"))
+        {
+            let result = self.studio.borrow_mut().instantiate_prefab(&path);
+            if let Err(e) = result {
+                self.status.set(e.to_string());
+                return Ok(());
+            }
+            return self.rebuild();
+        }
         let tx = self
             .sender
             .get()

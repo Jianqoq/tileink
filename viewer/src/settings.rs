@@ -330,6 +330,9 @@ impl Panel {
         crate::chrome::accent(&self.theme, s.values.get().accent);
         s.open.set(opening);
         s.workspace.set(!opening);
+        if !opening {
+            self.try_compile()?;
+        }
         if opening {
             s.feedback.set(String::new());
             self.settings_page()

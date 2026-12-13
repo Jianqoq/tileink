@@ -1,5 +1,8 @@
 mod browser;
 mod chrome;
+mod console;
+mod dock;
+mod iteration;
 mod project;
 use tileink_runtime::project::{GameProject, Project};
 mod commands;
@@ -35,8 +38,8 @@ use tileink_runtime::{editor::Loaded, studio::Studio};
 
 #[component(hierarchy:root {
     header
-    body {left {scene_head {scene_title history} hierarchy_tools tree divider asset_title assets} stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}}} right {inspect_title tabs inspector}}
-    build_panel {build_actions build_output}
+    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}}} left {scene_head {scene_title history} hierarchy_tools tree divider asset_title assets} right {inspect_title tabs inspector}}
+    build_panel {build_actions build_output command_input}
     footer {output status}
     settings_page
 })]
@@ -106,6 +109,8 @@ struct Viewer {
     #[child]
     build_output: Text,
     #[child]
+    command_input: gfx_ui_shadcn::input::Input,
+    #[child]
     footer: Rect,
     #[child]
     output: Text,
@@ -120,6 +125,7 @@ impl WidgetInit for Viewer {
         let Launch {
             project,
             mut studio,
+            typed,
         } = launch;
         for arg in std::env::args_os().skip(1) {
             if let Some(file) = arg.to_string_lossy().strip_prefix("--import=") {
@@ -129,11 +135,15 @@ impl WidgetInit for Viewer {
         let settings = Rc::new(settings::Settings::new(&self.settings_page));
         chrome::accent(&theme, settings.values.get().accent);
         let panel = Panel {
+            dock: Default::default(),
             views: Rc::new(views::Views::new(
                 self.scene_bar.handle(),
                 self.game_bar.handle(),
             )),
             browser: Rc::new(browser::Browser::new(self.view.id())),
+            iteration: Rc::new(iteration::Iteration::new(
+                project.as_ref().filter(|_| typed),
+            )),
             project: Rc::new(RefCell::new(project)),
             build: Rc::new(project::Build::default()),
             settings,
@@ -147,6 +157,8 @@ impl WidgetInit for Viewer {
             status: State::new("Ready".to_owned()),
             file: State::new(String::new()),
             tree: self.tree.handle(),
+            tree_rows: Default::default(),
+            tree_root: self.scene_head.id(),
             inspector: self.inspector.handle(),
             heading: State::new(String::new()),
             tabs: self.tabs.handle(),
@@ -183,9 +195,17 @@ impl WidgetInit for Viewer {
             .flex_grow(1.)
             .min_height(px(0.))
             .gap(px(1.));
-        for (side, width) in [(&mut self.left, 240.), (&mut self.right, 348.)] {
+        panel.dock.bind(
+            ctx,
+            &mut self.body,
+            &mut self.stage,
+            [
+                (&mut self.left, &mut self.scene_title),
+                (&mut self.right, &mut self.inspect_title),
+            ],
+        );
+        for side in [&mut self.left, &mut self.right] {
             side.visible(&panel.transport.editing)
-                .width(px(width))
                 .flex_shrink(0.)
                 .flex_direction(flex_column())
                 .pad(px(13.))
@@ -194,6 +214,7 @@ impl WidgetInit for Viewer {
                 .clip_children(true);
         }
         self.scene_title
+            .automation_id("hierarchy-drag")
             .text("Hierarchy".to_owned())
             .font_size(14.)
             .weight(gfx_ui::text::TextWeight::MEDIUM)
@@ -294,12 +315,14 @@ impl WidgetInit for Viewer {
         let mounted = panel.clone();
         self.view.on_mounted(ctx, move |e| {
             let _ = mounted.sender.set(e.sender().clone());
+            console::capture(e.sender().clone());
             mounted.watch_assets();
+            mounted.watch_code()?;
             Ok(())
         });
         self.build_panel
             .visible(&panel.build.open)
-            .height(px(150.))
+            .height(px(204.))
             .flex_shrink(0.)
             .flex_direction(flex_column())
             .pad(px(8.))
@@ -312,13 +335,17 @@ impl WidgetInit for Viewer {
             .gap(px(6.));
         panel.build_actions(&self.build_actions.handle())?;
         self.build_output
-            .text(&panel.build.tail)
+            .text(&panel.build.console.tail)
             .font_size(12.)
             .line_height(17.)
             .family(FONT_FAMILY)
             .color(t.foreground)
             .automation_id("build-log");
+        self.build_output
+            .semantics_handle()
+            .set_name(&panel.build.console.tail);
         self.build_output.selectable(ctx)?;
+        panel.bind_terminal(ctx, &mut self.command_input)?;
         self.footer
             .visible(&panel.settings.workspace)
             .flex_direction(flex_row())
@@ -349,6 +376,7 @@ impl WidgetInit for Viewer {
     }
 }
 struct Launch {
+    typed: bool,
     project: Option<Project>,
     studio: Studio,
 }
@@ -387,15 +415,38 @@ fn native_text_uses_physical_pixel_alignment() {
 }
 /// Entry point used by the generated, project-specific editor binary.
 pub fn run_project<G: GameProject>(project: Project) -> Result<()> {
-    let studio = project.load::<G>()?.activate();
+    #[cfg(windows)]
+    if iteration::launch::bootstrap(&project.root)? {
+        return Ok(());
+    }
+    let studio = if let Some(path) = iteration::resume_path() {
+        Studio::resume(&path, Project::catalog::<G>()?)?
+    } else {
+        project.load::<G>()?.activate()
+    };
     launch(Launch {
         studio,
         project: Some(project),
+        typed: true,
     })
 }
 
 pub fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--export-game")
+    {
+        let root = args
+            .nth(1)
+            .ok_or_else(|| anyhow::anyhow!("expected project"))?;
+        let path = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("expected output directory"))?;
+        let exe = project::export(&Project::open(root)?, std::path::Path::new(&path), None)?;
+        println!("Exported {}", exe.display());
+        return Ok(());
+    }
     let path = args.find(|v| !v.to_string_lossy().starts_with("--"));
     if std::env::args_os().any(|v| v == "--new-project") {
         Project::create(path.ok_or_else(|| anyhow::anyhow!("specify a new project directory"))?)?;
@@ -412,7 +463,11 @@ pub fn run() -> Result<()> {
         Some(file) => Loaded::open(file)?.activate(),
         None => Studio::default(),
     };
-    launch(Launch { project, studio })
+    launch(Launch {
+        project,
+        studio,
+        typed: false,
+    })
 }
 fn launch(start: Launch) -> Result<()> {
     let mut window = Window::new(desktop_window()).load_fonts(&[FONT_INTER]);
@@ -428,6 +483,20 @@ fn launch(start: Launch) -> Result<()> {
         .on_close_requested(|app, _| Ok(app.may_close()))
         .on_message(|_: title::Close, app, _| {
             if app.may_close() {
+                app.window.close();
+            }
+            Ok(())
+        })
+        .on_message(|msg: console::Event, app, _| {
+            if let Some(p) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref()) {
+                p.console_event(msg);
+            }
+            Ok(())
+        })
+        .on_message(|msg: iteration::Event, app, _| {
+            if let Some(p) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref())
+                && p.iterate(msg)?
+            {
                 app.window.close();
             }
             Ok(())

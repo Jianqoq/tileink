@@ -19,6 +19,64 @@ fn context() -> Result<NativeContext, NativeError> {
     )
 }
 #[test]
+fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> {
+    use deform::*;
+    let ctx = context()?;
+    let v = Vertex {
+        position: [0.25, 0., 0.],
+        normal: [0., 1., 0.],
+        uv: [0.; 2],
+    };
+    let influence = Influence {
+        joints: [0, 1, 0, 0],
+        weights: [0.25, 0.75, 0., 0.],
+    };
+    let delta = MorphDelta {
+        position: [1., 0., 0.],
+        ..Default::default()
+    };
+    let (d, upload) = Deformer::upload(
+        &ctx,
+        &[v; 257],
+        &[pbr::Attributes::default(); 257],
+        &[influence; 257],
+        &[delta; 257],
+    )?;
+    upload.wait()?;
+    let stream = d.stream()?;
+    let mut pose = Pose {
+        weights: vec![0.5],
+        joints: vec![Mat4::IDENTITY],
+    };
+    assert!(d.evaluate(&pose, &stream).is_err());
+    pose.joints
+        .push(Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2));
+    for value in [0.5, -0.25, 1.] {
+        pose.weights[0] = value;
+        let submission = d.evaluate(&pose, &stream)?;
+        let mut read = ComputeBatch::new();
+        let id = read
+            .import_texture(&stream.image)
+            .map_err(NativeError::Recording)?;
+        read.readback(id).map_err(NativeError::Recording)?;
+        let data = ctx.submit_compute(&read)?.readback()?;
+        submission.wait()?;
+        let reference = Vec3::new(0.25, 0.75, 0.) * (0.25 + value);
+        for i in [0, 255, 256] {
+            let at = i * 48;
+            let p = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(
+                &data[0][at..at + 12],
+            ));
+            assert!(reference.abs_diff_eq(p, 1e-5), "{reference:?} vs {p:?}");
+            let n = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(
+                &data[0][at + 16..at + 28],
+            ));
+            assert!(Vec3::new(-0.75, 0.25, 0.).normalize().abs_diff_eq(n, 1e-5));
+        }
+    }
+    ctx.check_validation()
+}
+#[test]
 fn smaa_resize_retires_every_lookup_upload() -> Result<(), NativeError> {
     let ctx = context()?;
     let mut renderer = Renderer3D::new(&ctx);

@@ -2,6 +2,9 @@
 pub mod asset;
 pub mod camera;
 mod frame;
+pub mod native;
+pub use native::{Surface3d, SurfaceMaterial};
+pub use {bevy_asset, bevy_camera, bevy_image, bevy_light, bevy_math, bevy_mesh, bevy_shape};
 pub mod gpu;
 pub mod render;
 mod sample;
@@ -42,11 +45,14 @@ impl Plugin for TileinkPlugin {
         if !app.is_plugin_added::<TransformPlugin>() {
             app.add_plugins(TransformPlugin);
         }
-        app.init_resource::<bevy_asset::Assets<asset::SharedModel>>()
+        native::init(app);
+        app.init_resource::<WindowScene>()
+            .init_resource::<bevy_asset::Assets<asset::SharedModel>>()
             .init_resource::<RenderFrame>()
             .add_systems(
                 PostUpdate,
-                frame::extract
+                (frame::extract, native::extract)
+                    .chain()
                     .in_set(ExtractTileink)
                     .after(TransformSystems::Propagate),
             );

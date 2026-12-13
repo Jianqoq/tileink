@@ -1,6 +1,7 @@
 //! A project names a start scene and an asset root. Opening it is data-only.
 //! Trusted Rust code is linked into two ordinary Cargo binaries, never loaded
 //! into an already running Bevy World across an unstable Rust ABI.
+mod package;
 mod template;
 use crate::editor::{Components, Loaded};
 use anyhow::{Context, Result, ensure};
@@ -104,13 +105,16 @@ impl Project {
         Self::open(path)
     }
 
-    pub fn load<G: GameProject>(&self) -> Result<Loaded> {
+    pub fn catalog<G: GameProject>() -> Result<Components> {
         let mut catalog = Components::editor();
         G::register(&mut catalog)?;
         catalog.install = Some(|app: &mut App| {
             app.add_plugins(G::default());
         });
-        Loaded::open_with(&self.scene, catalog)
+        Ok(catalog)
+    }
+    pub fn load<G: GameProject>(&self) -> Result<Loaded> {
+        Loaded::open_with(&self.scene, Self::catalog::<G>()?)
     }
 
     #[cfg(feature = "desktop")]

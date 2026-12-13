@@ -25,7 +25,6 @@ pub struct Playback {
 struct Session {
     app: App,
     renderer: GameRenderer,
-    observer: GameRenderer,
     paused: bool,
     input: crate::input::PreviewInput,
 }
@@ -48,14 +47,22 @@ impl Playback {
         }
         let mut app = studio.game_app();
         configure(&mut app);
+        app.insert_resource(crate::input::Capture(true))
+            .add_systems(
+                bevy_app::PreUpdate,
+                crate::input::gate_controllers.after(bevy_input::InputSystems),
+            );
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.finish();
         app.cleanup();
         app.update();
         self.live = Some(Session {
             app,
-            renderer: GameRenderer::default(),
-            observer: GameRenderer::default(),
+            renderer: studio
+                .gpu
+                .as_ref()
+                .map(|g| GameRenderer::from_view(&studio.model, g))
+                .unwrap_or_default(),
             paused: false,
             input: Default::default(),
         });
@@ -76,6 +83,8 @@ impl Playback {
         }
         if value {
             s.input.blur(s.app.world_mut());
+        } else {
+            s.input.push(crate::input::Input::Focus, s.app.world_mut());
         }
         s.paused = value;
         true
@@ -88,6 +97,19 @@ impl Playback {
         self.tick(TimeUpdateStrategy::ManualDuration(
             dt.min(Duration::from_millis(100)),
         ))
+    }
+    /// Scrub the paused game without advancing the fixed game clock.
+    pub fn seek_animation(&mut self, next: bool, delta: f32) -> bool {
+        if !delta.is_finite() {
+            return false;
+        }
+        let Some(s) = self.live.as_mut().filter(|s| s.paused) else {
+            return false;
+        };
+        if !crate::animation::seek(s.app.world_mut(), next, delta) {
+            return false;
+        }
+        self.tick(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
     }
     pub fn step(&mut self) -> bool {
         self.mode() == Mode::Paused && self.tick(TimeUpdateStrategy::FixedTimesteps(1))
@@ -157,9 +179,9 @@ impl Playback {
         let input = GameInput::from_world(s.app.world())
             .ok_or_else(|| NativeError::Recording("no active game model".into()))?;
         let image = s
-            .observer
+            .renderer
             .draw_view(ctx, size, input, Some((camera, settings)))?;
-        Ok((image, s.observer.stats().to_owned()))
+        Ok((image, s.renderer.observer_stats().to_owned()))
     }
     pub fn draw(
         &mut self,

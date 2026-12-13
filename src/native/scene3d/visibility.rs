@@ -73,6 +73,8 @@ impl Bounds {
 /// Supply an upper bound on the deviation from the original in mesh units.
 pub struct LodChain<'a> {
     pub(super) original: &'a Mesh,
+    pub(super) previous: Option<&'a super::deform::Stream>,
+    pub(super) stream: Option<&'a super::deform::Stream>,
     levels: Vec<(&'a Mesh, f32)>,
     bounds: Bounds,
 }
@@ -81,11 +83,36 @@ impl<'a> LodChain<'a> {
     pub const fn new(original: &'a Mesh) -> Self {
         Self {
             original,
+            previous: None,
+            stream: None,
             levels: Vec::new(),
             bounds: original.bounds,
         }
     }
 
+    /// Bind the same GPU pose to every PBR stage. Rest-pose bounds and LOD
+    /// errors do not describe moving joints, so keep full detail for this draw.
+    /// # Errors
+    /// The stream must match the mesh's vertex count and device.
+    pub fn with_stream(
+        mut self,
+        stream: &'a super::deform::Stream,
+        previous: Option<&'a super::deform::Stream>,
+    ) -> Result<Self, NativeError> {
+        if self.original.vertices != stream.count
+            || !self.original.context.shares_device(&stream.image.context)
+        {
+            return Err(invalid("incompatible deformation stream"));
+        }
+        if previous.is_some_and(|p| {
+            p.count != stream.count || !self.original.context.shares_device(&p.image.context)
+        }) {
+            return Err(invalid("incompatible prior pose"));
+        }
+        self.stream = Some(stream);
+        self.previous = previous;
+        Ok(self)
+    }
     /// # Errors
     /// Meshes must share a device. Each level reduces the triangle count and
     /// has a strictly larger, finite object-space error bound.
@@ -117,6 +144,9 @@ impl<'a> LodChain<'a> {
         size: [u32; 2],
         tolerance: f32,
     ) -> Option<&'a Mesh> {
+        if self.stream.is_some() {
+            return Some(self.original);
+        }
         let visible = self.bounds.projected_scale(camera * model, size);
         let caster = shadow.and_then(|m| self.bounds.projected_scale(m * model, size));
         let scale = match (visible, caster) {

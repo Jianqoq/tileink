@@ -13,6 +13,7 @@ IMAGE history_map : register(t3);
 IMAGE prior_depth : register(t4);
 IMAGE object_map : register(t5);
 IMAGE prior_objects : register(t6);
+IMAGE pose_delta : register(t9);
 MOTION_TABLE transforms : register(t7);
 IMAGE edge_map : register(t2);
 IMAGE lookup_map : register(t3);
@@ -57,5 +58,5 @@ ENTRY(blend_neighbors) {
 }
 ENTRY(temporal) {
     BOUNDS;
-    temporal_out[p]=temporal_sample(int2(p),params,current_map,depth_map,history_map,prior_depth,object_map,prior_objects,transforms);
+    temporal_out[p]=temporal_sample(int2(p),params,current_map,depth_map,history_map,prior_depth,object_map,prior_objects,transforms,pose_delta);
 }

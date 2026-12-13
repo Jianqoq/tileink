@@ -19,7 +19,9 @@ use tileink::scene3d::pbr::EnvironmentMap;
 struct Project {
     version: u32,
     #[serde(default)]
-    imports: Vec<PathBuf>,
+    imports: Vec<super::Source>,
+    #[serde(default)]
+    blank: bool,
     model: Option<PathBuf>,
     source_nodes: Vec<(String, Option<usize>)>,
     material_names: Vec<String>,
@@ -32,6 +34,7 @@ pub struct Loaded {
     model: Model,
     path: Option<PathBuf>,
     source: Option<PathBuf>,
+    blank: bool,
     snapshot: Option<Snapshot>,
     environment: Option<EnvironmentMap>,
 }
@@ -42,6 +45,7 @@ fn is_project(path: &Path) -> bool {
 impl Snapshot {
     fn validate(&self, model: &Model, catalog: &super::Components) -> Result<()> {
         scene::validate(&self.nodes, model)?;
+        super::prefab::validate_links(&self.prefabs, &self.nodes)?;
         for n in &self.nodes {
             catalog.validate(&n.components)?;
         }
@@ -104,6 +108,7 @@ impl Loaded {
                 imports: Vec::new(),
                 model: Model::load(&path)?,
                 source: Some(path),
+                blank: false,
                 path: None,
                 snapshot: None,
                 environment: None,
@@ -124,19 +129,24 @@ impl Loaded {
             .model
             .map(|file| root.join(file).canonicalize())
             .transpose()?;
+        ensure!(
+            !project.blank || source.is_none(),
+            "conflicting scene roots"
+        );
         let mut model = match source.as_ref() {
+            None if project.blank => super::creation::blank_model(),
             Some(file) => Model::load(file)?,
             None => bevy_tileink::sample(),
         };
         let mut imports = Vec::new();
         let mut seen = std::collections::HashSet::new();
         if let Some(path) = &source {
-            seen.insert(path.clone());
+            seen.insert(super::Source::File(path.clone()));
         }
         for file in project.imports {
-            let path = root.join(file).canonicalize()?;
+            let path = file.map_path(|p| Ok(root.join(p).canonicalize()?))?;
             ensure!(seen.insert(path.clone()), "duplicate source in project");
-            imports.push(model.mount(super::Import::read(path)?)?);
+            imports.push(model.mount(path.read()?)?);
         }
         ensure!(
             model.material_names == project.material_names
@@ -147,6 +157,9 @@ impl Loaded {
                     .eq(project.source_nodes.iter().map(|(n, p)| (n, *p))),
             "source hierarchy or material list changed, reopen the model to reimport"
         );
+        for link in &mut project.scene.prefabs {
+            link.file = root.join(&link.file).canonicalize()?;
+        }
         project.scene.validate(&model, &catalog)?;
         let environment = if let Some(file) = &mut project.scene.panorama {
             *file = root.join(&*file);
@@ -161,6 +174,7 @@ impl Loaded {
             model,
             path: Some(path),
             source,
+            blank: project.blank,
             snapshot: Some(project.scene),
             environment,
         })
@@ -170,7 +184,14 @@ impl Loaded {
         studio.document_at = self.started;
         studio.path = self.path;
         studio.imports = self.imports;
-        studio.source = self.source.map_or(Origin::Builtin, Origin::File);
+        studio.source = self.source.map_or(
+            if self.blank {
+                Origin::Blank
+            } else {
+                Origin::Builtin
+            },
+            Origin::File,
+        );
         if let Some(snapshot) = self.snapshot {
             studio.restore(snapshot);
             studio.environment_map = self.environment.map(Rc::new);
@@ -182,7 +203,14 @@ impl Loaded {
 impl Studio {
     /// Save an editor document without modifying its referenced model or HDRI.
     pub fn save_scene(&mut self, path: impl AsRef<Path>) -> Result<()> {
-        let path = path.as_ref();
+        let path = self.write_scene(path.as_ref())?;
+        self.document_at = std::time::Instant::now();
+        self.path = Some(path);
+        self.history.saved = self.history.revision;
+        self.history.last = None;
+        Ok(())
+    }
+    fn write_scene(&self, path: &Path) -> Result<PathBuf> {
         ensure!(is_project(path), "choose a .tkscene file");
         let root = std::path::absolute(path)?
             .parent()
@@ -201,7 +229,7 @@ impl Studio {
             Ok(pathdiff::diff_paths(&path, &root).unwrap_or(path))
         };
         let model = match &self.source {
-            Origin::Builtin => None,
+            Origin::Builtin | Origin::Blank => None,
             Origin::File(file) => Some(relative(file)?),
             Origin::Runtime => {
                 anyhow::bail!("open the source model from disk before saving a scene")
@@ -209,13 +237,17 @@ impl Studio {
         };
         let mut scene = self.snapshot();
         scene.validate(&self.model, self.scene.catalog())?;
+        for link in &mut scene.prefabs {
+            link.file = relative(&link.file)?;
+        }
         scene.panorama = scene.panorama.as_ref().map(relative).transpose()?;
         let document = Project {
             version: 2,
+            blank: matches!(self.source, Origin::Blank),
             imports: self
                 .imports
                 .iter()
-                .map(|i| relative(&i.path))
+                .map(|i| i.path.map_path(relative))
                 .collect::<Result<_>>()?,
             model,
             scene,
@@ -236,10 +268,42 @@ impl Studio {
         );
         temp.as_file().sync_all()?;
         temp.persist(&path)?;
-        self.document_at = std::time::Instant::now();
-        self.path = Some(path.canonicalize().unwrap_or(path));
-        self.history.saved = self.history.revision;
-        self.history.last = None;
+        Ok(path.canonicalize().unwrap_or(path))
+    }
+
+    /// Capture a restart without turning unsaved edits into a user save.
+    pub fn checkpoint(&self, dir: &Path) -> Result<()> {
+        self.write_scene(&dir.join("resume.tkscene"))?;
+        let session = Session {
+            path: self.path.clone(),
+            dirty: self.dirty(),
+            camera: self.camera,
+            size: self.size,
+        };
+        std::fs::write(dir.join("session.json"), serde_json::to_vec(&session)?)?;
         Ok(())
     }
+    pub fn resume(dir: &Path, catalog: super::Components) -> Result<Self> {
+        let session: Session =
+            serde_json::from_reader(std::fs::File::open(dir.join("session.json"))?)?;
+        let mut s = Loaded::open_with(dir.join("resume.tkscene"), catalog)?.activate();
+        s.path = session.path;
+        s.camera = session.camera;
+        s.size = session.size;
+        if session.dirty {
+            s.history.revision = 1;
+            s.history.next = 1
+        }
+        Ok(s)
+    }
+    pub fn revision(&self) -> u64 {
+        self.history.revision
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Session {
+    path: Option<PathBuf>,
+    dirty: bool,
+    camera: crate::camera::Orbit,
+    size: [u32; 2],
 }

@@ -108,6 +108,8 @@ impl Spatial {
 struct History {
     color: NativeTexture,
     depth: NativeTexture,
+    warp: Option<NativeTexture>,
+    warp_pipeline: Option<ShaderPipeline>,
     objects: NativeTexture,
     prior_objects: NativeTexture,
     motion: motion::Motion,
@@ -188,6 +190,8 @@ impl Post {
                     Some(History {
                         color: new()?,
                         depth: new()?,
+                        warp: None,
+                        warp_pipeline: None,
                         objects: new()?,
                         prior_objects: new()?,
                         motion: motion::Motion::default(),
@@ -214,6 +218,9 @@ impl Post {
             1. / 3.,
             7. / 3.,
         ][i] / 6.;
+        if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
+            h.warp = None;
+        }
         self.camera = camera;
         self.jitter = [x, -y, 0., 0.];
         Ok(Mat4::from_translation(Vec3::new(
@@ -221,6 +228,20 @@ impl Post {
             2. * y / size[1] as f32,
             0.,
         )) * camera)
+    }
+    pub(super) fn set_warp(&mut self, map: Option<NativeTexture>) -> Result<(), NativeError> {
+        if let Some(s) = self.storage.as_mut()
+            && let Some(hist) = &mut s.history
+        {
+            if map.is_some() && hist.warp_pipeline.is_none() {
+                hist.warp_pipeline = Some(
+                    pipeline::build_with_warp(s.size, self.mode, true)
+                        .map_err(|e| invalid(&e.to_string()))?,
+                );
+            }
+            hist.warp = map;
+        }
+        Ok(())
     }
     pub(super) fn prepare_motion(
         &mut self,
@@ -247,7 +268,16 @@ impl Post {
         };
         let [w, h] = s.size;
         let params = Params {
-            jitter: self.jitter,
+            jitter: [
+                self.jitter[0],
+                self.jitter[1],
+                if s.history.as_ref().is_some_and(|h| h.warp.is_some()) {
+                    1.
+                } else {
+                    0.
+                },
+                0.,
+            ],
             extent: [
                 w,
                 h,
@@ -263,10 +293,20 @@ impl Post {
             let objects = batch.import_texture(&hist.objects)?;
             let prior_ids = batch.import_texture(&hist.prior_objects)?;
             let motion = batch.buffer(bytemuck::cast_slice(&hist.motion.table).to_vec())?;
+            let (pipeline, warp) = if let Some(tex) = &hist.warp {
+                (
+                    hist.warp_pipeline
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing motion pipeline"))?,
+                    batch.import_texture(tex)?,
+                )
+            } else {
+                (&s.pipeline, objects)
+            };
             batch.record(
-                &s.pipeline,
+                pipeline,
                 &[
-                    config, color, depth, prior, prior_z, objects, prior_ids, motion, out,
+                    config, color, depth, prior, prior_z, objects, prior_ids, motion, out, warp,
                 ],
             )?;
             for (from, to) in [(out, prior), (depth, prior_z), (objects, prior_ids)] {

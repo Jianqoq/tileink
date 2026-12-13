@@ -199,8 +199,12 @@ pub(super) fn record<'a>(
         // SAFETY: Each mesh run consumes a contiguous range of the instance
         // upload. The command buffer retains both vertex streams.
         unsafe {
-            for (slot, id) in pass.textures(run.texture).enumerate() {
-                encoder.setFragmentTexture_atIndex(Some(texture(id.index())), slot);
+            for (slot, id) in pass.textures(&run).enumerate() {
+                if slot >= 7 {
+                    encoder.setVertexTexture_atIndex(Some(texture(id.index())), slot - 7);
+                } else {
+                    encoder.setFragmentTexture_atIndex(Some(texture(id.index())), slot);
+                }
             }
             if pass.lighting.is_some() {
                 encoder.setFrontFacingWinding(MTLWinding::CounterClockwise);

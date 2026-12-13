@@ -32,6 +32,7 @@ pub struct Studio {
     pub(crate) bounds_world: Vec<Mat4>,
     floor: f32,
     pub(crate) gpu: Option<Gpu>,
+    pub(crate) prefabs: Vec<crate::editor::Link>,
     pub(crate) imports: Vec<crate::editor::Mount>,
 }
 impl Default for Studio {
@@ -143,6 +144,7 @@ impl Studio {
             bounds_world: Vec::new(),
             floor: 0.,
             gpu: None,
+            prefabs: vec![],
             imports: Vec::new(),
         }
     }

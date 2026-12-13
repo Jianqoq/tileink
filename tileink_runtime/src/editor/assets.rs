@@ -1,6 +1,6 @@
 //! A document has one atlas and material table. Rebase every source-local
 //! reference once when mounting a file. Repeated placements share those entries.
-use super::{Origin, SceneObject};
+use super::{Origin, SceneObject, Source};
 use crate::{
     asset::{Model, Node},
     studio::Studio,
@@ -8,33 +8,34 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use bevy_transform::components::Transform;
 use glam::{Mat4, Vec3};
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-};
+use std::{ops::Range, path::Path};
 
 pub struct Import {
-    path: PathBuf,
-    model: Model,
+    pub(super) path: Source,
+    pub(super) model: Model,
 }
 impl Import {
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().canonicalize()?;
         let model = Model::load(&path)?;
-        Ok(Self { path, model })
+        Ok(Self {
+            path: Source::File(path),
+            model,
+        })
     }
 }
 /// The starting indices also delimit the suffix to move to the redo stack.
 /// No decoded texture data is cloned when undoing an import.
 pub(crate) struct Mount {
-    pub(super) path: PathBuf,
+    pub(super) path: Source,
     name: String,
-    nodes: usize,
-    primitives: usize,
+    pub(super) nodes: usize,
+    pub(super) primitives: usize,
     pub(super) materials: usize,
-    images: usize,
+    pub(super) images: usize,
     variants: usize,
     warnings: usize,
+    rigs: usize,
 }
 pub(super) struct Detached {
     mount: Mount,
@@ -69,7 +70,11 @@ impl MountModel for Model {
             images: self.images.len(),
             variants: self.variants.len(),
             warnings: self.warnings.len(),
+            rigs: self.rigs.len(),
         };
+        for rig in &mut part.rigs {
+            rig.offset += mount.nodes + 1;
+        }
         for mat in &mut part.materials {
             for map in mat.maps.iter_mut().flatten() {
                 map.image += mount.images;
@@ -92,7 +97,11 @@ impl MountModel for Model {
             name: part.name.clone(),
             parent: None,
             local: Mat4::IDENTITY,
-            primitives: 0..0,
+            primitives: if matches!(mount.path, Source::Builtin { .. }) {
+                mount.primitives..mount.primitives + part.primitives.len()
+            } else {
+                0..0
+            },
         });
         self.append(part);
         Ok(mount)
@@ -105,6 +114,7 @@ impl MountModel for Model {
         self.material_names.extend(part.material_names);
         self.variants.extend(part.variants);
         self.warnings.extend(part.warnings);
+        self.rigs.extend(part.rigs);
     }
     fn detach(&mut self, mount: Mount) -> Detached {
         let data = Model {
@@ -116,6 +126,7 @@ impl MountModel for Model {
             images: self.images.split_off(mount.images),
             variants: self.variants.split_off(mount.variants),
             warnings: self.warnings.split_off(mount.warnings),
+            rigs: self.rigs.split_off(mount.rigs),
         };
         Detached {
             data,
@@ -139,7 +150,7 @@ impl Studio {
         let source = self.scene.object(i).source;
         self.imports.partition_point(|mount| mount.nodes <= source)
     }
-    fn asset_nodes(&self, id: usize) -> Range<usize> {
+    pub(super) fn asset_nodes(&self, id: usize) -> Range<usize> {
         let start = if id == 0 {
             0
         } else {
@@ -169,7 +180,7 @@ impl Studio {
         (count, triangles)
     }
     pub fn import(&mut self, import: Import) -> Result<()> {
-        if matches!(&self.source,Origin::File(path) if path==&import.path) {
+        if matches!(&self.source,Origin::File(path) if Some(path)==import.path.file()) {
             return self.place_asset(0);
         }
         if let Some(i) = self.imports.iter().position(|m| m.path == import.path) {
@@ -198,7 +209,6 @@ impl Studio {
                 .iter()
                 .map(super::Factors::from),
         );
-        self.preview = None;
         self.imports.push(mount);
         self.place(sources, ids);
         self.record_structure(old);
@@ -207,6 +217,11 @@ impl Studio {
     }
     pub fn place_asset(&mut self, id: usize) -> Result<()> {
         ensure!(id < self.asset_count(), "missing asset");
+        if id > 0
+            && let Source::Builtin { primitive } = self.imports[id - 1].path
+        {
+            return self.create(primitive, None);
+        }
         let sources = self.asset_nodes(id);
         let first = self.next_ids(sources.len())?;
         let old = self.entry();
@@ -215,7 +230,7 @@ impl Studio {
         self.focus(false);
         Ok(())
     }
-    fn next_ids(&self, count: usize) -> Result<u32> {
+    pub(super) fn next_ids(&self, count: usize) -> Result<u32> {
         ensure!(
             count > 0 && self.scene.len() + count <= 100_000,
             "scene entity limit reached"
@@ -252,11 +267,15 @@ impl Studio {
         }
         self.scene.update();
         self.update_bounds(&self.world());
-        let offset = Vec3::new(
-            self.bounds.0.x + self.bounds.1 * 1.05 - min.x,
-            self.grid_floor() - min.y,
-            self.bounds.0.z - (min.z + max.z) * 0.5,
-        );
+        let offset = if !min.is_finite() {
+            Vec3::ZERO
+        } else {
+            Vec3::new(
+                self.bounds.0.x + self.bounds.1 * 1.05 - min.x,
+                self.grid_floor() - min.y,
+                self.bounds.0.z - (min.z + max.z) * 0.5,
+            )
+        };
         for (k, source) in range.enumerate() {
             let n = &self.model.nodes[source];
             let mut pose = Transform::from_matrix(n.local);

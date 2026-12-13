@@ -16,6 +16,7 @@ use tileink_runtime::{
     studio::{Filter, Studio},
 };
 
+type TreeRows = Vec<(gfx_ui::ids::ElementId, Option<usize>)>;
 type OpenProject = Result<(tileink_runtime::project::Project, Loaded), String>;
 pub enum Message {
     Library(u64, tileink_runtime::library::Change),
@@ -34,9 +35,11 @@ pub enum Message {
 
 #[derive(Clone)]
 pub struct Panel {
+    pub dock: Rc<crate::dock::Workspace>,
     pub views: Rc<crate::views::Views>,
     pub browser: Rc<crate::browser::Browser>,
     pub project: Rc<RefCell<Option<tileink_runtime::project::Project>>>,
+    pub iteration: Rc<crate::iteration::Iteration>,
     pub build: Rc<crate::project::Build>,
     pub transport: Rc<crate::transport::Transport>,
     pub sender: Rc<std::cell::OnceCell<MessageSender>>,
@@ -50,6 +53,8 @@ pub struct Panel {
     pub output: State<String>,
     pub file: State<String>,
     pub tree: DynChildrenHandle,
+    pub tree_rows: Rc<RefCell<TreeRows>>,
+    pub tree_root: gfx_ui::ids::ElementId,
     pub assets: DynChildrenHandle,
     pub asset_page: Rc<Cell<usize>>,
     pub inspector: DynChildrenHandle,
@@ -74,6 +79,9 @@ impl Panel {
             Message::Library(id, change) => return self.library_changed(id, change),
             Message::Build(line, done) => {
                 self.build.append(line, done);
+                if done {
+                    self.try_compile()?;
+                }
                 return Ok(());
             }
             other => (other, None),
@@ -137,6 +145,8 @@ impl Panel {
                         return Ok(());
                     }
                     if let Some(project) = project {
+                        self.iteration.disconnect();
+                        self.build.console.disconnect();
                         *self.project.borrow_mut() = Some(project);
                     }
                     self.page.set(0);
@@ -303,10 +313,76 @@ impl Panel {
         self.navigate(|_| {});
         self.inspect()
     }
+    pub fn create_menu(&self) -> Result<()> {
+        let tree = &self.tree;
+        tree.clear()?;
+        self.caption(tree, State::new("Create entity".into()))?;
+        for kind in tileink_runtime::editor::Kind::ALL {
+            self.button(tree, kind.label(), false, move |p| {
+                let result = p.studio.borrow_mut().create(kind, None);
+                if let Err(e) = result {
+                    p.status.set(e.to_string());
+                    return Ok(());
+                }
+                p.tab.set(1);
+                p.inspector_tabs()?;
+                p.rebuild()
+            })?;
+        }
+        if self.studio.borrow().prefab_path().is_some() {
+            self.button(tree, "Apply to prefab", false, |p| {
+                let result = p.studio.borrow_mut().publish_prefab();
+                if let Err(e) = result {
+                    p.status.set(e.to_string())
+                }
+                p.rebuild()
+            })?;
+        } else {
+            self.button(tree, "Create prefab…", false, |p| {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_file_name("Entity.tkprefab")
+                    .add_filter("Prefab", &["tkprefab"]);
+                if let Some(project) = p.project.borrow().as_ref() {
+                    dialog = dialog.set_directory(&project.assets);
+                }
+                if let Some(file) = dialog.save_file() {
+                    let result = p.studio.borrow_mut().create_prefab(&file);
+                    if let Err(e) = result {
+                        p.status.set(e.to_string())
+                    }
+                }
+                p.rebuild()
+            })?;
+        }
+        self.button(tree, "Insert prefab…", false, |p| {
+            if let Some(file) = rfd::FileDialog::new()
+                .add_filter("Prefab", &["tkprefab"])
+                .pick_file()
+            {
+                p.open_path(file, true)
+            } else {
+                p.nodes()
+            }
+        })?;
+        self.button(tree, "New scene", false, |p| {
+            if p.may_discard() {
+                let catalog = p.studio.borrow().scene.catalog().clone();
+                p.request.set(p.request.get() + 1);
+                if let Err(e) = p.studio.borrow_mut().replace_scene(Studio::blank(catalog)) {
+                    p.status.set(e.to_string());
+                    return Ok(());
+                }
+                return p.rebuild();
+            }
+            p.nodes()
+        })?;
+        self.button(tree, "Back", true, Self::nodes)
+    }
     fn nodes(&self) -> Result<()> {
         let s = self.studio.borrow();
         let tree = &self.tree;
         tree.clear()?;
+        *self.tree_rows.borrow_mut() = vec![(self.tree_root, None)];
         let count = s.scene.len();
         let unit = if count == 1 { "entity" } else { "entities" };
         self.caption(tree, State::new(format!("{count} {unit}")))?;

@@ -15,6 +15,11 @@ vulkan = ["tileink_runtime/vulkan", "tileink/vulkan", "gfx_ui/vulkan", "gfx_ui_s
 metal = ["tileink_runtime/metal", "tileink/metal", "gfx_ui/metal", "gfx_ui_shadcn/metal"]
 
 [dependencies]
+notify = "8"
+portable-pty = "0.9"
+vt100 = "0.16"
+tracing = "0.1"
+tracing-subscriber = "0.3"
 tileink_runtime = {path="../tileink_runtime", default-features=false}
 tileink = { path = "..", default-features = false }
 gfx_ui = { git = "https://github.com/Jianqoq/renderer.git", rev = "bd68c421982c2ac558d03c039c7492e176870f4c", default-features = false }

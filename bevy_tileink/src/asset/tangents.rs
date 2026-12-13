@@ -53,7 +53,11 @@ impl Geometry for Corners<'_> {
     }
 }
 
-pub(super) fn generate(mesh: &mut Primitive, map: Map) -> Result<()> {
+pub(super) fn generate(
+    mesh: &mut Primitive,
+    map: Map,
+    mut origins: Option<&mut Vec<usize>>,
+) -> Result<()> {
     let mut corners = Corners {
         frames: vec![[0.; 4]; mesh.indices.len()],
         mesh,
@@ -77,6 +81,9 @@ pub(super) fn generate(mesh: &mut Primitive, map: Map) -> Result<()> {
                 .entry((*index, tangent.map(f32::to_bits)))
                 .or_insert_with(|| {
                     let id = mesh.vertices.len() as u32;
+                    if let Some(indices) = origins.as_mut() {
+                        indices.push(indices[old]);
+                    }
                     mesh.vertices.push(mesh.vertices[old]);
                     mesh.attributes.push(super::Attributes {
                         tangent,
@@ -118,7 +125,7 @@ mod tests {
             rotation: 0.,
             minification: Default::default(),
         };
-        generate(&mut p, map).unwrap();
+        generate(&mut p, map, None).unwrap();
         assert_eq!(p.vertices.len(), 6);
         assert_eq!(p.colors[0], vec![[0.3; 4]; 6]);
         assert_eq!(

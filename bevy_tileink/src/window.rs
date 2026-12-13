@@ -149,7 +149,12 @@ fn present(
     if size.contains(&0) {
         return;
     }
-    let Some(model) = inputs.assets.get(&inputs.config.model) else {
+    let Some(model) = inputs
+        .frame
+        .native_model
+        .as_ref()
+        .or_else(|| inputs.assets.get(&inputs.config.model))
+    else {
         return;
     };
     let result = (|| -> surface::Result<String> {

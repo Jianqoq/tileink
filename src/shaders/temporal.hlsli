@@ -9,7 +9,7 @@ uint object_slot(float4 v) {
     return rgb.x+256*rgb.y+65536*rgb.z;
 }
 float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE old_z,
-                       IMAGE ids,IMAGE old_ids,MOTION_TABLE table){
+                       IMAGE ids,IMAGE old_ids,MOTION_TABLE table,IMAGE pose_delta){
     int2 dims=int2(cfg.extent.xy);
     float4 c=FETCH(img,p);
     if(cfg.extent.w==0) return c;
@@ -38,6 +38,13 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     float2 here=float2(q)+0.5f-cfg.jitter.xy;
     float2 ndc=here/size*float2(2,-2)+float2(-1,1);
     float4 pos=float4(ndc,decode_depth(z),1);
+    // Interpolated clip displacement is relative to current w. Undo the
+    // jitter on its homogeneous component before applying rigid motion.
+    if(cfg.jitter.z>0.0f){
+        float4 delta=FETCH(pose_delta,q);
+        delta.xy-=cfg.jitter.xy*float2(2,-2)/size*delta.w;
+        pos+=delta;
+    }
     float4 h=COL(table,slot,0)*pos.x+COL(table,slot,1)*pos.y+COL(table,slot,2)*pos.z+COL(table,slot,3);
     if(h.w<=0.0f||h.z<0.0f||h.z>h.w) return c;
     float3 prev=h.xyz/h.w;

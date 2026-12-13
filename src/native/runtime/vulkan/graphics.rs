@@ -113,18 +113,18 @@ impl Vulkan {
                 layout: vk::PipelineLayout::null(),
                 handle: vk::Pipeline::null(),
             };
-            let mut bindings = (0..if pbr { 7 } else { 1 })
+            let mut bindings = (0..if pbr { 9 } else { 1 })
                 .map(|index| {
                     vk::DescriptorSetLayoutBinding::default()
                         .binding(index)
                         .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                         .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                        .stage_flags(vk::ShaderStageFlags::FRAGMENT | vk::ShaderStageFlags::VERTEX)
                 })
                 .collect::<Vec<_>>();
             bindings.push(
                 vk::DescriptorSetLayoutBinding::default()
-                    .binding(7)
+                    .binding(if pbr { 9 } else { 7 })
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::VERTEX),
@@ -270,7 +270,7 @@ pub(super) fn record<'a>(
         device.cmd_pipeline_barrier(
             cmd,
             vk::PipelineStageFlags::ALL_COMMANDS,
-            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::VERTEX_SHADER,
             vk::DependencyFlags::empty(),
             &[vk::MemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
@@ -291,8 +291,8 @@ pub(super) fn record<'a>(
         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, s.state.handle);
         let mut first = 0u32;
         for (run, set) in pass.runs().zip(sets) {
-            let mut descriptors = [vk::DescriptorImageInfo::default(); 7];
-            for (slot, id) in pass.textures(run.texture).enumerate() {
+            let mut descriptors = [vk::DescriptorImageInfo::default(); 9];
+            for (slot, id) in pass.textures(&run).enumerate() {
                 descriptors[slot] = vk::DescriptorImageInfo::default()
                     .image_view(image(id.index()).view)
                     .image_layout(vk::ImageLayout::GENERAL);
@@ -311,7 +311,7 @@ pub(super) fn record<'a>(
                         .image_info(binding),
                     vk::WriteDescriptorSet::default()
                         .dst_set(set)
-                        .dst_binding(7)
+                        .dst_binding(if pass.lighting.is_some() { 9 } else { 7 })
                         .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                         .buffer_info(&range),
                 ],

@@ -39,6 +39,18 @@ fn independent_cameras_and_outputs_survive_save_play_and_stop() -> anyhow::Resul
     assert_eq!(play.settings(), Some(s.game_settings()));
     Ok(())
 }
+#[test]
+fn automatic_camera_does_not_pin_a_square_projection() {
+    let s = Studio::default();
+    let mut app = s.game_app();
+    app.update();
+    assert!(
+        app.world()
+            .resource::<bevy_tileink::RenderFrame>()
+            .camera
+            .is_none()
+    );
+}
 
 #[test]
 fn reject_bad_camera_and_scale() {

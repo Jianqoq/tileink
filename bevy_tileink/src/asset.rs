@@ -1,10 +1,11 @@
 //! CPU-only static scene import. GPU allocations happen on the window's device
 //! only after the entire model validates, so a failed reload keeps the old scene.
+pub mod animation;
 mod exchange;
 mod io;
 pub use io::environment;
 mod materials;
-mod mesh;
+pub(crate) mod mesh;
 mod tangents;
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
@@ -34,7 +35,7 @@ impl std::ops::DerefMut for SharedModel {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Model {
     pub name: String,
     pub nodes: Vec<Node>,
@@ -44,9 +45,11 @@ pub struct Model {
     pub variants: Vec<String>,
     pub images: Vec<RgbaImage>,
     pub warnings: Vec<String>,
+    pub rigs: Vec<animation::Rig>,
 }
 #[derive(Clone)]
 pub struct Primitive {
+    pub bind: Option<std::sync::Arc<bevy_mesh::Mesh>>,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub material: usize,
@@ -105,10 +108,8 @@ impl Model {
                 gltf::image::Source::Uri { uri, .. } => io::image(&io::uri(root, uri)?),
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut warnings = Vec::new();
-        if g.animations().next().is_some() {
-            warnings.push("Animations use the authored static pose".into());
-        }
+        let warnings = Vec::new();
+        let mut source_indices = std::collections::HashMap::new();
         let variants = materials::variants(&json)?;
         let mut materials = Vec::new();
         let mut material_names = Vec::new();
@@ -141,10 +142,7 @@ impl Model {
                 !std::mem::replace(&mut seen[node.index()], true),
                 "cycle or duplicate node in scene"
             );
-            ensure!(
-                node.skin().is_none(),
-                "skinned meshes require a skinning pass"
-            );
+            source_indices.insert(node.index(), nodes.len());
             let local = Mat4::from_cols_array_2d(&node.transform().matrix());
             ensure!(
                 local.is_finite() && local.determinant() != 0.0,
@@ -154,9 +152,6 @@ impl Model {
                 if ranges[mesh.index()].is_none() {
                     let first = primitives.len();
                     for p in mesh.primitives() {
-                        if p.morph_targets().next().is_some() {
-                            warnings.push("Morph targets use the base shape".into());
-                        }
                         // The default row belongs to the active scene only when
                         // a primitive actually refers to the implicit material.
                         if p.material().index().is_none() && materials.len() == fallback {
@@ -194,8 +189,7 @@ impl Model {
             stack[start..].reverse();
         }
         ensure!(!primitives.is_empty(), "scene has no geometry");
-        warnings.sort();
-        warnings.dedup();
+        let rigs = animation::read(&g, &buffers, &source_indices)?;
         let model = Self {
             name,
             nodes,
@@ -205,6 +199,7 @@ impl Model {
             variants,
             images,
             warnings,
+            rigs,
         };
         ensure!(
             model.bounds(&model.world(&[]), None).is_some(),

@@ -23,6 +23,29 @@ fn down() -> Input {
     })
 }
 #[test]
+fn paused_step_neutralizes_controllers() {
+    let mut play = Playback::default();
+    let mut id = Entity::PLACEHOLDER;
+    play.play_with(&Studio::default(), |app| {
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::South);
+        pad.analog_mut().set(GamepadAxis::LeftStickX, 1.);
+        id = app.world_mut().spawn(pad).id();
+    });
+    assert!(
+        play.world()
+            .unwrap()
+            .get::<Gamepad>(id)
+            .unwrap()
+            .pressed(GamepadButton::South)
+    );
+    play.pause();
+    play.step();
+    let pad = play.world().unwrap().get::<Gamepad>(id).unwrap();
+    assert!(!pad.pressed(GamepadButton::South));
+    assert_eq!(pad.left_stick(), Vec2::ZERO);
+}
+#[test]
 fn game_input_edges_motion_and_focus_are_scoped_to_play() {
     let mut play = Playback::default();
     let frame = std::time::Duration::from_millis(17);

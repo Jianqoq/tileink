@@ -78,6 +78,13 @@ impl Panel {
             return Ok(());
         }
         match change {
+            Change::Prefab(path) => {
+                let result = self.studio.borrow_mut().sync_prefab(&path);
+                match result {
+                    Ok(()) => self.rebuild()?,
+                    Err(e) => self.status.set(format!("Prefab sync failed · {e}")),
+                }
+            }
             Change::Files(files) => {
                 self.browser.files.replace(files);
                 self.assets()?;

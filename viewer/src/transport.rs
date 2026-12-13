@@ -66,7 +66,11 @@ impl Panel {
         bar.clear()?;
         let mode = t.mode();
         t.editing.set(mode == Mode::Edit);
+        self.dock.editing(mode == Mode::Edit);
         self.layout_views()?;
+        if mode == Mode::Edit {
+            self.try_compile()?;
+        }
         self.update_mode();
         self.button(bar, "Split view", self.views.split.get_val(), |p| {
             p.views.toggle(p.transport.editing.get_val());
@@ -99,6 +103,19 @@ impl Panel {
                 p.refresh_transport()
             })?;
         } else {
+            if !self.studio.borrow().model.rigs.is_empty() {
+                for (label, next, dt) in [
+                    ("−0.1 s", false, -0.1),
+                    ("+0.1 s", false, 0.1),
+                    ("Next clip", true, 0.),
+                ] {
+                    self.button(bar, label, false, move |p| {
+                        p.transport.game.borrow_mut().seek_animation(next, dt);
+                        p.publish();
+                        Ok(())
+                    })?;
+                }
+            }
             self.button(bar, "Resume", true, |p| {
                 p.transport.game.borrow_mut().resume();
                 p.refresh_transport()
@@ -110,6 +127,7 @@ impl Panel {
         }
         self.button(bar, "Stop", false, |p| {
             p.transport.game.borrow_mut().stop();
+            tracing::info!("Play stopped");
             p.refresh_transport()
         })
     }
@@ -137,6 +155,7 @@ impl Panel {
             let s = self.studio.borrow();
             self.views.saved.set(Some((s.camera, s.settings)));
             self.transport.game.borrow_mut().play(&s);
+            tracing::info!("Play started · {}", s.model.name);
         }
         self.refresh_transport()
     }

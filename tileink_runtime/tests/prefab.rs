@@ -1,0 +1,59 @@
+use tileink_runtime::{
+    editor::{Components, Kind, Loaded},
+    studio::Studio,
+};
+#[test]
+fn prefab_merge_preserves_overrides_after_reopening() -> anyhow::Result<()> {
+    let mut s = Studio::blank(Components::editor());
+    s.create(Kind::Cube, None)?;
+    s.create(Kind::Sphere, Some(1))?;
+    s.selected = 1;
+    let d = tempfile::tempdir()?;
+    let p = d.path().join("pair.tkprefab");
+    s.create_prefab(&p)?;
+    assert!(s.create_prefab(&p).is_err());
+    s.instantiate_prefab(&p)?;
+    s.edit(None, |s| {
+        let mut pose = s.scene.pose(4);
+        pose.translation.x = 2.;
+        s.scene.set_pose(4, pose);
+    });
+    let doc = d.path().join("main.tkscene");
+    s.save_scene(&doc)?;
+    let mut s = Loaded::open(doc)?.activate();
+    s.selected = 2;
+    s.edit(None, |s| {
+        let mut pose = s.scene.pose(2);
+        pose.translation.y = 3.;
+        s.scene.set_pose(2, pose);
+        s.scene.rename(2, "Updated");
+    });
+    s.publish_prefab()?;
+    assert_eq!(s.scene.name(4), "Updated");
+    assert_eq!(s.scene.pose(4).translation.to_array(), [2., 3., 0.]);
+    assert!(s.undo());
+    assert_eq!(s.scene.name(4), "Sphere");
+    s.sync_prefab(&p)?;
+    assert_eq!(s.scene.name(4), "Updated");
+    let mut other = Studio::default();
+    other.instantiate_prefab(&p)?;
+    assert_eq!(other.asset_count(), 3);
+    assert!(other.undo());
+    assert_eq!(other.asset_count(), 1);
+    assert!(other.redo());
+    assert_eq!(other.asset_count(), 3);
+    Ok(())
+}
+#[test]
+fn invalid_template_is_atomic() -> anyhow::Result<()> {
+    let mut s = Studio::default();
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("broken.tkprefab");
+    s.create_prefab(&path)?;
+    let mut doc: serde_json::Value = serde_json::from_reader(std::fs::File::open(&path)?)?;
+    doc["nodes"][0]["source"] = 9999.into();
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    assert!(s.instantiate_prefab(&path).is_err());
+    assert_eq!(s.asset_count(), 1);
+    Ok(())
+}

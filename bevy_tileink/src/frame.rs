@@ -47,6 +47,9 @@ pub struct Instance {
 }
 #[derive(Resource, Default)]
 pub struct RenderFrame {
+    pub poses: HashMap<u32, tileink::scene3d::deform::Pose>,
+    pub native_model: Option<crate::asset::SharedModel>,
+    pub native_camera: Option<tileink::scene3d::View>,
     pub instances: Vec<Instance>,
     pub lights: Vec<Light>,
     pub camera: Option<crate::camera::Orbit>,

@@ -99,7 +99,7 @@ impl NativeSubmission {
         Ok(None)
     }
 
-    fn readback(&self) -> Result<Vec<Vec<u8>>, NativeError> {
+    pub(super) fn readback(&self) -> Result<Vec<Vec<u8>>, NativeError> {
         #[cfg(tileink_native_runtime)]
         {
             let pixels = self.receipt.as_ref().map_or_else(

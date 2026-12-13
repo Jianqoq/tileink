@@ -8,6 +8,7 @@ pub use glam::{Mat4, Vec3};
 use std::rc::Rc;
 
 mod aa;
+pub mod deform;
 #[cfg(test)]
 mod lifetime_tests;
 mod lighting;
@@ -35,6 +36,7 @@ pub struct Mesh {
     count: u32,
     bounds: visibility::Bounds,
     extended: bool,
+    vertices: usize,
 }
 fn invalid(reason: &str) -> NativeError {
     NativeError::Recording(reason.into())
@@ -87,6 +89,7 @@ impl Mesh {
             context: context.clone(),
             count: indices.len() as u32,
             bounds: visibility::Bounds::from_indexed(vertices, indices),
+            vertices: vertices.len(),
             extended: attributes.is_some(),
         })
     }
@@ -321,6 +324,8 @@ impl Renderer3D {
                 geometry: Rc::clone(&instance.mesh.geometry),
                 count: instance.mesh.count,
                 texture,
+                stream: None,
+                prior: None,
                 constants,
             });
         }

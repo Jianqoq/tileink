@@ -67,18 +67,18 @@ impl Studio {
     ) -> Result<(NativeTexture, String), NativeError> {
         self.scene.update();
         let frame = self.scene.world().resource::<bevy_tileink::RenderFrame>();
-        let camera = self.game_camera();
+        let camera = self.game_view.camera;
         let settings = self.game_settings();
-        if self
-            .preview
-            .as_ref()
-            .is_none_or(|gpu| !ctx.shares_device(&gpu.ctx))
-        {
-            self.preview = Some(Gpu::new(ctx, &self.model)?);
+        if self.gpu.as_ref().is_none_or(|g| !ctx.shares_device(&g.ctx)) {
+            self.gpu = Some(Gpu::new(ctx, &self.model)?);
         }
-        let gpu = self.preview.as_mut().unwrap();
+        let primary = self.gpu.as_ref().unwrap();
+        let gpu = self.preview.get_or_insert_with(|| primary.fork_view());
+        gpu.sync_view(primary);
         let bounds = gpu.bounds(frame).unwrap_or(self.bounds);
-        let image = gpu.draw(
+        let camera =
+            camera.unwrap_or_else(|| Orbit::fit(bounds, size[0] as f32 / size[1].max(1) as f32));
+        let image = gpu.draw_camera(
             View {
                 model: &self.model,
                 frame,
@@ -91,6 +91,7 @@ impl Studio {
                 environment_map: self.environment_map.as_ref(),
             },
             size,
+            frame.native_camera,
         )?;
         Ok((image, gpu.stats.clone()))
     }

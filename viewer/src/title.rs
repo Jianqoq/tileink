@@ -118,10 +118,17 @@ impl TitleBar {
                 let body = popup.body();
                 use crate::project::CommandId;
                 let files = Action::FILES.map(Ok);
-                for choice in files
-                    .into_iter()
-                    .chain([CommandId::New, CommandId::Open, CommandId::Build].map(Err))
-                {
+                for choice in files.into_iter().chain(
+                    [
+                        CommandId::New,
+                        CommandId::Open,
+                        CommandId::Build,
+                        CommandId::Export,
+                        CommandId::Console,
+                        CommandId::Layout,
+                    ]
+                    .map(Err),
+                ) {
                     let label = match choice {
                         Ok(a) => a.label(),
                         Err(c) => c.label(),

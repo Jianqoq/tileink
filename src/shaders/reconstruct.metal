@@ -33,7 +33,7 @@ kernel void blend_neighbors(constant Params& params [[buffer(0)]], IMAGE current
 kernel void temporal(constant Params& params [[buffer(0)]], IMAGE current_map [[texture(1)]],
     IMAGE depth_map [[texture(2)]], IMAGE history_map [[texture(3)]], IMAGE prior_depth [[texture(4)]],
     IMAGE object_map [[texture(5)]], IMAGE prior_objects [[texture(6)]], MOTION_TABLE transforms [[buffer(7)]],
-    OUTPUT temporal_out [[texture(8)]],uint2 p [[thread_position_in_grid]]){
+    IMAGE pose_delta [[texture(9)]], OUTPUT temporal_out [[texture(8)]],uint2 p [[thread_position_in_grid]]){
     BOUNDS;
-    temporal_out.write(temporal_sample(int2(p),params,current_map,depth_map,history_map,prior_depth,object_map,prior_objects,transforms),p);
+    temporal_out.write(temporal_sample(int2(p),params,current_map,depth_map,history_map,prior_depth,object_map,prior_objects,transforms,pose_delta),p);
 }

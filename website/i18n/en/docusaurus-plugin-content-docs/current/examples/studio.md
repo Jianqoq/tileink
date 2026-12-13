@@ -13,6 +13,14 @@ cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.tkscen
 cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --features vulkan
 ```
 
+## Projects and distribution
+
+**File → New project** creates a Rust package. **Open project** reads data only. Use **Build and open** only for trusted projects, since it compiles and runs their code. The project editor watches Rust files under `src` and the root `Cargo.toml`. After Play stops, a successful rebuild restores unsaved scene values, selection, camera and split mode in a new process. Undo history stays in the old process. Use **Build → First error** for diagnostics.
+
+**Hierarchy → Add** creates a blank scene, primitives, empty nodes, cameras and point lights. Drag rows to reparent or panel headers to dock or float within the window. **Create prefab** writes a subtree to a `.tkprefab` file. **Insert prefab** adds an instance. **Apply to prefab** updates properties on instances with the same structure and retains local overrides.
+
+**File → Console and terminal** provides build logs, tracing output and a line-oriented terminal. Selecting Terminal starts the shell. **Export game** compiles a standalone game for the current platform into a new directory. Keep assets in the project asset tree, save the startup scene specified by `game.tkproject` and distribute the entire directory.
+
 ## Preview and settings
 
 **Play** launches the current document, including unsaved edits, in a separate Bevy world. **Pause** freezes time. **Step** advances one 60 Hz interval. **Resume** continues playback and **Stop** returns to the original workspace. The sample uses an editable **Spin** component.
@@ -27,7 +35,7 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 
 ## Selection and editing
 
-Use **File → Open** for static glTF, GLB, OBJ with MTL or STL files. Drag to orbit and scroll to zoom. Select **Pan** to translate the camera. Click a mesh in the viewport or an entity in the hierarchy. **Focus** fits the selected subtree.
+Use **File → Open** for glTF, GLB, OBJ with MTL or STL files. Drag to orbit and scroll to zoom. Select **Pan** to translate the camera. Click a mesh in the viewport or an entity in the hierarchy. **Focus** fits the selected subtree.
 
 - The **Inspector** follows the selection. **Transform** edits local XYZ translation, rotation in degrees and per-axis scale. Press Enter to apply. **Material** edits the first primitive's shared material and displays the number of affected entities.
 - **Duplicate** creates an independently transformable subtree with its own visibility and shared geometry and materials. **Delete** removes a subtree. **Undo** and **Redo** restore edits.
@@ -36,6 +44,10 @@ Use **File → Open** for static glTF, GLB, OBJ with MTL or STL files. Drag to o
 - **File → Import model** adds an asset to the current scene. Find an existing instance in **Project assets** or use **+** to place another copy.
 - **Save** and **Save as** write an editor-specific `.tkscene` file with the hierarchy, transforms, material edits, lighting and output settings. Each document can reference multiple source models and a panorama. Move the model, textures and panorama with the document.
 - Opening an HDR or EXR panorama replaces the environment light. **Render** controls the whole viewport. **Fill and rim** adjusts two additional lights. **Shadows** cycles through one map, four cascades and off.
+
+## Animation
+
+During glTF or GLB playback, Bevy evaluates the animation graph and joint transforms. Tileink performs morphing followed by skinning on the GPU. The loader supports four joint influences per vertex and up to 256 morph targets. The first clip loops automatically. Pause to select **Next clip** or seek in 0.1 s increments.
 
 ## Antialiasing for each view
 
@@ -50,7 +62,7 @@ right.set_anti_aliasing(AntiAliasing::Off);
 
 In **Render**, click **AA** to cycle FXAA, SMAA 1x High, supported MSAA counts (2×, 4×, 8×), TAA and Off. The editor defaults to FXAA. The library defaults to Off. SMAA uses orthogonal and diagonal searches, lookup tables and corner handling. Query `context.supports_msaa(Msaa::X4)` before setting `pbr::Scene::msaa`.
 
-TAA tracks camera and rigid object motion with stable `motion_id` values. Depth and object checks reject disocclusions. Neighborhood bounds limit trails. Keep history during ordinary transforms and call `reset_history()` after cuts, asset replacements or abrupt material and lighting changes. Blended pixels use current color. Per-vertex deformation history remains unsupported. See [quality and performance measurements](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md).
+TAA tracks camera and rigid object motion with stable `motion_id` values. Depth and object checks reject disocclusions. Neighborhood bounds limit trails. Keep history during ordinary transforms and call `reset_history()` after cuts, asset replacements or abrupt material and lighting changes. Blended pixels use current color. Each view retains previous vertex positions for skinning and morph reprojection. See [quality and performance measurements](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md).
 
 ## Materials and variants
 
@@ -60,4 +72,4 @@ Use **Material → Vertex colors** to switch between sets when available. The de
 
 **Render → Contact radius** controls dynamic contact occlusion. Its default range is 8% of the scene radius. Only visible opaque depth contributes. Set it to zero to keep texture occlusion alone.
 
-Per-pixel depth peeling composites the nearest eight transparent layers in linear HDR before the display transform. Deeper layers are dropped. Equal depths cannot be separated. Glass refracts a screen image of the opaque scene and falls back to the environment outside the image. It cannot trace multiple interfaces. Skinning and direct FBX loading remain unsupported. See [material algorithms and limits](https://github.com/Jianqoq/tileink/blob/main/docs/native/surface-materials.md).
+Per-pixel depth peeling composites the nearest eight transparent layers in linear HDR before the display transform. Deeper layers are dropped. Equal depths cannot be separated. Glass refracts a screen image of the opaque scene and falls back to the environment outside the image. It cannot trace multiple interfaces. Direct FBX loading remains unsupported. See [material algorithms and limits](https://github.com/Jianqoq/tileink/blob/main/docs/native/surface-materials.md).

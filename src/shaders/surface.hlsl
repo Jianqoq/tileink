@@ -16,7 +16,7 @@ uint2 dimensions(SAMPLE_IMAGE img) {
 // The 128 records fit the minimum Vulkan uniform range.
 struct InstanceData { float4 a,b,c,d,x,y,z,data; };
 #ifdef __spirv__
-[[vk::binding(7,0)]]
+[[vk::binding(9,0)]]
 #endif
 cbuffer Instances : register(b0) { InstanceData instances[128]; };
 struct Range { uint first; };
@@ -44,15 +44,28 @@ struct Varying {
     nointerpolation float4 data : TEXCOORD2;
     nointerpolation float3 factors : TEXCOORD3;
     float4 position : SV_Position;
+    float4 delta : TEXCOORD4;
     float3 normal : NORMAL;
     float4 tangent : TANGENT;
     float4 color : COLOR;
     float4 uv01 : TEXCOORD0;
     float4 uv23 : TEXCOORD1;
 };
-Varying vertex_main(Vertex v, uint id : SV_InstanceID) {
+SAMPLE_IMAGE posed : register(t7);
+SAMPLE_IMAGE before_pose : register(t8);
+Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint index:SV_VertexID) {
     InstanceData draw=instances[batch.first+id];
+    float3 offset=float3(0,0,0);
+    if(abs(draw.data.z)>1.5f){
+        uint2 at = uint2(3u*(index%256u),index/256u);
+        v.position=READ(posed,at).xyz;
+        v.normal=READ(posed,at+uint2(1,0)).xyz;
+        v.tangent=READ(posed,at+uint2(2,0));
+        if(draw.data.y==7.0f)offset=READ(before_pose,at).xyz-v.position;
+        draw.data.z*=0.5f;
+    }
     Varying o;
+    o.delta=mul(transpose(float4x4(draw.a,draw.b,draw.c,draw.d)),float4(offset,0));
     o.data=draw.data;
     o.factors=float3(draw.x.w,draw.y.w,draw.z.w);
     o.position=mul(transpose(float4x4(draw.a,draw.b,draw.c,draw.d)),float4(v.position,1));

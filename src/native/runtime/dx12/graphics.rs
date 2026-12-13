@@ -288,9 +288,17 @@ pub(super) fn record(
                 1,
                 gpu.instances + u64::from(first / 128) * 16384,
             );
-            for resource in pass.textures(run.texture) {
+            for (slot, resource) in pass.textures(&run).enumerate() {
                 let texture = resource.index();
-                transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                transition(
+                    texture,
+                    if slot >= 7 || slot == 0 {
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                    } else {
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                    },
+                );
                 device.CreateShaderResourceView(gpu.get(texture), None, cpu);
                 cpu.ptr += stride as usize;
                 handle.ptr += u64::from(stride);

@@ -9,6 +9,45 @@ use tileink_runtime::{
 fn object(scale: u32) -> String {
     format!("o sample\nv 0 0 0\nv {scale} 0 0\nv 0 1 0\nf 1 2 3\n")
 }
+#[test]
+fn reload_cannot_remove_a_color_set_referenced_by_undo() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("triangle.obj");
+    fs::write(&file, object(1))?;
+    let mut s = Loaded::open(file)?.activate();
+    s.model.primitives[0].colors.push(vec![[1.; 4]; 3]);
+    s.color_set = 1;
+    s.edit(None, |s| s.color_set = 0);
+    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.undo());
+    s.save_scene(dir.path().join("after.tkscene"))?;
+    Ok(())
+}
+
+#[test]
+fn reload_keeps_plugin_asset_when_game_switches_models() {
+    use bevy_asset::Assets;
+    use bevy_tileink::WindowScene;
+    use tileink_runtime::asset::SharedModel;
+    let s = Studio::default();
+    let mut run = Playback::default();
+    run.play_with(&s, |app| {
+        let w = app.world_mut();
+        let mut model = s.model.clone();
+        model.name = "Owned by plugin".into();
+        let other = w.resource_mut::<Assets<SharedModel>>().add(model);
+        w.resource_mut::<WindowScene>().model = other;
+    });
+    run.reload_assets(&s);
+    let w = run.world().unwrap();
+    assert_eq!(
+        w.resource::<Assets<SharedModel>>()
+            .get(&w.resource::<WindowScene>().model)
+            .unwrap()
+            .name,
+        "Owned by plugin"
+    );
+}
 
 #[test]
 fn material_source_updates_survive_save_and_undo_without_erasing_overrides() -> anyhow::Result<()> {
@@ -26,6 +65,8 @@ fn material_source_updates_survive_save_and_undo_without_erasing_overrides() -> 
         .position(|v| v == "paint")
         .unwrap();
     s.edit(None, |s| s.model.materials[id].color[1] = 0.8);
+    fs::write(&mat, "newmtl paint\nKd 0.45 0.8 0.25\n")?;
+    s.apply_reload(s.sources().decode(true, false)?)?;
     s.save_scene(&scene)?;
     fs::write(&mat, "newmtl paint\nKd 0.75 0.25 0.25\n")?;
     s.apply_reload(s.sources().decode(true, false)?)?;

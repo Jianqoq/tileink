@@ -12,6 +12,14 @@ The [project template](src/project/plugin.rs.in) implements `GameProject` on a B
 
 The preview is initialized with zero elapsed time. Bevy advances the fixed 60 Hz simulation independently of the presentation cap. Pausing runs no game schedules. A step supplies exactly one fixed interval. The preview bounds elapsed wall time to 100 ms per update and discards paused time. Stop drops the preview. There is no automatic writeback to the document. Game code may still perform external I/O. The world boundary does not sandbox arbitrary plugins.
 
+## Authoring and deployment
+
+`Studio::blank` starts with an empty root. Use `create` to add entities, `reparent` to preserve world transforms and `create_prefab` to link a subtree to a file. Prefab refresh merges values against a saved base and requires matching topology. Undo applies to scene changes. Publishing a prefab writes an external file.
+
+In Play, each imported animation placement gets a Bevy player and graph. The first clip loops. Pause to seek or cycle clips. The GPU handles vertex deformation. The editor and game share immutable resources on the same device, with separate camera histories. [Architecture review and measurements](../docs/native/audits/studio-projects.md)
+
+`Project::package` stages the game executable, manifest, startup scene and assets in a fresh directory. Generated games call `Project::runtime` to resolve a manifest next to the executable. Projects created before export support must update their [game entry point](src/project/template.rs) to use this call before distribution.
+
 ## Input
 
 Both hosts install Bevy's `InputPlugin` and `GilrsPlugin`. Read `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, `AccumulatedMouseMotion`, `AccumulatedMouseScroll` and query `Gamepad` in game systems. `GamePointer` contains a normalized cursor position relative to the game viewport or primary window. Winit supplies standalone events. In Studio, click Game to give keyboard focus to the preview. Losing focus or pausing discards pending motion and releases held controls at the next simulation update. Studio supplies a synthetic input entity. Systems that specifically query an OS Window still need a desktop host.

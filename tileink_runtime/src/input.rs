@@ -35,8 +35,27 @@ pub enum Input {
     Wheel(Vec2),
     Leave,
     Blur,
+    Focus,
 }
 
+/// gilrs polls independently of the host widget. Gate the processed Bevy
+/// controller state before game systems see it, including single steps.
+#[derive(Resource)]
+pub(crate) struct Capture(pub bool);
+pub(crate) fn gate_controllers(
+    capture: Res<Capture>,
+    mut pads: Query<&mut bevy_input::gamepad::Gamepad>,
+) {
+    if capture.0 {
+        return;
+    }
+    for mut pad in &mut pads {
+        pad.digital_mut().release_all();
+        for axis in pad.get_analog_axes().copied().collect::<Vec<_>>() {
+            pad.analog_mut().set(axis, 0.);
+        }
+    }
+}
 #[derive(Default)]
 pub(crate) struct PreviewInput {
     pending: Vec<Input>,
@@ -45,7 +64,9 @@ pub(crate) struct PreviewInput {
 }
 impl PreviewInput {
     pub fn push(&mut self, event: Input, w: &mut World) {
-        if matches!(event, Input::Blur) {
+        if matches!(event, Input::Focus) {
+            w.resource_mut::<Capture>().0 = true;
+        } else if matches!(event, Input::Blur) {
             self.blur(w)
         } else {
             self.pending.push(event)
@@ -53,6 +74,7 @@ impl PreviewInput {
     }
     pub fn blur(&mut self, w: &mut World) {
         self.pending.clear();
+        w.resource_mut::<Capture>().0 = false;
         w.resource_mut::<GamePointer>().0 = None;
         // InputPlugin processes KeyboardFocusLost after every key in a frame.
         // Ordered releases let a new press survive an immediate refocus.
@@ -111,7 +133,7 @@ impl PreviewInput {
                     });
                 }
                 Input::Leave => w.resource_mut::<GamePointer>().0 = None,
-                Input::Blur => unreachable!("handled when queued"),
+                Input::Focus | Input::Blur => unreachable!("handled when queued"),
             }
         }
     }

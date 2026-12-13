@@ -49,6 +49,7 @@ pub struct Scene<'a> {
 pub(super) struct Targets {
     size: [u32; 2],
     single: Rc<graphics::Surface>,
+    warp: Option<(Rc<graphics::Surface>, NativeTexture)>,
     multisample: Option<(u32, Rc<graphics::Surface>)>,
     shadow: Option<NativeTexture>,
     background: Option<NativeTexture>,
@@ -78,6 +79,7 @@ impl Targets {
     fn new(ctx: &NativeContext, size: [u32; 2]) -> Result<Self, NativeError> {
         Ok(Self {
             size,
+            warp: None,
             single: surface(ctx, size, 1)?,
             multisample: None,
             depth: None,
@@ -113,6 +115,8 @@ impl Targets {
 struct Draw<'a> {
     motion_id: u64,
     mesh: &'a Mesh,
+    stream: Option<&'a NativeTexture>,
+    previous: Option<&'a NativeTexture>,
     model: Mat4,
     index: usize,
 }
@@ -122,6 +126,7 @@ enum Stage {
     Shadow,
     Depth,
     Object,
+    Warp,
     Background,
     Opaque,
     Layer(u8),
@@ -239,6 +244,8 @@ impl Scene<'_> {
             draws.push(Draw {
                 motion_id: i.motion_id,
                 mesh,
+                stream: i.geometry.stream.map(|s| &s.image),
+                previous: i.geometry.previous.map(|s| &s.image),
                 model: i.model,
                 index: i.material,
             });
@@ -266,6 +273,35 @@ impl Scene<'_> {
             aa == AntiAliasing::Taa || (shading && self.contact_radius > 0.) || transparent,
         ];
         let samples = self.msaa.samples();
+        let animated = aa == AntiAliasing::Taa && draws.iter().any(|d| d.previous.is_some());
+        if animated && targets.warp.is_none() {
+            let surface = ctx
+                .adapter
+                .graphics_surface(
+                    graphics::SurfaceKey {
+                        size,
+                        blend: false,
+                        hdr: true,
+                        samples: 1,
+                        pbr: true,
+                    },
+                    &ctx.pipelines,
+                )
+                .map_err(NativeError::Recording)?;
+            targets.warp = Some((
+                Rc::new(surface),
+                ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba16Float)?,
+            ));
+        }
+        if aa != AntiAliasing::Taa {
+            targets.warp = None;
+        }
+        let warp = targets
+            .warp
+            .as_ref()
+            .filter(|_| animated)
+            .map(|(_, texture)| texture.clone());
+        renderer.post.set_warp(warp.clone())?;
         let coverage = if transparent { 1 } else { samples };
         targets.prepare(ctx, needs, coverage)?;
         if transparent {
@@ -281,14 +317,16 @@ impl Scene<'_> {
         }
         stats.surface_bytes = u64::from(size[0])
             * u64::from(size[1])
-            * (8 + if coverage > 1 {
-                8 * u64::from(coverage)
-            } else {
-                0
-            } + targets
-                .transparent
-                .as_ref()
-                .map_or(0, transparency::Layers::bytes_per_pixel)
+            * (8 + u64::from(targets.warp.is_some()) * 8
+                + if coverage > 1 {
+                    8 * u64::from(coverage)
+                } else {
+                    0
+                }
+                + targets
+                    .transparent
+                    .as_ref()
+                    .map_or(0, transparency::Layers::bytes_per_pixel)
                 + needs.into_iter().map(u64::from).sum::<u64>() * 4
                 + aa.bytes_per_pixel())
             + aa.lookup_bytes();
@@ -307,6 +345,7 @@ impl Scene<'_> {
                 (Stage::Shadow, &targets.shadow),
                 (Stage::Depth, &targets.depth),
                 (Stage::Object, &ids),
+                (Stage::Warp, &warp),
                 (Stage::Background, &targets.background),
             ] {
                 if let Some(output) = output {
@@ -398,11 +437,20 @@ impl Scene<'_> {
                 Stage::Shadow | Stage::Background => m.blend || m.transmission > 0.,
                 Stage::Depth | Stage::Opaque => m.blend,
                 Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
-                Stage::Color | Stage::Object => false,
+                Stage::Color | Stage::Object | Stage::Warp => false,
             };
             if skip {
                 continue;
             }
+            let stream = d
+                .stream
+                .map(|s| batch.import_texture(s).map_err(NativeError::Recording))
+                .transpose()?;
+            let prior = d
+                .previous
+                .filter(|_| stage == Stage::Warp)
+                .map(|p| batch.import_texture(p).map_err(NativeError::Recording))
+                .transpose()?;
             let projections: &[Mat4] = if stage == Stage::Shadow {
                 f.cascades
                     .as_ref()
@@ -428,6 +476,7 @@ impl Scene<'_> {
                     Stage::Layer(_) => 4.,
                     Stage::LayerDepth(_) => 5.,
                     Stage::Object => 6.,
+                    Stage::Warp => 7.,
                 };
                 let constants = [
                     a,
@@ -440,7 +489,7 @@ impl Scene<'_> {
                     [
                         (d.index + 1) as f32,
                         mode,
-                        sign,
+                        if stream.is_some() { 2. * sign } else { sign },
                         if stage == Stage::Shadow && f.cascades.is_some() {
                             (split + 1) as f32
                         } else if stage == Stage::Object {
@@ -454,6 +503,8 @@ impl Scene<'_> {
                     geometry: Rc::clone(&d.mesh.geometry),
                     count: d.mesh.count,
                     texture,
+                    stream,
+                    prior,
                     constants,
                 });
             }
@@ -471,6 +522,13 @@ impl Scene<'_> {
                 .multisample
                 .as_ref()
                 .map_or(&f.targets.single, |(_, s)| s),
+            Stage::Warp => {
+                &f.targets
+                    .warp
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing warp attachment"))?
+                    .0
+            }
             _ => &f.targets.single,
         };
         batch.graphics = Some(Rc::new(graphics::Pass {

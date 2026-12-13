@@ -1,5 +1,9 @@
 //! Bevy scene editing for the native Tileink host. ECS data stays on the UI
 //! thread. File decoding is independent of both the Bevy App and GPU device.
+mod creation;
+mod prefab;
+pub use creation::{Kind, Source};
+pub(crate) use prefab::Link;
 mod assets;
 mod reload;
 pub use reload::{Reload, Sources};
@@ -25,6 +29,8 @@ use tileink::scene3d::pbr::{EnvironmentMap, Material};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Factors {
+    #[serde(default)]
+    overrides: u8,
     color: [f32; 4],
     metallic: f32,
     roughness: f32,
@@ -32,6 +38,7 @@ pub(crate) struct Factors {
 impl From<&Material> for Factors {
     fn from(m: &Material) -> Self {
         Self {
+            overrides: 0,
             color: m.color,
             metallic: m.metallic,
             roughness: m.roughness,
@@ -45,6 +52,8 @@ impl From<&Material> for Factors {
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prefabs: Vec<Link>,
     materials: Vec<Factors>,
     #[serde(default)]
     defaults: Vec<Factors>,
@@ -58,12 +67,13 @@ struct Snapshot {
 }
 pub(crate) enum Origin {
     Builtin,
+    Blank,
     File(PathBuf),
     Runtime,
 }
 struct Entry {
     mounts: usize,
-    detached: Option<Box<assets::Detached>>,
+    detached: Vec<assets::Detached>,
     revision: u64,
     state: Snapshot,
     environment: Option<Rc<EnvironmentMap>>,
@@ -81,6 +91,7 @@ impl Studio {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             nodes: self.scene.snapshot(),
+            prefabs: self.prefabs.clone(),
             selected: self.selected,
             materials: self.model.materials.iter().map(Factors::from).collect(),
             defaults: self.defaults.clone(),
@@ -93,6 +104,7 @@ impl Studio {
     }
     fn restore(&mut self, state: Snapshot) {
         self.scene.restore(&state.nodes);
+        self.prefabs = state.prefabs;
         for (i, (m, mut f)) in self
             .model
             .materials
@@ -101,7 +113,7 @@ impl Studio {
             .enumerate()
         {
             if let Some(previous) = state.defaults.get(i) {
-                f.rebase(previous, &self.defaults[i]);
+                f.rebase(previous, &mut self.defaults[i]);
             }
             m.color = f.color;
             m.metallic = f.metallic;
@@ -123,7 +135,7 @@ impl Studio {
     fn entry(&self) -> Entry {
         Entry {
             mounts: self.imports.len(),
-            detached: None,
+            detached: vec![],
             revision: self.history.revision,
             state: self.snapshot(),
             environment: self.environment_map.clone(),
@@ -168,8 +180,8 @@ impl Studio {
         };
         let mut current = self.entry();
         let imported = previous.mounts < self.imports.len();
-        if imported {
-            current.detached = Some(Box::new(self.detach_last()));
+        while previous.mounts < self.imports.len() {
+            current.detached.push(self.detach_last());
         }
         self.history.redo.push(current);
         self.recover(previous);
@@ -183,9 +195,9 @@ impl Studio {
             return false;
         };
         self.history.undo.push_back(self.entry());
-        let imported = next.detached.is_some();
-        if let Some(part) = next.detached.take() {
-            self.reattach(*part);
+        let imported = !next.detached.is_empty();
+        while let Some(part) = next.detached.pop() {
+            self.reattach(part);
         }
         self.recover(next);
         if imported {
@@ -208,6 +220,7 @@ impl Studio {
     pub fn delete_selected(&mut self) -> anyhow::Result<()> {
         let old = self.entry();
         self.selected = self.scene.remove(self.selected)?;
+        self.unlink_missing();
         self.record_structure(old);
         Ok(())
     }

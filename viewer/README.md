@@ -22,7 +22,7 @@ The default backend is DX12 on Windows. Choose a single backend per build. Metal
 
 Choose **File → New project** and name a new folder. Studio creates `game.tkproject`, `assets/`, `scenes/main.tkscene` and a Cargo package. The manifest holds the name, startup scene and asset directory. **Open project** reads data only. Use **Build and open** with a trusted manifest to compile the project and launch a separate editor with the project's reflected types. Cargo build scripts and project plugins can run arbitrary code. The build panel shows recent diagnostics and copies the full buffered log. A failed build leaves the current editor open.
 
-Edit `src/lib.rs` in the generated project. Register authorable components in `GameProject::register`, and install systems in the normal Bevy `Plugin::build`. Add the example Hover component in the Inspector and press Play. Rebuild after Rust changes. The project links to the local SDK. Update the path dependencies and patch in Cargo.toml if moving the SDK separately. The standalone binary excludes Studio.
+Edit `src/lib.rs` in the generated project. Register authorable components in `GameProject::register`, and install systems in the normal Bevy `Plugin::build`. Add the example Hover component in the Inspector and press Play. The project editor watches Rust files in `src` and the root `Cargo.toml`. When editing is idle it runs Cargo incrementally and hands off the current document to a fresh editor process. Unsaved values, selection, camera and split mode survive. Undo history is local to the old process. Stop Play to let a queued build start. Use **First error** to open the diagnostic in VS Code or copy its location. The project links to the local SDK. Update the path dependencies and patch in Cargo.toml if moving the SDK separately. The standalone binary excludes Studio.
 
 ```powershell
 cargo run --release --manifest-path viewer/Cargo.toml -- --new-project MyGame
@@ -35,6 +35,8 @@ cargo run --release --manifest-path MyGame/Cargo.toml --features desktop --bin g
 Inside a project, **Project assets → Files** lists models and HDR environments under the asset directory, including subfolders. Click a file or drag it onto Scene. Use **In scene** to select an instance or place another copy. Imports from outside the project keep their original paths.
 
 Studio and the standalone scene runner watch source folders with native file notifications. A 160 ms quiet period coalesces writes. Reload decodes a candidate on a worker and validates the original hierarchy and material layout before applying it. A broken file leaves the previous version active. With a compatible layout, authored transforms, material overrides, component values, selection, simulation time and undo history survive replacement. The current loader re-decodes the combined source set when geometry or related files change. Unchanged GPU meshes and the pipeline cache survive. A changed image rebuilds the shared texture atlas. HDR updates are separate.
+
+**File → Console and terminal** opens the build log, tracing output and a line-oriented PTY. A shell starts only when selecting Terminal. **File → Export game** compiles trusted project code for the current platform and stages a movable release directory. Put all referenced files inside the project's assets directory and save the launch scene specified by `game.tkproject`. Older projects need the new [game entry point](../tileink_runtime/src/project/template.rs). From a checkout run `cargo run --release --manifest-path viewer/Cargo.toml -- --export-game MyGame MyGame-Release`.
 
 ## Documents
 
@@ -57,6 +59,12 @@ Select **Settings** beside **File**. Search for a setting, command or chord. **A
 Changes across pages form one draft. **Save** is enabled only while values differ from the active preferences. Saving keeps the page open. **Cancel**, Escape or toggling Settings discards pending changes. Opening Settings pauses a running preview. Preferences are stored under the user's local configuration directory, outside the scene. The native window aligns text to physical pixels independently of the viewport's rendering scale and AA.
 
 ## Editing a scene
+
+Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, camera or point light. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag the hierarchy or inspector header to a side or float it within the window. **File → Reset layout** restores the default.
+
+**Add → Create prefab** saves a linked subtree. **Insert prefab** creates another instance. **Apply to prefab** publishes values to instances with the same structure. Locally overridden fields survive refresh. Save prefabs in the project asset folder for export.
+
+In Play, glTF clips use Bevy animation graphs. Pause to seek in 0.1 s increments or switch clips with **Next clip**. Morph and skinning run on the GPU before shadow and surface passes.
 
 Use **File → Open** (Ctrl+O) to replace the scene. **Import model** (Ctrl+I) adds a GLB, glTF, OBJ or STL to the scene. A new root groups its nodes and places the model beside the current scene in its original units. You can also repeat `--import=path` at startup. In **Project assets**, select a filename to find an instance or use **+** to place another copy. Repeated placements share source geometry, textures and materials. Removing the last instance keeps that asset in the project library. Undoing the original import removes its library entry. A new source rebuilds the shared atlas and GPU geometry. Very large imports may pause the UI during upload.
 
@@ -122,7 +130,7 @@ Measure [quality, GPU time and memory](../docs/native/aa-comparison.md) with `ca
 
 | Format | Supported | Limits |
 | --- | --- | --- |
-| glTF 2.0, GLB | Default or first static scene, transforms, instances, triangles, strips and fans, PNG and JPEG, local and data URIs, multiple vertex color sets, MikkTSpace tangent generation, four UV sets, mipmaps, up to 8× anisotropic filtering and [layered materials](../docs/native/surface-materials.md) | Linear HDR blending keeps the nearest eight transparent depths per pixel. Refraction samples the opaque scene. Unsupported required extensions and skinned meshes are rejected. Animation and morphs use the base pose. The viewer supplies its own lighting. |
+| glTF 2.0, GLB | Default or first scene, transforms, instances, triangles, strips and fans, PNG and JPEG, local and data URIs, multiple vertex color sets, MikkTSpace tangent generation, four UV sets, mipmaps, up to 8× anisotropic filtering and [layered materials](../docs/native/surface-materials.md) | Linear HDR blending keeps the nearest eight transparent depths per pixel. Refraction samples the opaque scene. Unsupported required extensions are rejected. Skinning supports four influences per vertex and up to 256 morph targets. The viewer supplies its own lighting. |
 | OBJ and MTL | Groups, indexed faces, UVs, normals, diffuse color, opacity, diffuse textures and a roughness estimate from Ns | Triangulation is intended for convex faces. Material libraries and textures must stay inside the selected directory. |
 | STL | Binary and ASCII, including missing facet normals | Flat geometry in file coordinates. STL supplies no standardized units or PBR materials. |
 | FBX | No direct import | Export the static scene as GLB first. |

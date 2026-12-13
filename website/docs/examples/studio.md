@@ -13,6 +13,14 @@ cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.tkscen
 cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --features vulkan
 ```
 
+## 工程与发布
+
+**File → New project** 创建 Rust 工程。**Open project** 仅读取数据。**Build and open** 编译并运行工程代码，请只对可信工程使用。工程编辑器监听 `src` 中的 Rust 文件和根目录的 `Cargo.toml`。停止播放后，编译成功会在新进程恢复未保存的场景、选择、相机与分屏。撤销历史保留在原进程。编译失败时可从 **Build → First error** 定位错误。
+
+**Hierarchy → Add** 可新建空场景，添加几何体、空实体、相机或点光源。拖动实体行改变父级，拖动面板标题可在窗口内停靠或浮动。用 **Create prefab** 将子树保存为 `.tkprefab`，用 **Insert prefab** 创建实例。**Apply to prefab** 在相同结构的实例之间同步属性，保留各实例修改过的值。
+
+**File → Console and terminal** 提供构建日志、tracing 输出和命令行。选择 Terminal 后启动系统 shell。**Export game** 为当前平台编译独立游戏并导出新目录。请把资源放在工程资产目录，保存 `game.tkproject` 指定的启动场景，再一起分发整个目录。
+
 ## 预览和设置
 
 点击视口工具栏的 **Play**，用当前场景和未保存的组件值启动独立的 Bevy 世界。**Pause** 暂停，**Step** 前进一个 1/60 秒的固定步，**Resume** 继续，**Stop** 返回原场景。内置瓷瓶有可编辑的 **Spin** 组件。底栏显示当前工具或播放状态。
@@ -27,7 +35,7 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 
 ## 选择与编辑
 
-选择 **File → Open** 打开静态 glTF、GLB、OBJ 加 MTL 或 STL 文件。拖动旋转，滚轮缩放，选 **Pan** 后拖动平移。点击视口中的物体或左侧场景树选择实体，**Focus** 将相机对准所选子树。
+选择 **File → Open** 打开 glTF、GLB、OBJ 加 MTL 或 STL 文件。拖动旋转，滚轮缩放，选 **Pan** 后拖动平移。点击视口中的物体或左侧场景树选择实体，**Focus** 将相机对准所选子树。
 
 - 右侧 **Inspector** 跟随选中的实体。**Transform** 编辑局部 XYZ 位置、旋转角和分轴缩放。数值按回车提交。**Material** 编辑第一个图元的共享材质，并列出受影响的实体数量。
 - **Duplicate** 复制子树。副本有独立变换和可见性，与原物体共享网格及材质。**Delete** 删除子树。用 **Undo** 和 **Redo** 撤销、重做。
@@ -36,6 +44,10 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 - **File → Import model** 把模型追加到当前场景。左下角的工程资源列表可定位已有实例，用加号再次放置同一模型。
 - **Save** 和 **Save as** 写入编辑器的 `.tkscene` 文件，保留层级、变换、材质修改、光照与渲染设置。工程可引用多个源模型和 HDR 环境。移动工程时请一起移动模型、贴图和全景图。
 - 打开 HDR 或 EXR 全景图会替换环境光。**Render** 页控制整个视口。**Fill and rim** 调节补光和轮廓光，**Shadows** 可切换单张阴影图、四级阴影和关闭。
+
+## 动画
+
+播放 glTF 或 GLB 时，Bevy 求值动画图和骨骼姿势，Tileink 在 GPU 上先应用 Morph，再执行蒙皮。每个顶点最多 4 个关节影响，最多 256 个 Morph 目标。首个片段自动循环。暂停后用 **Next clip** 切换片段，也可以前后跳转 0.1 秒。
 
 ## 每个视口独立抗锯齿
 
@@ -50,7 +62,7 @@ right.set_anti_aliasing(AntiAliasing::Off);
 
 在 **Render** 面板点击 **AA** 切换 FXAA、SMAA 1x High、硬件支持的 MSAA 2×、4×、8×、TAA 和关闭。编辑器默认使用 FXAA，渲染库默认关闭。SMAA 使用正交和对角线搜索、查找表及拐角处理。通过 `context.supports_msaa(Msaa::X4)` 查询设备能力，`pbr::Scene::msaa` 设置采样数。
 
-TAA 通过稳定的 `motion_id` 跟踪物体和相机运动，对重新露出的表面拒绝错误历史，并按邻域颜色范围抑制拖影。物体平移、旋转、缩放时保留历史。镜头跳切、替换模型或突变材质和灯光后调用 `reset_history()`。混合透明像素只使用当前帧，暂不跟踪骨骼形变。查看[画质、运动误差和性能实测](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md)。
+TAA 通过稳定的 `motion_id` 跟踪物体和相机运动，对重新露出的表面拒绝错误历史，并按邻域颜色范围抑制拖影。物体平移、旋转、缩放时保留历史。镜头跳切、替换模型或突变材质和灯光后调用 `reset_history()`。蒙皮和 Morph 使用各视口的上一帧顶点进行重投影，混合透明像素只使用当前帧。查看[画质、运动误差和性能实测](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md)。
 
 ## 材质与变体
 
@@ -60,4 +72,4 @@ TAA 通过稳定的 `motion_id` 跟踪物体和相机运动，对重新露出的
 
 **Render → Contact radius** 控制动态接触遮蔽，默认取场景包围球半径的 8%。只计算屏幕可见的不透明深度。设为 0 后仍保留材质贴图中的遮蔽。
 
-半透明面按像素深度剥离，在统一色调映射前用线性 HDR 合成最近 8 层。更深的层会被截断，深度相同的面无法分离。玻璃折射只读取不透明场景，越界时采样环境，不会沿多层玻璃连续追踪。暂不支持骨骼动画和直接导入 FBX。详见[材质实现与限制](https://github.com/Jianqoq/tileink/blob/main/docs/native/surface-materials.zh-CN.md)。
+半透明面按像素深度剥离，在统一色调映射前用线性 HDR 合成最近 8 层。更深的层会被截断，深度相同的面无法分离。玻璃折射只读取不透明场景，越界时采样环境，不会沿多层玻璃连续追踪。暂不支持直接导入 FBX。详见[材质实现与限制](https://github.com/Jianqoq/tileink/blob/main/docs/native/surface-materials.zh-CN.md)。

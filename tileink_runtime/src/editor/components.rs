@@ -45,6 +45,8 @@ impl Components {
         let mut c = Self::default();
         c.register::<Annotation>().expect("annotation schema");
         c.register::<crate::game::Spin>().expect("motion schema");
+        c.register::<bevy_tileink::native::Lens>()
+            .expect("lens schema");
         c.register::<PointEmitter>().expect("light schema");
         c
     }
@@ -97,6 +99,15 @@ impl Components {
                 // Non-finite floats cannot round-trip through a JSON document.
                 let typed = serde_json::to_value(TypedReflectSerializer::new(&concrete, registry))?;
                 TypedReflectDeserializer::new(registration, registry).deserialize(&typed)?;
+                if let Some(l) = concrete
+                    .as_any()
+                    .downcast_ref::<bevy_tileink::native::Lens>()
+                {
+                    ensure!(
+                        (1.0..179.).contains(&l.fov_degrees) && l.near > 0. && l.far > l.near,
+                        "invalid camera lens"
+                    );
+                }
                 if let Some(light) = concrete.as_any().downcast_ref::<PointEmitter>() {
                     ensure!(
                         light.range > 0.
@@ -123,6 +134,9 @@ impl Components {
     }
     pub fn paths(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.schemas.keys().copied()
+    }
+    pub(super) fn initial(&self, path: &str) -> Result<Value> {
+        Ok(self.schema(path)?.initial.clone())
     }
     fn schema(&self, path: &str) -> Result<&Schema> {
         self.schemas

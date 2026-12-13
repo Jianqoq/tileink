@@ -45,6 +45,90 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         );
         return Ok(());
     }
+    if std::env::args_os().any(|a| a == "--console-test") {
+        ui.find_by_id("File").await?.click().await?;
+        ui.find_by_id("Console and terminal").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("console"))?;
+        ui.find_by_id("Terminal").await?.click().await?;
+        ui.wait_for_id("terminal-input").visible().await?;
+        ui.find_by_id("terminal-input").await?.click().await?;
+        ui.type_text("echo Tileink").await?;
+        ui.press_key(gfx_ui::input::Key::Named(gfx_ui::input::NamedKey::Enter))
+            .await?;
+        // Release the text caret before waiting for an idle frame.
+        let log = ui.find_by_id("build-log").await?;
+        log.click().await?;
+        let deadline = std::time::Instant::now() + delay;
+        while !log
+            .snapshot()
+            .await?
+            .name
+            .as_deref()
+            .is_some_and(|s| s.lines().any(|l| l.trim() == "Tileink"))
+        {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "terminal did not echo the command result"
+            );
+        }
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("shell"))?;
+        ui.find_by_id("End shell").await?.click().await?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--blank-test") {
+        ui.find_by_id("Add").await?.click().await?;
+        ui.find_by_id("New scene").await?.click().await?;
+        ui.wait_for_id("Scene").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("blank"))?;
+        ui.find_by_id("Add").await?.click().await?;
+        ui.find_by_id("Sphere").await?.click().await?;
+        ui.wait_for_id("Sphere").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("sphere"))?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--workspace-test") {
+        let drag = ui
+            .find_by_id("hierarchy-drag")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        ui.drag((drag.x + 20., drag.y + 8.), (c.0, c.1 - 100.), 12)
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        let after = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
+        ensure!(
+            after.width > b.width + 180.,
+            "floating hierarchy must free the dock"
+        );
+        ui.screenshot_full().await?.save(frame("float"))?;
+        ui.find_by_id("File").await?.click().await?;
+        ui.find_by_id("Reset layout").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.find_by_id("Add").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("add"))?;
+        ui.find_by_id("Cube").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("cube"))?;
+        let child = ui.find_by_id("Cube").await?.snapshot().await?.bounds;
+        let parent = ui.find_by_id("Porcelain").await?.snapshot().await?.bounds;
+        ui.drag(
+            (child.x + 22., child.y + 10.),
+            (parent.x + 22., parent.y + 10.),
+            14,
+        )
+        .await?;
+        ui.wait_until_idle(delay).await?;
+        let moved = ui.find_by_id("Cube").await?.snapshot().await?.bounds;
+        ensure!(moved.y < child.y, "drop must reparent the new node");
+        ui.screenshot_full().await?.save(frame("parented"))?;
+        return Ok(());
+    }
     settings::settings(&ui, &frame).await?;
     ui.find_by_id("File").await?.click().await?;
     ui.wait_until_idle(delay).await?;

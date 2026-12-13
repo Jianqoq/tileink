@@ -148,6 +148,7 @@ float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels
     float alpha=(flags&4)!=0?base.a:1.0f;
     if(base.a<factors.z||alpha<=0.0f){REJECT;}
     // Transparent composites have no unique velocity. Mark them reactive.
+    if(info.y==7.0f)return v.delta*v.position.w;
     if(info.y==6.0f){
         if((flags&4)!=0) return float4(1,0,0,0);
         uint slot=uint(info.w);

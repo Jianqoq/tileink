@@ -35,27 +35,49 @@ fn same_geometry(a: &Primitive, b: &Primitive) -> bool {
     fn bytes<T: bytemuck::Pod>(data: &[T]) -> &[u8] {
         bytemuck::cast_slice(data)
     }
-    a.indices == b.indices
+    a.bind.as_deref().map(std::ptr::from_ref) == b.bind.as_deref().map(std::ptr::from_ref)
+        && a.indices == b.indices
         && bytes(&a.vertices) == bytes(&b.vertices)
         && bytes(&a.attributes) == bytes(&b.attributes)
         && a.colors == b.colors
 }
-pub(super) fn bounds(model: &Model) -> Vec<Option<(Vec3, Vec3)>> {
+pub(super) struct Extent {
+    pub center: Vec3,
+    pub half: Vec3,
+    pub morph: Vec<(Vec3, Vec3)>,
+}
+pub(super) fn bounds(model: &Model) -> Vec<Option<Extent>> {
     model
         .nodes
         .iter()
         .map(|node| {
             let mut min = Vec3::splat(f32::INFINITY);
             let mut max = -min;
+            let mut morph: Vec<(Vec3, Vec3)> = vec![];
             for p in &model.primitives[node.primitives.clone()] {
+                if let Some(targets) = p.bind.as_ref().and_then(|m| m.morph_targets()) {
+                    for (i, target) in targets.chunks(p.vertices.len()).enumerate() {
+                        if i == morph.len() {
+                            morph.push((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)))
+                        }
+                        let (lo, hi) = &mut morph[i];
+                        for d in target {
+                            *lo = lo.min(d.position);
+                            *hi = hi.max(d.position);
+                        }
+                    }
+                }
                 for &i in &p.indices {
                     let v = Vec3::from(p.vertices[i as usize].position);
                     min = min.min(v);
                     max = max.max(v);
                 }
             }
-            min.is_finite()
-                .then_some(((min + max) * 0.5, (max - min) * 0.5))
+            min.is_finite().then_some(Extent {
+                center: (min + max) * 0.5,
+                half: (max - min) * 0.5,
+                morph,
+            })
         })
         .collect()
 }
@@ -99,17 +121,17 @@ impl Gpu {
                     .map(|im| ([im.width(), im.height()], im.as_raw().as_slice())),
             )?;
             self.pending.push_back(vec![receipt]);
-            self.atlas = atlas;
+            self.atlas = atlas.into();
         }
         self.meshes.truncate(model.primitives.len());
         for (id, mesh) in changes {
             if id == self.meshes.len() {
-                self.meshes.push(mesh)
+                self.meshes.push(mesh.into())
             } else {
-                self.meshes[id] = mesh
+                self.meshes[id] = mesh.into()
             }
         }
-        self.local_bounds = local;
+        self.local_bounds = local.into();
         self.reset_history();
         Ok(())
     }

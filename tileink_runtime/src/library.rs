@@ -16,16 +16,49 @@ pub struct Library {
     pub sources: Sources,
 }
 
+struct SourceAsset {
+    handle: bevy_asset::Handle<crate::asset::SharedModel>,
+    baseline: crate::asset::SharedModel,
+    environment: Option<std::rc::Rc<tileink::scene3d::pbr::EnvironmentMap>>,
+}
+pub(crate) fn track(
+    w: &mut bevy_ecs::world::World,
+    s: &crate::studio::Studio,
+    handle: bevy_asset::Handle<crate::asset::SharedModel>,
+) {
+    w.insert_non_send(SourceAsset {
+        handle,
+        baseline: s.model.clone(),
+        environment: s.environment_map.clone(),
+    });
+}
 pub(crate) fn update_world(w: &mut bevy_ecs::world::World, studio: &crate::studio::Studio) {
     use crate::asset::SharedModel;
     use bevy_asset::Assets;
-    let model = w.resource::<bevy_tileink::WindowScene>().model.clone();
-    if let Some(mut shared) = w.resource_mut::<Assets<SharedModel>>().get_mut(&model) {
-        *shared = studio.model.clone();
+    let Some(mut source) = w.remove_non_send::<SourceAsset>() else {
+        return;
+    };
+    // An HDR-only reload must not overwrite the game's copy-on-write model,
+    // and a game is free to select a different handle after Startup.
+    if !std::ptr::eq(&*studio.model, &*source.baseline) {
+        if let Some(mut shared) = w
+            .resource_mut::<Assets<SharedModel>>()
+            .get_mut(&source.handle)
+        {
+            *shared = studio.model.clone();
+        }
+        source.baseline = studio.model.clone();
     }
-    if let Some(map) = studio.environment_map.clone() {
-        w.insert_non_send(bevy_tileink::Environment(map));
+    if let Some(map) = &studio.environment_map
+        && source
+            .environment
+            .as_ref()
+            .is_none_or(|old| !std::rc::Rc::ptr_eq(old, map))
+    {
+        source.environment = Some(map.clone());
+        w.insert_non_send(bevy_tileink::Environment(map.clone()));
     }
+    w.insert_non_send(source);
 }
 
 #[cfg(feature = "desktop")]
@@ -63,7 +96,7 @@ pub(crate) fn watch_game(app: &mut bevy_app::App, studio: crate::studio::Studio)
                     world.insert_non_send(live);
                 }
                 Change::Error(e) => eprintln!("Reload failed · {e}"),
-                Change::Files(_) => {}
+                Change::Files(_) | Change::Prefab(_) => {}
             }
         }
     });
@@ -71,6 +104,7 @@ pub(crate) fn watch_game(app: &mut bevy_app::App, studio: crate::studio::Studio)
 }
 pub enum Change {
     Files(Vec<PathBuf>),
+    Prefab(PathBuf),
     Assets(Box<Reload>),
     Error(String),
 }
@@ -82,7 +116,7 @@ pub struct Watch {
 pub fn supported(p: &Path) -> bool {
     matches!(
         extension(p).as_str(),
-        "gltf" | "glb" | "obj" | "stl" | "hdr" | "exr"
+        "gltf" | "glb" | "obj" | "stl" | "hdr" | "exr" | "tkprefab"
     )
 }
 fn extension(p: &Path) -> String {
@@ -127,7 +161,12 @@ impl Library {
                 .sources
                 .base
                 .iter()
-                .chain(&self.sources.imports)
+                .chain(
+                    self.sources
+                        .imports
+                        .iter()
+                        .filter_map(crate::editor::Source::file),
+                )
                 .any(|source| {
                     p == source
                         || source.starts_with(p)
@@ -182,6 +221,11 @@ impl Library {
                         next = rx.recv_timeout(Duration::from_millis(160)).ok();
                     }
                     let (list, models, sky) = library.affected(&paths);
+                    for p in &paths {
+                        if library.sources.prefabs.contains(p) {
+                            send(Change::Prefab(p.clone()));
+                        }
+                    }
                     if list {
                         index();
                     }
