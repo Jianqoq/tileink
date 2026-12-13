@@ -26,6 +26,8 @@ pub enum Event {
 }
 #[derive(PartialEq)]
 pub struct Stamp {
+    path: Option<PathBuf>,
+    split: bool,
     revision: u64,
     selected: usize,
     request: u64,
@@ -117,6 +119,8 @@ impl Panel {
     fn stamp(&self) -> Stamp {
         let s = self.studio.borrow();
         Stamp {
+            path: s.path.clone(),
+            split: self.views.split.get_val(),
             revision: s.revision(),
             dirty: s.dirty(),
             request: self.request.get(),
@@ -246,6 +250,20 @@ impl Panel {
         self.try_compile()?;
         Ok(false)
     }
+}
+#[test]
+fn switching_view_or_save_destination_invalidates_handoff() {
+    let stamp = |path: &str, split| Stamp {
+        path: Some(path.into()),
+        split,
+        revision: 1,
+        selected: 0,
+        request: 0,
+        dirty: false,
+        camera: tileink_runtime::studio::Studio::default().camera,
+    };
+    assert!(stamp("a", false) != stamp("b", false));
+    assert!(stamp("a", false) != stamp("a", true));
 }
 #[test]
 fn compiler_location_only_accepts_primary_project_spans() {

@@ -9,7 +9,23 @@ use bevy_asset::Assets;
 use bevy_ecs::prelude::*;
 use tileink::{Canvas, NativeContext, NativeError, NativeTexture};
 #[derive(Resource)]
-pub struct Overlay(pub fn(&mut Canvas, [u32; 2]));
+pub struct Overlay {
+    pub background: fn(&mut Canvas, f64, f64),
+    foreground: Box<Paint>,
+}
+type Paint = dyn Fn(&mut Canvas, [u32; 2]) + Send + Sync;
+impl Overlay {
+    /// A game can capture its HUD state without globals or a second render device.
+    pub fn new(f: impl Fn(&mut Canvas, [u32; 2]) + Send + Sync + 'static) -> Self {
+        Self {
+            background: backdrop,
+            foreground: Box::new(f),
+        }
+    }
+    pub fn paint(&self, canvas: &mut Canvas, size: [u32; 2]) {
+        (self.foreground)(canvas, size)
+    }
+}
 
 pub struct GameInput<'a> {
     pub(crate) model: &'a SharedModel,

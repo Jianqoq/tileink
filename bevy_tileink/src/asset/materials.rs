@@ -29,26 +29,49 @@ const EXTENSIONS: &[&str] = &[
     "KHR_materials_pbrSpecularGlossiness",
     "KHR_texture_transform",
 ];
-pub(super) fn document(bytes: &[u8]) -> Result<(gltf::Gltf, Value)> {
+pub(super) fn document(
+    bytes: &[u8],
+    dir: &super::cache::Files<'_>,
+) -> Result<(gltf::Gltf, Value, Vec<Vec<u8>>)> {
     let binary = bytes
         .starts_with(b"glTF")
         .then(|| gltf::binary::Glb::from_slice(bytes))
         .transpose()?;
     let mut json: Value =
         serde_json::from_slice(binary.as_ref().map_or(bytes, |b| b.json.as_ref()))?;
+    let expanded = super::compression::expand(bytes, dir, &mut json)?;
+    for t in json
+        .get_mut("textures")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(ext) = t["extensions"].get("KHR_texture_basisu") {
+            let image = index(&ext["source"])?;
+            t["source"] = image.into();
+        }
+    }
     let root = json.as_object_mut().context("expected glTF object")?;
     if let Some(list) = root.remove("extensionsRequired") {
         for name in list.as_array().context("invalid required extension list")? {
             let name = name.as_str().context("invalid extension name")?;
             ensure!(
-                EXTENSIONS.contains(&name),
+                EXTENSIONS.contains(&name)
+                    || name == "KHR_texture_basisu"
+                    || super::compression::GEOMETRY.contains(&name),
                 "unsupported required extension {name}"
             );
         }
     }
     let document = gltf::Document::from_json(serde_json::from_value(json.clone())?)?;
-    let blob = binary.and_then(|b| b.bin).map(|b| b.into_owned());
-    Ok((gltf::Gltf { document, blob }, json))
+    let blob = if expanded.is_none() {
+        binary.and_then(|b| b.bin).map(|b| b.into_owned())
+    } else {
+        None
+    };
+    let g = gltf::Gltf { document, blob };
+    let buffers = super::io::buffers(&g, dir, expanded)?;
+    Ok((g, json, buffers))
 }
 fn index(v: &Value) -> Result<usize> {
     Ok(usize::try_from(

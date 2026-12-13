@@ -4,6 +4,27 @@ title: Bevy scene editor
 
 # Tileink Studio
 
+## Play Cloudstep
+
+From the repository root, use the first command to edit the game or the second to play it directly.
+
+```powershell
+cargo run --release --manifest-path games/cloudstep/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path games/cloudstep/Cargo.toml --features desktop --bin game
+```
+
+Click Play and focus Game. Move with WASD, jump with Space, drag with the right mouse button to orbit and use the wheel to zoom. C resets the camera and R restarts the run. Collect five prisms and reach the summit gate. Stop to edit the Pilot component on Pip and tune speed and jump velocity.
+
+Tileink draws the world and character in 3D. Canvas draws the sky and HUD. The game shapes Noto Sans and exports vector outlines from the same font database so both hosts display the same text.
+
+## Assets and viewport
+
+The glTF and GLB importer decodes Draco, Meshopt, Basis Universal and uncompressed RGBA8 KTX2. The material atlas receives RGBA8 texels and generates mips according to each slot. The asynchronous model cache checks external file contents. A broken reload leaves the active scene intact.
+
+The File menu and floating panels cast soft shadows. Docking removes panel shadows. Static meshes can have up to three coarser levels. A zero pixel tolerance retains original geometry. Large shadowed scenes on DX12 and Vulkan can generate visible instance lists and indirect draw arguments on the GPU.
+
+## Start the editor
+
 Tileink Studio hosts Shadcn controls in a native gfx_ui window. Bevy ECS holds the hierarchy and transforms. Tileink draws the viewport, composites the UI and presents each frame. Cargo fetches the pinned dependencies on the first build. Run the following from the repository root. Windows defaults to DX12. Select one backend per build.
 
 ```powershell

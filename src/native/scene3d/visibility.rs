@@ -9,6 +9,10 @@ pub(super) struct Bounds {
     max: Vec3,
 }
 impl Bounds {
+    pub(super) const fn extents(self) -> [[f32; 3]; 2] {
+        [self.min.to_array(), self.max.to_array()]
+    }
+
     pub(super) fn from_indexed(vertices: &[Vertex], indices: &[u32]) -> Self {
         let mut bounds = Self {
             min: Vec3::splat(f32::INFINITY),

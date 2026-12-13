@@ -87,7 +87,11 @@ impl Surface {
         let extent = size.map(|d| (d as f32 * input.config.settings.scale).round().max(1.) as u32);
         let image = self.scene.draw(self.host.context(), extent, input)?;
         let mut canvas = Canvas::new(size[0], size[1], 1.);
-        crate::render::backdrop(&mut canvas, size[0].into(), size[1].into());
+        overlay.map_or(crate::render::backdrop as fn(_, _, _), |o| o.background)(
+            &mut canvas,
+            size[0].into(),
+            size[1].into(),
+        );
         canvas
             .push_viewport(
                 Rect::new(0., 0., size[0].into(), size[1].into()),
@@ -97,7 +101,7 @@ impl Surface {
             )
             .ok_or("invalid viewport")?;
         if let Some(overlay) = overlay {
-            (overlay.0)(&mut canvas, size);
+            overlay.paint(&mut canvas, size);
         }
         let target = self.host.acquire(size)?;
         let target = if self.host.preserves_target() {

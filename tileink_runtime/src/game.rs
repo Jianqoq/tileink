@@ -49,6 +49,7 @@ impl Studio {
             .insert_resource(Time::<Fixed>::from_hz(60.))
             .add_systems(FixedUpdate, spin);
         crate::animation::bind(&mut scene, &self.model);
+        crate::animation::install_scrub(&mut scene.app);
         let mut app = scene.app;
         let world = app.world_mut();
         if let Some(camera) = self.game_view.camera {

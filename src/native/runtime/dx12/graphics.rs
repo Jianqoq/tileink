@@ -27,6 +27,7 @@ pub(crate) struct Pipeline {
     idle: std::cell::RefCell<Vec<(u32, ID3D12DescriptorHeap)>>,
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
+    indexed: ID3D12CommandSignature,
 }
 pub(super) struct Lease {
     pass: Rc<Pass>,
@@ -198,7 +199,24 @@ impl Dx12 {
         }
         let state = cache.get(key, || {
             let (root, pipeline) = pipeline::create(device, blend, samples, pbr, format)?;
+            let argument = D3D12_INDIRECT_ARGUMENT_DESC {
+                Type: D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
+                ..Default::default()
+            };
+            let desc = D3D12_COMMAND_SIGNATURE_DESC {
+                ByteStride: 20,
+                NumArgumentDescs: 1,
+                pArgumentDescs: &raw const argument,
+                NodeMask: 0,
+            };
+            let mut signature = None;
+            // SAFETY: The single argument consumes the five words written by
+            // visibility.hlsl, with no root arguments or embedded pointers.
+            unsafe {
+                device.CreateCommandSignature(&raw const desc, None, &raw mut signature)?;
+            }
             Ok(Pipeline {
+                indexed: signature.ok_or("missing indexed command signature")?,
                 root,
                 pso: pipeline,
                 idle: std::cell::RefCell::default(),
@@ -281,13 +299,19 @@ pub(super) fn record(
         let stride = device.GetDescriptorHandleIncrementSize(kind);
         let mut cpu = views.GetCPUDescriptorHandleForHeapStart();
         let mut handle = views.GetGPUDescriptorHandleForHeapStart();
+        let indirect = pass.indirect.map(|id| {
+            transition(
+                id.index(),
+                D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
+                    | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+            );
+            gpu.get(id.index())
+        });
+        let instances = indirect.map_or(gpu.instances, |b| b.GetGPUVirtualAddress());
         let mut first = 0u32;
         for run in pass.runs() {
             list.SetGraphicsRootDescriptorTable(0, handle);
-            list.SetGraphicsRootConstantBufferView(
-                1,
-                gpu.instances + u64::from(first / 128) * 16384,
-            );
+            list.SetGraphicsRootConstantBufferView(1, instances + u64::from(first / 128) * 16384);
             for (slot, resource) in pass.textures(&run).enumerate() {
                 let texture = resource.index();
                 transition(
@@ -321,7 +345,18 @@ pub(super) fn record(
                 }));
                 let count = draws.len() as u32;
                 list.SetGraphicsRoot32BitConstant(2, first % 128, 0);
-                list.DrawIndexedInstanced(draw.count, count, 0, 0, 0);
+                if let Some(args) = indirect {
+                    list.ExecuteIndirect(
+                        &surface.state.indexed,
+                        1,
+                        args,
+                        pass.args_offset(first),
+                        None,
+                        0,
+                    );
+                } else {
+                    list.DrawIndexedInstanced(draw.count, count, 0, 0, 0);
+                }
                 first += count;
             }
         }

@@ -31,11 +31,12 @@ fn studio_sky() -> Vec<u8> {
     }
     sky
 }
+mod lod;
 mod skin;
 struct Geometry {
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
-    simplified: Option<(Mesh, f32)>,
+    simplified: Vec<(Mesh, f32)>,
 }
 impl Geometry {
     fn new(ctx: &NativeContext, p: &Primitive, set: usize) -> Result<Self> {
@@ -50,34 +51,12 @@ impl Geometry {
             &p.attributes
         };
         let full = Mesh::with_attributes(ctx, &p.vertices, &p.indices, attributes)?;
-        let mut simplified = None;
-        if p.indices.len() >= 300 {
-            let view = meshopt::VertexDataAdapter::new(
-                bytemuck::cast_slice(&p.vertices),
-                size_of::<Vertex>(),
-                0,
-            )
-            .map_err(|e| NativeError::Recording(e.to_string().into()))?;
-            let mut error = 0.;
-            let indices = meshopt::simplify(
-                &p.indices,
-                &view,
-                p.indices.len() / 6 * 3,
-                0.03,
-                meshopt::SimplifyOptions::LockBorder,
-                Some(&mut error),
-            );
-            if !indices.is_empty() && indices.len() < p.indices.len() {
-                // Keep the original index space so secondary UVs, tangents and colors
-                // cannot be remapped independently of positions.
-                let bound = error.max(f32::EPSILON) * meshopt::simplify_scale(&view);
-                if bound > 0. && bound.is_finite() {
-                    simplified = Some((
-                        Mesh::with_attributes(ctx, &p.vertices, &indices, attributes)?,
-                        bound,
-                    ));
-                }
-            }
+        let mut simplified = Vec::new();
+        if p.bind.is_none() {
+            lod::simplify(&p.vertices, attributes, &p.indices, |v, a, i, error| {
+                simplified.push((Mesh::with_attributes(ctx, v, i, a)?, error));
+                Ok(())
+            })?;
         }
         Ok(Self {
             full,
@@ -87,7 +66,7 @@ impl Geometry {
     }
     fn chain(&self) -> Result<LodChain<'_>> {
         let mut chain = LodChain::new(&self.full);
-        if let Some((mesh, error)) = &self.simplified {
+        for (mesh, error) in &self.simplified {
             chain.push(mesh, *error)?;
         }
         Ok(chain)
@@ -344,7 +323,11 @@ impl Gpu {
         }
         let target = self.target.as_ref().expect("allocated view");
         let mut streams = self.streams.borrow_mut();
-        streams.prepare(s.frame, s.model, &self.meshes, &mut self.pending)?;
+        // Retire and time all compute and graphics submissions as one frame.
+        // Keep even partially submitted work alive if a later pass fails.
+        self.pending.push_back(Vec::new());
+        let work = self.pending.back_mut().unwrap();
+        streams.prepare(s.frame, s.model, &self.meshes, work)?;
         let mut current = std::collections::HashMap::new();
         let mut draws = vec![];
         let mut last = 0;
@@ -455,7 +438,7 @@ impl Gpu {
         )?;
         self.previous = current;
         self.attachment_bytes = frame.stats.surface_bytes + 4 * u64::from(w) * u64::from(h);
-        self.pending.push_back(frame.submissions);
+        work.extend(frame.submissions);
         let interval = self
             .last
             .replace(start)

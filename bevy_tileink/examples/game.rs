@@ -44,7 +44,7 @@ fn main() -> AppExit {
         model: handle,
         ..Default::default()
     })
-    .insert_resource(Overlay(|c, _| {
+    .insert_resource(Overlay::new(|c, _| {
         c.push_rect(
             Rect::new(15., 15., 64., 19.),
             Radius::ZERO,

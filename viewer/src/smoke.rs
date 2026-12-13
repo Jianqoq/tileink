@@ -3,6 +3,14 @@ use gfx_ui::automation::UiAutomation;
 use std::time::Duration;
 mod session;
 mod settings;
+// A click can complete one frame before an overlay enters the accessibility
+// tree. Wait for the specific command so slow validation frames are safe.
+async fn select_command(ui: &UiAutomation, menu: &str, item: &str) -> Result<()> {
+    ui.find_by_id(menu).await?.click().await?;
+    ui.wait_for_id(item).visible().await?;
+    ui.find_by_id(item).await?.click().await?;
+    Ok(())
+}
 pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     let frame = |name: &str| dir.join(format!("studio-{name}.png"));
@@ -15,6 +23,21 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let b = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
     let c = (b.x + b.width * 0.5, b.y + b.height * 0.5);
     ui.screenshot_full().await?.save(frame("start"))?;
+    if std::env::args_os().any(|a| a == "--play-test") {
+        ui.find_by_id("Play").await?.click().await?;
+        ui.wait_for_id("Pause").visible().await?;
+        ui.wait_for_id("game-viewport").visible().await?;
+        ui.find_by_id("Pause").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("project-split"))?;
+        ui.find_by_id("Split view").await?.click().await?;
+        ui.find_by_id("Step").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("project-game"))?;
+        ui.find_by_id("Stop").await?.click().await?;
+        ui.wait_for_id("Play").visible().await?;
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--asset-test") {
         ui.wait_for_id("Files  1").visible().await?;
         ui.find_by_id("Files  1").await?.click().await?;
@@ -46,8 +69,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         return Ok(());
     }
     if std::env::args_os().any(|a| a == "--console-test") {
-        ui.find_by_id("File").await?.click().await?;
-        ui.find_by_id("Console and terminal").await?.click().await?;
+        select_command(&ui, "File", "Console and terminal").await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("console"))?;
         ui.find_by_id("Terminal").await?.click().await?;
@@ -78,13 +100,11 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         return Ok(());
     }
     if std::env::args_os().any(|a| a == "--blank-test") {
-        ui.find_by_id("Add").await?.click().await?;
-        ui.find_by_id("New scene").await?.click().await?;
+        select_command(&ui, "Add", "New scene").await?;
         ui.wait_for_id("Scene").visible().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("blank"))?;
-        ui.find_by_id("Add").await?.click().await?;
-        ui.find_by_id("Sphere").await?.click().await?;
+        select_command(&ui, "Add", "Sphere").await?;
         ui.wait_for_id("Sphere").visible().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("sphere"))?;
@@ -106,8 +126,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
             "floating hierarchy must free the dock"
         );
         ui.screenshot_full().await?.save(frame("float"))?;
-        ui.find_by_id("File").await?.click().await?;
-        ui.find_by_id("Reset layout").await?.click().await?;
+        select_command(&ui, "File", "Reset layout").await?;
         ui.wait_until_idle(delay).await?;
         ui.find_by_id("Add").await?.click().await?;
         ui.wait_until_idle(delay).await?;

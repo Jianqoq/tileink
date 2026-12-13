@@ -152,6 +152,7 @@ impl Frame {
         // re-enter the cache until the fence for this frame has retired.
         let data;
         let instances = if let Some(pass) = &batch.graphics
+            && pass.indirect.is_none()
             && !pass.draws.is_empty()
         {
             data = pass.instances()?;
@@ -397,19 +398,35 @@ impl Frame {
                 );
             }
             if let Some(pass) = &batch.graphics {
+                let storage = pass.indirect.map(|id| {
+                    // Both the vertex uniform reads and the indirect command
+                    // fetches consume the compute shader's output.
+                    barrier(
+                        device,
+                        command,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::DRAW_INDIRECT
+                            | vk::PipelineStageFlags::VERTEX_SHADER,
+                        vk::AccessFlags::SHADER_WRITE,
+                        vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::UNIFORM_READ,
+                    );
+                    (gpu[id.index()].buffer(), 0)
+                });
                 this.graphics = Some(super::graphics::record(
                     device,
                     command,
                     pass,
-                    instances.map(|offset| {
-                        (
-                            this.upload
-                                .as_ref()
-                                .expect("staged instances")
-                                .arena
-                                .buffers[0],
-                            offset,
-                        )
+                    storage.or_else(|| {
+                        instances.map(|offset| {
+                            (
+                                this.upload
+                                    .as_ref()
+                                    .expect("staged instances")
+                                    .arena
+                                    .buffers[0],
+                                offset,
+                            )
+                        })
                     }),
                     |id| match &gpu[id] {
                         GpuResource::Image(image) => image,

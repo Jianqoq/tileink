@@ -16,7 +16,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 
 // Resolve local resources relative to the selected model. Decode paths before
 // canonicalizing to cover traversal via escaped separators or symlinks.
-pub fn uri(dir: &Path, uri: &str) -> Result<Vec<u8>> {
+pub fn uri(dir: &super::cache::Files<'_>, uri: &str) -> Result<Vec<u8>> {
     if let Some(payload) = uri.strip_prefix("data:") {
         let (mime, data) = payload.split_once(',').context("invalid data URI")?;
         let decoded = percent_encoding::percent_decode_str(data).collect::<Vec<_>>();
@@ -31,12 +31,7 @@ pub fn uri(dir: &Path, uri: &str) -> Result<Vec<u8>> {
         !local.starts_with(['/', '\\']) && !local.contains([':', '\\']),
         "expected relative asset URI"
     );
-    let path = dir
-        .join(local.as_ref())
-        .canonicalize()
-        .context("missing asset resource")?;
-    ensure!(path.starts_with(dir), "asset escapes the model directory");
-    read(&path)
+    dir.local(Path::new(local.as_ref()))
 }
 /// Decode linear floating-point radiance away from the UI thread. Avoid the
 /// RGBA8 material path, which discards illumination above display white.
@@ -61,6 +56,9 @@ pub fn environment(path: &Path) -> Result<tileink::scene3d::pbr::EnvironmentMap>
 }
 
 pub fn image(bytes: &[u8]) -> Result<RgbaImage> {
+    if bytes.starts_with(b"\xabKTX 20") || bytes.starts_with(b"sB") {
+        return super::compression::texture(bytes);
+    }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     ensure!(
         matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)),
@@ -73,19 +71,34 @@ pub fn image(bytes: &[u8]) -> Result<RgbaImage> {
     reader.limits(limits);
     Ok(reader.decode()?.into_rgba8())
 }
-pub fn buffers(g: &gltf::Gltf, dir: &Path) -> Result<Vec<Vec<u8>>> {
+pub fn buffers(
+    g: &gltf::Gltf,
+    dir: &super::cache::Files<'_>,
+    expanded: Option<Vec<Vec<u8>>>,
+) -> Result<Vec<Vec<u8>>> {
     use gltf::buffer::Source;
-    let buffers = g
-        .buffers()
-        .map(|b| {
-            let bytes = match b.source() {
-                Source::Bin => g.blob.as_ref().context("missing GLB BIN chunk")?.clone(),
-                Source::Uri(u) => uri(dir, u)?,
-            };
-            ensure!(bytes.len() >= b.length(), "short buffer {}", b.index());
-            Ok(bytes)
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let buffers = if let Some(data) = expanded {
+        data
+    } else {
+        g.buffers()
+            .map(|b| {
+                let bytes = match b.source() {
+                    Source::Bin => g.blob.as_ref().context("missing GLB BIN chunk")?.clone(),
+                    Source::Uri(u) => uri(dir, u)?,
+                };
+                Ok(bytes)
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
+    for b in g.buffers() {
+        ensure!(
+            buffers
+                .get(b.index())
+                .is_some_and(|bytes| bytes.len() >= b.length()),
+            "short buffer {}",
+            b.index()
+        );
+    }
     for view in g.views() {
         ensure!(
             view.offset()

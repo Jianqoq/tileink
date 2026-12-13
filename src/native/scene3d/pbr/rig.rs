@@ -104,6 +104,10 @@ impl Light {
     }
 }
 
+pub(super) struct Cascades {
+    pub clip: [Mat4; 4],
+    pub atlas: [Mat4; 4],
+}
 impl Illumination<'_> {
     pub(super) fn encode(
         &self,
@@ -111,7 +115,7 @@ impl Illumination<'_> {
         view: View,
         size: [u32; 2],
         shadow: Mat4,
-    ) -> Result<Option<[Mat4; 4]>, NativeError> {
+    ) -> Result<Option<Cascades>, NativeError> {
         if self.lights.len() > 16 {
             return Err(invalid("at most sixteen additional lights"));
         }
@@ -139,9 +143,10 @@ impl Illumination<'_> {
         let sx = sy * size[0] as f32 / size[1] as f32;
         header[16][3] = 1.;
         header[34] = (-view.camera.row(2)).to_array();
-        let mut projections = [Mat4::IDENTITY; 4];
+        let mut clip = [Mat4::IDENTITY; 4];
+        let mut atlas = [Mat4::IDENTITY; 4];
         let mut previous = near;
-        for (i, projection) in projections.iter_mut().enumerate() {
+        for (i, projection) in atlas.iter_mut().enumerate() {
             let t = (i + 1) as f32 / 4.;
             let end = 0.65 * near * (far / near).powf(t) + 0.35 * (near + (far - near) * t);
             header[33][i] = end;
@@ -177,10 +182,11 @@ impl Illumination<'_> {
             }
             let start = 17 + 4 * i;
             header[start..start + 4].copy_from_slice(&matrix.to_cols_array_2d());
+            clip[i] = matrix;
             *projection = tile_transform(size, i) * matrix;
             previous = end;
         }
-        Ok(Some(projections))
+        Ok(Some(Cascades { clip, atlas }))
     }
 }
 

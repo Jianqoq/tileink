@@ -16,6 +16,9 @@ pub use bevy_tileink::SceneObject;
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: u32,
+    /// Stable placement shared by a mesh and its joints, including siblings.
+    #[serde(default)]
+    pub placement: u32,
     pub source: usize,
     pub parent: Option<u32>,
     pub name: String,
@@ -23,7 +26,7 @@ pub struct Node {
     pub translation: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(default)]
     pub components: super::components::Values,
 }
 impl Node {
@@ -77,6 +80,8 @@ fn preparing_an_editor_view_never_runs_game_systems() {
     s.focus(true);
 }
 
+#[derive(Component)]
+struct Placement(u32);
 pub struct Scene {
     pub(crate) app: App,
     pub(super) catalog: super::Components,
@@ -97,6 +102,7 @@ impl Scene {
                     source: index,
                     visible: true,
                 },
+                1,
                 &node.name,
                 Transform::from_matrix(node.local),
                 node.parent,
@@ -120,15 +126,18 @@ impl Scene {
     pub(super) fn spawn(
         &mut self,
         data: SceneObject,
+        placement: u32,
         name: &str,
         local: Transform,
         parent: Option<usize>,
     ) {
         self.extraction_dirty = true;
-        let mut entity = self
-            .app
-            .world_mut()
-            .spawn((data, Name::new(name.to_owned()), local));
+        let mut entity = self.app.world_mut().spawn((
+            data,
+            Placement(placement),
+            Name::new(name.to_owned()),
+            local,
+        ));
         if let Some(index) = parent {
             entity.insert(ChildOf(self.order[index]));
         }
@@ -152,6 +161,9 @@ impl Scene {
         self.world()
             .get::<SceneObject>(self.order[i])
             .expect("editable node")
+    }
+    pub(crate) fn placement(&self, i: usize) -> u32 {
+        self.world().get::<Placement>(self.entity(i)).unwrap().0
     }
     pub fn name(&self, i: usize) -> &str {
         self.world()
@@ -233,6 +245,7 @@ impl Scene {
                 let pose = self.pose(i);
                 Node {
                     id: data.id,
+                    placement: self.placement(i),
                     source: data.source,
                     name: self.name(i).to_owned(),
                     parent: self.parent(i).map(|p| self.object(p).id),
@@ -279,6 +292,7 @@ impl Scene {
                     visible: n.visible,
                 },
                 n.pose(),
+                Placement(n.placement),
             ));
             self.catalog.restore(&mut e, &n.components);
             if let Some(parent) = n.parent {
@@ -297,6 +311,7 @@ impl Scene {
         let mut nodes = self.snapshot();
         let mut next = nodes.iter().map(|n| n.id).max().unwrap_or(0);
         let mut remap = HashMap::new();
+        let mut groups = HashMap::new();
         let count = nodes.len();
         for i in index..count {
             let mut node = nodes[i].clone();
@@ -317,6 +332,7 @@ impl Scene {
                 .ok_or_else(|| anyhow::anyhow!("scene IDs exhausted"))?;
             remap.insert(node.id, next);
             node.id = next;
+            node.placement = *groups.entry(node.placement).or_insert(next);
             nodes.push(node);
         }
         self.restore(&nodes);

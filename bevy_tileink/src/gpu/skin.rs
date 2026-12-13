@@ -37,6 +37,61 @@ pub(super) fn upload(
     upload.wait()?;
     Ok(Some(deformer))
 }
+
+#[test]
+fn rejected_pose_preserves_the_last_published_stream()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use bevy_mesh::{
+        Mesh3d,
+        morph::{MorphAttributes, MorphWeights},
+    };
+    let mut app = bevy_app::App::new();
+    app.add_plugins(crate::TileinkPlugin);
+    let mut mesh = BevyMesh::from(bevy_shape::Cuboid::default());
+    mesh.set_morph_targets(vec![
+        MorphAttributes::new(Vec3::X, Vec3::ZERO, Vec3::ZERO);
+        mesh.count_vertices()
+    ]);
+    let h = app
+        .world_mut()
+        .resource_mut::<bevy_asset::Assets<BevyMesh>>()
+        .add(mesh);
+    app.world_mut()
+        .spawn((Mesh3d(h), MorphWeights::new(vec![0.5], None)?));
+    app.update();
+    let mut frame = app.world_mut().remove_resource::<RenderFrame>().unwrap();
+    let model = frame.native_model.take().unwrap();
+    let ctx = NativeContext::new(
+        if cfg!(feature = "dx12") {
+            tileink::NativeBackend::Dx12
+        } else if cfg!(feature = "vulkan") {
+            tileink::NativeBackend::Vulkan
+        } else {
+            tileink::NativeBackend::Metal
+        },
+        &tileink::NativeContextOptions {
+            physical_adapter: std::env::var("TILEINK_NATIVE_GPU").ok(),
+            validation: cfg!(feature = "vulkan")
+                && std::env::var_os("TILEINK_TEST_VALIDATION").is_some(),
+        },
+    )?;
+    let meshes = [Rc::new(Geometry::new(&ctx, &model.primitives[0], 0)?)];
+    let mut streams = Streams::default();
+    let mut work = Vec::new();
+    let key = frame.instances[0].motion_key;
+    let id = u64::from(key) << 32;
+    streams.prepare(&frame, &model, &meshes, &mut work)?;
+    let prior = streams.get(id).unwrap().clone();
+    frame.poses.get_mut(&key).unwrap().weights[0] = f32::NAN;
+    assert!(streams.prepare(&frame, &model, &meshes, &mut work).is_err());
+    frame.poses.get_mut(&key).unwrap().weights[0] = 0.5;
+    streams.prepare(&frame, &model, &meshes, &mut work)?;
+    for receipt in work {
+        receipt.wait()?;
+    }
+    assert!(Rc::ptr_eq(&prior, streams.get(id).unwrap()));
+    Ok(())
+}
 struct Live {
     geometry: Weak<Geometry>,
     pose: Pose,
@@ -52,7 +107,7 @@ impl Streams {
         frame: &RenderFrame,
         model: &Model,
         meshes: &[Rc<Geometry>],
-        pending: &mut VecDeque<Vec<NativeSubmission>>,
+        pending: &mut Vec<NativeSubmission>,
     ) -> Result<()> {
         for live in self.0.values_mut() {
             live.seen = false
@@ -84,15 +139,18 @@ impl Streams {
                             } else {
                                 Rc::new(deformer.stream()?)
                             };
+                            // Publish only after validation and successful submission.
+                            pending.push(deformer.evaluate(pose, &fresh)?);
                             live.pool.push(std::mem::replace(&mut live.stream, fresh));
+                        } else {
+                            pending.push(deformer.evaluate(pose, &live.stream)?);
                         }
-                        pending.push_back(vec![deformer.evaluate(pose, &live.stream)?]);
                         live.pose.clone_from(pose);
                     }
                     live.seen = true;
                 } else {
                     let stream = deformer.stream()?;
-                    pending.push_back(vec![deformer.evaluate(pose, &stream)?]);
+                    pending.push(deformer.evaluate(pose, &stream)?);
                     self.0.insert(
                         id,
                         Live {

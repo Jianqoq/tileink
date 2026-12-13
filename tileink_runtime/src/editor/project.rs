@@ -2,7 +2,7 @@
 //! it travels with its source files. Native resources and Entity IDs are local.
 use super::{Origin, Snapshot, assets::MountModel, scene};
 use crate::{
-    asset::{self, Model},
+    asset::{self, Model, SharedModel},
     studio::Studio,
 };
 use anyhow::{Context, Result, ensure};
@@ -31,7 +31,7 @@ pub struct Loaded {
     started: std::time::Instant,
     catalog: super::Components,
     imports: Vec<super::Mount>,
-    model: Model,
+    model: SharedModel,
     path: Option<PathBuf>,
     source: Option<PathBuf>,
     blank: bool,
@@ -106,7 +106,7 @@ impl Loaded {
                 started,
                 catalog,
                 imports: Vec::new(),
-                model: Model::load(&path)?,
+                model: SharedModel::load(&path)?,
                 source: Some(path),
                 blank: false,
                 path: None,
@@ -134,9 +134,9 @@ impl Loaded {
             "conflicting scene roots"
         );
         let mut model = match source.as_ref() {
-            None if project.blank => super::creation::blank_model(),
-            Some(file) => Model::load(file)?,
-            None => bevy_tileink::sample(),
+            None if project.blank => super::creation::blank_model().into(),
+            Some(file) => SharedModel::load(file)?,
+            None => bevy_tileink::sample().into(),
         };
         let mut imports = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -157,6 +157,20 @@ impl Loaded {
                     .eq(project.source_nodes.iter().map(|(n, p)| (n, *p))),
             "source hierarchy or material list changed, reopen the model to reimport"
         );
+        // Older documents allocated a contiguous ID range per placement.
+        // Never pair a missing joint with a different placement's next node.
+        for n in &mut project.scene.nodes {
+            if n.placement == 0 {
+                n.placement = model
+                    .rigs
+                    .iter()
+                    .find_map(|rig| {
+                        let i = n.source.checked_sub(rig.offset)?;
+                        (i < rig.data.nodes).then(|| n.id.saturating_sub(i as u32).max(1))
+                    })
+                    .unwrap_or(n.id);
+            }
+        }
         for link in &mut project.scene.prefabs {
             link.file = root.join(&link.file).canonicalize()?;
         }

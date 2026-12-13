@@ -27,6 +27,8 @@ pub struct RenderSettings {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SceneStats {
     pub revision: u64,
+    /// Large PBR passes use GPU-generated instance lists and draw arguments.
+    pub gpu_visibility: bool,
     pub culled: usize,
     pub simplified: usize,
     /// Selected triangle count before multiplying by raster pass count.

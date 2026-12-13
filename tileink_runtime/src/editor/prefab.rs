@@ -241,8 +241,10 @@ impl Studio {
                     .map(|(i, &key)| (key, start + i as u32))
                     .collect();
                 let mut base = template.nodes;
+                let mut groups = HashMap::new();
                 for n in &mut base {
                     n.id = map[&n.id];
+                    n.placement = *groups.entry(n.placement).or_insert(n.id);
                     n.parent = n.parent.map(|p| map[&p]);
                 }
                 selected = nodes.len();
@@ -265,6 +267,7 @@ impl Studio {
                         let local = &mut nodes[indices[&prior.id]];
                         let mut new = n.clone();
                         new.id = prior.id;
+                        new.placement = prior.placement;
                         new.parent = n.parent.map_or(prior.parent, |p| Some(ids[&p]));
                         let mut updated = serde_json::to_value(&new)?;
                         merge(
@@ -330,6 +333,7 @@ impl Studio {
         for (n, old) in template.nodes.iter_mut().zip(&link.base) {
             *n = Node {
                 id: n.id,
+                placement: n.placement,
                 parent: n.parent,
                 source: n.source,
                 ..nodes[&old.id].clone()

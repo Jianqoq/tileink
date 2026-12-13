@@ -113,6 +113,7 @@ impl TitleBar {
             move |popup, _, menu| {
                 popup
                     .surface_mut()
+                    .shadows(crate::dock::elevation())
                     .min_width(px(254.))
                     .automation_id("file-menu");
                 let body = popup.body();

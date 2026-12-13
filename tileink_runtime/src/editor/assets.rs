@@ -17,7 +17,7 @@ pub struct Import {
 impl Import {
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().canonicalize()?;
-        let model = Model::load(&path)?;
+        let model = crate::asset::SharedModel::load(&path)?.into_owned();
         Ok(Self {
             path: Source::File(path),
             model,
@@ -288,6 +288,7 @@ impl Studio {
                     source,
                     visible: true,
                 },
+                first,
                 &n.name,
                 pose,
                 n.parent.map(|p| start + (p - base)),

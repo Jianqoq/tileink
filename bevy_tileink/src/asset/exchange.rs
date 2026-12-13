@@ -73,27 +73,23 @@ pub fn stl(name: String, bytes: &[u8]) -> Result<Model> {
     })
 }
 
-fn local(dir: &Path, child: &Path) -> Result<std::path::PathBuf> {
+fn local(dir: &super::cache::Files<'_>, child: &Path) -> Result<Vec<u8>> {
     ensure!(
         child.is_relative() && !child.to_string_lossy().contains(':'),
         "expected relative resource path"
     );
-    let path = dir.join(child).canonicalize()?;
-    ensure!(path.starts_with(dir), "resource outside model directory");
-    Ok(path)
+    dir.local(child)
 }
 
-pub fn obj(name: String, bytes: &[u8], root: &Path) -> Result<Model> {
+pub fn obj(name: String, bytes: &[u8], root: &super::cache::Files<'_>) -> Result<Model> {
     let options = tobj::LoadOptions {
         single_index: true,
         triangulate: true,
         ignore_points: true,
         ignore_lines: true,
     };
-    let root = root.canonicalize()?;
     let (parts, library) = tobj::load_obj_buf(&mut Cursor::new(bytes), &options, |filename| {
-        let path = local(&root, filename).map_err(|_| tobj::LoadError::OpenFileFailed)?;
-        let bytes = io::read(&path).map_err(|_| tobj::LoadError::ReadError)?;
+        let bytes = local(root, filename).map_err(|_| tobj::LoadError::ReadError)?;
         let (mut materials, lookup) = tobj::load_mtl_buf(&mut Cursor::new(bytes))?;
         // Resolve map_Kd relative to the MTL file even when libraries are
         // nested. Check the combined path against the selected OBJ directory.
@@ -112,9 +108,9 @@ pub fn obj(name: String, bytes: &[u8], root: &Path) -> Result<Model> {
         let [r, g, b] = m.diffuse.unwrap_or([1.; 3]).map(|v| v.clamp(0., 1.));
         let alpha = m.dissolve.unwrap_or(1.).clamp(0., 1.);
         let albedo = if let Some(texture) = m.diffuse_texture {
-            let path = local(&root, Path::new(&texture))?;
+            let bytes = local(root, Path::new(&texture))?;
             let image = images.len();
-            images.push(io::image(&io::read(&path)?)?);
+            images.push(io::image(&bytes)?);
             Some(Map {
                 image,
                 uv: 0,

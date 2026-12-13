@@ -45,6 +45,23 @@ fn prefab_merge_preserves_overrides_after_reopening() -> anyhow::Result<()> {
     Ok(())
 }
 #[test]
+fn merge_preserves_independently_added_components() -> anyhow::Result<()> {
+    use bevy_reflect::TypePath;
+    let mut s = Studio::blank(Components::editor());
+    s.create(Kind::Cube, None)?;
+    let dir = tempfile::tempdir()?;
+    let p = dir.path().join("unit.tkprefab");
+    s.create_prefab(&p)?;
+    s.instantiate_prefab(&p)?;
+    s.selected = 2;
+    s.add_component(bevy_tileink::PointEmitter::type_path())?;
+    s.selected = 1;
+    s.add_component(tileink_runtime::game::Spin::type_path())?;
+    s.publish_prefab()?;
+    assert_eq!(s.scene.components(2).len(), 2);
+    Ok(())
+}
+#[test]
 fn invalid_template_is_atomic() -> anyhow::Result<()> {
     let mut s = Studio::default();
     let d = tempfile::tempdir()?;

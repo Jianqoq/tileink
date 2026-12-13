@@ -4,6 +4,27 @@ title: Bevy 场景编辑器
 
 # Tileink Studio
 
+## 体验第三人称游戏 Cloudstep
+
+从仓库根目录运行下方命令。第一条打开带有游戏组件的编辑器，第二条直接运行同一个关卡。
+
+```powershell
+cargo run --release --manifest-path games/cloudstep/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path games/cloudstep/Cargo.toml --features desktop --bin game
+```
+
+点击 Play 并聚焦 Game 视口。用 WASD 移动，空格跳跃，按住鼠标右键环视，滚轮缩放，C 回正，R 重开。跳过浮岛，收集五枚棱晶并到达终点。停止后可编辑 Pip 的 Pilot 组件，调整移动和起跳速度。
+
+角色和场景通过 Tileink 的 3D 通道绘制。天空与计分、计时、提示由 Canvas 绘制。游戏用同一份 Noto Sans 字体数据排版和提取轮廓，避免不同宿主使用不同的字形编号。
+
+## 资源和视口
+
+导入 glTF 或 GLB 时支持 Draco、Meshopt、Basis Universal 和未压缩 RGBA8 KTX2。贴图在 CPU 上转为 RGBA8，材质图集按槽位生成 mip。异步模型缓存会核对外部文件内容，损坏的重载不会替换正在显示的场景。
+
+浮动面板与 File 菜单使用柔和阴影，面板停靠后去掉阴影。静态网格可以生成最多三级简化，像素误差为零时保留原模型。DX12 和 Vulkan 在开启阴影的大批量场景中可由 GPU 生成可见实例和间接绘制参数。
+
+## 启动编辑器
+
 Tileink Studio 在原生 gfx_ui 窗口里使用 Shadcn 控件。Bevy ECS 维护实体、层级和变换。Tileink 负责 3D 视口、界面合成与呈现。首次构建时 Cargo 会下载固定版本的依赖。从仓库根目录运行以下命令，Windows 默认使用 DX12，每次构建选择一个后端。
 
 ```powershell

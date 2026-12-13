@@ -2,9 +2,7 @@ use bevy_tileink::RenderFrame;
 use serde_json::json;
 use std::time::Duration;
 use tileink_runtime::{asset::Model, playback::Playback, studio::Studio};
-#[test]
-fn gltf_animation_advances_morph_and_joint_and_seeks_while_paused() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
+fn fixture(dir: &tempfile::TempDir) -> anyhow::Result<std::path::PathBuf> {
     let mut bytes = vec![];
     let mut views = vec![];
     let mut accessors = vec![];
@@ -46,9 +44,84 @@ fn gltf_animation_advances_morph_and_joint_and_seeks_while_paused() -> anyhow::R
  "samplers":[{"input":3,"output":4},{"input":3,"output":5}]}]});
     std::fs::write(dir.path().join("rig.bin"), bytes)?;
     std::fs::write(dir.path().join("rig.gltf"), serde_json::to_vec(&doc)?)?;
-    let studio = Studio::new(Model::load(dir.path().join("rig.gltf"))?);
+    Ok(dir.path().join("rig.gltf"))
+}
+#[test]
+fn partial_placement_never_borrows_another_characters_joints() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Studio::new(Model::load(fixture(&dir)?)?);
+    s.place_asset(0)?;
+    s.selected = 1;
+    s.delete_selected()?;
+    let mut p = Playback::default();
+    p.play(&s);
+    let f = p.world().unwrap().resource::<RenderFrame>();
+    assert!(f.poses[&f.instances[0].motion_key].joints.is_empty());
+    assert_eq!(f.poses[&f.instances[1].motion_key].joints.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn incompatible_reload_keeps_previous_rig() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = fixture(&dir)?;
+    let mut s = tileink_runtime::editor::Loaded::open(&path)?.activate();
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    json.as_object_mut().unwrap().remove("skins");
+    json["nodes"][0].as_object_mut().unwrap().remove("skin");
+    std::fs::write(&path, serde_json::to_vec(&json)?)?;
+    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert_eq!(s.model.rigs[0].data.skins.len(), 1);
+    Ok(())
+}
+#[test]
+fn compatible_reload_resamples_paused_clip() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = fixture(&dir)?;
+    let mut s = tileink_runtime::editor::Loaded::open(&path)?.activate();
+    let mut p = Playback::default();
+    p.play(&s);
+    p.advance(Duration::from_millis(80));
+    p.pause();
+    p.seek_animation(false, 0.2);
+    let height = |p: &Playback| {
+        p.world()
+            .unwrap()
+            .resource::<RenderFrame>()
+            .poses
+            .values()
+            .next()
+            .unwrap()
+            .joints[0]
+            .w_axis
+            .y
+    };
+    let y = height(&p);
+    let file = dir.path().join("rig.bin");
+    let mut data = std::fs::read(&file)?;
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let at = doc["bufferViews"][5]["byteOffset"].as_u64().unwrap() as usize + 16;
+    data[at..at + 4].copy_from_slice(&4_f32.to_le_bytes());
+    std::fs::write(file, data)?;
+    s.apply_reload(s.sources().decode(true, false)?)?;
+    p.reload_assets(&s);
+    assert!(y > 0. && (height(&p) - y * 2.).abs() < 1e-4);
+    Ok(())
+}
+#[derive(bevy_ecs::prelude::Resource, Default)]
+struct Counter(u32);
+
+#[test]
+fn gltf_animation_advances_morph_and_joint_and_seeks_while_paused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let studio = Studio::new(Model::load(fixture(&dir)?)?);
     let mut play = Playback::default();
-    assert!(play.play(&studio));
+    assert!(play.play_with(&studio, |a| {
+        a.init_resource::<Counter>().add_systems(
+            bevy_app::Update,
+            |mut count: bevy_ecs::prelude::ResMut<Counter>| count.0 += 1,
+        );
+    }));
     for _ in 0..4 {
         play.advance(Duration::from_millis(100));
     }
@@ -62,8 +135,10 @@ fn gltf_animation_advances_morph_and_joint_and_seeks_while_paused() -> anyhow::R
     assert!(p[0] > 0.1 && (p[1] - 2. * p[0]).abs() < 1e-4, "{p:?}");
     assert!(play.pause());
     let ticks = play.ticks();
+    let prior = play.world().unwrap().resource::<Counter>().0;
     assert!(play.seek_animation(false, 0.25));
     assert_eq!(play.ticks(), ticks);
+    assert_eq!(play.world().unwrap().resource::<Counter>().0, prior);
     let next = position(&play);
     assert!((next[0] - p[0] - 0.25).abs() < 1e-4, "{next:?}");
     assert!(!play.seek_animation(false, f32::NAN));

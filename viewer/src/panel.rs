@@ -230,7 +230,10 @@ impl Panel {
                 studio.borrow_mut().prepare_view(size);
                 crate::viewport::backdrop(canvas, &studio.borrow(), extent, prefs.grid);
             } else {
-                tileink_runtime::backdrop(canvas, extent.x.into(), extent.y.into());
+                transport
+                    .game
+                    .borrow()
+                    .backdrop(canvas, extent.x.into(), extent.y.into());
             }
             let playback = transport.clone();
             let live = studio.clone();

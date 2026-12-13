@@ -2,6 +2,14 @@
 
 Use Bevy 0.20.1 for the application and ECS. Tileink takes ownership of the 3D passes, antialiasing, Canvas composition and presentation. Neither this crate nor the shared scene runtime depends on the editor UI or Bevy's default renderer.
 
+## Model loading and visibility
+
+`asset::ModelCache::new(bytes)` creates a bounded loader with a dedicated worker. Poll the receiver from `request(path)` with `try_recv`. Studio and the game use `SharedModel::load` on project workers or during startup. Cache hits share an immutable model. The first edit clones it. A hit requires a matching content hash for every recorded input, including sidecar buffers, MTLs and textures. The 256 MiB default budget estimates source bytes and the main decoded arrays. It excludes GPU memory and live handles.
+
+The importer expands Draco and EXT or KHR Meshopt streams before ordinary glTF accessor checks. Material textures support PNG, JPEG, single 2D Basis Universal and uncompressed RGBA8 KTX2. The CPU supplies straight RGBA8 to the material atlas. The atlas builds its own mip chain and interprets colours according to each slot. Direct upload of compressed GPU blocks and preservation of authored mip levels remain future work.
+
+The backend can generate up to three simplified levels from the original static mesh. A zero error budget keeps full detail. Posed geometry keeps the original topology. On DX12 and Vulkan, shadowed PBR scenes with at least 1,024 candidate draws and at most 65,535 uniform windows can compact instance lists and generate indexed draw arguments on the GPU. Mesh binding and LOD selection stay on the CPU. Small scenes, individual shadow atlas splits and Metal use direct draws. See the [review and measurements](../docs/native/audits/studio-game.md).
+
 ## Standalone application
 
 From the repository root, run the [minimal game](examples/game.rs).

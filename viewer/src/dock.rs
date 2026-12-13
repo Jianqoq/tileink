@@ -9,7 +9,8 @@ use gfx_ui::{
     layout::StyleExt,
     lib::taffy::LengthPercentageAuto as Length,
     prelude::*,
-    var::StateCell,
+    props::{RectShadow, RectShadowLayer},
+    var::{State, StateCell},
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, rc::Rc};
@@ -19,6 +20,21 @@ enum Dock {
     Left,
     Right,
     Float(f32, f32),
+}
+
+#[test]
+fn soft_shadows_follow_floating_panels_only() {
+    let ws = Workspace::default();
+    ws.layout.set(Layout([Dock::Float(0.4, 0.3), Dock::Right]));
+    ws.apply();
+    let layers = ws.panes[0].shadow.get_ref();
+    assert!(layers.iter().filter(|s| s.shadow.std_dev > 0.).count() >= 2);
+    assert!(layers.iter().any(|s| s.shadow.std_dev >= 10.));
+    assert!(ws.panes[1].shadow.get_ref().is_empty());
+    drop(layers);
+    ws.layout.set(Layout::default());
+    ws.apply();
+    assert!(ws.panes[0].shadow.get_ref().is_empty());
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Layout([Dock; 2]);
@@ -66,7 +82,27 @@ impl Layout {
         Some(l)
     }
 }
+// A fine edge, contact penumbra and wider ambient falloff keep dark
+// surfaces legible over a textured viewport. Outer layers do not affect hit tests.
+pub(crate) fn elevation() -> Vec<RectShadowLayer> {
+    use gfx_ui::Color;
+    vec![
+        RectShadowLayer::new(
+            RectShadow::new(0., 0., 0.).outer().spread(1.),
+            Color::rgba(196, 211, 232, 0.13),
+        ),
+        RectShadowLayer::new(
+            RectShadow::new(0., 3., 4.).outer().spread(-1.),
+            Color::rgba(0, 0, 0, 0.33),
+        ),
+        RectShadowLayer::new(
+            RectShadow::new(0., 10., 15.).outer().spread(-3.),
+            Color::rgba(2, 5, 11, 0.54),
+        ),
+    ]
+}
 struct BoxState {
+    shadow: State<Vec<RectShadowLayer>>,
     left: StateCell<Length>,
     right: StateCell<Length>,
     top: StateCell<Length>,
@@ -75,6 +111,7 @@ struct BoxState {
 impl Default for BoxState {
     fn default() -> Self {
         Self {
+            shadow: State::default(),
             left: StateCell::new(auto()),
             right: StateCell::new(auto()),
             top: StateCell::new(auto()),
@@ -125,6 +162,10 @@ impl Workspace {
                     )
                 }
             };
+            let floating = matches!(dock, Dock::Float(..));
+            if floating == b.shadow.get_ref().is_empty() {
+                b.shadow.set(if floating { elevation() } else { vec![] });
+            }
             b.left.set(left);
             b.right.set(right);
             b.top.set(Length::length(top));
@@ -168,7 +209,8 @@ impl Workspace {
             .margin_right(&self.margins[1]);
         for (i, (pane, handle)) in panes.into_iter().enumerate() {
             let b = &self.panes[i];
-            pane.position(absolute())
+            pane.shadows(&b.shadow)
+                .position(absolute())
                 .width(px(WIDTHS[i]))
                 .inset_left(&b.left)
                 .inset_right(&b.right)

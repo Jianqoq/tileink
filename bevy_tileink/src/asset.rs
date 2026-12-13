@@ -1,6 +1,9 @@
 //! CPU-only static scene import. GPU allocations happen on the window's device
 //! only after the entire model validates, so a failed reload keeps the old scene.
 pub mod animation;
+mod cache;
+pub use cache::ModelCache;
+mod compression;
 mod exchange;
 mod io;
 pub use io::environment;
@@ -85,6 +88,10 @@ impl Model {
         Self::decode(name, &io::read(&path)?, root)
     }
     pub fn decode(name: String, bytes: &[u8], root: &Path) -> Result<Self> {
+        let root = root.canonicalize()?;
+        Self::decode_files(name, bytes, &cache::Files::new(&root, false))
+    }
+    fn decode_files(name: String, bytes: &[u8], root: &cache::Files<'_>) -> Result<Self> {
         match Path::new(&name).extension().and_then(|e| e.to_str()) {
             Some(e) if e.eq_ignore_ascii_case("obj") => return exchange::obj(name, bytes, root),
             Some(e) if e.eq_ignore_ascii_case("stl") => return exchange::stl(name, bytes),
@@ -93,12 +100,11 @@ impl Model {
             }
             _ => {}
         }
-        let (g, json) = materials::document(bytes)?;
+        let (g, json, buffers) = materials::document(bytes, root)?;
         let scene = g
             .default_scene()
             .or_else(|| g.scenes().next())
             .context("no glTF scene")?;
-        let buffers = io::buffers(&g, root)?;
         let images = g
             .images()
             .map(|img| match img.source() {

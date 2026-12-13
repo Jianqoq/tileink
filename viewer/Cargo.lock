@@ -374,6 +374,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "basisu"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa6599689dacf7411a7b8529925ab952ead3fa57a1566dc06fc17f85bbe7c65d"
+dependencies = [
+ "portable-atomic",
+ "ruzstd",
+]
+
+[[package]]
 name = "bevy_android"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -932,6 +942,7 @@ dependencies = [
  "anyhow",
  "ash",
  "base64 0.22.1",
+ "basisu",
  "bevy_animation",
  "bevy_app",
  "bevy_asset",
@@ -945,10 +956,13 @@ dependencies = [
  "bevy_reflect",
  "bevy_shape",
  "bevy_transform",
+ "blake3",
  "bytemuck",
+ "draco-gltf",
  "glam",
  "gltf",
  "image",
+ "ktx2",
  "meshopt",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1587,6 +1601,25 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "draco-core"
+version = "2.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9e72b31bd28988cf679d8327143002dfa27d8884877fd5779a20a4b59dddbf7"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
+name = "draco-gltf"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e2ceadf636da8014f83f6b70b5e8e558f3c20fdc6a05f1dc0c5f120a585ca8"
+dependencies = [
+ "draco-core",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "either"
@@ -2737,6 +2770,15 @@ checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
+]
+
+[[package]]
+name = "ktx2"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d50be8a24c37debdf3170be6ca396d5b5b165f37f94837891adac735ca416b8"
+dependencies = [
+ "bitflags 2.13.2",
 ]
 
 [[package]]
@@ -4118,6 +4160,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu-js"

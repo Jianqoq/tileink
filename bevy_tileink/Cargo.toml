@@ -29,9 +29,13 @@ anyhow = "1"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr"] }
 base64 = "0.22"
+blake3 = "1"
 percent-encoding = "2"
 glam = "0.33"
 meshopt = "0.6"
+basisu = "0.1.1"
+ktx2 = "0.5"
+draco-gltf = { version = "0.12", default-features = false, features = ["write", "draco-decode"] }
 bevy_mikktspace = "1.0"
 tobj = { version = "4", default-features = false }
 stl_io = "0.10"
@@ -64,6 +68,9 @@ objc2-core-foundation = "0.3.2"
 objc2 = "0.6.4"
 objc2-metal = "0.3.2"
 objc2-foundation = "0.3.2"
+
+[dev-dependencies]
+draco-gltf = { version = "0.12", default-features = false, features = ["draco-encode"] }
 
 [[example]]
 name = "game"

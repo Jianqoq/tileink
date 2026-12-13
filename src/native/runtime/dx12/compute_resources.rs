@@ -69,6 +69,7 @@ impl Resources {
                 uniform_offsets: uniforms.offsets,
             };
             if let Some(pass) = &batch.graphics
+                && pass.indirect.is_none()
                 && !pass.draws.is_empty()
             {
                 let data = pass.instances()?;

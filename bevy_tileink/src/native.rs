@@ -131,10 +131,10 @@ impl Scene<'_, '_> {
         }
         false
     }
-    fn key(&self, _entity: Entity, mesh: &Mesh3d) -> Key {
+    fn key(&self, entity: Entity, mesh: &Mesh3d) -> Key {
         Key {
             mesh: mesh.0.id(),
-            mat: self.bindings.get(_entity).ok().map(|m| m.0.id()),
+            mat: self.bindings.get(entity).ok().map(|m| m.0.id()),
         }
     }
     fn dirty(&self) -> bool {
@@ -383,4 +383,8 @@ pub(crate) fn extract(s: Scene, mut frame: ResMut<RenderFrame>, mut cache: Local
         next_id -= 1;
     }
     frame.instances[n..].reverse();
+    // Hand-authored documents may already use the top of the u32 range.
+    if n > 0 && n < frame.instances.len() && frame.instances[n - 1].id > frame.instances[n].id {
+        frame.instances.sort_unstable_by_key(|o| o.id);
+    }
 }

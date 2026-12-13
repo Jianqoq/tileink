@@ -342,7 +342,11 @@ pub(super) fn record<'a>(
                     0,
                     bytemuck::bytes_of(&(first % 128)),
                 );
-                device.cmd_draw_indexed(cmd, draws[0].count, count, 0, 0, 0);
+                if pass.indirect.is_some() {
+                    device.cmd_draw_indexed_indirect(cmd, buffer, pass.args_offset(first), 1, 20);
+                } else {
+                    device.cmd_draw_indexed(cmd, draws[0].count, count, 0, 0, 0);
+                }
                 first += count;
             }
         }

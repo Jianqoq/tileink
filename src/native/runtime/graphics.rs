@@ -69,6 +69,7 @@ pub(crate) struct Draw {
     pub stream: Option<ResourceId>,
     pub prior: Option<ResourceId>,
     pub texture: ResourceId,
+    pub bounds: [[f32; 3]; 2],
     pub constants: [[f32; 4]; 8],
 }
 pub(crate) struct Pass {
@@ -76,11 +77,16 @@ pub(crate) struct Pass {
     /// Material table, environment, light depth, opaque refraction input,
     /// opaque camera depth and the previous transparent layer.
     pub lighting: Option<[ResourceId; 6]>,
+    pub indirect: Option<ResourceId>,
     pub draws: Vec<Draw>,
     pub target: ResourceId,
 }
 
 impl Pass {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn args_offset(&self, first: u32) -> u64 {
+        self.draws.len().next_multiple_of(128) as u64 * 128 + u64::from(first) * 20
+    }
     /// Index each batch in a 16 KiB window (the portable Vulkan uniform
     /// range). The last block has padding so every descriptor stays in bounds.
     pub(crate) fn instances(&self) -> super::Result<Vec<[[f32; 4]; 8]>> {

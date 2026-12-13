@@ -30,7 +30,9 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 | P1 光照已实施 | HDRI、预积分 IBL、多光源与主光四级阴影。编辑器可载入 HDR 和 EXR，调整补光与阴影 | [渲染验证](viewer/tests/lighting.rs) 与[精度边界](docs/native/physical-lighting.md) |
 | P1 已实施 | 窗内停靠与浮动布局、预制体、动画预览、构建日志与终端、独立游戏目录导出 | [工作流和限制](docs/native/studio-projects.zh-CN.md)。预制体同步同一结构的值，发行目录包含启动场景与工程资源 |
 | P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节矩阵与形态权重。Tileink GPU 先做 Morph 再蒙皮，主视图和阴影读取同一结果，TAA 读取逐顶点历史 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
-| P1 资源 | 优先支持有实际内容需求的 KTX2、Basis Universal。按设备支持选择 GPU 纹理格式和 mip。Draco、Meshopt 解码放入导入层，按需共享给两个宿主 | 同一模型在两个宿主中保持材质语义。压缩格式缺失时明确报错或采用有验证的回退路径 |
+| P0 已实施 | [本轮架构复审](docs/native/audits/studio-game.md)、柔和浮层阴影与第三人称游戏 [Cloudstep](games/cloudstep/README.md) | Studio 和独立宿主共用关卡、输入与 Canvas HUD。自动回放覆盖通关、掉落重生与重新开始 |
+| P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](bevy_tileink/tests/compression.rs)。当前转为 RGBA8 后生成材质 mip。原生压缩纹理直传与保留源 mip 仍待实现 |
+| P0 已实施 | 实例合批、逐通道视锥剔除、静态模型最多三级简化、DX12 和 Vulkan 上的大批量间接绘制 | [可见性回读测试](tests/scene_scale.rs)。GPU 生成可见实例和绘制参数，CPU 负责 LOD 和网格绑定。小场景及 Metal 使用直接绘制 |
 | 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
 
 **职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机和光源。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。

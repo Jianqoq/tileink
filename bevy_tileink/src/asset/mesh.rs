@@ -4,7 +4,7 @@ use glam::Vec3;
 use gltf::mesh::{Mode, Primitive as Source};
 use tileink::scene3d::Vertex;
 
-fn triangles(mode: Mode, raw: Vec<u32>) -> Result<Vec<u32>> {
+pub(crate) fn triangles(mode: Mode, raw: Vec<u32>) -> Result<Vec<u32>> {
     ensure!(raw.len() >= 3, "missing triangles");
     match mode {
         Mode::Triangles => {

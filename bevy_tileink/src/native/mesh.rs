@@ -16,11 +16,7 @@ pub fn primitive(mesh: &Mesh, material: usize) -> Result<Primitive> {
     match mesh.primitive_topology() {
         PrimitiveTopology::TriangleList => {}
         PrimitiveTopology::TriangleStrip => {
-            indices = indices
-                .windows(3)
-                .enumerate()
-                .flat_map(|(i, v)| [v[i % 2], v[1 - i % 2], v[2]])
-                .collect()
+            indices = crate::asset::mesh::triangles(gltf::mesh::Mode::TriangleStrip, indices)?;
         }
         _ => bail!("expected triangle topology"),
     }

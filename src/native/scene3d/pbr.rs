@@ -15,6 +15,7 @@ pub const MAX_MATERIALS: usize = 16_383;
 
 mod atlas;
 mod environment;
+mod indirect;
 mod rig;
 pub use environment::{Environment, EnvironmentMap};
 pub use rig::{Illumination, Light};
@@ -118,6 +119,8 @@ struct Draw<'a> {
     stream: Option<&'a NativeTexture>,
     previous: Option<&'a NativeTexture>,
     model: Mat4,
+    basis: [[f32; 4]; 3],
+    sign: f32,
     index: usize,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -134,12 +137,13 @@ enum Stage {
 }
 struct Frame<'a> {
     ctx: &'a NativeContext,
+    gpu_visibility: bool,
     table: Vec<Row>,
     draws: Vec<Draw<'a>>,
     sky: &'a NativeTexture,
     camera: Mat4,
     shadow: Mat4,
-    cascades: Option<[Mat4; 4]>,
+    cascades: Option<rig::Cascades>,
     targets: &'a Targets,
 }
 impl Scene<'_> {
@@ -216,9 +220,10 @@ impl Scene<'_> {
             let Some(m) = self.materials.get(i.material) else {
                 return Err(invalid("surface material index out of range"));
             };
+            let normal = i.model.inverse().transpose();
             if !i.geometry.original.extended
                 || !ctx.shares_device(&i.geometry.original.context)
-                || !i.model.inverse().is_finite()
+                || !normal.is_finite()
                 || !(camera * i.model).is_finite()
                 || !(shadow * i.model).is_finite()
             {
@@ -247,6 +252,14 @@ impl Scene<'_> {
                 stream: i.geometry.stream.map(|s| &s.image),
                 previous: i.geometry.previous.map(|s| &s.image),
                 model: i.model,
+                sign: i.model.determinant().signum(),
+                basis: std::array::from_fn(|k| {
+                    normal
+                        .col(k)
+                        .truncate()
+                        .extend(i.model.col(k).truncate().length())
+                        .to_array()
+                }),
                 index: i.material,
             });
         }
@@ -330,7 +343,9 @@ impl Scene<'_> {
                 + needs.into_iter().map(u64::from).sum::<u64>() * 4
                 + aa.bytes_per_pixel())
             + aa.lookup_bytes();
+        stats.gpu_visibility = stats.shadows && indirect::enabled(draws.len());
         let frame = Frame {
+            gpu_visibility: stats.gpu_visibility,
             ctx,
             table,
             draws,
@@ -431,6 +446,7 @@ impl Scene<'_> {
             )
             .map_err(NativeError::Recording)?;
         let mut draws = Vec::with_capacity(f.draws.len());
+        let indirect = f.gpu_visibility && (stage != Stage::Shadow || f.cascades.is_none());
         for (slot, d) in f.draws.iter().enumerate() {
             let m = &self.materials[d.index];
             let skip = match stage {
@@ -454,7 +470,7 @@ impl Scene<'_> {
             let projections: &[Mat4] = if stage == Stage::Shadow {
                 f.cascades
                     .as_ref()
-                    .map_or_else(|| std::slice::from_ref(&f.shadow), |m| m.as_slice())
+                    .map_or_else(|| std::slice::from_ref(&f.shadow), |m| m.atlas.as_slice())
             } else {
                 std::slice::from_ref(&f.camera)
             };
@@ -463,11 +479,18 @@ impl Scene<'_> {
                 if !clip.is_finite() {
                     return Err(invalid("cascade projection overflow"));
                 }
+                // The atlas transform moves a split into one quadrant. Cull
+                // against its original projection before that remapping.
+                if !indirect && d.stream.is_none() {
+                    let cull = match (stage, &f.cascades) {
+                        (Stage::Shadow, Some(cascades)) => cascades.clip[split] * d.model,
+                        _ => clip,
+                    };
+                    if d.mesh.bounds.outside(cull) {
+                        continue;
+                    }
+                }
                 let [a, b, c, e] = clip.to_cols_array_2d();
-                let normal = d.model.inverse().transpose();
-                let sign = d.model.determinant().signum();
-                let scale =
-                    [d.model.x_axis, d.model.y_axis, d.model.z_axis].map(|v| v.truncate().length());
                 let mode = match stage {
                     Stage::Shadow | Stage::Depth => 1.,
                     Stage::Background => 2.,
@@ -483,13 +506,17 @@ impl Scene<'_> {
                     b,
                     c,
                     e,
-                    normal.x_axis.truncate().extend(scale[0]).to_array(),
-                    normal.y_axis.truncate().extend(scale[1]).to_array(),
-                    normal.z_axis.truncate().extend(scale[2]).to_array(),
+                    d.basis[0],
+                    d.basis[1],
+                    d.basis[2],
                     [
                         (d.index + 1) as f32,
                         mode,
-                        if stream.is_some() { 2. * sign } else { sign },
+                        if stream.is_some() {
+                            2. * d.sign
+                        } else {
+                            d.sign
+                        },
                         if stage == Stage::Shadow && f.cascades.is_some() {
                             (split + 1) as f32
                         } else if stage == Stage::Object {
@@ -500,6 +527,7 @@ impl Scene<'_> {
                     ],
                 ];
                 draws.push(graphics::Draw {
+                    bounds: d.mesh.bounds.extents(),
                     geometry: Rc::clone(&d.mesh.geometry),
                     count: d.mesh.count,
                     texture,
@@ -508,6 +536,11 @@ impl Scene<'_> {
                     constants,
                 });
             }
+        }
+        // Depth-only caster ties write identical depth. Keep the authored
+        // order for colour, transparency, picking and motion IDs.
+        if stage == Stage::Shadow {
+            draws.sort_unstable_by_key(|d| Rc::as_ptr(&d.geometry));
         }
         let surface = match stage {
             Stage::Opaque | Stage::Layer(_) => {
@@ -531,12 +564,17 @@ impl Scene<'_> {
             }
             _ => &f.targets.single,
         };
-        batch.graphics = Some(Rc::new(graphics::Pass {
+        let mut pass = graphics::Pass {
+            indirect: None,
             surface: Rc::clone(surface),
             lighting: Some([table, sky, shadow, background, z, prior]),
             draws,
             target,
-        }));
+        };
+        if indirect {
+            indirect::record(&mut batch, &mut pass).map_err(NativeError::Recording)?;
+        }
+        batch.graphics = Some(Rc::new(pass));
         f.ctx.submit_compute(&batch)
     }
 }

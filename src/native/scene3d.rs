@@ -326,6 +326,7 @@ impl Renderer3D {
                 texture,
                 stream: None,
                 prior: None,
+                bounds: instance.mesh.bounds.extents(),
                 constants,
             });
         }
@@ -344,6 +345,7 @@ impl Renderer3D {
         };
         batch.graphics = Some(Rc::new(graphics::Pass {
             lighting: None,
+            indirect: None,
             surface,
             draws,
             target: output,

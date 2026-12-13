@@ -40,6 +40,10 @@ pub mod window;
 pub struct TileinkPlugin;
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub struct ExtractTileink;
+/// Reuse the same extraction state when sampling a paused pose. Running a
+/// second copy of the systems would assign unrelated motion identities.
+#[derive(bevy_ecs::schedule::ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtractFrame;
 impl Plugin for TileinkPlugin {
     fn build(&self, app: &mut App) {
         if !app.is_plugin_added::<TransformPlugin>() {
@@ -49,10 +53,10 @@ impl Plugin for TileinkPlugin {
         app.init_resource::<WindowScene>()
             .init_resource::<bevy_asset::Assets<asset::SharedModel>>()
             .init_resource::<RenderFrame>()
+            .add_systems(ExtractFrame, (frame::extract, native::extract).chain())
             .add_systems(
                 PostUpdate,
-                (frame::extract, native::extract)
-                    .chain()
+                (|world: &mut World| world.run_schedule(ExtractFrame))
                     .in_set(ExtractTileink)
                     .after(TransformSystems::Propagate),
             );

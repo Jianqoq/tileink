@@ -29,6 +29,80 @@ fn sampling_memory_keeps_in_flight_work_and_cloned_contexts_usable() -> TestResu
     Ok(())
 }
 
+#[test]
+fn gpu_visibility_compacts_across_uniform_windows_without_losing_late_instances() -> TestResult {
+    let ctx = graphics::context()?;
+    let env = white(&ctx)?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let vertices = [[-0.3, -0.3], [0.3, -0.3], [0., 0.3]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.; 2],
+    });
+    let mesh = Mesh::with_attributes(
+        &ctx,
+        &vertices,
+        &[0, 1, 2],
+        &[pbr::Attributes::default(); 3],
+    )?;
+    let other = Mesh::with_attributes(
+        &ctx,
+        &vertices,
+        &[0, 1, 2],
+        &[pbr::Attributes::default(); 3],
+    )?;
+    let shapes = [LodChain::new(&mesh), LodChain::new(&other)];
+    let mut lighting = Lighting::new(&env);
+    lighting.shadow = Some(ShadowMap {
+        center: Vec3::ZERO,
+        radius: 12.,
+        bias: 0.001,
+    });
+    let dst = ctx.create_texture(129, 97)?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let mut render = |many: bool| -> TestResult<_> {
+        let list = (0..1051)
+            .filter_map(|i| {
+                let x = match i {
+                    127 => -1.,
+                    128 => 0.,
+                    1050 => 1.,
+                    _ if many => 8.,
+                    _ => return None,
+                };
+                Some(pbr::Instance {
+                    motion_id: i + 1,
+                    geometry: &shapes[(i as usize / 73) % 2],
+                    model: Mat4::from_translation(Vec3::X * x),
+                    material: 0,
+                })
+            })
+            .collect::<Vec<_>>();
+        let stats = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material::default()],
+            instances: &list,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        }
+        .render(&mut renderer, &dst, [129, 97], View::default(), lighting)?
+        .wait()?;
+        assert_eq!(
+            stats.gpu_visibility,
+            many && cfg!(any(feature = "dx12", feature = "vulkan"))
+        );
+        Ok(dst.readback()?.readback()?.pixels)
+    };
+    let reference = render(false)?;
+    assert!(reference.iter().any(|&p| p != 0));
+    assert_eq!(render(true)?, reference);
+    ctx.check_validation()?;
+    Ok(())
+}
+
 fn mesh(ctx: &NativeContext, split: bool) -> TestResult<Mesh> {
     let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [0., 0.]].map(|[x, y]| Vertex {
         position: [x, y, 0.],

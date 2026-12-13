@@ -182,6 +182,7 @@ impl Studio {
         self.selected = nodes.len();
         nodes.push(Node {
             id,
+            placement: id,
             source,
             parent: parent.map(|i| nodes[i].id),
             name: kind.label().into(),

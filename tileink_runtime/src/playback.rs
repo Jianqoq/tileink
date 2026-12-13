@@ -109,7 +109,8 @@ impl Playback {
         if !crate::animation::seek(s.app.world_mut(), next, delta) {
             return false;
         }
-        self.tick(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+        crate::animation::sample(s.app.world_mut());
+        true
     }
     pub fn step(&mut self) -> bool {
         self.mode() == Mode::Paused && self.tick(TimeUpdateStrategy::FixedTimesteps(1))
@@ -148,14 +149,24 @@ impl Playback {
     pub fn reload_assets(&mut self, studio: &Studio) {
         if let Some(s) = &mut self.live {
             crate::library::update_world(s.app.world_mut(), studio);
+            if s.paused {
+                crate::animation::sample(s.app.world_mut());
+            }
         }
     }
     pub fn settings(&self) -> Option<bevy_tileink::Settings> {
         self.world().map(|w| w.resource::<WindowScene>().settings)
     }
+    pub fn backdrop(&self, canvas: &mut Canvas, width: f64, height: f64) {
+        if let Some(hud) = self.world().and_then(|w| w.get_resource::<Overlay>()) {
+            (hud.background)(canvas, width, height)
+        } else {
+            crate::backdrop(canvas, width, height)
+        }
+    }
     pub fn overlay(&self, c: &mut Canvas, size: [u32; 2]) {
         if let Some(hud) = self.world().and_then(|w| w.get_resource::<Overlay>()) {
-            (hud.0)(c, size);
+            hud.paint(c, size);
         }
     }
     pub fn configure_view(&mut self, filter: crate::studio::Filter, scale: f32) {

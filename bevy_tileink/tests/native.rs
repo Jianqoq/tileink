@@ -63,6 +63,32 @@ fn shared_mesh_and_cameras_follow_live_bevy_assets() {
     a.update();
     assert!(a.world().resource::<RenderFrame>().instances.is_empty());
 }
+
+#[test]
+fn mixed_native_and_authored_ids_remain_ordered() {
+    let mut app = App::new();
+    app.add_plugins(TileinkPlugin);
+    for id in [1, u32::MAX - 2, u32::MAX] {
+        app.world_mut().spawn((
+            bevy_tileink::SceneObject {
+                id,
+                source: 0,
+                visible: true,
+            },
+            Transform::default(),
+        ));
+    }
+    let h = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::default());
+    app.world_mut().spawn(Mesh3d(h.clone()));
+    app.world_mut().spawn(Mesh3d(h));
+    app.update();
+    let f = app.world().resource::<RenderFrame>();
+    assert_eq!(f.instances.len(), 5);
+    assert!(f.instances.windows(2).all(|p| p[0].id < p[1].id));
+}
 #[test]
 fn animated_bounds_cover_morph_motion_and_joint_translation()
 -> Result<(), Box<dyn std::error::Error>> {

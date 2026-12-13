@@ -47,6 +47,7 @@ pub(crate) fn update_world(w: &mut bevy_ecs::world::World, studio: &crate::studi
         {
             *shared = studio.model.clone();
         }
+        crate::animation::refresh(w, &source.baseline, &studio.model);
         source.baseline = studio.model.clone();
     }
     if let Some(map) = &studio.environment_map
@@ -109,6 +110,30 @@ pub enum Change {
     Error(String),
 }
 
+#[test]
+fn compressed_image_edits_refresh_only_related_source_trees() {
+    let library = Library {
+        assets: None,
+        sources: Sources {
+            base: Some("room/scene.glb".into()),
+            imports: vec![],
+            blank: false,
+            prefabs: vec![],
+            panorama: None,
+        },
+    };
+    for name in ["room/image.KTX2", "room/map.Basis", "room/sub/normal.basis"] {
+        assert_eq!(
+            library.affected(&BTreeSet::from([name.into()])),
+            (false, true, false)
+        );
+    }
+    assert_eq!(
+        library.affected(&BTreeSet::from(["garden/sky.basis".into()])),
+        (false, false, false)
+    );
+}
+
 pub struct Watch {
     _watch: notify::RecommendedWatcher,
 }
@@ -155,7 +180,7 @@ impl Library {
             sky |= self.sources.panorama.as_ref().is_some_and(|path| path == p);
             let auxiliary = matches!(
                 extension(p).as_str(),
-                "bin" | "jpeg" | "jpg" | "png" | "mtl" | "webp" | "ktx2"
+                "bin" | "jpeg" | "jpg" | "png" | "mtl" | "webp" | "ktx2" | "basis"
             );
             models |= self
                 .sources

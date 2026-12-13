@@ -30,7 +30,7 @@ impl Sources {
     pub fn decode(&self, models: bool, sky: bool) -> Result<Reload> {
         let geometry = if models && (self.base.is_some() || !self.imports.is_empty()) {
             let mut model = match &self.base {
-                Some(file) => Model::load(file)?,
+                Some(file) => crate::asset::SharedModel::load(file)?.into_owned(),
                 None if self.blank => super::creation::blank_model(),
                 None => bevy_tileink::sample(),
             };
@@ -131,6 +131,10 @@ impl Studio {
                         .iter()
                         .map(|n| (&n.name, n.parent))),
                 "source layout changed, reopen the model to reimport"
+            );
+            ensure!(
+                crate::animation::compatible(&self.model, &model),
+                "animation layout changed, reopen the model to rebind"
             );
             if self
                 .history
