@@ -9,6 +9,8 @@ use std::rc::Rc;
 pub struct NativeSubmission {
     backend: NativeBackend,
     #[cfg(tileink_native_runtime)]
+    pass: Option<(&'static str, std::time::Instant, std::time::Duration, usize)>,
+    #[cfg(tileink_native_runtime)]
     receipt: Option<super::runtime::adapter::Receipt>,
     #[cfg(tileink_native_runtime)]
     completed: std::rc::Rc<std::cell::Cell<bool>>,
@@ -25,6 +27,27 @@ impl NativeSubmission {
     #[must_use]
     pub const fn backend(&self) -> NativeBackend {
         self.backend
+    }
+
+    #[cfg(tileink_native_runtime)]
+    pub(super) fn measured(
+        mut self,
+        name: &'static str,
+        start: std::time::Instant,
+        draws: usize,
+    ) -> Self {
+        self.pass = Some((name, start, start.elapsed(), draws));
+        self
+    }
+
+    /// Pass label, host recording start and duration, and actual indexed command
+    /// count. Indirect commands with zero surviving instances are still commands.
+    #[cfg(tileink_native_runtime)]
+    #[must_use]
+    pub const fn pass_info(
+        &self,
+    ) -> Option<(&'static str, std::time::Instant, std::time::Duration, usize)> {
+        self.pass
     }
 
     #[cfg(tileink_native_runtime)]
@@ -55,6 +78,7 @@ impl NativeSubmission {
     pub(super) fn new(backend: NativeBackend, receipt: super::runtime::adapter::Receipt) -> Self {
         Self {
             backend,
+            pass: None,
             receipt: Some(receipt),
             completed: Rc::default(),
         }
@@ -73,6 +97,7 @@ impl NativeSubmission {
         assert!(completed.get(), "empty work requires observed completion");
         Self {
             backend,
+            pass: None,
             receipt: None,
             completed,
         }

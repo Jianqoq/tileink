@@ -132,12 +132,21 @@ pub(super) fn create(surface: &Pipeline, blend: bool, program: Program) -> Resul
             clippy::large_include_file,
             reason = "Offline SPIR-V for all material slots avoids a runtime shader compiler. Only block materials create this pipeline."
         )]
-        let frag = module(if program == Program::Blocks {
-            include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.spirv"))
-        } else if pbr {
-            include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.spirv"))
-        } else {
-            include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.spirv"))
+        let frag = module(match program {
+            Program::Basic => include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.spirv")),
+            Program::Surface => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.spirv"))
+            }
+            Program::Blocks => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.spirv"))
+            }
+            Program::Graph => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/graph_fragment_main.spirv"))
+            }
+            Program::GraphBlocks => include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/graph_blocks_fragment_main.spirv"
+            )),
         })
         .inspect_err(|_| device.destroy_shader_module(vert, None))?;
         let stages = [

@@ -94,3 +94,34 @@ fn invalid_template_is_atomic() -> anyhow::Result<()> {
     assert_eq!(s.asset_count(), 1);
     Ok(())
 }
+#[test]
+fn nested_instances_update_in_place_and_refuse_reference_cycles() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let outer = dir.path().join("town.tkprefab");
+    let inner = dir.path().join("lamp.tkprefab");
+    let mut s = Studio::blank(Components::editor());
+    s.create(Kind::Empty, None)?;
+    s.create(Kind::Sphere, Some(1))?;
+    s.create_prefab(&inner)?;
+    s.selected = 1;
+    s.create_prefab(&outer)?;
+    let mut other = Studio::default();
+    other.instantiate_prefab(&outer)?;
+    let i = other.selected + 1;
+    other.selected = i;
+    assert_eq!(other.prefab_path(), Some(inner.canonicalize()?.as_path()));
+    s.selected = 2;
+    s.edit(None, |s| s.scene.rename(2, "Revised lamp"));
+    s.publish_prefab()?;
+    other.sync_prefab(&inner)?;
+    assert_eq!(other.scene.name(i), "Revised lamp");
+    other.instantiate_prefab(&outer)?;
+    assert_eq!(other.scene.name(other.selected + 1), "Revised lamp");
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&outer)?)?;
+    data["nested"][0]["file"] = "town.tkprefab".into();
+    std::fs::write(&outer, serde_json::to_vec(&data)?)?;
+    let old = other.scene.snapshot();
+    assert!(other.instantiate_prefab(&outer).is_err());
+    assert_eq!(old, other.scene.snapshot());
+    Ok(())
+}

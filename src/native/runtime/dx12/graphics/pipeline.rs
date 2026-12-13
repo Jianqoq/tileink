@@ -98,12 +98,18 @@ pub(super) fn create(
         } else {
             include_bytes!(concat!(env!("OUT_DIR"), "/vertex_main.dxil"))
         }),
-        PS: shader(if program == Program::Blocks {
-            include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.dxil"))
-        } else if pbr {
-            include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.dxil"))
-        } else {
-            include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.dxil"))
+        PS: shader(match program {
+            Program::Basic => include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.dxil")),
+            Program::Surface => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.dxil"))
+            }
+            Program::Blocks => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.dxil"))
+            }
+            Program::Graph => include_bytes!(concat!(env!("OUT_DIR"), "/graph_fragment_main.dxil")),
+            Program::GraphBlocks => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/graph_blocks_fragment_main.dxil"))
+            }
         }),
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: attributes.as_ptr(),

@@ -92,6 +92,13 @@ fn button_capture_only_releases_on_the_same_control_and_blur_cancels() -> anyhow
     };
     let down = || Input::Button(MouseButton::Left, ButtonState::Pressed);
     let up = || Input::Button(MouseButton::Left, ButtonState::Released);
+    // Two positions can arrive between renders, including across a boundary.
+    p.input(at(0.95));
+    p.input(down());
+    p.input(at(0.5));
+    p.input(up());
+    p.advance(step);
+    assert!(p.world().unwrap().resource::<Clicks>().0.is_empty());
     p.input(at(0.5));
     p.input(down());
     p.advance(step);

@@ -96,6 +96,7 @@ pub struct Material {
     pub scatter_color: [f32; 3],
     pub scatter_distance: f32,
     pub maps: [Option<Map>; SLOTS],
+    pub shader: Option<std::sync::Arc<super::graph::Graph>>,
 }
 
 impl Default for Material {
@@ -136,17 +137,22 @@ impl Default for Material {
             scatter_color: [0.; 3],
             scatter_distance: f32::INFINITY,
             maps: [None; SLOTS],
+            shader: None,
         }
     }
 }
 
-pub(super) const WIDTH: usize = 16 + 4 * SLOTS;
+pub(super) const GRAPH_OFFSET: usize = 16 + 4 * SLOTS;
+pub(super) const WIDTH: usize = GRAPH_OFFSET + super::graph::LIMIT;
 pub(super) type Row = [[f32; 4]; WIDTH];
 
 impl Material {
     /// # Errors
     /// Rejects invalid scalar domains before submitting a model to the GPU.
     pub fn validate(&self) -> Result<(), NativeError> {
+        if let Some(program) = &self.shader {
+            program.validate().map_err(invalid)?;
+        }
         let unit = [
             self.metallic,
             self.roughness,
@@ -213,6 +219,9 @@ impl Material {
             + 4 * u8::from(self.blend)
             + 8 * u8::from(self.workflow == Workflow::SpecularGlossiness);
         let color = |[r, g, b]: [f32; 3], w| [r, g, b, w];
+        if let Some(shader) = &self.shader {
+            shader.encode(&mut row);
+        }
         row[0] = self.color;
         row[1] = [
             self.metallic,

@@ -1,0 +1,114 @@
+//! Associate counters with the receipts that produced them. A driver memory
+//! sample is process-wide, whereas logical attachment bytes belong to the view.
+use super::*;
+
+#[derive(Debug, Clone)]
+pub struct PassProfile {
+    pub label: &'static str,
+    /// Offset from the start of CPU rendering, including any queue backpressure.
+    pub offset: Duration,
+    pub cpu: Duration,
+    pub gpu: Option<Duration>,
+    pub draws: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FrameProfile {
+    pub start: Instant,
+    pub cpu: Duration,
+    pub passes: Vec<PassProfile>,
+    pub size: [u32; 2],
+    pub scene: SceneStats,
+    pub attachment_bytes: u64,
+    pub meshes: usize,
+    pub images: usize,
+    pub materials: usize,
+    pub instances: usize,
+    pub poses: usize,
+}
+impl FrameProfile {
+    pub fn draws(&self) -> usize {
+        self.passes.iter().map(|p| p.draws).sum()
+    }
+    /// Timed queue work, excluding idle gaps. Never synthesize an interval
+    /// for a backend or pass that does not supply timestamps.
+    pub fn gpu(&self) -> Option<Duration> {
+        self.passes.iter().map(|p| p.gpu).sum()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pending {
+    pub receipts: Vec<NativeSubmission>,
+    pub frame: Option<FrameProfile>,
+}
+impl Pending {
+    pub fn upload(receipts: Vec<NativeSubmission>) -> Self {
+        Self {
+            receipts,
+            frame: None,
+        }
+    }
+    pub fn complete(mut self) -> Result<Option<FrameProfile>> {
+        let mut failure = None;
+        for receipt in self.receipts {
+            let info = receipt.pass_info();
+            match receipt.wait_with_gpu_time() {
+                Ok(gpu) => {
+                    if let Some(frame) = &mut self.frame {
+                        let (label, start, cpu, draws) =
+                            info.unwrap_or(("Other", frame.start, Duration::ZERO, 0));
+                        frame.passes.push(PassProfile {
+                            label,
+                            offset: start.saturating_duration_since(frame.start),
+                            cpu,
+                            gpu,
+                            draws,
+                        });
+                    }
+                }
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        Ok(self.frame)
+    }
+}
+impl Gpu {
+    pub fn profile(&self) -> Option<&FrameProfile> {
+        self.profile.as_ref()
+    }
+}
+
+#[test]
+fn disabled_timer_does_not_turn_missing_measurements_into_zero() {
+    let mut f = FrameProfile {
+        start: Instant::now(),
+        cpu: Duration::ZERO,
+        passes: Vec::new(),
+        size: [1, 1],
+        scene: SceneStats::default(),
+        attachment_bytes: 0,
+        meshes: 0,
+        images: 0,
+        materials: 0,
+        instances: 0,
+        poses: 0,
+    };
+    let pass = PassProfile {
+        label: "Draw",
+        offset: Duration::ZERO,
+        cpu: Duration::ZERO,
+        gpu: Some(Duration::from_micros(32)),
+        draws: 3,
+    };
+    f.passes.push(pass.clone());
+    assert_eq!(f.gpu(), pass.gpu);
+    f.passes.push(PassProfile { gpu: None, ..pass });
+    assert_eq!(f.draws(), 6);
+    assert_eq!(f.gpu(), None);
+}

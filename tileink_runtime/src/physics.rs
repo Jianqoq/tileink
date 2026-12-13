@@ -99,34 +99,32 @@ pub(crate) fn install(app: &mut App) {
         );
 }
 
+type BodyComponents = (
+    RigidBody,
+    Collider,
+    Friction,
+    Restitution,
+    Motor,
+    CustomPositionIntegration,
+);
 fn attach(
     mut commands: Commands,
     bodies: Query<(Entity, &PhysicsBody, Has<Motor>), Changed<PhysicsBody>>,
     mut removed: RemovedComponents<PhysicsBody>,
 ) {
     for entity in removed.read() {
-        if let Ok(mut e) = commands.get_entity(entity) {
-            e.remove::<(
-                RigidBody,
-                Collider,
-                Friction,
-                Restitution,
-                Motor,
-                CustomPositionIntegration,
-            )>();
+        // Deferred commands cannot see a later insert yet. Reconcile each
+        // body once using the final component present at this fixed step.
+        if !bodies.contains(entity)
+            && let Ok(mut e) = commands.get_entity(entity)
+        {
+            e.remove::<BodyComponents>();
         }
     }
     for (id, body, driven) in &bodies {
         let mut e = commands.entity(id);
         if !body.valid() {
-            e.remove::<(
-                RigidBody,
-                Collider,
-                Friction,
-                Restitution,
-                Motor,
-                CustomPositionIntegration,
-            )>();
+            e.remove::<BodyComponents>();
             continue;
         }
         let mode = match body.mode {

@@ -238,6 +238,16 @@ impl Studio {
         {
             return self.create(primitive, None);
         }
+        // Layer recipes store source geometry only. The editable subtree
+        // also owns the components, parenting and material overrides.
+        if id > 0 && matches!(self.imports[id - 1].path, Source::Layer { .. }) {
+            let root = (0..self.scene.len())
+                .find(|&i| self.scene.object(i).source == self.imports[id - 1].nodes)
+                .context("layer was removed, import its scene again")?;
+            self.batch(&[root], super::Batch::Duplicate)?;
+            self.focus(false);
+            return Ok(());
+        }
         let sources = self.asset_nodes(id);
         let first = self.next_ids(sources.len())?;
         let old = self.entry();
@@ -318,10 +328,14 @@ impl Studio {
         detached.defaults = defaults;
         detached
     }
-    pub(super) fn reattach(&mut self, asset: Detached) {
+    pub(super) fn reattach(&mut self, mut asset: Detached) {
         self.gpu = None;
         self.preview = None;
         self.defaults.extend(asset.defaults);
+        // A reload may inline a buffer or replace diagnostics while the
+        // import is on the redo stack. These lists have no stable indices.
+        asset.mount.dependencies = self.model.dependencies.len();
+        asset.mount.warnings = self.model.warnings.len();
         self.model.append(asset.data);
         self.imports.push(asset.mount);
     }

@@ -339,7 +339,10 @@ pub(super) fn record<'a>(
                     mesh.offset,
                     vk::IndexType::UINT32,
                 );
-                let count = draws.len() as u32;
+                let count = draws[0]
+                    .candidates
+                    .as_ref()
+                    .map_or(draws.len() as u32, |s| s.end - s.start);
                 device.cmd_push_constants(
                     cmd,
                     s.state.layout,

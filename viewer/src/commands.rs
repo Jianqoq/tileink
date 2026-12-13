@@ -138,8 +138,11 @@ impl Panel {
         let dialog = rfd::FileDialog::new();
         let path = if import {
             dialog
-                .set_title("Add model to this scene")
-                .add_filter("Model", &["glb", "gltf", "obj", "stl", "tkprefab"])
+                .set_title("Add model or scene layer")
+                .add_filter(
+                    "Models, scenes and prefabs",
+                    &["glb", "gltf", "obj", "stl", "tkprefab", "tkscene"],
+                )
                 .pick_file()
         } else {
             dialog
@@ -158,6 +161,10 @@ impl Panel {
         self.open_path(path, import)
     }
     pub fn open_path(&self, path: std::path::PathBuf, import: bool) -> Result<()> {
+        let layer = import
+            && path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("tkscene"));
         let prefab = path
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("tkprefab"));
@@ -174,6 +181,8 @@ impl Panel {
         self.status.set(
             if sky {
                 "Integrating environment…"
+            } else if layer {
+                "Loading scene layer…"
             } else if prefab {
                 "Loading prefab…"
             } else if import {
@@ -188,12 +197,20 @@ impl Panel {
             .name("scene-import".into())
             .spawn(move || {
                 let message = if prefab || (import && !sky) {
-                    let result = if prefab {
-                        tileink_runtime::editor::PreparedPrefab::read(&path).map(Imported::Prefab)
+                    let result = if layer {
+                        tileink_runtime::editor::PreparedLayer::read(&path, catalog)
+                            .map(Box::new)
+                            .map(Imported::Layer)
+                    } else if prefab {
+                        tileink_runtime::editor::PreparedPrefab::read(&path)
+                            .map(Box::new)
+                            .map(Imported::Prefab)
                     } else {
-                        tileink_runtime::editor::Import::read(path).map(Imported::Model)
+                        tileink_runtime::editor::Import::read(path)
+                            .map(Box::new)
+                            .map(Imported::Model)
                     };
-                    Message::Imported(id, Box::new(result.map_err(|e| format!("{e:#}"))))
+                    Message::Imported(id, result.map_err(|e| format!("{e:#}")))
                 } else if sky {
                     let result =
                         tileink_runtime::asset::environment(&path).map_err(|e| format!("{e:#}"));
@@ -330,6 +347,9 @@ impl Panel {
         for (name, tab) in tabs {
             self.button(bar, name, self.tab.get() == tab, move |p| {
                 p.tab.set(tab);
+                if tab != 0 {
+                    p.graph_close()?;
+                }
                 if tab == 3 {
                     p.component.set(Some(tileink_runtime::editor::ui::path()));
                 }

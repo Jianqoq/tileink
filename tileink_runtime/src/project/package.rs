@@ -78,30 +78,73 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 fn validate_scene(p: &Project) -> Result<()> {
-    let data: serde_json::Value = serde_json::from_reader(fs::File::open(&p.scene)?)?;
-    let scene_dir = p.scene.parent().unwrap();
-    let check = |v: &serde_json::Value| -> Result<()> {
-        if let Some(path) = v.as_str() {
-            let path = Path::new(path);
-            ensure!(
-                path.is_relative()
-                    && scene_dir
-                        .join(path)
-                        .canonicalize()
-                        .is_ok_and(|s| s.starts_with(&p.assets) && s.is_file()),
-                "move referenced file {} into project assets and save the scene",
-                path.display()
-            );
-        }
-        Ok(())
+    check_document(p, &p.scene, true, &mut std::collections::HashSet::new())
+}
+
+// Check references in the staging tree, including embedded source recipes
+// and every reachable leaf cell. The launching project may still exist on
+// this machine, so merely opening a model is insufficient for relocatability.
+fn check_document(
+    p: &Project,
+    file: &Path,
+    root: bool,
+    seen: &mut std::collections::HashSet<PathBuf>,
+) -> Result<()> {
+    use bevy_reflect::TypePath;
+    let document = fs::File::open(file)?;
+    ensure!(document.metadata()?.len() <= 64 << 20, "scene too large");
+    let data: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(document))?;
+    let scene_dir = file.parent().context("missing scene folder")?;
+    let check = |path: &Path| -> Result<PathBuf> {
+        let resolved = scene_dir.join(path).canonicalize().ok();
+        resolved
+            .filter(|s| path.is_relative() && s.starts_with(&p.assets) && s.is_file())
+            .with_context(|| {
+                format!(
+                    "move referenced file {} into project assets and save the scene",
+                    path.display()
+                )
+            })
     };
-    check(&data["model"])?;
-    check(&data["scene"]["panorama"])?;
+    for path in [&data["model"], &data["scene"]["panorama"]]
+        .into_iter()
+        .filter_map(|v| v.as_str())
+    {
+        check(Path::new(path))?;
+    }
     for v in data["imports"].as_array().into_iter().flatten() {
-        check(v)?
+        let source: crate::editor::Source = serde_json::from_value(v.clone())?;
+        let mut files = Vec::new();
+        source.file_paths(&mut files);
+        for path in files {
+            check(path)?;
+        }
     }
     for v in data["scene"]["prefabs"].as_array().into_iter().flatten() {
-        check(&v["file"])?
+        check(Path::new(
+            v["file"].as_str().context("invalid prefab file")?,
+        ))?;
+    }
+    let key = crate::editor::partition::WorldCell::type_path();
+    for n in data["scene"]["nodes"]
+        .as_array()
+        .context("missing scene nodes")?
+    {
+        if let Some(cell) = n["components"].get(key) {
+            ensure!(root, "streaming cells must be leaf scenes");
+            let path = cell["scene"].as_str().context("invalid cell")?;
+            if !path.is_empty() {
+                let next = check(Path::new(path))?;
+                ensure!(
+                    next.extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("tkscene")),
+                    "expected a scene cell"
+                );
+                if seen.insert(next.clone()) {
+                    check_document(p, &next, false, seen)?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -127,5 +170,35 @@ fn relocation_copies_assets_and_refuses_overwrite_or_escape() -> Result<()> {
     fs::write(&p.scene, serde_json::to_vec(&json)?)?;
     let rejected = dir.path().join("Bad");
     assert!(p.package(&exe, &rejected).is_err() && !rejected.exists());
+    Ok(())
+}
+
+#[test]
+fn relocation_validates_cells_and_embedded_scene_sources() -> Result<()> {
+    use crate::editor::{Components, partition::WorldCell};
+    use bevy_reflect::TypePath;
+    let dir = tempfile::tempdir()?;
+    let project = Project::create(dir.path().join("project"))?;
+    let exe = dir.path().join("binary");
+    fs::write(&exe, [1])?;
+    let mut layer = crate::studio::Studio::blank(Components::editor());
+    let cell = project.assets.join("cell.tkscene");
+    layer.save_scene(&cell)?;
+    let mut world = crate::studio::Studio::blank(Components::editor());
+    let key = WorldCell::type_path();
+    world.add_component(key)?;
+    world.write_component(
+        key,
+        Some(serde_json::json!({"scene":cell,"half_size":[4.,5.,6.],"preload":3.,"margin":2.})),
+    )?;
+    world.save_scene(&project.scene)?;
+    project.package(&exe, &dir.path().join("Good"))?;
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&cell)?)?;
+    json["imports"] =
+        serde_json::json!([{"layer":1,"name":"bay","blank":true,"base":null,"parts":[exe]}]);
+    fs::write(&cell, serde_json::to_vec(&json)?)?;
+    assert!(project.package(&exe, &dir.path().join("Escape")).is_err());
+    fs::remove_file(&cell)?;
+    assert!(project.package(&exe, &dir.path().join("Missing")).is_err());
     Ok(())
 }

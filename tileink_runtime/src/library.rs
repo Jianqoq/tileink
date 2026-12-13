@@ -147,7 +147,7 @@ pub struct Watch {
 pub fn supported(p: &Path) -> bool {
     matches!(
         extension(p).as_str(),
-        "gltf" | "glb" | "obj" | "stl" | "hdr" | "exr" | "tkprefab"
+        "gltf" | "glb" | "obj" | "stl" | "hdr" | "exr" | "tkprefab" | "tkscene"
     )
 }
 fn extension(p: &Path) -> String {
@@ -186,14 +186,7 @@ impl Library {
             sky |= self.sources.panorama.as_ref().is_some_and(|path| path == p);
             models |= self
                 .sources
-                .base
-                .iter()
-                .chain(
-                    self.sources
-                        .imports
-                        .iter()
-                        .filter_map(crate::editor::Source::file),
-                )
+                .models()
                 .chain(&self.sources.dependencies)
                 .any(|source| source.starts_with(p));
         }

@@ -77,6 +77,7 @@ impl Layers {
                 work.push(scene.pass(frame, Stage::LayerDepth(i), &self.z[at])?);
             }
             work.push(scene.pass(frame, Stage::Layer(i), &self.layer)?);
+            let start = std::time::Instant::now();
             let mut batch = NativeShaderBatch::new(frame.ctx);
             let config = batch.buffer(bytemuck::bytes_of(&[w, h, u32::from(i), 0]).to_vec())?;
             let accumulated = batch.import_texture(front)?;
@@ -85,20 +86,22 @@ impl Layers {
             // Each dispatch overwrites every pixel in this private HDR image.
             let next = batch.overwrite_texture(front)?;
             batch.record(&self.combine, &[config, accumulated, layer, next])?;
-            work.push(batch.submit()?);
+            work.push(batch.submit()?.measured("Accumulate layer", start, 0));
         }
         if frame.targets.effects.is_some() {
             // Combine into the effect chain without tone mapping the transparent
             // layers. Its last pass owns the only display conversion.
+            let start = std::time::Instant::now();
             let mut batch = NativeShaderBatch::new(frame.ctx);
             let cfg = batch.buffer(bytemuck::bytes_of(&[w, h, 1, 0]).to_vec())?;
             let front = batch.import_texture(front)?;
             let back = batch.import_texture(&self.opaque)?;
             let dst = batch.overwrite_texture(target)?;
             batch.record(&self.combine, &[cfg, front, back, dst])?;
-            work.push(batch.submit()?);
+            work.push(batch.submit()?.measured("Resolve layers", start, 0));
             return Ok(());
         }
+        let start = std::time::Instant::now();
         let mut batch = NativeShaderBatch::new(frame.ctx);
         let config = batch.buffer(
             bytemuck::bytes_of(&[w, h, u32::from(params.all_unlit), params.exposure.to_bits()])
@@ -108,7 +111,7 @@ impl Layers {
         let opaque = batch.import_texture(&self.opaque)?;
         let out = batch.import_texture(target)?;
         batch.record(&self.finish, &[config, transparent, opaque, out])?;
-        work.push(batch.submit()?);
+        work.push(batch.submit()?.measured("Resolve layers", start, 0));
         Ok(())
     }
 }

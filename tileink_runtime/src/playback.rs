@@ -29,6 +29,9 @@ struct Session {
     input: crate::input::PreviewInput,
 }
 impl Playback {
+    pub fn profile(&self, game: bool) -> Option<&crate::gpu::FrameProfile> {
+        self.live.as_ref()?.renderer.profile(game)
+    }
     pub fn mode(&self) -> Mode {
         match self.live.as_ref() {
             None => Mode::Edit,

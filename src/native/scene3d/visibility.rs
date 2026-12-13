@@ -79,8 +79,8 @@ pub struct LodChain<'a> {
     pub(super) original: &'a Mesh,
     pub(super) previous: Option<&'a super::deform::Stream>,
     pub(super) stream: Option<&'a super::deform::Stream>,
-    levels: Vec<(&'a Mesh, f32)>,
-    bounds: Bounds,
+    pub(super) levels: Vec<(&'a Mesh, f32)>,
+    pub(super) bounds: Bounds,
 }
 impl<'a> LodChain<'a> {
     #[must_use]

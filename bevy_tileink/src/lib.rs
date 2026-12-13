@@ -58,7 +58,13 @@ impl Plugin for TileinkPlugin {
             .add_message::<ui::UiClick>()
             .add_systems(
                 ExtractFrame,
-                (frame::extract, native::extract, ui::extract).chain(),
+                // A game may temporarily detach its scene while switching levels.
+                (
+                    frame::extract,
+                    native::extract.run_if(resource_exists::<WindowScene>),
+                    ui::extract,
+                )
+                    .chain(),
             )
             .add_systems(
                 PostUpdate,

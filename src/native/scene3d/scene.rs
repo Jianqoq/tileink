@@ -29,9 +29,18 @@ pub struct SceneStats {
     pub revision: u64,
     /// Large PBR passes use GPU-generated instance lists and draw arguments.
     pub gpu_visibility: bool,
+    /// Bytes of model-space candidates transferred, excluding per-pass uniforms.
+    pub candidate_bytes: u64,
+    /// Total persistent device allocation for the candidate stream.
+    pub resident_bytes: u64,
+    /// Extra mesh levels eligible for projected-error selection on the GPU.
+    pub lod_candidates: usize,
+    /// Camera shading consumed a current-frame conservative hierarchical Z map.
+    pub hierarchical_z: bool,
     pub culled: usize,
     pub simplified: usize,
-    /// Selected triangle count before multiplying by raster pass count.
+    /// Selected triangles before multiplying by pass count. On a GPU-driven
+    /// frame this is the submitted upper bound, prior to GPU rejection and LOD.
     pub triangles: u64,
     pub surface_bytes: u64,
     pub shadows: bool,

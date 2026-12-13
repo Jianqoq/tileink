@@ -346,7 +346,10 @@ pub(super) fn record(
                     SizeInBytes: draw.count * 4,
                     Format: DXGI_FORMAT_R32_UINT,
                 }));
-                let count = draws.len() as u32;
+                let count = draw
+                    .candidates
+                    .as_ref()
+                    .map_or(draws.len() as u32, |s| s.end - s.start);
                 list.SetGraphicsRoot32BitConstant(2, first % WINDOW as u32, 0);
                 if let Some(args) = indirect {
                     list.ExecuteIndirect(

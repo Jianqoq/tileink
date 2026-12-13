@@ -47,7 +47,7 @@ impl Effects {
             || self.fog > 0.
     }
     const fn geometry(self) -> bool {
-        self.gtao > 0. || self.reflections > 0.
+        self.reflections > 0.
     }
     /// Check serialized and programmatic values before allocating any GPU work.
     #[must_use]
@@ -255,7 +255,7 @@ impl Filters {
                 e.shutter,
                 if all_unlit { 1. } else { 0. },
             ],
-            strength: [e.gtao, e.reflections, e.bloom, e.fog],
+            strength: [0., e.reflections, e.bloom, e.fog],
         };
         let depth = f
             .targets

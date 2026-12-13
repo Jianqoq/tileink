@@ -10,6 +10,9 @@ use crate::{
     ShaderSources, ShaderTextureFormat as F,
 };
 
+mod palette;
+pub use palette::{Binding, evaluate_batch};
+
 #[derive(Clone, Copy, Default)]
 pub struct Influence {
     pub joints: [u16; 4],
@@ -23,7 +26,10 @@ pub struct MorphDelta {
 }
 #[derive(Default, Clone, PartialEq)]
 pub struct Pose {
+    /// Joint globals, in skin index order. Procedural poses can use identity bind offsets.
     pub joints: Vec<Mat4>,
+    pub inverse_mesh: Mat4,
+    pub inverse_bind: Vec<Mat4>,
     pub weights: Vec<f32>,
 }
 pub struct Deformer {
@@ -50,6 +56,7 @@ fn pipeline(rows: u32) -> Result<ShaderPipeline, crate::ShaderError> {
             (0, "bind_map", B::Texture),
             (1, "pose", B::ReadBuffer),
             (2, "stream_out", B::WriteTexture(F::Rgba32Float)),
+            (3, "palette", B::ReadBuffer),
         ]
         .into_iter()
         .map(|(slot, name, kind)| ShaderBinding {
@@ -61,14 +68,14 @@ fn pipeline(rows: u32) -> Result<ShaderPipeline, crate::ShaderError> {
     )?;
     let f = R::Texture(F::Rgba32Float);
     ShaderPipeline::new(
-        [f, R::Buffer, f]
+        [f, R::Buffer, f, R::Buffer]
             .into_iter()
             .enumerate()
             .map(|(index, kind)| ShaderResource::External { index, kind })
             .collect(),
         vec![ShaderPass {
             kernel,
-            bindings: vec![(0, 0), (1, 1), (2, 2)],
+            bindings: vec![(0, 0), (1, 1), (2, 2), (3, 3)],
             dispatch: ShaderDispatch::Groups([4, rows, 1]),
         }],
     )
@@ -160,43 +167,15 @@ impl Deformer {
             )?,
         })
     }
-    /// Only the palette and morph weights cross the bus on a pose update.
+    /// Submit an isolated pose. Use `evaluate_batch` to share submission and
+    /// matrix composition across multiple outputs.
     /// # Errors
-    /// Rejects incomplete palettes and incompatible destinations before submission.
+    /// Rejects incomplete palettes and incompatible destinations.
     pub fn evaluate(&self, pose: &Pose, stream: &Stream) -> Result<NativeSubmission, NativeError> {
-        let ctx = &self.atlas.context;
-        if stream.count != self.count
-            || !ctx.shares_device(&stream.image.context)
-            || pose.joints.len() > 65536
-            || (!pose.joints.is_empty() && pose.joints.len() < self.required)
-            || (!pose.weights.is_empty() && pose.weights.len() != self.targets)
-            || pose.weights.iter().any(|x| !x.is_finite())
-            || pose.joints.iter().any(|j| !j.is_finite())
-        {
-            return Err(invalid(
-                "incompatible skin, morph weights or deformation output",
-            ));
-        }
-        let mut data = vec![[
-            self.count as f32,
-            pose.joints.len() as f32,
-            pose.weights.len() as f32,
-            0.,
-        ]];
-        for m in &pose.joints {
-            data.extend(m.to_cols_array_2d());
-        }
-        data.extend(pose.weights.iter().map(|&w| [w, 0., 0., 0.]));
-        let mut batch = NativeShaderBatch::new(ctx);
-        let atlas = batch.import_texture(&self.atlas)?;
-        let params = batch.buffer(bytemuck::cast_slice(&data).to_vec())?;
-        let out = NativeShaderResource(
-            batch
-                .batch
-                .import_texture_inner(&stream.image, false)
-                .map_err(NativeError::Recording)?,
-        );
-        batch.record(&self.pipeline, &[atlas, params, out])?;
-        batch.submit()
+        evaluate_batch(&[Binding {
+            deformer: self,
+            pose,
+            output: stream,
+        }])
     }
 }

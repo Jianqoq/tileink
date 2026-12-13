@@ -32,8 +32,19 @@ pub enum Kind {
 #[serde(untagged)]
 pub enum Source {
     File(PathBuf),
-    Sample { sample: () },
-    Builtin { primitive: Kind },
+    Layer {
+        layer: u32,
+        name: String,
+        base: Option<PathBuf>,
+        blank: bool,
+        parts: Vec<Source>,
+    },
+    Sample {
+        sample: (),
+    },
+    Builtin {
+        primitive: Kind,
+    },
 }
 impl Source {
     pub fn file(&self) -> Option<&PathBuf> {
@@ -42,15 +53,54 @@ impl Source {
             _ => None,
         }
     }
-    pub(super) fn map_path(&self, f: impl FnOnce(&PathBuf) -> Result<PathBuf>) -> Result<Self> {
+    pub(crate) fn file_paths<'a>(&'a self, paths: &mut Vec<&'a PathBuf>) {
+        if let Self::Layer { base, parts, .. } = self {
+            paths.extend(base.as_ref());
+            for source in parts {
+                source.file_paths(paths);
+            }
+        } else if let Some(p) = self.file() {
+            paths.push(p);
+        }
+    }
+    pub(super) fn map_path(&self, f: impl Fn(&PathBuf) -> Result<PathBuf>) -> Result<Self> {
+        self.map_paths(&f)
+    }
+    fn map_paths(&self, f: &dyn Fn(&PathBuf) -> Result<PathBuf>) -> Result<Self> {
         match self {
             Self::File(p) => Ok(Self::File(f(p)?)),
+            Self::Layer {
+                layer,
+                name,
+                base,
+                blank,
+                parts,
+            } => Ok(Self::Layer {
+                layer: *layer,
+                name: name.clone(),
+                base: base.as_ref().map(f).transpose()?,
+                blank: *blank,
+                parts: parts
+                    .iter()
+                    .map(|s| s.map_paths(f))
+                    .collect::<Result<_>>()?,
+            }),
             _ => Ok(self.clone()),
         }
     }
     pub(super) fn read(&self) -> Result<Import> {
         match self {
             Self::File(path) => Import::read(path),
+            Self::Layer {
+                base,
+                name,
+                blank,
+                parts,
+                ..
+            } => Ok(Import {
+                path: self.clone(),
+                model: super::layer::decode(name, base.as_deref(), *blank, parts)?,
+            }),
             Self::Sample { .. } => Ok(Import {
                 path: self.clone(),
                 model: bevy_tileink::sample(),

@@ -136,6 +136,7 @@ pub struct Renderer3D {
     effects: pbr::Effects,
     post: aa::Post,
     pbr: Option<pbr::Targets>,
+    visibility: pbr::indirect::Cache,
     // Raw Vulkan attachments must be destroyed before the last device owner.
     context: NativeContext,
 }
@@ -168,6 +169,7 @@ impl Renderer3D {
             effects: pbr::Effects::default(),
             post: aa::Post::default(),
             pbr: None,
+            visibility: pbr::indirect::Cache::default(),
         }
     }
 
@@ -328,7 +330,7 @@ impl Renderer3D {
                 texture,
                 stream: None,
                 prior: None,
-                bounds: instance.mesh.bounds.extents(),
+                candidates: None,
                 constants,
             });
         }

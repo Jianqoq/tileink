@@ -72,3 +72,17 @@ fn empty_view_and_navigation_do_not_intercept_drags() {
     let g = Gizmo::new(&s, Tool::Move, Vec2::splat(600.)).unwrap();
     assert!(g.begin(Vec2::ZERO).is_none());
 }
+#[test]
+fn changing_selection_cannot_strand_a_preview_outside_history() {
+    let mut s = Studio::default();
+    let original = s.selected;
+    let g = Gizmo::new(&s, Tool::Move, Vec2::splat(600.)).unwrap();
+    let op = g.begin(g.curves[0][0].lerp(g.curves[0][1], 0.7)).unwrap();
+    let before = s.scene.pose(original);
+    op.preview(&mut s, Vec2::new(12., 0.));
+    assert_ne!(s.scene.pose(original), before);
+    s.selected = (original + 1) % s.scene.len();
+    op.finish(&mut s, false);
+    assert!(s.undo());
+    assert_eq!(s.scene.pose(original), before);
+}

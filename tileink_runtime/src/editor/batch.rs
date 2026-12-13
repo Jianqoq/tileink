@@ -23,11 +23,15 @@ impl Scene {
         Ok(set.iter().map(|&i| self.object(i).id).collect())
     }
     pub fn duplicate(&mut self, index: usize, offset: Vec3) -> Result<usize> {
-        Ok(self.copy_group(&[index], offset)?[0])
+        let roots = self.selected_ids(&[index])?;
+        Ok(self.copy_group(roots, self.snapshot(), offset)?[0])
     }
-    fn copy_group(&mut self, set: &[usize], offset: Vec3) -> Result<Vec<usize>> {
-        let roots = self.selected_ids(set)?;
-        let mut nodes = self.snapshot();
+    fn copy_group(
+        &mut self,
+        roots: HashSet<u32>,
+        mut nodes: Vec<super::Node>,
+        offset: Vec3,
+    ) -> Result<Vec<usize>> {
         let mut next = self.last_identity();
         let mut remap = HashMap::new();
         let mut groups = HashMap::new();
@@ -63,11 +67,15 @@ impl Scene {
         Ok(copies)
     }
     pub fn remove(&mut self, index: usize) -> Result<usize> {
-        self.remove_group(&[index])
+        let ids = self.selected_ids(&[index])?;
+        self.remove_group(index, ids, self.snapshot())
     }
-    fn remove_group(&mut self, set: &[usize]) -> Result<usize> {
-        let mut removed = self.selected_ids(set)?;
-        let mut nodes = self.snapshot();
+    fn remove_group(
+        &mut self,
+        index: usize,
+        mut removed: HashSet<u32>,
+        mut nodes: Vec<super::Node>,
+    ) -> Result<usize> {
         nodes.retain(|n| {
             if removed.contains(&n.id) || n.parent.is_some_and(|p| removed.contains(&p)) {
                 removed.insert(n.id);
@@ -78,7 +86,7 @@ impl Scene {
         });
         ensure!(!nodes.is_empty(), "Keep at least one root in the scene");
         self.restore(&nodes);
-        Ok(set[0].min(nodes.len() - 1))
+        Ok(index.min(nodes.len() - 1))
     }
     pub fn material_override(&self, index: usize) -> Option<usize> {
         self.world()
@@ -90,22 +98,28 @@ impl Scene {
 impl Studio {
     pub fn search_entities(&self, text: &str) -> Vec<usize> {
         let q = text.trim().to_lowercase();
+        let id = q.strip_prefix('#').and_then(|v| v.parse::<u32>().ok());
         (0..self.scene.len())
             .filter(|&i| {
                 q.is_empty()
                     || self.scene.name(i).to_lowercase().contains(&q)
-                    || q.strip_prefix('#').and_then(|v| v.parse::<u32>().ok())
-                        == Some(self.scene.object(i).id)
+                    || id == Some(self.scene.object(i).id)
             })
             .collect()
     }
     pub fn batch(&mut self, set: &[usize], action: Batch) -> Result<Vec<usize>> {
-        self.scene.selected_ids(set)?;
+        let roots = self.scene.selected_ids(set)?;
         let old = self.entry();
         let result = match action {
-            Batch::Duplicate => self.scene.copy_group(set, Vec3::X * self.bounds.1 * 0.35)?,
+            Batch::Duplicate => self.scene.copy_group(
+                roots,
+                old.state.nodes.clone(),
+                Vec3::X * self.bounds.1 * 0.35,
+            )?,
             Batch::Delete => {
-                let id = self.scene.remove_group(set)?;
+                let id = self
+                    .scene
+                    .remove_group(set[0], roots, old.state.nodes.clone())?;
                 self.unlink_missing();
                 vec![id]
             }

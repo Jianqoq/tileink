@@ -5,7 +5,7 @@ use crate::panel::Panel;
 use anyhow::Result;
 use gfx_ui::{
     build::Widget,
-    elements::{CanvasScene, CanvasView, Rect, Text},
+    elements::{CanvasScene, CanvasView, DynChildren, Rect, Text},
     layout::StyleExt,
     macros::component,
     prelude::*,
@@ -16,12 +16,14 @@ use gfx_ui_shadcn::{
     theme::FONT_FAMILY,
 };
 
-#[component(hierarchy:row {picture locate place})]
+#[component(hierarchy:row {picture caption {locate place}})]
 struct AssetRow {
     #[child]
     row: Rect,
     #[child]
     picture: CanvasView,
+    #[child]
+    caption: Rect,
     #[child]
     locate: Button,
     #[child]
@@ -47,45 +49,93 @@ impl Panel {
     pub fn assets(&self) -> Result<()> {
         let rows = &self.assets;
         rows.clear()?;
-        if self.asset_tabs()? {
+        if self.shader_board()? || self.asset_tabs()? {
             return Ok(());
         }
         let s = self.studio.borrow();
-        let selected = s.entity_asset(s.selected);
-        let pages = s.asset_count().div_ceil(3);
+        let (_, tris) = s.asset_stats(s.entity_asset(s.selected));
+        self.caption(
+            &self.asset_tabs,
+            State::new(format!(
+                "   {} {}    ·    {tris} tris",
+                s.asset_count(),
+                if s.asset_count() == 1 {
+                    "model"
+                } else {
+                    "models"
+                }
+            )),
+        )?;
+        let pages = s.asset_count().div_ceil(12);
         let page = self.asset_page.get().min(pages - 1);
         let caption = format!("Page {}   /   {}", page + 1, pages);
         if pages > 1 {
-            self.button(rows, format!("{caption}     Next page"), false, move |p| {
-                p.asset_page.set((page + 1) % pages);
-                p.assets()
-            })?;
+            self.button(
+                &self.asset_tabs,
+                format!("{caption}     Next page"),
+                false,
+                move |p| {
+                    p.asset_page.set((page + 1) % pages);
+                    p.assets()
+                },
+            )?;
         }
-        for id in (0..s.asset_count()).skip(page * 3).take(3) {
+        self.card_grid(move |p, g| p.asset_cards(g, page))
+    }
+    pub(crate) fn card_grid(
+        &self,
+        build: impl Fn(&Self, &gfx_ui::elements::DynChildrenHandle) -> Result<()> + 'static,
+    ) -> Result<()> {
+        let panel = self.clone();
+        self.assets.push_with::<DynChildren, _>(move |grid, _| {
+            grid.flex_direction(flex_row())
+                .flex_wrap(gfx_ui::lib::taffy::FlexWrap::Wrap)
+                .gap(px(9.))
+                .width(pct(100.));
+            build(&panel, &grid.handle())?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+    fn asset_cards(&self, rows: &gfx_ui::elements::DynChildrenHandle, page: usize) -> Result<()> {
+        let s = self.studio.borrow();
+        let selected = s.entity_asset(s.selected);
+        for id in (0..s.asset_count()).skip(page * 12).take(12) {
             let name = s.asset_name(id).to_owned();
-            let label = shorten(&name, 15);
+            let label = shorten(&name, 16);
             let geometry = s.model.nodes[s.asset_nodes(id)]
                 .iter()
                 .any(|n| !n.primitives.is_empty());
             let on = self.clone();
             let active = selected == id;
             rows.push_with::<AssetRow, _>(move |row, ctx| {
+                let theme = on.theme.tokens.get_val();
                 row.row
+                    .flex_direction(flex_column())
+                    .align_items(align_center())
+                    .gap(px(3.))
+                    .pad(px(4.))
+                    .width(px(166.))
+                    .height(px(120.))
+                    .flex_shrink(0.)
+                    .color(if active { theme.secondary } else { theme.card });
+                row.caption
                     .flex_direction(flex_row())
                     .align_items(align_center())
-                    .gap(px(3.));
+                    .width(pct(100.))
+                    .height(px(26.))
+                    .flex_shrink(0.);
+                row.picture.width(px(82.)).height(px(82.)).flex_shrink(0.);
                 let icon = crate::chrome::icon("M4 3h11l5 5v13H4zM14 3v6h6M8 13h8m-8 4h5");
                 if geometry {
                     let studio = on.studio.clone();
                     let gpu = std::rc::Rc::new(std::cell::RefCell::new(None));
                     row.picture
-                        .width(px(38.))
-                        .height(px(38.))
-                        .flex_shrink(0.)
                         .automation_id(format!("Thumbnail {name}"))
                         .scene(CanvasScene::new(move |canvas, m| {
                             let studio = studio.clone();
                             let gpu = gpu.clone();
+                            let size = (m.width * m.scale_factor).round().max(1.) as u32;
                             canvas.push_viewport(
                                 gfx_ui::lib::peniko::kurbo::Rect::new(
                                     0.,
@@ -93,12 +143,15 @@ impl Panel {
                                     m.width as f64,
                                     m.height as f64,
                                 ),
-                                (80, 80),
+                                (size, size),
                                 tileink::PatternSampling::Bilinear,
                                 move |ctx| {
-                                    studio
-                                        .borrow_mut()
-                                        .thumbnail(ctx, id, &mut gpu.borrow_mut())
+                                    studio.borrow_mut().thumbnail(
+                                        ctx,
+                                        id,
+                                        size,
+                                        &mut gpu.borrow_mut(),
+                                    )
                                 },
                             );
                             Ok(())
@@ -167,11 +220,6 @@ impl Panel {
                 Ok(())
             })?;
         }
-        let (_, tris) = s.asset_stats(selected);
-        self.caption(
-            rows,
-            State::new(format!("{} triangles    ·    + Place instance", tris)),
-        )?;
         Ok(())
     }
     pub fn material_card(&self, s: &tileink_runtime::studio::Studio) -> Result<()> {

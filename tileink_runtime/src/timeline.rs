@@ -37,7 +37,14 @@ fn mix(a: Transform, b: Transform, t: f32) -> Transform {
     Transform {
         translation: a.translation.lerp(b.translation, t),
         rotation: a.rotation.slerp(b.rotation, t).normalize(),
-        scale: a.scale.lerp(b.scale, t),
+        // Rest poses and interrupted fades can originate outside the track.
+        // Preserve a non-singular transform when a mirrored axis must flip.
+        scale: a.scale.abs().lerp(b.scale.abs(), t)
+            * if t < 1. {
+                a.scale.signum()
+            } else {
+                b.scale.signum()
+            },
     }
 }
 #[derive(Clone, Debug, Reflect, Serialize, Deserialize, PartialEq)]
@@ -157,6 +164,20 @@ impl Animator {
                 (0.0..=self.tracks[edge.to].duration).contains(&edge.fade),
                 "fade exceeds target duration"
             );
+            if edge.fade > 0.
+                && let (Some(a), Some(b)) = (
+                    self.tracks[edge.from].keys.first(),
+                    self.tracks[edge.to].keys.first(),
+                )
+            {
+                ensure!(
+                    a.scale
+                        .iter()
+                        .zip(b.scale)
+                        .all(|(x, y)| x.signum() == y.signum()),
+                    "mirrored states require a cut"
+                );
+            }
             ensure!(
                 outgoing.insert((edge.from, edge.trigger.as_str())),
                 "duplicate outgoing trigger"

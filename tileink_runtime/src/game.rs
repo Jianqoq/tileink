@@ -61,6 +61,7 @@ impl Studio {
                 bevy_gilrs::GilrsPlugin,
             ))
             .init_resource::<crate::input::GamePointer>()
+            .init_resource::<crate::input::Edges>()
             .add_systems(
                 bevy_app::PreUpdate,
                 (crate::input::interact, crate::editor::ui::builtins)
@@ -75,6 +76,7 @@ impl Studio {
         crate::animation::install_scrub(&mut scene.app);
         let mut app = scene.app;
         let world = app.world_mut();
+        world.resource_mut::<bevy_tileink::RenderFrame>().baked = self.baked().cloned();
         if let Some(camera) = self.game_view.camera {
             world.spawn(camera);
         }
@@ -92,6 +94,8 @@ impl Studio {
         if let Some(map) = self.environment_map.clone() {
             world.insert_non_send(Environment(map));
         }
+        let root = app.world().resource::<WindowScene>().model.clone();
+        crate::editor::partition::install(&mut app, self, root);
         if let Some(install) = self.scene.catalog().install {
             install(&mut app);
         }

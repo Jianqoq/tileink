@@ -1,8 +1,10 @@
 //! A prefab is a portable subtree. Each link keeps the last synchronized
 //! values in scene coordinates, so a three-way merge can preserve local edits.
+mod nested;
 use super::{Node, Origin, Source, assets::MountModel, scene};
 use crate::studio::Studio;
 use anyhow::{Context, Result, ensure};
+pub(super) use nested::validate_links;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -12,12 +14,14 @@ use std::{
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Link {
     pub(super) file: PathBuf,
-    base: Vec<Node>,
+    pub(super) base: Vec<Node>,
     keys: Vec<u32>,
 }
 #[derive(Serialize, Deserialize)]
 struct Template {
     version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nested: Vec<Link>,
     nodes: Vec<Node>,
     sources: Vec<Source>,
     #[serde(default)]
@@ -34,7 +38,7 @@ impl PreparedPrefab {
     pub fn read(path: &Path) -> Result<Self> {
         let file = path.canonicalize()?;
         let template = Template::read(&file)?;
-        let mut prepared = Self::resolve(file, template)?;
+        let mut prepared = nested::expanded(file, template, &mut Vec::new(), &mut 400_000)?;
         for source in prepared
             .template
             .sources
@@ -49,20 +53,20 @@ impl PreparedPrefab {
     }
     fn resolve(file: PathBuf, mut template: Template) -> Result<Self> {
         let dir = file.parent().context("missing prefab directory")?;
-        let mut resolved = HashMap::new();
+        let resolved = std::cell::RefCell::new(HashMap::new());
         for src in template
             .sources
             .iter_mut()
             .chain(template.material_sources.values_mut())
         {
-            if let Source::File(relative) = src {
-                if let Some(path) = resolved.get(relative) {
-                    relative.clone_from(path);
-                } else {
-                    let path = dir.join(&*relative).canonicalize()?;
-                    resolved.insert(std::mem::replace(relative, path.clone()), path);
+            *src = src.map_path(|relative| {
+                if let Some(path) = resolved.borrow().get(relative) {
+                    return Ok(PathBuf::clone(path));
                 }
-            }
+                let path = dir.join(relative).canonicalize()?;
+                resolved.borrow_mut().insert(relative.clone(), path.clone());
+                Ok(path)
+            })?;
         }
         Ok(Self {
             file,
@@ -70,22 +74,6 @@ impl PreparedPrefab {
             imports: HashMap::new(),
         })
     }
-}
-pub(super) fn validate_links(links: &[Link], nodes: &[Node]) -> Result<()> {
-    let ids: HashSet<_> = nodes.iter().map(|n| n.id).collect();
-    let mut linked = HashSet::new();
-    for l in links {
-        ensure!(
-            !l.base.is_empty()
-                && l.base.len() == l.keys.len()
-                && l.keys.iter().collect::<HashSet<_>>().len() == l.keys.len()
-                && l.base
-                    .iter()
-                    .all(|n| ids.contains(&n.id) && linked.insert(n.id)),
-            "invalid prefab instance"
-        );
-    }
-    Ok(())
 }
 impl Template {
     fn read(path: &Path) -> Result<Self> {
@@ -244,14 +232,7 @@ impl Studio {
                 || n.parent
                     .is_some_and(|p| ids.contains(&p) && ids.insert(n.id))
         });
-        ensure!(
-            !self
-                .prefabs
-                .iter()
-                .flat_map(|l| &l.base)
-                .any(|n| ids.contains(&n.id)),
-            "subtree already linked"
-        );
+        let nested = nested::children(&self.prefabs, &ids, &dir)?;
         let mut nodes = base.clone();
         nodes[0].parent = None;
         let sources = nodes
@@ -261,6 +242,7 @@ impl Studio {
         let keys = nodes.iter().map(|n| n.id).collect();
         Template {
             version: 1,
+            nested,
             material_sources: self.encode_materials(&mut nodes, &dir)?,
             nodes,
             sources,
@@ -372,6 +354,7 @@ impl Studio {
                 }
                 selected = nodes.len();
                 nodes.extend_from_slice(&base);
+                links.extend(nested::bind(template.nested, &keys, &base)?);
                 links.push(Link { file, keys, base });
             } else {
                 let indices: HashMap<_, _> =
@@ -392,17 +375,7 @@ impl Studio {
                         new.id = prior.id;
                         new.placement = prior.placement;
                         new.parent = n.parent.map_or(prior.parent, |p| Some(ids[&p]));
-                        let mut updated = serde_json::to_value(&new)?;
-                        merge(
-                            &serde_json::to_value(&*prior)?,
-                            &serde_json::to_value(&*local)?,
-                            &mut updated,
-                        );
-                        // Unit quaternions cannot be merged axis by axis.
-                        if local.rotation != prior.rotation {
-                            updated["rotation"] = serde_json::to_value(local.rotation)?;
-                        }
-                        *local = serde_json::from_value(updated)?;
+                        nested::merge_node(prior, local, &new)?;
                         self.scene.catalog().validate(&local.components)?;
                         *prior = new;
                     }
@@ -467,6 +440,11 @@ impl Studio {
             file.parent().context("missing directory")?,
         )?;
         template.write(&file, true)?;
-        self.refresh_prefab(PreparedPrefab::resolve(file, template)?)
+        self.refresh_prefab(nested::expanded(
+            file,
+            template,
+            &mut Vec::new(),
+            &mut 400_000,
+        )?)
     }
 }

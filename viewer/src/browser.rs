@@ -124,7 +124,8 @@ impl Panel {
         let panel = self.clone();
         let count = files.len();
         let has_files = project.is_some();
-        self.assets.push_with::<DynChildren, _>(move |bar, _| {
+        self.asset_tabs.clear()?;
+        self.asset_tabs.push_with::<DynChildren, _>(move |bar, _| {
             bar.flex_direction(flex_row()).gap(px(1.));
             for (tab, label) in [
                 "In scene".to_owned(),
@@ -163,11 +164,11 @@ impl Panel {
                 State::new("No models or HDR files in assets".into()),
             )?;
         }
-        let pages = count.div_ceil(3).max(1);
+        let pages = count.div_ceil(12).max(1);
         let page = b.page.get().min(pages - 1);
         if pages > 1 {
             self.button(
-                &self.assets,
+                &self.asset_tabs,
                 format!("Page {}   /   {pages}     Next page", page + 1),
                 false,
                 move |p| {
@@ -176,50 +177,54 @@ impl Panel {
                 },
             )?;
         }
-        for path in files.iter().skip(page * 3).take(3) {
-            let relative = path
-                .strip_prefix(&project.assets)
-                .unwrap_or(path)
-                .to_string_lossy();
-            let label = crate::library::shorten(&relative, 25);
-            let file = path.clone();
-            let p = self.clone();
-            self.assets.push_with::<Button, _>(move |row, ctx| {
-                let button_file = file.clone();
-                let panel = p.clone();
-                let icon = crate::chrome::icon("M4 3h11l5 5v13H4zM14 3v6h6M8 13h8m-8 4h5");
-                row.configure(
-                    ctx,
-                    &p.theme,
-                    ButtonProps {
-                        label: &label,
-                        leading_icon: Some(&icon),
-                        size: ButtonSize::Sm,
-                        variant: ButtonVariant::Ghost,
-                        ..Default::default()
-                    },
-                    ButtonEvents::new(move |_| panel.open_path(button_file.clone(), true)),
-                )?;
-                row.automation_id(label);
-                row.surface
-                    .justify_content(justify_flex_start())
-                    .clip_children(true);
-                row.root.on_drag_ended(ctx, move |e| {
-                    let target = p.browser.view;
-                    if !e.event.cancelled
-                        && p.transport.editing.get_val()
-                        && let Some((x, y)) = e.global_pos(target)
-                    {
-                        let (w, h) = e.size(target)?;
-                        if (x..x + w).contains(&e.event.x) && (y..y + h).contains(&e.event.y) {
-                            p.open_path(file.clone(), true)?;
+        self.card_grid(move |panel, grid| {
+            let files = panel.browser.files.borrow();
+            for path in files.iter().skip(page * 12).take(12) {
+                let relative = path
+                    .strip_prefix(&project.assets)
+                    .unwrap_or(path)
+                    .to_string_lossy();
+                let label = crate::library::shorten(&relative, 25);
+                let file = path.clone();
+                let p = panel.clone();
+                grid.push_with::<Button, _>(move |row, ctx| {
+                    let button_file = file.clone();
+                    let panel = p.clone();
+                    let icon = crate::chrome::icon("M4 3h11l5 5v13H4zM14 3v6h6M8 13h8m-8 4h5");
+                    row.configure(
+                        ctx,
+                        &p.theme,
+                        ButtonProps {
+                            label: &label,
+                            leading_icon: Some(&icon),
+                            size: ButtonSize::Sm,
+                            variant: ButtonVariant::Ghost,
+                            ..Default::default()
+                        },
+                        ButtonEvents::new(move |_| panel.open_path(button_file.clone(), true)),
+                    )?;
+                    row.automation_id(label).width(px(210.)).height(px(32.));
+                    row.surface
+                        .justify_content(justify_flex_start())
+                        .clip_children(true);
+                    row.root.on_drag_ended(ctx, move |e| {
+                        let target = p.browser.view;
+                        if !e.event.cancelled
+                            && p.transport.editing.get_val()
+                            && let Some((x, y)) = e.global_pos(target)
+                        {
+                            let (w, h) = e.size(target)?;
+                            if (x..x + w).contains(&e.event.x) && (y..y + h).contains(&e.event.y) {
+                                p.open_path(file.clone(), true)?;
+                            }
                         }
-                    }
+                        Ok(())
+                    });
                     Ok(())
-                });
-                Ok(())
-            })?;
-        }
+                })?;
+            }
+            Ok(())
+        })?;
         Ok(true)
     }
 }

@@ -15,13 +15,15 @@ pub(crate) enum Program {
     Basic,
     Surface,
     Blocks,
+    Graph,
+    GraphBlocks,
 }
 impl Program {
     pub const fn slots(self) -> u32 {
         match self {
             Self::Basic => 1,
-            Self::Surface => 9,
-            Self::Blocks => PBR_SLOTS,
+            Self::Surface | Self::Graph => 9,
+            Self::Blocks | Self::GraphBlocks => PBR_SLOTS,
         }
     }
 }
@@ -51,7 +53,7 @@ pub(crate) struct Pipelines {
     states: std::cell::RefCell<std::collections::HashMap<PipelineKey, Rc<Pipeline>>>,
     #[cfg(feature = "metal")]
     pub(crate) libraries:
-        [std::cell::OnceCell<super::metal::Object<dyn objc2_metal::MTLLibrary>>; 3],
+        [std::cell::OnceCell<super::metal::Object<dyn objc2_metal::MTLLibrary>>; 5],
 }
 impl Pipelines {
     pub(crate) fn get(
@@ -92,7 +94,9 @@ pub(crate) struct Draw {
     pub stream: Option<ResourceId>,
     pub prior: Option<ResourceId>,
     pub texture: ResourceId,
-    pub bounds: [[f32; 3]; 2],
+    /// For GPU-driven commands a single descriptor covers a contiguous
+    /// range of candidates within one uniform window.
+    pub candidates: Option<std::ops::Range<u32>>,
     pub constants: InstanceData,
 }
 // 16 sampled images meet the Vulkan minimum. Slots 7 and 8 are vertex poses.
@@ -116,7 +120,12 @@ pub(crate) struct Pass {
 impl Pass {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub fn args_offset(&self, first: u32) -> u64 {
-        self.draws.len().next_multiple_of(WINDOW) as u64 * INSTANCE_BYTES as u64
+        self.draws
+            .last()
+            .and_then(|d| d.candidates.as_ref())
+            .map_or(0, |s| s.end as usize)
+            .next_multiple_of(WINDOW) as u64
+            * INSTANCE_BYTES as u64
             + u64::from(first) * INDEXED_ARGS_BYTES as u64
     }
     /// Index each batch in a 16 KiB window (the portable Vulkan uniform
@@ -161,7 +170,13 @@ impl Pass {
             .chunks(WINDOW)
             .flat_map(|chunk| {
                 chunk.chunk_by(|a, b| {
-                    a.texture == b.texture && a.stream == b.stream && a.prior == b.prior
+                    a.texture == b.texture
+                        && a.stream == b.stream
+                        && a.prior == b.prior
+                        && a.candidates
+                            .as_ref()
+                            .zip(b.candidates.as_ref())
+                            .is_none_or(|(l, r)| l.start / WINDOW as u32 == r.start / WINDOW as u32)
                 })
             })
             .map(|draws| TextureRun {
@@ -178,7 +193,8 @@ pub(crate) struct TextureRun<'a> {
 impl<'a> TextureRun<'a> {
     // A change of LOD only replaces the mesh, not its image descriptor.
     pub fn meshes(&self) -> impl Iterator<Item = &'a [Draw]> {
-        self.draws
-            .chunk_by(|a, b| a.count == b.count && Rc::ptr_eq(&a.geometry, &b.geometry))
+        self.draws.chunk_by(|a, b| {
+            a.candidates.is_none() && a.count == b.count && Rc::ptr_eq(&a.geometry, &b.geometry)
+        })
     }
 }

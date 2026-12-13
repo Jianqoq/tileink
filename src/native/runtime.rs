@@ -44,7 +44,7 @@ pub(super) unsafe fn enable_dx12_validation() -> Result<()> {
 pub(super) mod compute;
 pub(super) mod renderer;
 
-mod buffer;
+pub(super) mod buffer;
 
 #[cfg(all(test, tileink_native_runtime))]
 #[path = "runtime/tests/mesh_gpu.rs"]

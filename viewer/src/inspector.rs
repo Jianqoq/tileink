@@ -6,6 +6,23 @@ use tileink::scene3d::DebugView;
 use tileink_runtime::studio::Studio;
 
 impl Panel {
+    fn bake(&self) -> Result<()> {
+        let Some(tx) = self.sender.get().cloned() else {
+            return Ok(());
+        };
+        if self.baking.get() {
+            return Ok(());
+        }
+        let job = self.studio.borrow_mut().prepare_bake();
+        std::thread::Builder::new()
+            .name("irradiance".into())
+            .spawn(move || {
+                let result = job.integrate(4).map_err(|e| e.to_string());
+                let _ = tx.send(crate::panel::Message::Baked(result));
+            })?;
+        self.baking.set(true);
+        self.inspect()
+    }
     // Drag-start selection and drag-end commit can arrive in the same input
     // batch. Rebuild once, after both, or a transient select loses its queued options.
     pub fn inspect(&self) -> Result<()> {
@@ -92,6 +109,7 @@ impl Panel {
                 self.slider("Roughness", mat.roughness, [0., 1.], move |s, v| {
                     s.model.materials[mid].roughness = v
                 })?;
+                self.shader_controls(mid, mat.shader.as_deref())?;
             }
             1 => self.transform_fields(&s)?,
             3 => self.component_fields(&s)?,
@@ -105,30 +123,85 @@ impl Panel {
                 self.slider("Resolution", cfg.scale, [0.5, 1.5], |s, v| {
                     s.settings.scale = v
                 })?;
-                self.section("Effects")?;
-                let effects = cfg.effects;
-                self.slider("GTAO radius", effects.gtao, [0., 2.], |s, x| {
-                    s.settings.effects.gtao = x
+                let game = self.game_effects.get();
+                self.action_row(move |p, row| {
+                    for (label, dst) in [("Scene effects", false), ("Game effects", true)] {
+                        p.button(row, label, game == dst, move |p| {
+                            p.game_effects.set(dst);
+                            p.inspect()
+                        })?;
+                    }
+                    Ok(())
                 })?;
-                self.slider("SSR", effects.reflections, [0., 1.], |s, x| {
-                    s.settings.effects.reflections = x
+                use tileink::scene3d::pbr::Effects;
+                let effects = if game {
+                    s.game_view.effects
+                } else {
+                    cfg.effects
+                };
+                let field = |name, range, f: fn(&mut Effects) -> &mut f32| {
+                    let mut e = effects;
+                    self.slider(name, *f(&mut e), range, move |s, x| {
+                        *f(if game {
+                            &mut s.game_view.effects
+                        } else {
+                            &mut s.settings.effects
+                        }) = x;
+                    })
+                };
+                field("GTAO radius", [0., 2.], |e| &mut e.gtao)?;
+                field("SSR", [0., 1.], |e| &mut e.reflections)?;
+                field("Bloom", [0., 2.], |e| &mut e.bloom)?;
+                field("Defocus (px)", [0., 24.], |e| &mut e.aperture)?;
+                field("Focus depth", [0.01, 20.], |e| &mut e.focus)?;
+                field("Motion blur", [0., 1.], |e| &mut e.shutter)?;
+                field("Fog density", [0., 1.], |e| &mut e.fog)?;
+                self.group("Lighting")?;
+                self.flag(
+                    "Local shadows".into(),
+                    cfg.shadows && cfg.local_shadows,
+                    |p, enabled| {
+                        p.edit(|s| {
+                            s.settings.local_shadows = enabled;
+                            if enabled {
+                                s.settings.shadows = true;
+                            }
+                        });
+                        p.inspect()
+                    },
+                )?;
+                let baked = s.baked().is_some();
+                self.action_row(move |p, line| {
+                    p.button(
+                        line,
+                        if p.baking.get() {
+                            "Baking…"
+                        } else if baked {
+                            "Rebake lighting"
+                        } else {
+                            "Bake lighting"
+                        },
+                        true,
+                        Self::bake,
+                    )?;
+                    if baked {
+                        p.button(line, "Clear bake", false, |p| {
+                            p.studio.borrow_mut().clear_bake();
+                            p.update_title();
+                            p.navigate(|_| {});
+                            p.inspect()
+                        })?;
+                    }
+                    Ok(())
                 })?;
-                self.slider("Bloom", effects.bloom, [0., 2.], |s, x| {
-                    s.settings.effects.bloom = x
-                })?;
-                self.slider("Defocus (px)", effects.aperture, [0., 24.], |s, x| {
-                    s.settings.effects.aperture = x
-                })?;
-                self.slider("Focus depth", effects.focus, [0.01, 20.], |s, x| {
-                    s.settings.effects.focus = x
-                })?;
-                self.slider("Motion blur", effects.shutter, [0., 1.], |s, x| {
-                    s.settings.effects.shutter = x
-                })?;
-                self.slider("Fog density", effects.fog, [0., 1.], |s, x| {
-                    s.settings.effects.fog = x
-                })?;
-                self.section("Lighting")?;
+                if baked {
+                    self.slider("Baked diffuse", cfg.baked_diffuse, [0., 1.], |s, v| {
+                        s.settings.baked_diffuse = v
+                    })?;
+                    self.slider("Probe specular", cfg.probe_reflections, [0., 1.], |s, v| {
+                        s.settings.probe_reflections = v
+                    })?;
+                }
                 self.slider(
                     "Light direction",
                     cfg.direction,
@@ -177,6 +250,7 @@ impl Panel {
                                 (true, true) => (false, false),
                                 _ => (true, false),
                             };
+                            cfg.local_shadows &= cfg.shadows;
                         });
                         p.inspect()
                     },

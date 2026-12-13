@@ -351,3 +351,91 @@ fn active_surface_budget_is_enforced_per_view_and_never_hides_an_offscreen_caste
     ctx.check_validation()?;
     Ok(())
 }
+#[test]
+fn resident_lod_reacts_to_tolerance_and_current_occluders_on_an_odd_target() -> TestResult {
+    let ctx = graphics::context()?;
+    let env = white(&ctx)?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let quad = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [0., 0.]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+    });
+    let make = |color, indices: &[u32]| {
+        Mesh::with_attributes(
+            &ctx,
+            &quad,
+            indices,
+            &[pbr::Attributes {
+                color,
+                ..Default::default()
+            }; 5],
+        )
+    };
+    let high = make([1., 0., 0., 1.], &[0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4])?;
+    let low = make([0., 1., 0., 1.], &[0, 1, 2, 2, 3, 0])?;
+    let mut chain = LodChain::new(&high);
+    chain.push(&low, 0.02)?;
+    let front = LodChain::new(&high);
+    let mut renderer = Renderer3D::new(&ctx);
+    let size = [133, 117];
+    let dst = ctx.create_texture(size[0], size[1])?;
+    let mut run = |large: bool, x: f32, tolerance: f32| -> TestResult<_> {
+        let instances = (0..if large { 1027 } else { 2 })
+            .map(|i| pbr::Instance {
+                geometry: if i == 1 { &chain } else { &front },
+                motion_id: i + 1,
+                material: 0,
+                model: match i {
+                    0 => Mat4::from_translation(Vec3::new(x, 0., 0.)),
+                    1 => {
+                        Mat4::from_translation(Vec3::new(0., 0., -6.))
+                            * Mat4::from_scale(Vec3::splat(0.28))
+                    }
+                    _ => Mat4::from_translation(Vec3::new(20., 0., 0.)),
+                },
+            })
+            .collect::<Vec<_>>();
+        let stats = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material::default()],
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: tolerance,
+            contact_radius: 0.15,
+            max_transparent_layers: 1,
+        }
+        .render(
+            &mut renderer,
+            &dst,
+            size,
+            View::default(),
+            Lighting::new(&env),
+        )?
+        .wait()?;
+        let driven = large && cfg!(any(feature = "dx12", feature = "vulkan"));
+        assert_eq!(stats.lod_candidates > 0, driven);
+        assert_eq!(stats.hierarchical_z, driven);
+        Ok((stats, dst.readback()?.readback()?.pixels))
+    };
+    let covered = run(false, 0., 2.)?.1;
+    let coarse = run(false, 4., 2.)?.1;
+    let detailed = run(false, 4., 0.001)?.1;
+    assert_ne!(coarse, detailed);
+    assert_ne!(covered, coarse);
+    let (first, image) = run(true, 0., 2.)?;
+    assert_eq!(image, covered);
+    assert_eq!(first.candidate_bytes, first.resident_bytes);
+    let (edited, image) = run(true, 4., 2.)?;
+    assert_eq!(image, coarse);
+    if edited.gpu_visibility {
+        assert!(edited.candidate_bytes > 0 && edited.candidate_bytes < first.candidate_bytes / 100);
+    }
+    let (uniform, image) = run(true, 4., 0.001)?;
+    assert_eq!(image, detailed);
+    assert_eq!(uniform.candidate_bytes, 0);
+    assert_eq!(run(true, 0., 2.)?.1, covered);
+    ctx.check_validation()?;
+    Ok(())
+}

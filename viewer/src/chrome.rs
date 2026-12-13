@@ -94,6 +94,7 @@ pub fn symbol(label: &str) -> Option<String> {
         "Move" => "M4 19h16l-3-3m3 3-3 3M4 19V3L1 6m3-3 3 3M4 19 16 7h-5m5 0v5",
         "Rotate" => "M20 9a8 8 0 1 0 0 6M20 3v6h-6",
         "Scale" => "M4 14h6v6H4zM13 11l8-8m-6 0h6v6M4 10V4h6m10 10v6h-6",
+        "Profiler" => "M2 12h5l3-9 4 18 3-9h5",
         "Split view" => "M3 4h18v16H3ZM12 4v16",
         "Set game camera" => "M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
         "Auto frame game" => "M5 4v6h6M5 10a8 8 0 1 1 1 7",

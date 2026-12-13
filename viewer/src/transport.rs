@@ -72,6 +72,14 @@ impl Panel {
             self.try_compile()?;
         }
         self.update_mode();
+        self.profiler_tools()?;
+        self.button(bar, "Profiler", self.profiler.open.get_val(), |p| {
+            p.profiler.open.set(!p.profiler.open.get_val());
+            p.transport_bar()?;
+            p.navigate(|_| {});
+
+            Ok(())
+        })?;
         self.button(bar, "Split view", self.views.split.get_val(), |p| {
             p.views.toggle(p.transport.editing.get_val());
             p.transport_bar()?;

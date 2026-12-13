@@ -114,7 +114,8 @@ impl Gpu {
         }
         if plan.atlas {
             let (atlas, receipt) = crate::asset::texture::upload(&self.ctx, &model.images)?;
-            self.pending.push_back(vec![receipt]);
+            self.pending
+                .push_back(super::Pending::upload(vec![receipt]));
             self.atlas = atlas.into();
         }
         self.meshes.truncate(model.primitives.len());

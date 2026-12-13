@@ -32,6 +32,7 @@ pub(crate) enum Ink {
     Fill,
     Accent,
     Base(usize),
+    Constant(usize, usize),
     Light,
 }
 impl Ink {
@@ -41,6 +42,7 @@ impl Ink {
             Self::Fill => "Background",
             Self::Accent => "Accent",
             Self::Base(_) => "Base color",
+            Self::Constant(..) => "Node color",
             Self::Light => "Light color",
         }
     }
@@ -110,7 +112,7 @@ pub(crate) fn light_path() -> &'static str {
     <tileink_runtime::bevy_tileink::PointEmitter as bevy_reflect::TypePath>::type_path()
 }
 fn rgb_notice(text: &mut Text, p: &Panel) {
-    text.text("Lights use RGB only.".to_owned())
+    text.text("This value uses RGB only.".to_owned())
         .family(gfx_ui_shadcn::theme::FONT_FAMILY)
         .font_size(12.)
         .color(p.theme.tokens.get_val().muted_foreground);
@@ -140,6 +142,16 @@ impl Panel {
                 }
                 self.inspect()
             }
+            Ink::Constant(mid, i) => self.graph_edit(mid, |g| {
+                let n = g.nodes.get_mut(i).ok_or("missing node")?;
+                if n.op != tileink::scene3d::pbr::graph::Op::Constant {
+                    return Err("not a color node");
+                }
+                let [r, g, b] = n.value;
+                let [r, g, b, _] = scene_color(bytes, [r, g, b, 1.]);
+                n.value = [r, g, b];
+                Ok(i)
+            }),
             Ink::Light => {
                 let [r, g, b] = {
                     let s = self.studio.borrow();
@@ -284,8 +296,9 @@ impl Edit {
             .flex_direction(flex_row())
             .justify_content(justify_flex_end())
             .gap(px(8.));
-        self.notice.visible(matches!(ink, Ink::Light));
-        if matches!(ink, Ink::Light) {
+        self.notice
+            .visible(matches!(ink, Ink::Light | Ink::Constant(..)));
+        if matches!(ink, Ink::Light | Ink::Constant(..)) {
             rgb_notice(&mut self.notice, panel);
         }
         let draft = self.picker.context();

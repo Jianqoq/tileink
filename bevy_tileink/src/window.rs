@@ -133,7 +133,7 @@ impl Drop for Surface {
 }
 #[derive(bevy_ecs::system::SystemParam)]
 struct Inputs<'w> {
-    config: Res<'w, WindowScene>,
+    config: Option<Res<'w, WindowScene>>,
     frame: Res<'w, RenderFrame>,
     assets: Res<'w, Assets<SharedModel>>,
     environment: Option<NonSend<'w, Environment>>,
@@ -147,6 +147,10 @@ fn present(
     mut report: ResMut<Presented>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let Some(config) = inputs.config else {
+        output.live = None;
+        return;
+    };
     let Ok((entity, window, owner)) = primary.single() else {
         output.live = None;
         return;
@@ -166,7 +170,7 @@ fn present(
         .frame
         .native_model
         .as_ref()
-        .or_else(|| inputs.assets.get(&inputs.config.model))
+        .or_else(|| inputs.assets.get(&config.model))
     else {
         return;
     };
@@ -179,7 +183,7 @@ fn present(
             GameInput {
                 model,
                 frame: &inputs.frame,
-                config: &inputs.config,
+                config: &config,
                 environment: inputs.environment.as_deref(),
             },
             inputs.overlay.as_deref(),

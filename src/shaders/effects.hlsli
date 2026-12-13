@@ -25,49 +25,6 @@ float view_depth(int2 p,Params cfg,float4 z){
     return 1.0f/max(TRANSFORM(cfg.inverse_camera,ndc_at(p,cfg,z)).w,1e-8f);
 }
 bool outside(int2 p,Params cfg){return any(p<0)||any(p>=int2(cfg.extent.xy));}
-// Analytic cosine integral over a visible horizon arc in one slice.
-float arc(float h,float n){
-    return 0.25f*(cos(n)-cos(2.0f*h-n)+2.0f*h*sin(n));
-}
-float visibility(int2 p,Params cfg,IMAGE depth,float3 world,float3 n,float3 eye,float4 z){
-    float radius=cfg.strength.x;
-    float3 pixel_x=point_at(p+int2(1,0),cfg,z)-world;
-    float3 pixel_y=point_at(p+int2(0,1),cfg,z)-world;
-    float reach=clamp(radius/max(length(pixel_x),1e-7f),1.0f,96.0f);
-    float sum=0.0f,full=0.0f;
-    for(int slice=0;slice<4;slice++){
-        float a=float(slice)*0.785398163f;
-        float2 axis=float2(cos(a),sin(a));
-        float3 along=pixel_x*axis.x+pixel_y*axis.y;
-        float3 side=normalize(along-eye*dot(along,eye));
-        float2 projected=float2(dot(n,eye),dot(n,side));
-        float weight=length(projected);
-        if(weight<0.0001f)continue;
-        float angle=atan2(projected.y,max(projected.x,0.00001f));
-        for(int k=0;k<2;k++){
-            float sign_k=k==0?-1.0f:1.0f;
-            float tilt=sign_k*angle;
-            float limit=1.570796327f+tilt;
-            float horizon=cos(limit);
-            for(int i=1;i<=6;i++){
-                float t=float(i)/6.0f;
-                int2 q=p+int2(round(axis*sign_k*(1.0f+t*t*(reach-1.0f))));
-                if(outside(q,cfg))break;
-                float4 sample_z=FETCH(depth,q);
-                if(sample_z.a==0.0f)continue;
-                float3 d=point_at(q,cfg,sample_z)-world;
-                float dist=length(d);
-                if(dist<1e-6f||dist>=radius)continue;
-                float fade=1.0f-smoothstep(0.4f*radius,radius,dist);
-                float h=dot(d,eye)/dist-0.025f;
-                horizon=max(horizon,MIX(cos(limit),h,fade));
-            }
-            sum+=weight*arc(acos(clamp(horizon,-1.0f,1.0f)),tilt);
-            full+=weight*arc(limit,tilt);
-        }
-    }
-    return full>0.0001f?saturate(sum/full):1.0f;
-}
 // Traverse the reflected world ray and refine its first depth crossing.
 // Misses leave the IBL term intact. Reject back faces and silhouette leaks.
 float4 trace_specular(Params cfg,IMAGE img,IMAGE depth,IMAGE normal_map,
@@ -132,7 +89,6 @@ float4 scatter(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE normals){
     float3 v=normalize(cfg.eye.xyz-world);
     float4 surface=FETCH(normals,p);
     float3 n=normalize(surface.xyz*2.0f-1.0f);
-    if(cfg.strength.x>0.0f)c.rgb*=visibility(p,cfg,depth,world,n,v,z);
     if(cfg.strength.y>0.0f&&surface.w<0.9f){
         float4 hit=trace_specular(cfg,img,depth,normals,world,reflect(-v,n),n);
         float f=0.04f+0.96f*pow(1.0f-saturate(dot(n,v)),5.0f);

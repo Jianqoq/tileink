@@ -75,24 +75,85 @@ fn rejected_pose_preserves_the_last_published_stream()
                 && std::env::var_os("TILEINK_TEST_VALIDATION").is_some(),
         },
     )?;
+    // A static thumbnail using the same assets must not evict the main pose.
+    let main = super::Gpu::new(&ctx, &model)?;
+    let mut icon = main.fork_view();
+    icon.sync_view(&main);
+    let mut work = Vec::new();
+    main.streams
+        .borrow_mut()
+        .prepare(&frame, &model, &main.meshes, &mut work, None)?;
+    let key = u64::from(frame.instances[0].motion_key) << 32;
+    icon.streams.borrow_mut().prepare(
+        &RenderFrame::default(),
+        &model,
+        &icon.meshes,
+        &mut work,
+        None,
+    )?;
+    for receipt in work {
+        receipt.wait()?;
+    }
+    assert!(main.streams.borrow().get(key).is_some());
     let meshes = [Rc::new(Geometry::new(&ctx, &model.primitives[0], 0)?)];
     let mut streams = Streams::default();
     let mut work = Vec::new();
     let key = frame.instances[0].motion_key;
     let id = u64::from(key) << 32;
-    streams.prepare(&frame, &model, &meshes, &mut work)?;
+    streams.prepare(&frame, &model, &meshes, &mut work, None)?;
     let prior = streams.get(id).unwrap().clone();
     frame.poses.get_mut(&key).unwrap().weights[0] = f32::NAN;
-    assert!(streams.prepare(&frame, &model, &meshes, &mut work).is_err());
+    assert!(
+        streams
+            .prepare(&frame, &model, &meshes, &mut work, None)
+            .is_err()
+    );
     frame.poses.get_mut(&key).unwrap().weights[0] = 0.5;
-    streams.prepare(&frame, &model, &meshes, &mut work)?;
+    streams.prepare(&frame, &model, &meshes, &mut work, None)?;
     for receipt in work {
         receipt.wait()?;
     }
     assert!(Rc::ptr_eq(&prior, streams.get(id).unwrap()));
     Ok(())
 }
+/// Animation LOD is opt-in with geometric LOD. A renderer may revisit the same
+/// extraction from multiple cameras. A close view can always request full rate.
+pub(super) struct Sampling<'a> {
+    pub view: tileink::scene3d::View,
+    pub height: u32,
+    pub bounds: &'a [Option<update::Extent>],
+}
+impl Sampling<'_> {
+    fn interval(&self, instance: &crate::Instance) -> u64 {
+        let Some(Some(b)) = self.bounds.get(instance.source) else {
+            return 1;
+        };
+        let m = self.view.camera * instance.world;
+        let distance = -m.transform_point3(b.center).z;
+        let radius = (glam::Mat3::from_mat4(m).abs() * b.half).length();
+        if distance <= radius + self.view.near || radius <= 0. {
+            return 1;
+        }
+        let px = radius * self.height as f32
+            / ((distance - radius) * (self.view.vertical_fov * 0.5).tan());
+        if px < 12. {
+            4
+        } else if px < 48. {
+            2
+        } else {
+            1
+        }
+    }
+}
+struct Update<'a> {
+    key: u64,
+    geo: &'a Rc<Geometry>,
+    deformer: &'a Deformer,
+    pose: &'a Pose,
+    stream: Rc<Stream>,
+}
 struct Live {
+    revision: u64,
     geometry: Weak<Geometry>,
     pose: Pose,
     stream: Rc<Stream>,
@@ -108,10 +169,12 @@ impl Streams {
         model: &Model,
         meshes: &[Rc<Geometry>],
         pending: &mut Vec<NativeSubmission>,
+        sampling: Option<Sampling<'_>>,
     ) -> Result<()> {
         for live in self.0.values_mut() {
             live.seen = false
         }
+        let mut changes = Vec::new();
         for obj in frame.instances.iter().filter(|o| o.visible) {
             let Some(pose) = frame.poses.get(&obj.motion_key) else {
                 continue;
@@ -119,50 +182,95 @@ impl Streams {
             let Some(node) = model.nodes.get(obj.source) else {
                 continue;
             };
+            let interval = sampling.as_ref().map_or(1, |s| s.interval(obj));
             for j in node.primitives.clone() {
                 let geo = &meshes[j];
                 let Some(deformer) = &geo.deformer else {
                     continue;
                 };
                 let id = (u64::from(obj.motion_key) << 32) | j as u64;
-                if let Some(live) = self.0.get_mut(&id)
+                let stream = if let Some(live) = self.0.get_mut(&id)
                     && live.geometry.as_ptr() == Rc::as_ptr(geo)
                 {
-                    if &live.pose != pose {
-                        // A viewport may have skipped several frames. Reuse only outputs
-                        // that no viewport still references as its prior pose.
-                        if Rc::strong_count(&live.stream) > 1 {
-                            let fresh = if let Some(i) =
-                                live.pool.iter().position(|s| Rc::strong_count(s) == 1)
-                            {
-                                live.pool.swap_remove(i)
-                            } else {
-                                Rc::new(deformer.stream()?)
-                            };
-                            // Publish only after validation and successful submission.
-                            pending.push(deformer.evaluate(pose, &fresh)?);
-                            live.pool.push(std::mem::replace(&mut live.stream, fresh));
-                        } else {
-                            pending.push(deformer.evaluate(pose, &live.stream)?);
-                        }
-                        live.pose.clone_from(pose);
-                    }
                     live.seen = true;
+                    let elapsed = frame.revision.wrapping_sub(live.revision);
+                    if &live.pose == pose
+                        || ((1..interval).contains(&elapsed)
+                            && live.pose.inverse_bind == pose.inverse_bind)
+                    {
+                        continue;
+                    }
+                    if Rc::strong_count(&live.stream) == 1 {
+                        live.stream.clone()
+                    } else if let Some(i) = live.pool.iter().position(|s| Rc::strong_count(s) == 1)
+                    {
+                        live.pool.swap_remove(i)
+                    } else {
+                        Rc::new(deformer.stream()?)
+                    }
                 } else {
-                    let stream = deformer.stream()?;
-                    pending.push(deformer.evaluate(pose, &stream)?);
+                    Rc::new(deformer.stream()?)
+                };
+                changes.push(Update {
+                    key: id,
+                    geo,
+                    deformer,
+                    pose,
+                    stream,
+                });
+            }
+        }
+        // Each batch is atomic: publish only after all its dispatches are accepted.
+        // Keep previously submitted receipts even if recording a later batch fails.
+        let mut rest = changes.as_slice();
+        while !rest.is_empty() {
+            let mut joints = 0;
+            let count = rest
+                .iter()
+                .take(256)
+                .take_while(|v| {
+                    joints += v.pose.joints.len();
+                    joints <= 131_072
+                })
+                .count();
+            if count == 0 {
+                return Err(NativeError::Recording("pose exceeds joint budget".into()));
+            }
+            let (batch, remaining) = rest.split_at(count);
+            let jobs = batch
+                .iter()
+                .map(|u| deform::Binding {
+                    deformer: u.deformer,
+                    pose: u.pose,
+                    output: &u.stream,
+                })
+                .collect::<Vec<_>>();
+            pending.push(deform::evaluate_batch(&jobs)?);
+            for u in batch {
+                if let Some(live) = self.0.get_mut(&u.key)
+                    && live.geometry.as_ptr() == Rc::as_ptr(u.geo)
+                {
+                    if !Rc::ptr_eq(&u.stream, &live.stream) {
+                        live.pool
+                            .push(std::mem::replace(&mut live.stream, u.stream.clone()));
+                    }
+                    live.pose.clone_from(u.pose);
+                    live.revision = frame.revision;
+                } else {
                     self.0.insert(
-                        id,
+                        u.key,
                         Live {
-                            geometry: Rc::downgrade(geo),
-                            pose: pose.clone(),
-                            stream: Rc::new(stream),
+                            geometry: Rc::downgrade(u.geo),
+                            stream: u.stream.clone(),
                             pool: vec![],
                             seen: true,
+                            pose: u.pose.clone(),
+                            revision: frame.revision,
                         },
                     );
                 }
             }
+            rest = remaining;
         }
         self.0.retain(|_, s| s.seen);
         Ok(())
@@ -170,4 +278,31 @@ impl Streams {
     pub fn get(&self, id: u64) -> Option<&Rc<Stream>> {
         self.0.get(&id).map(|s| &s.stream)
     }
+}
+#[test]
+fn animation_lod_only_skips_small_projected_poses() {
+    let data = [Some(update::Extent {
+        center: Vec3::ZERO,
+        half: Vec3::splat(0.5),
+        morph: vec![],
+    })];
+    let sampling = Sampling {
+        view: tileink::scene3d::View::default(),
+        height: 720,
+        bounds: &data,
+    };
+    let rate = |distance| {
+        sampling.interval(&crate::Instance {
+            world: glam::Mat4::from_translation(-Vec3::Z * distance),
+            source: 0,
+            motion_key: 1,
+            id: 1,
+            material: None,
+            visible: true,
+        })
+    };
+    assert_eq!(rate(0.), 1);
+    assert_eq!(rate(40.), 2);
+    assert_eq!(rate(200.), 4);
+    assert_eq!(rate(-4.), 1);
 }

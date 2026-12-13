@@ -13,38 +13,10 @@ use glam::Vec2;
 #[derive(Resource, Default)]
 pub struct GamePointer(pub Option<Vec2>);
 
+mod pointer;
 #[cfg(feature = "desktop")]
-pub(crate) fn desktop_pointer(
-    windows: Query<&bevy_window::Window, With<bevy_window::PrimaryWindow>>,
-    mut pointer: ResMut<GamePointer>,
-) {
-    pointer.0 = windows
-        .single()
-        .ok()
-        .filter(|w| w.focused && w.width() > 0. && w.height() > 0.)
-        .and_then(|w| {
-            w.cursor_position()
-                .map(|p| p / Vec2::new(w.width(), w.height()))
-        });
-}
-
-/// Translate button edges after Bevy input updates. Capture is cancelled on
-/// focus loss, including when a release arrives after the game resumes.
-pub(crate) fn interact(
-    pointer: Res<GamePointer>,
-    mut events: MessageReader<MouseButtonInput>,
-    mut frame: ResMut<bevy_tileink::ui::UiFrame>,
-    mut actions: MessageWriter<bevy_tileink::ui::UiClick>,
-) {
-    frame.hover(pointer.0);
-    for event in events.read() {
-        if event.button == MouseButton::Left
-            && let Some(action) = frame.button(event.state == ButtonState::Pressed)
-        {
-            actions.write(action);
-        }
-    }
-}
+pub(crate) use pointer::desktop_pointer;
+pub(crate) use pointer::{Edges, interact};
 
 pub enum Input {
     Key(KeyboardInput),
@@ -130,6 +102,10 @@ impl PreviewInput {
                     w.write_message(k);
                 }
                 Input::Button(button, state) => {
+                    if button == MouseButton::Left {
+                        let position = w.resource::<GamePointer>().0;
+                        w.resource_mut::<Edges>().button(position, state);
+                    }
                     w.write_message(MouseButtonInput {
                         button,
                         state,
@@ -151,7 +127,10 @@ impl PreviewInput {
                         window,
                     });
                 }
-                Input::Leave => w.resource_mut::<GamePointer>().0 = None,
+                Input::Leave => {
+                    w.resource_mut::<GamePointer>().0 = None;
+                    w.resource_mut::<Edges>().leave();
+                }
                 Input::Focus | Input::Blur => unreachable!("handled when queued"),
             }
         }

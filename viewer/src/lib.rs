@@ -7,12 +7,15 @@ mod project;
 use tileink_runtime::project::{GameProject, Project};
 mod commands;
 mod controls;
+mod hierarchy;
 mod input;
 mod inspector;
 mod interface;
 mod library;
+mod material;
 mod panel;
 mod preferences;
+mod profiler;
 mod properties;
 mod selection;
 mod settings;
@@ -41,7 +44,7 @@ use tileink_runtime::{editor::Loaded, studio::Studio};
 
 #[component(hierarchy:root {
     header
-    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}}} left {scene_head {scene_title history} hierarchy_tools search tree divider asset_title assets} right {inspect_head {inspect_title inspect_object} tabs inspector}}
+    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}} perf {perf_tools perf_plot {perf_names perf_graph perf_cpu perf_gpu perf_draws} perf_stats}} left {scene_head {scene_title history} hierarchy_tools search tree tree_grip} right {inspect_head {inspect_title inspect_object} tabs inspector inspect_grip} shelf {asset_head {asset_title asset_tabs} assets asset_grip}}
     build_panel {build_actions build_output command_input}
     footer {output status}
     settings_page
@@ -68,13 +71,23 @@ struct Viewer {
     #[child]
     search: gfx_ui_shadcn::input::Input,
     #[child]
-    tree: DynChildren,
+    tree: gfx_ui_shadcn::scroll_area::ScrollArea,
     #[child]
-    divider: Rect,
+    tree_grip: Rect,
+    #[child]
+    inspect_grip: Rect,
+    #[child]
+    asset_grip: Rect,
+    #[child]
+    shelf: Rect,
+    #[child]
+    asset_head: Rect,
+    #[child]
+    asset_tabs: DynChildren,
     #[child]
     asset_title: Text,
     #[child]
-    assets: DynChildren,
+    assets: gfx_ui_shadcn::scroll_area::ScrollArea,
     #[child]
     stage: Rect,
     #[child]
@@ -120,6 +133,24 @@ struct Viewer {
     #[child]
     command_input: gfx_ui_shadcn::input::Input,
     #[child]
+    perf: Rect,
+    #[child]
+    perf_tools: DynChildren,
+    #[child]
+    perf_plot: Rect,
+    #[child]
+    perf_names: Text,
+    #[child]
+    perf_graph: CanvasView,
+    #[child]
+    perf_cpu: Text,
+    #[child]
+    perf_gpu: Text,
+    #[child]
+    perf_draws: Text,
+    #[child]
+    perf_stats: Text,
+    #[child]
     footer: Rect,
     #[child]
     output: Text,
@@ -151,7 +182,30 @@ impl WidgetInit for Viewer {
                 ..Default::default()
             },
         )?;
+        for (area, label) in [
+            (&mut self.tree, "Scene objects"),
+            (&mut self.assets, "Asset browser"),
+        ] {
+            area.configure(
+                ctx,
+                &theme,
+                gfx_ui_shadcn::scroll_area::ScrollAreaProps {
+                    accessible_name: label,
+                    ..Default::default()
+                },
+            )?;
+            area.flex_grow(1.).min_height(px(0.)).width(pct(100.));
+            area.content_mut()
+                .width(pct(100.))
+                .flex_direction(flex_column())
+                .gap(px(3.))
+                .pad_right(px(6.))
+                .pad_bottom(px(6.));
+        }
         let panel = Panel {
+            graph: Default::default(),
+            baking: Default::default(),
+            profiler: Rc::new(profiler::Profiler::new(self.perf_tools.handle())),
             dock: Default::default(),
             views: Rc::new(views::Views::new(
                 self.scene_bar.handle(),
@@ -166,7 +220,8 @@ impl WidgetInit for Viewer {
             settings,
             output: State::default(),
             transport: Rc::new(transport::Transport::new(self.transport.handle())),
-            assets: self.assets.handle(),
+            assets: self.assets.content().handle(),
+            asset_tabs: self.asset_tabs.handle(),
             asset_page: Default::default(),
             studio: Rc::new(RefCell::new(studio)),
             theme,
@@ -175,7 +230,9 @@ impl WidgetInit for Viewer {
             file: State::new(String::new()),
             query: Default::default(),
             selection: Default::default(),
-            tree: self.tree.handle(),
+            tree: self.tree.content().handle(),
+            folded: Default::default(),
+            tree_scroll: self.tree.context(),
             tree_rows: Default::default(),
             tree_root: self.scene_head.id(),
             inspector: self.inspector.content().handle(),
@@ -188,6 +245,7 @@ impl WidgetInit for Viewer {
             page: Default::default(),
             component: Default::default(),
             timeline: Default::default(),
+            game_effects: Default::default(),
             tab: Rc::new(std::cell::Cell::new(1)),
             tool: Default::default(),
             gesture: Default::default(),
@@ -222,11 +280,16 @@ impl WidgetInit for Viewer {
             &mut self.body,
             &mut self.stage,
             [
-                (&mut self.left, &mut self.scene_title),
-                (&mut self.right, &mut self.inspect_title),
+                (&mut self.left, &mut self.scene_title, &mut self.tree_grip),
+                (
+                    &mut self.right,
+                    &mut self.inspect_title,
+                    &mut self.inspect_grip,
+                ),
+                (&mut self.shelf, &mut self.asset_title, &mut self.asset_grip),
             ],
         );
-        for side in [&mut self.left, &mut self.right] {
+        for side in [&mut self.left, &mut self.right, &mut self.shelf] {
             side.visible(&panel.transport.editing)
                 .flex_shrink(0.)
                 .flex_direction(flex_column())
@@ -283,26 +346,27 @@ impl WidgetInit for Viewer {
         panel.hierarchy_tools(&self.hierarchy_tools.handle())?;
         panel.search_box(&mut self.search, ctx)?;
         panel.inspector_tabs()?;
+        self.bind_profiler(ctx, &panel);
         panel.transport_bar()?;
         self.inspect_title
             .semantics_handle()
             .set_name(&panel.heading);
-        self.tree
-            .flex_direction(flex_column())
-            .gap(px(2.))
-            .flex_grow(1.);
-        self.divider.height(px(1.)).color(t.border);
+        self.asset_head
+            .flex_direction(flex_row())
+            .align_items(align_center())
+            .gap(px(10.))
+            .flex_shrink(0.)
+            .clip_children(true);
+        self.asset_title.flex_shrink(0.);
         self.asset_title
-            .text("Project assets".to_owned())
+            .text("Assets".to_owned())
             .weight(gfx_ui::text::TextWeight::MEDIUM)
             .font_size(14.)
             .line_height(22.)
             .color(t.foreground)
-            .family(FONT_FAMILY);
-        self.assets
-            .flex_direction(flex_column())
-            .gap(px(4.))
-            .flex_shrink(0.);
+            .family(FONT_FAMILY)
+            .automation_id("assets-drag");
+        self.asset_tabs.flex_direction(flex_row()).gap(px(2.));
         self.inspector
             .flex_grow(1.)
             .min_height(px(0.))

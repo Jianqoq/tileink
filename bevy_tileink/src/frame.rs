@@ -52,6 +52,9 @@ pub struct Instance {
 }
 #[derive(Resource, Default)]
 pub struct RenderFrame {
+    pub baked: Option<std::sync::Arc<crate::settings::Baked>>,
+    /// Shared extraction clock. Additional camera draws must not advance animation LOD.
+    pub revision: u64,
     pub poses: HashMap<u32, tileink::scene3d::deform::Pose>,
     pub native_model: Option<crate::asset::SharedModel>,
     pub native_camera: Option<tileink::scene3d::View>,
@@ -102,6 +105,7 @@ pub(crate) fn extract(
     mut path: Local<Vec<Entity>>,
     mut tracking: Local<Tracking>,
 ) {
+    output.revision = output.revision.wrapping_add(1);
     output.camera = cameras.single().ok().copied();
     output.instances.clear();
     output.lights.clear();

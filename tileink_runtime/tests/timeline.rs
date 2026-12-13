@@ -111,3 +111,13 @@ fn fade_completes_even_when_target_clock_wraps() -> anyhow::Result<()> {
     assert_eq!(q.single(game.world())?.0.translation.x, 2.);
     Ok(())
 }
+#[test]
+fn mirrored_targets_need_a_cut_instead_of_a_singular_fade() {
+    let mut a = motion();
+    a.tracks[1].keys[0].scale[0] = -1.;
+    assert!(a.validate().is_err());
+    for edge in &mut a.edges {
+        edge.fade = 0.;
+    }
+    assert!(a.validate().is_ok());
+}

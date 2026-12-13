@@ -122,12 +122,14 @@ pub fn generate() -> io::Result<()> {
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
         for (prefix, source) in [
             ("", read("viewport.hlsl")?),
-            ("surface_", pbr),
-            ("blocks_", blocks),
+            ("surface_", format!("#define FIXED_MATERIAL 1\n{pbr}")),
+            ("blocks_", format!("#define FIXED_MATERIAL 1\n{blocks}")),
+            ("graph_", pbr),
+            ("graph_blocks_", blocks),
         ] {
             for &target in &targets {
                 for (entry, profile) in [("vertex_main", "vs_6_0"), ("fragment_main", "ps_6_0")] {
-                    if prefix == "blocks_" && entry == "vertex_main" {
+                    if !matches!(prefix, "" | "surface_") && entry == "vertex_main" {
                         continue;
                     }
                     let mut flags = Dxc::flags(target, entry)?;

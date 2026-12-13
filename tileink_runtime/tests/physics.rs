@@ -178,3 +178,30 @@ fn steep_ramp_blocks_uphill_motion_and_removing_body_disables_collision() -> any
     assert!(app.world().get::<Transform>(hero).unwrap().translation.x > 3.);
     Ok(())
 }
+#[test]
+fn replacing_a_live_character_between_steps_keeps_the_motor() -> anyhow::Result<()> {
+    use tileink_runtime::physics::BodyMode;
+    let mut app = floor()?.game_app();
+    app.insert_resource(bevy_time::TimeUpdateStrategy::FixedTimesteps(1));
+    let body = PhysicsBody {
+        mode: BodyMode::Character,
+        ..Default::default()
+    };
+    let id = app
+        .world_mut()
+        .spawn((Transform::from_xyz(0., 0.51, 0.), body.clone()))
+        .id();
+    for _ in 0..4 {
+        app.update();
+    }
+    app.world_mut().get_mut::<Motor>(id).unwrap().direction = Vec2::X;
+    app.world_mut()
+        .entity_mut(id)
+        .remove::<PhysicsBody>()
+        .insert(body);
+    app.update();
+    assert_eq!(app.world().get::<Motor>(id).unwrap().direction, Vec2::X);
+    app.update();
+    assert!(app.world().get::<Transform>(id).unwrap().translation.x > 0.);
+    Ok(())
+}

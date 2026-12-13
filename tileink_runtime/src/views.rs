@@ -13,6 +13,8 @@ pub struct GameView {
     pub camera: Option<Orbit>,
     pub scale: f32,
     pub filter: Filter,
+    #[serde(default, with = "bevy_tileink::settings::SavedEffects")]
+    pub effects: tileink::scene3d::pbr::Effects,
 }
 impl Default for GameView {
     fn default() -> Self {
@@ -21,12 +23,14 @@ impl Default for GameView {
             camera: None,
             scale: s.scale,
             filter: s.filter,
+            effects: s.effects,
         }
     }
 }
 impl GameView {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         ensure!((0.5..=1.5).contains(&self.scale), "invalid game resolution");
+        ensure!(self.effects.valid(), "invalid game effects");
         if let Some(camera) = self.camera {
             ensure!(
                 camera.center.is_finite()
@@ -44,6 +48,13 @@ impl GameView {
     }
 }
 impl Studio {
+    pub fn profile(&self, game: bool) -> Option<&crate::gpu::FrameProfile> {
+        if game {
+            self.preview.as_ref()?.profile()
+        } else {
+            self.gpu.as_ref()?.profile()
+        }
+    }
     pub fn game_camera(&self) -> Orbit {
         self.game_view
             .camera
@@ -52,6 +63,7 @@ impl Studio {
     pub fn game_settings(&self) -> Settings {
         Settings {
             filter: self.game_view.filter,
+            effects: self.game_view.effects,
             scale: self.game_view.scale,
             debug: Settings::default().debug,
             ..self.settings
@@ -103,6 +115,7 @@ impl Studio {
         &mut self,
         ctx: &NativeContext,
         asset: usize,
+        pixels: u32,
         cache: &mut Option<Gpu>,
     ) -> Result<NativeTexture, NativeError> {
         if asset >= self.asset_count() {
@@ -160,7 +173,7 @@ impl Studio {
                 lights: &[],
                 environment_map: None,
             },
-            [80, 80],
+            [pixels, pixels],
         )
     }
 }

@@ -1,107 +1,334 @@
-//! GPU visibility for large, shadowed scenes. Camera and light each need
-//! only a subset of the union selected for LOD. Retain the CPU path for small
-//! views, where dispatching and staging another buffer costs more than culling.
-use super::{ComputeBatch, graphics};
-use crate::native::runtime::program_shader::pipeline::record_bindings;
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-use crate::{
-    ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass,
-    ShaderPipeline, ShaderResource, ShaderResourceKind, ShaderSources,
+//! Retain model-space records across frames and projections. Resource
+//! bindings stay CPU-owned. The GPU selects LODs and compacts only within a
+//! contiguous binding run, preserving the order of equal-depth fragments.
+use super::{ComputeBatch, Draw, Frame, Mesh, NativeContext, Scene, Stage, graphics};
+use crate::native::runtime::{
+    buffer::Buffer, compute::ResourceId, program_shader::pipeline::record_bindings,
 };
-
+use crate::scene3d::SceneStats;
 use graphics::{INDEXED_ARGS_BYTES, INSTANCE_BYTES, WINDOW};
-// The input appends two float3 bounds with one packed word apiece.
-const CANDIDATE: usize = INSTANCE_BYTES + 2 * size_of::<[u32; 4]>();
+use std::{cell::Cell, ops::Range, rc::Rc};
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Candidate = [[u32; 4]; 11];
+const CANDIDATE: usize = size_of::<Candidate>();
 const OUTPUT: usize = INSTANCE_BYTES + INDEXED_ARGS_BYTES;
+mod pipeline;
 
-pub(super) fn enabled(count: usize, storage: u32, dispatch: u32) -> bool {
+fn enabled(count: usize, storage: u32, dispatch: u32) -> bool {
     let groups = count.div_ceil(WINDOW);
     cfg!(any(feature = "dx12", feature = "vulkan"))
         && count >= 1024
         && groups <= dispatch as usize
         && groups <= storage as usize / (WINDOW * CANDIDATE.max(OUTPUT))
 }
-
-fn pipeline(groups: u32) -> Result<ShaderPipeline> {
-    let kernel = ShaderKernel::new(
-        ShaderSources {
-            hlsl: Some(format!(
-                "#define WINDOW {WINDOW}\n#define STRIDE {INSTANCE_BYTES}\n\
-                 #define CANDIDATE {CANDIDATE}\n#define ARG_BYTES {INDEXED_ARGS_BYTES}\n{}",
-                include_str!("../../../shaders/visibility.hlsl")
-            )),
-            metal: None,
-        },
-        "compact",
-        [WINDOW as u32, 1, 1],
-        [
-            (0, "candidates", B::ReadBuffer),
-            (1, "visible", B::ReadWriteBuffer),
-        ]
-        .into_iter()
-        .map(|(slot, name, kind)| ShaderBinding {
-            slot,
-            name: name.into(),
-            kind,
-        })
-        .collect(),
-    )?;
-    Ok(ShaderPipeline::new(
-        (0..2)
-            .map(|index| ShaderResource::External {
-                index,
-                kind: ShaderResourceKind::Buffer,
-            })
-            .collect(),
-        vec![ShaderPass {
-            kernel,
-            bindings: vec![(0, 0), (1, 1)],
-            dispatch: ShaderDispatch::Groups([groups, 1, 1]),
-        }],
-    )?)
-}
-
-pub(super) fn record(batch: &mut ComputeBatch, pass: &mut graphics::Pass) -> Result<()> {
-    if pass.draws.is_empty() {
-        return Ok(());
+pub(super) fn capacity(scene: &Scene<'_>, storage: u32, dispatch: u32) -> Option<usize> {
+    if scene.instances.len() < 1024 {
+        return None;
     }
-    let capacity = pass.draws.len().next_multiple_of(WINDOW);
-    let mut data = Vec::with_capacity(capacity * CANDIDATE);
-    for run in pass.runs() {
-        for segment in run.meshes() {
-            let first = data.len() / CANDIDATE % WINDOW;
-            let last = first + segment.len() - 1;
-            let span = (first | (last << 8)) as u32;
-            for d in segment {
-                data.extend_from_slice(bytemuck::bytes_of(&d.constants));
-                data.extend_from_slice(bytemuck::bytes_of(&d.bounds[0]));
-                data.extend_from_slice(&span.to_le_bytes());
-                data.extend_from_slice(bytemuck::bytes_of(&d.bounds[1]));
-                data.extend_from_slice(&d.count.to_le_bytes());
+    let mut count = scene.instances.len();
+    if scene.max_error_pixels > 0. {
+        for i in scene.instances {
+            if i.geometry.stream.is_none() {
+                count = count.checked_add(i.geometry.levels.len())?;
             }
         }
     }
-    data.resize(capacity * CANDIDATE, 0);
-    let input = batch.buffer(data)?;
-    // The first region is an array of complete CBV windows. One indexed
-    // indirect argument slot per candidate follows it, addressed by run start.
-    let output = batch.scratch(capacity * OUTPUT)?;
-    record_bindings(
-        batch,
-        &pipeline((capacity / WINDOW) as u32)?,
-        &[input, output],
-    )?;
-    pass.indirect = Some(output);
-    Ok(())
+    enabled(count, storage, dispatch).then(|| count.next_multiple_of(WINDOW))
 }
 
+#[derive(Default)]
+pub(in crate::native::scene3d) struct Cache {
+    device: Option<Buffer>,
+    prior: Vec<Candidate>,
+    accepted: Cell<Option<Rc<Cell<bool>>>>,
+}
+struct Segment<'a> {
+    mesh: &'a Mesh,
+    span: Range<u32>,
+    source: usize,
+}
+pub(super) struct Plan<'a> {
+    cache: &'a Cache,
+    segments: Vec<Segment<'a>>,
+    changes: Vec<Range<usize>>,
+    tolerance: f32,
+    hierarchical_z: bool,
+    shadows: bool,
+}
+impl Cache {
+    pub(super) fn prepare<'a>(
+        &'a mut self,
+        ctx: &NativeContext,
+        scene: &'a Scene<'_>,
+        draws: &[Draw<'a>],
+        capacity: usize,
+        stats: &mut SceneStats,
+    ) -> Result<Plan<'a>> {
+        // If recording failed after changing the CPU copy, the next submission
+        // must restore the entire buffer. An accepted upload is queue-ordered.
+        let full = self.prior.len() != capacity || !self.accepted.take().is_some_and(|v| v.get());
+        if self.prior.len() != capacity {
+            self.device = Some(Buffer::new(&ctx.adapter, capacity * CANDIDATE)?);
+            self.prior.resize(capacity, [[0; 4]; 11]);
+        }
+        self.accepted.set(None);
+        let mut changes = vec![];
+        let mut segments: Vec<Segment<'_>> = vec![];
+        let mut n = 0usize;
+        for (slot, (instance, d)) in scene.instances.iter().zip(draws).enumerate() {
+            let chain = instance.geometry;
+            let levels = if scene.max_error_pixels > 0. && d.stream.is_none() {
+                chain.levels.as_slice()
+            } else {
+                &[]
+            };
+            stats.lod_candidates += levels.len();
+            let [lo, hi] = chain.bounds.extents();
+            for level in 0..=levels.len() {
+                let (mesh, error) = if level == 0 {
+                    (d.mesh, 0.)
+                } else {
+                    levels[level - 1]
+                };
+                let next = levels.get(level).map_or(0., |v| v.1);
+                let mut row = [[0; 4]; 11];
+                row[..4].copy_from_slice(&d.model.to_cols_array_2d().map(|v| v.map(f32::to_bits)));
+                row[4..7].copy_from_slice(&d.basis.map(|v| v.map(f32::to_bits)));
+                let sign = if d.stream.is_some() {
+                    2. * d.sign
+                } else {
+                    d.sign
+                };
+                row[7] = [
+                    ((d.index + 1) as f32).to_bits(),
+                    0,
+                    sign.to_bits(),
+                    ((slot + 1) as f32).to_bits(),
+                ];
+                row[8] = [lo[0].to_bits(), lo[1].to_bits(), lo[2].to_bits(), 0];
+                row[9] = [
+                    hi[0].to_bits(),
+                    hi[1].to_bits(),
+                    hi[2].to_bits(),
+                    mesh.count,
+                ];
+                row[10] = [error.to_bits(), next.to_bits(), 0, 0];
+                if !n.is_multiple_of(WINDOW)
+                    && let Some(s) = segments.last_mut()
+                    && std::ptr::eq(s.mesh, mesh)
+                    && same(draws[s.source].stream, d.stream)
+                    && same(draws[s.source].previous, d.previous)
+                {
+                    s.span.end += 1;
+                } else {
+                    segments.push(Segment {
+                        mesh,
+                        source: slot,
+                        span: n as u32..n as u32 + 1,
+                    });
+                }
+                // Run endpoints are finalized after the last contiguous mesh.
+                // Keep the previous span word until then to detect topology changes.
+                row[8][3] = self.prior[n][8][3];
+                if full || row != self.prior[n] {
+                    self.prior[n] = row;
+                    if !full {
+                        mark(&mut changes, n);
+                    }
+                }
+                n += 1;
+            }
+        }
+        let mut topology = false;
+        for seg in &segments {
+            let a = seg.span.start as usize;
+            let b = seg.span.end as usize;
+            let word = ((a % WINDOW) | (((b - 1) % WINDOW) << 8)) as u32;
+            for record in &mut self.prior[a..b] {
+                topology |= record[8][3] != word;
+                record[8][3] = word;
+            }
+        }
+        for record in &mut self.prior[n..] {
+            topology |= record[9][3] != 0;
+            *record = [[0; 4]; 11];
+        }
+        if full || topology || changes.len() > capacity / 8 {
+            changes.clear();
+            changes.push(0..capacity);
+        }
+        stats.resident_bytes = (capacity * CANDIDATE) as u64;
+        stats.candidate_bytes = (changes.iter().map(Range::len).sum::<usize>() * CANDIDATE) as u64;
+        Ok(Plan {
+            cache: self,
+            segments,
+            changes,
+            tolerance: scene.max_error_pixels,
+            hierarchical_z: stats.hierarchical_z,
+            shadows: stats.shadows,
+        })
+    }
+}
+fn same(a: Option<&super::NativeTexture>, b: Option<&super::NativeTexture>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => std::ptr::eq(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+fn mark(changes: &mut Vec<Range<usize>>, i: usize) {
+    if let Some(last) = changes.last_mut()
+        && last.end == i
+    {
+        last.end += 1;
+    } else {
+        changes.push(i..i + 1);
+    }
+}
+impl Plan<'_> {
+    pub(super) fn record(
+        &self,
+        batch: &mut ComputeBatch,
+        pass: &mut graphics::Pass,
+        f: &Frame<'_>,
+        stage: Stage,
+        texture: ResourceId,
+        z: ResourceId,
+    ) -> Result {
+        let device = self
+            .cache
+            .device
+            .as_ref()
+            .ok_or("missing candidate store")?;
+        let changed = self.cache.accepted.take().is_none_or(|flag| !flag.get());
+        let patches = if changed {
+            self.changes
+                .iter()
+                .map(|r| {
+                    (
+                        r.start * CANDIDATE,
+                        bytemuck::cast_slice(&self.cache.prior[r.clone()]),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let input = batch.import_buffer(device, &patches)?;
+        self.cache.accepted.set(Some(batch.acceptance()));
+        for s in &self.segments {
+            let d = &f.draws[s.source];
+            let stream = d.stream.map(|t| batch.import_texture(t)).transpose()?;
+            let prior = d
+                .previous
+                .filter(|_| stage == Stage::Warp)
+                .map(|t| batch.import_texture(t))
+                .transpose()?;
+            pass.draws.push(graphics::Draw {
+                geometry: Rc::clone(&s.mesh.geometry),
+                count: s.mesh.count,
+                texture,
+                stream,
+                prior,
+                constants: [[0.; 4]; 8],
+                candidates: Some(s.span.clone()),
+            });
+        }
+        let capacity = self.cache.prior.len();
+        let output = batch.scratch(capacity * OUTPUT)?;
+        let [w, h] = f.targets.size;
+        let mode = match stage {
+            Stage::Shadow | Stage::Depth => 1.,
+            Stage::Color => 0.,
+            Stage::Opaque => 3.,
+            Stage::Object => 6.,
+            Stage::Warp => 7.,
+            Stage::Normals => 8.,
+            _ => return Err("unexpected ordered surface in visibility plan".into()),
+        };
+        let mut uniforms = f.camera.to_cols_array_2d().to_vec();
+        uniforms.extend(f.shadow.to_cols_array_2d());
+        uniforms.push([w as f32, h as f32, self.tolerance, mode]);
+        uniforms.push([
+            f32::from(u8::from(stage == Stage::Shadow)),
+            f32::from(u8::from(self.shadows)),
+            0.,
+            0.,
+        ]);
+        let config = batch.buffer(bytemuck::cast_slice(&uniforms).to_vec())?;
+        let hierarchy = self.hierarchical_z && matches!(stage, Stage::Color | Stage::Opaque);
+        let mut ids = vec![input, output, config];
+        if hierarchy {
+            let words = w.div_ceil(16) as usize * h.div_ceil(16) as usize * 17;
+            ids.extend([z, batch.scratch(words * 4)?]);
+        }
+        let graph = pipeline::build((capacity / WINDOW) as u32, hierarchy, [w, h])?;
+        record_bindings(batch, &graph, &ids)?;
+        pass.indirect = Some(output);
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn visibility_rejects_only_fully_covered_candidates_on_device() -> Result {
+        let ctx = crate::scene3d::lifetime_tests::context()?;
+        let graph = pipeline::build(1, true, [64, 64])?;
+        let mut data = vec![[[0u32; 4]; 11]; WINDOW];
+        let matrix = glam::Mat4::IDENTITY.to_cols_array_2d();
+        data[0][..4].copy_from_slice(&matrix.map(|c| c.map(f32::to_bits)));
+        data[0][9][3] = 3;
+        let mut config = matrix.to_vec();
+        config.extend(matrix);
+        config.extend([[64., 64., 0., 0.], [0.; 4]]);
+        for (radius, hole, expected) in [
+            (0.01f32, false, 0),
+            (0.2, false, 0),
+            (0.01, true, 1),
+            (0.2, true, 1),
+        ] {
+            let mut z = vec![0u8; 64 * 64 * 4];
+            for p in z.as_chunks_mut::<4>().0 {
+                p[3] = 255;
+            }
+            if hole {
+                z[4 * (32 * 64 + 32) + 3] = 0;
+            }
+            data[0][8] = [
+                (-radius).to_bits(),
+                (-radius).to_bits(),
+                0.7f32.to_bits(),
+                0,
+            ];
+            data[0][9][..3].copy_from_slice(&[radius, radius, 0.8].map(f32::to_bits));
+            let mut batch = ComputeBatch::new();
+            let input = batch.buffer(bytemuck::cast_slice(&data).to_vec())?;
+            let visible = batch.scratch(WINDOW * OUTPUT)?;
+            let args = batch.buffer(bytemuck::cast_slice(&config).to_vec())?;
+            let depth = batch.texture_rgba8([64, 64], z)?;
+            let hierarchy = batch.scratch(16 * 17 * 4)?;
+            record_bindings(
+                &mut batch,
+                &graph,
+                &[input, visible, args, depth, hierarchy],
+            )?;
+            batch.readback(visible)?;
+            let output = ctx.submit_compute(&batch)?.readback()?;
+            let at = WINDOW * INSTANCE_BYTES + 4;
+            assert_eq!(
+                u32::from_le_bytes(output[0][at..at + 4].try_into()?),
+                expected
+            );
+        }
+        ctx.check_validation()?;
+        Ok(())
+    }
     #[test]
     fn visibility_respects_padded_storage_and_dispatch_limits() {
-        let bytes = 9 * 128 * 160;
+        let bytes = (9 * WINDOW * CANDIDATE) as u32;
         assert!(!enabled(1023, bytes, 9));
         assert!(!enabled(1025, bytes - 1, 9));
         assert!(!enabled(1025, bytes, 8));

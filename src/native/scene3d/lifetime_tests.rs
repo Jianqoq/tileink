@@ -1,7 +1,7 @@
 use super::*;
 use crate::{NativeBackend, NativeContextOptions};
 
-fn context() -> Result<NativeContext, NativeError> {
+pub(super) fn context() -> Result<NativeContext, NativeError> {
     let backend = if cfg!(feature = "dx12") {
         NativeBackend::Dx12
     } else if cfg!(feature = "vulkan") {
@@ -47,6 +47,7 @@ fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> 
     let mut pose = Pose {
         weights: vec![0.5],
         joints: vec![Mat4::IDENTITY],
+        ..Pose::default()
     };
     assert!(d.evaluate(&pose, &stream).is_err());
     pose.joints
@@ -76,6 +77,70 @@ fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> 
     }
     ctx.check_validation()
 }
+#[test]
+fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
+-> Result<(), NativeError> {
+    use deform::*;
+    let ctx = context()?;
+    let v = Vertex {
+        position: [1., 0., 0.],
+        normal: [0., 1., 0.],
+        uv: [0.; 2],
+    };
+    let (d, upload) = Deformer::upload(
+        &ctx,
+        &[v],
+        &[pbr::Attributes::default()],
+        &[Influence {
+            joints: [0; 4],
+            weights: [1., 0., 0., 0.],
+        }],
+        &[],
+    )?;
+    upload.wait()?;
+    let a = d.stream()?;
+    let b = d.stream()?;
+    let pose = Pose {
+        inverse_mesh: Mat4::from_translation(Vec3::X * 3.),
+        joints: vec![Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)],
+        inverse_bind: vec![Mat4::from_translation(Vec3::X * 2.)],
+        weights: vec![],
+    };
+    let plain = Pose {
+        joints: vec![Mat4::IDENTITY],
+        ..Pose::default()
+    };
+    let job = |output| Binding {
+        deformer: &d,
+        pose: &pose,
+        output,
+    };
+    assert!(evaluate_batch(&[]).is_err());
+    assert!(evaluate_batch(&[job(&a), job(&a)]).is_err());
+    evaluate_batch(&[
+        Binding {
+            deformer: &d,
+            pose: &plain,
+            output: &a,
+        },
+        job(&b),
+    ])?
+    .wait()?;
+    let mut batch = ComputeBatch::new();
+    for s in [&a, &b] {
+        let id = batch
+            .import_texture(&s.image)
+            .map_err(NativeError::Recording)?;
+        batch.readback(id).map_err(NativeError::Recording)?;
+    }
+    let images = ctx.submit_compute(&batch)?.readback()?;
+    for (pixels, expected) in images.iter().zip([Vec3::X, Vec3::new(3., 3., 0.)]) {
+        let p = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(&pixels[..12]));
+        assert!(p.abs_diff_eq(expected, 1e-5), "{p:?}");
+    }
+    ctx.check_validation()
+}
+
 #[test]
 fn smaa_resize_retires_every_lookup_upload() -> Result<(), NativeError> {
     let ctx = context()?;

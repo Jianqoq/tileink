@@ -20,12 +20,15 @@ mod blocks;
 mod page;
 pub use blocks::BlockFormat;
 mod environment;
-mod indirect;
+pub(super) mod indirect;
+mod probes;
+pub use probes::{PROBE_TEXELS, ProbeGrid};
 mod rig;
 pub use environment::{Environment, EnvironmentMap};
 pub use rig::{Illumination, Light};
 mod energy;
 mod geometry;
+pub mod graph;
 mod material;
 mod transparency;
 pub use atlas::{Atlas, AtlasImage};
@@ -158,13 +161,13 @@ enum Stage {
 }
 struct Frame<'a> {
     ctx: &'a NativeContext,
-    gpu_visibility: bool,
+    plan: Option<indirect::Plan<'a>>,
     table: Vec<Row>,
     draws: Vec<Draw<'a>>,
     sky: &'a NativeTexture,
     camera: Mat4,
     shadow: Mat4,
-    cascades: Option<rig::Cascades>,
+    cascades: Option<rig::ShadowAtlas>,
     targets: &'a Targets,
 }
 impl Scene<'_> {
@@ -227,12 +230,28 @@ impl Scene<'_> {
             renderer.debug as u32 as f32,
         ];
         header[16] = [self.contact_radius, 0., 0., 0.];
+        header[83][1] = renderer.effects.gtao;
         let cascades = rig.encode(&mut header, view, size, shadow)?;
         let mut table = Vec::with_capacity(1 + self.materials.len());
         table.push(header);
         for m in self.materials {
             table.push(m.encode(self.atlas)?);
         }
+        if let Some(probes) = rig.probes {
+            probes.append(&mut table)?;
+        }
+        let limits = ctx.adapter.limits();
+        let capacity =
+            indirect::capacity(self, limits.storage_buffer_bytes, limits.dispatch_dimension);
+        // Layer peeling and cascades may require different command ordering and
+        // projections. Retain exact ordered CPU selection for those passes.
+        let capacity = capacity.filter(|_| {
+            cascades.is_none()
+                && self
+                    .materials
+                    .iter()
+                    .all(|m| !m.blend && m.transmission == 0.)
+        });
         let mut background = false;
         let mut alpha_triangles = 0u64;
         let mut all_unlit = true;
@@ -250,13 +269,17 @@ impl Scene<'_> {
             {
                 return Err(invalid("invalid surface mesh or transform"));
             }
-            let Some(mesh) = i.geometry.select(
-                i.model,
-                camera,
-                lighting.shadow.map(|_| shadow),
-                size,
-                self.max_error_pixels,
-            ) else {
+            let Some(mesh) = (if capacity.is_some() {
+                Some(i.geometry.original)
+            } else {
+                i.geometry.select(
+                    i.model,
+                    camera,
+                    lighting.shadow.map(|_| shadow),
+                    size,
+                    self.max_error_pixels,
+                )
+            }) else {
                 stats.culled += 1;
                 continue;
             };
@@ -286,10 +309,14 @@ impl Scene<'_> {
         }
         let layers = alpha_triangles.min(u64::from(self.max_transparent_layers)) as u8;
         let transparent = layers != 0 && renderer.debug == super::DebugView::Lit;
-        let program = if self.atlas.pages.is_empty() {
-            graphics::Program::Surface
-        } else {
-            graphics::Program::Blocks
+        // A dynamically indexed register array reserves per-thread scratch
+        // even when the shader branch is never taken. Specialize per table.
+        let graph = self.materials.iter().any(|m| m.shader.is_some());
+        let program = match (graph, self.atlas.pages.is_empty()) {
+            (false, true) => graphics::Program::Surface,
+            (false, false) => graphics::Program::Blocks,
+            (true, true) => graphics::Program::Graph,
+            (true, false) => graphics::Program::GraphBlocks,
         };
         if renderer
             .pbr
@@ -321,7 +348,7 @@ impl Scene<'_> {
             shading && background,
             fx.enabled()
                 || aa == AntiAliasing::Taa
-                || (shading && self.contact_radius > 0.)
+                || (shading && (self.contact_radius > 0. || fx.gtao > 0.))
                 || transparent,
         ];
         let samples = self.msaa.samples();
@@ -411,16 +438,22 @@ impl Scene<'_> {
                 + targets.effects.as_ref().map_or(0, effects::Filters::bytes)
                 + aa.bytes_per_pixel())
             + aa.lookup_bytes();
-        let limits = ctx.adapter.limits();
-        stats.gpu_visibility = stats.shadows
-            && indirect::enabled(
-                draws.len(),
-                limits.storage_buffer_bytes,
-                limits.dispatch_dimension,
-            );
+        let plan = if let Some(n) = capacity {
+            stats.gpu_visibility = true;
+            stats.hierarchical_z = needs[2] && samples == 1;
+            Some(
+                renderer
+                    .visibility
+                    .prepare(ctx, self, &draws, n, &mut stats)
+                    .map_err(NativeError::Recording)?,
+            )
+        } else {
+            renderer.visibility = indirect::Cache::default();
+            None
+        };
         let frame = Frame {
-            gpu_visibility: stats.gpu_visibility,
             ctx,
+            plan,
             table,
             draws,
             sky,
@@ -463,6 +496,7 @@ impl Scene<'_> {
                 submissions.push(self.pass(&frame, stage, color)?);
             }
             if let Some(filters) = chain {
+                let start = std::time::Instant::now();
                 let mut batch = NativeShaderBatch::new(ctx);
                 filters.record(
                     &mut batch,
@@ -475,14 +509,15 @@ impl Scene<'_> {
                     },
                     output,
                 )?;
-                submissions.push(batch.submit()?);
+                submissions.push(batch.submit()?.measured("Post effects", start, 0));
             }
             if aa != AntiAliasing::Off {
+                let start = std::time::Instant::now();
                 let mut batch = NativeShaderBatch::new(ctx);
                 let input = batch.import_texture(output)?;
                 let depth = batch.import_texture(targets.depth.as_ref().unwrap_or(color))?;
                 renderer.post.record(&mut batch, input, depth, target)?;
-                submissions.push(batch.submit()?);
+                submissions.push(batch.submit()?.measured("Anti-aliasing", start, 0));
                 renderer.post.accepted();
             }
             Ok(())
@@ -501,6 +536,7 @@ impl Scene<'_> {
         stage: Stage,
         out: &NativeTexture,
     ) -> Result<NativeSubmission, NativeError> {
+        let start = std::time::Instant::now();
         let mut batch = ComputeBatch::new();
         // The render pass clears the full attachment, including uncovered
         // pixels. Float targets have no implicit RGBA8 initialization pass.
@@ -547,109 +583,117 @@ impl Scene<'_> {
                 .ok_or_else(|| invalid("missing layer depth"))?;
             import(&peel.z[usize::from((layer - 1) % 2)])?
         };
+        // Only radiance passes sample the baked field.
+        let rows = if shading {
+            f.table.as_slice()
+        } else {
+            &f.table[..=self.materials.len()]
+        };
         let table = batch
             .float_table(
-                [WIDTH as u32, f.table.len() as u32],
-                bytemuck::cast_slice(&f.table).to_vec(),
+                [WIDTH as u32, rows.len() as u32],
+                bytemuck::cast_slice(rows).to_vec(),
             )
             .map_err(NativeError::Recording)?;
-        let mut draws = Vec::with_capacity(f.draws.len());
-        let indirect = f.gpu_visibility && (stage != Stage::Shadow || f.cascades.is_none());
-        for (slot, d) in f.draws.iter().enumerate() {
-            let m = &self.materials[d.index];
-            let skip = match stage {
-                Stage::Shadow | Stage::Background => m.blend || m.transmission > 0.,
-                Stage::Depth | Stage::Normals | Stage::Opaque => m.blend,
-                Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
-                Stage::Color | Stage::Object | Stage::Warp => false,
-            };
-            if skip {
-                continue;
-            }
-            let stream = d
-                .stream
-                .map(|s| batch.import_texture(s).map_err(NativeError::Recording))
-                .transpose()?;
-            let prior = d
-                .previous
-                .filter(|_| stage == Stage::Warp)
-                .map(|p| batch.import_texture(p).map_err(NativeError::Recording))
-                .transpose()?;
-            let projections: &[Mat4] = if stage == Stage::Shadow {
-                f.cascades
-                    .as_ref()
-                    .map_or_else(|| std::slice::from_ref(&f.shadow), |m| m.atlas.as_slice())
-            } else {
-                std::slice::from_ref(&f.camera)
-            };
-            for (split, projection) in projections.iter().enumerate() {
-                let clip = *projection * d.model;
-                if !clip.is_finite() {
-                    return Err(invalid("cascade projection overflow"));
-                }
-                // The atlas transform moves a split into one quadrant. Cull
-                // against its original projection before that remapping.
-                if !indirect && d.stream.is_none() {
-                    let cull = match (stage, &f.cascades) {
-                        (Stage::Shadow, Some(cascades)) => cascades.clip[split] * d.model,
-                        _ => clip,
-                    };
-                    if d.mesh.bounds.outside(cull) {
-                        continue;
-                    }
-                }
-                let [a, b, c, e] = clip.to_cols_array_2d();
-                let mode = match stage {
-                    Stage::Shadow | Stage::Depth => 1.,
-                    Stage::Background => 2.,
-                    Stage::Color => 0.,
-                    Stage::Opaque => 3.,
-                    Stage::Layer(_) => 4.,
-                    Stage::LayerDepth(_) => 5.,
-                    Stage::Object => 6.,
-                    Stage::Warp => 7.,
-                    Stage::Normals => 8.,
+        let mut draws = Vec::new();
+        if f.plan.is_none() {
+            draws.reserve(f.draws.len());
+            for (slot, d) in f.draws.iter().enumerate() {
+                let m = &self.materials[d.index];
+                let skip = match stage {
+                    Stage::Shadow | Stage::Background => m.blend || m.transmission > 0.,
+                    Stage::Depth | Stage::Normals | Stage::Opaque => m.blend,
+                    Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
+                    Stage::Color | Stage::Object | Stage::Warp => false,
                 };
-                let constants = [
-                    a,
-                    b,
-                    c,
-                    e,
-                    d.basis[0],
-                    d.basis[1],
-                    d.basis[2],
-                    [
-                        (d.index + 1) as f32,
-                        mode,
-                        if stream.is_some() {
-                            2. * d.sign
-                        } else {
-                            d.sign
-                        },
-                        if stage == Stage::Shadow && f.cascades.is_some() {
-                            (split + 1) as f32
-                        } else if stage == Stage::Object {
-                            (slot + 1) as f32
-                        } else {
-                            f32::from(layer)
-                        },
-                    ],
-                ];
-                draws.push(graphics::Draw {
-                    bounds: d.mesh.bounds.extents(),
-                    geometry: Rc::clone(&d.mesh.geometry),
-                    count: d.mesh.count,
-                    texture,
-                    stream,
-                    prior,
-                    constants,
-                });
+                if skip {
+                    continue;
+                }
+                let stream = d
+                    .stream
+                    .map(|s| batch.import_texture(s).map_err(NativeError::Recording))
+                    .transpose()?;
+                let prior = d
+                    .previous
+                    .filter(|_| stage == Stage::Warp)
+                    .map(|p| batch.import_texture(p).map_err(NativeError::Recording))
+                    .transpose()?;
+                let projections: &[Mat4] = if stage == Stage::Shadow {
+                    f.cascades
+                        .as_ref()
+                        .map_or_else(|| std::slice::from_ref(&f.shadow), |m| m.atlas.as_slice())
+                } else {
+                    std::slice::from_ref(&f.camera)
+                };
+                for (split, projection) in projections.iter().enumerate() {
+                    let clip = *projection * d.model;
+                    if !clip.is_finite() {
+                        return Err(invalid("cascade projection overflow"));
+                    }
+                    // The atlas transform moves a split into one quadrant. Cull
+                    // against its original projection before that remapping.
+                    if d.stream.is_none() {
+                        let cull = match (stage, &f.cascades) {
+                            (Stage::Shadow, Some(cascades)) => cascades.clip[split] * d.model,
+                            _ => clip,
+                        };
+                        if d.mesh.bounds.outside(cull) {
+                            continue;
+                        }
+                    }
+                    let [a, b, c, e] = clip.to_cols_array_2d();
+                    let mode = match stage {
+                        Stage::Shadow | Stage::Depth => 1.,
+                        Stage::Background => 2.,
+                        Stage::Color => 0.,
+                        Stage::Opaque => 3.,
+                        Stage::Layer(_) => 4.,
+                        Stage::LayerDepth(_) => 5.,
+                        Stage::Object => 6.,
+                        Stage::Warp => 7.,
+                        Stage::Normals => 8.,
+                    };
+                    let constants = [
+                        a,
+                        b,
+                        c,
+                        e,
+                        d.basis[0],
+                        d.basis[1],
+                        d.basis[2],
+                        [
+                            (d.index + 1) as f32,
+                            mode,
+                            if stream.is_some() {
+                                2. * d.sign
+                            } else {
+                                d.sign
+                            },
+                            if stage == Stage::Shadow && f.cascades.is_some() {
+                                (split + 1) as f32
+                            } else if stage == Stage::Object {
+                                (slot + 1) as f32
+                            } else {
+                                f32::from(layer)
+                            },
+                        ],
+                    ];
+                    draws.push(graphics::Draw {
+                        candidates: None,
+                        geometry: Rc::clone(&d.mesh.geometry),
+                        count: d.mesh.count,
+                        texture,
+                        stream,
+                        prior,
+                        constants,
+                    });
+                }
             }
-        }
-        // Depth-only caster ties write identical depth. Keep the authored
-        // order for colour, transparency, picking and motion IDs.
-        if stage == Stage::Shadow {
-            draws.sort_unstable_by_key(|d| Rc::as_ptr(&d.geometry));
+            // Depth-only caster ties write identical depth. Keep the authored
+            // order for colour, transparency, picking and motion IDs.
+            if stage == Stage::Shadow {
+                draws.sort_unstable_by_key(|d| Rc::as_ptr(&d.geometry));
+            }
         }
         let surface = match stage {
             Stage::Opaque | Stage::Layer(_) => f
@@ -683,10 +727,27 @@ impl Scene<'_> {
             draws,
             target,
         };
-        if indirect {
-            indirect::record(&mut batch, &mut pass).map_err(NativeError::Recording)?;
+        if let Some(plan) = &f.plan {
+            plan.record(&mut batch, &mut pass, f, stage, texture, z)
+                .map_err(NativeError::Recording)?;
         }
+        // Use the same window/mesh boundaries as all three command encoders.
+        let commands = pass.runs().map(|r| r.meshes().count()).sum();
         batch.graphics = Some(Rc::new(pass));
-        f.ctx.submit_compute(&batch)
+        let label = match stage {
+            Stage::Shadow => "Shadow atlas",
+            Stage::Depth => "Depth",
+            Stage::Object => "Motion IDs",
+            Stage::Warp => "Deformation motion",
+            Stage::Background => "Refraction source",
+            Stage::Color => "Lighting",
+            Stage::Opaque => "Opaque HDR",
+            Stage::Layer(_) => "Transparent layer",
+            Stage::LayerDepth(_) => "Peel depth",
+            Stage::Normals => "Normals",
+        };
+        Ok(f.ctx
+            .submit_compute(&batch)?
+            .measured(label, start, commands))
     }
 }

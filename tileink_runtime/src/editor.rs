@@ -3,6 +3,7 @@
 mod batch;
 pub use batch::Batch;
 mod creation;
+pub mod partition;
 mod prefab;
 pub use creation::{Kind, Source};
 pub(crate) use prefab::Link;
@@ -16,8 +17,12 @@ pub use assets::Import;
 pub(crate) use assets::Mount;
 mod components;
 pub use components::{Annotation, Components, PointEmitter};
+pub mod bake;
+mod layer;
 mod project;
+pub use layer::PreparedLayer;
 mod scene;
+mod shader_serde;
 mod spatial;
 use crate::studio::{Settings, Studio};
 pub use project::Loaded;
@@ -38,6 +43,20 @@ pub(crate) struct Factors {
     color: [f32; 4],
     metallic: f32,
     roughness: f32,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "shader_serde"
+    )]
+    shader: Option<std::sync::Arc<tileink::scene3d::pbr::graph::Graph>>,
+}
+impl Factors {
+    fn apply(self, m: &mut Material) {
+        m.color = self.color;
+        m.roughness = self.roughness;
+        m.metallic = self.metallic;
+        m.shader = self.shader;
+    }
 }
 impl From<&Material> for Factors {
     fn from(m: &Material) -> Self {
@@ -46,6 +65,7 @@ impl From<&Material> for Factors {
             color: m.color,
             metallic: m.metallic,
             roughness: m.roughness,
+            shader: m.shader.clone(),
         }
     }
 }
@@ -68,6 +88,8 @@ struct Snapshot {
     variant: Option<usize>,
     color_set: usize,
     panorama: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baked: Option<std::sync::Arc<bevy_tileink::settings::Baked>>,
 }
 pub(crate) enum Origin {
     Builtin,
@@ -104,6 +126,7 @@ impl Studio {
             variant: self.variant,
             color_set: self.color_set,
             panorama: self.panorama.clone(),
+            baked: self.baked().cloned(),
         }
     }
     fn restore(&mut self, state: Snapshot) {
@@ -119,20 +142,24 @@ impl Studio {
             if let Some(previous) = state.defaults.get(i) {
                 f.rebase(previous, &mut self.defaults[i]);
             }
-            m.color = f.color;
-            m.metallic = f.metallic;
-            m.roughness = f.roughness;
+            f.apply(m);
         }
         self.selected = state.selected;
         self.settings = state.settings;
         self.game_view = state.game_view.unwrap_or(crate::views::GameView {
             scale: self.settings.scale,
             filter: self.settings.filter,
+            effects: self.settings.effects,
             camera: None,
         });
         self.variant = state.variant;
         self.color_set = state.color_set;
         self.panorama = state.panorama;
+        self.scene
+            .app
+            .world_mut()
+            .resource_mut::<bevy_tileink::RenderFrame>()
+            .baked = state.baked;
         self.bounds_world.clear();
         self.reset_history();
     }

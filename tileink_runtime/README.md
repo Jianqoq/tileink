@@ -51,6 +51,12 @@ The runtime creates a `Player` for each animator. Call `player.trigger("jump")` 
 
 Use child transforms to animate visual parts independently of a physics root. Imported skeletal and morph clips keep their Bevy animation path. The [timeline tests](tests/timeline.rs) cover editing, persistence, playback and blending.
 
+## Scene composition
+
+Use `PreparedLayer::start` with the project component catalog, then commit its result on the editor thread with `Studio::add_layer`. This materializes editable data with fresh identities. Use `editor::partition::WorldCell` for temporary gameplay content instead. The runtime publishes `CellState` on the anchor and a `CellMember` component on each streamed entity. A failed read leaves the base intact. Move outside the preload range and back in to retry. Cell scenes must be leaves. Place them and all referenced assets under the project asset directory for export. See the [streaming tests](tests/partition.rs).
+
+`Studio::prepare_bake` extracts a shared model, instances and lights. Call `integrate(side)` on a worker and `commit_bake` on the owner thread. Saving stores the probe grid with the scene. Preview and the standalone host share the field. See [capture limits](../viewer/README.md#baked-lighting).
+
 ## Input
 
 Both hosts install Bevy's `InputPlugin` and `GilrsPlugin`. Read `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, `AccumulatedMouseMotion`, `AccumulatedMouseScroll` and query `Gamepad` in game systems. `GamePointer` contains a normalized cursor position relative to the game viewport or primary window. Winit supplies standalone events. In Studio, click Game to give keyboard focus to the preview. Losing focus or pausing discards pending motion and releases held controls at the next simulation update. Studio supplies a synthetic input entity. Systems that specifically query an OS Window still need a desktop host.

@@ -64,6 +64,13 @@ impl GameRenderer {
             camera: None,
         }
     }
+    pub fn profile(&self, game: bool) -> Option<&crate::gpu::FrameProfile> {
+        if game {
+            self.scene.as_ref()?.1.profile()
+        } else {
+            self.observer.as_ref()?.profile()
+        }
+    }
     pub fn observer_stats(&self) -> &str {
         self.observer.as_ref().map_or("", |g| &g.stats)
     }
@@ -111,7 +118,7 @@ impl GameRenderer {
         let (_, gpu) = self.scene.as_mut().unwrap();
         let gpu = if view.is_some() {
             let observer = self.observer.get_or_insert_with(|| gpu.fork_view());
-            observer.sync_view(gpu);
+            observer.sync_observer(gpu);
             observer
         } else {
             gpu

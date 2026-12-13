@@ -174,11 +174,146 @@ float contact(SAMPLE_IMAGE depth,LightingParams frame,float4x4 projection,float3
     }
     return saturate(1.0f-sum/8.0f);
 }
+// CPU probe captures and point shadows use the same face order and basis.
+float4 probe_read(SAMPLE_IMAGE params,int row,int tap){
+    return READ(params,int2(tap%100,row+tap/100));
+}
+float4 irradiance(SAMPLE_IMAGE params,int row,float3 n){
+    return n.x*n.x*probe_read(params,row,384+int(n.x<0.0f))
+          +n.y*n.y*probe_read(params,row,386+int(n.y<0.0f))
+          +n.z*n.z*probe_read(params,row,388+int(n.z<0.0f));
+}
+float4 reflection_probe(SAMPLE_IMAGE params,int row,float3 ray){
+    float3 a=abs(ray);
+    int axis=a.x>=a.y&&a.x>=a.z?0:(a.y>=a.z?1:2);
+    float3 forward=float3(0,0,0);
+    forward[axis]=ray[axis]<0.0f?-1.0f:1.0f;
+    float3 up=axis==1?float3(0,0,1):float3(0,1,0);
+    int start=(axis*2+int(ray[axis]<0.0f))*64;
+    float2 uv=clamp(3.5f+4.0f*float2(dot(cross(forward,up),ray),-dot(up,ray))/max(a[axis],1e-6f),0.0f,7.0f);
+    int2 lo=int2(uv);
+    int2 hi=min(lo+1,int2(7,7));
+    float2 t=uv-float2(lo);
+    return BLEND(BLEND(probe_read(params,row,start+lo.y*8+lo.x),probe_read(params,row,start+lo.y*8+hi.x),t.x),
+        BLEND(probe_read(params,row,start+hi.y*8+lo.x),probe_read(params,row,start+hi.y*8+hi.x),t.x),t.y);
+}
+float3 local_indirect(SAMPLE_IMAGE params,float3 world,float3 n,float3 ray,float rough,Lobe s,float nv,float ao,float3 background){
+    float4 bounds=HEADER(88);
+    if(bounds.w==0.0f)return background;
+    float4 upper=HEADER(89);
+    float2 gain=HEADER(90).xy;
+    float3 uv=(world-bounds.xyz)/(upper.xyz-bounds.xyz);
+    if(any(uv<0.0f)||any(uv>1.0f))return background;
+    int side=int(upper.w);
+    float3 grid=uv*float(side-1);
+    int3 lo=min(int3(grid),int3(side-2,side-2,side-2));
+    float3 t=grid-float3(lo);
+    float4 diffuse=float4(0,0,0,0),spec=diffuse;
+    float3 far_face=BLEND(bounds.xyz,upper.xyz,step(float3(0,0,0),ray));
+    float3 hit=abs(far_face-world)/max(abs(ray),float3(1e-6f,1e-6f,1e-6f));
+    float3 reflected=world+ray*min(hit.x,min(hit.y,hit.z));
+    for(int i=0;i<8;i++){
+        int3 corner=int3(i&1,(i>>1)&1,(i>>2)&1);
+        float3 f=BLEND(1.0f-t,t,float3(corner));
+        float w=f.x*f.y*f.z;
+        int3 p=lo+corner;
+        int row=int(bounds.w)+4*(p.x+side*(p.y+side*p.z));
+        if(gain.x>0.0f)diffuse+=w*irradiance(params,row,n);
+        if(gain.y>0.0f){
+            float3 center=BLEND(bounds.xyz,upper.xyz,float3(p)/float(side-1));
+            float4 sharp=reflection_probe(params,row,reflected-center);
+            spec+=w*BLEND(sharp,irradiance(params,row,ray),rough*rough);
+        }
+    }
+    float3 f=surface_f(s,nv);
+    float3 kd=s.albedo*(1.0f-f);
+    float3 replaced=(kd*diffuse.w*gain.x+f*spec.w*gain.y)/max(kd+f,float3(1e-5f,1e-5f,1e-5f));
+    return background*(1.0f-saturate(replaced))+ao*(diffuse.rgb*kd*gain.x+spec.rgb*f*gain.y);
+}
+// Analytic cosine integral over a visible horizon arc in one slice.
+float arc(float h,float n){
+    return 0.25f*(cos(n)-cos(2.0f*h-n)+2.0f*h*sin(n));
+}
+float gtao(SAMPLE_IMAGE depth,LightingParams frame,float4x4 projection,float3 world,float3 n,float3 eye,float2 pixel,float radius){
+    int2 p=int2(pixel);
+    float2 size=float2(frame.extent.xy);
+    float4 center=TRANSFORM(projection,float4(world,1));
+    float4 dx=TRANSFORM(frame.inverse_camera,center+float4(2.0f*center.w/size.x,0,0,0));
+    float4 dy=TRANSFORM(frame.inverse_camera,center-float4(0,2.0f*center.w/size.y,0,0));
+    float3 pixel_x=dx.xyz/dx.w-world;
+    float3 pixel_y=dy.xyz/dy.w-world;
+    float reach=clamp(radius/max(length(pixel_x),1e-7f),1.0f,96.0f);
+    if(radius<length(pixel_x))return 1.0f;
+    float sum=0.0f,full=0.0f;
+    for(int slice=0;slice<6;slice++){
+        float a=float(slice)*0.523598776f;
+        float2 axis=float2(cos(a),sin(a));
+        float3 along=pixel_x*axis.x+pixel_y*axis.y;
+        float3 side=normalize(along-eye*dot(along,eye));
+        float2 projected=float2(dot(n,eye),dot(n,side));
+        float weight=length(projected);
+        if(weight<0.0001f)continue;
+        float angle=atan2(projected.y,max(projected.x,0.00001f));
+        for(int k=0;k<2;k++){
+            float sign_k=k==0?-1.0f:1.0f;
+            float tilt=sign_k*angle;
+            float limit=1.570796327f+tilt;
+            float horizon=cos(limit);
+            for(int i=1;i<=6;i++){
+                float t=float(i)/6.0f;
+                int2 q=p+int2(round(axis*sign_k*(1.0f+t*t*(reach-1.0f))));
+                if(any(q<0)||any(q>=int2(frame.extent.xy)))break;
+                float4 sample_z=READ(depth,q);
+                if(sample_z.a==0.0f)continue;
+                float2 ndc=(float2(q)+0.5f)/size*float2(2,-2)+float2(-1,1);
+                float4 pos=TRANSFORM(frame.inverse_camera,float4(ndc,unpack_depth(sample_z),1));
+                float3 d=pos.xyz/pos.w-world;
+                float dist=length(d);
+                if(dist<1e-6f||dist>=radius)continue;
+                float fade=1.0f-smoothstep(0.4f*radius,radius,dist);
+                float h=dot(d,eye)/dist-0.025f;
+                horizon=max(horizon,BLEND(cos(limit),h,fade));
+            }
+            sum+=weight*arc(acos(clamp(horizon,-1.0f,1.0f)),tilt);
+            full+=weight*arc(limit,tilt);
+        }
+    }
+    return full>0.0001f?saturate(sum/full):1.0f;
+}
+// The largest component selects one of the six 90-degree projections.
+// Compute the same perspective z/w as the caster before comparing PCF taps.
+float local_pcf(SAMPLE_IMAGE depth,LightingParams frame,int grid,int base_tile,float3 delta,float range,float nl){
+    float3 m=abs(delta);
+    int axis=(m.x>=m.y&&m.x>=m.z)?0:((m.y>=m.z)?1:2);
+    float z=m[axis];
+    float near_z=range*0.001f;
+    if(z<=near_z)return 1.0f;
+    int face=axis*2+int(delta[axis]<0.0f);
+    float3 forward=float3(0,0,0);
+    forward[axis]=delta[axis]<0.0f?-1.0f:1.0f;
+    float3 up=axis==1?float3(0,0,1):float3(0,1,0);
+    float2 uv=float2(dot(cross(forward,up),delta),-dot(up,delta))*(0.5f/z)+0.5f;
+    int tile=base_tile+face;
+    int2 span=int2(frame.extent.xy)/grid;
+    int2 origin=int2(tile%grid,tile/grid)*span;
+    int2 pixel=min(int2(saturate(uv)*float2(span)),span-1);
+    float slope=sqrt(saturate(1.0f-nl*nl))/max(0.15f,nl);
+    float bias=frame.direction_bias.w+(0.6f+1.5f*slope)/float(min(span.x,span.y));
+    float receiver=(1.0f-near_z*(1.0f+bias)/z)/0.999f;
+    float lit=0.0f;
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        int2 p=clamp(pixel+int2(x,y),int2(0,0),span-1);
+        float4 sample_z=READ(depth,origin+p);
+        if(sample_z.a==0.0f||receiver<=unpack_depth(sample_z))lit+=1.0f;
+    }
+    return lit/9.0f;
+}
 float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,
                SAMPLE_IMAGE sky,SAMPLE_IMAGE shadows,SAMPLE_IMAGE bg,SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z) {
     if(info.y==1.0f && info.w>0.0f){
-        int2 tile=int2(v.position.xy)/(int2(HEADER(15).xy)/2);
-        if(any(tile>=2) || tile.x+2*tile.y+1!=int(info.w)){REJECT;}
+        int grid=int(HEADER(83).x);
+        int2 tile=int2(v.position.xy)/(int2(HEADER(15).xy)/grid);
+        if(any(tile>=grid) || tile.x+grid*tile.y+1!=int(info.w)){REJECT;}
     }
     int row=int(info.x);
     float4 factors=MAT(1);
@@ -230,6 +365,58 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     float4 mr=sg?COLOR_MAP(1):MAP(1);
     float metal=sg?0.0f:factors.x*mr.b;
     float rough=sg?1.0f-(1.0f-factors.y)*mr.a:factors.y*mr.g;
+    // Instructions are validated on the host. Register zero means that the
+    // corresponding PBR channel retains its original maps and vertex factors.
+    float3 custom_emission=float3(0,0,0);
+    bool replace_emission=false;
+#ifndef FIXED_MATERIAL
+    int program_size=int(MAT(12).x);
+    if(program_size>0){
+        float3 reg[25];
+        reg[0]=float3(0,0,0);
+        for(int ip=1;ip<=program_size;ip++){
+            float4 instruction=MAT(95+ip);
+            int op=int(instruction.x);
+            float3 value=instruction.yzw;
+            if(op>0){
+                float3 a=reg[int(instruction.y)],b=reg[int(instruction.z)],c=reg[int(instruction.w)];
+                if(op==1)value=base.rgb;
+                else if(op==2)value=float3(v.uv01.xy,0);
+                else if(op==3)value=world;
+                else if(op==4)value=n;
+                else if(op==5)value=a+b;
+                else if(op==6)value=a-b;
+                else if(op==7)value=a*b;
+                else if(op==8)value=a*sign(b)/max(abs(b),float3(0.000001f,0.000001f,0.000001f));
+                else if(op==9)value=BLEND(a,b,c);
+                else if(op==10)value=sin(a);
+                else if(op==11)value=a-floor(a);
+                else if(op==12){
+                    float parity=floor(a.x)+floor(a.y);
+                    value=float3(1,1,1)*(parity-2*floor(parity*0.5f));
+                }else if(op==13)value=float3(1,1,1)*dot(a,b);
+                else if(op==14)value=abs(a);
+                else if(op==15)value=saturate(a);
+                else if(op==16)value=a.xxx;
+                else if(op==17)value=a.yyy;
+                else if(op==18)value=a.zzz;
+                else if(op==19){
+                    float3 t=saturate((c-a)*sign(b-a)/max(abs(b-a),float3(0.000001f,0.000001f,0.000001f)));
+                    value=t*t*(3.0f-2.0f*t);
+                }
+            }
+            reg[ip]=clamp(value,-65504.0f,65504.0f);
+        }
+        int4 pins=int4(MAT(13));
+        if(pins.x>0)base.rgb=saturate(reg[pins.x]);
+        if(pins.y>0&&!sg)metal=saturate(reg[pins.y].x);
+        if(pins.z>0)rough=saturate(reg[pins.z].x);
+        if(pins.w>0){
+            replace_emission=true;
+            custom_emission=max(reg[pins.w],float3(0,0,0));
+        }
+    }
+#endif
     if(info.y==8.0f)return float4(n*0.5f+0.5f,rough);
     uint debug=frame.extent.w;
     if(debug==1)return float4(encode_color(base.rgb)*alpha,alpha);
@@ -247,7 +434,11 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     float nl=saturate(dot(n,l));
     float ao=1.0f+MAT(3).y*(MAP(3).r-1.0f);
     float4x4 projection=COLUMNS(HEADER(8),HEADER(9),HEADER(10),HEADER(11));
-    ao*=contact(camera_z,frame,projection,world,back?-geom:geom,v.position.xy,HEADER(16).x);
+    // Occlusion attenuates indirect light only. A fullscreen multiply also
+    // darkens emission and double-counts shadows on direct lighting.
+    float horizon_radius=HEADER(83).y;
+    if(horizon_radius>0.0f)ao*=gtao(camera_z,frame,projection,world,n,eye,v.position.xy,horizon_radius);
+    else ao*=contact(camera_z,frame,projection,world,back?-geom:geom,v.position.xy,HEADER(16).x);
     bool prepared=HEADER(16).y>0.0f;
     float env=frame.intensity.w*ao;
     float ior=MAT(3).z;
@@ -286,6 +477,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     s.multiple=fms*(1.0f-directional.x)/max(1.0f-avg,1e-5f);
     float3 ms=s.multiple*((1.0f-ggx_energy(pixels,nl,er).x)*nl/PI_F);
     float shadowing;
+    int grid=int(HEADER(83).x);
     if(HEADER(16).w>0.0f){
         float zeye=dot(HEADER(34),float4(world,1));
         float4 splits=HEADER(33);
@@ -293,15 +485,19 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         int i=17+4*index;
         LightingParams split=frame;
         split.shadow=COLUMNS(HEADER(i),HEADER(i+1),HEADER(i+2),HEADER(i+3));
-        int2 origin=int2(frame.extent.xy/2)*int2(index%2,index/2);
-        split.extent.xy=frame.extent.xy/2;
+        split.extent.xy=frame.extent.xy/uint(grid);
+        int2 origin=int2(split.extent.xy)*int2(index%grid,index/grid);
         shadowing=visibility_region(shadows,split,world,nl,origin);
     }else{
+        if(grid>0)frame.extent.xy=frame.extent.xy/uint(grid);
         shadowing=visibility(shadows,frame,world,nl);
+        frame.extent.xy=uint2(HEADER(15).xy);
     }
     float3 direct=frame.intensity.xyz*shadowing;
     float3 sum=direct*(ggx(s,n,eye,l,nl,nv)+ms);
-    if(env>0.0f)sum+=env*sky_light(sky,pixels,s,n,eye,nv,frame.extent.z,er,prepared);
+    float3 indirect=float3(0,0,0);
+    if(env>0.0f)indirect=env*sky_light(sky,pixels,s,n,eye,nv,frame.extent.z,er,prepared);
+    sum+=local_indirect(params,world,n,reflect(-eye,n),er,s,nv,ao,indirect);
     float retro=MAT(5).w*MAP(17).r;
     if(retro>0.0f){
         float3 rv=reflect(-eye,n);
@@ -310,6 +506,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         sum=BLEND(sum,reverse_light,retro);
     }
     float3 emitted=MAT(2).rgb*MAT(2).w*COLOR_MAP(4).rgb;
+    if(replace_emission)emitted=custom_emission;
     float3 energy=(1.0f-surface_f(s,nv))*(1.0f-metal);
     float thickness=MAT(8).w*MAP(16).g;
     float3 ray=refract(-eye,n,1.0f/max(ior,1.0f));
@@ -392,6 +589,8 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
             float3 layer=cnl>0.0f?direct_light(black,f0,coat_n,eye,incident,cnv,cnl,cr*cr*cr*cr):black;
             extra=extra*(1.0f-coat*fresnel(f0,cnv))+coat*layer;
         }
+        int first_tile=int(HEADER(84+index/4)[index%4]);
+        if(first_tile>0)intensity*=local_pcf(shadows,frame,grid,first_tile,world-source.xyz,source.w,cosine);
         sum+=intensity*extra;
     }
     if(info.y==2.0f)return float4(log2(1.0f+min(sum,65504.0f))/16.0f,1);

@@ -1,3 +1,6 @@
+mod profile;
+use profile::Pending;
+pub use profile::{FrameProfile, PassProfile};
 mod update;
 use crate::{
     RenderFrame,
@@ -100,7 +103,8 @@ pub struct Gpu {
     sky: NativeTexture,
     environment: Option<(std::rc::Rc<pbr::EnvironmentMap>, Rc<pbr::Environment>)>,
     target: Option<NativeTexture>,
-    pending: VecDeque<Vec<NativeSubmission>>,
+    pending: VecDeque<Pending>,
+    profile: Option<FrameProfile>,
     last: Option<Instant>,
     gpu_ms: Option<f64>,
     attachment_bytes: u64,
@@ -109,7 +113,7 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         // A closed window or replaced model may never schedule another frame.
         // Retire every outstanding lease while its queue owner is still alive.
-        for receipt in self.pending.drain(..).flatten() {
+        for receipt in self.pending.drain(..).flat_map(|job| job.receipts) {
             if let Err(error) = receipt.wait() {
                 eprintln!("Retiring viewport submission failed: {error}");
             }
@@ -134,13 +138,28 @@ impl Gpu {
                     half += (hi - lo) * (0.5 * w.abs());
                 }
             }
-            let joints = pose.map_or(&[][..], |p| p.joints.as_slice());
-            for &joint in joints.iter().chain(std::iter::once(&glam::Mat4::IDENTITY)) {
-                let m = o.world * joint;
-                let c = m.transform_point3(center);
-                let h = glam::Mat3::from_mat4(m).abs() * half;
+            let mut extend = |m: glam::Mat4, c: Vec3, h: Vec3| {
+                let c = m.transform_point3(c);
+                let h = glam::Mat3::from_mat4(m).abs() * h;
                 min = min.min(c - h);
                 max = max.max(c + h);
+            };
+            extend(o.world, center, half);
+            // Bounds stay conservative without composing a second CPU palette.
+            // Transform the box into each joint's rest space, then world space.
+            if let Some(p) = pose {
+                for (i, &joint) in p.joints.iter().enumerate() {
+                    let bind = p
+                        .inverse_bind
+                        .get(i)
+                        .copied()
+                        .unwrap_or(glam::Mat4::IDENTITY);
+                    extend(
+                        joint,
+                        bind.transform_point3(center),
+                        glam::Mat3::from_mat4(bind).abs() * half,
+                    );
+                }
             }
         }
         let radius = (max - min).length() * 0.5;
@@ -179,7 +198,8 @@ impl Gpu {
             sky,
             environment: None,
             target: None,
-            pending: VecDeque::from([vec![receipt, upload]]),
+            pending: VecDeque::from([Pending::upload(vec![receipt, upload])]),
+            profile: None,
             last: None,
             gpu_ms: None,
             attachment_bytes: 0,
@@ -204,6 +224,7 @@ impl Gpu {
             environment: self.environment.clone(),
             target: None,
             pending: VecDeque::new(),
+            profile: None,
             last: None,
             gpu_ms: None,
             attachment_bytes: 0,
@@ -216,7 +237,6 @@ impl Gpu {
             *self = source.fork_view();
             return;
         }
-        self.streams = source.streams.clone();
         if !Rc::ptr_eq(&self.local_bounds, &source.local_bounds)
             || self.color_set != source.color_set
         {
@@ -235,6 +255,11 @@ impl Gpu {
             self.reset_history();
         }
     }
+    /// Only companion cameras observing the same simulation can share live streams.
+    pub(crate) fn sync_observer(&mut self, source: &Gpu) {
+        self.sync_view(source);
+        self.streams = source.streams.clone();
+    }
     pub fn finish_frame(&mut self) -> Result<(Option<f64>, u64)> {
         self.retire(true)?;
         Ok((self.gpu_ms, self.attachment_bytes))
@@ -243,29 +268,16 @@ impl Gpu {
         while let Some(work) = self.pending.front() {
             if !wait
                 && self.pending.len() < 3
-                && let Some(last) = work.last()
+                && let Some(last) = work.receipts.last()
                 && !last.is_complete()?
             {
                 break;
             }
-            if let Some(done) = self.pending.pop_front() {
-                let mut time = Duration::ZERO;
-                let mut failure = None;
-                for receipt in done {
-                    match receipt.wait_with_gpu_time() {
-                        Ok(Some(t)) => time += t,
-                        Ok(None) => {}
-                        Err(error) => {
-                            failure.get_or_insert(error);
-                        }
-                    }
-                }
-                if let Some(error) = failure {
-                    return Err(error);
-                }
-                if !time.is_zero() {
-                    self.gpu_ms = Some(time.as_secs_f64() * 1000.);
-                }
+            if let Some(done) = self.pending.pop_front()
+                && let Some(frame) = done.complete()?
+            {
+                self.gpu_ms = frame.gpu().map(|t| t.as_secs_f64() * 1000.);
+                self.profile = Some(frame);
             }
         }
         Ok(())
@@ -289,7 +301,7 @@ impl Gpu {
                 .is_none_or(|(current, _)| !std::rc::Rc::ptr_eq(current, map))
             {
                 let (sky, upload) = map.upload(&self.ctx)?;
-                self.pending.push_back(vec![upload]);
+                self.pending.push_back(Pending::upload(vec![upload]));
                 self.environment = Some((map.clone(), Rc::new(sky)));
                 self.reset_history();
             }
@@ -319,9 +331,14 @@ impl Gpu {
         let mut streams = self.streams.borrow_mut();
         // Retire and time all compute and graphics submissions as one frame.
         // Keep even partially submitted work alive if a later pass fails.
-        self.pending.push_back(Vec::new());
+        self.pending.push_back(Pending::default());
         let work = self.pending.back_mut().unwrap();
-        streams.prepare(s.frame, s.model, &self.meshes, work)?;
+        let sampling = (s.settings.lod > 0.).then(|| skin::Sampling {
+            view: camera.unwrap_or_else(|| s.camera.view(Vec3::Y)),
+            height: h,
+            bounds: &self.local_bounds,
+        });
+        streams.prepare(s.frame, s.model, &self.meshes, &mut work.receipts, sampling)?;
         let mut current = std::collections::HashMap::new();
         let mut draws = vec![];
         let mut last = 0;
@@ -388,27 +405,7 @@ impl Gpu {
             Filter::Smaa => AntiAliasing::Smaa,
             Filter::Taa => AntiAliasing::Taa,
         });
-        let mut lights = s.lights.to_vec();
-        if cfg.fill > 0. {
-            let center = s.bounds.0;
-            let r = s.bounds.1;
-            lights.push(pbr::Light::Point {
-                position: center + Vec3::new(-1.6, 0.7, 1.) * r,
-                intensity: Vec3::new(0.55, 0.7, 1.) * cfg.fill * r * r,
-                range: 5. * r,
-            });
-            lights.push(pbr::Light::Directional {
-                toward: Vec3::new(1., 0.5, -1.),
-                irradiance: Vec3::new(1., 0.75, 0.5) * cfg.fill * 0.5,
-            });
-        }
-        lights.extend(
-            s.frame
-                .lights
-                .iter()
-                .copied()
-                .take(16usize.saturating_sub(lights.len())),
-        );
+        let lights = cfg.additional_lights(s.bounds, s.lights, &s.frame.lights);
         let frame = pbr::Scene {
             atlas: &self.atlas,
             materials: &s.model.materials,
@@ -436,11 +433,27 @@ impl Gpu {
                 environment: self.environment.as_ref().map(|(_, env)| &**env),
                 lights: &lights,
                 cascades: cfg.cascades,
+                probes: s.frame.baked.as_ref().map(|b| b.view(cfg)),
+                local_shadows: cfg.local_shadows,
             },
         )?;
+        let instance_count = instances.len();
         self.previous = current;
         self.attachment_bytes = frame.stats.surface_bytes + 4 * u64::from(w) * u64::from(h);
-        work.extend(frame.submissions);
+        work.receipts.extend(frame.submissions);
+        work.frame = Some(FrameProfile {
+            start,
+            cpu: start.elapsed(),
+            size,
+            scene: frame.stats,
+            attachment_bytes: self.attachment_bytes,
+            meshes: self.meshes.len(),
+            images: s.model.images.len(),
+            materials: s.model.materials.len(),
+            instances: instance_count,
+            poses: s.frame.poses.len(),
+            passes: Vec::with_capacity(work.receipts.len()),
+        });
         let interval = self
             .last
             .replace(start)

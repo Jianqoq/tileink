@@ -19,17 +19,19 @@ use tileink_runtime::{
 type TreeRows = Vec<(gfx_ui::ids::ElementId, Option<usize>)>;
 type OpenProject = Result<(tileink_runtime::project::Project, Loaded), String>;
 pub enum Imported {
-    Model(tileink_runtime::editor::Import),
-    Prefab(tileink_runtime::editor::PreparedPrefab),
+    Layer(Box<tileink_runtime::editor::PreparedLayer>),
+    Model(Box<tileink_runtime::editor::Import>),
+    Prefab(Box<tileink_runtime::editor::PreparedPrefab>),
 }
 pub enum Message {
+    Baked(Result<tileink_runtime::editor::bake::Capture, String>),
     RefreshInspector,
     Library(u64, tileink_runtime::library::Change),
     Project(u64, Box<OpenProject>),
     Build(String, bool),
-    Frame(u64, String),
+    Frame(u64, String, Option<tileink::NativeMemory>),
     Tick(u64),
-    Imported(u64, Box<Result<Imported, String>>),
+    Imported(u64, Result<Imported, String>),
     Loaded(u64, Box<Result<Loaded, String>>),
     Environment(
         u64,
@@ -40,6 +42,9 @@ pub enum Message {
 
 #[derive(Clone)]
 pub struct Panel {
+    pub graph: Rc<crate::material::Editor>,
+    pub baking: Rc<Cell<bool>>,
+    pub profiler: Rc<crate::profiler::Profiler>,
     pub dock: Rc<crate::dock::Workspace>,
     pub views: Rc<crate::views::Views>,
     pub browser: Rc<crate::browser::Browser>,
@@ -63,6 +68,9 @@ pub struct Panel {
     pub tree_rows: Rc<RefCell<TreeRows>>,
     pub tree_root: gfx_ui::ids::ElementId,
     pub assets: DynChildrenHandle,
+    pub asset_tabs: DynChildrenHandle,
+    pub tree_scroll: gfx_ui_shadcn::scroll_area::ScrollAreaContext,
+    pub folded: Rc<RefCell<std::collections::HashSet<u32>>>,
     pub asset_page: Rc<Cell<usize>>,
     pub scroll: gfx_ui_shadcn::scroll_area::ScrollAreaContext,
     pub inspect_pending: Rc<Cell<bool>>,
@@ -73,6 +81,7 @@ pub struct Panel {
     pub heading: State<String>,
     pub page: Rc<Cell<usize>>,
     pub tab: Rc<Cell<usize>>,
+    pub game_effects: Rc<Cell<bool>>,
     pub timeline: Rc<Cell<crate::timeline::Cursor>>,
     pub component: Rc<Cell<Option<&'static str>>>,
     pub tool: Rc<Cell<tileink_runtime::editor::gizmo::Tool>>,
@@ -86,6 +95,22 @@ impl Panel {
                 Ok((project, loaded)) => (Message::Loaded(id, Box::new(Ok(loaded))), Some(project)),
                 Err(e) => (Message::Loaded(id, Box::new(Err(e))), None),
             },
+            Message::Baked(result) => {
+                self.baking.set(false);
+                let result = result.and_then(|capture| {
+                    self.studio
+                        .borrow_mut()
+                        .commit_bake(capture)
+                        .map_err(|e| e.to_string())
+                });
+                if let Err(e) = result {
+                    self.status.set(format!("Bake skipped · {e}"));
+                } else {
+                    self.update_title();
+                    self.navigate(|_| {});
+                }
+                return self.inspect();
+            }
             Message::RefreshInspector => {
                 self.inspect_pending.set(false);
                 return self.draw_inspector();
@@ -113,7 +138,8 @@ impl Panel {
         }
         match msg {
             Message::Tick(id) if id == self.generation.get() => self.tick(id)?,
-            Message::Frame(id, stats) if self.generation.get() == id => {
+            Message::Frame(id, stats, memory) if self.generation.get() == id => {
+                self.collect_profile(memory);
                 let prefs = self.settings.values.get();
                 self.status
                     .set(if prefs.metrics { stats } else { String::new() });
@@ -133,10 +159,11 @@ impl Panel {
                 Err(e) => self.status.set(format!("Could not load environment · {e}")),
             },
             Message::Imported(id, result) if id == self.request.get() => {
-                let result = (*result).and_then(|new| {
+                let result = result.and_then(|new| {
                     match new {
-                        Imported::Model(model) => self.studio.borrow_mut().import(model),
-                        Imported::Prefab(prefab) => self.studio.borrow_mut().insert_prefab(prefab),
+                        Imported::Layer(layer) => self.studio.borrow_mut().add_layer(*layer),
+                        Imported::Model(model) => self.studio.borrow_mut().import(*model),
+                        Imported::Prefab(prefab) => self.studio.borrow_mut().insert_prefab(*prefab),
                     }
                     .map_err(|e| e.to_string())
                 });
@@ -164,6 +191,7 @@ impl Panel {
                         self.build.console.disconnect();
                         *self.project.borrow_mut() = Some(project);
                     }
+                    self.folded.borrow_mut().clear();
                     self.page.set(0);
                     self.tab.set(1);
                     self.inspector_tabs()?;
@@ -207,6 +235,10 @@ impl Panel {
                         == Filter::Taa
             {
                 7
+            } else if self.profiler.sampling() {
+                // Drain the bounded frames in flight after resizing or editing,
+                // even with temporal AA disabled. No synchronous fence wait.
+                3
             } else {
                 0
             },
@@ -227,6 +259,7 @@ impl Panel {
     fn canvas(&self, game: bool, generation: u64) -> CanvasScene {
         let primary = game || !self.views.game_visible.get_val();
         let transport = self.transport.clone();
+        let capture = self.profiler.sampling();
         let scale = if game {
             self.game_output().scale
         } else {
@@ -294,7 +327,11 @@ impl Panel {
                     // Deliver measurements after painting. No widget mutations
                     // or recursive rebuilds during Canvas recording.
                     if primary && let Some(tx) = tx.get() {
-                        let _ = tx.send(Message::Frame(generation, stats));
+                        let _ = tx.send(Message::Frame(
+                            generation,
+                            stats,
+                            if capture { ctx.memory_usage() } else { None },
+                        ));
                     }
                     Ok(image)
                 },
@@ -352,20 +389,9 @@ impl Panel {
                 .set(format!("{name}   #{}", s.scene.object(index).id));
         }
         self.asset_page
-            .set(self.studio.borrow().entity_asset(index) / 3);
+            .set(self.studio.borrow().entity_asset(index) / 12);
         self.assets()?;
-        self.page.set(if self.query.borrow().is_empty() {
-            index / 7
-        } else {
-            self.studio
-                .borrow()
-                .search_entities(&self.query.borrow())
-                .iter()
-                .position(|&i| i == index)
-                .unwrap_or(0)
-                / 7
-        });
-        self.nodes()?;
+        self.reveal(index)?;
         self.navigate(|_| {});
         self.inspect()
     }
@@ -439,7 +465,8 @@ impl Panel {
         let tree = &self.tree;
         tree.clear()?;
         *self.tree_rows.borrow_mut() = vec![(self.tree_root, None)];
-        let hits = s.search_entities(&self.query.borrow());
+        use crate::hierarchy::PAGE;
+        let hits = self.visible_nodes(&s);
         let count = hits.len();
         let unit = if count == 1 { "entity" } else { "entities" };
         let chosen = self.selection.borrow();
@@ -449,19 +476,16 @@ impl Panel {
             format!("{count} {unit}")
         };
         self.caption(tree, State::new(caption))?;
-        let page = self.page.get().min(count.saturating_sub(1) / 7);
+        let page = self.page.get().min(count.saturating_sub(1) / PAGE);
         self.page.set(page);
         let visible = s.effective_visibility();
-        for &i in hits.iter().skip(page * 7).take(7) {
-            let shown = visible[i];
-            let mut depth = 0;
-            let mut parent = s.scene.parent(i);
-            while let Some(idx) = parent {
-                depth += 1;
-                parent = s.scene.parent(idx);
-            }
-            let label = crate::library::shorten(s.scene.name(i), 20 - depth.min(4) * 2);
-            self.tree_item(i, label, shown, chosen.contains(&i), depth)?;
+        if hits.is_empty() {
+            self.caption(tree, State::new("No matching objects".into()))?;
+        }
+        for row in hits.iter().skip(page * PAGE).take(PAGE) {
+            let i = row.index;
+            let label = crate::library::shorten(s.scene.name(i), 20 - row.depth.min(5) * 2);
+            self.tree_item(row, label, visible[i], chosen.contains(&i))?;
         }
         if page > 0 {
             self.button(tree, "Previous", false, |p| {
@@ -469,28 +493,12 @@ impl Panel {
                 p.nodes()
             })?;
         }
-        if (page + 1) * 7 < count {
+        if (page + 1) * PAGE < count {
             self.button(tree, "Next", false, |p| {
                 p.page.set(p.page.get() + 1);
                 p.nodes()
             })?;
         }
-        self.button(
-            tree,
-            if s.scene.object(s.selected).visible {
-                "Hide selected"
-            } else {
-                "Show selected"
-            },
-            true,
-            |p| {
-                let visible = {
-                    let s = p.studio.borrow();
-                    !s.scene.object(s.selected).visible
-                };
-                p.batch_edit(tileink_runtime::editor::Batch::Visible(visible))
-            },
-        )?;
         for warning in s.model.warnings.iter().take(1) {
             self.caption(tree, State::new(warning.clone()))?;
         }

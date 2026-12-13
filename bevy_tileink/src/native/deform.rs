@@ -27,21 +27,29 @@ impl Rigs<'_, '_> {
                 .map(|w| w.weights().to_vec())
                 .unwrap_or_default(),
         };
-        let mut joints = vec![];
+        let mut pose = Pose {
+            weights,
+            ..Pose::default()
+        };
         if let Ok(skin) = self.skins.get(e) {
             let bind = self.inverse.get(&skin.inverse_bindposes)?;
             if skin.joints.len() != bind.len() || bind.is_empty() {
                 return None;
             }
-            let inv = self.globals.get(e).ok()?.to_matrix().inverse();
-            for (joint, offset) in skin.joints.iter().zip(bind.iter()) {
-                let matrix = inv * self.globals.get(*joint).ok()?.to_matrix() * *offset;
-                if !matrix.is_finite() {
+            pose.inverse_mesh = self.globals.get(e).ok()?.to_matrix().inverse();
+            if !pose.inverse_mesh.is_finite() || bind.iter().any(|m| !m.is_finite()) {
+                return None;
+            }
+            pose.inverse_bind.extend_from_slice(bind);
+            pose.joints.reserve(bind.len());
+            for joint in &skin.joints {
+                let world = self.globals.get(*joint).ok()?.to_matrix();
+                if !world.is_finite() {
                     return None;
                 }
-                joints.push(matrix);
+                pose.joints.push(world);
             }
         }
-        Some(Pose { weights, joints })
+        Some(pose)
     }
 }

@@ -29,13 +29,13 @@ struct Project {
 }
 pub struct Loaded {
     started: std::time::Instant,
-    catalog: super::Components,
-    imports: Vec<super::Mount>,
-    model: SharedModel,
+    pub(super) catalog: super::Components,
+    pub(super) imports: Vec<super::Mount>,
+    pub(super) model: SharedModel,
     path: Option<PathBuf>,
-    source: Option<PathBuf>,
-    blank: bool,
-    snapshot: Option<Snapshot>,
+    pub(super) source: Option<PathBuf>,
+    pub(super) blank: bool,
+    pub(super) snapshot: Option<Snapshot>,
     environment: Option<EnvironmentMap>,
 }
 fn is_project(path: &Path) -> bool {
@@ -43,6 +43,24 @@ fn is_project(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("tkscene"))
 }
 impl Snapshot {
+    // A cell is lazy and may be offline when saving. Rebase paths without
+    // requiring the file to exist, including pristine prefab override bases.
+    fn map_cells(&mut self, map: impl Fn(&Path) -> PathBuf) -> Result<()> {
+        use bevy_reflect::TypePath;
+        let key = super::partition::WorldCell::type_path();
+        for n in self
+            .nodes
+            .iter_mut()
+            .chain(self.prefabs.iter_mut().flat_map(|l| &mut l.base))
+        {
+            if let Some(path) = n.components.get_mut(key).and_then(|v| v.get_mut("scene"))
+                && let Some(s) = path.as_str().filter(|s| !s.is_empty())
+            {
+                *path = serde_json::to_value(map(Path::new(s)))?;
+            }
+        }
+        Ok(())
+    }
     fn validate(&self, model: &Model, catalog: &super::Components) -> Result<()> {
         scene::validate(&self.nodes, model)?;
         super::prefab::validate_links(&self.prefabs, &self.nodes)?;
@@ -78,6 +96,12 @@ impl Snapshot {
             view.validate()?;
         }
         let s = self.settings;
+        ensure!(
+            (0. ..=1.).contains(&s.baked_diffuse)
+                && (0. ..=1.).contains(&s.probe_reflections)
+                && self.baked.as_ref().is_none_or(|b| b.view(s).valid()),
+            "invalid baked lighting"
+        );
         ensure!(
             (0.5..=1.5).contains(&s.scale)
                 && (0.01..=3.).contains(&s.exposure)
@@ -175,6 +199,7 @@ impl Loaded {
         for link in &mut project.scene.prefabs {
             link.file = root.join(&link.file).canonicalize()?;
         }
+        project.scene.map_cells(|p| root.join(p))?;
         project.scene.validate(&model, &catalog)?;
         let environment = if let Some(file) = &mut project.scene.panorama {
             *file = root.join(&*file);
@@ -252,6 +277,11 @@ impl Studio {
         };
         let mut scene = self.snapshot();
         scene.validate(&self.model, self.scene.catalog())?;
+        let prior = self.path.as_deref().and_then(Path::parent).unwrap_or(&root);
+        scene.map_cells(|p| {
+            let absolute = prior.join(p);
+            pathdiff::diff_paths(&absolute, &root).unwrap_or(absolute)
+        })?;
         for link in &mut scene.prefabs {
             link.file = relative(&link.file)?;
         }

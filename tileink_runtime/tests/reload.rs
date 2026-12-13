@@ -190,3 +190,70 @@ fn stale_and_incompatible_changes_are_atomic_and_play_keeps_time() -> anyhow::Re
     assert_eq!(s.asset_count(), 2);
     Ok(())
 }
+#[test]
+fn detached_mesh_survives_sidecar_count_changes_in_both_directions() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("triangle.gltf");
+    let data = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.];
+    fs::write(
+        dir.path().join("tri.bin"),
+        data.into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )?;
+    let save = |uri: &str| {
+        fs::write(&file,serde_json::json!({
+       "asset":{"version":"2.0"},"buffers":[{"uri":uri,"byteLength":36}],
+       "bufferViews":[{"buffer":0,"byteLength":36}],
+       "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+       "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+       "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
+    }).to_string())
+    };
+    save("tri.bin")?;
+    let mut s = Loaded::open(&file)?.activate();
+    let sidecars = s.model.dependencies.clone();
+    assert!(!sidecars.is_empty());
+    s.create(tileink_runtime::editor::Kind::Cube, None)?;
+    assert!(s.undo());
+    for uri in [
+        "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+        "tri.bin",
+    ] {
+        save(uri)?;
+        s.apply_reload(s.sources().decode(true, false)?)?;
+        let expected = s.model.dependencies.clone();
+        assert_eq!(expected == sidecars, uri == "tri.bin");
+        assert!(s.redo() && s.undo());
+        assert_eq!(s.model.dependencies, expected);
+    }
+    Ok(())
+}
+#[test]
+fn removing_a_mesh_cannot_orphan_material_overrides_in_history() -> anyhow::Result<()> {
+    use tileink_runtime::editor::Batch;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("shared.gltf");
+    let save = |mesh: bool| {
+        fs::write(&file,serde_json::json!({
+       "asset":{"version":"2.0"},
+       "buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA","byteLength":36}],
+       "bufferViews":[{"buffer":0,"byteLength":36}],
+       "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+       "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+       "nodes":[if mesh{serde_json::json!({"name":"A","mesh":0})}else{serde_json::json!({"name":"A"})},{"name":"B","mesh":0}],
+       "scenes":[{"nodes":[0,1]}],"scene":0
+    }).to_string())
+    };
+    save(true)?;
+    let mut s = Loaded::open(&file)?.activate();
+    s.batch(&[0], Batch::Material(Some(0)))?;
+    save(false)?;
+    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.undo());
+    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.redo());
+    s.batch(&[0], Batch::Material(None))?;
+    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    Ok(())
+}

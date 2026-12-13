@@ -14,18 +14,21 @@ use gfx_ui::{
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, rc::Rc};
-const WIDTHS: [f32; 2] = [240., 348.];
+const MIN_WIDTH: [f32; 3] = [226., 324., 288.];
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum Dock {
     Left,
     Right,
+    Bottom,
     Float(f32, f32),
 }
 
 #[test]
 fn soft_shadows_follow_floating_panels_only() {
     let ws = Workspace::default();
-    ws.layout.set(Layout([Dock::Float(0.4, 0.3), Dock::Right]));
+    let mut layout = Layout::default();
+    layout.place(0, Dock::Float(0.4, 0.3));
+    ws.layout.set(layout);
     ws.apply();
     let layers = ws.panes[0].shadow.get_ref();
     assert!(layers.iter().filter(|s| s.shadow.std_dev > 0.).count() >= 2);
@@ -37,16 +40,22 @@ fn soft_shadows_follow_floating_panels_only() {
     assert!(ws.panes[0].shadow.get_ref().is_empty());
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Layout([Dock; 2]);
+struct Layout([Dock; 3], [f32; 3], [f32; 3]);
 impl Default for Layout {
     fn default() -> Self {
-        Self([Dock::Left, Dock::Right])
+        Self(
+            [Dock::Left, Dock::Right, Dock::Bottom],
+            [252., 348., 408.],
+            [520., 576., 192.],
+        )
     }
 }
 impl Layout {
     fn place(&mut self, i: usize, where_to: Dock) {
-        if !matches!(where_to, Dock::Float(..)) && self.0[1 - i] == where_to {
-            self.0.swap(i, 1 - i)
+        if !matches!(where_to, Dock::Float(..))
+            && let Some(other) = self.0.iter().position(|d| *d == where_to)
+        {
+            self.0.swap(i, other)
         }
         self.0[i] = where_to;
     }
@@ -55,11 +64,13 @@ impl Layout {
             Dock::Left
         } else if x > width - 90. {
             Dock::Right
+        } else if (height - 70. ..=height).contains(&y) {
+            Dock::Bottom
         } else {
-            let w = (width - WIDTHS[i]).max(1.);
-            let h = (height - 540.).max(1.);
+            let w = (width - self.1[i]).max(1.);
+            let h = (height - self.2[i]).max(1.);
             Dock::Float(
-                ((x - WIDTHS[i] * 0.5) / w).clamp(0., 1.),
+                ((x - self.1[i] * 0.5) / w).clamp(0., 1.),
                 ((y - 22.) / h).clamp(0., 1.),
             )
         };
@@ -78,8 +89,28 @@ impl Layout {
     fn load() -> Option<Self> {
         let path = Preferences::path()?.with_file_name("workspace.json");
         let l: Self = serde_json::from_reader(std::fs::File::open(path).ok()?).ok()?;
-        if l.0[0]==l.0[1]||l.0.iter().any(|v|matches!(v,Dock::Float(x,y) if !(0.0..=1.).contains(x)||!(0.0..=1.).contains(y))){return None}
-        Some(l)
+        l.valid().then_some(l)
+    }
+    fn valid(&self) -> bool {
+        self.0.iter().enumerate().all(|(i, d)| {
+            (MIN_WIDTH[i]..=900.).contains(&self.1[i])
+                && (144. ..=1200.).contains(&self.2[i])
+                && match d {
+                    Dock::Float(x, y) => (0. ..=1.).contains(x) && (0. ..=1.).contains(y),
+                    _ => !self.0[..i].contains(d),
+                }
+        })
+    }
+    fn resize(&mut self, i: usize, dx: f32, dy: f32) {
+        let dock = self.0[i];
+        if dock != Dock::Bottom {
+            self.1[i] =
+                (self.1[i] + if dock == Dock::Right { -dx } else { dx }).clamp(MIN_WIDTH[i], 900.);
+        }
+        if matches!(dock, Dock::Float(..) | Dock::Bottom) {
+            self.2[i] =
+                (self.2[i] + if dock == Dock::Bottom { -dy } else { dy }).clamp(144., 1200.);
+        }
     }
 }
 // A fine edge, contact penumbra and wider ambient falloff keep dark
@@ -107,6 +138,10 @@ struct BoxState {
     right: StateCell<Length>,
     top: StateCell<Length>,
     bottom: StateCell<Length>,
+    grip_x: StateCell<Length>,
+    grip_y: StateCell<Length>,
+    grip_top: StateCell<Length>,
+    grip_right: StateCell<Length>,
 }
 impl Default for BoxState {
     fn default() -> Self {
@@ -116,13 +151,17 @@ impl Default for BoxState {
             right: StateCell::new(auto()),
             top: StateCell::new(auto()),
             bottom: StateCell::new(auto()),
+            grip_x: StateCell::new(auto()),
+            grip_y: StateCell::new(auto()),
+            grip_top: StateCell::new(auto()),
+            grip_right: StateCell::new(auto()),
         }
     }
 }
 pub struct Workspace {
     layout: Cell<Layout>,
-    panes: [BoxState; 2],
-    margins: [StateCell<Length>; 2],
+    panes: [BoxState; 3],
+    margins: [StateCell<Length>; 3],
     size: Cell<(f32, f32)>,
     editing: Cell<bool>,
 }
@@ -139,35 +178,56 @@ impl Default for Workspace {
 }
 impl Workspace {
     fn apply(&self) {
-        let mut space = [0.; 2];
         let (w, h) = self.size.get();
-        for (i, dock) in self.layout.get().0.into_iter().enumerate() {
+        let layout = self.layout.get();
+        let mut space = [0.; 3];
+        let limit = (w * 0.34).max(1.);
+        for (i, dock) in layout.0.iter().enumerate() {
+            match dock {
+                Dock::Left => space[0] = layout.1[i].min(limit) + 1.,
+                Dock::Right => space[1] = layout.1[i].min(limit) + 1.,
+                Dock::Bottom => space[2] = layout.2[i].min(h * 0.5) + 1.,
+                _ => {}
+            }
+        }
+        for (i, dock) in layout.0.into_iter().enumerate() {
             let b = &self.panes[i];
             let (left, right, top, bottom) = match dock {
-                Dock::Left => {
-                    space[0] = WIDTHS[i] + 1.;
-                    (Length::length(0.), auto(), 0., 0.)
-                }
-                Dock::Right => {
-                    space[1] = WIDTHS[i] + 1.;
-                    (auto(), Length::length(0.), 0., 0.)
-                }
+                Dock::Left => (0., w - space[0] + 1., 0., 0.),
+                Dock::Right => (w - space[1] + 1., 0., 0., 0.),
+                Dock::Bottom => (space[0], space[1], h - space[2] + 1., 0.),
                 Dock::Float(x, y) => {
-                    let free = (h - 540.).max(0.);
-                    (
-                        Length::length(x * (w - WIDTHS[i]).max(0.)),
-                        auto(),
-                        y * free,
-                        (1. - y) * free,
-                    )
+                    let free_x = (w - layout.1[i]).max(0.);
+                    let free_y = (h - layout.2[i]).max(0.);
+                    (free_x * x, free_x * (1. - x), free_y * y, free_y * (1. - y))
                 }
             };
             let floating = matches!(dock, Dock::Float(..));
             if floating == b.shadow.get_ref().is_empty() {
                 b.shadow.set(if floating { elevation() } else { vec![] });
             }
-            b.left.set(left);
-            b.right.set(right);
+            b.left.set(Length::length(left));
+            b.right.set(Length::length(right));
+            b.grip_x.set(if dock == Dock::Right {
+                Length::length(3.)
+            } else {
+                auto()
+            });
+            b.grip_right.set(if dock == Dock::Right {
+                auto()
+            } else {
+                Length::length(3.)
+            });
+            b.grip_top.set(if dock == Dock::Bottom {
+                Length::length(3.)
+            } else {
+                auto()
+            });
+            b.grip_y.set(if dock == Dock::Bottom {
+                auto()
+            } else {
+                Length::length(3.)
+            });
             b.top.set(Length::length(top));
             b.bottom.set(Length::length(bottom));
         }
@@ -193,7 +253,7 @@ impl Workspace {
         ctx: &mut BuildContext,
         body: &mut Rect,
         stage: &mut Rect,
-        panes: [(&mut Rect, &mut Text); 2],
+        panes: [(&mut Rect, &mut Text, &mut Rect); 3],
     ) {
         let area = body.id();
         let state = self.clone();
@@ -206,19 +266,57 @@ impl Workspace {
         });
         stage
             .margin_left(&self.margins[0])
-            .margin_right(&self.margins[1]);
-        for (i, (pane, handle)) in panes.into_iter().enumerate() {
+            .margin_right(&self.margins[1])
+            .margin_bottom(&self.margins[2]);
+        for (i, (pane, handle, grip)) in panes.into_iter().enumerate() {
             let b = &self.panes[i];
             pane.shadows(&b.shadow)
                 .position(absolute())
-                .width(px(WIDTHS[i]))
                 .inset_left(&b.left)
                 .inset_right(&b.right)
                 .inset_top(&b.top)
                 .inset_bottom(&b.bottom);
+            grip.position(absolute())
+                .inset_left(&b.grip_x)
+                .inset_right(&b.grip_right)
+                .inset_bottom(&b.grip_y)
+                .inset_top(&b.grip_top)
+                .width(px(13.))
+                .height(px(7.))
+                .color(gfx_ui::Color::rgb(75, 84, 100))
+                .automation_id(format!("Resize panel {i}"));
+            self.resize(ctx, grip, i);
             self.drag(ctx, area, handle, i);
         }
         self.apply();
+    }
+    fn resize(self: &Rc<Self>, ctx: &mut BuildContext, grip: &mut Rect, i: usize) {
+        let initial = Rc::new(Cell::new((self.layout.get(), 0., 0.)));
+        let saved = initial.clone();
+        let state = self.clone();
+        grip.on_drag_started(ctx, move |e| {
+            saved.set((state.layout.get(), e.event.start_x, e.event.start_y));
+            Ok(())
+        });
+        let start = initial.clone();
+        let state = self.clone();
+        grip.on_drag(ctx, move |e| {
+            let (mut layout, x, y) = start.get();
+            layout.resize(i, e.event.x - x, e.event.y - y);
+            state.layout.set(layout);
+            state.apply();
+            Ok(())
+        });
+        let state = self.clone();
+        grip.on_drag_ended(ctx, move |e| {
+            if e.event.cancelled {
+                state.layout.set(initial.get().0);
+                state.apply();
+            } else {
+                state.layout.get().save()?;
+            }
+            Ok(())
+        });
     }
     fn drag(self: &Rc<Self>, ctx: &mut BuildContext, area: ElementId, handle: &mut Text, i: usize) {
         let state = self.clone();
@@ -256,7 +354,7 @@ impl Workspace {
 fn dock_swap_float_and_persist() {
     let mut l = Layout::default();
     l.drop_at(0, 1170., 0., 1200., 720.);
-    assert_eq!(l.0, [Dock::Right, Dock::Left]);
+    assert_eq!(l.0, [Dock::Right, Dock::Left, Dock::Bottom]);
     l.drop_at(1, 600., 860., 1200., 720.);
     assert!(matches!(l.0[1], Dock::Float(_, 1.)));
     let restored: Layout = serde_json::from_slice(&serde_json::to_vec(&l).unwrap()).unwrap();
@@ -264,4 +362,19 @@ fn dock_swap_float_and_persist() {
     l.drop_at(1, 1190., 100., 1200., 720.);
     assert_eq!(l.0[1], Dock::Right);
     assert!(matches!(l.0[0], Dock::Float(..)));
+}
+#[test]
+fn bottom_dock_swaps_and_all_sizes_are_validated() {
+    let mut l = Layout::default();
+    l.drop_at(1, 512., 710., 1280., 720.);
+    assert_eq!(l.0, [Dock::Left, Dock::Bottom, Dock::Right]);
+    l.resize(1, 100., 1000.);
+    assert_eq!(l.2[1], 144.);
+    l.resize(2, -120., 0.);
+    assert_eq!(l.1[2], 528.);
+    assert!(l.valid());
+    l.0[1] = Dock::Right;
+    assert!(!l.valid());
+    l.0[1] = Dock::Float(f32::NAN, 0.);
+    assert!(!l.valid());
 }

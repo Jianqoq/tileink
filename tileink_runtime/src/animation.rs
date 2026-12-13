@@ -16,20 +16,40 @@ struct Playlist {
     current: usize,
 }
 pub(crate) fn bind(scene: &mut Scene, model: &Model) {
+    let actors: Vec<_> = (0..scene.len())
+        .map(|i| (scene.placement(i), scene.object(i).source, scene.entity(i)))
+        .collect();
+    let (assets, _) = bind_set(scene.app.world_mut(), model, &actors, false);
+    scene.app.insert_resource(assets);
+}
+
+pub(crate) fn bind_cell(
+    world: &mut World,
+    model: &Model,
+    actors: &[(u32, usize, Entity)],
+) -> Vec<Entity> {
+    bind_set(world, model, actors, true).1
+}
+
+fn bind_set(
+    world: &mut World,
+    model: &Model,
+    actors: &[(u32, usize, Entity)],
+    streamed: bool,
+) -> (BoundRigs, Vec<Entity>) {
+    let mut players = Vec::new();
     let mut assets = BoundRigs::default();
     for (index, rig) in model.rigs.iter().enumerate() {
         let mut placements: std::collections::BTreeMap<u32, HashMap<usize, Entity>> =
             Default::default();
-        for i in 0..scene.len() {
-            let o = scene.object(i);
-            if (rig.offset..rig.offset + rig.data.nodes).contains(&o.source) {
+        for &(placement, source, id) in actors {
+            if (rig.offset..rig.offset + rig.data.nodes).contains(&source) {
                 placements
-                    .entry(scene.placement(i))
+                    .entry(placement)
                     .or_default()
-                    .insert(o.source - rig.offset, scene.entity(i));
+                    .insert(source - rig.offset, id);
             }
         }
-        let world = scene.app.world_mut();
         let mut clips = vec![];
         for clip in &rig.data.clips {
             clips.push(
@@ -81,12 +101,13 @@ pub(crate) fn bind(scene: &mut Scene, model: &Model) {
                     player,
                     AnimationGraphHandle(graph.clone()),
                     Playlist {
-                        rig: index,
+                        rig: if streamed { usize::MAX } else { index },
                         nodes: nodes.clone(),
                         current: 0,
                     },
                 ))
                 .id();
+            players.push(id);
             for n in placement.keys() {
                 if let Some(e) = get(n) {
                     world
@@ -97,7 +118,7 @@ pub(crate) fn bind(scene: &mut Scene, model: &Model) {
         }
         assets.0.push(Bound { clips, inverse });
     }
-    scene.app.insert_resource(assets);
+    (assets, players)
 }
 struct Bound {
     clips: Vec<Handle<AnimationClip>>,

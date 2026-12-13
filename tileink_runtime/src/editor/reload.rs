@@ -23,12 +23,15 @@ pub struct Reload {
     panorama: Option<EnvironmentMap>,
 }
 impl Sources {
+    pub(crate) fn models(&self) -> impl Iterator<Item = &PathBuf> {
+        let mut paths = Vec::new();
+        for part in &self.imports {
+            part.file_paths(&mut paths);
+        }
+        self.base.iter().chain(paths)
+    }
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
-        self.base
-            .iter()
-            .chain(self.imports.iter().filter_map(super::Source::file))
-            .chain(&self.panorama)
-            .chain(&self.prefabs)
+        self.models().chain(&self.panorama).chain(&self.prefabs)
     }
     pub fn decode(&self, models: bool, sky: bool) -> Result<Reload> {
         let geometry = if models && (self.base.is_some() || !self.imports.is_empty()) {
@@ -153,6 +156,26 @@ impl Studio {
                     "changed resource offsets would invalidate redo"
                 );
             }
+            // A retained override can outlive a source mesh, even if only
+            // the undo history references it. Validate before GPU publication.
+            let keeps_mesh = |source: usize| {
+                model
+                    .nodes
+                    .get(source)
+                    .is_none_or(|n| !n.primitives.is_empty())
+            };
+            ensure!(
+                (0..self.scene.len()).all(|i| self.scene.material_override(i).is_none()
+                    || keeps_mesh(self.scene.object(i).source))
+                    && self
+                        .history
+                        .undo
+                        .iter()
+                        .chain(&self.history.redo)
+                        .flat_map(|e| &e.state.nodes)
+                        .all(|n| n.material.is_none() || keeps_mesh(n.source)),
+                "source removed a mesh with an assigned material"
+            );
             let available = model
                 .primitives
                 .iter()
@@ -177,9 +200,7 @@ impl Studio {
             for (i, mat) in model.materials.iter_mut().enumerate() {
                 let mut f = Factors::from(&self.model.materials[i]);
                 f.rebase(&self.defaults[i], &mut defaults[i]);
-                mat.color = f.color;
-                mat.roughness = f.roughness;
-                mat.metallic = f.metallic;
+                f.apply(mat);
             }
             plan = Some(if let Some(gpu) = &mut self.gpu {
                 gpu.refresh(&self.model, &model)

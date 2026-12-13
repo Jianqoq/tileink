@@ -59,6 +59,7 @@ impl Panel {
                     | "Undo"
                     | "Redo"
                     | "Split view"
+                    | "Profiler"
                     | "Set game camera"
                     | "Auto frame game"
             );
@@ -98,92 +99,6 @@ impl Panel {
                 .font_size(13.)
                 .family(FONT_FAMILY)
                 .line_height(30.);
-            Ok(())
-        })?;
-        Ok(())
-    }
-    pub fn tree_item(
-        &self,
-        index: usize,
-        label: String,
-        shown: bool,
-        active: bool,
-        depth: usize,
-    ) -> Result<()> {
-        let panel = self.clone();
-        self.tree.push_with::<Button, _>(move |btn, ctx| {
-            let on = panel.clone();
-            let symbol = if shown {
-                crate::chrome::icon(crate::chrome::CUBE)
-            } else {
-                crate::chrome::symbol("Show selected").unwrap()
-            };
-            btn.configure(
-                ctx,
-                &panel.theme,
-                ButtonProps {
-                    label: &label,
-                    leading_icon: Some(&symbol),
-                    size: ButtonSize::Sm,
-                    variant: if active {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    },
-                    ..Default::default()
-                },
-                ButtonEvents::new(move |e| {
-                    let mods =
-                        if let gfx_ui::interaction::component_event::ActivationSource::Pointer {
-                            modifiers,
-                            ..
-                        } = e.event.source
-                        {
-                            modifiers
-                        } else {
-                            Default::default()
-                        };
-                    on.choose(index, mods)
-                }),
-            )?;
-            panel
-                .tree_rows
-                .borrow_mut()
-                .push((btn.root.id(), Some(index)));
-            let drag = panel.clone();
-            btn.root.on_drag_ended(ctx, move |e| {
-                if e.event.cancelled || !drag.transport.editing.get_val() {
-                    return Ok(());
-                }
-                let rows = drag.tree_rows.borrow().clone();
-                for (target, parent) in rows {
-                    if parent == Some(index) {
-                        continue;
-                    }
-                    let Some((x, y)) = e.global_pos(target) else {
-                        continue;
-                    };
-                    let (w, h) = e.size(target)?;
-                    if (x..x + w).contains(&e.event.x) && (y..y + h).contains(&e.event.y) {
-                        let result = drag.studio.borrow_mut().reparent(index, parent);
-                        if let Err(err) = result {
-                            drag.status.set(err.to_string());
-                            return Ok(());
-                        }
-                        return drag.rebuild();
-                    }
-                }
-                Ok(())
-            });
-            btn.surface
-                .justify_content(justify_flex_start())
-                .pad_left(px(10. + 12. * depth.min(4) as f32));
-            btn.height(px(if panel.settings.values.get().compact {
-                24.
-            } else {
-                30.
-            }))
-            .automation_id(label);
             Ok(())
         })?;
         Ok(())

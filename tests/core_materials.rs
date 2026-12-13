@@ -572,7 +572,7 @@ fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
         d.evaluate(
             &Pose {
                 weights: vec![w],
-                joints: vec![],
+                ..Pose::default()
             },
             stream,
         )?
@@ -676,5 +676,76 @@ fn reflections_hit_an_elevated_emitter_but_fade_on_a_rough_surface() -> Result<(
     }
     assert!(red[0] > 8 && red[1] == 0, "reflected footprint {red:?}");
     r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn custom_fragment_program_computes_both_checker_values_with_fanout() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let geometry = LodChain::new(&mesh);
+    let material = Material {
+        workflow: Workflow::Unlit,
+        shader: Some(std::sync::Arc::new(
+            "a=checker(mul(uv,6));color=mix(rgb(0,0,1),rgb(1,0,0),a);rough=a".parse()?,
+        )),
+        ..Default::default()
+    };
+    let image = r.render(
+        &[material],
+        &[pbr::Instance {
+            geometry: &geometry,
+            material: 0,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+        }],
+        0.,
+    )?;
+    let mut colors = [0usize; 2];
+    for y in 21..44 {
+        for x in 21..44 {
+            match image[y * 65 + x].to_le_bytes() {
+                [255, 0, 0, 255] => colors[0] += 1,
+                [0, 0, 255, 255] => colors[1] += 1,
+                v => panic!("unexpected unlit result {v:?}"),
+            }
+        }
+    }
+    assert!(colors.iter().all(|&n| n > 120));
+    r.ctx.check_validation()?;
+    Ok(())
+}
+#[test]
+fn horizon_occlusion_cannot_dim_an_emissive_receiver() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let patch = |motion_id, scale, z| pbr::Instance {
+        motion_id,
+        geometry: &chain,
+        material: 0,
+        model: Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::splat(scale)),
+    };
+    let objects = [patch(1, 0.4, 0.), patch(2, 3., -0.35)];
+    let mats = [Material {
+        color: [0., 0., 0., 1.],
+        metallic: 1.,
+        roughness: 0.,
+        emissive: [0.4, 0.4, 0.4],
+        ..Default::default()
+    }];
+    let reference = r.render(&mats, &objects, 0.)?;
+    r.renderer.set_effects(pbr::Effects {
+        gtao: 1.,
+        ..Default::default()
+    })?;
+    let result = r.render(&mats, &objects, 0.)?;
+    let difference = result
+        .iter()
+        .zip(&reference)
+        .map(|(a, b)| a.to_le_bytes()[0].abs_diff(b.to_le_bytes()[0]))
+        .max()
+        .unwrap();
+    assert!(difference <= 1, "GTAO modulated emission by {difference}");
     Ok(())
 }

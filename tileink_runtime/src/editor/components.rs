@@ -48,6 +48,8 @@ impl Components {
             .expect("physics schema");
         c.register::<crate::timeline::Animator>()
             .expect("animation schema");
+        c.register::<super::partition::WorldCell>()
+            .expect("world cell schema");
         c.register::<Annotation>().expect("annotation schema");
         c.register::<crate::game::Spin>().expect("motion schema");
         c.register::<bevy_tileink::native::Lens>()
@@ -138,6 +140,12 @@ impl Components {
                         (1.0..179.).contains(&l.fov_degrees) && l.near > 0. && l.far > l.near,
                         "invalid camera lens"
                     );
+                }
+                if let Some(cell) = concrete
+                    .as_any()
+                    .downcast_ref::<super::partition::WorldCell>()
+                {
+                    ensure!(cell.valid(), "invalid world partition bounds or distances");
                 }
                 if let Some(body) = concrete
                     .as_any()

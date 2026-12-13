@@ -10,7 +10,7 @@ float3 p = BIND(index*5u).xyz;
 float3 n = BIND(index*5u+1u).xyz;
 float4 t = BIND(index*5u+2u);
 for (uint k=0;k<targets;k++) {
-    float weight = POSE(1u+bones*4u+k).x;
+    float weight = POSE(1u+k).x;
     if (weight == 0.0f) continue;
     uint offset = count*5u+(k*count+index)*3u;
     p += BIND(offset).xyz * weight;
@@ -23,11 +23,11 @@ if (bones>0u) {
     float3 x=float3(0,0,0),y=x,z=x,o=x;
     for(uint j=0;j<4u;j++) {
         if (weights[j]==0.0f) continue;
-        uint a=1u+4u*ids[j];
-        x+=POSE(a).xyz*weights[j];
-        y+=POSE(a+1u).xyz*weights[j];
-        z+=POSE(a+2u).xyz*weights[j];
-        o+=POSE(a+3u).xyz*weights[j];
+        uint a=4u*(uint(header.w)+ids[j]);
+        x+=PALETTE(a).xyz*weights[j];
+        y+=PALETTE(a+1u).xyz*weights[j];
+        z+=PALETTE(a+2u).xyz*weights[j];
+        o+=PALETTE(a+3u).xyz*weights[j];
     }
     float total=dot(weights,float4(1,1,1,1));
     if(total>0.0f){

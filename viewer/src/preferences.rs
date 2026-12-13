@@ -102,7 +102,7 @@ impl Preferences {
         for (i, key) in self.keys.iter().enumerate() {
             ensure!(key.key.is_ascii_lowercase(), "Use a letter");
             ensure!(
-                !self.keys[..i].contains(key),
+                !self.keys[..i].contains(key) && (key.shift || !matches!(key.key, 'a' | 'd')),
                 "Shortcut is already assigned"
             );
         }
@@ -129,6 +129,12 @@ fn settings_roundtrip_and_invalid_updates_preserve_last_profile() -> Result<()> 
     s.save(&path)?;
     assert_eq!(Preferences::load(&path)?, s);
     let mut bad = s;
+    for key in ['a', 'd'] {
+        bad.keys[2] = Binding { key, shift: false };
+        assert!(bad.validate().is_err());
+        bad.keys[2].shift = true;
+        assert!(bad.validate().is_ok());
+    }
     bad.keys[2] = bad.keys[3];
     assert!(bad.save(&path).is_err());
     bad = s;

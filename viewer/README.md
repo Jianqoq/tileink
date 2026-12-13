@@ -34,7 +34,7 @@ cargo run --release --manifest-path MyGame/Cargo.toml --features desktop --bin g
 
 ## Asset browser and hot reload
 
-Inside a project, **Project assets → Files** lists models and HDR environments under the asset directory, including subfolders. Click a file or drag it onto Scene. Use **In scene** to select an instance or place another copy. Imports from outside the project keep their original paths.
+Inside a project, **Assets → Files** lists models and HDR environments under the asset directory, including subfolders. Click a file or drag it onto Scene. Use **In scene** to select an instance or place another copy. Imports from outside the project keep their original paths.
 
 Studio and the standalone scene runner watch source folders with native file notifications. A 160 ms quiet period coalesces writes. Reload decodes a candidate on a worker and validates the original hierarchy and material layout before applying it. A broken file leaves the previous version active. With a compatible layout, authored transforms, material overrides, component values, selection, simulation time and undo history survive replacement. The current loader re-decodes the combined source set when geometry or related files change. Unchanged GPU meshes and the pipeline cache survive. A changed image rebuilds the shared texture atlas. HDR updates are separate.
 
@@ -45,6 +45,14 @@ Studio and the standalone scene runner watch source folders with native file not
 Start with the porcelain scene or choose **Open** to replace it with a model or a `.tkscene` file. **Save** and **Save as** write a versioned JSON document. It stores the entity hierarchy and IDs, selection, local transforms, visibility, shared material edits, variants, vertex color set, lighting and output settings. Camera navigation and the diagnostic shading mode are temporary. Undo history lasts for the current session. The dot in the title marks unsaved changes. Opening another scene or closing prompts to save changes.
 
 A version 2 document references the initial model or built-in sample plus an ordered list of imported models. Existing version 1 scenes open with an empty import list. The next save writes version 2. It can also reference an HDR panorama. Keep assets with the document when moving it. Paths use the project directory where possible. The editor checks the original node names, parent indices and material names on reopen. A changed layout requires reopening the source model. Saving replaces the scene file via a temporary file and leaves original model data untouched. Use `tileink_runtime::editor::Loaded` to read the same file in a game.
+
+## Additive scenes and world partition
+
+Choose **File → Import model…** and select a `.tkscene` file. A worker decodes its assets and document. The editor commits a new parent with editable descendants and remaps IDs, placements, materials, components and prefab links as one undoable operation. The main document keeps its own view, lighting and environment. Reopening it requires the referenced source assets, but the child scene document can be removed. Import twice for independent material tables. The library **+** clones the first remaining edited subtree and shares its materials. Import the scene again if no root remains.
+
+Create a prefab around complete child instances to nest them. The child files retain their own overrides. Cycles, partial overlaps, more than 32 levels or more than 400,000 expanded nodes are rejected. Keep nested files under project assets when exporting.
+
+Add **WorldCell** to an empty anchor and enter a scene path relative to the saved scene. Set positive world-space half extents, a preload distance and a release margin. Play streams leaf scenes around the camera. A game can insert `StreamOrigin` to follow the player instead. Contents follow the anchor transform. The runtime decodes at most two cells at once and publishes active meshes on the owner thread. Crossing boundaries can incur a combined model rebuild and GPU upload. Unloading discards transient cell state. Store persistent gameplay progress separately.
 
 ## Game preview
 
@@ -62,7 +70,7 @@ Changes across pages form one draft. **Save** is enabled only while values diffe
 
 ## Editing a scene
 
-Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, camera or point light. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag the hierarchy or inspector header to a side or float it within the window. **File → Reset layout** restores the default.
+Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, camera or point light. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag the Hierarchy, Assets or Inspector title to the left, right or bottom edge. Dropping on an occupied edge exchanges the two panels. Drop in the middle to float, drag a corner grip to resize. The layout is saved locally. Expand and collapse tree branches with the arrows. Right-click a row to focus, duplicate, change visibility or delete. **File → Reset layout** restores the default.
 
 **Add → Create prefab** saves a linked subtree. **Insert prefab** creates another instance. **Apply to prefab** publishes values to instances with the same structure. Locally overridden fields survive refresh. Save prefabs in the project asset folder for export.
 
@@ -123,6 +131,18 @@ fn open_game_scene(path: &std::path::Path) -> anyhow::Result<()> {
 
 Use data types with a JSON-compatible Bevy reflection representation and a stable type path. The loader rejects unavailable types and invalid values before replacing the scene. Type registration happens at compile time. Runtime entity handles, game systems, arbitrary plugins and binary component layouts are outside this document format.
 
+## Material graph
+
+Select a mesh, open **Material** and start with **Checker**, **Bands** or **New graph**. The shelf shows node dependencies and four output sockets. Drag a node onto an output, or onto the upper, middle or lower part of an operation to change an input. The Inspector also lists every available connection. **Add node** creates a multiply operation fed by the selection. Choose another operation to change its type. Constant nodes have a color picker and separate linear values for HDR and non-color data. The selected material is shared by its users. Undo, save, reload, Play and a standalone game all consume the same graph.
+
+The **Shader source** field accepts a bounded fragment expression language. Press Enter to compile. For example, `mask=checker(mul(uv,8));color=mix(base,rgb(1,0.2,0.04),mask);rough=mask`. Scalar literals are broadcast to RGB. Inputs are `base` (including maps and vertex color), `uv` (UV0), `world` and `normal`. Functions include `add sub mul div dot mix sin fract checker abs saturate x y z smoothstep`. Division by zero yields zero. Each assignment has a unique name. Outputs are `color metal rough emission`. Missing channels retain their original PBR values. Metalness applies to the metallic workflow, emission to lit materials. This language has no loops or external resource access. Up to 24 instructions run in the fragment pass. Source is saved in canonical form with numbered registers. Invalid programs never replace the last valid material.
+
+## Profiler
+
+Use the waveform button next to Split view. Select Scene or Game and click a column in the history strip to inspect one of the last 120 completed frames. Freeze holds the capture while simulation continues. Live resumes sampling. Next passes cycles through groups of six. Blue spans show CPU recording offsets and teal spans show cumulative GPU submission durations, each on its own clock. The chart excludes queue idle gaps. A dash indicates missing timestamps. Post effects and AA each report one aggregate submission. Draws count indexed commands including zero-instance indirect draws. Targets are logical viewport attachments. Heap is a process-wide driver sample when the frame is collected. See the [measurement protocol and limitations](../docs/native/audits/studio-production.md).
+
+Scene effects and Game effects have separate Inspector controls and saved values. The Game view uses its own settings in Play. Set LOD error to zero for full-rate pose updates at every distance.
+
 ## Controls
 
 - Drag the title area around the filename to move the window. Double-click uses native maximize and restore behavior. The buttons request minimize, maximize or restore, and close.
@@ -167,7 +187,7 @@ The PBR pass resolves linear HDR color, including transparent layers. Optional n
 
 | Control | Calculation and limits |
 | --- | --- |
-| GTAO radius | World-space horizon search with cosine integration. It attenuates resolved color, including direct light. Reduce the separate contact radius if both darken the same creases. |
+| GTAO radius | Six screen-space slices with cosine integration attenuate ambient illumination, preserving direct lighting and emission. A positive radius replaces the cheaper contact approximation. Off-screen geometry is unavailable. |
 | SSR | Trace the visible depth buffer and refine hits by bisection. Grazing angle and smoothness increase the contribution. Misses retain the original shading. Occluded and off-screen surfaces are unavailable. |
 | Bloom | Two 21-tap Gaussian passes spread highlights above exposed white. Gain controls the strength. |
 | Defocus and focus depth | 24 disk samples with radius proportional to relative focus error, capped at 32 px. A depth test reduces near-edge bleeding. A single visible layer cannot reveal hidden detail. |
@@ -175,6 +195,14 @@ The PBR pass resolves linear HDR color, including transparent layers. Optional n
 | Fog density | Twelve steps of single scattering in exponential height fog along the ray to opaque depth. Uses the main light without shadowed shafts. Empty pixels and Canvas sky are unaffected. |
 
 Use `--smoke --effects-test` to exercise every strength slider in a real window. The GPU tests in [core_materials](../tests/core_materials.rs) check motion including depth changes, history resets, occlusion, reflection hits, focus, transparency and static output.
+
+## Baked lighting
+
+In **Render → Lighting**, enable **Local shadows** for point and spot lights, including the optional fill. Six faces per local light share the directional atlas. Increasing the number of lights or cascades reduces the resolution per tile. Switching shadows off also disables local shadows.
+
+**Bake lighting** captures a 4 × 4 × 4 grid on a worker. The CPU builds a triangle BVH and traces 384 directions per probe, including visibility rays toward the primary and additional lights. Each probe stores an 8 × 8 radiance map per face and six cosine-integrated diffuse lobes. The shader interpolates probes in space, corrects reflections against the capture box and keeps the sky for missing samples. **Baked diffuse** and **Probe specular** independently control the two contributions. **Clear bake**, undo, save and game preview use the same field. A result arriving after a document edit is discarded.
+
+This is a low-resolution, one-bounce capture of visible static geometry with constant material factors. It omits texture detail, custom fragment programs, transmission, blended surfaces and animated deformation. Thin walls may leak light. Rebake after changing geometry, materials or lights. The worker accepts up to four million triangles and the runtime accepts two to eight probes per axis within the material table budget. Use `--smoke --bake-test` to exercise the controls.
 
 ## Verification
 

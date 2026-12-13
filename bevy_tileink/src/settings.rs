@@ -3,7 +3,7 @@ use tileink::scene3d::{DebugView, Msaa, pbr::Effects};
 // Keep the native renderer independent of Bevy document serialization.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(remote = "Effects")]
-struct SavedEffects {
+pub struct SavedEffects {
     gtao: f32,
     reflections: f32,
     bloom: f32,
@@ -107,6 +107,12 @@ pub struct Settings {
     pub intensity: f32,
     pub shadows: bool,
     pub cascades: bool,
+    #[serde(default)]
+    pub local_shadows: bool,
+    #[serde(default = "unity")]
+    pub baked_diffuse: f32,
+    #[serde(default = "unity")]
+    pub probe_reflections: f32,
     pub fill: f32,
     pub scale: f32,
     #[serde(skip)]
@@ -115,6 +121,40 @@ pub struct Settings {
     pub contact: f32,
     #[serde(default, with = "SavedEffects")]
     pub effects: Effects,
+}
+impl Settings {
+    /// Give live views and static captures the same light order and budget.
+    pub fn additional_lights(
+        &self,
+        bounds: (glam::Vec3, f32),
+        fixed: &[tileink::scene3d::pbr::Light],
+        extracted: &[tileink::scene3d::pbr::Light],
+    ) -> Vec<tileink::scene3d::pbr::Light> {
+        use glam::Vec3;
+        use tileink::scene3d::pbr;
+        let mut lights = fixed.to_vec();
+        if self.fill > 0. {
+            let center = bounds.0;
+            let r = bounds.1;
+            lights.push(pbr::Light::Point {
+                position: center + Vec3::new(-1.6, 0.7, 1.) * r,
+                intensity: Vec3::new(0.55, 0.7, 1.) * self.fill * r * r,
+                range: 5. * r,
+            });
+            lights.push(pbr::Light::Directional {
+                toward: Vec3::new(1., 0.5, -1.),
+                irradiance: Vec3::new(1., 0.75, 0.5) * self.fill * 0.5,
+            });
+        }
+        lights.extend(
+            extracted
+                .iter()
+                .copied()
+                .take(16usize.saturating_sub(lights.len())),
+        );
+        lights.truncate(16);
+        lights
+    }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -126,12 +166,37 @@ impl Default for Settings {
             intensity: 4.,
             shadows: true,
             cascades: false,
+            local_shadows: false,
+            baked_diffuse: 1.,
+            probe_reflections: 1.,
             fill: 0.,
             scale: 1.,
             debug: DebugView::Lit,
             lod: 0.,
             contact: 0.08,
             effects: Effects::default(),
+        }
+    }
+}
+fn unity() -> f32 {
+    1.
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Baked {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub side: u32,
+    pub texels: Vec<[f32; 4]>,
+}
+impl Baked {
+    pub fn view(&self, settings: Settings) -> tileink::scene3d::pbr::ProbeGrid<'_> {
+        tileink::scene3d::pbr::ProbeGrid {
+            min: self.min.into(),
+            max: self.max.into(),
+            side: self.side,
+            texels: &self.texels,
+            diffuse: settings.baked_diffuse,
+            reflections: settings.probe_reflections,
         }
     }
 }

@@ -95,12 +95,13 @@ impl Crowd {
         })
     }
     pub fn animate(&self, frame: usize) -> TestResult<Vec<NativeSubmission>> {
-        let mut passes = Vec::with_capacity(self.phases.len());
+        let mut poses = Vec::with_capacity(self.phases.len());
         let mut pose = Pose {
             joints: vec![Mat4::IDENTITY; 6],
             weights: vec![0.],
+            ..Pose::default()
         };
-        for (i, stream) in self.phases.iter().enumerate() {
+        for i in 0..self.phases.len() {
             let time =
                 frame as f32 * 0.12 + i as f32 * std::f32::consts::TAU / self.phases.len() as f32;
             let bob = Mat4::from_translation(Vec3::Y * (0.024 * time.sin().abs()));
@@ -119,9 +120,18 @@ impl Crowd {
                 swing(-0.11, delta),
             ]);
             pose.weights[0] = 0.5 + 0.5 * (time * 0.3).cos();
-            passes.push(self.deform.evaluate(&pose, stream)?);
+            poses.push(pose.clone());
         }
-        Ok(passes)
+        let jobs = poses
+            .iter()
+            .zip(&self.phases)
+            .map(|(pose, output)| deform::Binding {
+                deformer: &self.deform,
+                pose,
+                output,
+            })
+            .collect::<Vec<_>>();
+        Ok(vec![deform::evaluate_batch(&jobs)?])
     }
 }
 

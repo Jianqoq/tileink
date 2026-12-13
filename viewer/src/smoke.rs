@@ -25,6 +25,106 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let b = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
     let c = (b.x + b.width * 0.5, b.y + b.height * 0.5);
     ui.screenshot_full().await?.save(frame("start"))?;
+    if std::env::args_os().any(|a| a == "--graph-test") {
+        use gfx_ui::input::{Key, ModifiersState, NamedKey};
+        for item in ["Material", "Checker"] {
+            ui.find_by_id(item).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        ui.wait_for_id("Graph 06   mix").visible().await?;
+        ui.screenshot_full().await?.save(frame("nodes"))?;
+        let source = ui
+            .find_by_id("Graph 03   checker")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        let output = ui.find_by_id("Graph Metal").await?.snapshot().await?.bounds;
+        ui.drag(
+            (source.x + 25., source.y + 12.),
+            (output.x + 24., output.y + 12.),
+            12,
+        )
+        .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.wait_for_id("Input A").visible().await?;
+        ensure!(
+            ui.find_by_id("Input C").await.is_err(),
+            "drop on metal did not select the linked checker node"
+        );
+        ui.screenshot_full().await?.save(frame("wired"))?;
+        ui.find_by_id("Graph 05   rgb").await?.click().await?;
+        ui.wait_for_id("Node color").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("constant"))?;
+        let field = ui.find_by_id("Shader source").await?;
+        field.click().await?;
+        ui.set_modifiers(if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        })
+        .await?;
+        ui.press_key(Key::Character("a".into())).await?;
+        ui.set_modifiers(ModifiersState::empty()).await?;
+        ui.type_text("color=mul(abs(normal),rgb(1,0.3,0.6));metal=0.25")
+            .await?;
+        ui.press_key(Key::Named(NamedKey::Enter)).await?;
+        ui.wait_for_id("Graph 00   normal").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("shader"))?;
+        ui.find_by_id("Undo").await?.click().await?;
+        ui.wait_for_id("Graph 03   checker").visible().await?;
+        ui.find_by_id("Back to assets").await?.click().await?;
+        ui.wait_for_id("In scene").visible().await?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--profile-test") {
+        let mut before = String::new();
+        for name in ["Profiler", "Split view"] {
+            ui.find_by_id(name).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+            let counters = ui
+                .find_by_id("Profile counters")
+                .await?
+                .snapshot()
+                .await?
+                .name
+                .unwrap_or_default();
+            let width = counters.split_whitespace().next().unwrap_or_default();
+            ensure!(
+                !width.is_empty() && width != before,
+                "Stale capture after {name}: {counters}"
+            );
+            before = width.to_string();
+        }
+        ui.wait_for_id("Profile Game").visible().await?;
+        ui.screenshot_full().await?.save(frame("profiler"))?;
+        for name in ["Profile Game", "Play"] {
+            ui.find_by_id(name).await?.click().await?;
+        }
+        ui.wait_for_id("Pause").visible().await?;
+        ui.find_by_id("Freeze").await?.click().await?;
+        ui.find_by_id("Pause").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        let details = ui
+            .find_by_id("Pass labels")
+            .await?
+            .snapshot()
+            .await?
+            .name
+            .unwrap_or_default();
+        ensure!(
+            details.contains("Lighting") || details.contains("Opaque HDR"),
+            "Empty pass capture {details:?}"
+        );
+        ui.screenshot_full().await?.save(frame("profile-game"))?;
+        for name in ["Live", "Stop", "Profiler"] {
+            ui.find_by_id(name).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--play-test") {
         ui.find_by_id("Play").await?.click().await?;
         ui.wait_for_id("Pause").visible().await?;
@@ -129,6 +229,36 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.screenshot_full().await?.save(frame("physics"))?;
         return Ok(());
     }
+    if std::env::args_os().any(|a| a == "--bake-test") {
+        ui.find_by_id("Render").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        let rect = ui
+            .find_by_id("Fill and rim")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        ui.click(
+            (rect.x + rect.width * 0.68, rect.y + rect.height * 0.5),
+            gfx_ui::input::MouseButton::Left,
+        )
+        .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("punctual"))?;
+        ui.find_by_id("Local shadows    Off").await?.click().await?;
+        ui.wait_for_id("Local shadows    On").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("local"))?;
+        ui.find_by_id("Bake lighting").await?.click().await?;
+        ui.wait_for_id("Probe specular").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("baked"))?;
+        ui.find_by_id("Clear bake").await?.click().await?;
+        ui.wait_for_id("Bake lighting").visible().await?;
+        ui.find_by_id("Undo").await?.click().await?;
+        ui.wait_for_id("Baked diffuse").visible().await?;
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--effects-test") {
         ui.find_by_id("Render").await?.click().await?;
         ui.wait_for_id("GTAO radius").visible().await?;
@@ -161,6 +291,21 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.drag(c, (c.0 + 89., c.1 - 42.), 8).await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("fx-orbit"))?;
+        ui.find_by_id("Game effects").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ensure!(
+            ui.find_by_id("Bloom readout")
+                .await?
+                .snapshot()
+                .await?
+                .name
+                .as_deref()
+                == Some("0.00"),
+            "Scene bloom reached Game"
+        );
+        ui.find_by_id("Split view").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("fx-split"))?;
         return Ok(());
     }
     if std::env::args_os().any(|a| a == "--ui-test") {
@@ -263,7 +408,27 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.screenshot_full().await?.save(frame("sphere"))?;
         return Ok(());
     }
-    if std::env::args_os().any(|a| a == "--workspace-test") {
+    if std::env::args_os().any(|a| a == "--dock-test") {
+        let grip = ui
+            .find_by_id("Resize panel 2")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        ui.drag((grip.x + 5., grip.y + 3.), (grip.x + 5., grip.y - 61.), 12)
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        ensure!(
+            ui.find_by_id("viewport")
+                .await?
+                .snapshot()
+                .await?
+                .bounds
+                .height
+                < b.height - 30.,
+            "asset shelf did not resize"
+        );
+        ui.screenshot_full().await?.save(frame("shelf"))?;
         let drag = ui
             .find_by_id("hierarchy-drag")
             .await?
@@ -299,6 +464,28 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         let moved = ui.find_by_id("Cube").await?.snapshot().await?.bounds;
         ensure!(moved.y < child.y, "drop must reparent the new node");
         ui.screenshot_full().await?.save(frame("parented"))?;
+        ui.find_by_id("Collapse Porcelain").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ensure!(
+            ui.find_by_id("Cube").await.is_err(),
+            "child visible under collapsed parent"
+        );
+        ui.find_by_id("Expand Porcelain").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        let item = ui.find_by_id("Cube").await?.snapshot().await?.bounds;
+        ui.click(
+            (item.x + 28., item.y + 10.),
+            gfx_ui::input::MouseButton::Right,
+        )
+        .await?;
+        ui.wait_for_id("Object Duplicate").visible().await?;
+        ui.find_by_id("Object Duplicate").await?.hover().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("context"))?;
+        ui.find_by_id("Object Duplicate").await?.click().await?;
+        ui.wait_for_id("Cube copy").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("copied"))?;
         return Ok(());
     }
     settings::settings(&ui, &frame).await?;

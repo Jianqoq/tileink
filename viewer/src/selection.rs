@@ -34,11 +34,13 @@ impl Panel {
         let mut selected = self.selection.borrow().clone();
         if mods.contains(Mod::SHIFT) {
             let s = self.studio.borrow();
-            let first = s.selected;
-            selected = s
-                .search_entities(&self.query.borrow())
-                .into_iter()
-                .filter(|&i| i >= first.min(index) && i <= first.max(index))
+            let rows = self.visible_nodes(&s);
+            let at = |id| rows.iter().position(|r| r.index == id);
+            let last = at(index).unwrap_or(0);
+            let first = at(s.selected).unwrap_or(last);
+            selected = rows[first.min(last)..=first.max(last)]
+                .iter()
+                .map(|r| r.index)
                 .collect();
             selected.retain(|&i| i != index);
             selected.insert(0, index);
@@ -90,9 +92,6 @@ impl Panel {
         ] {
             let chord = if let Some(key) = key {
                 let binding = Binding { key, shift: false };
-                if self.settings.values.get().keys.contains(&binding) {
-                    continue;
-                }
                 binding.shortcut()
             } else {
                 Shortcut::new(Key::Named(NamedKey::Delete))
@@ -101,6 +100,9 @@ impl Panel {
             root.register_command(
                 ctx,
                 &Command::new(format!("studio.batch.{id}"), id, move |_| {
+                    if p.gesture.get().is_some() {
+                        return Ok(());
+                    }
                     if let Some(act) = action {
                         return p.batch_edit(act);
                     }

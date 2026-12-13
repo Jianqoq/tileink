@@ -63,10 +63,13 @@ impl Metal {
                         &include_str!("../../../shaders/surface.metal")
                             .replace(
                                 "/* BLOCKS */",
-                                if program == Program::Blocks {
-                                    "#define HAS_BLOCKS 1"
-                                } else {
-                                    ""
+                                match program {
+                                    Program::Blocks => {
+                                        "#define HAS_BLOCKS 1\n#define FIXED_MATERIAL 1"
+                                    }
+                                    Program::GraphBlocks => "#define HAS_BLOCKS 1",
+                                    Program::Surface => "#define FIXED_MATERIAL 1",
+                                    _ => "",
                                 },
                             )
                             .replace(

@@ -59,14 +59,14 @@ pub struct Gizmo {
     local: Projection,
     radii: Vec3,
     pose: Transform,
-    id: (bevy_ecs::world::WorldId, u32),
+    id: (bevy_ecs::world::WorldId, bevy_ecs::entity::Entity),
 }
 #[derive(Clone, Copy)]
 pub struct Gesture {
     pub axis: usize,
     tool: Tool,
     local: Projection,
-    id: (bevy_ecs::world::WorldId, u32),
+    id: (bevy_ecs::world::WorldId, bevy_ecs::entity::Entity),
     pose: Transform,
     start: Vec2,
     reference: Vec3,
@@ -150,7 +150,7 @@ impl Gizmo {
             radii,
             pose,
             tool,
-            id: (s.scene.world().id(), s.scene.object(i).id),
+            id: (s.scene.world().id(), s.scene.entity(i)),
         })
     }
     pub fn begin(&self, pointer: Vec2) -> Option<Gesture> {
@@ -186,7 +186,7 @@ impl Gizmo {
 }
 impl Gesture {
     pub fn preview(&self, s: &mut Studio, delta: Vec2) {
-        if (s.scene.world().id(), s.scene.object(s.selected).id) != self.id {
+        if (s.scene.world().id(), s.scene.entity(s.selected)) != self.id {
             return;
         }
         let Some(now) = constraint(self.local, self.tool, self.axis, self.start + delta) else {
@@ -214,10 +214,14 @@ impl Gesture {
     /// The transient drag does not disturb redo. On release, record exactly
     /// one before-image regardless of pointer frequency or time spent dragging.
     pub fn finish(self, s: &mut Studio, cancel: bool) {
-        let i = s.selected;
-        if (s.scene.world().id(), s.scene.object(i).id) != self.id {
+        // Resolve the original entity even if a selection command ran
+        // before pointer release. Never strand a preview outside history.
+        if self.id.0 != s.scene.world().id() {
             return;
         }
+        let Some(i) = s.scene.index_of(self.id.1) else {
+            return;
+        };
         let next = s.scene.pose(i);
         s.scene.set_pose(i, self.pose);
         if !cancel && next != self.pose {
