@@ -16,6 +16,9 @@ pub(super) enum Cue {
     Clear,
     Prism,
     Victory,
+    Dash,
+    Warn,
+    Note(f32),
 }
 impl Cue {
     fn voice(self) -> Voice {
@@ -26,9 +29,17 @@ impl Cue {
             Cue::Hurt => (165., -116., 0.4),
             Cue::Clear => (660., 500., 0.35),
             Cue::Prism => (988., 330., 0.24),
+            Cue::Dash => (115., 780., 0.16),
+            Cue::Warn => (780., -310., 0.30),
+            Cue::Note(freq) => (freq, 0., 0.65),
             Cue::Victory => (523., 1046., 1.),
         };
         Voice {
+            volume: if matches!(self, Self::Note(_)) {
+                0.17
+            } else {
+                1.
+            },
             pitch,
             sweep,
             length,
@@ -38,6 +49,7 @@ impl Cue {
 }
 #[derive(Default, Clone, Copy)]
 struct Voice {
+    volume: f32,
     pitch: f32,
     sweep: f32,
     length: f32,
@@ -53,7 +65,7 @@ impl Voice {
         let gain = (self.t * 180.).min(1.) * (1. - u).powi(2);
         self.t += dt;
         self.phase += (self.pitch + self.sweep * u) * dt * std::f32::consts::TAU;
-        gain * (self.phase.sin() + 0.22 * (2. * self.phase).sin()) * 0.16
+        gain * self.volume * (self.phase.sin() + 0.22 * (2. * self.phase).sin()) * 0.16
     }
 }
 fn stream<T: SizedSample + FromSample<f32>>(
@@ -103,7 +115,8 @@ fn open() -> anyhow::Result<Output> {
     Ok(Output { _stream: s, tx })
 }
 pub(super) fn install(app: &mut App) {
-    app.add_message::<Cue>()
+    app.add_systems(FixedUpdate, score)
+        .add_message::<Cue>()
         .add_systems(Startup, |w: &mut World| {
             if !w.contains_resource::<Silent>() {
                 match open() {
@@ -123,6 +136,29 @@ pub(super) fn install(app: &mut App) {
             },
         );
 }
+// Schedule the two original ostinatos on virtual time so pausing doesn't
+// accumulate notes. The audio callback only mixes the finite voice pool.
+fn score(run: Res<Run>, mut prev: Local<Option<(bool, u32)>>, mut cues: MessageWriter<Cue>) {
+    if run.screen != Screen::Playing {
+        return;
+    }
+    let beat = (run.elapsed * if run.night { 3.2 } else { 2.5 }) as u32;
+    if *prev == Some((run.night, beat)) {
+        return;
+    }
+    *prev = Some((run.night, beat));
+    let notes = if run.night {
+        [
+            50, 57, 62, 65, 69, 65, 60, 57, 46, 53, 58, 62, 64, 62, 57, 53,
+        ]
+    } else {
+        [
+            48, 55, 62, 64, 67, 62, 59, 55, 45, 52, 57, 60, 64, 60, 55, 52,
+        ]
+    };
+    let pitch = notes[beat as usize % notes.len()];
+    cues.write(Cue::Note(440. * 2_f32.powf((pitch as f32 - 69.) / 12.)));
+}
 #[test]
 fn every_cue_has_an_attack_and_fades_to_silence() {
     for cue in [
@@ -133,6 +169,9 @@ fn every_cue_has_an_attack_and_fades_to_silence() {
         Cue::Clear,
         Cue::Prism,
         Cue::Victory,
+        Cue::Dash,
+        Cue::Warn,
+        Cue::Note(392.),
     ] {
         let mut voice = cue.voice();
         let dt = 1. / 48000.;

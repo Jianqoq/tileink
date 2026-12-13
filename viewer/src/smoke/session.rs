@@ -146,7 +146,6 @@ pub(super) async fn menu(
     let center = (b.x + b.width * 0.5, b.y + b.height * 0.5 + 62.);
     ui.find_by_id("Resume").await?.click().await?;
     ui.wait_for_id("Pause").visible().await?;
-    ui.click(center, MouseButton::Left).await?;
     let tap = async |letter: &str, code: KeyCode| -> Result<()> {
         let key = Key::Character(letter.into());
         ui.key(KeyInput::pressed(key.clone()).with_physical_key(PhysicalKey::Code(code)))
@@ -155,6 +154,14 @@ pub(super) async fn menu(
             .await?;
         Ok(())
     };
+    let night = std::env::args_os().any(|arg| arg == "--night-test");
+    if night {
+        ui.click((center.0, center.1 - 135.), MouseButton::Left)
+            .await?;
+        tap("2", KeyCode::Digit2).await?;
+    } else {
+        ui.click(center, MouseButton::Left).await?;
+    }
     for _ in 0..2 {
         ui.screenshot_full().await?;
     }
@@ -162,6 +169,11 @@ pub(super) async fn menu(
     tap("e", KeyCode::KeyE).await?;
     ui.screenshot_full().await?;
     ui.screenshot_full().await?.save(frame("pulse"))?;
+    if night {
+        tap("Shift", KeyCode::ShiftLeft).await?;
+        ui.screenshot_full().await?;
+        ui.screenshot_full().await?.save(frame("dash"))?;
+    }
     tap("p", KeyCode::KeyP).await?;
     ui.screenshot_full().await?;
     ui.screenshot_full().await?.save(frame("break"))?;

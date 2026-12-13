@@ -21,6 +21,15 @@ fn main() -> anyhow::Result<()> {
         Loaded::open_with(dir.join("assets/Garden.glb"), Project::catalog::<Game>()?)?.activate();
     for i in 0..s.scene.len() {
         let name = s.scene.name(i).to_string();
+        if let Some(n) = name
+            .strip_prefix("Isle ")
+            .or_else(|| name.strip_prefix("Garden "))
+            .or_else(|| name.strip_prefix("Prism "))
+        {
+            night_shift(&mut s, i, n.parse()?)?;
+        } else if name == "Summit" {
+            night_shift(&mut s, i, 6)?;
+        }
         let tag = match name.split_whitespace().next().unwrap_or("") {
             "Pip" => Pilot::type_path(),
             "Prism" => Prism::type_path(),
@@ -37,12 +46,13 @@ fn main() -> anyhow::Result<()> {
             s.write_component(tag, Some(data))?;
         }
     }
-    for (name, side) in [("Isle 1", 1.), ("Isle 3", -1.), ("Isle 5", 1.)] {
+    for (isle, side) in [(1, 1.), (3, -1.), (5, 1.)] {
+        let name = format!("Isle {isle}");
         let id = (0..s.scene.len())
             .find(|&i| s.scene.name(i) == name)
             .context("missing island")?;
         let pos = s.scene.pose(id).translation + Vec3::new(side * 1.05, 1.1, 0.36);
-        guard(&mut s, pos)?;
+        guard(&mut s, pos, isle)?;
     }
     wave(&mut s)?;
     s.selected = 0;
@@ -78,7 +88,27 @@ fn part(
     s.batch(&[index], Batch::Material(Some(slot)))?;
     Ok(index)
 }
-fn guard(s: &mut Studio, position: Vec3) -> Result<()> {
+fn night_shift(s: &mut Studio, id: usize, isle: usize) -> Result<()> {
+    if isle == 0 {
+        return Ok(());
+    }
+    let offsets = [
+        [3.3, 0.3, -2.1],
+        [-1.4, 0.05, -4.1],
+        [-4.8, 0.23, -6.6],
+        [0.55, -0.23, -8.7],
+        [4.4, 0.1, -10.7],
+        [0., 0.55, -13.2],
+    ];
+    let tag = NightShift::type_path();
+    s.selected = id;
+    s.add_component(tag)?;
+    s.write_component(
+        tag,
+        Some(serde_json::json!({"offset":offsets.get(isle-1).context("unmapped island")?})),
+    )
+}
+fn guard(s: &mut Studio, position: Vec3, isle: usize) -> Result<()> {
     let id = part(
         s,
         None,
@@ -87,6 +117,7 @@ fn guard(s: &mut Studio, position: Vec3) -> Result<()> {
         Transform::from_translation(position),
         "Vermilion",
     )?;
+    night_shift(s, id, isle)?;
     s.add_component(Guard::type_path())?;
     let tag = PhysicsBody::type_path();
     s.add_component(tag)?;

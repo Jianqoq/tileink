@@ -13,6 +13,11 @@ use glam::{Quat, Vec2, Vec3};
 use tileink_runtime::{
     bevy_tileink::SceneObject, camera::Orbit, editor::Components, project::GameProject,
 };
+mod course;
+mod particles;
+mod save;
+pub use course::NightShift;
+pub use save::SaveSlot;
 mod combat;
 mod hud;
 mod menu;
@@ -57,6 +62,7 @@ impl GameProject for Game {
     fn register(t: &mut Components) -> anyhow::Result<()> {
         t.register::<Pilot>()?;
         t.register::<Island>()?;
+        t.register::<NightShift>()?;
         t.register::<Prism>()?;
         t.register::<Summit>()?;
         t.register::<Limb>()?;
@@ -69,6 +75,12 @@ impl GameProject for Game {
 pub struct Run {
     start: Vec3,
     checkpoint: Vec3,
+    checkpoint_id: u32,
+    pub night: bool,
+    pub has_night: bool,
+    pub dash: f32,
+    pub dash_spent: bool,
+    dash_direction: Vec3,
     speed: Vec3,
     phase: f32,
     grounded: bool,
@@ -88,7 +100,8 @@ pub struct Run {
 struct Controls {
     axis: Vec2,
     jump: f32,
-    restart: bool,
+    transition: Option<course::Intent>,
+    dash: bool,
     attack: bool,
 }
 impl Plugin for Game {
@@ -96,26 +109,41 @@ impl Plugin for Game {
         sound::install(app);
         app.init_resource::<Run>()
             .init_resource::<Controls>()
-            .add_systems(Startup, (start, menu::spawn))
+            .add_systems(
+                Startup,
+                (
+                    start,
+                    course::remember,
+                    save::load,
+                    particles::pool,
+                    menu::spawn,
+                )
+                    .chain(),
+            )
             .add_systems(
                 PreUpdate,
-                (menu::keys, controls).chain().after(InputSystems),
+                (menu::keys, course::transition, controls)
+                    .chain()
+                    .after(InputSystems),
             )
             .add_systems(
                 FixedUpdate,
                 (
-                    combat::reset,
                     simulate,
                     combat::fight,
                     combat::wave,
                     collect,
+                    particles::simulate,
                     animate,
                     follow,
                 )
                     .chain()
                     .run_if(|r: Res<Run>| r.screen == Screen::Playing),
             )
-            .add_systems(Update, (menu::show, hud::update).chain());
+            .add_systems(
+                Update,
+                (menu::click, menu::show, save::capture, hud::update).chain(),
+            );
     }
 }
 pub fn camera(position: Vec3) -> Orbit {
@@ -131,16 +159,30 @@ fn start(
     mut commands: Commands,
     mut run: ResMut<Run>,
     player: Query<&Transform, With<Pilot>>,
-    prisms: Query<(), With<Prism>>,
-    guards: Query<(), With<Guard>>,
+    prisms: Query<(Entity, &SceneObject), With<Prism>>,
+    guards: Query<(Entity, &SceneObject), With<Guard>>,
     views: Query<(), With<Orbit>>,
 ) {
     let Ok(p) = player.single() else { return };
     run.start = p.translation;
     run.checkpoint = run.start;
-    run.total = prisms.iter().count();
+    // Hidden objectives are disabled level variants. Keep them out of the
+    // active queries even on restart without modifying the editor's world.
+    for (id, obj) in &prisms {
+        if obj.visible {
+            run.total += 1;
+        } else {
+            commands.entity(id).remove::<Prism>();
+        }
+    }
+    for (id, obj) in &guards {
+        if obj.visible {
+            run.guards += 1;
+        } else {
+            commands.entity(id).remove::<Guard>();
+        }
+    }
     run.health = combat::HEALTH;
-    run.guards = guards.iter().count();
     run.grounded = true;
     if views.is_empty() {
         commands.spawn(camera(run.start));
@@ -176,9 +218,11 @@ fn controls(
     if keys.just_pressed(Key::Space) {
         input.jump = 0.14;
     }
+    input.dash |= keys.just_pressed(Key::ShiftLeft) || keys.just_pressed(Key::ShiftRight);
     input.attack |= keys.just_pressed(Key::KeyE);
 }
-type Platforms<'w, 's> = Query<'w, 's, &'static Transform, (With<Island>, Without<Pilot>)>;
+type Platforms<'w, 's> =
+    Query<'w, 's, (&'static Transform, &'static SceneObject), (With<Island>, Without<Pilot>)>;
 fn simulate(
     time: Res<Time<Fixed>>,
     mut run: ResMut<Run>,
@@ -191,23 +235,6 @@ fn simulate(
     let (Ok((mut t, cfg)), Ok(mut cam)) = (player.single_mut(), view.single_mut()) else {
         return;
     };
-    if std::mem::take(&mut input.restart) {
-        *run = Run {
-            start: run.start,
-            checkpoint: run.start,
-            grounded: true,
-            total: run.total,
-            guards: run.guards,
-            screen: Screen::Playing,
-            health: combat::HEALTH,
-            ..Default::default()
-        };
-        t.translation = run.start;
-        t.rotation = Quat::IDENTITY;
-        *cam = camera(run.start);
-        *input = Controls::default();
-        return;
-    }
     let dt = time.delta_secs();
     run.elapsed += dt;
     let dir = Quat::from_rotation_y(cam.yaw) * Vec3::new(input.axis.x, 0., input.axis.y);
@@ -233,13 +260,36 @@ fn simulate(
         run.grace = 0.;
     }
     input.jump = (input.jump - dt).max(0.);
+    // One impulse per landing. Keep the heading locked across camera turns.
+    if std::mem::take(&mut input.dash) && !run.dash_spent {
+        run.dash = 0.18;
+        run.dash_spent = true;
+        run.dash_direction = dir.try_normalize().unwrap_or(t.rotation * Vec3::NEG_Z);
+        run.immunity = run.immunity.max(run.dash);
+        cues.write(Cue::Dash);
+    }
     let last = t.translation;
-    run.speed.y -= 20. * dt;
+    if run.dash > 0. {
+        run.dash = (run.dash - dt).max(0.);
+        // Return steering authority at the end of the impulse. Feeding
+        // dash momentum into normal air control slides past narrow ledges.
+        let speed = if run.dash == 0. {
+            cfg.speed.clamp(1., 18.)
+        } else {
+            15.
+        };
+        run.speed = run.dash_direction * speed;
+    } else {
+        run.speed.y -= 20. * dt;
+    }
     t.translation += run.speed * dt;
     run.grounded = false;
     // Swept downward crossing catches fast landings. Platforms are one-way.
     if run.speed.y <= 0. {
-        for island in &islands {
+        for (island, obj) in &islands {
+            if !obj.visible {
+                continue;
+            }
             let top = island.translation;
             let d = t.translation - top;
             let r = island.scale.x.abs().min(island.scale.z.abs());
@@ -248,13 +298,18 @@ fn simulate(
                 t.translation.y = top.y;
                 run.speed.y = 0.;
                 run.checkpoint = top;
+                run.checkpoint_id = obj.id;
+                if run.dash == 0. {
+                    run.dash_spent = false;
+                }
             }
         }
     }
     if t.translation.y < run.checkpoint.y - 6. {
         t.translation = run.checkpoint;
         run.speed = Vec3::ZERO;
-        run.falls += 1;
+        run.dash_spent = false;
+        run.falls = run.falls.saturating_add(1);
         run.immunity = 1.;
         cues.write(Cue::Hurt);
         cam.center = camera(t.translation).center;
@@ -298,6 +353,8 @@ fn animate(
     run.phase += speed * time.delta_secs() * 2.35;
     let swing = if run.screen != Screen::Playing {
         0.
+    } else if run.dash > 0. {
+        1.28
     } else if run.grounded {
         run.phase.sin() * (speed * 0.115).min(0.82)
     } else {

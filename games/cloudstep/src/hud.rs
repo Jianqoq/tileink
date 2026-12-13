@@ -45,6 +45,28 @@ fn sky(c: &mut Canvas, w: f64, h: f64) {
         }
     }
 }
+fn moonrise(c: &mut Canvas, w: f64, h: f64) {
+    let gradient = Gradient::new_linear((0., 0.), (0., h)).with_stops([
+        Color::from_rgb8(17, 25, 73),
+        Color::from_rgb8(93, 83, 160),
+        Color::from_rgb8(250, 156, 133),
+    ]);
+    c.push_rect(Rect::new(0., 0., w, h), Radius::ZERO, &gradient);
+    for i in 1..127 {
+        let x = (i * 569 % 997) as f64 / 997.;
+        let y = (i * i * 131 % 631) as f64 / 844.;
+        c.push_circle(
+            Circle::new((w * x, h * y), if i % 7 == 0 { 1.8 } else { 0.85 }),
+            Color::from_rgba8(253, 249, 224, 195),
+        );
+    }
+    for (r, a) in [(0.146, 13), (0.115, 24), (0.089, 242)] {
+        c.push_circle(
+            Circle::new((w * 0.71, h * 0.255), r * h),
+            Color::from_rgba8(255, 235, 193, a),
+        );
+    }
+}
 thread_local! {
     static FONTS:RefCell<(TextFontSystem,TextContext)>={
         let mut f=TextFontSystem::new();
@@ -111,6 +133,11 @@ fn game_text_renders_without_the_host_font_database() -> Result<(), Box<dyn std:
 #[derive(PartialEq, Clone, Copy)]
 pub(super) struct HudState {
     screen: Screen,
+    night: bool,
+    has_night: bool,
+    dash: bool,
+    best: Option<u64>,
+    failed: bool,
     count: usize,
     total: usize,
     guards: usize,
@@ -121,8 +148,23 @@ pub(super) struct HudState {
     falls: u32,
     seconds: u32,
 }
-pub fn update(run: Res<Run>, mut current: Local<Option<HudState>>, mut commands: Commands) {
+pub fn update(
+    run: Res<Run>,
+    profile: Res<super::save::Profile>,
+    mut current: Local<Option<HudState>>,
+    mut commands: Commands,
+) {
+    let night = if run.screen == Screen::Title {
+        profile.resume.as_ref().is_some_and(|c| c.night)
+    } else {
+        run.night
+    };
     let state = HudState {
+        night,
+        has_night: run.has_night,
+        dash: !run.dash_spent,
+        best: profile.best[usize::from(night)],
+        failed: profile.failed,
         screen: run.screen,
         count: run.count,
         total: run.total,
@@ -140,7 +182,7 @@ pub fn update(run: Res<Run>, mut current: Local<Option<HudState>>, mut commands:
     *current = Some(state);
     let mut layer =
         Overlay::new(move |c, [width, height]| paint(c, width as f64, height as f64, state));
-    layer.background = sky;
+    layer.background = if night { moonrise } else { sky };
     commands.insert_resource(layer);
 }
 fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
@@ -156,7 +198,7 @@ fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
             Radius::ZERO,
             Color::from_rgba8(9, 24, 51, 82),
         );
-        let r = Rect::new(x - 177., y - 113., x + 177., y + 112.);
+        let r = Rect::new(x - 186., y - 113., x + 186., y + 112.);
         c.push_rect(
             Rect::new(r.x0, r.y0 + 7., r.x1, r.y1 + 7.),
             Radius::all(28.),
@@ -183,7 +225,11 @@ fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
                 "Press E near a guardian to send a pulse".into(),
             ),
             Screen::Summit => (
-                "Summit reached",
+                if s.night {
+                    "Moonrise cleared"
+                } else {
+                    "Summit reached"
+                },
                 format!(
                     "{clock}     {} falls     {} guardians cleared",
                     s.falls, s.cleared
@@ -191,7 +237,45 @@ fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
             ),
             Screen::Playing => unreachable!(),
         };
-        centered(c, x, y - 92., 12., "S K Y   G A R D E N", teal);
+        let trail = if s.night {
+            "02    /    MOONRISE"
+        } else {
+            "01    /    SKY GARDEN"
+        };
+        centered(c, x, y - 92., 12., trail, teal);
+        if s.failed {
+            centered(
+                c,
+                x,
+                y + 13.,
+                12.,
+                "Save unavailable   ·   Session only",
+                gold,
+            );
+        } else if s.screen == Screen::Title && s.has_night {
+            centered(
+                c,
+                x,
+                y + 13.,
+                12.,
+                "New run     1   Sky Garden      2   Moonrise",
+                gold,
+            );
+        } else if let Some(ms) = s.best {
+            centered(
+                c,
+                x,
+                y + 13.,
+                12.,
+                &format!(
+                    "Best   {:02}:{:02}.{:02}",
+                    ms / 60000,
+                    ms / 1000 % 60,
+                    ms / 10 % 100
+                ),
+                gold,
+            );
+        }
         centered(c, x, y - 68., 32., title, white);
         centered(c, x, y - 9., 14., &desc, white);
         return;
@@ -237,6 +321,18 @@ fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
         ),
         white,
     );
+    label(
+        c,
+        175.,
+        24.,
+        13.,
+        "Dash",
+        if s.dash {
+            gold
+        } else {
+            Color::from_rgb8(136, 143, 167)
+        },
+    );
     if w > 355. {
         c.push_rect(
             Rect::new(w - 110., 16., w - 16., 60.),
@@ -245,17 +341,17 @@ fn paint(c: &mut Canvas, w: f64, h: f64, s: HudState) {
         );
         centered(c, w - 63., 26., 16., &clock, white);
     }
-    if w > 440. {
+    if w > 514. {
         let msg = if s.count == s.total && s.cleared == s.guards {
             "Reach the summit gate"
         } else if s.count == s.total {
             "Return to the remaining guardians"
         } else {
-            "WASD  Move     Space  Jump     E  Pulse     P  Pause"
+            "WASD  Move     Space  Jump     Shift  Dash     E  Pulse     P  Pause"
         };
         let x = w * 0.5;
         c.push_rect(
-            Rect::new(x - 196., h - 56., x + 196., h - 18.),
+            Rect::new(x - 244., h - 56., x + 244., h - 18.),
             Radius::all(14.),
             panel,
         );

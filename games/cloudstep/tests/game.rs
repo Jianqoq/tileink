@@ -32,12 +32,16 @@ fn position(p: &Playback) -> glam::Vec3 {
         .truncate()
 }
 fn menu() -> anyhow::Result<Playback> {
+    with_slot(None)
+}
+fn with_slot(path: Option<std::path::PathBuf>) -> anyhow::Result<Playback> {
     let s = Project::open(env!("CARGO_MANIFEST_DIR"))?
         .load::<Game>()?
         .activate();
     let mut play = Playback::default();
     assert!(play.play_with(&s, |app| {
         app.insert_resource(Silent);
+        app.insert_resource(cloudstep::SaveSlot(path));
     }));
     assert_eq!(play.world().unwrap().resource::<Run>().total, 5);
     Ok(play)
@@ -184,6 +188,11 @@ fn complete_the_course_with_real_preview_input() -> anyhow::Result<()> {
     let r = p.world().unwrap().resource::<Run>();
     assert_eq!(r.cleared, 3);
     assert_eq!(r.screen, Screen::Summit);
+    tap(&mut p, K::Enter);
+    frame(&mut p);
+    let next = p.world().unwrap().resource::<Run>();
+    assert!(next.night && next.screen == Screen::Playing && next.count == 0);
+
     key(&mut p, K::KeyR, true);
     frame(&mut p);
     frame(&mut p);
@@ -192,5 +201,151 @@ fn complete_the_course_with_real_preview_input() -> anyhow::Result<()> {
         (r.screen, r.count, r.cleared, r.health),
         (Screen::Playing, 0, 0, 3)
     );
+    Ok(())
+}
+#[test]
+fn hidden_objectives_stay_inactive_across_restarts() -> anyhow::Result<()> {
+    let mut s = Project::open(env!("CARGO_MANIFEST_DIR"))?
+        .load::<Game>()?
+        .activate();
+    for name in ["Cloud guardian", "Prism 1"] {
+        let i = (0..s.scene.len())
+            .find(|&i| s.scene.name(i) == name)
+            .unwrap();
+        s.scene.toggle(i);
+    }
+    let mut p = Playback::default();
+    assert!(p.play_with(&s, |app| {
+        app.insert_resource(Silent);
+    }));
+    tap(&mut p, K::Enter);
+    for _ in 0..2 {
+        let run = p.world().unwrap().resource::<Run>();
+        assert_eq!((run.guards, run.total), (2, 4));
+        tap(&mut p, K::KeyR);
+        frame(&mut p);
+    }
+    Ok(())
+}
+
+#[test]
+fn dash_is_spent_until_landing_and_reuses_the_fragment_pool() -> anyhow::Result<()> {
+    let mut p = start()?;
+    fn instances(p: &Playback) -> &[tileink_runtime::bevy_tileink::Instance] {
+        &p.world().unwrap().resource::<RenderFrame>().instances
+    }
+    let total = instances(&p).len();
+    let active = instances(&p).iter().filter(|i| i.visible).count();
+    tap(&mut p, K::Space);
+    for _ in 0..12 {
+        frame(&mut p);
+    }
+    tap(&mut p, K::ShiftLeft);
+    assert!(p.world().unwrap().resource::<Run>().dash > 0.);
+    assert!(instances(&p).iter().filter(|i| i.visible).count() > active);
+    for _ in 0..13 {
+        frame(&mut p);
+    }
+    tap(&mut p, K::ShiftLeft);
+    assert_eq!(p.world().unwrap().resource::<Run>().dash, 0.);
+    for _ in 0..100 {
+        frame(&mut p);
+    }
+    assert!(!p.world().unwrap().resource::<Run>().dash_spent);
+    assert_eq!(instances(&p).len(), total);
+    Ok(())
+}
+
+#[test]
+fn moonrise_can_resume_a_checkpoint_and_reach_the_last_gate() -> anyhow::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("slot.json");
+    let mut p = with_slot(Some(file.clone()))?;
+    tap(&mut p, K::Digit2);
+    assert!(p.world().unwrap().resource::<Run>().night);
+    for (index, (x, z)) in [
+        (2.45, -8.6),
+        (-0.85, -16.),
+        (-3., -24.),
+        (0.45, -31.7),
+        (3., -39.2),
+        (0., -48.2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        key(&mut p, K::KeyW, true);
+        let (mut left, mut right) = (false, false);
+        let mut jump = None;
+        for i in 0..140 {
+            let pos = position(&p);
+            if pos.z <= z + 0.12 {
+                break;
+            }
+            let a = pos.x > x + 0.46;
+            let d = pos.x < x - 0.46;
+            if a != left {
+                key(&mut p, K::KeyA, a);
+                left = a;
+            }
+            if d != right {
+                key(&mut p, K::KeyD, d);
+                right = d;
+            }
+            if jump.is_none() && (pos.z - z < 6.7 || (index > 0 && i == 18)) {
+                jump = Some(i);
+            }
+            let keys = [
+                (K::Space, jump == Some(i)),
+                (K::ShiftLeft, jump == Some(i - 20)),
+                (K::KeyE, p.world().unwrap().resource::<Run>().pulse == 0.),
+            ];
+            for (k, yes) in keys {
+                if yes {
+                    key(&mut p, k, true);
+                }
+            }
+            frame(&mut p);
+            for (k, yes) in keys {
+                if yes {
+                    key(&mut p, k, false);
+                }
+            }
+            if p.world().unwrap().resource::<Run>().screen == Screen::Summit {
+                break;
+            }
+        }
+        for k in [K::KeyA, K::KeyD, K::KeyW] {
+            key(&mut p, k, false);
+        }
+        for _ in 0..15 {
+            frame(&mut p);
+        }
+        let r = p.world().unwrap().resource::<Run>();
+        assert_eq!(
+            (r.falls, r.count),
+            (0, (index + 1).min(5)),
+            "leg {index} at {:?}, cleared {}",
+            position(&p),
+            r.cleared
+        );
+        if index == 1 {
+            let time = r.elapsed;
+            let guards = r.cleared;
+            tap(&mut p, K::KeyP);
+            p.stop();
+            p = with_slot(Some(file.clone()))?;
+            tap(&mut p, K::Enter);
+            frame(&mut p);
+            let restored = p.world().unwrap().resource::<Run>();
+            assert!(restored.night && restored.elapsed >= time - 0.02);
+            assert_eq!((restored.count, restored.cleared), (2, guards));
+            assert!((position(&p).z - z).abs() < 0.05);
+        }
+    }
+    let r = p.world().unwrap().resource::<Run>();
+    assert_eq!((r.screen, r.cleared), (Screen::Summit, 3));
+    let profile: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+    assert!(profile["resume"].is_null() && profile["best"][1].as_u64().unwrap() > 0);
     Ok(())
 }

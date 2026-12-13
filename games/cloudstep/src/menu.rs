@@ -12,10 +12,15 @@ pub enum Screen {
     Down,
     Summit,
 }
-impl Screen {
-    fn resume(self, input: &mut Controls) -> Self {
-        input.restart = matches!(self, Self::Summit | Self::Down);
-        Self::Playing
+impl Run {
+    fn resume(&mut self, input: &mut Controls) {
+        input.transition = match self.screen {
+            Screen::Title => Some(course::Intent::Resume),
+            Screen::Summit => Some(course::Intent::New(self.has_night && !self.night)),
+            Screen::Down => Some(course::Intent::New(self.night)),
+            _ => None,
+        };
+        self.screen = Screen::Playing;
     }
 }
 #[derive(Component)]
@@ -36,11 +41,16 @@ pub(super) fn spawn(mut commands: Commands) {
     ));
 }
 pub(super) fn keys(keys: Res<ButtonInput<Key>>, mut run: ResMut<Run>, mut input: ResMut<Controls>) {
-    if keys.just_pressed(Key::KeyR) && run.screen != Screen::Title {
-        input.restart = true;
+    if run.screen == Screen::Title
+        && (keys.just_pressed(Key::Digit1) || (run.has_night && keys.just_pressed(Key::Digit2)))
+    {
+        input.transition = Some(course::Intent::New(keys.just_pressed(Key::Digit2)));
+        run.screen = Screen::Playing;
+    } else if keys.just_pressed(Key::KeyR) && run.screen != Screen::Title {
+        input.transition = Some(course::Intent::New(run.night));
         run.screen = Screen::Playing;
     } else if keys.just_pressed(Key::Enter) && run.screen != Screen::Playing {
-        run.screen = run.screen.resume(&mut input);
+        run.resume(&mut input);
     } else if keys.just_pressed(Key::KeyP) || keys.just_pressed(Key::Escape) {
         match run.screen {
             Screen::Playing => {
@@ -52,18 +62,24 @@ pub(super) fn keys(keys: Res<ButtonInput<Key>>, mut run: ResMut<Run>, mut input:
         }
     }
 }
-pub(super) fn show(
-    mut time: ResMut<Time<bevy_time::Virtual>>,
+pub(super) fn click(
     mut run: ResMut<Run>,
     mut input: ResMut<Controls>,
     mut clicks: MessageReader<UiClick>,
+) {
+    if clicks.read().any(|e| e.action == "cloudstep.continue") && run.screen != Screen::Playing {
+        run.resume(&mut input);
+    }
+}
+
+pub(super) fn show(
+    mut time: ResMut<Time<bevy_time::Virtual>>,
+    run: Res<Run>,
+    profile: Res<save::Profile>,
     mut button: Query<&mut UiNode, With<MenuButton>>,
     mut previous: Local<Option<Screen>>,
     mut cues: MessageWriter<Cue>,
 ) {
-    if clicks.read().any(|e| e.action == "cloudstep.continue") && run.screen != Screen::Playing {
-        run.screen = run.screen.resume(&mut input);
-    }
     if *previous == Some(run.screen) {
         return;
     }
@@ -81,10 +97,12 @@ pub(super) fn show(
     };
     node.visible = run.screen != Screen::Playing;
     node.text = match run.screen {
+        Screen::Title if profile.resume.is_some() => "Continue journey",
         Screen::Title => "Start journey",
         Screen::Playing => "",
         Screen::Paused => "Resume",
         Screen::Down => "Try again",
+        Screen::Summit if run.has_night && !run.night => "Enter Moonrise",
         Screen::Summit => "Play again",
     }
     .into();
