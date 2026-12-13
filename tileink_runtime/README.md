@@ -8,8 +8,10 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 cargo run --release --manifest-path tileink_runtime/Cargo.toml --no-default-features --features desktop,vulkan --example scene -- --smoke
 ```
 
-Use `Loaded::open_with` with an application catalog for custom component types. Register project-specific systems in the same function for both hosts. For example, extend `Studio::game_app` or supply the same configuration callback to `Playback::play_with` and the standalone app before its first update. The built-in `Spin` component demonstrates a reflected angular speed and a Bevy `FixedUpdate` system.
+The [project template](src/project/plugin.rs.in) implements `GameProject` on a Bevy plugin. `Project::load` registers its schema before reading scene data. Each `Studio::game_app` installs a fresh plugin instance after restoring authored entities, before Startup. This keeps game systems out of the editor World. The built-in `Spin` component demonstrates a reflected angular speed and a Bevy `FixedUpdate` system.
 
 The preview is initialized with zero elapsed time. Bevy advances the fixed 60 Hz simulation independently of the presentation cap. Pausing runs no game schedules. A step supplies exactly one fixed interval. The preview bounds elapsed wall time to 100 ms per update and discards paused time. Stop drops the preview. There is no automatic writeback to the document. Game code may still perform external I/O. The world boundary does not sandbox arbitrary plugins.
 
-The host accepts a single camera and uses [bevy_tileink](../bevy_tileink/README.md) for rendering. The standalone example receives Winit input. Preview does not inject OS window events or emulate a complete Winit application. Third-party systems that require Winit windows need a host-specific input bridge.
+## Input
+
+Both hosts install Bevy's `InputPlugin` and `GilrsPlugin`. Read `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, `AccumulatedMouseMotion`, `AccumulatedMouseScroll` and query `Gamepad` in game systems. `GamePointer` contains a normalized cursor position relative to the game viewport or primary window. Winit supplies standalone events. In Studio, click Game to give keyboard focus to the preview. Losing focus or pausing discards pending motion and releases held controls at the next simulation update. Studio supplies a synthetic input entity. Systems that specifically query an OS Window still need a desktop host.

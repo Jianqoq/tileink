@@ -160,7 +160,6 @@ fn present(
             size,
             GameInput {
                 model,
-                revision: inputs.assets.last_changed(),
                 frame: &inputs.frame,
                 config: &inputs.config,
                 environment: inputs.environment.as_deref(),

@@ -1,0 +1,442 @@
+mod browser;
+mod chrome;
+mod project;
+use tileink_runtime::project::{GameProject, Project};
+mod commands;
+mod controls;
+mod input;
+mod inspector;
+mod library;
+mod panel;
+mod preferences;
+mod properties;
+mod settings;
+mod smoke;
+mod status;
+mod title;
+mod transport;
+mod viewport;
+mod views;
+use anyhow::Result;
+use gfx_ui::{
+    app::{AppRunner, Window, WindowConfig, WindowFlags},
+    build::{BuildContext, Widget, WidgetInit},
+    elements::{CanvasScene, CanvasView, DynChildren, Rect, Text},
+    layout::StyleExt,
+    macros::{app, component},
+    prelude::*,
+    var::State,
+};
+use gfx_ui_shadcn::theme::{FONT_FAMILY, FONT_INTER};
+use panel::Panel;
+use std::{cell::RefCell, rc::Rc};
+mod navigation;
+use tileink_runtime::{editor::Loaded, studio::Studio};
+
+#[component(hierarchy:root {
+    header
+    body {left {scene_head {scene_title history} hierarchy_tools tree divider asset_title assets} stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}}} right {inspect_title tabs inspector}}
+    build_panel {build_actions build_output}
+    footer {output status}
+    settings_page
+})]
+struct Viewer {
+    #[default(None)]
+    panel: Option<Panel>,
+    #[child]
+    root: Rect,
+    #[child]
+    header: title::TitleBar,
+    #[child]
+    body: Rect,
+    #[child]
+    left: Rect,
+    #[child]
+    scene_head: Rect,
+    #[child]
+    scene_title: Text,
+    #[child]
+    history: DynChildren,
+    #[child]
+    hierarchy_tools: DynChildren,
+    #[child]
+    tree: DynChildren,
+    #[child]
+    divider: Rect,
+    #[child]
+    asset_title: Text,
+    #[child]
+    assets: DynChildren,
+    #[child]
+    stage: Rect,
+    #[child]
+    toolbar: Rect,
+    #[child]
+    viewport_tools: DynChildren,
+    #[child]
+    transport: DynChildren,
+    #[child]
+    panes: Rect,
+    #[child]
+    scene_pane: Rect,
+    #[child]
+    scene_bar: DynChildren,
+    #[child]
+    view: CanvasView,
+    #[child]
+    game_pane: Rect,
+    #[child]
+    game_bar: DynChildren,
+    #[child]
+    game: CanvasView,
+    #[child]
+    right: Rect,
+    #[child]
+    inspect_title: Text,
+    #[child]
+    tabs: DynChildren,
+    #[child]
+    inspector: DynChildren,
+    #[child]
+    settings_page: settings::SettingsPage,
+    #[child]
+    build_panel: Rect,
+    #[child]
+    build_actions: DynChildren,
+    #[child]
+    build_output: Text,
+    #[child]
+    footer: Rect,
+    #[child]
+    output: Text,
+    #[child]
+    status: Text,
+}
+impl WidgetInit for Viewer {
+    type Args<'a> = Launch;
+    fn init(self: &mut Box<Self>, ctx: &mut BuildContext, launch: Launch) -> Result<()> {
+        let theme = chrome::theme();
+        let t = theme.tokens.get_val();
+        let Launch {
+            project,
+            mut studio,
+        } = launch;
+        for arg in std::env::args_os().skip(1) {
+            if let Some(file) = arg.to_string_lossy().strip_prefix("--import=") {
+                studio.import(tileink_runtime::editor::Import::read(file)?)?;
+            }
+        }
+        let settings = Rc::new(settings::Settings::new(&self.settings_page));
+        chrome::accent(&theme, settings.values.get().accent);
+        let panel = Panel {
+            views: Rc::new(views::Views::new(
+                self.scene_bar.handle(),
+                self.game_bar.handle(),
+            )),
+            browser: Rc::new(browser::Browser::new(self.view.id())),
+            project: Rc::new(RefCell::new(project)),
+            build: Rc::new(project::Build::default()),
+            settings,
+            output: State::default(),
+            transport: Rc::new(transport::Transport::new(self.transport.handle())),
+            assets: self.assets.handle(),
+            asset_page: Default::default(),
+            studio: Rc::new(RefCell::new(studio)),
+            theme,
+            scene: State::new(CanvasScene::default()),
+            status: State::new("Ready".to_owned()),
+            file: State::new(String::new()),
+            tree: self.tree.handle(),
+            inspector: self.inspector.handle(),
+            heading: State::new(String::new()),
+            tabs: self.tabs.handle(),
+            viewport_tools: self.viewport_tools.handle(),
+            page: Default::default(),
+            component: Default::default(),
+            part: Default::default(),
+            tab: Rc::new(std::cell::Cell::new(1)),
+            tool: Default::default(),
+            gesture: Default::default(),
+            sender: Default::default(),
+            generation: Default::default(),
+            samples: Default::default(),
+            request: Default::default(),
+        };
+        self.root
+            .width(pct(100.))
+            .height(pct(100.))
+            .flex_direction(flex_column())
+            .gap(px(1.))
+            .color(t.border);
+        self.header.configure(ctx, &panel)?;
+        panel.shortcuts(&self.root, ctx)?;
+        self.scene_head
+            .flex_direction(flex_row())
+            .align_items(align_center())
+            .justify_content(justify_space_between());
+        self.history.flex_direction(flex_row()).gap(px(2.));
+        panel.history_tools(&self.history.handle())?;
+        self.settings_page.configure(ctx, &panel)?;
+        self.body
+            .visible(&panel.settings.workspace)
+            .flex_direction(flex_row())
+            .flex_grow(1.)
+            .min_height(px(0.))
+            .gap(px(1.));
+        for (side, width) in [(&mut self.left, 240.), (&mut self.right, 348.)] {
+            side.visible(&panel.transport.editing)
+                .width(px(width))
+                .flex_shrink(0.)
+                .flex_direction(flex_column())
+                .pad(px(13.))
+                .gap(px(9.))
+                .color(t.background)
+                .clip_children(true);
+        }
+        self.scene_title
+            .text("Hierarchy".to_owned())
+            .font_size(14.)
+            .weight(gfx_ui::text::TextWeight::MEDIUM)
+            .family(FONT_FAMILY)
+            .color(t.foreground);
+        self.inspect_title
+            .text(&panel.heading)
+            .automation_id("selection")
+            .font_size(14.)
+            .weight(gfx_ui::text::TextWeight::MEDIUM)
+            .family(FONT_FAMILY)
+            .color(t.foreground);
+        for bar in [
+            &mut self.hierarchy_tools,
+            &mut self.tabs,
+            &mut self.viewport_tools,
+            &mut self.transport,
+        ] {
+            bar.flex_direction(flex_row())
+                .align_items(align_center())
+                .gap(px(3.))
+                .flex_shrink(0.);
+        }
+        self.toolbar
+            .pad(px(6.))
+            .flex_direction(flex_row())
+            .align_items(align_center())
+            .justify_content(justify_space_between())
+            .flex_shrink(0.);
+        panel.hierarchy_tools(&self.hierarchy_tools.handle())?;
+        panel.inspector_tabs()?;
+        panel.transport_bar()?;
+        self.inspect_title
+            .semantics_handle()
+            .set_name(&panel.heading);
+        self.tree
+            .flex_direction(flex_column())
+            .gap(px(2.))
+            .flex_grow(1.);
+        self.divider.height(px(1.)).color(t.border);
+        self.asset_title
+            .text("Project assets".to_owned())
+            .weight(gfx_ui::text::TextWeight::MEDIUM)
+            .font_size(14.)
+            .line_height(22.)
+            .color(t.foreground)
+            .family(FONT_FAMILY);
+        self.assets
+            .flex_direction(flex_column())
+            .gap(px(4.))
+            .flex_shrink(0.);
+        self.inspector.flex_direction(flex_column()).gap(px(5.));
+        self.stage
+            .flex_direction(flex_column())
+            .flex_grow(1.)
+            .min_width(px(0.))
+            .color(t.card)
+            .clip_children(true);
+        self.panes
+            .flex_direction(flex_row())
+            .flex_grow(1.)
+            .min_height(px(0.))
+            .gap(px(1.))
+            .color(t.border);
+        for (pane, visible) in [
+            (&mut self.scene_pane, &panel.views.scene_visible),
+            (&mut self.game_pane, &panel.views.game_visible),
+        ] {
+            pane.visible(visible)
+                .width(px(0.))
+                .min_width(px(0.))
+                .flex_grow(1.)
+                .flex_direction(flex_column())
+                .clip_children(true)
+                .color(t.background);
+        }
+        for bar in [&mut self.scene_bar, &mut self.game_bar] {
+            bar.visible(&panel.views.split)
+                .flex_shrink(0.)
+                .height(px(36.))
+                .pad_left(px(6.))
+                .align_items(align_center())
+                .flex_direction(flex_row())
+                .gap(px(3.));
+        }
+        self.game
+            .width(pct(100.))
+            .flex_grow(1.)
+            .min_height(px(0.))
+            .scene(&panel.views.game)
+            .automation_id("game-viewport");
+        self.view
+            .width(pct(100.))
+            .flex_grow(1.)
+            .min_height(px(0.))
+            .scene(&panel.scene)
+            .automation_id("viewport");
+        let mounted = panel.clone();
+        self.view.on_mounted(ctx, move |e| {
+            let _ = mounted.sender.set(e.sender().clone());
+            mounted.watch_assets();
+            Ok(())
+        });
+        self.build_panel
+            .visible(&panel.build.open)
+            .height(px(150.))
+            .flex_shrink(0.)
+            .flex_direction(flex_column())
+            .pad(px(8.))
+            .gap(px(4.))
+            .color(t.background)
+            .clip_children(true);
+        self.build_actions
+            .flex_direction(flex_row())
+            .align_items(align_center())
+            .gap(px(6.));
+        panel.build_actions(&self.build_actions.handle())?;
+        self.build_output
+            .text(&panel.build.tail)
+            .font_size(12.)
+            .line_height(17.)
+            .family(FONT_FAMILY)
+            .color(t.foreground)
+            .automation_id("build-log");
+        self.build_output.selectable(ctx)?;
+        self.footer
+            .visible(&panel.settings.workspace)
+            .flex_direction(flex_row())
+            .align_items(align_center())
+            .gap(px(14.))
+            .pad(px(5.))
+            .color(t.background);
+        self.output
+            .text(&panel.output)
+            .automation_id("view-output")
+            .flex_grow(1.)
+            .font_size(12.)
+            .family(FONT_FAMILY)
+            .color(t.muted_foreground);
+        self.output.semantics_handle().set_name(&panel.output);
+        self.status
+            .text(&panel.status)
+            .font_size(12.)
+            .line_height(18.)
+            .family(FONT_FAMILY)
+            .color(t.foreground)
+            .automation_id("stats");
+        self.status.semantics_handle().set_name(&panel.status);
+        input::bind(&mut self.game, ctx, &panel);
+        navigation::bind(&mut self.view, ctx, &panel);
+        self.panel = Some(panel.clone());
+        panel.rebuild()
+    }
+}
+struct Launch {
+    project: Option<Project>,
+    studio: Studio,
+}
+#[app(hierarchy:window,args:Launch)]
+struct ViewerApp {
+    window: Window<Viewer>,
+}
+impl ViewerApp {
+    fn may_close(&mut self) -> bool {
+        self.window
+            .get_widget_mut()
+            .and_then(|w| w.panel.as_ref())
+            .is_none_or(Panel::may_discard)
+    }
+}
+fn desktop_window() -> WindowConfig {
+    WindowConfig {
+        title: "Tileink Studio · Bevy Scene Editor".into(),
+        logical_size: Some((1440, 884)),
+        min_width: 1120,
+        min_height: 712,
+        // Keep glyph origins on the physical grid, including nested controls.
+        pixel_align: true,
+        default_font: Some(FONT_FAMILY),
+        flags: WindowFlags::default()
+            | WindowFlags::OPEN_ON_START
+            | WindowFlags::HIDE_TITLE_BAR
+            | WindowFlags::RESIZABLE
+            | WindowFlags::RETAIN,
+        ..Default::default()
+    }
+}
+#[test]
+fn native_text_uses_physical_pixel_alignment() {
+    assert!(desktop_window().pixel_align);
+}
+/// Entry point used by the generated, project-specific editor binary.
+pub fn run_project<G: GameProject>(project: Project) -> Result<()> {
+    let studio = project.load::<G>()?.activate();
+    launch(Launch {
+        studio,
+        project: Some(project),
+    })
+}
+
+pub fn run() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let path = args.find(|v| !v.to_string_lossy().starts_with("--"));
+    if std::env::args_os().any(|v| v == "--new-project") {
+        Project::create(path.ok_or_else(|| anyhow::anyhow!("specify a new project directory"))?)?;
+        return Ok(());
+    }
+    let mut project = None;
+    let studio = match path.map(std::path::PathBuf::from) {
+        Some(p) if p.is_dir() || p.extension().is_some_and(|s| s == "tkproject") => {
+            let game = Project::open(p)?;
+            let studio = Loaded::open(&game.scene)?.activate();
+            project = Some(game);
+            studio
+        }
+        Some(file) => Loaded::open(file)?.activate(),
+        None => Studio::default(),
+    };
+    launch(Launch { project, studio })
+}
+fn launch(start: Launch) -> Result<()> {
+    let mut window = Window::new(desktop_window()).load_fonts(&[FONT_INTER]);
+    if std::env::args_os().any(|a| a == "--smoke") {
+        use gfx_ui::automation::AutomationScenario;
+        window = window.spawn_automation_test(
+            1,
+            AutomationScenario::new("viewer")
+                .step("Orbit, zoom, edit, resize and inspect", smoke::exercise),
+        );
+    }
+    AppRunner::new(ViewerApp { window })
+        .on_close_requested(|app, _| Ok(app.may_close()))
+        .on_message(|_: title::Close, app, _| {
+            if app.may_close() {
+                app.window.close();
+            }
+            Ok(())
+        })
+        .on_message(|msg: panel::Message, app, _| {
+            if let Some(panel) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref()) {
+                panel.receive(msg)?;
+            }
+            Ok(())
+        })
+        .run(start)
+}

@@ -44,6 +44,9 @@ impl Panel {
     pub fn assets(&self) -> Result<()> {
         let rows = &self.assets;
         rows.clear()?;
+        if self.asset_tabs()? {
+            return Ok(());
+        }
         let s = self.studio.borrow();
         let selected = s.entity_asset(s.selected);
         let pages = s.asset_count().div_ceil(3);

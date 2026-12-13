@@ -25,7 +25,9 @@ pub struct Playback {
 struct Session {
     app: App,
     renderer: GameRenderer,
+    observer: GameRenderer,
     paused: bool,
+    input: crate::input::PreviewInput,
 }
 impl Playback {
     pub fn mode(&self) -> Mode {
@@ -53,7 +55,9 @@ impl Playback {
         self.live = Some(Session {
             app,
             renderer: GameRenderer::default(),
+            observer: GameRenderer::default(),
             paused: false,
+            input: Default::default(),
         });
         true
     }
@@ -69,6 +73,9 @@ impl Playback {
         };
         if s.paused == value {
             return false;
+        }
+        if value {
+            s.input.blur(s.app.world_mut());
         }
         s.paused = value;
         true
@@ -89,12 +96,18 @@ impl Playback {
         let Some(s) = &mut self.live else {
             return false;
         };
+        s.input.flush(s.app.world_mut());
         s.app.insert_resource(clock);
         s.app.update();
         if s.app.should_exit().is_some() {
             self.stop();
         }
         true
+    }
+    pub fn input(&mut self, event: crate::input::Input) {
+        if let Some(s) = self.live.as_mut().filter(|s| !s.paused) {
+            s.input.push(event, s.app.world_mut());
+        }
     }
     pub fn stop(&mut self) -> bool {
         self.live.take().is_some()
@@ -108,6 +121,13 @@ impl Playback {
             (t.elapsed().as_nanos() / t.timestep().as_nanos()) as u64
         })
     }
+    /// Keep the game World, simulation clock and camera. The renderer notices
+    /// the new shared asset revision and updates only changed geometry.
+    pub fn reload_assets(&mut self, studio: &Studio) {
+        if let Some(s) = &mut self.live {
+            crate::library::update_world(s.app.world_mut(), studio);
+        }
+    }
     pub fn settings(&self) -> Option<bevy_tileink::Settings> {
         self.world().map(|w| w.resource::<WindowScene>().settings)
     }
@@ -115,6 +135,31 @@ impl Playback {
         if let Some(hud) = self.world().and_then(|w| w.get_resource::<Overlay>()) {
             (hud.0)(c, size);
         }
+    }
+    pub fn configure_view(&mut self, filter: crate::studio::Filter, scale: f32) {
+        if let Some(s) = &mut self.live {
+            let mut scene = s.app.world_mut().resource_mut::<WindowScene>();
+            scene.settings.filter = filter;
+            scene.settings.scale = scale.clamp(0.5, 1.5);
+        }
+    }
+    pub fn draw_scene(
+        &mut self,
+        ctx: &NativeContext,
+        size: [u32; 2],
+        camera: crate::camera::Orbit,
+        settings: crate::studio::Settings,
+    ) -> Result<(NativeTexture, String), NativeError> {
+        let s = self
+            .live
+            .as_mut()
+            .ok_or_else(|| NativeError::Recording("preview has stopped".into()))?;
+        let input = GameInput::from_world(s.app.world())
+            .ok_or_else(|| NativeError::Recording("no active game model".into()))?;
+        let image = s
+            .observer
+            .draw_view(ctx, size, input, Some((camera, settings)))?;
+        Ok((image, s.observer.stats().to_owned()))
     }
     pub fn draw(
         &mut self,

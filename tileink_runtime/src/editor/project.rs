@@ -70,6 +70,9 @@ impl Snapshot {
                 "invalid material factors"
             );
         }
+        if let Some(view) = self.game_view {
+            view.validate()?;
+        }
         let s = self.settings;
         ensure!(
             (0.5..=1.5).contains(&s.scale)

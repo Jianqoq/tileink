@@ -18,6 +18,24 @@ cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --fe
 
 The default backend is DX12 on Windows. Choose a single backend per build. Metal needs macOS and Xcode and has not been verified on this Windows host.
 
+## Game projects
+
+Choose **File → New project** and name a new folder. Studio creates `game.tkproject`, `assets/`, `scenes/main.tkscene` and a Cargo package. The manifest holds the name, startup scene and asset directory. **Open project** reads data only. Use **Build and open** with a trusted manifest to compile the project and launch a separate editor with the project's reflected types. Cargo build scripts and project plugins can run arbitrary code. The build panel shows recent diagnostics and copies the full buffered log. A failed build leaves the current editor open.
+
+Edit `src/lib.rs` in the generated project. Register authorable components in `GameProject::register`, and install systems in the normal Bevy `Plugin::build`. Add the example Hover component in the Inspector and press Play. Rebuild after Rust changes. The project links to the local SDK. Update the path dependencies and patch in Cargo.toml if moving the SDK separately. The standalone binary excludes Studio.
+
+```powershell
+cargo run --release --manifest-path viewer/Cargo.toml -- --new-project MyGame
+cargo run --release --manifest-path MyGame/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path MyGame/Cargo.toml --features desktop --bin game
+```
+
+## Asset browser and hot reload
+
+Inside a project, **Project assets → Files** lists models and HDR environments under the asset directory, including subfolders. Click a file or drag it onto Scene. Use **In scene** to select an instance or place another copy. Imports from outside the project keep their original paths.
+
+Studio and the standalone scene runner watch source folders with native file notifications. A 160 ms quiet period coalesces writes. Reload decodes a candidate on a worker and validates the original hierarchy and material layout before applying it. A broken file leaves the previous version active. With a compatible layout, authored transforms, material overrides, component values, selection, simulation time and undo history survive replacement. The current loader re-decodes the combined source set when geometry or related files change. Unchanged GPU meshes and the pipeline cache survive. A changed image rebuilds the shared texture atlas. HDR updates are separate.
+
 ## Documents
 
 Start with the porcelain scene or choose **Open** to replace it with a model or a `.tkscene` file. **Save** and **Save as** write a versioned JSON document. It stores the entity hierarchy and IDs, selection, local transforms, visibility, shared material edits, variants, vertex color set, lighting and output settings. Camera navigation and the diagnostic shading mode are temporary. Undo history lasts for the current session. The dot in the title marks unsaved changes. Opening another scene or closing prompts to save changes.
@@ -26,7 +44,9 @@ A version 2 document references the initial model or built-in sample plus an ord
 
 ## Game preview
 
-Click **Play** in the viewport toolbar. Studio starts a separate Bevy world including unsaved edits. **Pause** freezes the game. **Step** advances one 60 Hz interval. **Resume** continues without counting paused wall time. **Stop** returns to the unchanged editor, including its selection, camera, undo and redo stacks. In the sample scene the porcelain has a **Spin** component. Add it to an imported object to set a rotation speed in degrees per second. The status bar shows the tool or play state and optional frame statistics.
+Use **Split view** beside Play to compare Scene and Game side by side while editing. Both render the same document with independent cameras, render scales and AA history. Each pane's header cycles its own AA and resolution. The camera icon copies the current Scene pose into Game. The reset icon restores automatic framing. These changes are undoable and saved in the scene. Game preview in Edit does not run project systems.
+
+Click **Play** in the viewport toolbar. Studio starts a separate Bevy world including unsaved edits. **Pause** freezes the game. **Step** advances one 60 Hz interval. **Resume** continues without counting paused wall time. **Stop** returns to the unchanged editor, including its selection, camera, undo and redo stacks. In the sample scene the porcelain has a **Spin** component. Add it to an imported object to set a rotation speed in degrees per second. Play opens both views by default. Scene observes the running world with editor camera controls. Click Game to direct keyboard input there. Use **Split view** to maximize Game. The views share one simulation clock. Output changes in Play are temporary. Stop restores the authoring camera and layout. The status bar shows the tool or play state and optional frame statistics from Game when visible.
 
 Run a saved scene without Studio using `cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -- "C:\models\scene.tkscene"`. Register custom systems in the shared game entry point. The document contains component values, and the compiled game supplies the systems that consume them.
 

@@ -1,6 +1,8 @@
 //! Bevy scene editing for the native Tileink host. ECS data stays on the UI
 //! thread. File decoding is independent of both the Bevy App and GPU device.
 mod assets;
+mod reload;
+pub use reload::{Reload, Sources};
 pub mod gizmo;
 pub use assets::Import;
 pub(crate) use assets::Mount;
@@ -22,7 +24,7 @@ use std::{
 use tileink::scene3d::pbr::{EnvironmentMap, Material};
 
 #[derive(Serialize, Deserialize, Clone)]
-struct Factors {
+pub(crate) struct Factors {
     color: [f32; 4],
     metallic: f32,
     roughness: f32,
@@ -44,8 +46,12 @@ impl From<&Material> for Factors {
 struct Snapshot {
     nodes: Vec<Node>,
     materials: Vec<Factors>,
+    #[serde(default)]
+    defaults: Vec<Factors>,
     selected: usize,
     settings: Settings,
+    #[serde(default)]
+    game_view: Option<crate::views::GameView>,
     variant: Option<usize>,
     color_set: usize,
     panorama: Option<PathBuf>,
@@ -77,7 +83,9 @@ impl Studio {
             nodes: self.scene.snapshot(),
             selected: self.selected,
             materials: self.model.materials.iter().map(Factors::from).collect(),
+            defaults: self.defaults.clone(),
             settings: self.settings,
+            game_view: Some(self.game_view),
             variant: self.variant,
             color_set: self.color_set,
             panorama: self.panorama.clone(),
@@ -85,13 +93,27 @@ impl Studio {
     }
     fn restore(&mut self, state: Snapshot) {
         self.scene.restore(&state.nodes);
-        for (m, f) in self.model.materials.iter_mut().zip(state.materials) {
+        for (i, (m, mut f)) in self
+            .model
+            .materials
+            .iter_mut()
+            .zip(state.materials)
+            .enumerate()
+        {
+            if let Some(previous) = state.defaults.get(i) {
+                f.rebase(previous, &self.defaults[i]);
+            }
             m.color = f.color;
             m.metallic = f.metallic;
             m.roughness = f.roughness;
         }
         self.selected = state.selected;
         self.settings = state.settings;
+        self.game_view = state.game_view.unwrap_or(crate::views::GameView {
+            scale: self.settings.scale,
+            filter: self.settings.filter,
+            camera: None,
+        });
         self.variant = state.variant;
         self.color_set = state.color_set;
         self.panorama = state.panorama;

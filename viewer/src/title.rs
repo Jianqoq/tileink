@@ -70,23 +70,28 @@ impl TitleBar {
         self.logo
             .width(px(22.))
             .height(px(24.))
-            .scene(CanvasScene::new(|canvas, _| {
-                use gfx_ui::lib::peniko::{Color, kurbo::Point};
-                for (y, alpha) in [(16., 130), (11., 193), (6., 255)] {
-                    let color = Color::from_rgba8(108, 228, 210, alpha);
-                    let points = [(2., y), (11., y + 4.5), (20., y)];
-                    let shape = points.map(|(x, y)| Point::new(x, y));
-                    canvas.push_polyline(&shape, 2.4, tileink::SdfLineCap::Round, color);
-                    if y == 6. {
-                        canvas.push_polyline(
-                            &[shape[0], Point::new(11., 1.8), shape[2]],
-                            2.4,
-                            tileink::SdfLineCap::Round,
-                            color,
-                        );
+            // CanvasView retains recorded commands until its scene binding changes.
+            // Bind the recording itself so preview, cancel and save all repaint.
+            .scene(panel.theme.tokens.map_state(|tokens| {
+                CanvasScene::new(move |canvas, _| {
+                    use gfx_ui::lib::peniko::{Color, kurbo::Point};
+                    for (y, alpha) in [(16., 130), (11., 193), (6., 255)] {
+                        let c = tokens.primary;
+                        let color = Color::from_rgba8(c.r, c.g, c.b, alpha);
+                        let points = [(2., y), (11., y + 4.5), (20., y)];
+                        let shape = points.map(|(x, y)| Point::new(x, y));
+                        canvas.push_polyline(&shape, 2.4, tileink::SdfLineCap::Round, color);
+                        if y == 6. {
+                            canvas.push_polyline(
+                                &[shape[0], Point::new(11., 1.8), shape[2]],
+                                2.4,
+                                tileink::SdfLineCap::Round,
+                                color,
+                            );
+                        }
                     }
-                }
-                Ok(())
+                    Ok(())
+                })
             }));
         self.logo.on_native_window_drag();
         self.brand
@@ -111,8 +116,17 @@ impl TitleBar {
                     .min_width(px(254.))
                     .automation_id("file-menu");
                 let body = popup.body();
-                for action in Action::FILES {
-                    if matches!(action, Action::Save) {
+                use crate::project::CommandId;
+                let files = Action::FILES.map(Ok);
+                for choice in files
+                    .into_iter()
+                    .chain([CommandId::New, CommandId::Open, CommandId::Build].map(Err))
+                {
+                    let label = match choice {
+                        Ok(a) => a.label(),
+                        Err(c) => c.label(),
+                    };
+                    if matches!(choice, Ok(Action::Save) | Err(CommandId::New)) {
                         let theme = owner.theme.clone();
                         body.push_with::<DropdownMenuSeparator, _>(move |divider, _| {
                             divider.configure(&theme);
@@ -121,11 +135,11 @@ impl TitleBar {
                         .map_err(anyhow::Error::from)?;
                     }
                     let p = owner.clone();
-                    let binding = p.settings.bindings[action as usize].clone();
+                    let binding = choice.ok().map(|a| p.settings.bindings[a as usize].clone());
                     let menu = menu.clone();
                     body.push_with::<DropdownMenuItem, _>(move |item, ctx| {
                         let theme = p.theme.clone();
-                        let icon = crate::chrome::symbol(action.label())
+                        let icon = crate::chrome::symbol(label)
                             .map(|svg| {
                                 gfx_ui::elements::SvgDocument::parse(
                                     &svg,
@@ -139,14 +153,20 @@ impl TitleBar {
                             &menu,
                             DropdownMenuItemProps {
                                 icon,
-                                ..DropdownMenuItemProps::new(action.label())
+                                ..DropdownMenuItemProps::new(label)
                             },
                             DropdownMenuItemEvents::new(move |_| {
-                                p.run_action(action)?;
+                                match choice {
+                                    Ok(a) => p.run_action(a)?,
+                                    Err(c) => p.project_command(c)?,
+                                };
                                 Ok(ChangeDecision::Accept)
                             }),
                         )?;
-                        item.automation_id(action.label()).min_width(px(238.));
+                        item.automation_id(label).min_width(px(238.));
+                        let Some(binding) = binding else {
+                            return Ok(());
+                        };
                         item.adornments()
                             .push_with::<DropdownMenuShortcut, _>(move |key, _| {
                                 key.configure(&theme, &binding.get_ref());

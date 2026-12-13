@@ -58,13 +58,18 @@ impl Panel {
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or(&studio.model.name);
+        let project = self.project.borrow();
+        let prefix = project
+            .as_ref()
+            .map(|p| format!("{}   /   ", p.name))
+            .unwrap_or_default();
         self.file.set(format!(
-            "{}{}",
+            "{prefix}{}{}",
             label,
             if studio.dirty() { "   •" } else { "" }
         ));
     }
-    fn save(&self, save_as: bool) -> bool {
+    pub(crate) fn save(&self, save_as: bool) -> bool {
         let current = self.studio.borrow().path.clone();
         let path = if let Some(path) = current.filter(|_| !save_as) {
             path
@@ -153,6 +158,9 @@ impl Panel {
                 .pick_file()
         };
         let Some(path) = path else { return Ok(()) };
+        self.open_path(path, import)
+    }
+    pub fn open_path(&self, path: std::path::PathBuf, import: bool) -> Result<()> {
         let tx = self
             .sender
             .get()
@@ -177,7 +185,7 @@ impl Panel {
         std::thread::Builder::new()
             .name("scene-import".into())
             .spawn(move || {
-                let message = if import {
+                let message = if import && !sky {
                     Message::Imported(
                         id,
                         Box::new(

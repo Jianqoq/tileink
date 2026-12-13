@@ -5,15 +5,14 @@ use crate::{
     camera::Orbit,
     gpu::{Gpu, View},
 };
-use bevy_asset::{AssetId, Assets};
-use bevy_ecs::{change_detection::Tick, prelude::*};
+use bevy_asset::Assets;
+use bevy_ecs::prelude::*;
 use tileink::{Canvas, NativeContext, NativeError, NativeTexture};
 #[derive(Resource)]
 pub struct Overlay(pub fn(&mut Canvas, [u32; 2]));
 
 pub struct GameInput<'a> {
     pub(crate) model: &'a SharedModel,
-    pub(crate) revision: Tick,
     pub(crate) frame: &'a RenderFrame,
     pub(crate) config: &'a WindowScene,
     pub(crate) environment: Option<&'a Environment>,
@@ -21,11 +20,9 @@ pub struct GameInput<'a> {
 impl<'a> GameInput<'a> {
     pub fn from_world(world: &'a World) -> Option<Self> {
         let config = world.get_resource::<WindowScene>()?;
-        let assets = world.get_resource_ref::<Assets<SharedModel>>()?;
-        let revision = assets.last_changed();
+        let assets = world.get_resource::<Assets<SharedModel>>()?;
         Some(Self {
-            model: assets.into_inner().get(&config.model)?,
-            revision,
+            model: assets.get(&config.model)?,
             frame: world.get_resource::<RenderFrame>()?,
             config,
             environment: world.get_non_send(),
@@ -35,11 +32,11 @@ impl<'a> GameInput<'a> {
 /// Common lower layer. Size is the physical render extent including resolution scale.
 #[derive(Default)]
 pub struct GameRenderer {
-    scene: Option<(AssetId<SharedModel>, Tick, Gpu)>,
+    scene: Option<(SharedModel, Gpu)>,
 }
 impl GameRenderer {
     pub fn stats(&self) -> &str {
-        self.scene.as_ref().map_or("", |(_, _, g)| &g.stats)
+        self.scene.as_ref().map_or("", |(_, g)| &g.stats)
     }
     pub fn draw(
         &mut self,
@@ -47,26 +44,41 @@ impl GameRenderer {
         size: [u32; 2],
         input: GameInput<'_>,
     ) -> Result<NativeTexture, NativeError> {
+        self.draw_view(ctx, size, input, None)
+    }
+    /// A second renderer can inspect the same extracted world without changing
+    /// the game's Orbit, output scale, AA settings or temporal history.
+    pub fn draw_view(
+        &mut self,
+        ctx: &NativeContext,
+        size: [u32; 2],
+        input: GameInput<'_>,
+        view: Option<(Orbit, crate::Settings)>,
+    ) -> Result<NativeTexture, NativeError> {
         let GameInput {
             model,
-            revision,
             frame,
             config,
             environment,
         } = input;
-        let id = config.model.id();
-        // Compare against the actual upload, not the previous update: the
-        // window might have been minimized through an asset replacement.
-        if self.scene.as_ref().is_none_or(|(key, tick, g)| {
-            *key != id || *tick != revision || !ctx.shares_device(&g.ctx)
-        }) {
-            self.scene = Some((id, revision, Gpu::new(ctx, model)?));
+        // The retained Arc forces copy-on-write on mutation. Its identity
+        // detects replacements even across minimized frames or same-tick edits.
+        if let Some((previous, gpu)) = &mut self.scene
+            && ctx.shares_device(&gpu.ctx)
+        {
+            if !std::ptr::eq(&**previous, &**model) {
+                gpu.refresh(previous, model)?;
+                *previous = model.clone();
+            }
+        } else {
+            self.scene = Some((model.clone(), Gpu::new(ctx, model)?));
         }
-        let (_, _, gpu) = self.scene.as_mut().unwrap();
+        let (_, gpu) = self.scene.as_mut().unwrap();
         let bounds = gpu.bounds(frame).unwrap_or((glam::Vec3::ZERO, 1.));
         let camera = frame
             .camera
             .unwrap_or_else(|| Orbit::fit(bounds, size[0] as f32 / size[1] as f32));
+        let (camera, settings) = view.unwrap_or((camera, config.settings));
         gpu.draw(
             View {
                 model,
@@ -74,7 +86,7 @@ impl GameRenderer {
                 camera,
                 bounds,
                 environment_map: environment.map(|e| &e.0),
-                settings: config.settings,
+                settings,
                 variant: config.variant,
                 color_set: config.color_set,
                 lights: &config.lights,

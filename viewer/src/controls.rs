@@ -37,13 +37,30 @@ impl Panel {
         click: impl Fn(&Panel) -> Result<()> + 'static,
     ) -> Result<()> {
         let label = label.into();
+        self.named_button(target, label.clone(), label, active, click)
+    }
+    pub fn named_button(
+        &self,
+        target: &DynChildrenHandle,
+        id: String,
+        label: String,
+        active: bool,
+        click: impl Fn(&Panel) -> Result<()> + 'static,
+    ) -> Result<()> {
         let this = self.clone();
         target.push_with::<Button, _>(move |btn, ctx| {
             let cb = this.clone();
             let icon = crate::chrome::symbol(&label);
             let compact = matches!(
                 label.as_str(),
-                "Frame all" | "Focus" | "Grid" | "Undo" | "Redo"
+                "Frame all"
+                    | "Focus"
+                    | "Grid"
+                    | "Undo"
+                    | "Redo"
+                    | "Split view"
+                    | "Set game camera"
+                    | "Auto frame game"
             );
             btn.configure(
                 ctx,
@@ -66,7 +83,7 @@ impl Panel {
                 },
                 ButtonEvents::new(move |_| click(&cb)),
             )?;
-            btn.automation_id(label);
+            btn.automation_id(id);
             Ok(())
         })?;
         Ok(())
@@ -199,6 +216,9 @@ impl Panel {
                             let value = min + n as f32 * (max - min) / 100.;
                             label.set(caption(value));
                             this.change(Some(name), true, |s| apply(s, value));
+                            if name == "Resolution" {
+                                this.view_bars()?;
+                            }
                         }
                         Ok(ChangeDecision::Accept)
                     })),

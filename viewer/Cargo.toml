@@ -19,6 +19,7 @@ tileink_runtime = {path="../tileink_runtime", default-features=false}
 tileink = { path = "..", default-features = false }
 gfx_ui = { git = "https://github.com/Jianqoq/renderer.git", rev = "bd68c421982c2ac558d03c039c7492e176870f4c", default-features = false }
 gfx_ui_shadcn = { git = "https://github.com/Jianqoq/gfx_ui_shadcn.git", rev = "1bfe6736e755fb1e4f742c52564490df7170fa95", default-features = false }
+arboard = { version = "3", default-features = false }
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr"] }
 base64 = "0.22"

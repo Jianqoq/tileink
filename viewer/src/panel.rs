@@ -16,7 +16,11 @@ use tileink_runtime::{
     studio::{Filter, Studio},
 };
 
+type OpenProject = Result<(tileink_runtime::project::Project, Loaded), String>;
 pub enum Message {
+    Library(u64, tileink_runtime::library::Change),
+    Project(u64, Box<OpenProject>),
+    Build(String, bool),
     Frame(u64, String),
     Tick(u64),
     Imported(u64, Box<Result<tileink_runtime::editor::Import, String>>),
@@ -30,6 +34,10 @@ pub enum Message {
 
 #[derive(Clone)]
 pub struct Panel {
+    pub views: Rc<crate::views::Views>,
+    pub browser: Rc<crate::browser::Browser>,
+    pub project: Rc<RefCell<Option<tileink_runtime::project::Project>>>,
+    pub build: Rc<crate::project::Build>,
     pub transport: Rc<crate::transport::Transport>,
     pub sender: Rc<std::cell::OnceCell<MessageSender>>,
     pub generation: Rc<Cell<u64>>,
@@ -58,6 +66,18 @@ pub struct Panel {
 }
 impl Panel {
     pub fn receive(&self, msg: Message) -> Result<()> {
+        let (msg, project) = match msg {
+            Message::Project(id, result) => match *result {
+                Ok((project, loaded)) => (Message::Loaded(id, Box::new(Ok(loaded))), Some(project)),
+                Err(e) => (Message::Loaded(id, Box::new(Err(e))), None),
+            },
+            Message::Library(id, change) => return self.library_changed(id, change),
+            Message::Build(line, done) => {
+                self.build.append(line, done);
+                return Ok(());
+            }
+            other => (other, None),
+        };
         // A background import may finish with the pointer still down. Commit
         // that preview against its original selection before switching assets.
         if let Message::Imported(id, _) | Message::Loaded(id, _) | Message::Environment(id, _, _) =
@@ -85,6 +105,7 @@ impl Panel {
             Message::Environment(id, path, result) if self.request.get() == id => match result {
                 Ok(map) => {
                     self.edit(|s| s.set_environment(Some((path, map))));
+                    self.watch_assets();
                     self.inspect()?;
                 }
                 Err(e) => self.status.set(format!("Could not load environment · {e}")),
@@ -114,6 +135,9 @@ impl Panel {
                         self.status
                             .set(format!("Could not prepare model · {error}"));
                         return Ok(());
+                    }
+                    if let Some(project) = project {
+                        *self.project.borrow_mut() = Some(project);
                     }
                     self.page.set(0);
                     self.tab.set(1);
@@ -146,34 +170,53 @@ impl Panel {
     pub fn navigate(&self, apply: impl FnOnce(&mut Studio)) {
         let mut state = self.studio.borrow_mut();
         apply(&mut state);
-        self.samples.set(if state.settings.filter == Filter::Taa {
-            7
-        } else {
-            0
-        });
+        self.samples.set(
+            if state.settings.filter == Filter::Taa
+                || self.views.game_visible.get_val()
+                    && self
+                        .transport
+                        .game
+                        .borrow()
+                        .settings()
+                        .map_or(state.game_view.filter, |s| s.filter)
+                        == Filter::Taa
+            {
+                7
+            } else {
+                0
+            },
+        );
         drop(state);
         self.publish();
     }
     pub fn publish(&self) {
-        let transport = self.transport.clone();
-        let settings = transport
-            .game
-            .borrow()
-            .settings()
-            .unwrap_or(self.studio.borrow().settings);
-        let scale = settings.scale;
-        let studio = self.studio.clone();
-        let tx = self.sender.clone();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        if self.views.scene_visible.get_val() {
+            self.scene.set(self.canvas(false, generation));
+        }
+        if self.views.game_visible.get_val() {
+            self.views.game.set(self.canvas(true, generation));
+        }
+    }
+    fn canvas(&self, game: bool, generation: u64) -> CanvasScene {
+        let primary = game || !self.views.game_visible.get_val();
+        let transport = self.transport.clone();
+        let scale = if game {
+            self.game_output().scale
+        } else {
+            self.studio.borrow().settings.scale
+        };
+        let studio = self.studio.clone();
+        let tx = self.sender.clone();
         let tool = self.tool.get();
         let active = self.gesture.get().map(|g| g.axis);
         let prefs = self.settings.values.get();
-        self.scene.set(CanvasScene::new(move |canvas, m| {
+        CanvasScene::new(move |canvas, m| {
             let size =
                 [m.width, m.height].map(|d| (d * m.scale_factor * scale).round().max(1.) as u32);
             let extent = glam::Vec2::new(m.width, m.height);
-            if transport.editing.get_val() {
+            if !game {
                 studio.borrow_mut().prepare_view(size);
                 crate::viewport::backdrop(canvas, &studio.borrow(), extent, prefs.grid);
             } else {
@@ -187,21 +230,32 @@ impl Panel {
                 size.into(),
                 PatternSampling::Bilinear,
                 move |ctx| {
-                    let (image, stats) = if playback.editing.get_val() {
-                        let mut studio = live.borrow_mut();
-                        (studio.render(ctx, size)?, studio.stats.clone())
-                    } else {
-                        playback.game.borrow_mut().draw(ctx, size)?
+                    let (image, stats) = match (game, playback.editing.get_val()) {
+                        (false, true) => {
+                            let mut studio = live.borrow_mut();
+                            (studio.render(ctx, size)?, studio.stats.clone())
+                        }
+                        (true, true) => live.borrow_mut().preview(ctx, size)?,
+                        (true, false) => playback.game.borrow_mut().draw(ctx, size)?,
+                        (false, false) => {
+                            let studio = live.borrow();
+                            playback.game.borrow_mut().draw_scene(
+                                ctx,
+                                size,
+                                studio.camera,
+                                studio.settings,
+                            )?
+                        }
                     };
                     // Deliver measurements after painting. No widget mutations
                     // or recursive rebuilds during Canvas recording.
-                    if let Some(tx) = tx.get() {
+                    if primary && let Some(tx) = tx.get() {
                         let _ = tx.send(Message::Frame(generation, stats));
                     }
                     Ok(image)
                 },
             );
-            if transport.editing.get_val() {
+            if !game && transport.editing.get_val() {
                 crate::viewport::overlay(
                     canvas,
                     &studio.borrow(),
@@ -210,16 +264,18 @@ impl Panel {
                     active,
                     prefs.compass,
                 );
-            } else {
+            } else if game && !transport.editing.get_val() {
                 transport
                     .game
                     .borrow()
                     .overlay(canvas, [m.width as u32, m.height as u32]);
             }
             Ok(())
-        }));
+        })
     }
     pub fn rebuild(&self) -> Result<()> {
+        self.watch_assets();
+        self.view_bars()?;
         self.update_title();
         let index = self.studio.borrow().selected;
         self.select(index)

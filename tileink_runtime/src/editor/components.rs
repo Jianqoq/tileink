@@ -35,6 +35,7 @@ struct Schema {
 }
 #[derive(Clone, Default)]
 pub struct Components {
+    pub(crate) install: Option<fn(&mut bevy_app::App)>,
     pub(super) types: AppTypeRegistry,
     schemas: BTreeMap<&'static str, Schema>,
 }

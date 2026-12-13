@@ -14,10 +14,13 @@ pub struct Studio {
     pub lights: Vec<tileink::scene3d::pbr::Light>,
     pub settings: Settings,
     pub camera: Orbit,
+    pub game_view: crate::views::GameView,
+    pub(crate) preview: Option<Gpu>,
     pub selected: usize,
     pub variant: Option<usize>,
     pub color_set: usize,
     pub scene: Scene,
+    pub(crate) defaults: Vec<crate::editor::Factors>,
     pub(crate) history: History,
     pub(crate) document_at: std::time::Instant,
     pub path: Option<std::path::PathBuf>,
@@ -48,11 +51,11 @@ impl Default for Studio {
 }
 impl Studio {
     pub fn next_filter(&mut self) {
-        let start = Filter::ALL
-            .iter()
-            .position(|&m| m == self.settings.filter)
-            .unwrap();
-        self.settings.filter = Filter::ALL
+        self.settings.filter = self.successor(self.settings.filter);
+    }
+    pub fn successor(&self, current: Filter) -> Filter {
+        let start = Filter::ALL.iter().position(|&m| m == current).unwrap();
+        Filter::ALL
             .iter()
             .copied()
             .cycle()
@@ -64,7 +67,7 @@ impl Studio {
                         .as_ref()
                         .is_some_and(|g| g.ctx.supports_msaa(m.coverage()))
             })
-            .unwrap();
+            .unwrap()
     }
     /// Wait for the most recently submitted frame, including all AA passes.
     /// Return the summed GPU intervals and active attachment bytes, including the output.
@@ -77,6 +80,9 @@ impl Studio {
             .finish_frame()
     }
     pub fn reset_history(&mut self) {
+        if let Some(gpu) = &mut self.preview {
+            gpu.reset_history();
+        }
         if let Some(gpu) = &mut self.gpu {
             gpu.reset_history();
         }
@@ -110,10 +116,17 @@ impl Studio {
             .position(|n| !n.primitives.is_empty())
             .unwrap_or(0);
         Self {
+            defaults: model
+                .materials
+                .iter()
+                .map(crate::editor::Factors::from)
+                .collect(),
             model,
             environment_map: None,
             lights: Vec::new(),
             camera: Orbit::fit(bounds, 1.),
+            game_view: Default::default(),
+            preview: None,
             settings: Settings::default(),
             selected,
             variant: None,

@@ -66,7 +66,14 @@ impl Panel {
         bar.clear()?;
         let mode = t.mode();
         t.editing.set(mode == Mode::Edit);
+        self.layout_views()?;
         self.update_mode();
+        self.button(bar, "Split view", self.views.split.get_val(), |p| {
+            p.views.toggle(p.transport.editing.get_val());
+            p.transport_bar()?;
+            p.navigate(|_| {});
+            Ok(())
+        })?;
         if mode == Mode::Edit {
             self.viewport_tools()?;
             return self.button(bar, "Play", true, |p| p.start_game());
@@ -126,7 +133,11 @@ impl Panel {
         // Retire pending file responses before snapshotting the active document.
         self.request.set(self.request.get() + 1);
         self.samples.set(0);
-        self.transport.game.borrow_mut().play(&self.studio.borrow());
+        {
+            let s = self.studio.borrow();
+            self.views.saved.set(Some((s.camera, s.settings)));
+            self.transport.game.borrow_mut().play(&s);
+        }
         self.refresh_transport()
     }
     pub fn refresh_transport(&self) -> Result<()> {

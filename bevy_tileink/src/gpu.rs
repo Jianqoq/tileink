@@ -1,3 +1,4 @@
+mod update;
 use crate::{
     RenderFrame,
     asset::{Model, Primitive},
@@ -10,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tileink::{NativeContext, NativeError, NativeSubmission, NativeTexture, scene3d::*};
+pub use update::UploadPlan;
 type Result<T> = std::result::Result<T, NativeError>;
 
 fn studio_sky() -> Vec<u8> {
@@ -171,23 +173,7 @@ impl Gpu {
         };
         Ok(Self {
             stats: String::new(),
-            local_bounds: model
-                .nodes
-                .iter()
-                .map(|node| {
-                    let mut min = Vec3::splat(f32::INFINITY);
-                    let mut max = -min;
-                    for p in &model.primitives[node.primitives.clone()] {
-                        for &i in &p.indices {
-                            let v = Vec3::from(p.vertices[i as usize].position);
-                            min = min.min(v);
-                            max = max.max(v);
-                        }
-                    }
-                    min.is_finite()
-                        .then_some(((min + max) * 0.5, (max - min) * 0.5))
-                })
-                .collect(),
+            local_bounds: update::bounds(model),
             renderer: Renderer3D::new(&ctx),
             meshes,
             color_set: 0,

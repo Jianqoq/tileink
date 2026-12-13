@@ -1,121 +1,8 @@
 use anyhow::{Result, ensure};
 use gfx_ui::automation::UiAutomation;
 use std::time::Duration;
-async fn settings(ui: &UiAutomation, frame: &impl Fn(&str) -> std::path::PathBuf) -> Result<()> {
-    use gfx_ui::input::{Key, ModifiersState, NamedKey};
-    let delay = Duration::from_secs(5);
-    let file = ui.find_by_id("File").await?.snapshot().await?.bounds;
-    let button = ui.find_by_id("Settings").await?.snapshot().await?;
-    ensure!(
-        button.bounds.x >= file.x + file.width
-            && button.bounds.x < file.x + file.width + 20.
-            && button.bounds.width > 50.,
-        "Settings should follow File"
-    );
-    ui.find_by_id("Settings").await?.click().await?;
-    ui.wait_for_id("Appearance").visible().await?;
-    ui.wait_until_idle(delay).await?;
-    let page = ui
-        .find_by_id("settings-content")
-        .await?
-        .snapshot()
-        .await?
-        .bounds;
-    let line = ui
-        .find_by_id("settings-divider")
-        .await?
-        .snapshot()
-        .await?
-        .bounds;
-    ensure!(
-        (line.x - page.x).abs() < 0.5 && (line.width - page.width).abs() < 0.5,
-        "settings footer divider must span the content pane"
-    );
-    let save = ui.find_by_id("Save settings").await?;
-    ensure!(
-        save.snapshot().await?.disabled,
-        "initial Save should be disabled"
-    );
-    ui.screenshot_full().await?.save(frame("appearance"))?;
-    ui.find_by_id("Violet").await?.click().await?;
-    ui.wait_until_idle(delay).await?;
-    ensure!(
-        !save.snapshot().await?.disabled,
-        "changed settings should enable Save"
-    );
-    ui.screenshot_full().await?.save(frame("draft"))?;
-    ui.find_by_id("Cancel settings").await?.click().await?;
-    ui.wait_for_id("viewport").visible().await?;
-    ui.find_by_id("Settings").await?.click().await?;
-    ui.wait_for_id("Appearance").visible().await?;
-    ui.find_by_id("Teal").await?.click().await?;
-    ensure!(save.snapshot().await?.disabled, "Cancel committed a change");
-    ui.find_by_id("Blue").await?.click().await?;
-    save.click().await?;
-    ui.wait_until_idle(delay).await?;
-    ensure!(
-        save.snapshot().await?.disabled,
-        "Save did not establish a new baseline"
-    );
-    ui.screenshot_full().await?.save(frame("saved"))?;
-    ui.find_by_id("Teal").await?.click().await?;
-    save.click().await?;
-    for id in [
-        "Blue",
-        "Teal",
-        "Compact hierarchy",
-        "Compact hierarchy",
-        "Viewport",
-        "Floor grid",
-        "Floor grid",
-        "Playback",
-        "30 fps",
-        "60 fps",
-        "Shortcuts",
-    ] {
-        ui.find_by_id(id).await?.click().await?;
-        ui.wait_until_idle(delay).await?;
-    }
-    ensure!(
-        save.snapshot().await?.disabled,
-        "reverting preferences should disable Save"
-    );
-    ui.screenshot_full().await?.save(frame("shortcuts"))?;
-    let ctrl = if cfg!(target_os = "macos") {
-        ModifiersState::SUPER
-    } else {
-        ModifiersState::CONTROL
-    };
-    for (key, modifier) in [
-        ("s", ctrl),
-        ("y", ctrl),
-        ("z", ctrl | ModifiersState::SHIFT),
-    ] {
-        ui.find_by_id("Shortcut Redo").await?.click().await?;
-        ui.set_modifiers(modifier).await?;
-        ui.press_key(Key::Character(key.into())).await?;
-        ui.set_modifiers(ModifiersState::empty()).await?;
-        let snapshot = ui.find_by_id("Shortcut Redo").await?.snapshot().await?;
-        let wanted = if key == "y" { "Y" } else { "Shift+Z" };
-        ensure!(
-            matches!(&snapshot.value,Some(gfx_ui::semantics::AutomationValue::Text(v)) if v.ends_with(wanted)),
-            "binding for {key} was {:?}",
-            snapshot.value
-        );
-    }
-    ensure!(
-        save.snapshot().await?.disabled,
-        "reverting shortcut should disable Save"
-    );
-    ui.find_by_id("Search settings").await?.click().await?;
-    ui.type_text("zoom").await?;
-    ui.wait_for_id("Invert zoom").visible().await?;
-    ui.screenshot_full().await?.save(frame("search"))?;
-    ui.press_key(Key::Named(NamedKey::Escape)).await?;
-    ui.wait_for_id("viewport").visible().await?;
-    ui.wait_until_idle(delay).await?;
-    Ok(())
-}
+mod session;
+mod settings;
 pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     let frame = |name: &str| dir.join(format!("studio-{name}.png"));
@@ -128,10 +15,48 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let b = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
     let c = (b.x + b.width * 0.5, b.y + b.height * 0.5);
     ui.screenshot_full().await?.save(frame("start"))?;
-    settings(&ui, &frame).await?;
+    if std::env::args_os().any(|a| a == "--asset-test") {
+        ui.wait_for_id("Files  1").visible().await?;
+        ui.find_by_id("Files  1").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("browser"))?;
+        let entry = ui
+            .find_by_id("WaterBottle.glb")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        ui.drag(
+            (entry.x + entry.width * 0.5, entry.y + entry.height * 0.5),
+            c,
+            12,
+        )
+        .await?;
+        ui.wait_for_id("WaterBottle.glb").visible().await?;
+        ui.find_by_id("In scene").await?.click().await?;
+        ui.wait_for_id("Place WaterBottle.glb").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("imported"))?;
+        ui.find_by_id("Undo").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ensure!(
+            ui.find_by_id("Place WaterBottle.glb").await.is_err(),
+            "drag must import once"
+        );
+        return Ok(());
+    }
+    settings::settings(&ui, &frame).await?;
     ui.find_by_id("File").await?.click().await?;
     ui.wait_until_idle(delay).await?;
-    for item in ["Open…", "Import model…", "Save", "Save as…"] {
+    for item in [
+        "Open…",
+        "Import model…",
+        "Save",
+        "Save as…",
+        "New project…",
+        "Open project…",
+        "Build and open…",
+    ] {
         ui.wait_for_id(item).visible().await?;
     }
     ensure!(
@@ -166,54 +91,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.wait_until_idle(delay).await?;
     }
     // Running frames never become idle. Pause before waiting for convergence.
-    let location = ui.find_by_id("view-output").await?;
-    let initial_mode = location.snapshot().await?.name;
-    ensure!(
-        initial_mode
-            .as_deref()
-            .is_some_and(|s| s.contains("Edit") && !s.contains('\\')),
-        "no active document"
-    );
-    ui.find_by_id("Play").await?.click().await?;
-    ui.wait_for_id("Pause").visible().await?;
-    ensure!(
-        location
-            .snapshot()
-            .await?
-            .name
-            .is_some_and(|s| s.contains("Playing")),
-        "missing playing state"
-    );
-    ui.screenshot_full().await?.save(frame("playing"))?;
-    ui.find_by_id("Pause").await?.click().await?;
-    ui.wait_for_id("Resume").visible().await?;
-    ui.wait_until_idle(delay).await?;
-    ui.screenshot_full().await?.save(frame("paused"))?;
-    let counter = ui.find_by_id("timecode").await?;
-    let paused = counter.snapshot().await?.name;
-    ui.find_by_id("Step").await?.click().await?;
-    ui.wait_until_idle(delay).await?;
-    ui.screenshot_full().await?.save(frame("stepped"))?;
-    let stepped = ui.find_by_id("timecode").await?.snapshot().await?.name;
-    ensure!(
-        paused != stepped
-            && location
-                .snapshot()
-                .await?
-                .name
-                .is_some_and(|s| s.contains("Paused")),
-        "Step must advance paused time"
-    );
-    ui.find_by_id("Resume").await?.click().await?;
-    ui.wait_for_id("Pause").visible().await?;
-    ui.find_by_id("Stop").await?.click().await?;
-    ui.wait_for_id("Play").visible().await?;
-    ui.wait_until_idle(delay).await?;
-    ensure!(
-        location.snapshot().await?.name == initial_mode,
-        "Stop must restore edit mode"
-    );
-    ui.screenshot_full().await?.save(frame("stopped"))?;
+    session::session(&ui, &frame).await?;
     // Exercise selection in both directions, then edit the same Bevy entity
     // using hierarchy, inspector and document commands before navigating.
     let selection = ui.find_by_id("selection").await?;

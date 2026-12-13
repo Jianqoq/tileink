@@ -3,7 +3,6 @@
 use super::{Origin, SceneObject};
 use crate::{
     asset::{Model, Node},
-    gpu::Gpu,
     studio::Studio,
 };
 use anyhow::{Context, Result, ensure};
@@ -32,7 +31,7 @@ pub(crate) struct Mount {
     name: String,
     nodes: usize,
     primitives: usize,
-    materials: usize,
+    pub(super) materials: usize,
     images: usize,
     variants: usize,
     warnings: usize,
@@ -40,6 +39,7 @@ pub(crate) struct Mount {
 pub(super) struct Detached {
     mount: Mount,
     data: Model,
+    defaults: Vec<super::Factors>,
 }
 pub(super) trait MountModel {
     fn mount(&mut self, import: Import) -> Result<Mount>;
@@ -117,7 +117,11 @@ impl MountModel for Model {
             variants: self.variants.split_off(mount.variants),
             warnings: self.warnings.split_off(mount.warnings),
         };
-        Detached { data, mount }
+        Detached {
+            data,
+            mount,
+            defaults: Vec::new(),
+        }
     }
 }
 impl Studio {
@@ -135,7 +139,7 @@ impl Studio {
         let source = self.scene.object(i).source;
         self.imports.partition_point(|mount| mount.nodes <= source)
     }
-    fn sources(&self, id: usize) -> Range<usize> {
+    fn asset_nodes(&self, id: usize) -> Range<usize> {
         let start = if id == 0 {
             0
         } else {
@@ -150,7 +154,7 @@ impl Studio {
     pub fn asset_stats(&self, id: usize) -> (usize, usize) {
         let mut triangles = 0;
         let mut count = 0;
-        let range = self.sources(id);
+        let range = self.asset_nodes(id);
         for n in &self.model.nodes[range.clone()] {
             for p in &self.model.primitives[n.primitives.clone()] {
                 triangles += p.indices.len() / 3;
@@ -176,23 +180,26 @@ impl Studio {
         let sources = mount.nodes..self.model.nodes.len();
         let staged = (|| -> Result<_> {
             let ids = self.next_ids(sources.len())?;
-            let resources = self
-                .gpu
-                .as_ref()
-                .map(|g| Gpu::new(&g.ctx, &self.model))
-                .transpose()
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok((ids, resources))
+            if let Some(gpu) = &mut self.gpu {
+                gpu.append(&self.model, mount.images)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+            Ok(ids)
         })();
-        let (ids, resources) = match staged {
-            Ok(pair) => pair,
+        let ids = match staged {
+            Ok(ids) => ids,
             Err(error) => {
                 self.model.detach(mount);
                 return Err(error);
             }
         };
+        self.defaults.extend(
+            self.model.materials[mount.materials..]
+                .iter()
+                .map(super::Factors::from),
+        );
+        self.preview = None;
         self.imports.push(mount);
-        self.gpu = resources;
         self.place(sources, ids);
         self.record_structure(old);
         self.focus(false);
@@ -200,7 +207,7 @@ impl Studio {
     }
     pub fn place_asset(&mut self, id: usize) -> Result<()> {
         ensure!(id < self.asset_count(), "missing asset");
-        let sources = self.sources(id);
+        let sources = self.asset_nodes(id);
         let first = self.next_ids(sources.len())?;
         let old = self.entry();
         self.place(sources, first);
@@ -271,10 +278,17 @@ impl Studio {
     }
     pub(super) fn detach_last(&mut self) -> Detached {
         self.gpu = None;
-        self.model.detach(self.imports.pop().expect("last import"))
+        self.preview = None;
+        let mount = self.imports.pop().expect("last import");
+        let defaults = self.defaults.split_off(mount.materials);
+        let mut detached = self.model.detach(mount);
+        detached.defaults = defaults;
+        detached
     }
     pub(super) fn reattach(&mut self, asset: Detached) {
         self.gpu = None;
+        self.preview = None;
+        self.defaults.extend(asset.defaults);
         self.model.append(asset.data);
         self.imports.push(asset.mount);
     }

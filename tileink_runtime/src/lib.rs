@@ -3,5 +3,10 @@
 pub use bevy_tileink::{asset, camera, gpu, render::backdrop};
 pub mod editor;
 pub mod game;
+pub mod input;
+pub use bevy_input;
+pub mod library;
 pub mod playback;
+pub mod project;
 pub mod studio;
+pub mod views;

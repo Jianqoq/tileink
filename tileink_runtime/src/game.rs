@@ -36,17 +36,18 @@ impl Studio {
         let mut scene = Scene::empty(self.scene.catalog().clone());
         scene.restore(&self.scene.snapshot());
         let mut app = scene.app;
-        app.add_plugins(TimePlugin)
+        app.add_plugins((TimePlugin, bevy_input::InputPlugin, bevy_gilrs::GilrsPlugin))
+            .init_resource::<crate::input::GamePointer>()
             .insert_resource(Time::<Fixed>::from_hz(60.))
             .add_systems(FixedUpdate, spin);
         let world = app.world_mut();
-        world.spawn(self.camera);
+        world.spawn(self.game_camera());
         let model = world
             .resource_mut::<Assets<SharedModel>>()
             .add(self.model.clone());
         world.insert_resource(WindowScene {
             model,
-            settings: self.settings,
+            settings: self.game_settings(),
             lights: self.lights.clone(),
             color_set: self.color_set,
             variant: self.variant,
@@ -54,6 +55,39 @@ impl Studio {
         if let Some(map) = self.environment_map.clone() {
             world.insert_non_send(Environment(map));
         }
+        if let Some(install) = self.scene.catalog().install {
+            install(&mut app);
+        }
         app
     }
+}
+
+/// Run the same project systems and scene as Play, without loading any editor UI.
+#[cfg(feature = "desktop")]
+pub fn run(mut studio: Studio, title: String, smoke: bool) -> anyhow::Result<bevy_app::AppExit> {
+    use bevy_app::{AppExit, Update};
+    use bevy_tileink::{desktop::DesktopPlugin, window::Presented};
+    studio.prepare_view([960, 640]);
+    let mut app = studio.game_app();
+    crate::library::watch_game(&mut app, studio)?;
+    app.add_systems(bevy_app::PreUpdate, crate::input::desktop_pointer);
+    app.add_plugins(DesktopPlugin {
+        title,
+        validation: smoke,
+    });
+    if smoke {
+        app.add_systems(
+            Update,
+            |stats: Res<Presented>, mut exit: MessageWriter<AppExit>, mut tries: Local<u32>| {
+                *tries += 1;
+                if stats.frames >= 8 {
+                    println!("Game rendered {} frames · {}", stats.frames, stats.stats);
+                    exit.write(AppExit::Success);
+                } else if *tries > 120 {
+                    panic!("no game frame was presented");
+                }
+            },
+        );
+    }
+    Ok(app.run())
 }

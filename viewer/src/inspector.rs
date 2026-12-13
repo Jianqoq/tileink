@@ -84,6 +84,7 @@ impl Panel {
                 self.section("Viewport")?;
                 self.button(side, format!("AA   {}", cfg.filter.label()), true, |p| {
                     p.edit(Studio::next_filter);
+                    p.view_bars()?;
                     p.inspect()
                 })?;
                 self.slider("Resolution", cfg.scale, [0.5, 1.5], |s, v| {

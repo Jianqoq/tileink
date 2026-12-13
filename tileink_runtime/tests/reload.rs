@@ -1,0 +1,111 @@
+use std::{fs, sync::mpsc, time::Duration};
+use tileink_runtime::{
+    editor::{Import, Loaded},
+    library::{Change, Library},
+    playback::Playback,
+    studio::Studio,
+};
+
+fn object(scale: u32) -> String {
+    format!("o sample\nv 0 0 0\nv {scale} 0 0\nv 0 1 0\nf 1 2 3\n")
+}
+
+#[test]
+fn material_source_updates_survive_save_and_undo_without_erasing_overrides() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.obj");
+    let mat = dir.path().join("a.mtl");
+    let scene = dir.path().join("a.tkscene");
+    fs::write(&file, format!("mtllib a.mtl\nusemtl paint\n{}", object(1)))?;
+    fs::write(&mat, "newmtl paint\nKd 0.25 0.5 0.25\n")?;
+    let mut s = Loaded::open(&file)?.activate();
+    let id = s
+        .model
+        .material_names
+        .iter()
+        .position(|v| v == "paint")
+        .unwrap();
+    s.edit(None, |s| s.model.materials[id].color[1] = 0.8);
+    s.save_scene(&scene)?;
+    fs::write(&mat, "newmtl paint\nKd 0.75 0.25 0.25\n")?;
+    s.apply_reload(s.sources().decode(true, false)?)?;
+    assert_eq!(&s.model.materials[id].color[..2], &[0.75, 0.8]);
+    assert!(s.undo());
+    assert_eq!(&s.model.materials[id].color[..2], &[0.75, 0.25]);
+    let reopened = Loaded::open(&scene)?.activate();
+    assert_eq!(&reopened.model.materials[id].color[..2], &[0.75, 0.8]);
+    Ok(())
+}
+#[test]
+fn watch_debounces_saves_and_preserves_world_on_failure() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let sub = dir.path().join("nested");
+    fs::create_dir(&sub)?;
+    let file = sub.join("triangle.obj");
+    fs::write(&file, object(1))?;
+    fs::write(sub.join("ignored.txt"), "text")?;
+    let mut s = Loaded::open(&file)?.activate();
+    s.duplicate()?;
+    let selected = s.scene.entity(s.selected);
+    let library = Library {
+        sources: s.sources(),
+        assets: Some(dir.path().canonicalize()?),
+    };
+    assert_eq!(library.files()?, [file.canonicalize()?]);
+    let (tx, rx) = mpsc::channel();
+    let _guard = library.watch(move |event| {
+        let _ = tx.send(event);
+    })?;
+    let next = || -> anyhow::Result<Change> {
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(5))?;
+            if !matches!(event, Change::Files(_)) {
+                return Ok(event);
+            }
+        }
+    };
+    fs::write(&file, "invalid")?;
+    assert!(matches!(next()?, Change::Error(_)));
+    assert_eq!(s.scene.entity(s.selected), selected);
+    fs::write(&file, object(2))?;
+    fs::write(&file, object(3))?;
+    let Change::Assets(reload) = next()? else {
+        panic!("expected a valid replacement")
+    };
+    let plan = s.apply_reload(*reload)?.unwrap();
+    assert_eq!(plan.mesh_count(), 1);
+    assert!(!plan.replaces_atlas());
+    assert!(s.dirty());
+    assert_eq!(s.scene.entity(s.selected), selected);
+    assert!(s.undo());
+    assert!(s.redo());
+    Ok(())
+}
+
+#[test]
+fn stale_and_incompatible_changes_are_atomic_and_play_keeps_time() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.obj");
+    fs::write(&file, object(1))?;
+    let mut s = Studio::default();
+    let stale = s.sources().decode(true, false)?;
+    s.import(Import::read(&file)?)?;
+    assert!(s.apply_reload(stale).is_err());
+    let mut game = Playback::default();
+    game.play(&s);
+    game.advance(Duration::from_millis(55));
+    let ticks = game.ticks();
+    fs::write(&file, object(1).replace("sample", "other"))?;
+    let changed = s.sources().decode(true, false)?;
+    assert!(s.apply_reload(changed).is_err());
+    fs::write(&file, object(4))?;
+    let changed = s.sources().decode(true, false)?;
+    assert_eq!(s.apply_reload(changed)?.unwrap().mesh_count(), 1);
+    game.reload_assets(&s);
+    assert_eq!(game.ticks(), ticks);
+    assert!(s.undo());
+    assert_eq!(s.asset_count(), 1);
+    assert!(s.redo());
+    assert_eq!(s.asset_count(), 2);
+    Ok(())
+}

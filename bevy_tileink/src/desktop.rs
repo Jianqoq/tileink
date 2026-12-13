@@ -12,10 +12,12 @@ impl Plugin for DesktopPlugin {
         if !app.is_plugin_added::<bevy_time::TimePlugin>() {
             app.add_plugins(bevy_time::TimePlugin);
         }
+        if !app.is_plugin_added::<bevy_input::InputPlugin>() {
+            app.add_plugins(bevy_input::InputPlugin);
+        }
         app.init_resource::<bevy_input_focus::InputFocus>()
             .add_plugins((
                 bevy_a11y::AccessibilityPlugin,
-                bevy_input::InputPlugin,
                 WindowPlugin {
                     primary_window: Some(Window {
                         title: self.title.clone(),

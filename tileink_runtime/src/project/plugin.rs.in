@@ -1,0 +1,36 @@
+use bevy_app::{App, Plugin, Update};
+use bevy_ecs::prelude::*;
+use bevy_reflect::Reflect;
+use bevy_transform::components::Transform;
+use tileink_runtime::{editor::Components, project::GameProject};
+
+#[derive(Default)]
+pub struct Game;
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+pub struct Hover {
+    pub amplitude: f32,
+}
+impl Default for Hover {
+    fn default() -> Self { Self { amplitude: 0.15 } }
+}
+
+impl GameProject for Game {
+    fn register(types: &mut Components) -> anyhow::Result<()> {
+        types.register::<Hover>()
+    }
+}
+
+impl Plugin for Game {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, hover);
+    }
+}
+
+fn hover(time: Res<bevy_time::Time>, mut objects: Query<(&Hover, &mut Transform)>) {
+    let t = time.elapsed_secs();
+    for (settings, mut transform) in &mut objects {
+        transform.translation.y += settings.amplitude * (t.sin() - (t - time.delta_secs()).sin());
+    }
+}
