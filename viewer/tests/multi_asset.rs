@@ -81,7 +81,7 @@ fn assets_with_identical_names_keep_distinct_images_materials_and_history() -> R
             let mid = s.model.primitives[i].material;
             let map = s.model.materials[mid].maps.iter().flatten().next().unwrap();
             assert_eq!(map.image, i);
-            assert_eq!(s.model.images[i].get_pixel(0, 0)[i], 255);
+            assert_eq!(s.model.images[i].rgba8(0).unwrap().get_pixel(0, 0)[i], 255);
         }
     };
     check(&s);

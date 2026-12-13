@@ -4,6 +4,8 @@ pub mod animation;
 mod cache;
 pub use cache::ModelCache;
 mod compression;
+pub(crate) mod texture;
+pub use texture::MaterialImage;
 mod exchange;
 mod io;
 pub use io::environment;
@@ -12,7 +14,6 @@ pub(crate) mod mesh;
 mod tangents;
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
-use image::RgbaImage;
 use std::{ops::Range, path::Path};
 use tileink::scene3d::Vertex;
 pub use tileink::scene3d::pbr::{Attributes, Material};
@@ -46,7 +47,9 @@ pub struct Model {
     pub materials: Vec<Material>,
     pub material_names: Vec<String>,
     pub variants: Vec<String>,
-    pub images: Vec<RgbaImage>,
+    pub images: Vec<MaterialImage>,
+    /// Exact sidecars read by the model loader, including resolved link targets.
+    pub dependencies: Vec<std::path::PathBuf>,
     pub warnings: Vec<String>,
     pub rigs: Vec<animation::Rig>,
 }
@@ -88,8 +91,7 @@ impl Model {
         Self::decode(name, &io::read(&path)?, root)
     }
     pub fn decode(name: String, bytes: &[u8], root: &Path) -> Result<Self> {
-        let root = root.canonicalize()?;
-        Self::decode_files(name, bytes, &cache::Files::new(&root, false))
+        Self::decode_files(name, bytes, &cache::Files::new(root, false))
     }
     fn decode_files(name: String, bytes: &[u8], root: &cache::Files<'_>) -> Result<Self> {
         match Path::new(&name).extension().and_then(|e| e.to_str()) {
@@ -108,10 +110,10 @@ impl Model {
         let images = g
             .images()
             .map(|img| match img.source() {
-                gltf::image::Source::View { view, .. } => io::image(
+                gltf::image::Source::View { view, .. } => MaterialImage::decode(
                     &buffers[view.buffer().index()][view.offset()..view.offset() + view.length()],
                 ),
-                gltf::image::Source::Uri { uri, .. } => io::image(&io::uri(root, uri)?),
+                gltf::image::Source::Uri { uri, .. } => MaterialImage::decode(&io::uri(root, uri)?),
             })
             .collect::<Result<Vec<_>>>()?;
         let warnings = Vec::new();
@@ -195,7 +197,7 @@ impl Model {
             stack[start..].reverse();
         }
         ensure!(!primitives.is_empty(), "scene has no geometry");
-        let rigs = animation::read(&g, &buffers, &source_indices)?;
+        let rigs = animation::read(&g, &buffers, &source_indices, &nodes, &primitives)?;
         let model = Self {
             name,
             nodes,
@@ -205,6 +207,7 @@ impl Model {
             variants,
             images,
             warnings,
+            dependencies: vec![],
             rigs,
         };
         ensure!(

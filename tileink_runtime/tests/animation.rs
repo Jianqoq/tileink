@@ -47,6 +47,40 @@ fn fixture(dir: &tempfile::TempDir) -> anyhow::Result<std::path::PathBuf> {
     Ok(dir.path().join("rig.gltf"))
 }
 #[test]
+fn persisted_placement_ids_cannot_alias_another_character() -> anyhow::Result<()> {
+    use tileink_runtime::editor::Loaded;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("actors.tkscene");
+    let mut s = Loaded::open(fixture(&dir)?)?.activate();
+    s.place_asset(0)?;
+    s.save_scene(&path)?;
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let save = |doc: &serde_json::Value| std::fs::write(&path, serde_json::to_vec(doc).unwrap());
+    doc["scene"]["nodes"][3]["placement"] = doc["scene"]["nodes"][1]["placement"].clone();
+    save(&doc)?;
+    assert!(
+        Loaded::open(&path).is_err(),
+        "two joints cannot occupy one rig slot"
+    );
+
+    // Imported documents may use independent placement and entity ID spaces.
+    for i in 2..4 {
+        doc["scene"]["nodes"][i]["placement"] = json!(5);
+    }
+    save(&doc)?;
+    let mut s = Loaded::open(&path)?.activate();
+    s.place_asset(0)?;
+    s.save_scene(&path)?;
+    let mut play = Playback::default();
+    assert!(play.play(&Loaded::open(&path)?.activate()));
+    let frame = play.world().unwrap().resource::<RenderFrame>();
+    for i in [0, 2, 4] {
+        assert_eq!(frame.poses[&frame.instances[i].motion_key].joints.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_placement_never_borrows_another_characters_joints() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut s = Studio::new(Model::load(fixture(&dir)?)?);
@@ -58,6 +92,49 @@ fn partial_placement_never_borrows_another_characters_joints() -> anyhow::Result
     let f = p.world().unwrap().resource::<RenderFrame>();
     assert!(f.poses[&f.instances[0].motion_key].joints.is_empty());
     assert_eq!(f.poses[&f.instances[1].motion_key].joints.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn changing_animation_channels_requires_rebinding() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = fixture(&dir)?;
+    let mut s = tileink_runtime::editor::Loaded::open(&path)?.activate();
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    // Same number of clips, keys, joints and target nodes. A sampled
+    // translation cannot be left behind after changing to scale.
+    doc["animations"][0]["channels"][1]["target"]["path"] = json!("scale");
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn each_primitive_must_match_the_node_morph_width() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = fixture(&dir)?;
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let list = doc["meshes"][0]["primitives"].as_array_mut().unwrap();
+    list.push(list[0].clone());
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    let s = tileink_runtime::editor::Loaded::open(&path)?.activate();
+    doc["meshes"][0]["primitives"][1]["targets"] = json!([{"POSITION":2},{"POSITION":2}]);
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    assert!(s.sources().decode(true, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn joints_must_fit_the_bound_skin_before_publishing() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = fixture(&dir)?;
+    let s = tileink_runtime::editor::Loaded::open(&path)?.activate();
+    let file = dir.path().join("rig.bin");
+    let mut data = std::fs::read(&file)?;
+    let i = data.len() - 12;
+    data[i] = 1;
+    std::fs::write(file, data)?;
+    assert!(s.sources().decode(true, false).is_err());
     Ok(())
 }
 

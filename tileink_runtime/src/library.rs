@@ -105,7 +105,7 @@ pub(crate) fn watch_game(app: &mut bevy_app::App, studio: crate::studio::Studio)
 }
 pub enum Change {
     Files(Vec<PathBuf>),
-    Prefab(PathBuf),
+    Prefab(Box<crate::editor::PreparedPrefab>),
     Assets(Box<Reload>),
     Error(String),
 }
@@ -118,6 +118,9 @@ fn compressed_image_edits_refresh_only_related_source_trees() {
             base: Some("room/scene.glb".into()),
             imports: vec![],
             blank: false,
+            dependencies: ["room/image.KTX2", "room/map.Basis", "room/sub/normal.basis"]
+                .map(PathBuf::from)
+                .into(),
             prefabs: vec![],
             panorama: None,
         },
@@ -129,7 +132,10 @@ fn compressed_image_edits_refresh_only_related_source_trees() {
         );
     }
     assert_eq!(
-        library.affected(&BTreeSet::from(["garden/sky.basis".into()])),
+        library.affected(&BTreeSet::from([
+            "garden/sky.basis".into(),
+            "room/unrelated.basis".into()
+        ])),
         (false, false, false)
     );
 }
@@ -178,10 +184,6 @@ impl Library {
         for p in paths {
             list |= self.assets.as_ref().is_some_and(|root| p.starts_with(root));
             sky |= self.sources.panorama.as_ref().is_some_and(|path| path == p);
-            let auxiliary = matches!(
-                extension(p).as_str(),
-                "bin" | "jpeg" | "jpg" | "png" | "mtl" | "webp" | "ktx2" | "basis"
-            );
             models |= self
                 .sources
                 .base
@@ -192,13 +194,8 @@ impl Library {
                         .iter()
                         .filter_map(crate::editor::Source::file),
                 )
-                .any(|source| {
-                    p == source
-                        || source.starts_with(p)
-                        || (auxiliary
-                            && matches!(extension(source).as_str(), "gltf" | "obj" | "glb")
-                            && source.parent().is_some_and(|root| p.starts_with(root)))
-                });
+                .chain(&self.sources.dependencies)
+                .any(|source| source.starts_with(p));
         }
         (list, models, sky)
     }
@@ -224,16 +221,19 @@ impl Library {
                 active.push(root);
             }
         }
-        let library = self.clone();
+        let mut library = self.clone();
         std::thread::Builder::new()
             .name("asset-library".into())
             .spawn(move || {
                 let report = |result: Result<Change>| {
                     send(result.unwrap_or_else(|e| Change::Error(format!("{e:#}"))))
                 };
-                let index = || report(library.files().map(Change::Files));
+                let watch_files = std::sync::Arc::new(std::sync::Mutex::new(
+                    library.sources.dependencies.clone(),
+                ));
+                let index = |library: &Library| report(library.files().map(Change::Files));
                 if library.assets.is_some() {
-                    index();
+                    index(&library);
                 }
                 while let Ok(first) = rx.recv() {
                     let mut paths = BTreeSet::new();
@@ -245,22 +245,27 @@ impl Library {
                         }
                         next = rx.recv_timeout(Duration::from_millis(160)).ok();
                     }
+                    library
+                        .sources
+                        .dependencies
+                        .clone_from(&watch_files.lock().unwrap());
                     let (list, models, sky) = library.affected(&paths);
                     for p in &paths {
                         if library.sources.prefabs.contains(p) {
-                            send(Change::Prefab(p.clone()));
+                            report(
+                                crate::editor::PreparedPrefab::read(p)
+                                    .map(|prepared| Change::Prefab(Box::new(prepared))),
+                            );
                         }
                     }
                     if list {
-                        index();
+                        index(&library);
                     }
                     if models || sky {
-                        report(
-                            library
-                                .sources
-                                .decode(models, sky)
-                                .map(|value| Change::Assets(Box::new(value))),
-                        );
+                        report(library.sources.decode(models, sky).map(|mut value| {
+                            value.watch = Some(watch_files.clone());
+                            Change::Assets(Box::new(value))
+                        }));
                     }
                 }
             })?;

@@ -16,6 +16,10 @@ pub struct SceneObject {
     pub source: usize,
     pub visible: bool,
 }
+/// Assign a scene material to this instance only. Source mesh slots and
+/// other placements continue to use their authored variant.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MaterialOverride(pub usize);
 /// A local emitter follows the host's propagated world position.
 #[derive(Component, Reflect)]
 #[reflect(Component)]
@@ -40,6 +44,7 @@ impl Default for PointEmitter {
 #[derive(Debug, Clone, Copy)]
 pub struct Instance {
     pub motion_key: u32,
+    pub material: Option<usize>,
     pub id: u32,
     pub source: usize,
     pub world: Mat4,
@@ -84,6 +89,7 @@ type Objects<'w, 's> = Query<
         &'static GlobalTransform,
         Option<&'static SceneObject>,
         Option<&'static PointEmitter>,
+        Option<&'static MaterialOverride>,
     ),
     Or<(With<SceneObject>, With<PointEmitter>)>,
 >;
@@ -101,7 +107,7 @@ pub(crate) fn extract(
     output.lights.clear();
     cache.clear();
     let max_depth = parents.iter().len();
-    for (entity, transform, object, emitter) in &objects {
+    for (entity, transform, object, emitter, material) in &objects {
         // Resolve parents iteratively. Imported trees may be deep, and a
         // gameplay-only parent need not itself reference geometry.
         let mut cursor = entity;
@@ -126,6 +132,7 @@ pub(crate) fn extract(
         if let Some(object) = object {
             output.instances.push(Instance {
                 motion_key: tracking.key(entity, object.source),
+                material: material.map(|m| m.0),
                 id: object.id,
                 source: object.source,
                 visible,

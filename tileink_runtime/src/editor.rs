@@ -1,13 +1,17 @@
 //! Bevy scene editing for the native Tileink host. ECS data stays on the UI
 //! thread. File decoding is independent of both the Bevy App and GPU device.
+mod batch;
+pub use batch::Batch;
 mod creation;
 mod prefab;
 pub use creation::{Kind, Source};
 pub(crate) use prefab::Link;
+pub use prefab::PreparedPrefab;
 mod assets;
 mod reload;
 pub use reload::{Reload, Sources};
 pub mod gizmo;
+pub mod ui;
 pub use assets::Import;
 pub(crate) use assets::Mount;
 mod components;
@@ -211,18 +215,10 @@ impl Studio {
         self.reset_history();
     }
     pub fn duplicate(&mut self) -> anyhow::Result<()> {
-        let offset = glam::Vec3::X * self.bounds.1 * 0.35;
-        let old = self.entry();
-        self.selected = self.scene.duplicate(self.selected, offset)?;
-        self.record_structure(old);
-        Ok(())
+        self.batch(&[self.selected], Batch::Duplicate).map(|_| ())
     }
     pub fn delete_selected(&mut self) -> anyhow::Result<()> {
-        let old = self.entry();
-        self.selected = self.scene.remove(self.selected)?;
-        self.unlink_missing();
-        self.record_structure(old);
-        Ok(())
+        self.batch(&[self.selected], Batch::Delete).map(|_| ())
     }
     fn record_structure(&mut self, old: Entry) {
         self.record(Some(old), None);

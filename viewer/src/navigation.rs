@@ -8,6 +8,37 @@ use gfx_ui::{
 use glam::Vec2;
 use tileink_runtime::editor::gizmo::{Gizmo, Tool};
 
+use tileink_runtime::{
+    editor::{gizmo::Gesture, ui::UiDrag},
+    studio::Studio,
+};
+#[derive(Clone, Copy)]
+pub enum Drag {
+    Spatial(Gesture),
+    Ui(UiDrag),
+}
+impl Drag {
+    pub fn preview(self, s: &mut Studio, d: Vec2) {
+        match self {
+            Self::Spatial(g) => g.preview(s, d),
+            Self::Ui(g) => g.preview(s, d),
+        }
+    }
+    pub fn finish(self, s: &mut Studio, cancel: bool) {
+        match self {
+            Self::Spatial(g) => g.finish(s, cancel),
+            Self::Ui(g) => g.finish(s, cancel),
+        }
+    }
+    pub fn axis(self) -> Option<usize> {
+        if let Self::Spatial(g) = self {
+            Some(g.axis)
+        } else {
+            None
+        }
+    }
+}
+
 pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
     let picking = panel.clone();
     view.on_clicked(ctx, gfx_ui::input::MouseButton::Left, move |e| {
@@ -18,9 +49,15 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
         let (w, h) = e.size(id)?;
         if let Some((x, y)) = e.global_pos(id) {
             let uv = Vec2::new((e.event.x - x) / w, (e.event.y - y) / h);
-            let hit = picking.studio.borrow_mut().pick(uv);
+            let hit = {
+                let mut s = picking.studio.borrow_mut();
+                let size = Vec2::new(w, h);
+                s.pick_ui(uv * size, size, false)
+                    .map(|(i, _)| i)
+                    .or_else(|| s.pick(uv))
+            };
             if let Some(i) = hit {
-                picking.select(i)?;
+                picking.choose(i, e.event.modifiers)?;
             }
         }
         Ok(())
@@ -34,9 +71,24 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
         let (w, h) = e.size(id)?;
         if let Some((x, y)) = e.global_pos(id) {
             let start = Vec2::new(e.event.start_x - x, e.event.start_y - y);
+            let ui = begin.studio.borrow_mut().pick_ui(
+                start,
+                Vec2::new(w, h),
+                begin.tool.get() == Tool::Scale,
+            );
+            if let Some((index, drag)) = ui {
+                if begin.studio.borrow().selected != index {
+                    begin.select(index)?;
+                }
+                begin.gesture.set(Some(Drag::Ui(drag)));
+                return Ok(());
+            }
+            if begin.timeline.get().preview.is_some() || begin.studio.borrow().ui_selected() {
+                return Ok(());
+            }
             let op = Gizmo::new(&begin.studio.borrow(), begin.tool.get(), Vec2::new(w, h))
                 .and_then(|g| g.begin(start));
-            begin.gesture.set(op);
+            begin.gesture.set(op.map(Drag::Spatial));
         }
         Ok(())
     });

@@ -63,3 +63,12 @@ fn unsaved_changes_and_saved_document_enter_the_same_simulation() -> anyhow::Res
     assert_eq!(s.scene.pose(0), Transform::IDENTITY);
     Ok(())
 }
+#[test]
+fn headless_game_finishes_plugins_before_the_first_manual_tick() {
+    let mut app = Studio::default().game_app();
+    assert_eq!(app.plugins_state(), bevy_app::PluginsState::Cleaned);
+    app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    app.update();
+    app.update();
+    assert!(!app.world().resource::<RenderFrame>().instances.is_empty());
+}

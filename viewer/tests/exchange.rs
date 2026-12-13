@@ -39,7 +39,10 @@ fn wavefront_preserves_mtl_relative_paths_uvs_and_material_boundaries() {
     assert_eq!(model.primitives.len(), 2);
     assert_eq!(model.primitives[0].indices.len(), 6);
     assert_eq!(model.primitives[0].vertices[0].uv, [0., 1.]);
-    assert_eq!(model.images[0].as_raw(), &[60, 80, 100, 255]);
+    assert_eq!(
+        model.images[0].rgba8(0).unwrap().as_raw(),
+        &[60, 80, 100, 255]
+    );
     assert_eq!(model.materials[0].roughness, 0.5);
     assert_eq!(model.material_names[model.primitives[1].material], "Red");
     assert!(Model::decode("bad.obj".into(), b"v 0 0 0\nf 1 2 3\n", &root).is_err());

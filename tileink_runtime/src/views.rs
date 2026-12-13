@@ -96,3 +96,71 @@ impl Studio {
         Ok((image, gpu.stats.clone()))
     }
 }
+// A thumbnail is an independent retained viewport. It shares immutable
+// geometry and the compressed atlas, never the editor's target or TAA history.
+impl Studio {
+    pub fn thumbnail(
+        &mut self,
+        ctx: &NativeContext,
+        asset: usize,
+        cache: &mut Option<Gpu>,
+    ) -> Result<NativeTexture, NativeError> {
+        if asset >= self.asset_count() {
+            return Err(NativeError::Recording("retired asset".into()));
+        }
+        if self.gpu.as_ref().is_none_or(|g| !ctx.shares_device(&g.ctx)) {
+            self.gpu = Some(Gpu::new(ctx, &self.model)?);
+        }
+        let primary = self.gpu.as_ref().unwrap();
+        if cache.as_ref().is_none_or(|g| !ctx.shares_device(&g.ctx)) {
+            *cache = Some(primary.fork_view());
+        }
+        let gpu = cache.as_mut().unwrap();
+        gpu.sync_view(primary);
+        let mut frame = bevy_tileink::RenderFrame::default();
+        let range = self.asset_nodes(asset);
+        let mut poses = Vec::with_capacity(range.len());
+        for id in range.clone() {
+            let n = &self.model.nodes[id];
+            let matrix = n
+                .parent
+                .filter(|p| range.contains(p))
+                .map_or(glam::Mat4::IDENTITY, |p| poses[p - range.start])
+                * n.local;
+            poses.push(matrix);
+            if !n.primitives.is_empty() {
+                let key = (id + 1) as u32;
+                frame.instances.push(bevy_tileink::Instance {
+                    motion_key: key,
+                    id: key,
+                    source: id,
+                    world: matrix,
+                    visible: true,
+                    material: None,
+                });
+            }
+        }
+        let bounds = gpu.bounds(&frame).unwrap_or(self.bounds);
+        let settings = Settings {
+            filter: Filter::Off,
+            shadows: false,
+            cascades: false,
+            contact: 0.,
+            ..Default::default()
+        };
+        gpu.draw(
+            View {
+                model: &self.model,
+                frame: &frame,
+                camera: Orbit::fit(bounds, 1.),
+                settings,
+                bounds,
+                variant: self.variant,
+                color_set: self.color_set,
+                lights: &[],
+                environment_map: None,
+            },
+            [80, 80],
+        )
+    }
+}

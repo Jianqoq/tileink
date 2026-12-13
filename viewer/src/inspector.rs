@@ -6,7 +6,27 @@ use tileink::scene3d::DebugView;
 use tileink_runtime::studio::Studio;
 
 impl Panel {
+    // Drag-start selection and drag-end commit can arrive in the same input
+    // batch. Rebuild once, after both, or a transient select loses its queued options.
     pub fn inspect(&self) -> Result<()> {
+        if let Some(tx) = self.sender.get() {
+            if !self.inspect_pending.replace(true)
+                && tx.send(crate::panel::Message::RefreshInspector).is_err()
+            {
+                self.inspect_pending.set(false);
+                return self.draw_inspector();
+            }
+            return Ok(());
+        }
+        self.draw_inspector()
+    }
+    pub(super) fn draw_inspector(&self) -> Result<()> {
+        if (self.tab.get() != 3 || self.component.get() != Some(tileink_runtime::timeline::path()))
+            && self.timeline.get().preview.is_some()
+        {
+            self.timeline.set(Default::default());
+            self.publish();
+        }
         let s = self.studio.borrow();
         let side = &self.inspector;
         side.clear()?;
@@ -64,13 +84,8 @@ impl Panel {
                         }
                     )),
                 )?;
-                self.section("Base color")?;
-                for (j, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
-                    self.slider(name, mat.color[j], [0., 1.], move |s, v| {
-                        s.model.materials[mid].color[j] = v
-                    })?;
-                }
                 self.section("Surface")?;
+                self.linear_picker(crate::interface::colors::Ink::Base(mid), mat.color)?;
                 self.slider("Metallic", mat.metallic, [0., 1.], move |s, v| {
                     s.model.materials[mid].metallic = v
                 })?;
@@ -89,6 +104,29 @@ impl Panel {
                 })?;
                 self.slider("Resolution", cfg.scale, [0.5, 1.5], |s, v| {
                     s.settings.scale = v
+                })?;
+                self.section("Effects")?;
+                let effects = cfg.effects;
+                self.slider("GTAO radius", effects.gtao, [0., 2.], |s, x| {
+                    s.settings.effects.gtao = x
+                })?;
+                self.slider("SSR", effects.reflections, [0., 1.], |s, x| {
+                    s.settings.effects.reflections = x
+                })?;
+                self.slider("Bloom", effects.bloom, [0., 2.], |s, x| {
+                    s.settings.effects.bloom = x
+                })?;
+                self.slider("Defocus (px)", effects.aperture, [0., 24.], |s, x| {
+                    s.settings.effects.aperture = x
+                })?;
+                self.slider("Focus depth", effects.focus, [0.01, 20.], |s, x| {
+                    s.settings.effects.focus = x
+                })?;
+                self.slider("Motion blur", effects.shutter, [0., 1.], |s, x| {
+                    s.settings.effects.shutter = x
+                })?;
+                self.slider("Fog density", effects.fog, [0., 1.], |s, x| {
+                    s.settings.effects.fog = x
                 })?;
                 self.section("Lighting")?;
                 self.slider(

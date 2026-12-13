@@ -86,7 +86,8 @@ impl Snapshot {
                 && (0.0..=12.).contains(&s.intensity)
                 && s.direction.is_finite()
                 && (0.0..=0.25).contains(&s.contact)
-                && (0.0..=20.).contains(&s.lod),
+                && (0.0..=20.).contains(&s.lod)
+                && s.effects.valid(),
             "invalid render settings"
         );
         Ok(())

@@ -52,6 +52,7 @@ impl<'a> GameInput<'a> {
 /// Common lower layer. Size is the physical render extent including resolution scale.
 #[derive(Default)]
 pub struct GameRenderer {
+    camera: Option<tileink::scene3d::View>,
     scene: Option<(SharedModel, Gpu)>,
     observer: Option<Gpu>,
 }
@@ -60,10 +61,14 @@ impl GameRenderer {
         Self {
             scene: Some((model.clone(), gpu.fork_view())),
             observer: None,
+            camera: None,
         }
     }
     pub fn observer_stats(&self) -> &str {
         self.observer.as_ref().map_or("", |g| &g.stats)
+    }
+    pub fn camera(&self) -> Option<tileink::scene3d::View> {
+        self.camera
     }
     pub fn stats(&self) -> &str {
         self.scene.as_ref().map_or("", |(_, g)| &g.stats)
@@ -116,6 +121,13 @@ impl GameRenderer {
             .camera
             .unwrap_or_else(|| Orbit::fit(bounds, size[0] as f32 / size[1] as f32));
         let (camera, settings) = view.unwrap_or((camera, config.settings));
+        if view.is_none() {
+            self.camera = Some(
+                frame
+                    .native_camera
+                    .unwrap_or_else(|| camera.view(glam::Vec3::Y)),
+            );
+        }
         gpu.draw_camera(
             View {
                 model,

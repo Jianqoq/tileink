@@ -132,7 +132,19 @@ impl Panel {
                     },
                     ..Default::default()
                 },
-                ButtonEvents::new(move |_| on.select(index)),
+                ButtonEvents::new(move |e| {
+                    let mods =
+                        if let gfx_ui::interaction::component_event::ActivationSource::Pointer {
+                            modifiers,
+                            ..
+                        } = e.event.source
+                        {
+                            modifiers
+                        } else {
+                            Default::default()
+                        };
+                    on.choose(index, mods)
+                }),
             )?;
             panel
                 .tree_rows
@@ -215,22 +227,28 @@ impl Panel {
                 .flex_shrink(0.);
             item.name
                 .text(name.to_owned())
-                .width(px(98.))
+                .width(px(92.))
+                .flex_shrink(0.)
                 .font_size(12.)
                 .line_height(17.)
                 .color(t.muted_foreground)
                 .family(FONT_FAMILY);
             item.value
+                .automation_id(format!("{name} readout"))
                 .text(&label)
                 .width(px(39.))
+                .flex_shrink(0.)
                 .font_size(12.)
                 .line_height(17.)
                 .color(t.foreground)
                 .family(FONT_FAMILY);
+            item.value.semantics_handle().set_name(&label);
             let slider = &mut item.track;
-            let state = SliderState::new(SliderValue::Scalar(f64::from(
+            // Scalar defaults to two coincident thumbs in this shadcn release.
+            // A one-value array requests exactly one physical hit target.
+            let state = SliderState::new(SliderValue::Array(vec![f64::from(
                 100. * (v - min) / (max - min),
-            )));
+            )]));
             let theme = this.theme.clone();
             slider.configure(
                 ctx,
@@ -241,20 +259,32 @@ impl Panel {
                 },
                 SliderEvents {
                     on_value_change: Some(Rc::new(move |event| {
-                        if let SliderValue::Scalar(n) = event.value {
-                            let value = min + n as f32 * (max - min) / 100.;
-                            label.set(caption(value));
-                            this.change(Some(name), true, |s| apply(s, value));
-                            if name == "Resolution" {
-                                this.view_bars()?;
-                            }
+                        // The keyboard preserves the initial array. A pointer
+                        // gesture proposes a scalar for one thumb.
+                        let n = match &event.value {
+                            SliderValue::Scalar(n) => *n,
+                            SliderValue::Array(values) if values.len() == 1 => values[0],
+                            _ => return Ok(ChangeDecision::Cancel),
+                        };
+                        let value = min + n as f32 * (max - min) / 100.;
+                        label.set(caption(value));
+                        this.change(Some(name), true, |s| apply(s, value));
+                        if name == "Resolution" {
+                            this.view_bars()?;
                         }
                         Ok(ChangeDecision::Accept)
                     })),
                     ..Default::default()
                 },
             )?;
-            slider.flex_grow(1.).height(px(20.)).automation_id(name);
+            // The shadcn track is four pixels high inside a block. Size the
+            // actual hit target too, keeping the visible rail centered on its label.
+            slider.control_mut().height(px(20.));
+            slider
+                .width(px(0.))
+                .flex_grow(1.)
+                .height(px(20.))
+                .automation_id(name);
             Ok(())
         })?;
         Ok(())

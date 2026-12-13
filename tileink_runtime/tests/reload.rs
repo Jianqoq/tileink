@@ -78,6 +78,46 @@ fn material_source_updates_survive_save_and_undo_without_erasing_overrides() -> 
     Ok(())
 }
 #[test]
+fn watches_actual_dependencies_across_material_replacement() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("triangle.obj");
+    let first = dir.path().join("coat.data");
+    let second = dir.path().join("second");
+    let model = |mtl: &str| format!("mtllib {mtl}\nusemtl paint\n{}", object(1));
+    let material = "newmtl paint\nKd 0.4 0.5 0.6\n";
+    fs::write(&first, material)?;
+    fs::write(&second, material)?;
+    fs::write(&file, model("coat.data"))?;
+    let mut s = Loaded::open(&file)?.activate();
+    let (tx, rx) = mpsc::channel();
+    let library = Library {
+        assets: None,
+        sources: s.sources(),
+    };
+    let _guard = library.watch(move |event| {
+        let _ = tx.send(event);
+    })?;
+    let apply = |s: &mut Studio| -> anyhow::Result<()> {
+        let Change::Assets(candidate) = rx.recv_timeout(Duration::from_secs(3))? else {
+            anyhow::bail!("expected asset change")
+        };
+        s.apply_reload(*candidate)?;
+        Ok(())
+    };
+    fs::write(&first, "newmtl paint\nKd 0.2 0.3 0.4\n")?;
+    apply(&mut s)?;
+    fs::write(&file, model("second"))?;
+    apply(&mut s)?;
+    fs::write(&first, material)?;
+    fs::write(dir.path().join("unrelated.ktx2"), [])?;
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+    fs::write(&second, "newmtl paint\nKd 0.1 0.2 0.3\n")?;
+    apply(&mut s)?;
+    assert!(s.model.materials.iter().any(|m| m.color[0] == 0.1));
+    Ok(())
+}
+
+#[test]
 fn watch_debounces_saves_and_preserves_world_on_failure() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let sub = dir.path().join("nested");

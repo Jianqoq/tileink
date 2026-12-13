@@ -72,6 +72,28 @@ Use **File → Open** (Ctrl+O) to replace the scene. **Import model** (Ctrl+I) a
 
 **Save** (Ctrl+S) and **Save as** (Ctrl+Shift+S) preserve external asset references. **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) are available in the hierarchy header. Text controls keep their own undo behavior. Use Command in place of Ctrl on macOS.
 
+## Selecting objects and assigning materials
+
+Search the Hierarchy by part of a name or by `#ID`. Shift selects a range in the current results. Ctrl (Command on macOS) toggles individual rows. Ctrl+A selects all hits, Ctrl+D duplicates the selection and Delete removes it. Text inputs retain their own shortcuts. Visibility, duplicate, delete and material edits each create one undo step. The Inspector and gizmo still edit the primary entity.
+
+**In scene** renders model previews with a separate camera and shared geometry and textures. **Files** lists project files before import. Drag a swatch from **Materials** to a mesh row. Dropping on a selected row applies the same material to the selected meshes. Drop on another mesh to change only that object. **Restore asset material** clears the override. A mixed selection containing an empty node is rejected as a unit.
+
+## Animation and physics
+
+Add **Animator** to an entity. Set its local pose and choose **Record key** at the desired time. Drag the ruler to preview between keys. Edit a key's position, rotation and scale directly. Select a state, choose **Link here** on its destination, then set an end-of-clip transition or a named trigger and a fade in seconds. Play starts a separate game clock. See [runtime behavior](../tileink_runtime/README.md#local-animation).
+
+Add **Physics body** for collision shapes and rigid body modes. The character controller takes direction and jump requests from game code. See [the movement example](../tileink_runtime/README.md#physics).
+
+Run the Studio smoke harness with `--smoke --workspace-test`, `--smoke --timeline-test` or `--smoke --physics-test` for these workflows.
+
+## Game UI
+
+Use Add → UI element. Select the element on the Scene canvas, drag to move, or drag with Scale to resize. Escape cancels a drag. The Game UI inspector edits text, action, layout, appearance and world anchoring. Each completed drag is one undo operation. Play uses the same component data and lays it out for the Game viewport. Only the Game viewport dispatches clicks.
+
+The Interface tab groups content, layout, appearance and typography in one scrolling inspector. Choose **On click** to disable interaction, send a click, hide the element or toggle its immediate UI children. The latter two actions run only in the game World. **Send click event** emits the existing `activate` message. A game can call `catalog.register_ui_action("resume_game", "Resume game")?` in `GameProject::register` to list its event by name. Handle the key in a `MessageReader<UiClick>`. **Custom event…** accepts other project keys. The `tileink.` prefix belongs to runtime commands.
+
+Select a swatch to edit its hue, saturation, brightness, opacity or hexadecimal value. Apply commits one change. Dismissing the popover discards its draft. UI colors use sRGB bytes. The material and point light inspectors convert display values back to linear RGB, preserving the original precision of untouched channels.
+
 ## Component Inspector
 
 **Transform → Add component** lists available types for the selection. Choose an attached component to edit or remove it. Enter commits a typed field. Toggle a boolean directly. Nested structs expand into fields. Collections use JSON. The built-in `Annotation` stores notes and a review flag, and `PointEmitter` adds a light at the entity's world position. The 16 extra light slots include fill and rim. Visible enabled emitters fill the remaining slots in hierarchy order.
@@ -136,6 +158,23 @@ Measure [quality, GPU time and memory](../docs/native/aa-comparison.md) with `ca
 | OBJ and MTL | Groups, indexed faces, UVs, normals, diffuse color, opacity, diffuse textures and a roughness estimate from Ns | Triangulation is intended for convex faces. Material libraries and textures must stay inside the selected directory. |
 | STL | Binary and ASCII, including missing facet normals | Flat geometry in file coordinates. STL supplies no standardized units or PBR materials. |
 | FBX | No direct import | Export the static scene as GLB first. |
+
+## Viewport effects
+
+Use **Render → Effects**. Each view owns its own coefficients and history. The default is off. The focus distance alone does not enable defocus. Native hosts call `Renderer3D::set_effects`; Bevy projects store `Settings::effects` in the scene. Changing the coefficients resets temporal history. Debug views bypass the effect chain.
+
+The PBR pass resolves linear HDR color, including transparent layers. Optional normal/roughness and object motion passes use the same camera and pose. Lighting, highlights and lens sampling run before the display transform, AA and Canvas composition, keeping UI text sharp. The six controls have different units.
+
+| Control | Calculation and limits |
+| --- | --- |
+| GTAO radius | World-space horizon search with cosine integration. It attenuates resolved color, including direct light. Reduce the separate contact radius if both darken the same creases. |
+| SSR | Trace the visible depth buffer and refine hits by bisection. Grazing angle and smoothness increase the contribution. Misses retain the original shading. Occluded and off-screen surfaces are unavailable. |
+| Bloom | Two 21-tap Gaussian passes spread highlights above exposed white. Gain controls the strength. |
+| Defocus and focus depth | 24 disk samples with radius proportional to relative focus error, capped at 32 px. A depth test reduces near-edge bleeding. A single visible layer cannot reveal hidden detail. |
+| Motion blur | Shutter fraction of one frame, limited to 32 px. The previous camera, instance ID and optional vertex pose are shared with TAA or tracked independently. Reset history after camera cuts. |
+| Fog density | Twelve steps of single scattering in exponential height fog along the ray to opaque depth. Uses the main light without shadowed shafts. Empty pixels and Canvas sky are unaffected. |
+
+Use `--smoke --effects-test` to exercise every strength slider in a real window. The GPU tests in [core_materials](../tests/core_materials.rs) check motion including depth changes, history resets, occlusion, reflection hits, focus, transparency and static output.
 
 ## Verification
 

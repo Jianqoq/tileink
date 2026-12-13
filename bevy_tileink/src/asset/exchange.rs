@@ -1,6 +1,6 @@
 //! Geometry exchange formats use the same validated scene representation as
 //! glTF. Keep OBJ's per-corner seams and STL's flat facets when indexing.
-use super::{Material, Model, Node, io, mesh};
+use super::{Material, Model, Node, mesh};
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
 use std::{io::Cursor, path::Path};
@@ -69,6 +69,7 @@ pub fn stl(name: String, bytes: &[u8]) -> Result<Model> {
         variants: vec![],
         images: Vec::new(),
         warnings: vec![],
+        dependencies: vec![],
         rigs: vec![],
     })
 }
@@ -110,7 +111,7 @@ pub fn obj(name: String, bytes: &[u8], root: &super::cache::Files<'_>) -> Result
         let albedo = if let Some(texture) = m.diffuse_texture {
             let bytes = local(root, Path::new(&texture))?;
             let image = images.len();
-            images.push(io::image(&bytes)?);
+            images.push(super::MaterialImage::decode(&bytes)?);
             Some(Map {
                 image,
                 uv: 0,
@@ -180,6 +181,7 @@ pub fn obj(name: String, bytes: &[u8], root: &super::cache::Files<'_>) -> Result
         material_names,
         variants: vec![],
         warnings: vec![],
+        dependencies: vec![],
         rigs: vec![],
     })
 }

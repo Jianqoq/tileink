@@ -61,7 +61,11 @@ pub(super) fn bind_mesh(
             .into_f32()
             .collect();
         ensure!(
-            j.len() == count && w.len() == count && r.read_joints(1).is_none(),
+            j.len() == count
+                && w.len() == count
+                && r.read_joints(1).is_none()
+                && r.read_weights(1).is_none()
+                && w.iter().flatten().all(|v| v.is_finite() && *v >= 0.),
             "expected four or fewer joint influences per vertex"
         );
         mesh.insert_attribute(
@@ -102,6 +106,8 @@ pub(super) fn read(
     g: &gltf::Gltf,
     buffers: &[Vec<u8>],
     ids: &HashMap<usize, usize>,
+    nodes: &[super::Node],
+    primitives: &[Primitive],
 ) -> Result<Vec<Rig>> {
     let mut data = RigData {
         nodes: ids.len(),
@@ -133,6 +139,31 @@ pub(super) fn read(
                     && inverse.iter().all(|m| m.is_finite()),
                 "invalid inverse bind matrices"
             );
+            // A mesh can be shared by nodes with different palettes. Check
+            // the actual remapped vertices of every primitive for this skin.
+            let parts = &primitives[nodes[node].primitives.clone()];
+            ensure!(!parts.is_empty(), "skin requires a mesh");
+            for part in parts {
+                let mesh = part.bind.as_ref().context("missing joint streams")?;
+                let (
+                    Some(VertexAttributeValues::Uint16x4(indices)),
+                    Some(VertexAttributeValues::Float32x4(weights)),
+                ) = (
+                    mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+                    mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+                )
+                else {
+                    anyhow::bail!("missing joint streams")
+                };
+                ensure!(
+                    indices
+                        .iter()
+                        .flatten()
+                        .zip(weights.iter().flatten())
+                        .all(|(&j, &w)| w == 0. || (j as usize) < joints.len()),
+                    "joint outside skin palette"
+                );
+            }
             data.skins.push(Skin {
                 node,
                 joints,
@@ -144,6 +175,12 @@ pub(super) fn read(
                 .primitives()
                 .next()
                 .map_or(0, |p| p.morph_targets().count());
+            ensure!(
+                m.primitives().all(|p| p.morph_targets().count() == count)
+                    && m.weights().is_none_or(|w| w.len() == count)
+                    && n.weights().is_none_or(|w| w.len() == count),
+                "all mesh primitives must use the same morph width"
+            );
             if count > 0 {
                 let w = n
                     .weights()
@@ -161,10 +198,15 @@ pub(super) fn read(
     }
     for animation in g.animations() {
         let mut clip = AnimationClip::default();
+        let mut channels = std::collections::HashSet::new();
         for ch in animation.channels() {
             let Some(&index) = ids.get(&ch.target().node().index()) else {
                 continue;
             };
+            ensure!(
+                channels.insert((index, ch.target().property() as u32)),
+                "duplicate animation channel"
+            );
             let id = target(index);
             let r = ch.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
             let mut t = r

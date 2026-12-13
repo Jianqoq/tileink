@@ -71,6 +71,7 @@ pub fn overlay(
     tool: Tool,
     selected: Option<usize>,
     compass: bool,
+    preview: bool,
 ) {
     if compass {
         let origin = Vec2::new(size.x - 53., 54.);
@@ -95,6 +96,9 @@ pub fn overlay(
             line(c, origin, origin + d, 2., axis(j));
             c.push_circle(Circle::new(point(origin + d), 4.5), axis(j));
         }
+    }
+    if preview || s.ui_selected() {
+        return;
     }
     let Some(g) = Gizmo::new(s, tool, size) else {
         return;

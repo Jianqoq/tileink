@@ -35,6 +35,9 @@ glam = "0.33"
 meshopt = "0.6"
 basisu = "0.1.1"
 ktx2 = "0.5"
+texture2ddecoder = "0.1.2"
+flate2 = "1"
+ruzstd = "0.9"
 draco-gltf = { version = "0.12", default-features = false, features = ["write", "draco-decode"] }
 bevy_mikktspace = "1.0"
 tobj = { version = "4", default-features = false }

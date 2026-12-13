@@ -45,16 +45,15 @@ impl Playback {
         if self.live.is_some() {
             return false;
         }
-        let mut app = studio.game_app();
-        configure(&mut app);
-        app.insert_resource(crate::input::Capture(true))
-            .add_systems(
-                bevy_app::PreUpdate,
-                crate::input::gate_controllers.after(bevy_input::InputSystems),
-            );
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        app.finish();
-        app.cleanup();
+        let mut app = studio.game_app_with(|app| {
+            configure(app);
+            app.insert_resource(crate::input::Capture(true))
+                .add_systems(
+                    bevy_app::PreUpdate,
+                    crate::input::gate_controllers.after(bevy_input::InputSystems),
+                );
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        });
         app.update();
         self.live = Some(Session {
             app,
@@ -167,6 +166,20 @@ impl Playback {
     pub fn overlay(&self, c: &mut Canvas, size: [u32; 2]) {
         if let Some(hud) = self.world().and_then(|w| w.get_resource::<Overlay>()) {
             hud.paint(c, size);
+        }
+        if let Some(s) = &self.live {
+            let w = s.app.world();
+            let frame = w.resource::<bevy_tileink::RenderFrame>();
+            let camera = frame
+                .native_camera
+                .or_else(|| frame.camera.map(|c| c.view(glam::Vec3::Y)))
+                .or_else(|| s.renderer.camera())
+                .unwrap_or_default();
+            w.resource::<bevy_tileink::ui::UiFrame>().paint(
+                c,
+                glam::Vec2::new(size[0] as f32, size[1] as f32),
+                camera,
+            );
         }
     }
     pub fn configure_view(&mut self, filter: crate::studio::Filter, scale: f32) {

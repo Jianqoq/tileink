@@ -1,6 +1,6 @@
 //! Build replacement resources before swapping any live buffers. Meshes are
 //! immutable, and one atlas contains all images and their two mip chains.
-use super::{Geometry, Gpu, Model, Primitive, Result, Vec3, pbr};
+use super::{Geometry, Gpu, Model, Primitive, Result, Vec3};
 #[derive(Debug, PartialEq, Eq)]
 pub struct UploadPlan {
     meshes: Vec<usize>,
@@ -113,13 +113,7 @@ impl Gpu {
             self.retire(true)?;
         }
         if plan.atlas {
-            let (atlas, receipt) = pbr::Atlas::upload(
-                &self.ctx,
-                model
-                    .images
-                    .iter()
-                    .map(|im| ([im.width(), im.height()], im.as_raw().as_slice())),
-            )?;
+            let (atlas, receipt) = crate::asset::texture::upload(&self.ctx, &model.images)?;
             self.pending.push_back(vec![receipt]);
             self.atlas = atlas.into();
         }
@@ -147,7 +141,7 @@ fn only_changed_geometry_and_images_require_transfers() {
     let delta = UploadPlan::between(&model, &next);
     assert_eq!(delta.meshes, vec![1]);
     assert!(!delta.replaces_atlas());
-    next.images.push(image::RgbaImage::new(2, 2));
+    next.images.push(image::RgbaImage::new(2, 2).into());
     assert!(UploadPlan::between(&model, &next).replaces_atlas());
     next.primitives.push(model.primitives[0].clone());
     assert_eq!(UploadPlan::between(&model, &next).mesh_count(), 2);

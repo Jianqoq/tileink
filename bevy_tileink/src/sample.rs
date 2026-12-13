@@ -51,6 +51,7 @@ pub fn sample() -> Model {
         primitives: vec![],
         images: vec![],
         warnings: vec![],
+        dependencies: vec![],
         rigs: vec![],
     };
     let mut part = |name: &str, color, metal, rough, profile: &[(f32, f32)], flutes| {

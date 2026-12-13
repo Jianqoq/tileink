@@ -194,13 +194,20 @@ impl Studio {
             .primitives
             .clone()
             .next()
-            .map(|p| self.model.primitives[p].selected(self.variant))
+            .map(|p| {
+                self.scene
+                    .material_override(self.selected)
+                    .unwrap_or_else(|| self.model.primitives[p].selected(self.variant))
+            })
     }
     /// Material factors are asset edits. Count all referencing entities,
     /// including hidden instances and non-first primitives.
     pub fn material_users(&self, material: usize) -> usize {
         (0..self.scene.len())
             .filter(|&i| {
+                if let Some(m) = self.scene.material_override(i) {
+                    return m == material;
+                }
                 self.model.nodes[self.scene.object(i).source]
                     .primitives
                     .clone()

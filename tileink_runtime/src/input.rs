@@ -28,6 +28,24 @@ pub(crate) fn desktop_pointer(
         });
 }
 
+/// Translate button edges after Bevy input updates. Capture is cancelled on
+/// focus loss, including when a release arrives after the game resumes.
+pub(crate) fn interact(
+    pointer: Res<GamePointer>,
+    mut events: MessageReader<MouseButtonInput>,
+    mut frame: ResMut<bevy_tileink::ui::UiFrame>,
+    mut actions: MessageWriter<bevy_tileink::ui::UiClick>,
+) {
+    frame.hover(pointer.0);
+    for event in events.read() {
+        if event.button == MouseButton::Left
+            && let Some(action) = frame.button(event.state == ButtonState::Pressed)
+        {
+            actions.write(action);
+        }
+    }
+}
+
 pub enum Input {
     Key(KeyboardInput),
     Button(MouseButton, ButtonState),
@@ -76,6 +94,7 @@ impl PreviewInput {
         self.pending.clear();
         w.resource_mut::<Capture>().0 = false;
         w.resource_mut::<GamePointer>().0 = None;
+        w.resource_mut::<bevy_tileink::ui::UiFrame>().cancel();
         // InputPlugin processes KeyboardFocusLost after every key in a frame.
         // Ordered releases let a new press survive an immediate refocus.
         for k in self.held.values() {

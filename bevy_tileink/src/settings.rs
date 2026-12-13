@@ -1,4 +1,17 @@
-use tileink::scene3d::{DebugView, Msaa};
+use tileink::scene3d::{DebugView, Msaa, pbr::Effects};
+
+// Keep the native renderer independent of Bevy document serialization.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Effects")]
+struct SavedEffects {
+    gtao: f32,
+    reflections: f32,
+    bloom: f32,
+    aperture: f32,
+    focus: f32,
+    shutter: f32,
+    fog: f32,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Filter {
     Off,
@@ -12,6 +25,24 @@ pub enum Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zero_effects_are_the_document_default_and_each_strength_round_trips() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("effects");
+        let mut s: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(s.effects, Effects::default());
+        s.effects = Effects {
+            gtao: 0.4,
+            reflections: 0.7,
+            bloom: 1.5,
+            aperture: 4.,
+            focus: 7.,
+            shutter: 0.25,
+            fog: 0.03,
+        };
+        let encoded = serde_json::to_value(s).unwrap();
+        assert_eq!(serde_json::from_value::<Settings>(encoded).unwrap(), s);
+    }
     #[test]
     fn portable_settings_preserve_requested_aa_and_render_supported_frames() {
         for f in Filter::ALL {
@@ -82,6 +113,8 @@ pub struct Settings {
     pub debug: DebugView,
     pub lod: f32,
     pub contact: f32,
+    #[serde(default, with = "SavedEffects")]
+    pub effects: Effects,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -98,6 +131,7 @@ impl Default for Settings {
             debug: DebugView::Lit,
             lod: 0.,
             contact: 0.08,
+            effects: Effects::default(),
         }
     }
 }

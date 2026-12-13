@@ -11,10 +11,13 @@ pub struct Sources {
     pub base: Option<PathBuf>,
     pub imports: Vec<super::Source>,
     pub blank: bool,
+    pub dependencies: Vec<PathBuf>,
     pub prefabs: Vec<PathBuf>,
     pub panorama: Option<PathBuf>,
 }
+pub(crate) type WatchedFiles = std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>;
 pub struct Reload {
+    pub(crate) watch: Option<WatchedFiles>,
     sources: Sources,
     geometry: Option<(Model, Vec<Mount>)>,
     panorama: Option<EnvironmentMap>,
@@ -51,6 +54,7 @@ impl Sources {
             None
         };
         Ok(Reload {
+            watch: None,
             sources: self.clone(),
             geometry,
             panorama,
@@ -97,6 +101,7 @@ impl Factors {
 impl Studio {
     pub fn sources(&self) -> Sources {
         Sources {
+            dependencies: self.model.dependencies.clone(),
             prefabs: self.prefabs.iter().map(|l| l.file.clone()).collect(),
             blank: matches!(self.source, Origin::Blank),
             base: match &self.source {
@@ -182,6 +187,11 @@ impl Studio {
             } else {
                 UploadPlan::between(&self.model, &model)
             });
+            // Publish a new dependency set only when the matching model
+            // commits. Failed validation and stale candidates keep the old set.
+            if let Some(watch) = candidate.watch {
+                *watch.lock().unwrap() = model.dependencies.clone();
+            }
             self.model = model.into();
             self.defaults = defaults;
             self.imports = mounts;

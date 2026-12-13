@@ -99,7 +99,10 @@ fn gltf_glb_and_external_files_share_mesh_hierarchy_and_materials() {
         assert_eq!(asset.primitives[0].vertices[0].normal, [0., 0., 1.]);
         assert_eq!(asset.materials[0].cutoff, Some(0.5));
         assert_eq!(asset.materials[0].metallic, 0.3);
-        assert_eq!(asset.images[0].as_raw(), &[12, 34, 56, 255]);
+        assert_eq!(
+            asset.images[0].rgba8(0).unwrap().as_raw(),
+            &[12, 34, 56, 255]
+        );
         assert_eq!(
             asset.bounds(&world, Some(1)).unwrap().0,
             Vec3::new(1.5, 3.5, 3.)

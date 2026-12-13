@@ -24,21 +24,32 @@ impl Dependency {
 /// Track what was actually read, including nested MTLs and external glTF
 /// buffers. A timestamp alone misses same-size saves on coarse filesystems.
 pub(super) struct Files<'a> {
-    pub dir: &'a Path,
+    dir: &'a Path,
+    canonical: std::cell::OnceCell<PathBuf>,
     deps: Option<RefCell<Vec<Dependency>>>,
 }
 impl<'a> Files<'a> {
     pub fn new(dir: &'a Path, record: bool) -> Self {
         Self {
             dir,
+            canonical: Default::default(),
             deps: record.then(RefCell::default),
         }
     }
     pub fn local(&self, path: &Path) -> Result<Vec<u8>> {
-        let path = self.dir.join(path);
+        // Pure in-memory assets need no backing directory. Resolve the
+        // containment boundary lazily on the first actual filesystem read.
+        let root = match self.canonical.get() {
+            Some(root) => root,
+            None => {
+                let dir = self.dir.canonicalize()?;
+                self.canonical.get_or_init(|| dir)
+            }
+        };
+        let path = root.join(path);
         let resolved = path.canonicalize().context("missing asset resource")?;
         ensure!(
-            resolved.starts_with(self.dir),
+            resolved.starts_with(root),
             "asset escapes the model directory"
         );
         let data = io::read(&resolved)?;
@@ -125,14 +136,27 @@ fn lookup(entries: &mut VecDeque<Entry>, path: PathBuf, budget: usize) -> Result
         let files = Files::new(dir, true);
         let name = path.file_name().context("missing model name")?;
         let bytes = files.local(Path::new(name))?;
-        let model = Model::decode_files(name.to_string_lossy().into_owned(), &bytes, &files)?;
-        (SharedModel::from(model), files.deps.unwrap().into_inner())
+        let mut model = Model::decode_files(name.to_string_lossy().into_owned(), &bytes, &files)?;
+        let deps = files.deps.unwrap().into_inner();
+        for dep in deps.iter().skip(1) {
+            model.dependencies.push(dep.path.clone());
+            if dep.path != dep.resolved {
+                model.dependencies.push(dep.resolved.clone())
+            }
+        }
+        model.dependencies.sort();
+        model.dependencies.dedup();
+        (SharedModel::from(model), deps)
     };
     use std::mem::size_of_val;
     let cost = deps.iter().map(|d| d.bytes).sum::<usize>()
         + size_of_val(model.nodes.as_slice())
         + size_of_val(model.materials.as_slice())
-        + model.images.iter().map(|i| i.as_raw().len()).sum::<usize>()
+        + model
+            .images
+            .iter()
+            .map(super::MaterialImage::bytes)
+            .sum::<usize>()
         + model
             .primitives
             .iter()

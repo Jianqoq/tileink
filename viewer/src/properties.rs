@@ -1,5 +1,6 @@
 //! Native, typed Inspector controls. Values commit on Enter, so intermediate
 //! strings such as "-" never invalidate a transform or a reflected component.
+mod physics;
 use crate::panel::Panel;
 use anyhow::{Context, Result, ensure};
 use gfx_ui::{
@@ -47,25 +48,46 @@ struct Entry {
     #[child]
     input: Input,
 }
+// Inspector labels, editable text, placeholders and the caret use the same
+// metrics. Changing just the outer rectangle clips selection and IME text.
+pub(crate) const FIELD_HEIGHT: f32 = 26.;
+pub(crate) const FIELD_FONT: f32 = 12.;
+pub(crate) const FIELD_LINE: f32 = 16.;
+pub(crate) fn compact(input: &mut Input) {
+    input.height(px(FIELD_HEIGHT));
+    input
+        .root
+        .surface
+        .pad_left(px(8.))
+        .pad_right(px(8.))
+        .pad_top(px(2.))
+        .pad_bottom(px(2.));
+    for text in [&mut input.root.text, &mut input.root.placeholder] {
+        text.font_size(FIELD_FONT).line_height(FIELD_LINE);
+    }
+}
 fn short(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
 }
-fn row(root: &mut Rect, label: &mut Text, title: &str, p: &Panel, width: f32) {
+pub(crate) fn row(root: &mut Rect, label: &mut Text, title: &str, p: &Panel, width: f32) {
     root.flex_direction(flex_row())
         .align_items(align_center())
         .gap(px(4.))
-        .height(px(32.))
+        .height(px(FIELD_HEIGHT))
         .flex_shrink(0.);
     label
         .text(title.to_owned())
         .family(FONT_FAMILY)
-        .font_size(12.)
-        .line_height(17.)
+        .font_size(FIELD_FONT)
+        .line_height(FIELD_LINE)
         .color(p.theme.tokens.get_val().muted_foreground)
         .width(px(width))
         .flex_shrink(0.);
 }
-fn submit(p: &Panel, apply: impl Fn(&Panel, &str) -> Result<()> + 'static) -> InputEvents {
+pub(crate) fn submit(
+    p: &Panel,
+    apply: impl Fn(&Panel, &str) -> Result<()> + 'static,
+) -> InputEvents {
     let p = p.clone();
     InputEvents {
         on_submit: Some(Rc::new(move |text| {
@@ -78,7 +100,7 @@ fn submit(p: &Panel, apply: impl Fn(&Panel, &str) -> Result<()> + 'static) -> In
     }
 }
 impl Panel {
-    fn field(
+    pub(crate) fn field(
         &self,
         label: String,
         value: String,
@@ -86,7 +108,19 @@ impl Panel {
     ) -> Result<()> {
         let panel = self.clone();
         self.inspector.push_with::<Entry, _>(move |item, ctx| {
-            row(&mut item.row, &mut item.label, &label, &panel, 100.);
+            row(
+                &mut item.row,
+                &mut item.label,
+                &label,
+                &panel,
+                if panel.tab.get() == 3
+                    && panel.component.get() == Some(tileink_runtime::editor::ui::path())
+                {
+                    86.
+                } else {
+                    100.
+                },
+            );
             item.input.configure(
                 ctx,
                 &panel.theme,
@@ -97,6 +131,7 @@ impl Panel {
                 },
                 submit(&panel, apply),
             )?;
+            compact(&mut item.input);
             item.input
                 .flex_grow(1.)
                 .min_width(px(0.))
@@ -105,25 +140,17 @@ impl Panel {
         })?;
         Ok(())
     }
-    pub fn transform_fields(&self, s: &Studio) -> Result<()> {
-        let i = s.selected;
-        self.field("Name".into(), s.scene.name(i).into(), move |p, text| {
-            let name = text.trim();
-            ensure!(
-                !name.is_empty() && name.len() <= 1024,
-                "enter a shorter, nonempty name"
-            );
-            p.change(None, false, |s| s.scene.rename(i, name));
-            p.select(i)
-        })?;
-        let pose = s.scene.pose(i);
+    pub(crate) fn pose_fields(
+        &self,
+        pose: bevy_transform::components::Transform,
+        apply: impl Fn(&Panel, bevy_transform::components::Transform) -> Result<()> + Copy + 'static,
+    ) -> Result<()> {
         let (x, y, z) = pose.rotation.to_euler(EulerRot::XYZ);
         let rows = [
             ("Position", pose.translation.to_array()),
             ("Rotation", [x, y, z].map(f32::to_degrees)),
             ("Scale", pose.scale.to_array()),
         ];
-        self.section("Local transform")?;
         for (which, (title, values)) in rows.into_iter().enumerate() {
             let panel = self.clone();
             self.inspector.push_with::<Triple, _>(move |item, ctx| {
@@ -175,10 +202,10 @@ impl Panel {
                                 }
                                 _ => next.scale[j] = value,
                             }
-                            p.change(None, false, |s| s.scene.set_pose(i, next));
-                            p.inspect()
+                            apply(p, next)
                         }),
                     )?;
+                    compact(input);
                     input
                         .width(px(55.))
                         .min_width(px(0.))
@@ -188,6 +215,25 @@ impl Panel {
                 Ok(())
             })?;
         }
+        Ok(())
+    }
+    pub fn transform_fields(&self, s: &Studio) -> Result<()> {
+        let i = s.selected;
+        self.field("Name".into(), s.scene.name(i).into(), move |p, text| {
+            let name = text.trim();
+            ensure!(
+                !name.is_empty() && name.len() <= 1024,
+                "enter a shorter, nonempty name"
+            );
+            p.change(None, false, |s| s.scene.rename(i, name));
+            p.select(i)
+        })?;
+        let pose = s.scene.pose(i);
+        self.section("Local transform")?;
+        self.pose_fields(pose, move |p, next| {
+            p.change(None, false, |s| s.scene.set_pose(i, next));
+            p.inspect()
+        })?;
         self.button(&self.inspector, "Reset transform", false, move |p| {
             p.change(None, false, |s| {
                 let local = s.model.nodes[s.scene.object(i).source].local;
@@ -207,17 +253,16 @@ impl Panel {
             .collect::<Vec<_>>();
         self.component_list(&keys, false)?;
         self.button(&self.inspector, "Add component", true, |p| {
+            p.interface.set(Default::default());
             p.component.set(None);
-            p.part.set(0);
+            p.scroll.scroll_to(0., 0.)?;
             p.tab.set(3);
             p.inspect()
         })?;
-        self.caption(&self.inspector, State::new("Enter to apply a field".into()))?;
         Ok(())
     }
     fn component_list(&self, paths: &[&'static str], add: bool) -> Result<()> {
-        let start = self.pagination(paths.len(), if add { 10 } else { 3 })?;
-        for &path in paths.iter().skip(start).take(if add { 10 } else { 3 }) {
+        for &path in paths {
             let label = if add {
                 format!("Add {}", short(path))
             } else {
@@ -234,34 +279,24 @@ impl Panel {
                     p.navigate(|_| {});
                 }
                 p.tab.set(3);
-                p.part.set(0);
                 p.component.set(Some(path));
+                p.interface.set(Default::default());
+                p.inspector_tabs()?;
                 p.inspect()
             })?;
         }
         Ok(())
     }
-    fn pagination(&self, count: usize, size: usize) -> Result<usize> {
-        let pages = count.div_ceil(size).max(1);
-        let page = self.part.get().min(pages - 1);
-        if pages > 1 {
-            self.button(
-                &self.inspector,
-                format!("Page {} / {}   ·   Next", page + 1, pages),
-                false,
-                move |p| {
-                    p.part.set((page + 1) % pages);
-                    p.inspect()
-                },
-            )?;
-        }
-        Ok(page * size)
-    }
     pub fn component_fields(&self, s: &Studio) -> Result<()> {
         let items = s.scene.components(s.selected);
+        let widget = tileink_runtime::editor::ui::path();
+        if self.component.get() == Some(widget) && items.contains_key(widget) {
+            return self.ui_inspector(s);
+        }
         self.button(&self.inspector, "Back to entity", false, |p| {
+            p.interface.set(Default::default());
             p.tab.set(1);
-            p.part.set(0);
+            p.inspector_tabs()?;
             p.inspect()
         })?;
         let Some(path) = self.component.get().filter(|key| items.contains_key(*key)) else {
@@ -280,6 +315,12 @@ impl Panel {
             }
             return self.component_list(&keys, true);
         };
+        if path == tileink_runtime::timeline::path() {
+            return self.animation_fields(s);
+        }
+        if path == <tileink_runtime::physics::PhysicsBody as bevy_reflect::TypePath>::type_path() {
+            return self.physics_fields(path, &items[path]);
+        }
         self.section(short(path))?;
         let mut entries = Vec::new();
         collect(
@@ -289,20 +330,21 @@ impl Panel {
             String::new(),
             &mut entries,
         );
-        let start = self.pagination(entries.len(), 7)?;
-        for (label, pointer, value) in entries.into_iter().skip(start).take(7) {
+        for (label, pointer, value) in entries {
             let title = if label.is_empty() {
                 "Value".to_owned()
             } else {
                 label
             };
+            if path == crate::interface::colors::light_path() && pointer == "/color" {
+                let [r, g, b]: [f32; 3] = serde_json::from_value(value.clone())?;
+                self.linear_picker(crate::interface::colors::Ink::Light, [r, g, b, 1.])?;
+                continue;
+            }
             if let Some(flag) = value.as_bool() {
-                self.button(
-                    &self.inspector,
-                    format!("{title}    {}", if flag { "On" } else { "Off" }),
-                    flag,
-                    move |p| p.apply_field(path, &pointer, Value::Bool(!flag)),
-                )?;
+                self.flag(title, flag, move |p, v| {
+                    p.apply_field(path, &pointer, Value::Bool(v))
+                })?;
             } else {
                 let raw = value.is_string();
                 let text = value
@@ -322,20 +364,19 @@ impl Panel {
                 })?;
             }
         }
-        self.caption(
-            &self.inspector,
-            State::new("Enter to apply   ·   Collections use JSON".into()),
-        )?;
+        self.remove_component(path)
+    }
+    pub(crate) fn remove_component(&self, path: &'static str) -> Result<()> {
         self.button(&self.inspector, "Remove component", false, move |p| {
             p.studio.borrow_mut().write_component(path, None)?;
             p.update_title();
             p.navigate(|_| {});
             p.tab.set(1);
-            p.part.set(0);
+            p.inspector_tabs()?;
             p.inspect()
         })
     }
-    fn apply_field(&self, path: &str, pointer: &str, value: Value) -> Result<()> {
+    pub(crate) fn apply_field(&self, path: &str, pointer: &str, value: Value) -> Result<()> {
         {
             let mut s = self.studio.borrow_mut();
             let mut root = s

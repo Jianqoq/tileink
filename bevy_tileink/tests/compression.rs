@@ -13,6 +13,19 @@ fn triangle() -> Value {
     "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})
 }
 #[test]
+fn data_uris_do_not_require_a_filesystem_root() -> anyhow::Result<()> {
+    let missing = std::env::temp_dir()
+        .join("tileink-virtual-root")
+        .join("no-file");
+    check(Model::decode(
+        "memory.gltf".into(),
+        &serde_json::to_vec(&triangle())?,
+        &missing,
+    )?);
+    Ok(())
+}
+
+#[test]
 fn queued_assets_share_data_and_track_external_buffers() -> anyhow::Result<()> {
     use bevy_tileink::asset::ModelCache;
     use std::fs;
@@ -129,7 +142,7 @@ fn rgba8_ktx2_keeps_alpha_and_basis_takes_precedence_over_a_core_source() -> any
     g["extensionsUsed"] = json!(["KHR_texture_basisu"]);
     g["materials"] = json!([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]);
     let m = load(&g)?;
-    assert_eq!(m.images[0].as_raw(), &[8, 16, 32, 64]);
+    assert_eq!(m.images[0].rgba8(0)?.as_raw(), &[8, 16, 32, 64]);
     assert_eq!(
         m.materials[0].maps.iter().flatten().next().unwrap().image,
         1
@@ -137,6 +150,47 @@ fn rgba8_ktx2_keeps_alpha_and_basis_takes_precedence_over_a_core_source() -> any
     b[24..28].copy_from_slice(&8193u32.to_le_bytes());
     g["images"][0] = image(&b);
     assert!(load(&g).is_err());
+    Ok(())
+}
+
+#[test]
+fn compressed_level_sizes_include_edge_blocks_and_validate_the_tail() -> anyhow::Result<()> {
+    use bevy_tileink::asset::MaterialImage;
+    use tileink::scene3d::pbr::BlockFormat;
+    let mut bytes = block();
+    // Extend the index with one independent mip. Levels are stored smallest first.
+    bytes.splice(104..104, [0; 24]);
+    bytes.resize(232, 0);
+    for (off, n) in [
+        (12, 133u32),
+        (20, 7),
+        (24, 5),
+        (40, 2),
+        (48, 128),
+        (80, 200),
+        (88, 32),
+        (96, 32),
+        (104, 192),
+        (112, 8),
+        (120, 8),
+        (140, 0x020180),
+        (148, 8),
+    ] {
+        bytes[off..off + 4].copy_from_slice(&n.to_le_bytes());
+    }
+    bytes[192..200].copy_from_slice(&[224, 7, 0, 0, 0, 0, 0, 0]);
+    bytes[200..].copy_from_slice(&[0, 248, 0, 0, 0, 0, 0, 0].repeat(4));
+    let image = MaterialImage::decode(&bytes)?;
+    assert_eq!(image.block_format(), Some(BlockFormat::Bc1Rgba));
+    assert_eq!(image.level_count(), 2);
+    assert_eq!(image.rgba8(0)?.as_raw(), &[255, 0, 0, 255].repeat(35));
+    assert_eq!(image.rgba8(1)?.as_raw(), &[0, 255, 0, 255].repeat(6));
+    assert!(image.rgba8(2).is_err());
+    let fallback = image.for_target(|_| false)?;
+    assert_eq!(fallback.block_format(), None);
+    assert_eq!(fallback.rgba8(1)?, image.rgba8(1)?);
+    bytes[112] = 7;
+    assert!(MaterialImage::decode(&bytes).is_err());
     Ok(())
 }
 
@@ -170,6 +224,19 @@ fn block() -> Vec<u8> {
     b
 }
 #[test]
+fn basis_selects_an_available_format_and_retains_its_source() -> anyhow::Result<()> {
+    use tileink::scene3d::pbr::BlockFormat as F;
+    let image = bevy_tileink::asset::MaterialImage::decode(&block())?;
+    assert_eq!(image.block_format(), Some(F::Bc7));
+    for format in [Some(F::Bc7), Some(F::Astc4x4), Some(F::Etc2Rgba), None] {
+        let adapted = image.for_target(|f| Some(f) == format)?;
+        assert_eq!(adapted.block_format(), format);
+        assert_eq!(adapted.rgba8(0)?.as_raw(), &[17, 34, 51, 136u8].repeat(16));
+    }
+    Ok(())
+}
+
+#[test]
 fn basis_required_without_fallback_rejects_short_images() -> anyhow::Result<()> {
     let mut g = triangle();
     let name = "KHR_texture_basisu";
@@ -180,7 +247,10 @@ fn basis_required_without_fallback_rejects_short_images() -> anyhow::Result<()> 
     let image = |b: &[u8]| json!([{"mimeType":"image/ktx2","uri":format!("data:image/ktx2;base64,{}",STANDARD.encode(b))}]);
     g["images"] = image(&bytes);
     let m = load(&g)?;
-    assert_eq!(m.images[0].as_raw(), &[17, 34, 51, 136u8].repeat(16));
+    assert_eq!(
+        m.images[0].rgba8(0)?.as_raw(),
+        &[17, 34, 51, 136u8].repeat(16)
+    );
     bytes.pop();
     g["images"] = image(&bytes);
     assert!(load(&g).is_err());

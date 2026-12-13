@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use bevy_transform::components::{GlobalTransform, Transform};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +20,8 @@ pub struct Node {
     #[serde(default)]
     pub placement: u32,
     pub source: usize,
+    #[serde(default)]
+    pub material: Option<usize>,
     pub parent: Option<u32>,
     pub name: String,
     pub visible: bool,
@@ -43,12 +45,35 @@ pub(crate) fn validate(nodes: &[Node], model: &Model) -> Result<()> {
         !nodes.is_empty() && nodes.len() <= 100_000,
         "expected between 1 and 100,000 entities"
     );
+    // Animation targets are keyed by placement and source. Validate before
+    // restoring the World so a later entity cannot silently steal a joint.
+    let mut rigged = vec![false; model.nodes.len()];
+    for rig in &model.rigs {
+        let end = rig.offset.saturating_add(rig.data.nodes);
+        let range = rigged
+            .get_mut(rig.offset..end)
+            .ok_or_else(|| anyhow::anyhow!("invalid rig layout"))?;
+        range.fill(true);
+    }
+    let mut occupied = HashSet::new();
     let mut parents = HashMap::new();
     for n in nodes {
         ensure!(
             !n.name.trim().is_empty() && n.name.len() <= 1024 && n.source < model.nodes.len(),
             "invalid entity or mesh reference"
         );
+        ensure!(
+            n.material.is_none_or(
+                |m| m < model.materials.len() && !model.nodes[n.source].primitives.is_empty()
+            ),
+            "invalid mesh material binding"
+        );
+        if rigged[n.source] {
+            ensure!(
+                n.placement != 0 && occupied.insert((n.placement, n.source)),
+                "duplicate or missing animation placement"
+            );
+        }
         let local = n.pose();
         ensure!(local.rotation.is_normalized(), "invalid orientation");
         let parent = match n.parent {
@@ -147,6 +172,9 @@ impl Scene {
     }
     pub fn world(&self) -> &World {
         self.app.world()
+    }
+    pub fn index_of(&self, id: Entity) -> Option<usize> {
+        self.indices.get(&id).copied()
     }
     pub fn entity(&self, i: usize) -> Entity {
         self.order[i]
@@ -247,6 +275,7 @@ impl Scene {
                     id: data.id,
                     placement: self.placement(i),
                     source: data.source,
+                    material: self.material_override(i),
                     name: self.name(i).to_owned(),
                     parent: self.parent(i).map(|p| self.object(p).id),
                     visible: data.visible,
@@ -294,6 +323,11 @@ impl Scene {
                 n.pose(),
                 Placement(n.placement),
             ));
+            if let Some(m) = n.material {
+                e.insert(bevy_tileink::MaterialOverride(m));
+            } else {
+                e.remove::<bevy_tileink::MaterialOverride>();
+            }
             self.catalog.restore(&mut e, &n.components);
             if let Some(parent) = n.parent {
                 e.insert(ChildOf(resolved[&parent]));
@@ -305,53 +339,12 @@ impl Scene {
         self.update();
     }
 
-    /// Clone a subtree with new temporal identities while sharing mesh assets.
-    pub fn duplicate(&mut self, index: usize, offset: Vec3) -> Result<usize> {
-        ensure!(index < self.len(), "entity does not exist");
-        let mut nodes = self.snapshot();
-        let mut next = nodes.iter().map(|n| n.id).max().unwrap_or(0);
-        let mut remap = HashMap::new();
-        let mut groups = HashMap::new();
-        let count = nodes.len();
-        for i in index..count {
-            let mut node = nodes[i].clone();
-            if i == index {
-                node.translation = (Vec3::from(node.translation) + offset).to_array();
-                node.name.push_str(" copy");
-            } else if let Some(id) = node.parent.and_then(|p| remap.get(&p).copied()) {
-                node.parent = Some(id);
-            } else {
-                continue;
-            }
-            ensure!(
-                nodes.len() < 100_000 && node.name.len() <= 1024,
-                "entity limit reached"
-            );
-            next = next
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("scene IDs exhausted"))?;
-            remap.insert(node.id, next);
-            node.id = next;
-            node.placement = *groups.entry(node.placement).or_insert(next);
-            nodes.push(node);
-        }
-        self.restore(&nodes);
-        Ok(count)
-    }
-    pub fn remove(&mut self, index: usize) -> Result<usize> {
-        ensure!(index < self.len(), "entity does not exist");
-        let mut nodes = self.snapshot();
-        let mut removed = HashSet::from([nodes[index].id]);
-        nodes.retain(|n| {
-            if removed.contains(&n.id) || n.parent.is_some_and(|p| removed.contains(&p)) {
-                removed.insert(n.id);
-                false
-            } else {
-                true
-            }
-        });
-        ensure!(!nodes.is_empty(), "Keep at least one root in the scene");
-        self.restore(&nodes);
-        Ok(index.min(nodes.len() - 1))
+    /// Entity IDs also seed placement IDs. A loaded placement ID may exceed
+    /// every current entity ID, so reserve both when adding a subtree.
+    pub(super) fn last_identity(&self) -> u32 {
+        (0..self.len())
+            .map(|i| self.object(i).id.max(self.placement(i)))
+            .max()
+            .unwrap_or_default()
     }
 }

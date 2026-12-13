@@ -37,18 +37,49 @@ struct Schema {
 pub struct Components {
     pub(crate) install: Option<fn(&mut bevy_app::App)>,
     pub(super) types: AppTypeRegistry,
+    actions: BTreeMap<&'static str, &'static str>,
     schemas: BTreeMap<&'static str, Schema>,
 }
 impl Components {
     /// Register user components here or supply a catalog to Loaded::open_with.
     pub fn editor() -> Self {
         let mut c = Self::default();
+        c.register::<crate::physics::PhysicsBody>()
+            .expect("physics schema");
+        c.register::<crate::timeline::Animator>()
+            .expect("animation schema");
         c.register::<Annotation>().expect("annotation schema");
         c.register::<crate::game::Spin>().expect("motion schema");
         c.register::<bevy_tileink::native::Lens>()
             .expect("lens schema");
         c.register::<PointEmitter>().expect("light schema");
+        c.register::<bevy_tileink::ui::UiNode>()
+            .expect("game UI schema");
         c
+    }
+    /// Projects publish stable event keys with editor-facing labels from GameProject::register.
+    /// Switching display languages or renaming a menu item leaves saved actions intact.
+    pub fn register_ui_action(&mut self, key: &'static str, label: &'static str) -> Result<()> {
+        ensure!(
+            !key.is_empty() && key.trim() == key && !label.trim().is_empty(),
+            "empty UI action name"
+        );
+        ensure!(
+            !key.starts_with("tileink.") && !self.ui_actions().any(|(id, _)| id == key),
+            "reserved or duplicate UI action {key}"
+        );
+        self.actions.insert(key, label);
+        Ok(())
+    }
+    pub fn ui_actions(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        [
+            ("", "No action"),
+            ("activate", "Send click event"),
+            (super::ui::HIDE, "Hide this element"),
+            (super::ui::TOGGLE, "Toggle children"),
+        ]
+        .into_iter()
+        .chain(self.actions.iter().map(|(&k, &v)| (k, v)))
     }
     pub fn register<
         T: Component + Reflect + bevy_reflect::TypePath + FromReflect + GetTypeRegistration + Default,
@@ -107,6 +138,24 @@ impl Components {
                         (1.0..179.).contains(&l.fov_degrees) && l.near > 0. && l.far > l.near,
                         "invalid camera lens"
                     );
+                }
+                if let Some(body) = concrete
+                    .as_any()
+                    .downcast_ref::<crate::physics::PhysicsBody>()
+                {
+                    ensure!(
+                        body.valid(),
+                        "invalid collider dimensions, surface or movement settings"
+                    );
+                }
+                if let Some(graph) = concrete
+                    .as_any()
+                    .downcast_ref::<crate::timeline::Animator>()
+                {
+                    graph.validate()?;
+                }
+                if let Some(node) = concrete.as_any().downcast_ref::<bevy_tileink::ui::UiNode>() {
+                    ensure!(node.valid(), "invalid UI layout, size or style");
                 }
                 if let Some(light) = concrete.as_any().downcast_ref::<PointEmitter>() {
                     ensure!(

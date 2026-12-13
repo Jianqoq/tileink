@@ -3,6 +3,8 @@ use gfx_ui::automation::UiAutomation;
 use std::time::Duration;
 mod session;
 mod settings;
+mod timeline;
+mod workspace;
 // A click can complete one frame before an overlay enters the accessibility
 // tree. Wait for the specific command so slow validation frames are safe.
 async fn select_command(ui: &UiAutomation, menu: &str, item: &str) -> Result<()> {
@@ -34,6 +36,9 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.find_by_id("Step").await?.click().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("project-game"))?;
+        if std::env::args_os().any(|a| a == "--menu-test") {
+            session::menu(&ui, &frame).await?;
+        }
         ui.find_by_id("Stop").await?.click().await?;
         ui.wait_for_id("Play").visible().await?;
         return Ok(());
@@ -97,6 +102,154 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("shell"))?;
         ui.find_by_id("End shell").await?.click().await?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--workspace-test") {
+        return workspace::exercise(&ui, &frame).await;
+    }
+    if std::env::args_os().any(|a| a == "--timeline-test") {
+        return timeline::exercise(&ui, &frame).await;
+    }
+    if std::env::args_os().any(|a| a == "--physics-test") {
+        for name in [
+            "Add component",
+            "Add PhysicsBody",
+            "Body",
+            "Body · Character",
+            "Collider",
+            "Collider · Capsule",
+        ] {
+            ui.wait_for_id(name).visible().await?;
+            ui.find_by_id(name).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        for name in ["Total height", "Jump speed", "Slope limit °"] {
+            ui.wait_for_id(name).visible().await?;
+        }
+        ui.screenshot_full().await?.save(frame("physics"))?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--effects-test") {
+        ui.find_by_id("Render").await?.click().await?;
+        ui.wait_for_id("GTAO radius").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("fx-off"))?;
+        for (name, fraction) in [
+            ("GTAO radius", 0.17),
+            ("SSR", 0.90),
+            ("Bloom", 0.21),
+            ("Defocus (px)", 0.23),
+            ("Motion blur", 0.5),
+            ("Fog density", 0.15),
+        ] {
+            let readout = format!("{name} readout");
+            let before = ui.find_by_id(&readout).await?.snapshot().await?.name;
+            let rect = ui.find_by_id(name).await?.snapshot().await?.bounds;
+            ui.click(
+                (rect.x + rect.width * fraction, rect.y + rect.height * 0.5),
+                gfx_ui::input::MouseButton::Left,
+            )
+            .await?;
+            ui.wait_until_idle(delay).await?;
+            let after = ui.find_by_id(&readout).await?.snapshot().await?.name;
+            ensure!(
+                after.is_some() && before != after,
+                "Clicking the middle of {name} did not change the value {before:?} at {rect:?}"
+            );
+        }
+        ui.screenshot_full().await?.save(frame("fx-lit"))?;
+        ui.drag(c, (c.0 + 89., c.1 - 42.), 8).await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("fx-orbit"))?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--ui-test") {
+        select_command(&ui, "Add", "UI element").await?;
+        ui.wait_for_id("On click").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.drag(c, (c.0 - 120., c.1 - 140.), 12).await?;
+        ui.wait_until_idle(delay).await?;
+        for field in [
+            "Text",
+            "On click",
+            "Position X",
+            "Size W",
+            "Background",
+            "Font size",
+        ] {
+            let bounds = ui.find_by_id(field).await?.snapshot().await?.bounds;
+            ensure!(
+                (24.0..=27.0).contains(&bounds.height),
+                "{field} has inconsistent input height {}",
+                bounds.height
+            );
+        }
+        ui.screenshot_full().await?.save(frame("ui-edit"))?;
+        ui.find_by_id("On click").await?.click().await?;
+        ui.wait_for_id("On click · Hide this element")
+            .visible()
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("ui-events"))?;
+        ui.find_by_id("On click · Hide this element")
+            .await?
+            .click()
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.find_by_id("Background").await?.click().await?;
+        ui.wait_for_id("Color hex").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        let dialog = ui
+            .find_by_id("Inspector color picker")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        let swatch = ui.find_by_id("Background").await?.snapshot().await?.bounds;
+        ensure!(
+            dialog.x + dialog.width < swatch.x,
+            "picker must float next to the inspector"
+        );
+        ui.screenshot_full().await?.save(frame("ui-picker"))?;
+        ui.press_key(gfx_ui::input::Key::Named(gfx_ui::input::NamedKey::Escape))
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.find_by_id("Background").await?.click().await?;
+        ui.wait_for_id("Color hex").visible().await?;
+        ui.click((b.x + 10., b.y + 10.), gfx_ui::input::MouseButton::Left)
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.find_by_id("Background").await?.click().await?;
+        ui.wait_for_id("Color hex").visible().await?;
+        ui.find_by_id("Cancel color").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.wait_for_id("Background").visible().await?;
+        ui.find_by_id("Background").await?.click().await?;
+        ui.wait_for_id("Color hex").visible().await?;
+        let hex = ui.find_by_id("Color hex").await?;
+        hex.click().await?;
+        let modifier = if cfg!(target_os = "macos") {
+            gfx_ui::input::ModifiersState::SUPER
+        } else {
+            gfx_ui::input::ModifiersState::CONTROL
+        };
+        ui.set_modifiers(modifier).await?;
+        ui.press_key(gfx_ui::input::Key::Character("a".into()))
+            .await?;
+        ui.set_modifiers(gfx_ui::input::ModifiersState::empty())
+            .await?;
+        ui.type_text("#3656A6FF").await?;
+        // The focused caret keeps repainting until focus moves to Apply.
+        ui.find_by_id("Apply color").await?.click().await?;
+        ui.wait_for_id("On click").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("ui-custom"))?;
+        ui.find_by_id("Play").await?.click().await?;
+        ui.wait_for_id("Pause").visible().await?;
+        ui.find_by_id("Pause").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("ui-game"))?;
+        ui.find_by_id("Stop").await?.click().await?;
         return Ok(());
     }
     if std::env::args_os().any(|a| a == "--blank-test") {

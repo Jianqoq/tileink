@@ -55,10 +55,7 @@ pub fn environment(path: &Path) -> Result<tileink::scene3d::pbr::EnvironmentMap>
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-pub fn image(bytes: &[u8]) -> Result<RgbaImage> {
-    if bytes.starts_with(b"\xabKTX 20") || bytes.starts_with(b"sB") {
-        return super::compression::texture(bytes);
-    }
+pub fn raster(bytes: &[u8]) -> Result<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     ensure!(
         matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)),

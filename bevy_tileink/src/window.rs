@@ -83,6 +83,7 @@ impl Surface {
         size: [u32; 2],
         input: GameInput<'_>,
         overlay: Option<&Overlay>,
+        ui: &crate::ui::UiFrame,
     ) -> surface::Result<String> {
         let extent = size.map(|d| (d as f32 * input.config.settings.scale).round().max(1.) as u32);
         let image = self.scene.draw(self.host.context(), extent, input)?;
@@ -102,6 +103,13 @@ impl Surface {
             .ok_or("invalid viewport")?;
         if let Some(overlay) = overlay {
             overlay.paint(&mut canvas, size);
+        }
+        if let Some(camera) = self.scene.camera() {
+            ui.paint(
+                &mut canvas,
+                glam::Vec2::new(size[0] as f32, size[1] as f32),
+                camera,
+            );
         }
         let target = self.host.acquire(size)?;
         let target = if self.host.preserves_target() {
@@ -130,6 +138,7 @@ struct Inputs<'w> {
     assets: Res<'w, Assets<SharedModel>>,
     environment: Option<NonSend<'w, Environment>>,
     overlay: Option<Res<'w, Overlay>>,
+    ui: Res<'w, crate::ui::UiFrame>,
 }
 fn present(
     primary: Query<(Entity, &Window, Ref<RawHandleWrapper>), With<PrimaryWindow>>,
@@ -174,6 +183,7 @@ fn present(
                 environment: inputs.environment.as_deref(),
             },
             inputs.overlay.as_deref(),
+            &inputs.ui,
         )
     })();
     match result {

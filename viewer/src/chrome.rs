@@ -89,6 +89,7 @@ pub fn symbol(label: &str) -> Option<String> {
         "Frame all" => "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6",
         "Orbit" => "M5 6a10 5 -30 1 0 14 12A10 5 -30 1 0 5 6M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
         "Pan" => "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3",
+        "Interface" | "UI element" => "M3 5H21V19H3ZM3 10H21M9 10V19",
         "Transform" => CUBE,
         "Move" => "M4 19h16l-3-3m3 3-3 3M4 19V3L1 6m3-3 3 3M4 19 16 7h-5m5 0v5",
         "Rotate" => "M20 9a8 8 0 1 0 0 6M20 3v6h-6",

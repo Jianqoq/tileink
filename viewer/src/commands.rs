@@ -1,5 +1,5 @@
 //! Editor commands keep file dialogs and dirty-state decisions outside paint.
-use crate::panel::{Message, Panel};
+use crate::panel::{Imported, Message, Panel};
 use anyhow::Result;
 use gfx_ui::elements::DynChildrenHandle;
 use tileink_runtime::editor::Loaded;
@@ -124,16 +124,12 @@ impl Panel {
         self.button(bar, "Add", true, Self::create_menu)?;
         for (name, remove) in [("Duplicate", false), ("Delete", true)] {
             self.button(bar, name, false, move |p| {
-                let result = if remove {
-                    p.studio.borrow_mut().delete_selected()
+                use tileink_runtime::editor::Batch;
+                p.batch_edit(if remove {
+                    Batch::Delete
                 } else {
-                    p.studio.borrow_mut().duplicate()
-                };
-                if let Err(error) = result {
-                    p.status.set(error.to_string());
-                    return Ok(());
-                }
-                p.rebuild()
+                    Batch::Duplicate
+                })
             })?;
         }
         Ok(())
@@ -162,17 +158,9 @@ impl Panel {
         self.open_path(path, import)
     }
     pub fn open_path(&self, path: std::path::PathBuf, import: bool) -> Result<()> {
-        if path
+        let prefab = path
             .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("tkprefab"))
-        {
-            let result = self.studio.borrow_mut().instantiate_prefab(&path);
-            if let Err(e) = result {
-                self.status.set(e.to_string());
-                return Ok(());
-            }
-            return self.rebuild();
-        }
+            .is_some_and(|s| s.eq_ignore_ascii_case("tkprefab"));
         let tx = self
             .sender
             .get()
@@ -186,6 +174,8 @@ impl Panel {
         self.status.set(
             if sky {
                 "Integrating environment…"
+            } else if prefab {
+                "Loading prefab…"
             } else if import {
                 "Importing model…"
             } else {
@@ -197,14 +187,13 @@ impl Panel {
         std::thread::Builder::new()
             .name("scene-import".into())
             .spawn(move || {
-                let message = if import && !sky {
-                    Message::Imported(
-                        id,
-                        Box::new(
-                            tileink_runtime::editor::Import::read(path)
-                                .map_err(|e| format!("{e:#}")),
-                        ),
-                    )
+                let message = if prefab || (import && !sky) {
+                    let result = if prefab {
+                        tileink_runtime::editor::PreparedPrefab::read(&path).map(Imported::Prefab)
+                    } else {
+                        tileink_runtime::editor::Import::read(path).map(Imported::Model)
+                    };
+                    Message::Imported(id, Box::new(result.map_err(|e| format!("{e:#}"))))
                 } else if sky {
                     let result =
                         tileink_runtime::asset::environment(&path).map_err(|e| format!("{e:#}"));
@@ -268,6 +257,7 @@ impl Panel {
             command::{Command, Shortcut},
             input::Key,
         };
+        self.batch_commands(root, ctx)?;
         let close = self.clone();
         root.register_command(
             ctx,
@@ -330,10 +320,20 @@ impl Panel {
     pub fn inspector_tabs(&self) -> Result<()> {
         let bar = &self.tabs;
         bar.clear()?;
-        for (name, tab) in [("Transform", 1), ("Material", 0), ("Render", 2)] {
+        self.scroll.scroll_to(0., 0.)?;
+        let ui = self.studio.borrow().ui_selected();
+        let tabs = if ui {
+            [("Interface", 3), ("Transform", 1), ("Render", 2)]
+        } else {
+            [("Transform", 1), ("Material", 0), ("Render", 2)]
+        };
+        for (name, tab) in tabs {
             self.button(bar, name, self.tab.get() == tab, move |p| {
                 p.tab.set(tab);
-                p.part.set(0);
+                if tab == 3 {
+                    p.component.set(Some(tileink_runtime::editor::ui::path()));
+                }
+                p.interface.set(Default::default());
                 p.inspector_tabs()?;
                 p.inspect()
             })?;

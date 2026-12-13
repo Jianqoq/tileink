@@ -129,3 +129,44 @@ pub(super) async fn session(
 
     Ok(())
 }
+
+// Exercise the project through the actual canvas input bridge. Synthetic
+// key presses must include the physical code read by Bevy's ButtonInput.
+pub(super) async fn menu(
+    ui: &UiAutomation,
+    frame: &impl Fn(&str) -> std::path::PathBuf,
+) -> Result<()> {
+    use gfx_ui::input::{Key, KeyCode, KeyInput, MouseButton, PhysicalKey};
+    let b = ui
+        .find_by_id("game-viewport")
+        .await?
+        .snapshot()
+        .await?
+        .bounds;
+    let center = (b.x + b.width * 0.5, b.y + b.height * 0.5 + 62.);
+    ui.find_by_id("Resume").await?.click().await?;
+    ui.wait_for_id("Pause").visible().await?;
+    ui.click(center, MouseButton::Left).await?;
+    let tap = async |letter: &str, code: KeyCode| -> Result<()> {
+        let key = Key::Character(letter.into());
+        ui.key(KeyInput::pressed(key.clone()).with_physical_key(PhysicalKey::Code(code)))
+            .await?;
+        ui.key(KeyInput::released(key).with_physical_key(PhysicalKey::Code(code)))
+            .await?;
+        Ok(())
+    };
+    for _ in 0..2 {
+        ui.screenshot_full().await?;
+    }
+    ui.screenshot_full().await?.save(frame("journey"))?;
+    tap("e", KeyCode::KeyE).await?;
+    ui.screenshot_full().await?;
+    ui.screenshot_full().await?.save(frame("pulse"))?;
+    tap("p", KeyCode::KeyP).await?;
+    ui.screenshot_full().await?;
+    ui.screenshot_full().await?.save(frame("break"))?;
+    ui.click(center, MouseButton::Left).await?;
+    ui.screenshot_full().await?;
+    ui.screenshot_full().await?.save(frame("continue"))?;
+    Ok(())
+}

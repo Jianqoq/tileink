@@ -159,13 +159,7 @@ impl Gpu {
             .iter()
             .map(|p| Geometry::new(&ctx, p, 0).map(Rc::new))
             .collect::<Result<_>>()?;
-        let (atlas, receipt) = pbr::Atlas::upload(
-            &ctx,
-            model
-                .images
-                .iter()
-                .map(|im| ([im.width(), im.height()], im.as_raw().as_slice())),
-        )?;
+        let (atlas, receipt) = crate::asset::texture::upload(&ctx, &model.images)?;
         let upload = match sky.upload_rgba8(studio_sky()) {
             Ok(upload) => upload,
             Err(error) => {
@@ -349,7 +343,7 @@ impl Gpu {
                 let mut chain = self.meshes[j].chain()?;
                 if let Some(stream) = streams.get(id) {
                     let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));
-                    if s.settings.filter == Filter::Taa {
+                    if s.settings.filter == Filter::Taa || s.settings.effects.shutter > 0. {
                         current.insert(id, stream.clone());
                     }
                     chain = chain.with_stream(stream, old.map(|p| &**p))?;
@@ -358,7 +352,9 @@ impl Gpu {
                     chain,
                     id,
                     object.world,
-                    s.model.primitives[j].selected(s.variant),
+                    object
+                        .material
+                        .unwrap_or_else(|| s.model.primitives[j].selected(s.variant)),
                 ));
             }
         }
@@ -385,6 +381,7 @@ impl Gpu {
         });
         let light = Vec3::new(cfg.direction.sin(), 0.88, cfg.direction.cos());
         self.renderer.set_debug_view(cfg.debug);
+        self.renderer.set_effects(cfg.effects)?;
         self.renderer.set_anti_aliasing(match cfg.filter {
             Filter::Off | Filter::Msaa2 | Filter::Msaa4 | Filter::Msaa8 => AntiAliasing::Off,
             Filter::Fxaa => AntiAliasing::Fxaa,
@@ -418,7 +415,12 @@ impl Gpu {
             instances: &instances,
             msaa: cfg.filter.coverage(),
             max_error_pixels: cfg.lod,
-            contact_radius: s.bounds.1 * cfg.contact,
+            // Horizon occlusion replaces the cheaper local contact approximation.
+            contact_radius: if cfg.effects.gtao > 0. {
+                0.
+            } else {
+                s.bounds.1 * cfg.contact
+            },
             max_transparent_layers: 8,
         }
         .render(

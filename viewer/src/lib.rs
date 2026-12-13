@@ -9,13 +9,16 @@ mod commands;
 mod controls;
 mod input;
 mod inspector;
+mod interface;
 mod library;
 mod panel;
 mod preferences;
 mod properties;
+mod selection;
 mod settings;
 mod smoke;
 mod status;
+mod timeline;
 mod title;
 mod transport;
 mod viewport;
@@ -38,7 +41,7 @@ use tileink_runtime::{editor::Loaded, studio::Studio};
 
 #[component(hierarchy:root {
     header
-    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}}} left {scene_head {scene_title history} hierarchy_tools tree divider asset_title assets} right {inspect_title tabs inspector}}
+    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}}} left {scene_head {scene_title history} hierarchy_tools search tree divider asset_title assets} right {inspect_head {inspect_title inspect_object} tabs inspector}}
     build_panel {build_actions build_output command_input}
     footer {output status}
     settings_page
@@ -62,6 +65,8 @@ struct Viewer {
     history: DynChildren,
     #[child]
     hierarchy_tools: DynChildren,
+    #[child]
+    search: gfx_ui_shadcn::input::Input,
     #[child]
     tree: DynChildren,
     #[child]
@@ -95,11 +100,15 @@ struct Viewer {
     #[child]
     right: Rect,
     #[child]
+    inspect_head: Rect,
+    #[child]
     inspect_title: Text,
+    #[child]
+    inspect_object: Text,
     #[child]
     tabs: DynChildren,
     #[child]
-    inspector: DynChildren,
+    inspector: gfx_ui_shadcn::scroll_area::ScrollArea,
     #[child]
     settings_page: settings::SettingsPage,
     #[child]
@@ -134,6 +143,14 @@ impl WidgetInit for Viewer {
         }
         let settings = Rc::new(settings::Settings::new(&self.settings_page));
         chrome::accent(&theme, settings.values.get().accent);
+        self.inspector.configure(
+            ctx,
+            &theme,
+            gfx_ui_shadcn::scroll_area::ScrollAreaProps {
+                accessible_name: "Inspector properties",
+                ..Default::default()
+            },
+        )?;
         let panel = Panel {
             dock: Default::default(),
             views: Rc::new(views::Views::new(
@@ -156,16 +173,21 @@ impl WidgetInit for Viewer {
             scene: State::new(CanvasScene::default()),
             status: State::new("Ready".to_owned()),
             file: State::new(String::new()),
+            query: Default::default(),
+            selection: Default::default(),
             tree: self.tree.handle(),
             tree_rows: Default::default(),
             tree_root: self.scene_head.id(),
-            inspector: self.inspector.handle(),
+            inspector: self.inspector.content().handle(),
+            scroll: self.inspector.context(),
+            interface: Default::default(),
+            inspect_pending: Default::default(),
             heading: State::new(String::new()),
             tabs: self.tabs.handle(),
             viewport_tools: self.viewport_tools.handle(),
             page: Default::default(),
             component: Default::default(),
-            part: Default::default(),
+            timeline: Default::default(),
             tab: Rc::new(std::cell::Cell::new(1)),
             tool: Default::default(),
             gesture: Default::default(),
@@ -220,8 +242,22 @@ impl WidgetInit for Viewer {
             .weight(gfx_ui::text::TextWeight::MEDIUM)
             .family(FONT_FAMILY)
             .color(t.foreground);
-        self.inspect_title
+        self.inspect_head
+            .flex_direction(flex_row())
+            .align_items(align_center())
+            .height(px(28.))
+            .flex_shrink(0.);
+        self.inspect_object
             .text(&panel.heading)
+            .font_size(12.)
+            .line_height(18.)
+            .family(FONT_FAMILY)
+            .color(t.muted_foreground);
+        self.inspect_object
+            .set_pointer_events(gfx_ui::interaction::PointerEvents::None);
+        self.inspect_title
+            .text("Inspector".to_owned())
+            .flex_grow(1.)
             .automation_id("selection")
             .font_size(14.)
             .weight(gfx_ui::text::TextWeight::MEDIUM)
@@ -245,6 +281,7 @@ impl WidgetInit for Viewer {
             .justify_content(justify_space_between())
             .flex_shrink(0.);
         panel.hierarchy_tools(&self.hierarchy_tools.handle())?;
+        panel.search_box(&mut self.search, ctx)?;
         panel.inspector_tabs()?;
         panel.transport_bar()?;
         self.inspect_title
@@ -266,7 +303,17 @@ impl WidgetInit for Viewer {
             .flex_direction(flex_column())
             .gap(px(4.))
             .flex_shrink(0.);
-        self.inspector.flex_direction(flex_column()).gap(px(5.));
+        self.inspector
+            .flex_grow(1.)
+            .min_height(px(0.))
+            .width(pct(100.));
+        self.inspector
+            .content_mut()
+            .width(pct(100.))
+            .flex_direction(flex_column())
+            .gap(px(5.))
+            .pad_right(px(12.))
+            .pad_bottom(px(8.));
         self.stage
             .flex_direction(flex_column())
             .flex_grow(1.)

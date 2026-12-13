@@ -15,6 +15,8 @@ use tileink_runtime::library::{Change, Library, Watch};
 pub struct Browser {
     pub view: ElementId,
     pub browsing: Cell<bool>,
+    pub materials: Cell<bool>,
+    pub material_page: Cell<usize>,
     subscription: RefCell<Option<(Library, Watch)>>,
     generation: Cell<u64>,
     files: RefCell<Vec<PathBuf>>,
@@ -25,6 +27,8 @@ impl Browser {
         Self {
             view,
             browsing: Cell::default(),
+            materials: Cell::default(),
+            material_page: Cell::default(),
             subscription: RefCell::default(),
             generation: Cell::default(),
             files: RefCell::default(),
@@ -59,6 +63,7 @@ impl Panel {
         {
             b.files.borrow_mut().clear();
             b.browsing.set(false);
+            b.materials.set(false);
             b.page.set(0);
         }
         if spec.assets.is_none() && spec.sources.files().next().is_none() {
@@ -78,8 +83,8 @@ impl Panel {
             return Ok(());
         }
         match change {
-            Change::Prefab(path) => {
-                let result = self.studio.borrow_mut().sync_prefab(&path);
+            Change::Prefab(prefab) => {
+                let result = self.studio.borrow_mut().refresh_prefab(*prefab);
                 match result {
                     Ok(()) => self.rebuild()?,
                     Err(e) => self.status.set(format!("Prefab sync failed · {e}")),
@@ -98,6 +103,7 @@ impl Panel {
                             .borrow_mut()
                             .reload_assets(&self.studio.borrow());
                         if self.transport.editing.get_val() {
+                            self.assets()?;
                             self.inspect()?;
                         }
                         self.navigate(|_| {});
@@ -110,30 +116,47 @@ impl Panel {
         Ok(())
     }
     pub fn asset_tabs(&self) -> Result<bool> {
-        let Some(project) = self.project.borrow().clone() else {
-            return Ok(false);
-        };
+        let project = self.project.borrow().clone();
         let b = &self.browser;
         let files = b.files.borrow();
-        let visible = b.browsing.get();
+        let materials = b.materials.get();
+        let visible = project.is_some() && b.browsing.get() && !materials;
         let panel = self.clone();
         let count = files.len();
+        let has_files = project.is_some();
         self.assets.push_with::<DynChildren, _>(move |bar, _| {
-            bar.flex_direction(flex_row()).gap(px(3.));
-            for (label, browse) in [
-                ("In scene".to_owned(), false),
-                (format!("Files  {count}"), true),
-            ] {
-                panel.button(&bar.handle(), label, visible == browse, move |p| {
-                    p.browser.browsing.set(browse);
+            bar.flex_direction(flex_row()).gap(px(1.));
+            for (tab, label) in [
+                "In scene".to_owned(),
+                "Materials".to_owned(),
+                format!("Files  {count}"),
+            ]
+            .into_iter()
+            .enumerate()
+            .take(if has_files { 3 } else { 2 })
+            {
+                let active = if materials {
+                    1
+                } else if visible {
+                    2
+                } else {
+                    0
+                };
+                panel.button(&bar.handle(), label, active == tab, move |p| {
+                    p.browser.browsing.set(tab == 2);
+                    p.browser.materials.set(tab == 1);
                     p.assets()
                 })?;
             }
             Ok(())
         })?;
-        if !visible {
-            return Ok(false);
+        if materials {
+            self.material_palette()?;
+            return Ok(true);
         }
+        let Some(project) = project.filter(|_| visible) else {
+            return Ok(false);
+        };
         if files.is_empty() {
             self.caption(
                 &self.assets,

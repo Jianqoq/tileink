@@ -9,8 +9,9 @@ pub mod gpu;
 pub mod render;
 mod sample;
 pub mod settings;
+pub mod ui;
 use bevy_asset::Handle;
-pub use frame::{Instance, PointEmitter, RenderFrame, SceneObject};
+pub use frame::{Instance, MaterialOverride, PointEmitter, RenderFrame, SceneObject};
 pub use sample::sample;
 pub use settings::{Filter, Settings};
 use std::rc::Rc;
@@ -53,7 +54,12 @@ impl Plugin for TileinkPlugin {
         app.init_resource::<WindowScene>()
             .init_resource::<bevy_asset::Assets<asset::SharedModel>>()
             .init_resource::<RenderFrame>()
-            .add_systems(ExtractFrame, (frame::extract, native::extract).chain())
+            .init_resource::<ui::UiFrame>()
+            .add_message::<ui::UiClick>()
+            .add_systems(
+                ExtractFrame,
+                (frame::extract, native::extract, ui::extract).chain(),
+            )
             .add_systems(
                 PostUpdate,
                 (|world: &mut World| world.run_schedule(ExtractFrame))

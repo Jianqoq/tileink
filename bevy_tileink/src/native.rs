@@ -18,7 +18,7 @@ pub use mesh::primitive;
 #[derive(bevy_asset::Asset, bevy_reflect::TypePath, Clone, Default)]
 pub struct SurfaceMaterial {
     pub surface: Material,
-    pub images: Vec<image::RgbaImage>,
+    pub images: Vec<crate::asset::MaterialImage>,
 }
 #[derive(Component, Clone)]
 pub struct Surface3d(pub bevy_asset::Handle<SurfaceMaterial>);
@@ -375,6 +375,7 @@ pub(crate) fn extract(s: Scene, mut frame: ResMut<RenderFrame>, mut cache: Local
         cache.motion.insert(id, (key, motion_key));
         frame.instances.push(Instance {
             id: next_id,
+            material: None,
             motion_key,
             source,
             world: t.to_matrix(),

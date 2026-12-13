@@ -20,6 +20,37 @@ In Play, each imported animation placement gets a Bevy player and graph. The fir
 
 `Project::package` stages the game executable, manifest, startup scene and assets in a fresh directory. Generated games call `Project::runtime` to resolve a manifest next to the executable. Projects created before export support must update their [game entry point](src/project/template.rs) to use this call before distribution.
 
+## Physics
+
+Use **Add component → Add PhysicsBody** in the Inspector. Choose a box (full side lengths), sphere (radius) or Y capsule (radius and total height). The entity's scale applies to its local collider. Static bodies make platforms, dynamic bodies respond to forces and contacts, and kinematic bodies accept scripted velocity. Character mode adds a swept, sliding kinematic controller. Keep simulated bodies on their own entities, with animated visuals on children.
+
+Both hosts run Avian at the shared fixed timestep. Only the reflected settings go into the scene. Solver state, velocity and contacts are discarded on Stop. For game systems, use `tileink_runtime::avian3d::prelude` for native physics types. The physics dependency enables 3D collision without Bevy's rendering and debug drawing plugins.
+
+```rust
+use tileink_runtime::physics::Motor;
+use bevy_ecs::prelude::*;
+use glam::Vec2;
+
+fn walk(mut players: Query<&mut Motor>) {
+    for mut motor in &mut players {
+        motor.direction = Vec2::new(1., 0.); // world X, Z
+        motor.jump |= motor.grounded; // repeated hops while this system runs
+    }
+}
+```
+
+Register input in `FixedUpdate`. The controller consumes a jump once per tick. It samples gravity on Y and sweeps against other colliders, excluding itself. It does not automatically climb steps or attach itself to moving platforms. The [physics tests](tests/physics.rs) use the actual solver and play session.
+
+Call `studio.game_app()` to drive a ready game manually with `App::update`. To add host plugins before Bevy completes initialization use `studio.game_app_with(|app| { /* configure */ })`. Both return before the first startup tick. The desktop window uses its own runner for plugin finalization.
+
+## Local animation
+
+The [timeline](src/timeline.rs) stores an entity's local transforms in an `Animator`. Translation and scale use linear interpolation and rotation uses spherical interpolation. The first and last keys clamp outside the recorded interval. An empty state yields the original pose. Durations are in seconds. Inserting at an existing time replaces that key.
+
+The runtime creates a `Player` for each animator. Call `player.trigger("jump")` to follow a matching transition at the next fixed update. A matching trigger takes precedence over an automatic edge. The blend moves from the outgoing pose to the new state's moving pose with smoothstep. Its clock survives loop boundaries. Interrupting a transition captures the current pose. The clock, triggers and pending blend disappear with the play world.
+
+Use child transforms to animate visual parts independently of a physics root. Imported skeletal and morph clips keep their Bevy animation path. The [timeline tests](tests/timeline.rs) cover editing, persistence, playback and blending.
+
 ## Input
 
 Both hosts install Bevy's `InputPlugin` and `GilrsPlugin`. Read `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, `AccumulatedMouseMotion`, `AccumulatedMouseScroll` and query `Gamepad` in game systems. `GamePointer` contains a normalized cursor position relative to the game viewport or primary window. Winit supplies standalone events. In Studio, click Game to give keyboard focus to the preview. Losing focus or pausing discards pending motion and releases held controls at the next simulation update. Studio supplies a synthetic input entity. Systems that specifically query an OS Window still need a desktop host.

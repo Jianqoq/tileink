@@ -33,6 +33,7 @@ pub(crate) struct Mount {
     pub(super) primitives: usize,
     pub(super) materials: usize,
     pub(super) images: usize,
+    dependencies: usize,
     variants: usize,
     warnings: usize,
     rigs: usize,
@@ -68,6 +69,7 @@ impl MountModel for Model {
             primitives: self.primitives.len(),
             materials: self.materials.len(),
             images: self.images.len(),
+            dependencies: self.dependencies.len(),
             variants: self.variants.len(),
             warnings: self.warnings.len(),
             rigs: self.rigs.len(),
@@ -112,6 +114,7 @@ impl MountModel for Model {
         self.materials.extend(part.materials);
         self.images.extend(part.images);
         self.material_names.extend(part.material_names);
+        self.dependencies.extend(part.dependencies);
         self.variants.extend(part.variants);
         self.warnings.extend(part.warnings);
         self.rigs.extend(part.rigs);
@@ -124,6 +127,7 @@ impl MountModel for Model {
             materials: self.materials.split_off(mount.materials),
             material_names: self.material_names.split_off(mount.materials),
             images: self.images.split_off(mount.images),
+            dependencies: self.dependencies.split_off(mount.dependencies),
             variants: self.variants.split_off(mount.variants),
             warnings: self.warnings.split_off(mount.warnings),
             rigs: self.rigs.split_off(mount.rigs),
@@ -150,7 +154,19 @@ impl Studio {
         let source = self.scene.object(i).source;
         self.imports.partition_point(|mount| mount.nodes <= source)
     }
-    pub(super) fn asset_nodes(&self, id: usize) -> Range<usize> {
+    pub fn asset_materials(&self, id: usize) -> Range<usize> {
+        let first = if id == 0 {
+            0
+        } else {
+            self.imports[id - 1].materials
+        };
+        first
+            ..self
+                .imports
+                .get(id)
+                .map_or(self.model.materials.len(), |m| m.materials)
+    }
+    pub fn asset_nodes(&self, id: usize) -> Range<usize> {
         let start = if id == 0 {
             0
         } else {
@@ -235,10 +251,7 @@ impl Studio {
             count > 0 && self.scene.len() + count <= 100_000,
             "scene entity limit reached"
         );
-        let last = (0..self.scene.len())
-            .map(|i| self.scene.object(i).id)
-            .max()
-            .unwrap_or(0);
+        let last = self.scene.last_identity();
         last.checked_add(count as u32)
             .context("scene IDs exhausted")?;
         Ok(last + 1)

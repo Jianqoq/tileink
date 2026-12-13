@@ -106,6 +106,22 @@ struct Bound {
 #[derive(Resource, Default)]
 struct BoundRigs(Vec<Bound>);
 
+// Compare the animated fields, independent of channel order and interpolation.
+// Removing a field without rebinding would freeze it at its last sampled value.
+fn same_channels(a: &AnimationClip, b: &AnimationClip) -> bool {
+    a.curves().len() == b.curves().len()
+        && a.curves().iter().all(|(id, left)| {
+            b.curves_for_target(*id).is_some_and(|right| {
+                left.len() == right.len()
+                    && left.iter().all(|c| {
+                        right
+                            .iter()
+                            .any(|r| c.0.evaluator_id() == r.0.evaluator_id())
+                    })
+            })
+        })
+}
+
 /// A reload can replace curve samples and inverse binds in place. A change to
 /// joint ownership, target count or default weights needs a fresh game world.
 pub(crate) fn compatible(a: &Model, b: &Model) -> bool {
@@ -116,6 +132,10 @@ pub(crate) fn compatible(a: &Model, b: &Model) -> bool {
                 && s.nodes == t.nodes
                 && s.weights == t.weights
                 && s.clips.len() == t.clips.len()
+                && s.clips
+                    .iter()
+                    .zip(&t.clips)
+                    .all(|(a, b)| same_channels(a, b))
                 && s.skins.len() == t.skins.len()
                 && s.skins
                     .iter()

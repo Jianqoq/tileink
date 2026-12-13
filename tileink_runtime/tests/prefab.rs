@@ -62,6 +62,26 @@ fn merge_preserves_independently_added_components() -> anyhow::Result<()> {
     Ok(())
 }
 #[test]
+fn prepared_prefab_needs_no_file_access_when_committed() -> anyhow::Result<()> {
+    use tileink_runtime::editor::PreparedPrefab;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("shape.obj");
+    let prefab = dir.path().join("shape.tkprefab");
+    std::fs::write(&source, "o shape\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")?;
+    Loaded::open(&source)?.activate().create_prefab(&prefab)?;
+    let job = std::thread::spawn(move || PreparedPrefab::read(&prefab))
+        .join()
+        .unwrap()?;
+    std::fs::remove_file(&source)?;
+    let mut scene = Studio::blank(Components::editor());
+    scene.insert_prefab(job)?;
+    assert_eq!(scene.asset_count(), 2);
+    assert!(scene.undo());
+    assert_eq!(scene.asset_count(), 1);
+    Ok(())
+}
+
+#[test]
 fn invalid_template_is_atomic() -> anyhow::Result<()> {
     let mut s = Studio::default();
     let d = tempfile::tempdir()?;

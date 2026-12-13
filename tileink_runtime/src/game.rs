@@ -30,9 +30,24 @@ fn spin(clock: Res<Time<Fixed>>, mut objects: Query<(&Spin, &mut Transform)>) {
     }
 }
 impl Studio {
-    /// Add game-specific plugins or systems before the first update. The
-    /// simulation runs fixed time at 60 Hz. Building it never advances time.
+    /// A manually driven game, ready for App::update. Building the simulation
+    /// finishes the plugins but never runs Startup or advances the 60 Hz clock.
     pub fn game_app(&self) -> App {
+        self.game_app_with(|_| {})
+    }
+
+    /// Add host plugins before finalization. App::update bypasses the runner
+    /// that normally finishes plugins such as Avian and installs their resources.
+    pub fn game_app_with(&self, configure: impl FnOnce(&mut App)) -> App {
+        let mut app = self.build_game();
+        configure(&mut app);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    // The desktop runner owns finalization after adding its window plugins.
+    fn build_game(&self) -> App {
         let mut scene = Scene::empty(self.scene.catalog().clone());
         scene.restore(&self.scene.snapshot());
         scene
@@ -46,8 +61,16 @@ impl Studio {
                 bevy_gilrs::GilrsPlugin,
             ))
             .init_resource::<crate::input::GamePointer>()
+            .add_systems(
+                bevy_app::PreUpdate,
+                (crate::input::interact, crate::editor::ui::builtins)
+                    .chain()
+                    .after(bevy_input::InputSystems),
+            )
             .insert_resource(Time::<Fixed>::from_hz(60.))
             .add_systems(FixedUpdate, spin);
+        crate::physics::install(&mut scene.app);
+        crate::timeline::install(&mut scene.app);
         crate::animation::bind(&mut scene, &self.model);
         crate::animation::install_scrub(&mut scene.app);
         let mut app = scene.app;
@@ -82,9 +105,12 @@ pub fn run(mut studio: Studio, title: String, smoke: bool) -> anyhow::Result<bev
     use bevy_app::{AppExit, Update};
     use bevy_tileink::{desktop::DesktopPlugin, window::Presented};
     studio.prepare_view([960, 640]);
-    let mut app = studio.game_app();
+    let mut app = studio.build_game();
     crate::library::watch_game(&mut app, studio)?;
-    app.add_systems(bevy_app::PreUpdate, crate::input::desktop_pointer);
+    app.add_systems(
+        bevy_app::PreUpdate,
+        crate::input::desktop_pointer.before(crate::input::interact),
+    );
     app.add_plugins(DesktopPlugin {
         title,
         validation: smoke,

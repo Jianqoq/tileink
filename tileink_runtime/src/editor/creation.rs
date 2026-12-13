@@ -26,6 +26,7 @@ pub enum Kind {
     Cylinder,
     Camera,
     PointLight,
+    Ui,
 }
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 #[serde(untagged)]
@@ -62,7 +63,7 @@ impl Source {
     }
 }
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -70,6 +71,7 @@ impl Kind {
         Self::Cylinder,
         Self::Camera,
         Self::PointLight,
+        Self::Ui,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -80,6 +82,7 @@ impl Kind {
             Self::Plane => "Plane",
             Self::Cylinder => "Cylinder",
             Self::PointLight => "Point light",
+            Self::Ui => "UI element",
         }
     }
     pub(super) fn model(self) -> Result<Model> {
@@ -135,6 +138,7 @@ impl Studio {
         let mut components = super::components::Values::new();
         let mut pose = Transform::default();
         let path = match kind {
+            Kind::Ui => Some(bevy_tileink::ui::UiNode::type_path()),
             Kind::Camera => {
                 pose = Transform::from_matrix(self.camera.view(Vec3::Y).camera.inverse());
                 Some(Lens::type_path())
@@ -183,6 +187,7 @@ impl Studio {
         nodes.push(Node {
             id,
             placement: id,
+            material: None,
             source,
             parent: parent.map(|i| nodes[i].id),
             name: kind.label().into(),

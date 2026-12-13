@@ -27,6 +27,28 @@
 
 播放 glTF 或 GLB 时首个片段循环，支持 STEP、LINEAR 和 CUBICSPLINE。暂停后可以前后跳转 0.1 秒或选择 **Next clip**。导入上限为每顶点 4 个关节影响和每网格 256 个形态目标，实际容量还受设备纹理尺寸与可用显存限制。自动取景使用保守范围，可能比逐顶点拟合更宽。混合透明表面使用当前帧颜色。
 
+## 编辑游戏界面
+
+在 Add 中选择 UI element。直接拖动控件可以定位，切换 Scale 可调整尺寸，Esc 取消本次拖动。一次拖动生成一条撤销记录。Inspector 可修改文字、动作、锚点、布局、字体和颜色。父节点支持行、列和叠放布局，子节点按父节点的边界裁切。
+
+游戏用 `bevy_tileink::ui::UiNode` 表示按钮、文字和进度条。在 Interface 的 On click 列表里选择 No action 可关闭按钮交互。Hide this element 和 Toggle children 内置了隐藏自身或切换直接子控件显示的操作，停止播放后不保留修改。Send click event 自动发出 `activate` 事件。游戏可在 `GameProject::register` 里调用 `catalog.register_ui_action("resume_game", "Resume game")?`，让设计者直接选择项目动作。只有 Custom event… 需要输入自定义事件名。通过 `MessageReader<UiClick>` 在 Update 中处理操作。按下和松开时必须是同一个实体和操作，失焦会取消。双视口中只有 Game 负责交互。字体由游戏的字体库排版，再作为轮廓画在 Tileink Canvas 上。
+
+点击颜色块会在原位置旁打开取色器，可调节色相、饱和度、明度、透明度或输入十六进制色值。Apply 写入一次修改。Esc、Cancel 或点击外部会放弃草稿。光源只使用 RGB。
+
+将 Space 切换成 World 可让标签跟随实体的位置和相机远近，Pixels per unit 控制尺寸。标签面向相机，超出近远裁剪平面会隐藏，在可见范围内仍会覆盖前方几何体。
+
+## 批量编辑场景
+
+在层级面板输入名字片段或 `#ID`。Shift 选择搜索结果中的连续区间，Ctrl 或 ⌘ 增减单个选择。Ctrl+A 全选结果，Ctrl+D 复制，Delete 删除。输入框保留文字编辑快捷键。复制父节点及其已选子节点只产生一份子树。批量操作可一次撤销。变换手柄和 Inspector 编辑主选中对象。
+
+**In scene** 为已导入场景的模型渲染缩略图，独立预览相机复用 GPU 网格和纹理。**Files** 列出项目文件。把 **Materials** 色块拖到已选网格所在行，整组选中网格共用该材质。若组中有空节点则整次拒绝。**Restore asset material** 恢复资产原有的材质槽。
+
+## 动画和碰撞
+
+给实体添加 Animator，按时间记录局部变换，拖动时间轴查看插值姿态。可直接编辑关键帧的位移、旋转和缩放。添加状态后，通过 **Link here** 选择目的状态。设定片段结束时自动跳转，或在游戏代码中调用 `Player::trigger` 触发。混合时长以秒为单位。导入的骨骼和形态动画继续由 Bevy 播放。
+
+为物体添加 Physics body，可选盒、球或胶囊碰撞体。静态、动态、运动学刚体和角色控制器都在播放世界中运行。游戏向 Motor 写入水平移动和跳跃请求。[控制器示例](../../tileink_runtime/README.md#physics)和 [Cloudstep](../../games/cloudstep/README.md) 分别演示角色滑移和感应范围检测。
+
 ## 发布当前平台的游戏
 
 将所有启动资源放入工程的资产目录。检查 `game.tkproject` 的 `scene` 指向已保存的启动场景。旧工程请先按[当前模板](../../tileink_runtime/src/project/template.rs)更新 `src/bin/game.rs`，使用 `Project::runtime` 在可执行文件旁查找工程清单。
