@@ -60,7 +60,7 @@ mod sdf_gpu;
 
 #[cfg(all(test, tileink_native_runtime))]
 #[path = "runtime/tests/gpu_support.rs"]
-mod gpu_support;
+pub(super) mod gpu_support;
 
 #[cfg(all(test, tileink_native_runtime))]
 #[path = "runtime/tests/shader_gpu.rs"]

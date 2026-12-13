@@ -7,26 +7,9 @@ use crate::native::runtime::{
     compute::ComputeBatch,
     program::filter::{self, BasicFilter},
 };
-use crate::{
-    NativeBackend, NativeContext, NativeContextOptions, shared::filter_config::FilterConfig,
-};
+use crate::{NativeContextOptions, shared::filter_config::FilterConfig};
 
-fn context() -> Result<NativeContext> {
-    #[cfg(feature = "dx12")]
-    let backend = NativeBackend::Dx12;
-    #[cfg(feature = "vulkan")]
-    let backend = NativeBackend::Vulkan;
-    #[cfg(feature = "metal")]
-    let backend = NativeBackend::Metal;
-    NativeContext::new(
-        backend,
-        &NativeContextOptions {
-            physical_adapter: Some(std::env::var("TILEINK_NATIVE_GPU")?),
-            validation: true,
-        },
-    )
-    .map_err(Into::into)
-}
+use super::gpu_support::context;
 
 #[test]
 #[ignore = "requires explicitly pinned physical GPU; run with --ignored"]

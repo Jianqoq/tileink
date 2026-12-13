@@ -1,22 +1,8 @@
 use super::*;
-use crate::{NativeBackend, NativeContext, NativeContextOptions};
+use crate::NativeContext;
 use peniko::kurbo::Point;
 
-pub(super) fn context() -> Result<NativeContext> {
-    #[cfg(feature = "dx12")]
-    let backend = NativeBackend::Dx12;
-    #[cfg(feature = "vulkan")]
-    let backend = NativeBackend::Vulkan;
-    #[cfg(feature = "metal")]
-    let backend = NativeBackend::Metal;
-    Ok(NativeContext::new(
-        backend,
-        &NativeContextOptions {
-            physical_adapter: Some(std::env::var("TILEINK_NATIVE_GPU")?),
-            validation: false,
-        },
-    )?)
-}
+pub(super) use crate::native::runtime::gpu_support::renderer_context as context;
 
 pub(super) fn render(
     context: &NativeContext,

@@ -50,6 +50,7 @@ impl Adapter {
             layers,
             array,
             state: Rc::new(super::super::texture::State {
+                blocks: None,
                 allocation: super::super::texture::Allocation::Metal(texture),
                 initialized: std::cell::Cell::new(descriptor.initialized),
                 content_version: std::cell::Cell::new(0),

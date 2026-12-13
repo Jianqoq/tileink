@@ -312,7 +312,7 @@ impl Renderer3D {
         let key = super::graphics::SurfaceKey {
             size,
             blend: false,
-            pbr: false,
+            program: super::graphics::Program::Basic,
             hdr: false,
             samples: 1,
         };

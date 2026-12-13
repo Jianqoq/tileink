@@ -16,7 +16,7 @@ uint2 dimensions(SAMPLE_IMAGE img) {
 // The 128 records fit the minimum Vulkan uniform range.
 struct InstanceData { float4 a,b,c,d,x,y,z,data; };
 #ifdef __spirv__
-[[vk::binding(9,0)]]
+[[vk::binding(16,0)]]
 #endif
 cbuffer Instances : register(b0) { InstanceData instances[128]; };
 struct Range { uint first; };
@@ -45,6 +45,7 @@ struct Varying {
     nointerpolation float3 factors : TEXCOORD3;
     float4 position : SV_Position;
     float4 delta : TEXCOORD4;
+    float clip_w : TEXCOORD5;
     float3 normal : NORMAL;
     float4 tangent : TANGENT;
     float4 color : COLOR;
@@ -69,6 +70,7 @@ Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint index:SV_VertexID) {
     o.data=draw.data;
     o.factors=float3(draw.x.w,draw.y.w,draw.z.w);
     o.position=mul(transpose(float4x4(draw.a,draw.b,draw.c,draw.d)),float4(v.position,1));
+    o.clip_w=o.position.w;
     o.normal=v.normal.x*draw.x.xyz+v.normal.y*draw.y.xyz+v.normal.z*draw.z.xyz;
     float3 t=v.tangent.x*cross(draw.y.xyz,draw.z.xyz)+v.tangent.y*cross(draw.z.xyz,draw.x.xyz)+v.tangent.z*cross(draw.x.xyz,draw.y.xyz);
     o.tangent=float4(t,v.tangent.w)*draw.data.z;
@@ -78,6 +80,16 @@ Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint index:SV_VertexID) {
     return o;
 }
 /* BRDF */
+SAMPLE_IMAGE page0 : register(t9);
+SAMPLE_IMAGE page1 : register(t10);
+SAMPLE_IMAGE page2 : register(t11);
+SAMPLE_IMAGE page3 : register(t12);
+SAMPLE_IMAGE page4 : register(t13);
+SAMPLE_IMAGE page5 : register(t14);
+SAMPLE_IMAGE page6 : register(t15);
+#define PAGES
+#define WITH_PAGES
+#define PAGE(i) page##i
 /* SURFACE */
 float4 fragment_main(Varying v, bool front : SV_IsFrontFace) : SV_Target {
     return surface(v,front,v.data,v.factors,pixels,params,sky_map,shadows,background,camera_z,previous_z);

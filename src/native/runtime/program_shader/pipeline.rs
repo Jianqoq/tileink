@@ -77,7 +77,10 @@ pub(crate) fn record_bindings(
             use crate::ShaderResourceKind as K;
             use crate::native::runtime::compute::Resource;
             let valid = match (&batch.resources()[id.index()], kind) {
-                (Resource::Buffer(_) | Resource::PersistentBuffer(_), K::Buffer)
+                (
+                    Resource::Buffer(_) | Resource::Scratch(_) | Resource::PersistentBuffer(_),
+                    K::Buffer,
+                )
                 | (Resource::Sampler(_), K::Sampler) => true,
                 (Resource::Texture(t), K::Texture(f)) => !t.array && t.format == *f,
                 (Resource::Texture(t), K::TextureArray) => t.array,

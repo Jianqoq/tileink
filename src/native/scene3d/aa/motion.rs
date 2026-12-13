@@ -5,14 +5,14 @@ use glam::DMat4;
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
-pub(super) struct Motion {
+pub(in crate::native::scene3d) struct Motion {
     last: FxHashMap<u64, (DMat4, u32)>,
     next: FxHashMap<u64, (DMat4, u32)>,
     pub table: Vec<Transform>,
 }
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-pub(super) struct Transform {
+pub(in crate::native::scene3d) struct Transform {
     clip: [[f32; 4]; 4],
     previous_slot: [u32; 4],
 }
@@ -35,11 +35,11 @@ impl Motion {
         for (id, model) in instances {
             let model = model.as_dmat4();
             if self.table.len() > 0x00ff_ffff {
-                return Err(invalid("too many TAA instances"));
+                return Err(invalid("too many motion instances"));
             }
             let slot = self.table.len() as u32;
             if self.next.insert(id, (camera * model, slot)).is_some() {
-                return Err(invalid("TAA requires unique motion IDs"));
+                return Err(invalid("motion tracking requires unique IDs"));
             }
             let (clip, previous) = if let Some(&(prev, old)) = self.last.get(&id) {
                 let matrix = (prev * model.inverse() * inverse).as_mat4();

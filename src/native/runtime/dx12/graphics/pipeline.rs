@@ -2,10 +2,11 @@ use super::*;
 use std::mem::ManuallyDrop;
 use windows::core::PCSTR;
 
-fn root_signature(device: &ID3D12Device, pbr: bool) -> Result<ID3D12RootSignature> {
+use crate::native::runtime::graphics::Program;
+fn root_signature(device: &ID3D12Device, program: Program) -> Result<ID3D12RootSignature> {
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-        NumDescriptors: if pbr { 9 } else { 1 },
+        NumDescriptors: program.slots(),
         ..Default::default()
     };
     let parameters = [
@@ -65,10 +66,11 @@ pub(super) fn create(
     device: &ID3D12Device,
     blend: bool,
     samples: u32,
-    pbr: bool,
+    program: Program,
     format: DXGI_FORMAT,
 ) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
-    let root = root_signature(device, pbr)?;
+    let pbr = program != Program::Basic;
+    let root = root_signature(device, program)?;
     let attribute = |name: &'static std::ffi::CStr, offset, format| D3D12_INPUT_ELEMENT_DESC {
         SemanticName: PCSTR(name.as_ptr().cast()),
         Format: format,
@@ -96,7 +98,9 @@ pub(super) fn create(
         } else {
             include_bytes!(concat!(env!("OUT_DIR"), "/vertex_main.dxil"))
         }),
-        PS: shader(if pbr {
+        PS: shader(if program == Program::Blocks {
+            include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.dxil"))
+        } else if pbr {
             include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.dxil"))
         } else {
             include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.dxil"))

@@ -23,6 +23,10 @@ impl TextureLayout {
         let mut footprints =
             vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); desc.DepthOrArraySize as usize];
         let mut total = 0;
+        // Ask the device for block rows and unpadded row bytes as well as
+        // pitch. These differ from pixel rows for compressed assets.
+        let mut rows = vec![0; footprints.len()];
+        let mut row_bytes = vec![0; footprints.len()];
         // SAFETY: The descriptor is live and the output arrays contain one slot per requested subresource.
         unsafe {
             device.GetCopyableFootprints(
@@ -31,8 +35,8 @@ impl TextureLayout {
                 footprints.len() as u32,
                 0,
                 Some(footprints.as_mut_ptr()),
-                None,
-                None,
+                Some(rows.as_mut_ptr()),
+                Some(row_bytes.as_mut_ptr()),
                 Some(&raw mut total),
             );
         }
@@ -42,14 +46,8 @@ impl TextureLayout {
         Ok(Self {
             footprints,
             size: usize::try_from(total)?,
-            rows: desc.Height as usize,
-            row_bytes: desc.Width as usize
-                * match desc.Format {
-                    DXGI_FORMAT_R8G8B8A8_UNORM => 4,
-                    DXGI_FORMAT_R16G16B16A16_FLOAT => 8,
-                    DXGI_FORMAT_R32G32B32A32_FLOAT => 16,
-                    _ => return Err("unsupported compute texture format".into()),
-                },
+            rows: rows[0] as usize,
+            row_bytes: usize::try_from(row_bytes[0])?,
         })
     }
     fn rows(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -147,6 +145,7 @@ pub(super) fn upload(
                 input.size,
                 input.layers,
                 input.format,
+                None,
                 D3D12_RESOURCE_STATE_COPY_DEST,
             )?
         };
@@ -200,11 +199,29 @@ pub(super) fn readback(
     }
 }
 
+pub(super) const fn block_format(f: crate::scene3d::pbr::BlockFormat) -> Option<DXGI_FORMAT> {
+    use crate::scene3d::pbr::BlockFormat as F;
+    match f {
+        F::Bc1Rgb | F::Bc1Rgba => Some(DXGI_FORMAT_BC1_UNORM),
+        F::Bc2 => Some(DXGI_FORMAT_BC2_UNORM),
+        F::Bc3 => Some(DXGI_FORMAT_BC3_UNORM),
+        F::Bc4 => Some(DXGI_FORMAT_BC4_UNORM),
+        F::Bc4Signed => Some(DXGI_FORMAT_BC4_SNORM),
+        F::Bc5 => Some(DXGI_FORMAT_BC5_UNORM),
+        F::Bc5Signed => Some(DXGI_FORMAT_BC5_SNORM),
+        F::Bc6h => Some(DXGI_FORMAT_BC6H_UF16),
+        F::Bc6hSigned => Some(DXGI_FORMAT_BC6H_SF16),
+        F::Bc7 => Some(DXGI_FORMAT_BC7_UNORM),
+        _ => None,
+    }
+}
+
 pub(super) fn allocate(
     device: &ID3D12Device,
     size: [u32; 2],
     layers: u32,
     format: crate::ShaderTextureFormat,
+    blocks: Option<crate::scene3d::pbr::BlockFormat>,
     state: D3D12_RESOURCE_STATES,
 ) -> Result<ID3D12Resource> {
     // SAFETY: Checked dimensions and layer count form the descriptor; the live device writes an owned resource output.
@@ -215,16 +232,24 @@ pub(super) fn allocate(
             Height: size[1],
             DepthOrArraySize: u16::try_from(layers)?,
             MipLevels: 1,
-            Format: match format {
-                crate::ShaderTextureFormat::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
-                crate::ShaderTextureFormat::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
-                crate::ShaderTextureFormat::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Format: if let Some(f) = blocks {
+                block_format(f).ok_or("unsupported DX12 compressed format")?
+            } else {
+                match format {
+                    crate::ShaderTextureFormat::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
+                    crate::ShaderTextureFormat::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    crate::ShaderTextureFormat::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
+                }
             },
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             },
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            Flags: if blocks.is_some() {
+                D3D12_RESOURCE_FLAG_NONE
+            } else {
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+            },
             ..Default::default()
         };
         let mut resource = None;

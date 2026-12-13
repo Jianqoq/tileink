@@ -41,7 +41,7 @@ impl Metal {
             size,
             blend,
             samples,
-            pbr,
+            program,
             hdr,
         } = key;
         let format = if hdr {
@@ -55,11 +55,20 @@ impl Metal {
             return Err("unsupported viewport sample count".into());
         }
         let state = cache.get(key, || {
-            let slot = &cache.libraries[usize::from(pbr)];
+            let slot = &cache.libraries[program as usize];
             if slot.get().is_none() {
-                let source = if pbr {
+                use super::super::graphics::Program;
+                let source = if program != Program::Basic {
                     NSString::from_str(
                         &include_str!("../../../shaders/surface.metal")
+                            .replace(
+                                "/* BLOCKS */",
+                                if program == Program::Blocks {
+                                    "#define HAS_BLOCKS 1"
+                                } else {
+                                    ""
+                                },
+                            )
                             .replace(
                                 "/* LIGHTING */",
                                 include_str!("../../../shaders/lighting.hlsli"),
@@ -200,7 +209,7 @@ pub(super) fn record<'a>(
         // upload. The command buffer retains both vertex streams.
         unsafe {
             for (slot, id) in pass.textures(&run).enumerate() {
-                if slot >= 7 {
+                if (7..=8).contains(&slot) {
                     encoder.setVertexTexture_atIndex(Some(texture(id.index())), slot - 7);
                 } else {
                     encoder.setFragmentTexture_atIndex(Some(texture(id.index())), slot);
@@ -211,7 +220,11 @@ pub(super) fn record<'a>(
             }
             for draws in run.meshes() {
                 encoder.setVertexBuffer_offset_atIndex(Some(&draws[0].geometry.vertex), 0, 0);
-                encoder.setVertexBuffer_offset_atIndex(instances.as_deref(), first * 128, 1);
+                encoder.setVertexBuffer_offset_atIndex(
+                    instances.as_deref(),
+                    first * super::super::graphics::INSTANCE_BYTES,
+                    1,
+                );
                 encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
                     MTLPrimitiveType::Triangle, draws[0].count as usize,MTLIndexType::UInt32,&draws[0].geometry.index,0,draws.len());
                 first += draws.len();

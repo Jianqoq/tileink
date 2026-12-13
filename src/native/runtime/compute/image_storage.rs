@@ -1,6 +1,7 @@
 #[cfg(feature = "metal")]
 use super::TextureCopy;
 use super::{ComputeBatch, Resource, ResourceId};
+
 use crate::native::{NativeTexture, runtime::Result};
 
 impl ComputeBatch {
@@ -10,22 +11,35 @@ impl ComputeBatch {
         texture: &NativeTexture,
         bytes: Vec<u8>,
     ) -> Result<Self> {
-        if texture.array {
-            return Err("asset upload requires a 2D texture".into());
-        }
-        let mut input =
-            super::Texture::with_format(texture.size, 1, false, texture.format, bytes.into())?;
-        input.persistent = Some(texture.clone());
         let mut batch = Self::new();
-        batch.imports.insert(
-            texture.allocation_id(),
-            ResourceId {
-                owner: batch.owner,
-                index: 0,
-            },
-        );
-        batch.resources.push(Resource::Texture(input));
+        batch.add_upload(texture, bytes)?;
         Ok(batch)
+    }
+
+    /// Batch all material pages into one submission and one lifetime.
+    pub(in crate::native) fn add_upload(
+        &mut self,
+        texture: &NativeTexture,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        if texture.array || self.imports.contains_key(&texture.allocation_id()) {
+            return Err("expected a unique 2D asset upload".into());
+        }
+        let expected = match texture.state.blocks {
+            Some(f) => f.level_bytes(texture.size),
+            None => (texture.size[0] as usize)
+                .checked_mul(texture.size[1] as usize)
+                .and_then(|n| n.checked_mul(texture.format.bytes_per_pixel())),
+        };
+        if expected != Some(bytes.len()) {
+            return Err("invalid asset upload byte count".into());
+        }
+        let id = self.import_texture_inner(texture, false)?;
+        let Resource::Texture(input) = &mut self.resources[id.index] else {
+            unreachable!()
+        };
+        input.bytes = bytes.into();
+        Ok(())
     }
 
     /// Transfer a fully initialized image to the renderer's immutable image cache.

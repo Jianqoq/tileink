@@ -196,6 +196,18 @@ impl NativeContext {
         array: bool,
         format: crate::ShaderTextureFormat,
     ) -> Result<super::NativeTexture, NativeError> {
+        self.allocate_image(size, layers, array, format, None)
+    }
+
+    #[cfg(tileink_native_runtime)]
+    pub(super) fn allocate_image(
+        &self,
+        size: [u32; 2],
+        layers: u32,
+        array: bool,
+        format: crate::ShaderTextureFormat,
+        blocks: Option<crate::scene3d::pbr::BlockFormat>,
+    ) -> Result<super::NativeTexture, NativeError> {
         let [width, height] = size;
         if layers == 0
             || layers > self.adapter.limits().atlas_pages
@@ -213,9 +225,10 @@ impl NativeContext {
         super::renderer::validate_size((width, height), self.adapter.limits().image_dimension)?;
         Ok(super::NativeTexture {
             state: std::rc::Rc::new(super::runtime::texture::State {
+                blocks,
                 allocation: self
                     .adapter
-                    .allocate_texture([width, height], layers, array, format)
+                    .allocate_texture([width, height], layers, array, format, blocks)
                     .map_err(NativeError::Initialization)?,
                 initialized: std::cell::Cell::new(false),
                 content_version: std::cell::Cell::new(0),

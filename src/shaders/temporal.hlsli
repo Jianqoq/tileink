@@ -1,13 +1,3 @@
-// Transform each covered sample back through the same object's previous pose.
-// Motion is in pixels, from the current unjittered image to the previous one.
-// Compute it at consumption time, avoiding velocity quantization and a write pass.
-float decode_depth(float4 z){
-    return dot(z.rgb,float3(255.0f,65280.0f,16711680.0f))/16777215.0f;
-}
-uint object_slot(float4 v) {
-    uint3 rgb=uint3(round(v.rgb*255.0f));
-    return rgb.x+256*rgb.y+65536*rgb.z;
-}
 float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE old_z,
                        IMAGE ids,IMAGE old_ids,MOTION_TABLE table,IMAGE pose_delta){
     int2 dims=int2(cfg.extent.xy);
@@ -36,16 +26,8 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     if(prior==0) return c;
     float2 size=float2(dims);
     float2 here=float2(q)+0.5f-cfg.jitter.xy;
-    float2 ndc=here/size*float2(2,-2)+float2(-1,1);
-    float4 pos=float4(ndc,decode_depth(z),1);
-    // Interpolated clip displacement is relative to current w. Undo the
-    // jitter on its homogeneous component before applying rigid motion.
-    if(cfg.jitter.z>0.0f){
-        float4 delta=FETCH(pose_delta,q);
-        delta.xy-=cfg.jitter.xy*float2(2,-2)/size*delta.w;
-        pos+=delta;
-    }
-    float4 h=COL(table,slot,0)*pos.x+COL(table,slot,1)*pos.y+COL(table,slot,2)*pos.z+COL(table,slot,3);
+    float4 delta=cfg.jitter.z>0.0f?FETCH(pose_delta,q):float4(0,0,0,0);
+    float4 h=previous_clip(here,size,decode_depth(z),cfg.jitter.xy,delta,table,slot);
     if(h.w<=0.0f||h.z<0.0f||h.z>h.w) return c;
     float3 prev=h.xyz/h.w;
     float2 velocity=(prev.xy*float2(0.5f,-0.5f)+0.5f)*size-here;

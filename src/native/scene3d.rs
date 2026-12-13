@@ -133,6 +133,7 @@ pub struct Renderer3D {
     surface: Option<(graphics::SurfaceKey, Rc<graphics::Surface>)>,
     lighting: Option<lighting::Plan>,
     debug: DebugView,
+    effects: pbr::Effects,
     post: aa::Post,
     pbr: Option<pbr::Targets>,
     // Raw Vulkan attachments must be destroyed before the last device owner.
@@ -164,6 +165,7 @@ impl Renderer3D {
             context: context.clone(),
             lighting: None,
             debug: DebugView::Lit,
+            effects: pbr::Effects::default(),
             post: aa::Post::default(),
             pbr: None,
         }
@@ -214,7 +216,7 @@ impl Renderer3D {
             graphics::SurfaceKey {
                 size,
                 blend: true,
-                pbr: false,
+                program: graphics::Program::Basic,
                 hdr: false,
                 samples,
             },

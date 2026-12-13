@@ -84,6 +84,7 @@ impl Metal {
             image_dimension: 16384,
             atlas_pages: 2048,
             texture_table_len: crate::shared::gpu_constants::NATIVE_TEXTURE_TABLE_CAPACITY,
+            storage_buffer_bytes: 0,
             dispatch_dimension: 65535,
         }
     }
@@ -94,12 +95,20 @@ impl Metal {
             MTLResourceOptions::StorageModePrivate,
         )?))
     }
+    pub fn supports_blocks(&self, format: crate::scene3d::pbr::BlockFormat) -> bool {
+        if (format as u32) <= 145 {
+            self.device.supportsBCTextureCompression()
+        } else {
+            self.device.supportsFamily(MTLGPUFamily::Apple2)
+        }
+    }
     pub fn allocate_texture(
         &self,
         size: [u32; 2],
         layers: u32,
         array: bool,
         format: crate::ShaderTextureFormat,
+        blocks: Option<crate::scene3d::pbr::BlockFormat>,
     ) -> Result<super::texture::Allocation> {
         Ok(super::texture::Allocation::Metal(memory::texture_format(
             &self.device,
@@ -107,6 +116,7 @@ impl Metal {
             layers,
             array,
             format,
+            blocks,
         )?))
     }
     pub fn submit_compute(&mut self, batch: &ComputeBatch) -> Result<Ticket> {

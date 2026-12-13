@@ -44,7 +44,44 @@ pub(super) fn texture(
         layers,
         array,
         crate::ShaderTextureFormat::Rgba8Unorm,
+        None,
     )
+}
+fn compressed(format: crate::scene3d::pbr::BlockFormat) -> MTLPixelFormat {
+    use crate::scene3d::pbr::BlockFormat as F;
+    match format {
+        F::Bc1Rgb | F::Bc1Rgba => MTLPixelFormat::BC1_RGBA,
+        F::Bc2 => MTLPixelFormat::BC2_RGBA,
+        F::Bc3 => MTLPixelFormat::BC3_RGBA,
+        F::Bc4 => MTLPixelFormat::BC4_RUnorm,
+        F::Bc4Signed => MTLPixelFormat::BC4_RSnorm,
+        F::Bc5 => MTLPixelFormat::BC5_RGUnorm,
+        F::Bc5Signed => MTLPixelFormat::BC5_RGSnorm,
+        F::Bc6h => MTLPixelFormat::BC6H_RGBUfloat,
+        F::Bc6hSigned => MTLPixelFormat::BC6H_RGBFloat,
+        F::Bc7 => MTLPixelFormat::BC7_RGBAUnorm,
+        F::Etc2Rgb => MTLPixelFormat::ETC2_RGB8,
+        F::Etc2RgbA1 => MTLPixelFormat::ETC2_RGB8A1,
+        F::Etc2Rgba => MTLPixelFormat::EAC_RGBA8,
+        F::EacR => MTLPixelFormat::EAC_R11Unorm,
+        F::EacRSigned => MTLPixelFormat::EAC_R11Snorm,
+        F::EacRg => MTLPixelFormat::EAC_RG11Unorm,
+        F::EacRgSigned => MTLPixelFormat::EAC_RG11Snorm,
+        F::Astc4x4 => MTLPixelFormat::ASTC_4x4_LDR,
+        F::Astc5x4 => MTLPixelFormat::ASTC_5x4_LDR,
+        F::Astc5x5 => MTLPixelFormat::ASTC_5x5_LDR,
+        F::Astc6x5 => MTLPixelFormat::ASTC_6x5_LDR,
+        F::Astc6x6 => MTLPixelFormat::ASTC_6x6_LDR,
+        F::Astc8x5 => MTLPixelFormat::ASTC_8x5_LDR,
+        F::Astc8x6 => MTLPixelFormat::ASTC_8x6_LDR,
+        F::Astc8x8 => MTLPixelFormat::ASTC_8x8_LDR,
+        F::Astc10x5 => MTLPixelFormat::ASTC_10x5_LDR,
+        F::Astc10x6 => MTLPixelFormat::ASTC_10x6_LDR,
+        F::Astc10x8 => MTLPixelFormat::ASTC_10x8_LDR,
+        F::Astc10x10 => MTLPixelFormat::ASTC_10x10_LDR,
+        F::Astc12x10 => MTLPixelFormat::ASTC_12x10_LDR,
+        F::Astc12x12 => MTLPixelFormat::ASTC_12x12_LDR,
+    }
 }
 pub(super) fn texture_format(
     device: &ProtocolDevice,
@@ -52,6 +89,7 @@ pub(super) fn texture_format(
     layers: u32,
     array: bool,
     format: crate::ShaderTextureFormat,
+    blocks: Option<crate::scene3d::pbr::BlockFormat>,
 ) -> Result<Object<dyn MTLTexture>> {
     if size.contains(&0)
         || size.iter().any(|&n| n > 16384)
@@ -67,10 +105,14 @@ pub(super) fn texture_format(
     } else {
         MTLTextureType::Type2D
     });
-    descriptor.setPixelFormat(match format {
-        crate::ShaderTextureFormat::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
-        crate::ShaderTextureFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
-        crate::ShaderTextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
+    descriptor.setPixelFormat(if let Some(blocks) = blocks {
+        compressed(blocks)
+    } else {
+        match format {
+            crate::ShaderTextureFormat::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+            crate::ShaderTextureFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
+            crate::ShaderTextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
+        }
     });
     // SAFETY: dimensions were checked against the supported Metal family limits.
     unsafe {
@@ -79,9 +121,11 @@ pub(super) fn texture_format(
         descriptor.setArrayLength(layers as usize);
     }
     descriptor.setStorageMode(MTLStorageMode::Private);
-    descriptor.setUsage(
-        MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite | MTLTextureUsage::RenderTarget,
-    );
+    descriptor.setUsage(if blocks.is_some() {
+        MTLTextureUsage::ShaderRead
+    } else {
+        MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite | MTLTextureUsage::RenderTarget
+    });
     device
         .newTextureWithDescriptor(&descriptor)
         .ok_or_else(|| "Metal texture allocation failed".into())

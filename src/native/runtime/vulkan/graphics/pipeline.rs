@@ -63,7 +63,9 @@ pub(super) fn render_pass(
     })
 }
 
-pub(super) fn create(surface: &Pipeline, blend: bool, pbr: bool) -> Result<vk::Pipeline> {
+use crate::native::runtime::graphics::Program;
+pub(super) fn create(surface: &Pipeline, blend: bool, program: Program) -> Result<vk::Pipeline> {
+    let pbr = program != Program::Basic;
     let device = &surface.device;
     let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
         let words = ash::util::read_spv(&mut std::io::Cursor::new(bytes))?;
@@ -126,7 +128,13 @@ pub(super) fn create(surface: &Pipeline, blend: bool, pbr: bool) -> Result<vk::P
     // SAFETY: The module pair and all descriptors stay live through pipeline creation.
     // The pipeline retains the compiled programs independently of these modules.
     unsafe {
-        let frag = module(if pbr {
+        #[allow(
+            clippy::large_include_file,
+            reason = "Offline SPIR-V for all material slots avoids a runtime shader compiler. Only block materials create this pipeline."
+        )]
+        let frag = module(if program == Program::Blocks {
+            include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.spirv"))
+        } else if pbr {
             include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.spirv"))
         } else {
             include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.spirv"))

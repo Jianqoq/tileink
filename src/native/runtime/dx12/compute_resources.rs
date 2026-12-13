@@ -43,7 +43,8 @@ impl Resources {
             Vec::new().into()
         };
         let has_storage = batch.resources().iter().enumerate().any(|(index, input)| {
-            matches!(input, Resource::Buffer(_)) && uniforms.offsets[index].is_none()
+            matches!(input, Resource::Buffer(_) | Resource::Scratch(_))
+                && uniforms.offsets[index].is_none()
         });
         let mut cached_storage = if has_storage {
             storage.acquire()
@@ -130,28 +131,29 @@ impl Resources {
                     continue;
                 }
                 let size = input
-                    .bytes()
-                    .len()
+                    .byte_len()
                     .div_ceil(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize)
                     * D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize;
                 let resource = super::storage::prepare(device, size, &mut cached_storage)?;
-                let upload = super::staging::prepare(device, input.bytes(), &mut cached)?;
-                buffer::transition(
-                    list,
-                    &resource.resource,
-                    D3D12_RESOURCE_STATE_COMMON,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                );
-                list.CopyBufferRegion(
-                    &resource.resource,
-                    0,
-                    &upload.resource,
-                    0,
-                    input.bytes().len() as u64,
-                );
+                if !input.bytes().is_empty() {
+                    let upload = super::staging::prepare(device, input.bytes(), &mut cached)?;
+                    buffer::transition(
+                        list,
+                        &resource.resource,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    );
+                    list.CopyBufferRegion(
+                        &resource.resource,
+                        0,
+                        &upload.resource,
+                        0,
+                        input.bytes().len() as u64,
+                    );
+                    this.staging.push(upload);
+                }
                 this.handles.push(Some(resource.resource.clone()));
                 this.storage.push(resource);
-                this.staging.push(upload);
             }
             if has_uploads {
                 staging.release_unused(cached);

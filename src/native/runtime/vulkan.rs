@@ -75,12 +75,28 @@ impl Vulkan {
             compute_texture::Image::import(&std::rc::Rc::new(self.device.clone()), descriptor)?,
         )))
     }
+    pub fn supports_blocks(&self, format: crate::scene3d::pbr::BlockFormat) -> bool {
+        // Query the specific image usage, including on host-owned devices.
+        // SAFETY: the context retains the instance and physical device.
+        unsafe {
+            self.instance.get_physical_device_image_format_properties(
+                self.physical,
+                vk::Format::from_raw(format as i32),
+                vk::ImageType::TYPE_2D,
+                vk::ImageTiling::OPTIMAL,
+                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+                vk::ImageCreateFlags::empty(),
+            )
+        }
+        .is_ok()
+    }
     pub fn allocate_texture(
         &self,
         size: [u32; 2],
         layers: u32,
         array: bool,
         format: crate::ShaderTextureFormat,
+        blocks: Option<crate::scene3d::pbr::BlockFormat>,
     ) -> Result<super::texture::Allocation> {
         let descriptor = super::compute::Texture {
             size,
@@ -91,10 +107,11 @@ impl Vulkan {
             persistent: None,
         };
         Ok(super::texture::Allocation::Vulkan(std::rc::Rc::new(
-            compute_texture::Image::new(
+            compute_texture::Image::allocate(
                 &std::rc::Rc::new(self.device.clone()),
                 &self.memory,
                 &descriptor,
+                blocks,
             )?,
         )))
     }

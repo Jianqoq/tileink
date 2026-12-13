@@ -201,20 +201,31 @@ impl Adapter {
             _ => Err("Vulkan image requires a Vulkan context".into()),
         }
     }
+    pub fn supports_blocks(&self, format: crate::scene3d::pbr::BlockFormat) -> bool {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.supports_blocks(format),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.supports_blocks(format),
+            #[cfg(feature = "metal")]
+            Device::Metal(device) => device.supports_blocks(format),
+        }
+    }
     pub fn allocate_texture(
         &self,
         size: [u32; 2],
         layers: u32,
         array: bool,
         format: crate::ShaderTextureFormat,
+        blocks: Option<crate::scene3d::pbr::BlockFormat>,
     ) -> Result<super::texture::Allocation> {
         match &*self.0.borrow() {
             #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.allocate_texture(size, layers, array, format),
+            Device::Dx12(device) => device.allocate_texture(size, layers, array, format, blocks),
             #[cfg(feature = "metal")]
-            Device::Metal(device) => device.allocate_texture(size, layers, array, format),
+            Device::Metal(device) => device.allocate_texture(size, layers, array, format, blocks),
             #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.allocate_texture(size, layers, array, format),
+            Device::Vulkan(device) => device.allocate_texture(size, layers, array, format, blocks),
         }
     }
     pub fn with_options(

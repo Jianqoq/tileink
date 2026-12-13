@@ -14,6 +14,11 @@ use std::rc::Rc;
 pub const MAX_MATERIALS: usize = 16_383;
 
 mod atlas;
+mod effects;
+pub use effects::Effects;
+mod blocks;
+mod page;
+pub use blocks::BlockFormat;
 mod environment;
 mod indirect;
 mod rig;
@@ -23,14 +28,15 @@ mod energy;
 mod geometry;
 mod material;
 mod transparency;
-pub use atlas::Atlas;
+pub use atlas::{Atlas, AtlasImage};
+pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;
 pub use geometry::Attributes;
 pub(super) use geometry::pack_vertices;
 pub use material::{Map, Material, Minification, Slot, Workflow};
 use material::{Row, WIDTH};
 
 pub struct Instance<'a> {
-    /// Unique and stable within this viewport across frames. Used for rigid TAA motion.
+    /// Unique and stable within this viewport across frames. Used for TAA and motion blur.
     pub motion_id: u64,
     pub geometry: &'a LodChain<'a>,
     pub model: Mat4,
@@ -48,6 +54,7 @@ pub struct Scene<'a> {
     pub max_transparent_layers: u8,
 }
 pub(super) struct Targets {
+    program: graphics::Program,
     size: [u32; 2],
     single: Rc<graphics::Surface>,
     warp: Option<(Rc<graphics::Surface>, NativeTexture)>,
@@ -56,11 +63,13 @@ pub(super) struct Targets {
     background: Option<NativeTexture>,
     depth: Option<NativeTexture>,
     transparent: Option<transparency::Layers>,
+    effects: Option<effects::Filters>,
 }
 fn surface(
     ctx: &NativeContext,
     size: [u32; 2],
     samples: u32,
+    program: graphics::Program,
 ) -> Result<Rc<graphics::Surface>, NativeError> {
     ctx.adapter
         .graphics_surface(
@@ -69,7 +78,7 @@ fn surface(
                 blend: false,
                 hdr: false,
                 samples,
-                pbr: true,
+                program,
             },
             &ctx.pipelines,
         )
@@ -77,16 +86,27 @@ fn surface(
         .map_err(NativeError::Recording)
 }
 impl Targets {
-    fn new(ctx: &NativeContext, size: [u32; 2]) -> Result<Self, NativeError> {
+    pub(super) fn reset_motion(&mut self) {
+        if let Some(e) = &mut self.effects {
+            e.motion = super::aa::Motion::default();
+        }
+    }
+    fn new(
+        ctx: &NativeContext,
+        size: [u32; 2],
+        program: graphics::Program,
+    ) -> Result<Self, NativeError> {
         Ok(Self {
             size,
             warp: None,
-            single: surface(ctx, size, 1)?,
+            program,
+            single: surface(ctx, size, 1, program)?,
             multisample: None,
             depth: None,
             background: None,
             shadow: None,
             transparent: None,
+            effects: None,
         })
     }
     fn prepare(
@@ -108,7 +128,7 @@ impl Targets {
         if samples == 1 {
             self.multisample = None;
         } else if self.multisample.as_ref().is_none_or(|(n, _)| *n != samples) {
-            self.multisample = Some((samples, surface(ctx, self.size, samples)?));
+            self.multisample = Some((samples, surface(ctx, self.size, samples, self.program)?));
         }
         Ok(())
     }
@@ -128,6 +148,7 @@ enum Stage {
     Color,
     Shadow,
     Depth,
+    Normals,
     Object,
     Warp,
     Background,
@@ -265,15 +286,30 @@ impl Scene<'_> {
         }
         let layers = alpha_triangles.min(u64::from(self.max_transparent_layers)) as u8;
         let transparent = layers != 0 && renderer.debug == super::DebugView::Lit;
-        if renderer.pbr.as_ref().is_none_or(|s| s.size != size) {
-            renderer.pbr = Some(Targets::new(ctx, size)?);
+        let program = if self.atlas.pages.is_empty() {
+            graphics::Program::Surface
+        } else {
+            graphics::Program::Blocks
+        };
+        if renderer
+            .pbr
+            .as_ref()
+            .is_none_or(|s| s.size != size || s.program != program)
+        {
+            renderer.pbr = Some(Targets::new(ctx, size, program)?);
         }
         let targets = renderer
             .pbr
             .as_mut()
             .ok_or_else(|| invalid("missing surface targets"))?;
         let aa = renderer.post.mode();
-        let ids = renderer
+        let fx = if renderer.debug == super::DebugView::Lit {
+            renderer.effects
+        } else {
+            Effects::default()
+        };
+        let motion = aa == AntiAliasing::Taa || fx.shutter > 0.;
+        let mut ids = renderer
             .post
             .prepare_motion(draws.iter().map(|d| (d.motion_id, d.model)))?;
         // Unlit and debug fragments exit before consulting any light maps.
@@ -283,10 +319,13 @@ impl Scene<'_> {
         let needs = [
             stats.shadows,
             shading && background,
-            aa == AntiAliasing::Taa || (shading && self.contact_radius > 0.) || transparent,
+            fx.enabled()
+                || aa == AntiAliasing::Taa
+                || (shading && self.contact_radius > 0.)
+                || transparent,
         ];
         let samples = self.msaa.samples();
-        let animated = aa == AntiAliasing::Taa && draws.iter().any(|d| d.previous.is_some());
+        let animated = motion && draws.iter().any(|d| d.previous.is_some());
         if animated && targets.warp.is_none() {
             let surface = ctx
                 .adapter
@@ -296,7 +335,7 @@ impl Scene<'_> {
                         blend: false,
                         hdr: true,
                         samples: 1,
-                        pbr: true,
+                        program,
                     },
                     &ctx.pipelines,
                 )
@@ -306,7 +345,7 @@ impl Scene<'_> {
                 ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba16Float)?,
             ));
         }
-        if aa != AntiAliasing::Taa {
+        if !animated {
             targets.warp = None;
         }
         let warp = targets
@@ -315,7 +354,35 @@ impl Scene<'_> {
             .filter(|_| animated)
             .map(|(_, texture)| texture.clone());
         renderer.post.set_warp(warp.clone())?;
-        let coverage = if transparent { 1 } else { samples };
+        let coverage = if transparent || fx.enabled() {
+            1
+        } else {
+            samples
+        };
+        if fx.enabled() {
+            let key =
+                effects::Key::new(fx, samples, aa == AntiAliasing::Taa, animated, transparent);
+            if targets.effects.as_ref().is_none_or(|s| s.key != key) {
+                let mut filters = effects::Filters::new(ctx, size, key, program)?;
+                // A first valid pose pair or a transparent draw changes the attachments,
+                // but the previous frame still defines motion for surviving object IDs.
+                if let Some(old) = &mut targets.effects
+                    && filters.objects.is_some()
+                {
+                    filters.motion = std::mem::take(&mut old.motion);
+                }
+                targets.effects = Some(filters);
+            }
+            if let Some(e) = &mut targets.effects
+                && let Some(objects) = &e.objects
+            {
+                e.motion
+                    .prepare(projection, draws.iter().map(|d| (d.motion_id, d.model)))?;
+                ids = Some(objects.clone());
+            }
+        } else {
+            targets.effects = None;
+        }
         targets.prepare(ctx, needs, coverage)?;
         if transparent {
             if targets
@@ -323,7 +390,7 @@ impl Scene<'_> {
                 .as_ref()
                 .is_none_or(|p| p.samples != samples)
             {
-                targets.transparent = Some(transparency::Layers::new(ctx, size, samples)?);
+                targets.transparent = Some(transparency::Layers::new(ctx, size, samples, program)?);
             }
         } else {
             targets.transparent = None;
@@ -341,9 +408,16 @@ impl Scene<'_> {
                     .as_ref()
                     .map_or(0, transparency::Layers::bytes_per_pixel)
                 + needs.into_iter().map(u64::from).sum::<u64>() * 4
+                + targets.effects.as_ref().map_or(0, effects::Filters::bytes)
                 + aa.bytes_per_pixel())
             + aa.lookup_bytes();
-        stats.gpu_visibility = stats.shadows && indirect::enabled(draws.len());
+        let limits = ctx.adapter.limits();
+        stats.gpu_visibility = stats.shadows
+            && indirect::enabled(
+                draws.len(),
+                limits.storage_buffer_bytes,
+                limits.dispatch_dimension,
+            );
         let frame = Frame {
             gpu_visibility: stats.gpu_visibility,
             ctx,
@@ -367,7 +441,12 @@ impl Scene<'_> {
                     submissions.push(self.pass(&frame, stage, output)?);
                 }
             }
-            let color = renderer.post.destination(target);
+            let output = renderer.post.destination(target);
+            let chain = targets.effects.as_ref();
+            let color = chain.map_or(output, |t| &t.hdr);
+            if let Some(normals) = chain.and_then(|e| e.normals.as_ref()) {
+                submissions.push(self.pass(&frame, Stage::Normals, normals)?);
+            }
             if let Some(buffers) = &targets.transparent {
                 let params = transparency::Resolve {
                     layers,
@@ -376,11 +455,31 @@ impl Scene<'_> {
                 };
                 buffers.render(self, &frame, color, params, submissions)?;
             } else {
-                submissions.push(self.pass(&frame, Stage::Color, color)?);
+                let stage = if chain.is_some() {
+                    Stage::Opaque
+                } else {
+                    Stage::Color
+                };
+                submissions.push(self.pass(&frame, stage, color)?);
+            }
+            if let Some(filters) = chain {
+                let mut batch = NativeShaderBatch::new(ctx);
+                filters.record(
+                    &mut batch,
+                    &frame,
+                    effects::Settings {
+                        effects: fx,
+                        all_unlit,
+                        ids: ids.as_ref(),
+                        post: &renderer.post,
+                    },
+                    output,
+                )?;
+                submissions.push(batch.submit()?);
             }
             if aa != AntiAliasing::Off {
                 let mut batch = NativeShaderBatch::new(ctx);
-                let input = batch.import_texture(color)?;
+                let input = batch.import_texture(output)?;
                 let depth = batch.import_texture(targets.depth.as_ref().unwrap_or(color))?;
                 renderer.post.record(&mut batch, input, depth, target)?;
                 submissions.push(batch.submit()?);
@@ -388,6 +487,11 @@ impl Scene<'_> {
             }
             Ok(())
         })?;
+        if let Some(fx) = &mut targets.effects
+            && fx.objects.is_some()
+        {
+            fx.motion.commit();
+        }
         Ok(SceneFrame { submissions, stats })
     }
 
@@ -405,6 +509,10 @@ impl Scene<'_> {
             .map_err(NativeError::Recording)?;
         let mut import = |t| batch.import_texture(t).map_err(NativeError::Recording);
         let texture = import(&self.atlas.image)?;
+        let mut pages = [texture; graphics::BLOCK_SLOTS];
+        for (slot, page) in pages.iter_mut().zip(&self.atlas.pages) {
+            *slot = import(page)?;
+        }
         let sky = import(f.sky)?;
         let shading = matches!(
             stage,
@@ -451,7 +559,7 @@ impl Scene<'_> {
             let m = &self.materials[d.index];
             let skip = match stage {
                 Stage::Shadow | Stage::Background => m.blend || m.transmission > 0.,
-                Stage::Depth | Stage::Opaque => m.blend,
+                Stage::Depth | Stage::Normals | Stage::Opaque => m.blend,
                 Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
                 Stage::Color | Stage::Object | Stage::Warp => false,
             };
@@ -500,6 +608,7 @@ impl Scene<'_> {
                     Stage::LayerDepth(_) => 5.,
                     Stage::Object => 6.,
                     Stage::Warp => 7.,
+                    Stage::Normals => 8.,
                 };
                 let constants = [
                     a,
@@ -543,13 +652,13 @@ impl Scene<'_> {
             draws.sort_unstable_by_key(|d| Rc::as_ptr(&d.geometry));
         }
         let surface = match stage {
-            Stage::Opaque | Stage::Layer(_) => {
-                &f.targets
-                    .transparent
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing HDR target"))?
-                    .surface
-            }
+            Stage::Opaque | Stage::Layer(_) => f
+                .targets
+                .transparent
+                .as_ref()
+                .map(|t| &t.surface)
+                .or_else(|| f.targets.effects.as_ref()?.surface.as_ref())
+                .ok_or_else(|| invalid("missing HDR target"))?,
             Stage::Color => f
                 .targets
                 .multisample
@@ -567,7 +676,10 @@ impl Scene<'_> {
         let mut pass = graphics::Pass {
             indirect: None,
             surface: Rc::clone(surface),
-            lighting: Some([table, sky, shadow, background, z, prior]),
+            lighting: Some(graphics::Lighting {
+                inputs: [table, sky, shadow, background, z, prior],
+                pages: (!self.atlas.pages.is_empty()).then_some(pages),
+            }),
             draws,
             target,
         };

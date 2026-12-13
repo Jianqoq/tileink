@@ -9,6 +9,22 @@ pub(crate) use super::metal::graphics::{Geometry, Pipeline, Surface};
 pub(crate) use super::vulkan::graphics::{Geometry, Pipeline, Surface};
 use std::rc::Rc;
 
+/// Keep the large block selection shader out of uncompressed scenes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Program {
+    Basic,
+    Surface,
+    Blocks,
+}
+impl Program {
+    pub const fn slots(self) -> u32 {
+        match self {
+            Self::Basic => 1,
+            Self::Surface => 9,
+            Self::Blocks => PBR_SLOTS,
+        }
+    }
+}
 /// Data attachments store independent channels (including metallic in A).
 /// They require replacement, even though their storage is also RGBA8.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,7 +32,7 @@ pub(crate) struct SurfaceKey {
     pub size: [u32; 2],
     pub blend: bool,
     pub samples: u32,
-    pub pbr: bool,
+    pub program: Program,
     pub hdr: bool,
 }
 
@@ -26,7 +42,7 @@ pub(crate) struct SurfaceKey {
 struct PipelineKey {
     blend: bool,
     samples: u32,
-    pbr: bool,
+    program: Program,
     hdr: bool,
 }
 
@@ -35,7 +51,7 @@ pub(crate) struct Pipelines {
     states: std::cell::RefCell<std::collections::HashMap<PipelineKey, Rc<Pipeline>>>,
     #[cfg(feature = "metal")]
     pub(crate) libraries:
-        [std::cell::OnceCell<super::metal::Object<dyn objc2_metal::MTLLibrary>>; 2],
+        [std::cell::OnceCell<super::metal::Object<dyn objc2_metal::MTLLibrary>>; 3],
 }
 impl Pipelines {
     pub(crate) fn get(
@@ -46,7 +62,7 @@ impl Pipelines {
         let key = PipelineKey {
             blend: key.blend,
             samples: key.samples,
-            pbr: key.pbr,
+            program: key.program,
             hdr: key.hdr,
         };
         let mut states = self.states.borrow_mut();
@@ -63,6 +79,13 @@ impl Pipelines {
     }
 }
 
+pub(crate) type InstanceData = [[f32; 4]; 8];
+pub(crate) const INSTANCE_BYTES: usize = size_of::<InstanceData>();
+pub(crate) const WINDOW: usize = 128;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(crate) const WINDOW_BYTES: u64 = (INSTANCE_BYTES * WINDOW) as u64;
+pub(crate) const INDEXED_ARGS_BYTES: usize = 5 * size_of::<u32>();
+
 pub(crate) struct Draw {
     pub geometry: Rc<Geometry>,
     pub count: u32,
@@ -70,13 +93,21 @@ pub(crate) struct Draw {
     pub prior: Option<ResourceId>,
     pub texture: ResourceId,
     pub bounds: [[f32; 3]; 2],
-    pub constants: [[f32; 4]; 8],
+    pub constants: InstanceData,
+}
+// 16 sampled images meet the Vulkan minimum. Slots 7 and 8 are vertex poses.
+pub(crate) const BLOCK_SLOTS: usize = 7;
+pub(crate) const PBR_SLOTS: u32 = 9 + BLOCK_SLOTS as u32;
+#[derive(Clone, Copy)]
+pub(crate) struct Lighting {
+    pub inputs: [ResourceId; 6],
+    pub pages: Option<[ResourceId; BLOCK_SLOTS]>,
 }
 pub(crate) struct Pass {
     pub surface: Rc<Surface>,
     /// Material table, environment, light depth, opaque refraction input,
     /// opaque camera depth and the previous transparent layer.
-    pub lighting: Option<[ResourceId; 6]>,
+    pub lighting: Option<Lighting>,
     pub indirect: Option<ResourceId>,
     pub draws: Vec<Draw>,
     pub target: ResourceId,
@@ -85,21 +116,22 @@ pub(crate) struct Pass {
 impl Pass {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub fn args_offset(&self, first: u32) -> u64 {
-        self.draws.len().next_multiple_of(128) as u64 * 128 + u64::from(first) * 20
+        self.draws.len().next_multiple_of(WINDOW) as u64 * INSTANCE_BYTES as u64
+            + u64::from(first) * INDEXED_ARGS_BYTES as u64
     }
     /// Index each batch in a 16 KiB window (the portable Vulkan uniform
     /// range). The last block has padding so every descriptor stays in bounds.
-    pub(crate) fn instances(&self) -> super::Result<Vec<[[f32; 4]; 8]>> {
-        if self.draws.len() > u32::MAX as usize / 128 {
+    pub(crate) fn instances(&self) -> super::Result<Vec<InstanceData>> {
+        if self.draws.len() > u32::MAX as usize / INSTANCE_BYTES {
             return Err("instance stream exceeds buffer view".into());
         }
         let mut data: Vec<_> = self.draws.iter().map(|d| d.constants).collect();
-        data.resize(data.len().next_multiple_of(128), [[0.; 4]; 8]);
+        data.resize(data.len().next_multiple_of(WINDOW), [[0.; 4]; 8]);
         Ok(data)
     }
     pub(crate) fn textures(&self, run: &TextureRun<'_>) -> impl Iterator<Item = ResourceId> {
         std::iter::once(run.texture)
-            .chain(self.lighting.into_iter().flatten())
+            .chain(self.lighting.into_iter().flat_map(|l| l.inputs))
             .chain(
                 self.lighting
                     .map(|_| run.draws[0].stream.unwrap_or(run.texture)),
@@ -110,17 +142,23 @@ impl Pass {
                     .or(run.draws[0].stream)
                     .unwrap_or(run.texture)
             }))
+            .chain(self.lighting.and_then(|l| l.pages).into_iter().flatten())
     }
 
     pub(crate) const fn slots(&self) -> u32 {
-        if self.lighting.is_some() { 9 } else { 1 }
+        match self.lighting {
+            None => Program::Basic,
+            Some(Lighting { pages: Some(_), .. }) => Program::Blocks,
+            Some(_) => Program::Surface,
+        }
+        .slots()
     }
 
     // Keep submission order (including equal-depth ties) while binding the
     // same vertex, index and sampled resources only once per contiguous run.
     pub(crate) fn runs(&self) -> impl Iterator<Item = TextureRun<'_>> {
         self.draws
-            .chunks(128)
+            .chunks(WINDOW)
             .flat_map(|chunk| {
                 chunk.chunk_by(|a, b| {
                     a.texture == b.texture && a.stream == b.stream && a.prior == b.prior

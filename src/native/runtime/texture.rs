@@ -13,6 +13,8 @@ pub(crate) enum Allocation {
 
 pub(crate) struct State {
     pub allocation: Allocation,
+    /// Sample-only material pages never enter the public writable texture API.
+    pub blocks: Option<crate::scene3d::pbr::BlockFormat>,
     /// Published only after the queue accepts the initializing commands.
     pub initialized: Cell<bool>,
     pub content_version: Cell<u64>,

@@ -1,7 +1,7 @@
 //! The attachment pair stays private to this viewport. Copying its resolved
 //! color keeps imported UAV-only destinations legal and leaves 2D allocations unchanged.
 mod pipeline;
-use super::super::graphics::Pass;
+use super::super::graphics::{Pass, WINDOW, WINDOW_BYTES};
 use super::{Dx12, Result, buffer, compute_resources::Resources};
 use std::rc::Rc;
 use windows::Win32::Graphics::{
@@ -185,7 +185,7 @@ impl Dx12 {
             size,
             blend,
             samples,
-            pbr,
+            program,
             hdr,
         } = key;
         let format = if hdr {
@@ -198,7 +198,7 @@ impl Dx12 {
             return Err(format!("unsupported {samples}x viewport MSAA").into());
         }
         let state = cache.get(key, || {
-            let (root, pipeline) = pipeline::create(device, blend, samples, pbr, format)?;
+            let (root, pipeline) = pipeline::create(device, blend, samples, program, format)?;
             let argument = D3D12_INDIRECT_ARGUMENT_DESC {
                 Type: D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
                 ..Default::default()
@@ -311,7 +311,10 @@ pub(super) fn record(
         let mut first = 0u32;
         for run in pass.runs() {
             list.SetGraphicsRootDescriptorTable(0, handle);
-            list.SetGraphicsRootConstantBufferView(1, instances + u64::from(first / 128) * 16384);
+            list.SetGraphicsRootConstantBufferView(
+                1,
+                instances + u64::from(first / WINDOW as u32) * WINDOW_BYTES,
+            );
             for (slot, resource) in pass.textures(&run).enumerate() {
                 let texture = resource.index();
                 transition(
@@ -344,7 +347,7 @@ pub(super) fn record(
                     Format: DXGI_FORMAT_R32_UINT,
                 }));
                 let count = draws.len() as u32;
-                list.SetGraphicsRoot32BitConstant(2, first % 128, 0);
+                list.SetGraphicsRoot32BitConstant(2, first % WINDOW as u32, 0);
                 if let Some(args) = indirect {
                     list.ExecuteIndirect(
                         &surface.state.indexed,

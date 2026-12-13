@@ -104,7 +104,8 @@ impl Frame {
                 }
             }
             for (index, resource) in batch.resources().iter().enumerate() {
-                if matches!(resource, Resource::PersistentBuffer(upload) if upload.bytes.is_empty())
+                if matches!(resource, Resource::Scratch(_))
+                    || matches!(resource, Resource::PersistentBuffer(upload) if upload.bytes.is_empty())
                 {
                     states[index] = D3D12_RESOURCE_STATE_COMMON;
                 }

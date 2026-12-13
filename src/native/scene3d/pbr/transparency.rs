@@ -31,6 +31,7 @@ impl Layers {
         ctx: &NativeContext,
         size: [u32; 2],
         samples: u32,
+        program: graphics::Program,
     ) -> Result<Self, NativeError> {
         let hdr = || ctx.create_texture_format(size, 1, false, F::Rgba16Float);
         let z = || ctx.create_texture(size[0], size[1]);
@@ -38,7 +39,7 @@ impl Layers {
             size,
             samples,
             blend: false,
-            pbr: true,
+            program,
             hdr: true,
         };
         Ok(Self {
@@ -82,14 +83,21 @@ impl Layers {
             let layer = batch.import_texture(&self.layer)?;
             front = &self.accumulated[at];
             // Each dispatch overwrites every pixel in this private HDR image.
-            let next = crate::NativeShaderResource(
-                batch
-                    .batch
-                    .import_texture_inner(front, false)
-                    .map_err(NativeError::Recording)?,
-            );
+            let next = batch.overwrite_texture(front)?;
             batch.record(&self.combine, &[config, accumulated, layer, next])?;
             work.push(batch.submit()?);
+        }
+        if frame.targets.effects.is_some() {
+            // Combine into the effect chain without tone mapping the transparent
+            // layers. Its last pass owns the only display conversion.
+            let mut batch = NativeShaderBatch::new(frame.ctx);
+            let cfg = batch.buffer(bytemuck::bytes_of(&[w, h, 1, 0]).to_vec())?;
+            let front = batch.import_texture(front)?;
+            let back = batch.import_texture(&self.opaque)?;
+            let dst = batch.overwrite_texture(target)?;
+            batch.record(&self.combine, &[cfg, front, back, dst])?;
+            work.push(batch.submit()?);
+            return Ok(());
         }
         let mut batch = NativeShaderBatch::new(frame.ctx);
         let config = batch.buffer(

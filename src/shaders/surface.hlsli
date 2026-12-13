@@ -5,12 +5,41 @@ int wrap_coord(int i,int n,uint mode) {
     int x=((i%period)+period)%period;
     return x<n?x:period-1-x;
 }
-float4 fetch_map(SAMPLE_IMAGE pixels,int2 p,int4 rect,uint flags,bool srgb) {
+#ifdef HAS_BLOCKS
+// Static texture operands work even on Vulkan devices without non-uniform
+// descriptor indexing. Each input uses its native block decoder.
+float4 read_page(PAGES int id,int2 q) {
+    switch(id){
+        case 0:return READ(PAGE(0),q);
+        case 1:return READ(PAGE(1),q);
+        case 2:return READ(PAGE(2),q);
+        case 3:return READ(PAGE(3),q);
+        case 4:return READ(PAGE(4),q);
+        case 5:return READ(PAGE(5),q);
+        default:return READ(PAGE(6),q);
+    }
+}
+#endif
+float4 fetch_map(PAGES SAMPLE_IMAGE pixels,int4 page,int2 p,int4 rect,uint flags,bool srgb) {
     int x=wrap_coord(p.x,rect.z,flags%3);
     int y=wrap_coord(p.y,rect.w,(flags/3)%3);
-    int width=int(dimensions(pixels).x);
-    int at=rect.x+rect.y*width+y*rect.z+x;
-    float4 value=READ(pixels,int2(at%width,at/width));
+    float4 value;
+#ifdef HAS_BLOCKS
+    if(rect.x>=16384){
+        int2 block=int2(x,y)/page.xy;
+        int stride=(rect.z+page.x-1)/page.x;
+        int i=rect.y+block.y*stride+block.x;
+        int2 local=int2(x,y)-block*page.xy;
+        int2 at=int2(i%page.z,i/page.z)*page.xy+local;
+        value=read_page(WITH_PAGES rect.x&7,at);
+        if((rect.x&8)!=0)value.a=1.0f;
+    }else
+#endif
+    {
+        int width=int(dimensions(pixels).x);
+        int at=rect.x+rect.y*width+y*rect.z+x;
+        value=READ(pixels,int2(at%width,at/width));
+    }
     if(srgb)value.rgb=decode_srgb(value.rgb);
     return value;
 }
@@ -21,8 +50,18 @@ float2 uv_for(SAMPLE_IMAGE params,Varying v,int row,int slot) {
     uv*=cfg.xy;
     return shift.xy+float2(shift.z*uv.x-shift.w*uv.y,shift.w*uv.x+shift.z*uv.y);
 }
-float4 mip_sample(SAMPLE_IMAGE pixels,int4 rect,int2 tail,float2 uv,uint level,uint flags,bool srgb,bool nearest) {
+float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint level,uint flags,bool srgb,bool nearest) {
+#ifdef HAS_BLOCKS
+    if(rect.x>=16384){
+        for(uint i=0;i<level;i++){
+            int2 blocks=(rect.zw+meta.xy-1)/meta.xy;
+            rect.y+=blocks.x*blocks.y;
+            rect.zw=max(rect.zw/2,int2(1,1));
+        }
+    }else
+#endif
     if(level>0) {
+        int2 tail=srgb?meta.zw:meta.xy;
         int pitch=int(dimensions(pixels).x);
         int start=tail.y*pitch+tail.x;
         for(uint i=1;i<=level;i++){
@@ -32,15 +71,15 @@ float4 mip_sample(SAMPLE_IMAGE pixels,int4 rect,int2 tail,float2 uv,uint level,u
         rect.xy=int2(start%pitch,start/pitch);
     }
     float2 pos=uv*float2(rect.zw);
-    if(nearest)return fetch_map(pixels,int2(floor(pos)),rect,flags,srgb);
+    if(nearest)return fetch_map(WITH_PAGES pixels,meta,int2(floor(pos)),rect,flags,srgb);
     float2 lo=floor(pos-0.5f);
     float2 t=pos-0.5f-lo;
     int2 q=int2(lo);
-    float4 a=fetch_map(pixels,q,rect,flags,srgb), b=fetch_map(pixels,q+int2(1,0),rect,flags,srgb);
-    float4 c=fetch_map(pixels,q+int2(0,1),rect,flags,srgb), d=fetch_map(pixels,q+1,rect,flags,srgb);
+    float4 a=fetch_map(WITH_PAGES pixels,meta,q,rect,flags,srgb), b=fetch_map(WITH_PAGES pixels,meta,q+int2(1,0),rect,flags,srgb);
+    float4 c=fetch_map(WITH_PAGES pixels,meta,q+int2(0,1),rect,flags,srgb), d=fetch_map(WITH_PAGES pixels,meta,q+1,rect,flags,srgb);
     return BLEND(BLEND(a,b,t.x),BLEND(c,d,t.x),t.y);
 }
-float4 mapped(SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot,bool srgb) {
+float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot,bool srgb) {
     int4 rect=int4(READ(params,int2(16+slot*4,row)));
     if(rect.z==0)return float4(1,1,1,1);
     uint flags=uint(READ(params,int2(18+slot*4,row)).w);
@@ -51,10 +90,11 @@ float4 mapped(SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot
     float a=dot(dx,dx), b=dot(dx,dy), c=dot(dy,dy);
     float d=sqrt(max(0.0f,(a-c)*(a-c)+4.0f*b*b));
     float major2=0.5f*(a+c+d);
+    int4 meta=int4(READ(params,int2(19+slot*4,row)));
     uint mode=flags/18;
     if(major2<=1.0f||mode<2||max(rect.z,rect.w)==1) {
         bool nearest=major2<=1.0f?(flags/9)%2==1:mode%2==0;
-        return mip_sample(pixels,rect,int2(0,0),uv,0,flags,srgb,nearest);
+        return mip_sample(WITH_PAGES pixels,rect,meta,uv,0,flags,srgb,nearest);
     }
     float major=sqrt(major2);
     float minor=max(max(1.0f,major/8.0f),sqrt(max(0.0f,0.5f*(a+c-d))));
@@ -63,16 +103,17 @@ float4 mapped(SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot
     float2 line_step=(axis.x*dx+axis.y*dy)/size;
     float lod=log2(mode==5?minor:major);
     float last=floor(log2(max(size.x,size.y)));
+#ifdef HAS_BLOCKS
+    if(rect.x>=16384)last=float(meta.w);
+#endif
     lod=min(lod,last);
     uint lo=uint(mode<4?floor(lod+0.5f):floor(lod));
-    int4 tails=int4(READ(params,int2(19+slot*4,row)));
-    int2 tail=srgb?tails.zw:tails.xy;
     float4 sum=float4(0,0,0,0);
     for(uint tap=0;tap<count;tap++) {
         float2 at=uv+line_step*((float(tap)+0.5f)/float(count)-0.5f);
-        float4 v0=mip_sample(pixels,rect,tail,at,lo,flags,srgb,mode%2==0);
+        float4 v0=mip_sample(WITH_PAGES pixels,rect,meta,at,lo,flags,srgb,mode%2==0);
         if(mode>=4&&float(lo)<last){
-            float4 v1=mip_sample(pixels,rect,tail,at,lo+1,flags,srgb,mode%2==0);
+            float4 v1=mip_sample(WITH_PAGES pixels,rect,meta,at,lo+1,flags,srgb,mode%2==0);
             v0=BLEND(v0,v1,lod-float(lo));
         }
         sum+=v0;
@@ -99,8 +140,8 @@ float3 perturb(float3 n,Basis frame,float3 tex,float scale) {
 }
 #define MAT(i) READ(params,int2(i,row))
 #define HEADER(i) READ(params,int2(i,0))
-#define MAP(i) mapped(pixels,params,v,row,i,false)
-#define COLOR_MAP(i) mapped(pixels,params,v,row,i,true)
+#define MAP(i) mapped(WITH_PAGES pixels,params,v,row,i,false)
+#define COLOR_MAP(i) mapped(WITH_PAGES pixels,params,v,row,i,true)
 #define PRESENT(i) (MAT(16+(i)*4).z>0.0f)
 // Estimate near-field horizon occlusion in world units from this view's
 // current opaque depth. Empty, off-screen and distant samples never block.
@@ -133,7 +174,7 @@ float contact(SAMPLE_IMAGE depth,LightingParams frame,float4x4 projection,float3
     }
     return saturate(1.0f-sum/8.0f);
 }
-float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,
+float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,
                SAMPLE_IMAGE sky,SAMPLE_IMAGE shadows,SAMPLE_IMAGE bg,SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z) {
     if(info.y==1.0f && info.w>0.0f){
         int2 tile=int2(v.position.xy)/(int2(HEADER(15).xy)/2);
@@ -148,14 +189,16 @@ float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels
     float alpha=(flags&4)!=0?base.a:1.0f;
     if(base.a<factors.z||alpha<=0.0f){REJECT;}
     // Transparent composites have no unique velocity. Mark them reactive.
-    if(info.y==7.0f)return v.delta*v.position.w;
+    // Interpolate both quantities with the same perspective weights. The
+    // ratio is delta_clip/current_w independent of the backend's position.w.
+    if(info.y==7.0f)return v.delta/v.clip_w;
     if(info.y==6.0f){
         if((flags&4)!=0) return float4(1,0,0,0);
         uint slot=uint(info.w);
         return float4(float3(slot&255,(slot>>8)&255,slot>>16)/255.0f,1);
     }
     uint z=uint(round(saturate(v.position.z)*16777215.0f));
-    if(info.y>=4.0f){
+    if(info.y>=4.0f && info.y<=5.0f){
         int2 q=int2(v.position.xy);
         float4 opaque=READ(camera_z,q);
         if(opaque.a>0.0f && z>=uint(round(unpack_depth(opaque)*16777215.0f))){REJECT;}
@@ -187,6 +230,7 @@ float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels
     float4 mr=sg?COLOR_MAP(1):MAP(1);
     float metal=sg?0.0f:factors.x*mr.b;
     float rough=sg?1.0f-(1.0f-factors.y)*mr.a:factors.y*mr.g;
+    if(info.y==8.0f)return float4(n*0.5f+0.5f,rough);
     uint debug=frame.extent.w;
     if(debug==1)return float4(encode_color(base.rgb)*alpha,alpha);
     if(debug==2)return float4(n*0.5f+0.5f,1);

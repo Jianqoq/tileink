@@ -1,7 +1,10 @@
 //! Linear packing lets every slot choose its own UV transform, wrap and LOD.
 //! One shared base level and distinct sRGB and data mip chains preserve the
 //! interpretation of an image used for both color and surface attributes.
-use super::{NativeContext, NativeError, NativeSubmission, NativeTexture, energy, invalid};
+use super::{
+    BlockFormat, ComputeBatch, NativeContext, NativeError, NativeSubmission, NativeTexture, energy,
+    invalid, page::Page,
+};
 pub(super) struct Image {
     pub(super) base: [u32; 4],
     pub(super) mips: [u32; 4],
@@ -9,6 +12,7 @@ pub(super) struct Image {
 pub struct Atlas {
     pub(super) image: NativeTexture,
     pub(super) rects: Vec<Image>,
+    pub(super) pages: Vec<NativeTexture>,
 }
 fn next([w, h]: [u32; 2]) -> [u32; 2] {
     [(w / 2).max(1), (h / 2).max(1)]
@@ -85,6 +89,53 @@ fn reduce(src: &[u8], [w, h]: [u32; 2], srgb: Option<&Transfer>) -> Vec<u8> {
     dst
 }
 
+/// A mip slice always follows the previous level, halving both dimensions
+/// with a minimum of one. Compressed levels include level zero.
+#[derive(Clone, Copy)]
+pub enum AtlasImage<'a> {
+    Rgba {
+        size: [u32; 2],
+        base: &'a [u8],
+        mips: &'a [Vec<u8>],
+    },
+    Blocks {
+        size: [u32; 2],
+        format: BlockFormat,
+        levels: &'a [Vec<u8>],
+    },
+}
+impl AtlasImage<'_> {
+    fn validate(self) -> Result<(), NativeError> {
+        let (mut size, format, count) = match self {
+            Self::Rgba { size, mips, .. } => (size, None, 1 + mips.len()),
+            Self::Blocks {
+                size,
+                format,
+                levels,
+            } => (size, Some(format), levels.len()),
+        };
+        let side = size[0].max(size[1]);
+        if size.contains(&0) || side > 16384 || count == 0 || count > 1 + side.ilog2() as usize {
+            return Err(invalid("invalid material extent or level count"));
+        }
+        for i in 0..count {
+            let len = match self {
+                Self::Rgba { base, .. } if i == 0 => base.len(),
+                Self::Rgba { mips, .. } => mips[i - 1].len(),
+                Self::Blocks { levels, .. } => levels[i].len(),
+            };
+            let expected = format.map_or_else(
+                || Some((size[0] * size[1] * 4) as usize),
+                |f| f.level_bytes(size),
+            );
+            if expected != Some(len) {
+                return Err(invalid("invalid material mip extent"));
+            }
+            size = next(size);
+        }
+        Ok(())
+    }
+}
 impl Atlas {
     /// Upload straight RGBA8 pixels and filtered mipmaps, once per asset.
     /// # Errors
@@ -93,19 +144,49 @@ impl Atlas {
         ctx: &NativeContext,
         images: impl IntoIterator<Item = ([u32; 2], &'a [u8])>,
     ) -> Result<(Self, NativeSubmission), NativeError> {
-        let images = images.into_iter().collect::<Vec<_>>();
+        let images = images
+            .into_iter()
+            .map(|(size, base)| AtlasImage::Rgba {
+                size,
+                base,
+                mips: &[],
+            })
+            .collect::<Vec<_>>();
+        Self::upload_images(ctx, &images)
+    }
+    #[must_use]
+    pub const fn compressed_pages(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// One queue receipt owns all pages through upload completion.
+    /// # Errors
+    /// Rejects missing, malformed or unsupported compressed levels and oversize atlases.
+    pub fn upload_images(
+        ctx: &NativeContext,
+        images: &[AtlasImage<'_>],
+    ) -> Result<(Self, NativeSubmission), NativeError> {
         let mut pixels = energy::TEXELS;
-        for &(size, bytes) in &images {
-            let [w, h] = size;
-            if size.contains(&0) || w > 16384 || h > 16384 || bytes.len() != (w * h * 4) as usize {
-                return Err(invalid("invalid surface image extent or byte count"));
+        let mut pages = Vec::new();
+        let limit = ctx.capabilities().max_texture_dimension.min(16384);
+        for &image in images {
+            image.validate()?;
+            match image {
+                AtlasImage::Blocks { format, levels, .. } => {
+                    Page::reserve(&mut pages, ctx, format, levels)?;
+                }
+                AtlasImage::Rgba { size, .. } => {
+                    pixels += u64::from(size[0]) * u64::from(size[1]) + 2 * tail(size);
+                }
             }
-            pixels += u64::from(w) * u64::from(h) + 2 * tail(size);
-            if pixels > 16384 * 16384 {
-                return Err(invalid("surface atlas exceeds 16384 squared texels"));
+            if pixels > u64::from(limit).pow(2) {
+                return Err(invalid("surface atlas exceeds device limits"));
             }
         }
-        let width = pixels.min(16384) as u32;
+        for page in &mut pages {
+            page.prepare(limit);
+        }
+        let width = pixels.min(u64::from(limit)) as u32;
         let height = (pixels as u32).div_ceil(width);
         let capacity = (width * height * 4) as usize;
         let mut data = Vec::with_capacity(capacity);
@@ -116,22 +197,38 @@ impl Atlas {
             [i % width, i / width]
         };
         let transfer = std::sync::LazyLock::new(Transfer::new);
-        for ([w, h], bytes) in images {
+        for &image in images {
+            let ([w, h], base, authored) = match image {
+                AtlasImage::Rgba { size, base, mips } => (size, base, mips),
+                AtlasImage::Blocks {
+                    size,
+                    format,
+                    levels,
+                } => {
+                    rects.push(Page::append(&mut pages, format, levels, size)?);
+                    continue;
+                }
+            };
             let [x, y] = origin(data.len());
-            data.extend_from_slice(bytes);
+            let first = data.len();
+            data.extend_from_slice(base);
             let mut mips = [0; 4];
             for mode in 0..2 {
                 mips[mode * 2..mode * 2 + 2].copy_from_slice(&origin(data.len()));
                 let mut size = [w, h];
-                let mut start = data.len() - bytes.len();
-                let mut first = true;
+                let mut start = first;
+                let mut supplied = authored.iter();
                 while size != [1, 1] {
-                    let src = if first { bytes } else { &data[start..] };
-                    let level = reduce(src, size, (mode == 1).then(|| &*transfer));
-                    start = data.len();
-                    data.extend_from_slice(&level);
+                    let begin = data.len();
+                    if let Some(bytes) = supplied.next() {
+                        data.extend_from_slice(bytes);
+                    } else {
+                        let src = &data[start..start + (size[0] * size[1] * 4) as usize];
+                        let level = reduce(src, size, (mode == 1).then(|| &*transfer));
+                        data.extend_from_slice(&level);
+                    }
+                    start = begin;
                     size = next(size);
-                    first = false;
                 }
             }
             rects.push(Image {
@@ -141,8 +238,21 @@ impl Atlas {
         }
         data.resize(capacity, 0);
         let image = ctx.create_texture(width, height)?;
-        let receipt = image.upload_rgba8(data)?;
-        Ok((Self { image, rects }, receipt))
+        let mut batch =
+            ComputeBatch::with_texture_upload(&image, data).map_err(NativeError::Recording)?;
+        let pages = pages
+            .into_iter()
+            .map(|p| p.upload(ctx, &mut batch))
+            .collect::<Result<Vec<_>, _>>()?;
+        let receipt = ctx.submit_compute(&batch)?;
+        Ok((
+            Self {
+                image,
+                rects,
+                pages,
+            },
+            receipt,
+        ))
     }
 }
 #[cfg(test)]

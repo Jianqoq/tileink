@@ -21,6 +21,7 @@ pub(crate) struct Limits {
     pub atlas_pages: u32,
     pub texture_table_len: u32,
     pub dispatch_dimension: u32,
+    pub storage_buffer_bytes: u32,
 }
 
 #[cfg(test)]
@@ -38,6 +39,7 @@ mod tests {
             atlas_pages: 1,
             texture_table_len: 0,
             dispatch_dimension: 65535,
+            storage_buffer_bytes: u32::MAX,
         };
         let mut recording = Recording::default();
         for limits in [

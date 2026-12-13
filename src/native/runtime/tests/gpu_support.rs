@@ -17,7 +17,18 @@ pub(super) fn options() -> Result<NativeContextOptions> {
     })
 }
 
-pub(super) fn context() -> Result<NativeContext> {
+pub(in crate::native) fn context() -> Result<NativeContext> {
+    test_context(true)
+}
+
+/// Keep renderer tests on the ordinary per-context path. DX12's debug layer
+/// must still be enabled process-wide before the first device in the suite.
+/// Tests requiring an entirely plain DX12 process use the isolation runner.
+pub(in crate::native) fn renderer_context() -> Result<NativeContext> {
+    test_context(false)
+}
+
+fn test_context(validation: bool) -> Result<NativeContext> {
     #[cfg(feature = "dx12")]
     // SAFETY: The serial GPU fixture enables validation before creating its context; the creation gate prevents late debug-layer changes.
     unsafe {
@@ -29,7 +40,13 @@ pub(super) fn context() -> Result<NativeContext> {
     let backend = crate::NativeBackend::Vulkan;
     #[cfg(feature = "metal")]
     let backend = crate::NativeBackend::Metal;
-    Ok(NativeContext::new(backend, &options()?)?)
+    Ok(NativeContext::new(
+        backend,
+        &NativeContextOptions {
+            validation,
+            ..options()?
+        },
+    )?)
 }
 
 pub(super) fn sample(

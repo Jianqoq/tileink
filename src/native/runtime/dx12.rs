@@ -62,18 +62,41 @@ impl Dx12 {
             None,
         )?))
     }
+    pub fn supports_blocks(&self, format: crate::scene3d::pbr::BlockFormat) -> bool {
+        let Some(format) = compute_texture::block_format(format) else {
+            return false;
+        };
+        let mut info = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+            Format: format,
+            ..Default::default()
+        };
+        // SAFETY: feature tag, pointer, lifetime and structure size agree.
+        unsafe {
+            self.gpu.device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut info).cast(),
+                size_of::<D3D12_FEATURE_DATA_FORMAT_SUPPORT>() as u32,
+            )
+        }
+        .is_ok()
+            && info
+                .Support1
+                .contains(D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_LOAD)
+    }
     pub fn allocate_texture(
         &self,
         size: [u32; 2],
         layers: u32,
         _array: bool,
         format: crate::ShaderTextureFormat,
+        blocks: Option<crate::scene3d::pbr::BlockFormat>,
     ) -> Result<super::texture::Allocation> {
         let resource = compute_texture::allocate(
             &self.gpu.device,
             size,
             layers,
             format,
+            blocks,
             D3D12_RESOURCE_STATE_COMMON,
         )?;
         Ok(super::texture::Allocation::Dx12(std::rc::Rc::new(

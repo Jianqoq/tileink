@@ -183,11 +183,8 @@ impl Frame {
                         if this.uniform_offsets[index].is_some() {
                             return None;
                         }
-                        if let Resource::Buffer(bytes) = b {
-                            Some(bytes.len() as u64)
-                        } else {
-                            None
-                        }
+                        matches!(b, Resource::Buffer(_) | Resource::Scratch(_))
+                            .then(|| b.byte_len() as u64)
                     })
                     .collect::<Vec<_>>(),
             )?,
@@ -208,7 +205,7 @@ impl Frame {
                     this.persistent_buffers.push(std::rc::Rc::clone(allocation));
                     GpuResource::Buffer(allocation.buffers[0])
                 }
-                Resource::Buffer(_) => {
+                Resource::Buffer(_) | Resource::Scratch(_) => {
                     GpuResource::Buffer(if this.uniform_offsets[index].is_some() {
                         this.upload.as_ref().expect("Resource planning allocates each buffer and nonempty upload before recording").arena.buffers[0]
                     } else {
@@ -271,7 +268,10 @@ impl Frame {
 
             for (i, buffer) in batch.resources().iter().enumerate() {
                 if this.uniform_offsets[i].is_some()
-                    || matches!(buffer, Resource::Sampler(_) | Resource::TextureTable(_))
+                    || matches!(
+                        buffer,
+                        Resource::Scratch(_) | Resource::Sampler(_) | Resource::TextureTable(_)
+                    )
                 {
                     continue;
                 }

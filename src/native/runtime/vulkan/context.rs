@@ -333,6 +333,7 @@ impl Vulkan {
             } else {
                 0
             },
+            storage_buffer_bytes: limits.max_storage_buffer_range,
             dispatch_dimension: limits.max_compute_work_group_count[0]
                 .min(limits.max_compute_work_group_count[1]),
         }

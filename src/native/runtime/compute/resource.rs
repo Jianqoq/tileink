@@ -3,6 +3,8 @@ use super::ResourceId;
 
 pub enum Resource {
     Buffer(Vec<u8>),
+    /// Internal GPU-only storage. The producer writes every consumed byte.
+    Scratch(usize),
     PersistentBuffer(super::BufferUpload),
     TextureTable(Vec<ResourceId>),
     Sampler(SamplerFilter),
@@ -12,16 +14,23 @@ impl Resource {
     /// Vulkan image transfers require offsets aligned to one texel block; raw
     /// buffer transfers require four bytes. Keep format-dependent packing shared.
     #[cfg(any(feature = "vulkan", test))]
-    pub const fn transfer_alignment(&self) -> usize {
+    pub fn transfer_alignment(&self) -> usize {
         match self {
-            Self::Texture(t) => t.format.bytes_per_pixel(),
+            Self::Texture(t) => t.blocks().map_or_else(
+                || t.format.bytes_per_pixel(),
+                crate::scene3d::pbr::BlockFormat::bytes,
+            ),
             _ => 4,
         }
     }
     pub fn byte_len(&self) -> usize {
         match self {
+            Self::Scratch(len) => *len,
             Self::PersistentBuffer(upload) => upload.buffer.state.size as usize,
             Self::Texture(texture) => {
+                if let Some(f) = texture.blocks() {
+                    return f.level_bytes(texture.size).unwrap_or(usize::MAX);
+                }
                 texture.size[0] as usize
                     * texture.size[1] as usize
                     * texture.layers as usize
@@ -34,7 +43,7 @@ impl Resource {
         match self {
             Self::Buffer(bytes) => bytes,
             Self::PersistentBuffer(upload) => &upload.bytes,
-            Self::Sampler(_) | Self::TextureTable(_) => &[],
+            Self::Scratch(_) | Self::Sampler(_) | Self::TextureTable(_) => &[],
             Self::Texture(texture) => &texture.bytes,
         }
     }
@@ -72,6 +81,9 @@ pub struct Texture {
     pub persistent: Option<crate::native::NativeTexture>,
 }
 impl Texture {
+    pub fn blocks(&self) -> Option<crate::scene3d::pbr::BlockFormat> {
+        self.persistent.as_ref()?.state.blocks
+    }
     pub(super) fn new(
         size: [u32; 2],
         layers: u32,

@@ -9,18 +9,31 @@ use crate::{
     ShaderPipeline, ShaderResource, ShaderResourceKind, ShaderSources,
 };
 
-pub(super) fn enabled(count: usize) -> bool {
-    cfg!(any(feature = "dx12", feature = "vulkan")) && (1024..=128 * 65535).contains(&count)
+use graphics::{INDEXED_ARGS_BYTES, INSTANCE_BYTES, WINDOW};
+// The input appends two float3 bounds with one packed word apiece.
+const CANDIDATE: usize = INSTANCE_BYTES + 2 * size_of::<[u32; 4]>();
+const OUTPUT: usize = INSTANCE_BYTES + INDEXED_ARGS_BYTES;
+
+pub(super) fn enabled(count: usize, storage: u32, dispatch: u32) -> bool {
+    let groups = count.div_ceil(WINDOW);
+    cfg!(any(feature = "dx12", feature = "vulkan"))
+        && count >= 1024
+        && groups <= dispatch as usize
+        && groups <= storage as usize / (WINDOW * CANDIDATE.max(OUTPUT))
 }
 
 fn pipeline(groups: u32) -> Result<ShaderPipeline> {
     let kernel = ShaderKernel::new(
         ShaderSources {
-            hlsl: Some(include_str!("../../../shaders/visibility.hlsl").into()),
+            hlsl: Some(format!(
+                "#define WINDOW {WINDOW}\n#define STRIDE {INSTANCE_BYTES}\n\
+                 #define CANDIDATE {CANDIDATE}\n#define ARG_BYTES {INDEXED_ARGS_BYTES}\n{}",
+                include_str!("../../../shaders/visibility.hlsl")
+            )),
             metal: None,
         },
         "compact",
-        [128, 1, 1],
+        [WINDOW as u32, 1, 1],
         [
             (0, "candidates", B::ReadBuffer),
             (1, "visible", B::ReadWriteBuffer),
@@ -52,11 +65,11 @@ pub(super) fn record(batch: &mut ComputeBatch, pass: &mut graphics::Pass) -> Res
     if pass.draws.is_empty() {
         return Ok(());
     }
-    let capacity = pass.draws.len().next_multiple_of(128);
-    let mut data = Vec::with_capacity(capacity * 160);
+    let capacity = pass.draws.len().next_multiple_of(WINDOW);
+    let mut data = Vec::with_capacity(capacity * CANDIDATE);
     for run in pass.runs() {
         for segment in run.meshes() {
-            let first = data.len() / 160 % 128;
+            let first = data.len() / CANDIDATE % WINDOW;
             let last = first + segment.len() - 1;
             let span = (first | (last << 8)) as u32;
             for d in segment {
@@ -68,12 +81,45 @@ pub(super) fn record(batch: &mut ComputeBatch, pass: &mut graphics::Pass) -> Res
             }
         }
     }
-    data.resize(capacity * 160, 0);
+    data.resize(capacity * CANDIDATE, 0);
     let input = batch.buffer(data)?;
     // The first region is an array of complete CBV windows. One indexed
     // indirect argument slot per candidate follows it, addressed by run start.
-    let output = batch.buffer(vec![0; capacity * (128 + 20)])?;
-    record_bindings(batch, &pipeline((capacity / 128) as u32)?, &[input, output])?;
+    let output = batch.scratch(capacity * OUTPUT)?;
+    record_bindings(
+        batch,
+        &pipeline((capacity / WINDOW) as u32)?,
+        &[input, output],
+    )?;
     pass.indirect = Some(output);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_respects_padded_storage_and_dispatch_limits() {
+        let bytes = 9 * 128 * 160;
+        assert!(!enabled(1023, bytes, 9));
+        assert!(!enabled(1025, bytes - 1, 9));
+        assert!(!enabled(1025, bytes, 8));
+        assert_eq!(
+            enabled(1025, bytes, 9),
+            cfg!(any(feature = "dx12", feature = "vulkan"))
+        );
+        assert!(!enabled(usize::MAX, u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn visibility_reserves_arguments_without_uploading_zeros() -> Result<()> {
+        let mut batch = ComputeBatch::new();
+        let id = batch.scratch(128 * (128 + 20))?;
+        assert_eq!(batch.size(id)?, 128 * (128 + 20));
+        assert!(batch.resources()[id.index()].bytes().is_empty());
+        assert!(batch.scratch(0).is_err());
+        assert!(batch.scratch(3).is_err());
+        Ok(())
+    }
 }

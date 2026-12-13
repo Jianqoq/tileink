@@ -74,6 +74,7 @@ impl NativeContext {
             .map_err(NativeError::Initialization)?;
         Ok(crate::NativeTexture {
             state: Rc::new(crate::native::runtime::texture::State {
+                blocks: None,
                 allocation,
                 initialized: std::cell::Cell::new(initialized),
                 content_version: std::cell::Cell::new(0),

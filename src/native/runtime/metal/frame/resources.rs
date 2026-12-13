@@ -34,6 +34,7 @@ pub(super) fn allocate(
     let mut resources = Vec::with_capacity(batch.resources().len());
     for (index, input) in batch.resources().iter().enumerate() {
         let resource = match input {
+            Input::Scratch(_) => return Err("GPU visibility is unavailable on Metal".into()),
             Input::Buffer(_) if inline[index] => Resource::InlineUniform,
             Input::Buffer(bytes) => Resource::Buffer(memory::upload(device, bytes)?),
             Input::PersistentBuffer(upload) => {
@@ -70,12 +71,24 @@ pub(super) fn allocate(
                         input.layers,
                         input.array,
                         input.format,
+                        None,
                     )?
                 };
                 if !input.bytes.is_empty() {
-                    let row = input.size[0] as usize * input.format.bytes_per_pixel();
+                    let (row, rows) = if let Some(f) = input.blocks() {
+                        let [w, h] = f.footprint();
+                        (
+                            input.size[0].div_ceil(w) as usize * f.bytes(),
+                            input.size[1].div_ceil(h) as usize,
+                        )
+                    } else {
+                        (
+                            input.size[0] as usize * input.format.bytes_per_pixel(),
+                            input.size[1] as usize,
+                        )
+                    };
                     let pitch = row.next_multiple_of(256);
-                    let image = pitch * input.size[1] as usize;
+                    let image = pitch * rows;
                     let mut bytes = vec![0; image * input.layers as usize];
                     for (source, destination) in input
                         .bytes

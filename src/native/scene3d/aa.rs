@@ -4,6 +4,7 @@ use super::{Mat4, NativeContext, NativeError, NativeTexture, Renderer3D, Vec3, i
 use crate::native::runtime::compute::TextureCopy;
 use crate::{NativeShaderBatch, NativeShaderResource, ShaderPipeline};
 mod motion;
+pub(super) use motion::Motion;
 mod pipeline;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,8 +132,12 @@ impl Renderer3D {
     /// Reset temporal sampling after cuts or discontinuous changes to assets and
     /// lighting. Ordinary camera motion is reprojected from world positions.
     pub fn reset_history(&mut self) {
+        if let Some(t) = &mut self.pbr {
+            t.reset_motion();
+        }
         if let Some(h) = self.post.storage.as_mut().and_then(|s| s.history.as_mut()) {
             h.frame = 0;
+            h.motion = Motion::default();
         }
     }
 }
@@ -159,6 +164,12 @@ impl AntiAliasing {
     }
 }
 impl Post {
+    pub(super) fn motion(&self) -> Option<&Motion> {
+        self.storage.as_ref()?.history.as_ref().map(|h| &h.motion)
+    }
+    pub(super) const fn jitter(&self) -> [f32; 4] {
+        self.jitter
+    }
     pub(super) const fn mode(&self) -> AntiAliasing {
         self.mode
     }

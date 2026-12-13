@@ -2,7 +2,7 @@
 //! storage/transfer targets usable without requiring color attachment usage.
 mod attachment;
 mod pipeline;
-use super::super::graphics::Pass;
+use super::super::graphics::{PBR_SLOTS, Pass, WINDOW, WINDOW_BYTES};
 use super::{Result, Vulkan, compute_memory::Arena, compute_texture::Image, upload::Upload};
 use ash::vk;
 use attachment::Attachment;
@@ -85,9 +85,10 @@ impl Vulkan {
             size,
             blend,
             samples,
-            pbr,
+            program,
             hdr,
         } = key;
+        let pbr = program != super::super::graphics::Program::Basic;
         let format = if hdr {
             vk::Format::R16G16B16A16_SFLOAT
         } else {
@@ -113,7 +114,7 @@ impl Vulkan {
                 layout: vk::PipelineLayout::null(),
                 handle: vk::Pipeline::null(),
             };
-            let mut bindings = (0..if pbr { 9 } else { 1 })
+            let mut bindings = (0..program.slots())
                 .map(|index| {
                     vk::DescriptorSetLayoutBinding::default()
                         .binding(index)
@@ -124,7 +125,7 @@ impl Vulkan {
                 .collect::<Vec<_>>();
             bindings.push(
                 vk::DescriptorSetLayoutBinding::default()
-                    .binding(if pbr { 9 } else { 7 })
+                    .binding(if pbr { PBR_SLOTS } else { 7 })
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::VERTEX),
@@ -145,7 +146,7 @@ impl Vulkan {
                     None,
                 )?;
             }
-            s.handle = pipeline::create(&s, blend, pbr)?;
+            s.handle = pipeline::create(&s, blend, program)?;
             Ok(s)
         })?;
         let color = Attachment::new(self, size, format, false, samples)?;
@@ -291,7 +292,7 @@ pub(super) fn record<'a>(
         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, s.state.handle);
         let mut first = 0u32;
         for (run, set) in pass.runs().zip(sets) {
-            let mut descriptors = [vk::DescriptorImageInfo::default(); 9];
+            let mut descriptors = [vk::DescriptorImageInfo::default(); PBR_SLOTS as usize];
             for (slot, id) in pass.textures(&run).enumerate() {
                 descriptors[slot] = vk::DescriptorImageInfo::default()
                     .image_view(image(id.index()).view)
@@ -301,8 +302,8 @@ pub(super) fn record<'a>(
             let (buffer, offset) = instances.ok_or("missing instance upload")?;
             let range = [vk::DescriptorBufferInfo::default()
                 .buffer(buffer)
-                .offset(offset + u64::from(first / 128) * 16384)
-                .range(16384)];
+                .offset(offset + u64::from(first / WINDOW as u32) * WINDOW_BYTES)
+                .range(WINDOW_BYTES)];
             device.update_descriptor_sets(
                 &[
                     vk::WriteDescriptorSet::default()
@@ -311,7 +312,11 @@ pub(super) fn record<'a>(
                         .image_info(binding),
                     vk::WriteDescriptorSet::default()
                         .dst_set(set)
-                        .dst_binding(if pass.lighting.is_some() { 9 } else { 7 })
+                        .dst_binding(if pass.lighting.is_some() {
+                            PBR_SLOTS
+                        } else {
+                            7
+                        })
                         .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                         .buffer_info(&range),
                 ],
@@ -340,7 +345,7 @@ pub(super) fn record<'a>(
                     s.state.layout,
                     vk::ShaderStageFlags::VERTEX,
                     0,
-                    bytemuck::bytes_of(&(first % 128)),
+                    bytemuck::bytes_of(&(first % WINDOW as u32)),
                 );
                 if pass.indirect.is_some() {
                     device.cmd_draw_indexed_indirect(cmd, buffer, pass.args_offset(first), 1, 20);

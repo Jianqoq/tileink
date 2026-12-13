@@ -22,7 +22,14 @@ pub(super) fn build_with_warp(
             "/* SMAA */",
             include_str!("../../../shaders/smaa/weights.hlsli"),
         )
-        .replace("/* TAA */", include_str!("../../../shaders/temporal.hlsli"));
+        .replace(
+            "/* TAA */",
+            concat!(
+                include_str!("../../../shaders/motion.hlsli"),
+                "\n",
+                include_str!("../../../shaders/temporal.hlsli")
+            ),
+        );
     let sources = ShaderSources {
         hlsl: Some(
             include_str!("../../../shaders/reconstruct.hlsl").replace("/* COMMON */", &common),

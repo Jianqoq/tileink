@@ -19,21 +19,19 @@ mod root_insertions;
 mod root_order;
 mod selection_paint;
 
-fn context() -> Result<NativeContext, Box<dyn std::error::Error>> {
-    #[cfg(feature = "dx12")]
-    let backend = crate::NativeBackend::Dx12;
-    #[cfg(feature = "vulkan")]
-    let backend = crate::NativeBackend::Vulkan;
-    #[cfg(feature = "metal")]
-    let backend = crate::NativeBackend::Metal;
-    Ok(NativeContext::new(
-        backend,
-        &crate::NativeContextOptions {
-            physical_adapter: Some(std::env::var("TILEINK_NATIVE_GPU")?),
-            validation: false,
-        },
-    )?)
+#[cfg(feature = "dx12")]
+#[test]
+#[ignore = "requires explicitly pinned physical GPU and validation layer; run with --ignored"]
+fn renderer_and_validated_contexts_coexist_in_the_same_gpu_suite()
+-> Result<(), Box<dyn std::error::Error>> {
+    let renderer_context = context()?;
+    let second = crate::native::runtime::gpu_support::context()?;
+    second.check_validation()?;
+    drop(renderer_context);
+    Ok(())
 }
+
+use crate::native::runtime::gpu_support::renderer_context as context;
 
 #[test]
 #[ignore = "requires explicitly pinned physical GPU; run with --ignored"]

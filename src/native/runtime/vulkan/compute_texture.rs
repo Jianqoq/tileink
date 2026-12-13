@@ -75,6 +75,25 @@ impl Image {
         memory: &vk::PhysicalDeviceMemoryProperties,
         texture: &Texture,
     ) -> Result<Self> {
+        Self::allocate(device, memory, texture, None)
+    }
+    pub(super) fn allocate(
+        device: &std::rc::Rc<ash::Device>,
+        memory: &vk::PhysicalDeviceMemoryProperties,
+        texture: &Texture,
+        blocks: Option<crate::scene3d::pbr::BlockFormat>,
+    ) -> Result<Self> {
+        let mut usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+        let format = if let Some(f) = blocks {
+            vk::Format::from_raw(f as i32)
+        } else {
+            usage |= vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
+            match texture.format {
+                crate::ShaderTextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+                crate::ShaderTextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
+                crate::ShaderTextureFormat::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
+            }
+        };
         let mut this = Self {
             device: std::rc::Rc::clone(device),
             layers: texture.layers,
@@ -96,22 +115,13 @@ impl Image {
             this.image = device.create_image(
                 &vk::ImageCreateInfo::default()
                     .image_type(vk::ImageType::TYPE_2D)
-                    .format(match texture.format {
-                        crate::ShaderTextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
-                        crate::ShaderTextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
-                        crate::ShaderTextureFormat::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
-                    })
+                    .format(format)
                     .extent(this.extent)
                     .mip_levels(1)
                     .array_layers(texture.layers)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(
-                        vk::ImageUsageFlags::SAMPLED
-                            | vk::ImageUsageFlags::STORAGE
-                            | vk::ImageUsageFlags::TRANSFER_SRC
-                            | vk::ImageUsageFlags::TRANSFER_DST,
-                    )
+                    .usage(usage)
                     .sharing_mode(vk::SharingMode::EXCLUSIVE),
                 None,
             )?;
@@ -139,11 +149,7 @@ impl Image {
                     } else {
                         vk::ImageViewType::TYPE_2D
                     })
-                    .format(match texture.format {
-                        crate::ShaderTextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
-                        crate::ShaderTextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
-                        crate::ShaderTextureFormat::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
-                    })
+                    .format(format)
                     .subresource_range(this.range()),
                 None,
             )?;

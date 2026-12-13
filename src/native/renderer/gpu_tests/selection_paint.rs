@@ -1,34 +1,12 @@
 //! Compare one highlighted draw against independently rendered normal/foreground images.
-use crate::{
-    Canvas, NativeContext, NativeContextOptions, NativeRenderer, Radius, TextContext,
-    TextLayoutOptions,
-};
+use crate::{Canvas, NativeRenderer, Radius, TextContext, TextLayoutOptions};
 use cosmic_text::FontSystem;
 use peniko::{
     Color,
     kurbo::{Point, Rect},
 };
 
-fn context() -> Result<NativeContext, Box<dyn std::error::Error>> {
-    #[cfg(feature = "dx12")]
-    // SAFETY: This serial, isolated GPU test enables validation before creating a device.
-    unsafe {
-        NativeContext::enable_dx12_validation()?;
-    }
-    #[cfg(feature = "dx12")]
-    let backend = crate::NativeBackend::Dx12;
-    #[cfg(feature = "vulkan")]
-    let backend = crate::NativeBackend::Vulkan;
-    #[cfg(feature = "metal")]
-    let backend = crate::NativeBackend::Metal;
-    Ok(NativeContext::new(
-        backend,
-        &NativeContextOptions {
-            physical_adapter: Some(std::env::var("TILEINK_NATIVE_GPU")?),
-            validation: true,
-        },
-    )?)
-}
+use crate::native::runtime::gpu_support::context;
 
 #[test]
 #[ignore = "requires explicitly pinned physical GPU and validation layer; run with --ignored"]

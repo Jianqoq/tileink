@@ -197,12 +197,15 @@ impl Rig {
             ctx,
         })
     }
-    fn quad(&self) -> Result<Mesh> {
-        let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| Vertex {
+    fn vertices() -> [Vertex; 4] {
+        [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| Vertex {
             position: [x, y, 0.],
             normal: [0., 0., 1.],
             uv: [x * 0.5 + 0.5, y * 0.5 + 0.5],
-        });
+        })
+    }
+    fn quad(&self) -> Result<Mesh> {
+        let vertices = Self::vertices();
         Ok(Mesh::with_attributes(
             &self.ctx,
             &vertices,
@@ -315,6 +318,90 @@ fn moving_blocker_updates_nearby_contact_and_leaves_flat_surface_unchanged() -> 
     Ok(())
 }
 #[test]
+fn material_sampling_uses_the_authored_base_and_tail_on_mixed_pages() -> Result<()> {
+    use pbr::{AtlasImage, BlockFormat};
+    let mut r = Rig::new()?;
+    let base = [255, 0, 0, 255].repeat(35);
+    let mips = vec![[0, 255, 0, 255].repeat(6), vec![0, 0, 255, 255]];
+    let size = [7, 5];
+    let bc1 = vec![
+        [0, 248, 0, 0, 0, 0, 0, 0].repeat(4),
+        vec![224, 7, 0, 0, 0, 0, 0, 0],
+        vec![31, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    let bc3 = bc1
+        .iter()
+        .map(|level| {
+            level
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .flat_map(|b| {
+                    [255, 255, 0, 0, 0, 0, 0, 0]
+                        .into_iter()
+                        .chain(b.iter().copied())
+                })
+                .collect()
+        })
+        .collect::<Vec<_>>();
+    let mut images = vec![AtlasImage::Rgba {
+        size,
+        base: &base,
+        mips: &mips,
+    }];
+    for (format, levels) in [
+        (BlockFormat::Bc1Rgb, &bc1),
+        (BlockFormat::Bc3, &bc3),
+        (BlockFormat::Bc1Rgb, &bc1),
+    ] {
+        if format.supported(&r.ctx) {
+            images.push(AtlasImage::Blocks {
+                size,
+                format,
+                levels,
+            });
+        }
+    }
+    let (atlas, upload) = pbr::Atlas::upload_images(&r.ctx, &images)?;
+    upload.wait()?;
+    r.atlas = atlas;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let objects = [pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::IDENTITY,
+        material: 0,
+    }];
+    for image in 0..images.len() {
+        for (scale, expected) in [(0.1, [255, 0, 0, 255]), (256., [0, 0, 255, 255])] {
+            let mut material = Material {
+                workflow: Workflow::Unlit,
+                ..Default::default()
+            };
+            material.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+                image,
+                uv: 0,
+                address: [AddressMode::Repeat; 2],
+                nearest: false,
+                minification: pbr::Minification::LinearMipLinear,
+                offset: [0.03, 0.09],
+                scale: [scale; 2],
+                rotation: 0.3,
+            });
+            let rendered = r.render(&[material], &objects, 0.)?;
+            assert_eq!(
+                rgba(&rendered, 32),
+                expected,
+                "image {image}, scale {scale}"
+            );
+        }
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_energy() -> Result<()>
 {
     let mut r = Rig::new()?;
@@ -361,5 +448,233 @@ fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_ene
             rgba(&image, 32)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let patch = |x| pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::new(x, 0., 0.)) * Mat4::from_scale(Vec3::splat(0.4)),
+        material: 0,
+    };
+    let backdrop = || pbr::Instance {
+        motion_id: 2,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::new(0., 0., -0.35)) * Mat4::from_scale(Vec3::splat(3.)),
+        material: 1,
+    };
+    let mut materials = [
+        Material {
+            emissive: [1., 0., 0.],
+            emissive_strength: 12.,
+            color: [0., 0., 0., 1.],
+            ..Material::default()
+        },
+        Material {
+            color: [0.02, 0.02, 0.02, 1.],
+            roughness: 0.2,
+            ..Material::default()
+        },
+    ];
+    let scene = || [patch(0.), backdrop()];
+    let original = r.render(&materials, &scene(), 0.)?;
+    let off = pbr::Effects::default();
+    assert!(
+        r.renderer
+            .set_effects(pbr::Effects {
+                focus: f32::NAN,
+                ..off
+            })
+            .is_err()
+    );
+    for effect in [
+        pbr::Effects { bloom: 0.65, ..off },
+        pbr::Effects {
+            aperture: 15.,
+            focus: 1.,
+            ..off
+        },
+        pbr::Effects { fog: 0.5, ..off },
+        pbr::Effects { gtao: 1., ..off },
+    ] {
+        r.renderer.set_effects(effect)?;
+        let after = r.render(&materials, &scene(), 0.)?;
+        assert_ne!(after, original, "{effect:?}");
+        if effect.bloom > 0. {
+            assert!(rgba(&after, 42)[0] > rgba(&original, 42)[0]);
+        }
+        if effect.gtao > 0. {
+            assert!(
+                after
+                    .iter()
+                    .zip(&original)
+                    .any(|(a, b)| a.to_le_bytes()[1] < b.to_le_bytes()[1])
+            );
+        }
+        assert!(after.iter().all(|p| p.to_le_bytes()[3] == 255));
+    }
+    r.renderer
+        .set_effects(pbr::Effects { shutter: 1., ..off })?;
+    let start = r.render(&materials, &scene(), 0.)?;
+    assert_eq!(r.render(&materials, &scene(), 0.)?, start);
+    let moved = r.render(&materials, &[patch(0.32), backdrop()], 0.)?;
+    r.renderer.reset_history();
+    let still = r.render(&materials, &[patch(0.32), backdrop()], 0.)?;
+    assert_ne!(moved, still);
+    r.renderer.set_effects(off)?;
+    assert_eq!(r.render(&materials, &scene(), 0.)?, original);
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    r.renderer.set_effects(pbr::Effects {
+        shutter: 0.6,
+        reflections: 0.6,
+        gtao: 0.8,
+        aperture: 1.5,
+        bloom: 0.3,
+        fog: 0.1,
+        ..off
+    })?;
+    materials[0].blend = true;
+    materials[0].color[3] = 0.35;
+    for x in [0., 0.2] {
+        let image = r.render(&materials, &[patch(x), backdrop()], 0.)?;
+        assert!(rgba(&image, 32)[0] > rgba(&image, 32)[1]);
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+// A uniform translation along the optical axis changes clip w. The previous
+// projection must be identical whether that motion came from the object or its pose.
+#[test]
+fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
+    use deform::{Deformer, MorphDelta, Pose};
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let (d, upload) = Deformer::upload(
+        &r.ctx,
+        &Rig::vertices(),
+        &[Attributes::default(); 4],
+        &[],
+        &[MorphDelta {
+            position: [0., 0., 1.2],
+            ..Default::default()
+        }; 4],
+    )?;
+    upload.wait()?;
+    let prev = d.stream()?;
+    let current = d.stream()?;
+    for (stream, w) in [(&prev, 1.), (&current, 0.)] {
+        d.evaluate(
+            &Pose {
+                weights: vec![w],
+                joints: vec![],
+            },
+            stream,
+        )?
+        .wait()?;
+    }
+    let old = LodChain::new(&mesh).with_stream(&prev, None)?;
+    let new = LodChain::new(&mesh).with_stream(&current, Some(&prev))?;
+    let fixed = LodChain::new(&mesh);
+    let mat = Material {
+        workflow: Workflow::Unlit,
+        ..Default::default()
+    };
+    r.renderer.set_effects(pbr::Effects {
+        shutter: 1.,
+        ..Default::default()
+    })?;
+    let mut frame = |geometry: &LodChain<'_>, z| {
+        r.render(
+            std::slice::from_ref(&mat),
+            &[pbr::Instance {
+                motion_id: 7,
+                geometry,
+                material: 0,
+                model: Mat4::from_translation(Vec3::Z * z),
+            }],
+            0.,
+        )
+    };
+    frame(&fixed, 1.2)?;
+    let rigid = frame(&fixed, 0.)?;
+    let still = frame(&fixed, 0.)?;
+    frame(&old, 0.)?;
+    let pose = frame(&new, 0.)?;
+    let error = |a: &[u32]| {
+        a.iter()
+            .zip(&rigid)
+            .map(|(a, b)| u32::from(a.to_le_bytes()[3].abs_diff(b.to_le_bytes()[3])))
+            .sum::<u32>()
+    };
+    assert!(error(&still) > 1000);
+    assert!(
+        error(&pose) * 10 < error(&still),
+        "pose error {}, no motion {}",
+        error(&pose),
+        error(&still)
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn reflections_hit_an_elevated_emitter_but_fade_on_a_rough_surface() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let floor = Mat4::from_translation(Vec3::new(0., -0.55, 0.))
+        * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(Vec3::splat(2.));
+    let emitter =
+        Mat4::from_translation(Vec3::new(0., 0.1, -0.4)) * Mat4::from_scale(Vec3::splat(0.45));
+    let instances = [floor, emitter]
+        .into_iter()
+        .enumerate()
+        .map(|(material, model)| pbr::Instance {
+            geometry: &chain,
+            motion_id: material as u64,
+            model,
+            material,
+        })
+        .collect::<Vec<_>>();
+    let mut materials = [
+        Material {
+            color: [0.03, 0.03, 0.03, 1.],
+            roughness: 0.04,
+            ..Material::default()
+        },
+        Material {
+            emissive: [1., 0., 0.],
+            emissive_strength: 25.,
+            ..Material::default()
+        },
+    ];
+    let mut red = Vec::new();
+    for rough in [0.04, 1.] {
+        materials[0].roughness = rough;
+        r.renderer.set_effects(pbr::Effects::default())?;
+        let before = r.render(&materials, &instances, 0.)?;
+        r.renderer.set_effects(pbr::Effects {
+            reflections: 1.,
+            ..Default::default()
+        })?;
+        let after = r.render(&materials, &instances, 0.)?;
+        red.push(
+            after
+                .iter()
+                .zip(before)
+                .skip(43 * 65)
+                .filter(|(a, b)| a.to_le_bytes()[0].saturating_sub(b.to_le_bytes()[0]) > 10)
+                .count(),
+        );
+    }
+    assert!(red[0] > 8 && red[1] == 0, "reflected footprint {red:?}");
+    r.ctx.check_validation()?;
     Ok(())
 }

@@ -244,6 +244,7 @@ fn native_vector_aliases_share_one_recording_per_batch() -> Result<()> {
                     image_dimension: 4096,
                     atlas_pages: 4,
                     texture_table_len: crate::shared::gpu_constants::NATIVE_TEXTURE_TABLE_CAPACITY,
+                    storage_buffer_bytes: u32::MAX,
                     dispatch_dimension: 65535,
                 },
                 FrameOptions::default(),

@@ -154,6 +154,7 @@ impl Dx12 {
             image_dimension: D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
             atlas_pages: D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION,
             texture_table_len: crate::shared::gpu_constants::NATIVE_TEXTURE_TABLE_CAPACITY,
+            storage_buffer_bytes: u32::MAX,
             dispatch_dimension: D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION,
         }
     }

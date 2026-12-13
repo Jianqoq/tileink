@@ -80,6 +80,22 @@ impl NativeShaderBatch {
             .map(NativeShaderResource)
             .map_err(NativeError::Recording)
     }
+    /// Internal full-extent writes may initialize a private HDR attachment
+    /// without an RGBA8 clear. Callers must overwrite every readable texel.
+    pub(crate) fn overwrite_texture(
+        &mut self,
+        texture: &NativeTexture,
+    ) -> Result<NativeShaderResource, NativeError> {
+        if !self.context.adapter.same_device(&texture.context.adapter) {
+            return Err(NativeError::Recording(
+                "shader texture belongs to another device".into(),
+            ));
+        }
+        self.batch
+            .import_texture_inner(texture, false)
+            .map(NativeShaderResource)
+            .map_err(NativeError::Recording)
+    }
     ///
     /// # Errors
     /// Returns an error for invalid/foreign handles, incompatible texture kinds, or an unsupported table length.

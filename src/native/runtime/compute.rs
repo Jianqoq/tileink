@@ -113,14 +113,22 @@ impl ComputeBatch {
         }
     }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {
-        if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() > u32::MAX as usize {
+        self.push_buffer(Resource::Buffer(bytes))
+    }
+    /// Only for private pipelines whose outputs never expose unwritten bytes.
+    pub(crate) fn scratch(&mut self, len: usize) -> Result<ResourceId> {
+        self.push_buffer(Resource::Scratch(len))
+    }
+    fn push_buffer(&mut self, resource: Resource) -> Result<ResourceId> {
+        let len = resource.byte_len();
+        if len == 0 || !len.is_multiple_of(4) || len > u32::MAX as usize {
             return Err("invalid native compute buffer size/alignment".into());
         }
         let id = ResourceId {
             owner: self.owner,
             index: self.resources.len(),
         };
-        self.resources.push(Resource::Buffer(bytes));
+        self.resources.push(resource);
         Ok(id)
     }
     /// Descriptor tables reference owned images; they neither copy texels nor own a second GPU allocation.
