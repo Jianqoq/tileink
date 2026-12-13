@@ -12,6 +12,7 @@ mod canvas_surface;
 #[path = "../build/hex.rs"]
 mod hex;
 mod pixel_grid;
+mod profile;
 mod render;
 mod retained_scene;
 mod shared;
@@ -28,7 +29,7 @@ pub use shared::shader::{
 pub const TILE_SCALE: f32 = 1.0 / TILE_SIZE as f32;
 pub const BLOCK_SIZE: u32 = 16 * 16;
 
-pub use canvas::{Canvas, DrawId, RetainedNodeId};
+pub use canvas::{Canvas, DrawBatch, DrawId, RetainedNodeId};
 pub(crate) use canvas::{NodeRevision, PersistentLayerKey};
 pub use canvas_surface::{CanvasSurface, InvalidCanvasSurface};
 pub use cosmic_text::{
@@ -37,9 +38,10 @@ pub use cosmic_text::{
     Weight as TextWeight, Wrap as TextWrap,
 };
 pub use pixel_grid::{PixelGrid, uniform_axis_scale};
+pub use profile::FrameProfile;
 pub use render::incremental::{
     FullRedrawReason, IncrementalOutputMode, IncrementalRenderConfig, IncrementalRenderMode,
-    IncrementalRenderStats,
+    IncrementalRenderStats, ScrollReuse,
 };
 pub use render::output::ExternalTextureHistoryId;
 pub use retained_scene::{

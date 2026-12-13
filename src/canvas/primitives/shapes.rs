@@ -63,16 +63,9 @@ impl Canvas {
 
     ///
     /// # Panics
-    /// Panics if the candlestick body width is nonpositive or NaN.
+    /// Panics if the body or wick width is invalid.
     pub fn push_candlestick(&mut self, candle: SdfCandleStick, brush: impl Into<Brush>) -> DrawId {
-        assert!(
-            SdfCandleStick::valid_body_width(candle.body_width),
-            "candlestick body width must be positive"
-        );
-        assert!(
-            SdfCandleStick::valid_wick_width(candle.wick_width),
-            "candlestick wick width must be positive"
-        );
+        candle.validate_widths();
         let draw = self.push_sdf_draw(Sdf::CandleStick(candle), brush);
         self.draw_id_from_index(draw)
     }

@@ -148,10 +148,20 @@ impl<T: SurfaceAllocation> RetainedRenderState<T> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_frame(
         &mut self,
         frame: Option<RetainedFrame>,
         scene: &Canvas,
+    ) -> DamagePlan {
+        self.plan_frame(frame, scene, None)
+    }
+
+    pub(crate) fn plan_frame(
+        &mut self,
+        frame: Option<RetainedFrame>,
+        scene: &Canvas,
+        scroll: Option<[i32; 2]>,
     ) -> DamagePlan {
         if self.surfaces.take_backdrop_evicted() {
             self.history_valid = false;
@@ -177,6 +187,9 @@ impl<T: SurfaceAllocation> RetainedRenderState<T> {
             }
         } else {
             self.dirty_backdrop_nodes.clear();
+        }
+        if let Some(delta) = scroll {
+            plan.apply_scroll(delta, physical_size, self.config);
         }
         if self.config.capture_active_tiles {
             plan.stats.active_tiles = plan.tiles.list().to_vec();

@@ -72,12 +72,23 @@ pub enum IncrementalOutputMode {
     ExternalHistory,
 }
 
+/// Pixel rectangle moved within the previous output. Both origins are physical
+/// coordinates in the logical viewport of the render target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScrollReuse {
+    pub source: [u32; 2],
+    pub destination: [u32; 2],
+    pub extent: [u32; 2],
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "Flags describe independent changes or statistics that may be true together"
 )]
 pub struct IncrementalRenderStats {
+    /// Present only when the GPU moved previous pixels before repainting exposed tiles.
+    pub scroll_reuse: Option<ScrollReuse>,
     pub full_redraw: bool,
     pub full_redraw_reason: Option<FullRedrawReason>,
     pub dirty_tiles: u32,

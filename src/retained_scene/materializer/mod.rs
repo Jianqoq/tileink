@@ -13,6 +13,8 @@ mod lifecycle;
 mod metadata;
 mod plan;
 mod scoped_damage;
+#[cfg(tileink_native_runtime)]
+mod scroll;
 mod spatial_tiles;
 mod storage;
 
@@ -44,6 +46,8 @@ use chunk_canvas::ChunkCanvas;
 pub(crate) struct ScenePlacement {
     pub(crate) source: Rc<Canvas>,
     pub(crate) transform_bits: [u64; 6],
+    #[cfg(tileink_native_runtime)]
+    scroll_safe: Option<bool>,
 }
 
 pub(crate) struct SceneChunk {

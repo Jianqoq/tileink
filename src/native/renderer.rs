@@ -14,6 +14,8 @@ pub struct NativeRenderer {
     context: NativeContext,
     size: (u32, u32),
     images: ImageResourceStore,
+    profiles: crate::profile::capture::History,
+    scroll_reuse: bool,
     #[cfg(tileink_native_runtime)]
     target: Option<super::NativeTexture>,
     #[cfg(tileink_native_runtime)]
@@ -71,6 +73,8 @@ impl NativeRenderer {
                 context: context.clone(),
                 size: (width, height),
                 images: ImageResourceStore::default(),
+                profiles: crate::profile::capture::History::default(),
+                scroll_reuse: false,
                 target: None,
                 surfaces: Rc::new(std::cell::RefCell::new(
                     super::runtime::compute::SurfacePool::new(context),
@@ -96,6 +100,30 @@ impl NativeRenderer {
     pub const fn size(&self) -> (u32, u32) {
         self.size
     }
+
+    /// Keep the latest `capacity` frame samples. Zero (the default) releases
+    /// all samples and disables clock reads and statistics copies.
+    pub fn set_profile_capacity(&mut self, capacity: usize) {
+        self.profiles.resize(capacity);
+    }
+
+    /// Successful frames in chronological order, oldest first.
+    #[must_use]
+    pub const fn frame_profiles(&self) -> &std::collections::VecDeque<crate::FrameProfile> {
+        &self.profiles.frames
+    }
+
+    /// Opt in to reusing renderer-owned pixels during uniform whole-scene scrolls.
+    /// Only integer physical translations of unchanged solid analytic geometry
+    /// qualify. Other scenes use the normal damage policy. Disabled by default.
+    pub fn set_scroll_reuse(&mut self, enabled: bool) {
+        self.scroll_reuse = enabled;
+        #[cfg(tileink_native_runtime)]
+        if !enabled {
+            self.recording.release_scroll_scene();
+        }
+    }
+
     /// Inspect a registered raster image without submitting GPU work. Hosts use this
     /// to populate independent recording destinations without repeating decoded uploads.
     #[must_use]

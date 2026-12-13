@@ -7,6 +7,20 @@ title: Canvas API
 
 `Canvas` 记录 draw records、geometry、paint blobs、text runs 和 layer command tree。除读取方法外，大多数 API 都要求 `&mut self`。
 
+## 批量图元
+
+同一批图元共享一次画刷编码，保留调用时的图层和绘制顺序。适用于热图、价格序列和 K 线。每个图元仍有独立的绘制记录，单独替换颜色不会改变同批其他图元。
+
+| 方法 | 输入 |
+|---|---|
+| `push_rects` | 矩形切片、共用圆角半径、画刷 |
+| `push_circles` | 圆切片、画刷 |
+| `push_lines` | 独立的 `SdfLine` 切片、画刷 |
+| `push_polyline` | 点切片、线宽、端点样式、画刷 |
+| `push_candlesticks` | `CandleStick` 切片、画刷 |
+
+返回的 `DrawBatch` 提供 `len()`、`is_empty()` 和 `get(index)`。索引只统计实际绘制的图元，跳过空线段。画布重置后旧句柄失效。折线逐段绘制端点，透明笔画在连接处可能叠色。需要连续接缝时可用描边路径。
+
 ## 创建与尺寸
 
 | 方法 | 说明 |

@@ -168,6 +168,7 @@ impl NativeRenderer {
     ) -> Result<NativeSubmission, NativeError> {
         #[cfg(tileink_native_runtime)]
         {
+            let mut timer = self.profiles.start();
             if self
                 .persistent_scene
                 .as_ref()
@@ -183,6 +184,13 @@ impl NativeRenderer {
             );
             let unchanged = materializer.version() == scene.version();
             let changes = scene.changes_since(materializer.version());
+            let scroll = if self.scroll_reuse && !unchanged {
+                changes
+                    .as_ref()
+                    .and_then(|delta| materializer.scroll_delta(scene, delta))
+            } else {
+                None
+            };
             let plan_may_change = !unchanged
                 && changes
                     .as_ref()
@@ -205,7 +213,23 @@ impl NativeRenderer {
                 scene.id(),
                 scene.version(),
             );
-            self.submit_synchronized(selected, text, readback, output, synchronization)
+            if let Some(timer) = &mut timer {
+                timer.materialized();
+            }
+            let result = self.submit_frame(
+                selected,
+                text,
+                readback,
+                output,
+                synchronization,
+                super::submission::FrameStart { timer, scroll },
+            );
+            if result.is_err() {
+                // Materialized placements have advanced even if target validation
+                // failed before damage planning. They cannot describe old pixels.
+                self.recording.retained.invalidate_history();
+            }
+            result
         }
         #[cfg(not(tileink_native_runtime))]
         {

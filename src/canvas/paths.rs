@@ -211,9 +211,19 @@ impl Canvas {
         tag: DrawTag,
         emit_draw_command: bool,
     ) -> usize {
+        let encoded = self.push_physical_brush(brush);
+        self.record_sdf_with_brush(sdf, encoded, tag, emit_draw_command)
+    }
+
+    pub(super) fn record_sdf_with_brush(
+        &mut self,
+        sdf: Sdf,
+        (brush_offset, brush_len): (u32, u32),
+        tag: DrawTag,
+        emit_draw_command: bool,
+    ) -> usize {
         let bounds = sdf.bounds();
         let (sdf_offset, sdf_len) = self.push_sdf(sdf);
-        let (brush_offset, brush_len) = self.push_physical_brush(brush);
         let draw_ix = self.push_draw_record(DrawRecord {
             path_id: DrawRecord::NONE,
             glyph_run_id: DrawRecord::NONE,

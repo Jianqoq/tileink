@@ -55,6 +55,8 @@ impl PersistentSceneMaterializer {
             } => Some(ScenePlacement {
                 source: std::rc::Rc::clone(canvas),
                 transform_bits: transform.as_coeffs().map(f64::to_bits),
+                #[cfg(tileink_native_runtime)]
+                scroll_safe: None,
             }),
             _ => None,
         };

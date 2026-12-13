@@ -6,6 +6,7 @@ mod command_topology;
 mod early_occlusion;
 mod fragment_membership;
 mod fragment_resize;
+mod frame_tools;
 mod hierarchy_fragments;
 mod incremental;
 mod insertion_order;

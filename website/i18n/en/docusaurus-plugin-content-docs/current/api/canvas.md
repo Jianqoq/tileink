@@ -5,6 +5,17 @@ title: Canvas API
 
 # `Canvas`
 
+## Primitive batches
+
+Use `push_rects(rects, radius, paint)`, `push_circles(circles, paint)`,
+`push_lines(lines, paint)`, `push_polyline(points, width, cap, paint)` or
+`push_candlesticks(candles, paint)` to share paint encoding across a slice of
+primitives. Each draw retains its own geometry, painter order and editable handle.
+
+`DrawBatch::len`, `is_empty` and `get(index)` count emitted draws, skipping empty
+segments. Canvas reset invalidates earlier handles. A polyline caps each segment
+independently, so translucent segments can overlap. Use a stroked path for joins.
+
 ## Lifetime and composition
 
 - `new(width, height, scale_factor)` creates a logical scene.
