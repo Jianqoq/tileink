@@ -154,13 +154,14 @@ impl<T: SurfaceAllocation> RetainedRenderState<T> {
         frame: Option<RetainedFrame>,
         scene: &Canvas,
     ) -> DamagePlan {
-        self.plan_frame(frame, scene, None)
+        self.plan_frame(frame, scene, &rustc_hash::FxHashSet::default(), None)
     }
 
     pub(crate) fn plan_frame(
         &mut self,
         frame: Option<RetainedFrame>,
         scene: &Canvas,
+        changed_inputs: &rustc_hash::FxHashSet<crate::ImageKey>,
         scroll: Option<[i32; 2]>,
     ) -> DamagePlan {
         if self.surfaces.take_backdrop_evicted() {
@@ -188,7 +189,14 @@ impl<T: SurfaceAllocation> RetainedRenderState<T> {
         } else {
             self.dirty_backdrop_nodes.clear();
         }
-        if let Some(delta) = scroll {
+        // A queue write is independent of the scene journal. Merge its
+        // painter-ordered dependencies without discarding structural damage.
+        if !changed_inputs.is_empty() && !plan.stats.full_redraw {
+            let propagated = scene.propagate_image_damage(changed_inputs);
+            self.dirty_backdrop_nodes.extend(propagated.dirty_backdrops);
+            plan.include_dependent_bounds(propagated.bounds, self.config);
+        }
+        if let Some(delta) = scroll.filter(|_| changed_inputs.is_empty()) {
             plan.apply_scroll(delta, physical_size, self.config);
         }
         if self.config.capture_active_tiles {

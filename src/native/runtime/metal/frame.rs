@@ -163,6 +163,12 @@ impl Frame {
                 }
             }
         }
+        if let Some(pass) = &batch.graphics {
+            super::graphics::record(&command, pass, |id| resources[id].texture())?;
+        }
+        if let Some(timer) = batch.timer.get() {
+            timer.attach(&command)?;
+        }
         let outputs = readback::record(&device.device, &command, batch, &resources)?;
         if let Some((_, crate::native::interop::Synchronization::Metal(sync))) =
             &batch.synchronization

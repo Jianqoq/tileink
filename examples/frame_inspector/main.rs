@@ -14,6 +14,9 @@ use tileink::{
     CandleStick, Canvas, FrameProfile, NativeBackend, NativeContext, NativeContextOptions,
     NativeRenderer, Radius, RetainedNodeId, RetainedParent, RetainedScene,
 };
+// Shader-only builds have no submission clock or device.
+#[cfg(tileink_native_runtime)]
+mod baseline;
 
 const SIZE: (u32, u32) = (1920, 1080);
 const WARM_UP: usize = 12;
@@ -116,6 +119,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
     )?;
     let chart = Chart::new();
+    #[cfg(tileink_native_runtime)]
+    if std::env::args().nth(1).as_deref() == Some("--baseline") {
+        return baseline::run(&context, &chart);
+    }
     let mut canvases = std::array::from_fn::<_, 2, _>(|_| Canvas::new(SIZE.0, SIZE.1, 1.));
     let mut recording = [Vec::new(), Vec::new()];
     for i in 0..WARM_UP + FRAMES {

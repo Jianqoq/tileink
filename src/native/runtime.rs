@@ -1,7 +1,14 @@
 //! Native API adapters execute shared Canvas/retained compute batches.
 pub(super) mod adapter;
 #[cfg(feature = "dx12")]
+pub(crate) use dx12::timing::Timer;
+#[cfg(feature = "vulkan")]
+pub(crate) use vulkan::timing::Timer;
+#[cfg(feature = "dx12")]
 mod dx12;
+#[cfg(feature = "metal")]
+pub(crate) use metal::graphics::Timer;
+pub(super) mod graphics;
 #[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]
 #[path = "runtime/tests/isolation.rs"]
 mod isolation;

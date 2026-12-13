@@ -168,16 +168,25 @@ impl NativeRenderer {
     ) -> Result<NativeSubmission, NativeError> {
         #[cfg(tileink_native_runtime)]
         {
+            use crate::retained_scene::PersistentSceneMaterializer;
             let mut timer = self.profiles.start();
-            if self
+            let prior_version = self
                 .persistent_scene
                 .as_ref()
-                .is_none_or(|cached| cached.scene_id() != scene.id())
-            {
+                .filter(|cached| cached.scene_id() == scene.id())
+                .map(PersistentSceneMaterializer::version);
+            // Validate before switching scenes or advancing the materializer.
+            // A failed attempt to present edits breaks scroll continuity for
+            // this scene. An unrelated or unchanged request leaves it intact.
+            let route = super::output::OutputRoute::prepare(self, scene.physical_size(), output)
+                .inspect_err(|_| {
+                    if prior_version.is_some_and(|version| version != scene.version()) {
+                        self.recording.retained.invalidate_history();
+                    }
+                })?;
+            if prior_version.is_none() {
                 self.recording.retained.invalidate();
-                self.persistent_scene = Some(
-                    crate::retained_scene::PersistentSceneMaterializer::new(scene),
-                );
+                self.persistent_scene = Some(PersistentSceneMaterializer::new(scene));
             }
             let materializer = self.persistent_scene.as_mut().expect(
                 "The matching materializer is installed before retained submission preparation",
@@ -220,13 +229,12 @@ impl NativeRenderer {
                 selected,
                 text,
                 readback,
-                output,
+                route,
                 synchronization,
                 super::submission::FrameStart { timer, scroll },
             );
             if result.is_err() {
-                // Materialized placements have advanced even if target validation
-                // failed before damage planning. They cannot describe old pixels.
+                // Recording may have advanced placements beyond the last accepted frame.
                 self.recording.retained.invalidate_history();
             }
             result

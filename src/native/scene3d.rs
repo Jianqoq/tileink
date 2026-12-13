@@ -1,0 +1,321 @@
+//! Indexed forward rendering with a persistent depth attachment. Host/ECS
+//! data is borrowed each frame. Immutable mesh buffers outlive individual views.
+use super::{
+    NativeContext, NativeError, NativeSubmission, NativeTexture,
+    runtime::{compute::ComputeBatch, graphics},
+};
+pub use glam::{Mat4, Vec3};
+use std::rc::Rc;
+
+mod aa;
+mod lighting;
+pub mod pbr;
+pub use aa::{AntiAliasing, Msaa};
+pub use lighting::{AddressMode, DebugView, Lighting, LitInstance, Material, ShadowMap};
+mod scene;
+mod visibility;
+pub use scene::{RenderSettings, Scene3D, SceneFrame, SceneInstance, SceneStats, attachment_bytes};
+pub use visibility::LodChain;
+
+/// Object-space position and normal. UVs use a top-left origin and clamp to `[0, 1]`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+/// Immutable native vertex and index buffers shared by instances.
+pub struct Mesh {
+    geometry: Rc<graphics::Geometry>,
+    context: NativeContext,
+    count: u32,
+    bounds: visibility::Bounds,
+    extended: bool,
+}
+fn invalid(reason: &str) -> NativeError {
+    NativeError::Recording(reason.into())
+}
+impl Mesh {
+    /// Upload an indexed triangle list once.
+    /// # Errors
+    /// Rejects malformed geometry, out-of-bounds indices and allocation failures.
+    pub fn new(
+        context: &NativeContext,
+        vertices: &[Vertex],
+        indices: &[u32],
+    ) -> Result<Self, NativeError> {
+        Self::upload(context, vertices, indices, None)
+    }
+    fn upload(
+        context: &NativeContext,
+        vertices: &[Vertex],
+        indices: &[u32],
+        attributes: Option<&[pbr::Attributes]>,
+    ) -> Result<Self, NativeError> {
+        if indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || std::mem::size_of_val(vertices) > u32::MAX as usize
+            || std::mem::size_of_val(indices) > u32::MAX as usize
+            || indices.iter().any(|&i| i as usize >= vertices.len())
+            || vertices.iter().any(|v| {
+                !Vec3::from(v.position).is_finite()
+                    || Vec3::from(v.normal).try_normalize().is_none()
+                    || !v.uv.iter().all(|v| v.is_finite())
+            })
+        {
+            return Err(invalid(
+                "mesh requires finite vertices, normals and valid triangle indices",
+            ));
+        }
+        let packed;
+        let bytes = if let Some(extra) = attributes {
+            packed = pbr::pack_vertices(vertices, extra)?;
+            bytemuck::cast_slice(&packed)
+        } else {
+            bytemuck::cast_slice(vertices)
+        };
+        let geometry = context
+            .adapter
+            .upload_geometry(bytes, bytemuck::cast_slice(indices))
+            .map_err(NativeError::Recording)?;
+        Ok(Self {
+            geometry: Rc::new(geometry),
+            context: context.clone(),
+            count: indices.len() as u32,
+            bounds: visibility::Bounds::from_indexed(vertices, indices),
+            extended: attributes.is_some(),
+        })
+    }
+}
+
+/// The first forward pass uses bilinear clamped texture sampling and depth-writing
+/// opaque surfaces. Albedo is premultiplied sRGB, tint is straight RGBA.
+#[derive(Clone, Copy)]
+pub struct Instance<'a> {
+    pub mesh: &'a Mesh,
+    pub model: Mat4,
+    pub albedo: &'a NativeTexture,
+    pub tint: [f32; 4],
+}
+
+/// Right-handed camera looking down negative Z. Angles are in radians.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub camera: Mat4,
+    pub vertical_fov: f32,
+    pub near: f32,
+    pub far: f32,
+    /// World-space direction from the surface toward the light.
+    pub light: Vec3,
+}
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            camera: Mat4::from_translation(Vec3::new(0., 0., -3.)),
+            vertical_fov: std::f32::consts::FRAC_PI_3,
+            near: 0.1,
+            far: 100.,
+            light: Vec3::Z,
+        }
+    }
+}
+
+/// One independently resizable view. A zero dimension suspends submission.
+/// Resources are allocated lazily and reused until the extent changes.
+pub struct Renderer3D {
+    surface: Option<(graphics::SurfaceKey, Rc<graphics::Surface>)>,
+    context: NativeContext,
+    lighting: Option<lighting::Plan>,
+    debug: DebugView,
+    post: aa::Post,
+    pbr: Option<pbr::Targets>,
+}
+impl Renderer3D {
+    #[must_use]
+    pub fn new(context: &NativeContext) -> Self {
+        Self {
+            surface: None,
+            context: context.clone(),
+            lighting: None,
+            debug: DebugView::Lit,
+            post: aa::Post::default(),
+            pbr: None,
+        }
+    }
+
+    /// Render into an existing same-context RGBA8 image. Zero size pauses
+    /// the view without changing the destination or its tracked version.
+    /// # Errors
+    /// Rejects invalid cameras, transforms, device mismatch and texture feedback.
+    pub fn render(
+        &mut self,
+        target: &NativeTexture,
+        size: [u32; 2],
+        view: View,
+        instances: &[Instance<'_>],
+    ) -> Result<Option<NativeSubmission>, NativeError> {
+        self.forward(target, size, view, instances, 1)
+    }
+
+    /// Resolve hardware color and depth coverage before UI composition.
+    /// # Errors
+    /// Rejects unsupported counts and invalid cameras, draws or targets.
+    pub fn render_msaa(
+        &mut self,
+        target: &NativeTexture,
+        size: [u32; 2],
+        view: View,
+        instances: &[Instance<'_>],
+        msaa: Msaa,
+    ) -> Result<Option<NativeSubmission>, NativeError> {
+        self.forward(target, size, view, instances, msaa.samples())
+    }
+
+    fn forward(
+        &mut self,
+        target: &NativeTexture,
+        size: [u32; 2],
+        view: View,
+        instances: &[Instance<'_>],
+        samples: u32,
+    ) -> Result<Option<NativeSubmission>, NativeError> {
+        if size.contains(&0) {
+            return Ok(None);
+        }
+        let (projection, light) = view.matrices(size)?;
+        self.rasterize(
+            target,
+            graphics::SurfaceKey {
+                size,
+                blend: true,
+                pbr: false,
+                hdr: false,
+                samples,
+            },
+            projection,
+            instances.iter().map(|&i| (i, light.to_array())),
+        )
+        .map(Some)
+    }
+}
+
+impl View {
+    fn matrices(self, size: [u32; 2]) -> Result<(Mat4, Vec3), NativeError> {
+        if !(self.near > 0.
+            && self.far > self.near
+            && self.far.is_finite()
+            && self.vertical_fov > 0.
+            && self.vertical_fov < std::f32::consts::PI
+            && self.camera.inverse().is_finite())
+        {
+            return Err(invalid("invalid perspective camera"));
+        }
+        let light = self
+            .light
+            .try_normalize()
+            .ok_or_else(|| invalid("invalid light direction"))?;
+        let projection = glam::camera::rh::proj::directx::perspective(
+            self.vertical_fov,
+            size[0] as f32 / size[1] as f32,
+            self.near,
+            self.far,
+        ) * self.camera;
+        if !projection.is_finite() {
+            return Err(invalid("non-finite camera projection"));
+        }
+        Ok((projection, light))
+    }
+}
+
+impl Renderer3D {
+    // The forward and deferred passes share transforms, clipping, depth and
+    // texture lifetime. The last three scalar lanes select the fragment output.
+    fn rasterize<'a>(
+        &mut self,
+        target: &NativeTexture,
+        key: graphics::SurfaceKey,
+        projection: Mat4,
+        instances: impl ExactSizeIterator<Item = (Instance<'a>, [f32; 3])>,
+    ) -> Result<NativeSubmission, NativeError> {
+        let size = key.size;
+        let device = &self.context.adapter;
+        if target.size != size
+            || !device.same_device(&target.context.adapter)
+            || target.array
+            || target.format != crate::ShaderTextureFormat::Rgba8Unorm
+        {
+            return Err(invalid(
+                "3D target must match the view size, device and RGBA8 format",
+            ));
+        }
+        let mut batch = ComputeBatch::new();
+        let output = batch
+            .import_texture(target)
+            .map_err(NativeError::Recording)?;
+        let mut draws = Vec::with_capacity(instances.len());
+        for (instance, parameters) in instances {
+            let texture = instance.albedo;
+            if instance.mesh.extended
+                || !device.same_device(&instance.mesh.context.adapter)
+                || !device.same_device(&texture.context.adapter)
+                || texture.aliases(target)
+                || texture.array
+                || texture.format != crate::ShaderTextureFormat::Rgba8Unorm
+            {
+                return Err(invalid("3D input device, format or feedback mismatch"));
+            }
+            let clip = projection * instance.model;
+            let normal = instance.model.inverse().transpose();
+            if !normal.is_finite()
+                || !clip.is_finite()
+                || !instance.tint.iter().all(|v| (0.0..=1.).contains(v))
+            {
+                return Err(invalid("invalid model transform or tint"));
+            }
+            let [x, y, z, w] = clip.to_cols_array_2d();
+            let mut constants = [
+                x,
+                y,
+                z,
+                w,
+                normal.x_axis.to_array(),
+                normal.y_axis.to_array(),
+                normal.z_axis.to_array(),
+                instance.tint,
+            ];
+            for i in 0..3 {
+                constants[4 + i][3] = parameters[i];
+            }
+            draws.push(graphics::Draw {
+                geometry: Rc::clone(&instance.mesh.geometry),
+                count: instance.mesh.count,
+                texture: batch
+                    .import_texture(texture)
+                    .map_err(NativeError::Recording)?,
+                constants,
+            });
+        }
+        let surface = if let Some((previous, surface)) = &self.surface
+            && *previous == key
+        {
+            Rc::clone(surface)
+        } else {
+            let surface = Rc::new(
+                device
+                    .graphics_surface(key)
+                    .map_err(NativeError::Recording)?,
+            );
+            self.surface = Some((key, Rc::clone(&surface)));
+            surface
+        };
+        batch.graphics = Some(Rc::new(graphics::Pass {
+            lighting: None,
+            surface,
+            draws,
+            target: output,
+        }));
+        self.context.submit_compute(&batch)
+    }
+}

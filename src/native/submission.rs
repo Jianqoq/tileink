@@ -27,6 +27,13 @@ impl NativeSubmission {
         self.backend
     }
 
+    #[cfg(tileink_native_runtime)]
+    pub(super) fn belongs_to(&self, context: &super::NativeContext) -> bool {
+        self.receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.belongs_to(&context.adapter))
+    }
+
     /// Inspect the submission fence without waiting, mapping pixels or releasing
     /// resources. Call `wait` (or image `readback`) to retire the completed work.
     ///
@@ -79,7 +86,20 @@ impl NativeSubmission {
         self.readback().map(|_| ())
     }
 
-    fn readback(self) -> Result<Vec<Vec<u8>>, NativeError> {
+    /// Wait and return the queue timestamp interval. Disabled measurements
+    /// and completed empty frames have no interval.
+    /// # Errors
+    /// Propagates completion and timestamp query failures.
+    #[cfg(tileink_native_runtime)]
+    pub fn wait_with_gpu_time(self) -> Result<Option<std::time::Duration>, NativeError> {
+        self.readback()?;
+        if let Some(timer) = self.receipt.as_ref().and_then(|r| r.timer.as_ref()) {
+            return timer.elapsed().map(Some).map_err(NativeError::Readback);
+        }
+        Ok(None)
+    }
+
+    fn readback(&self) -> Result<Vec<Vec<u8>>, NativeError> {
         #[cfg(tileink_native_runtime)]
         {
             let pixels = self.receipt.as_ref().map_or_else(

@@ -1,0 +1,324 @@
+//! The attachment pair stays private to this viewport. Copying its resolved
+//! color keeps imported UAV-only destinations legal and leaves 2D allocations unchanged.
+mod pipeline;
+use super::super::graphics::Pass;
+use super::{Dx12, Result, buffer, compute_resources::Resources};
+use std::rc::Rc;
+use windows::Win32::Graphics::{
+    Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Direct3D12::*, Dxgi::Common::*,
+};
+
+pub(crate) struct Geometry {
+    vertex: ID3D12Resource,
+    index: ID3D12Resource,
+    vertex_bytes: u32,
+}
+pub(crate) struct Surface {
+    format: DXGI_FORMAT,
+    multisampled: bool,
+    size: [u32; 2],
+    color: ID3D12Resource,
+    _depth: ID3D12Resource,
+    rtv: ID3D12DescriptorHeap,
+    dsv: ID3D12DescriptorHeap,
+    root: ID3D12RootSignature,
+    pipeline: ID3D12PipelineState,
+}
+#[derive(Clone)]
+pub(super) struct Lease {
+    _pass: Rc<Pass>,
+    _views: ID3D12DescriptorHeap,
+}
+
+fn heap(
+    device: &ID3D12Device,
+    kind: D3D12_DESCRIPTOR_HEAP_TYPE,
+    count: u32,
+) -> Result<ID3D12DescriptorHeap> {
+    let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+        Type: kind,
+        NumDescriptors: count,
+        Flags: if kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV {
+            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
+        } else {
+            D3D12_DESCRIPTOR_HEAP_FLAG_NONE
+        },
+        NodeMask: 0,
+    };
+    // SAFETY: Descriptor count is nonzero and shader visibility is restricted to SRV heaps.
+    Ok(unsafe { device.CreateDescriptorHeap(&raw const desc)? })
+}
+fn attachment(
+    device: &ID3D12Device,
+    size: [u32; 2],
+    depth: bool,
+    samples: u32,
+    color_format: DXGI_FORMAT,
+) -> Result<ID3D12Resource> {
+    let (format, flags, state) = if depth {
+        (
+            DXGI_FORMAT_D32_FLOAT,
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+        )
+    } else {
+        (
+            color_format,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        )
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: u64::from(size[0]),
+        Height: size[1],
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: samples,
+            Quality: 0,
+        },
+        Flags: flags,
+        ..Default::default()
+    };
+    let props = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
+        ..Default::default()
+    };
+    let mut resource = None;
+    // Match the first operations of every pass so the driver can use fast
+    // attachment clears and the validation layer sees the exact clear format.
+    let clear = D3D12_CLEAR_VALUE {
+        Format: format,
+        Anonymous: if depth {
+            D3D12_CLEAR_VALUE_0 {
+                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                    Depth: 1.,
+                    Stencil: 0,
+                },
+            }
+        } else {
+            D3D12_CLEAR_VALUE_0 { Color: [0.; 4] }
+        },
+    };
+    // SAFETY: The caller has validated the target extent and these are fixed single-sample formats.
+    unsafe {
+        device.CreateCommittedResource(
+            &raw const props,
+            D3D12_HEAP_FLAG_NONE,
+            &raw const desc,
+            state,
+            Some(&raw const clear),
+            &raw mut resource,
+        )?;
+    }
+    resource.ok_or_else(|| "missing DX12 attachment".into())
+}
+impl Dx12 {
+    pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
+        let upload = |bytes: &[u8]| {
+            buffer::create(
+                &self.gpu.device,
+                bytes.len(),
+                D3D12_HEAP_TYPE_UPLOAD,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                D3D12_RESOURCE_FLAG_NONE,
+                Some(bytes),
+            )
+        };
+        Ok(Geometry {
+            vertex: upload(vertices)?,
+            index: upload(indices)?,
+            vertex_bytes: vertices.len() as u32,
+        })
+    }
+    pub(crate) fn supports_samples(&self, samples: u32) -> bool {
+        let device = &self.gpu.device;
+        [
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+            DXGI_FORMAT_D32_FLOAT,
+        ]
+        .into_iter()
+        .all(|format| {
+            let mut query = D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS {
+                Format: format,
+                SampleCount: samples,
+                ..Default::default()
+            };
+            // SAFETY: The feature selects this exact query layout and size.
+            let ok = unsafe {
+                device
+                    .CheckFeatureSupport(
+                        D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                        (&raw mut query).cast(),
+                        size_of_val(&query) as u32,
+                    )
+                    .is_ok()
+            };
+            ok && query.NumQualityLevels > 0
+        })
+    }
+    pub(crate) fn graphics_surface(
+        &self,
+        key: super::super::graphics::SurfaceKey,
+    ) -> Result<Surface> {
+        let super::super::graphics::SurfaceKey {
+            size,
+            blend,
+            samples,
+            pbr,
+            hdr,
+        } = key;
+        let format = if hdr {
+            DXGI_FORMAT_R16G16B16A16_FLOAT
+        } else {
+            DXGI_FORMAT_R8G8B8A8_UNORM
+        };
+        let device = &self.gpu.device;
+        if samples > 1 && !self.supports_samples(samples) {
+            return Err(format!("unsupported {samples}x viewport MSAA").into());
+        }
+        let (root, pipeline) = pipeline::create(device, blend, samples, pbr, format)?;
+        let color = attachment(device, size, false, samples, format)?;
+        let depth = attachment(device, size, true, samples, format)?;
+        let rtv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)?;
+        let dsv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1)?;
+        // SAFETY: The view formats are implicit in the two compatible resources.
+        unsafe {
+            device.CreateRenderTargetView(&color, None, rtv.GetCPUDescriptorHandleForHeapStart());
+            device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
+        }
+        Ok(Surface {
+            format,
+            multisampled: samples > 1,
+            size,
+            color,
+            _depth: depth,
+            rtv,
+            dsv,
+            root,
+            pipeline,
+        })
+    }
+}
+
+pub(super) fn record(
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    gpu: &Resources,
+    states: &mut [D3D12_RESOURCE_STATES],
+    pass: &Rc<Pass>,
+) -> Result<Lease> {
+    let surface = &pass.surface;
+    let [width, height] = surface.size;
+    let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    let views = heap(
+        device,
+        kind,
+        u32::try_from(pass.runs().count().max(1) * pass.slots() as usize)?,
+    )?;
+    let mut transition = |i: usize, next| {
+        if states[i] != next {
+            buffer::transition(list, gpu.get(i), states[i], next);
+            states[i] = next;
+        }
+    };
+    // SAFETY: The submission retains all buffers, attachments and per-frame
+    // descriptors. Validated indices address whole vertices. Both the
+    // root block and the shader layout have exactly 32 four-byte components.
+    unsafe {
+        list.SetGraphicsRootSignature(&surface.root);
+        list.SetPipelineState(&surface.pipeline);
+        list.SetDescriptorHeaps(&[Some(views.clone())]);
+        let rtv = surface.rtv.GetCPUDescriptorHandleForHeapStart();
+        let dsv = surface.dsv.GetCPUDescriptorHandleForHeapStart();
+        list.OMSetRenderTargets(1, Some(&raw const rtv), false, Some(&raw const dsv));
+        list.ClearRenderTargetView(rtv, &[0.; 4], None);
+        list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, None);
+        list.RSSetViewports(&[D3D12_VIEWPORT {
+            Width: width as f32,
+            Height: height as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        }]);
+        list.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        }]);
+        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        let stride = device.GetDescriptorHandleIncrementSize(kind);
+        let mut cpu = views.GetCPUDescriptorHandleForHeapStart();
+        let mut handle = views.GetGPUDescriptorHandleForHeapStart();
+        for run in pass.runs() {
+            list.SetGraphicsRootDescriptorTable(1, handle);
+            for resource in pass.textures(run.texture) {
+                let texture = resource.index();
+                transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                device.CreateShaderResourceView(gpu.get(texture), None, cpu);
+                cpu.ptr += stride as usize;
+                handle.ptr += u64::from(stride);
+            }
+            for draws in run.meshes() {
+                let draw = &draws[0];
+                let mesh = &draw.geometry;
+                list.IASetVertexBuffers(
+                    0,
+                    Some(&[D3D12_VERTEX_BUFFER_VIEW {
+                        BufferLocation: mesh.vertex.GetGPUVirtualAddress(),
+                        SizeInBytes: mesh.vertex_bytes,
+                        StrideInBytes: if pass.lighting.is_some() { 88 } else { 32 },
+                    }]),
+                );
+                list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
+                    BufferLocation: mesh.index.GetGPUVirtualAddress(),
+                    SizeInBytes: draw.count * 4,
+                    Format: DXGI_FORMAT_R32_UINT,
+                }));
+                for draw in draws {
+                    list.SetGraphicsRoot32BitConstants(0, 32, draw.constants.as_ptr().cast(), 0);
+                    list.DrawIndexedInstanced(draw.count, 1, 0, 0, 0);
+                }
+            }
+        }
+        let target = pass.target.index();
+        let (source, destination) = if surface.multisampled {
+            (
+                D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                D3D12_RESOURCE_STATE_RESOLVE_DEST,
+            )
+        } else {
+            (
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )
+        };
+        transition(target, destination);
+        buffer::transition(
+            list,
+            &surface.color,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            source,
+        );
+        if surface.multisampled {
+            list.ResolveSubresource(gpu.get(target), 0, &surface.color, 0, surface.format);
+        } else {
+            list.CopyResource(gpu.get(target), &surface.color);
+        }
+        buffer::transition(
+            list,
+            &surface.color,
+            source,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+    }
+    Ok(Lease {
+        _pass: Rc::clone(pass),
+        _views: views,
+    })
+}

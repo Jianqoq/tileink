@@ -37,6 +37,22 @@ SVG pattern 和嵌套 SVG 图片保留为矢量子场景，在 GPU 上渲染后�
 
 Sweep 渐变接受有限的起止弧度角；起始方向按整圈取模，原始有向跨度独立保留，支持反向和多圈。`Brush::from_gradient*` 对非有限角度报 panic。零或极小跨度使用 ramp 起点。
 
+## 直接采样 GPU 纹理
+
+在原生后端上，让生产者与 `NativeRenderer` 共用同一个 `NativeContext`。纹理须为单层、单采样、单 mip 的二维 RGBA8 UNORM，存放预乘 Alpha 的 sRGB 颜色。Canvas 只记录 `ImageKey`，可在多个裁剪区域复用同一个键。
+
+```rust
+let key = ImageKey::new(1);
+renderer.bind_texture(key, &texture, TextureContent::Tracked)?;
+canvas.push_image_key(rect, key, peniko::Extend::Pad, PatternSampling::Bilinear);
+```
+
+- 同一上下文提交的写入用 `Tracked`。先提交生产者，再提交画布。内容更新会使所有引用和依赖它们的滤镜失效。
+- 宿主自行写入时，完成队列同步、恢复资源状态与所有权后，用新的 `External(version)` 重新绑定。无法可靠追踪版本时用 `Volatile`，每帧重绘引用区域。
+- 不得把绑定的输入同时作为当前输出。复用已导入的纹理时，克隆同一个句柄。交还或释放外部资源前，等待所有相关提交完成。
+
+`remove_image` 移除绑定后，缺失的图片显示为透明。`insert_image` 仍可在同一键上绑定 CPU 图片。运行 `cargo run --release --example texture_producer` 查看连续更新的示例。
+
 ## Mesh Gradient
 
 `MeshGradient` 使用至少 2×2、按行排列的位置与颜色数组。每个网格块是直边凸四边形，控制点可以移动。构造函数拒绝折叠、退化、方向不一致以及边界自交的网格；顺时针和逆时针方向均可。

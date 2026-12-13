@@ -106,9 +106,9 @@ pub use text::{
 mod native;
 #[cfg(any(feature = "dx12", feature = "vulkan", feature = "metal"))]
 pub use native::{
-    BackendUnavailable, BackendUnavailableReason, NativeBackend, NativeContext,
-    NativeContextOptions, NativeError, NativeImageSubmission, NativeRenderTarget, NativeRenderer,
-    NativeShaderArtifact, NativeSubmission, NativeTexture,
+    BackendUnavailable, BackendUnavailableReason, NativeBackend, NativeCapabilities, NativeContext,
+    NativeContextOptions, NativeError, NativeImageSubmission, NativeMemory, NativeRenderTarget,
+    NativeRenderer, NativeShaderArtifact, NativeSubmission, NativeTexture,
     SHADER_ARTIFACTS as NATIVE_SHADER_ARTIFACTS,
 };
 
@@ -121,4 +121,8 @@ pub use native::{NativeTargetState, NativeTargetSubmission, NativeTargetUse};
 mod backend_features;
 
 #[cfg(tileink_native_runtime)]
-pub use native::{NativeShaderBatch, NativeShaderResource};
+pub use native::graph::{GraphPass, GraphResource, GraphStage, PassBindings, RenderGraph};
+#[cfg(tileink_native_runtime)]
+pub use native::scene3d;
+#[cfg(tileink_native_runtime)]
+pub use native::{NativeShaderBatch, NativeShaderResource, TextureContent};

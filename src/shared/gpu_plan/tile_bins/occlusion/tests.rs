@@ -35,6 +35,28 @@ fn transient(canvas: &Canvas) -> TileDrawBins {
 }
 
 #[test]
+fn narrow_draws_never_hide_a_predecessor_but_aligned_full_tiles_do() {
+    let tile = f64::from(crate::TILE_SIZE);
+    for (w, h, covers) in [
+        (tile - 1., tile, false),
+        (tile, tile - 1., false),
+        (tile - 0.25, tile, false),
+        (tile, tile, true),
+    ] {
+        let mut canvas = Canvas::new(64, 64, 1.);
+        canvas.push_rect(Rect::new(0., 0., 64., 64.), Radius::ZERO, Color::BLACK);
+        canvas.push_rect(Rect::new(tile, 0., tile + w, h), Radius::ZERO, Color::WHITE);
+        let bins = transient(&canvas);
+        assert_eq!(bins.tile_draws(0), [0]);
+        if covers {
+            assert_eq!(bins.tile_draws(1), [1]);
+        } else {
+            assert_eq!(bins.tile_draws(1), [0, 1]);
+        }
+    }
+}
+
+#[test]
 fn early_occlusion_removes_hidden_gpu_refs_but_keeps_filter_source_queries() {
     for count in [1, 255, 256, 257, 513] {
         let mut canvas = scene(120, Radius::ZERO);

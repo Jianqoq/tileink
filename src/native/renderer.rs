@@ -134,12 +134,18 @@ impl NativeRenderer {
     pub fn insert_image(&mut self, key: ImageKey, image: impl Into<Rc<Image>>) -> bool {
         let changed = self.images.insert(key, image.into());
         if changed {
+            #[cfg(tileink_native_runtime)]
+            self.recording.inputs.remove(key);
             self.invalidate_retained_history();
         }
         changed
     }
     pub fn remove_image(&mut self, key: ImageKey) -> bool {
         let changed = self.images.remove(key);
+        #[cfg(tileink_native_runtime)]
+        if self.recording.inputs.remove(key) {
+            return true;
+        }
         if changed {
             self.invalidate_retained_history();
         }
@@ -165,9 +171,38 @@ impl NativeRenderer {
     pub fn clear_images(&mut self) -> bool {
         let changed = self.images.clear();
         if changed {
+            #[cfg(tileink_native_runtime)]
+            {
+                self.recording.inputs = super::inputs::TextureInputs::default();
+            }
             self.invalidate_retained_history();
         }
         changed
+    }
+
+    /// Bind a single-sample, single-mip RGBA8 UNORM texture containing
+    /// **premultiplied sRGB** pixels to a Canvas image key. Convert straight
+    /// alpha/linear inputs before binding. Accepted queue writes are tracked
+    /// automatically. The host must order external writes before sampling and
+    /// retain ownership until the consumer receipt completes.
+    ///
+    /// # Errors
+    /// Rejects foreign contexts, unsupported formats/shapes and table overflow.
+    #[cfg(tileink_native_runtime)]
+    pub fn bind_texture(
+        &mut self,
+        key: ImageKey,
+        texture: &super::NativeTexture,
+        content: super::TextureContent,
+    ) -> Result<(), NativeError> {
+        self.recording
+            .inputs
+            .bind(&self.context, key, texture, content)?;
+        self.images.insert(
+            key,
+            crate::shared::image_resource::ImageSource::Texture(texture.size()),
+        );
+        Ok(())
     }
 
     /// Submit without a CPU wait or readback copy. Explicitly wait on the returned receipt.

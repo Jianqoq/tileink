@@ -29,6 +29,8 @@ use ash::vk;
 use std::collections::BTreeMap;
 
 pub struct Frame {
+    timer: Option<std::rc::Rc<super::timing::Timer>>,
+    graphics: Option<super::graphics::Lease>,
     pub synchronization: Option<crate::native::interop::vulkan::TargetSynchronization>,
     device: ash::Device,
     pub(super) commands: super::frame_cache::Commands,
@@ -85,9 +87,11 @@ impl Frame {
             _ => return Err("DX12 synchronization requires a DX12 context".into()),
         };
         let mut this = Self {
+            timer: batch.timer.get().cloned(),
             synchronization: synchronization.map(|(_, sync)| sync.clone()),
             device: device.clone(),
             commands: frame_cache.acquire_commands(device, family, batch.passes())?,
+            graphics: None,
             gpu: None,
             persistent_buffers: Vec::new(),
             resources: Vec::new(),
@@ -233,6 +237,9 @@ impl Frame {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
             let gpu = &this.resources;
+            if let Some(timer) = &this.timer {
+                timer.begin(command);
+            }
             // Queue order alone does not make previous shader writes/reads visible
             // to range transfers in the next batch. Cover both write and reuse hazards.
             barrier(
@@ -375,6 +382,17 @@ impl Frame {
                         | vk::AccessFlags::UNIFORM_READ,
                 );
             }
+            if let Some(pass) = &batch.graphics {
+                this.graphics = Some(super::graphics::record(
+                    device,
+                    command,
+                    pass,
+                    |id| match &gpu[id] {
+                        GpuResource::Image(image) => image,
+                        _ => unreachable!("validated graphics texture"),
+                    },
+                )?);
+            }
             if let Some(readback) = &this.readback {
                 barrier(
                     device,
@@ -428,6 +446,9 @@ impl Frame {
                         image.transition(command, vk::ImageLayout::GENERAL, image.final_layout);
                     }
                 }
+            }
+            if let Some(timer) = &this.timer {
+                timer.end(command);
             }
             device.end_command_buffer(command)?;
         }

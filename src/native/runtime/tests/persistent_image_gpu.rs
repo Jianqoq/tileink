@@ -76,11 +76,17 @@ fn abandoned_vector_cache_is_rebuilt_before_sampling() -> Result<()> {
         .enumerate()
     {
         let mut batch = ComputeBatch::with_surfaces(std::rc::Rc::clone(&pool));
-        let images =
-            Images::record_cached(&mut batch, &upload, &mut cache, signature, |batch, _| {
+        let images = Images::record_cached(
+            &mut batch,
+            &upload,
+            &mut cache,
+            signature,
+            &crate::native::inputs::TextureInputs::default(),
+            |batch, _| {
                 renders += 1;
                 batch.reusable_surface([2050, 1], u32::from_le_bytes(color))
-            })?;
+            },
+        )?;
         let Resource::TextureTable(table) = &batch.resources()[images.textures().table.index()]
         else {
             panic!()
@@ -129,9 +135,14 @@ fn native_image_cache_reuses_initialized_arrays_without_upload() -> Result<()> {
     let pool = Rc::new(RefCell::new(SurfacePool::new(&context)));
     let mut cache = None;
     let mut first = ComputeBatch::with_surfaces(std::rc::Rc::clone(&pool));
-    let images = Images::record_cached(&mut first, &upload, &mut cache, signature, |_, _| {
-        panic!("empty vector resources")
-    })?;
+    let images = Images::record_cached(
+        &mut first,
+        &upload,
+        &mut cache,
+        signature,
+        &crate::native::inputs::TextureInputs::default(),
+        |_, _| panic!("empty vector resources"),
+    )?;
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     assert!(
         first.commands().is_empty(),
@@ -149,9 +160,14 @@ fn native_image_cache_reuses_initialized_arrays_without_upload() -> Result<()> {
         .map_err(|error| format!("{error:?}"))?;
     drop(first);
     let mut next = ComputeBatch::with_surfaces(pool);
-    let images = Images::record_cached(&mut next, &upload, &mut cache, signature, |_, _| {
-        panic!("cached vectors must not render")
-    })?;
+    let images = Images::record_cached(
+        &mut next,
+        &upload,
+        &mut cache,
+        signature,
+        &crate::native::inputs::TextureInputs::default(),
+        |_, _| panic!("cached vectors must not render"),
+    )?;
     let atlas = images.textures().atlas;
     let Resource::Texture(next_atlas) = &next.resources()[atlas.index()] else {
         unreachable!()

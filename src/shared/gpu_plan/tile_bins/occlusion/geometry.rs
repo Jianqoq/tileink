@@ -58,6 +58,14 @@ pub(super) fn batch_clips(canvas: &Canvas, plan: &ExecPlan, ops: &[ExecOp], batc
 /// Match the native solid SDF rectangle route; arbitrary paths, shaders, images, shadows,
 /// nontranslation transforms and AA edge tiles remain on the existing fine-stage proof.
 pub(super) fn opaque_tiles(canvas: &Canvas, draw: &DrawRecord) -> TileBbox {
+    // The conservative device bounds must contain a complete tile. Reject
+    // narrow draws before decoding brushes, transforms and rounded corners
+    // on every retained scan. Larger bounds still require the exact proof.
+    let bounds = draw.pixel_bounds;
+    let tile = crate::TILE_SIZE as i32;
+    if bounds.x1.saturating_sub(bounds.x0) < tile || bounds.y1.saturating_sub(bounds.y0) < tile {
+        return EMPTY;
+    }
     if draw.tag() != DrawTag::Brush || draw.brush_len < 5 {
         return EMPTY;
     }

@@ -1,6 +1,35 @@
 use super::*;
 
 impl Canvas {
+    /// Record one GPU-produced image. A retained frame runs its producer once
+    /// per renderer while resident. Publish a new frame to change the picture.
+    /// The producer must submit to the supplied context, return a fully written
+    /// premultiplied sRGB RGBA8 texture of `size` and retire its own submissions.
+    /// The texture may be reused on a later frame after this draw is submitted.
+    /// Distinct simultaneous viewport images require separate allocations.
+    #[cfg(tileink_native_runtime)]
+    pub fn push_viewport(
+        &mut self,
+        rect: Rect,
+        size: (u32, u32),
+        sampling: PatternSampling,
+        render: impl Fn(&crate::NativeContext) -> Result<crate::NativeTexture, crate::NativeError>
+        + 'static,
+    ) -> Option<DrawId> {
+        use crate::shared::image_resource::{ImageSource, ViewportFrame};
+        if !image_rect_is_valid(rect) || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let key =
+            self.register_scene_image(ImageSource::Viewport(SharedRc::new(ViewportFrame {
+                size,
+                render: Box::new(render),
+            })))?;
+        let brush =
+            Brush::from_scene_image_key_with_options(key, rect, Extend::Pad, sampling, 255)?;
+        Some(self.push_rect(rect, Radius::ZERO, brush))
+    }
+
     /// Adds an external image scaled into `rect` with explicit extend and sampling.
     ///
     /// The image is stored as a pattern brush, so it uses the same upload/sampling

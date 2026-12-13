@@ -15,6 +15,22 @@ SVG patterns and nested SVG images remain vector subscenes rendered on the GPU b
 
 Sweep gradients accept finite start/end angles in radians. Start orientation wraps by full turns while the original signed span is retained, including reversed and multi-turn sweeps. `Brush::from_gradient*` panics for nonfinite angles. Zero or very small spans use the ramp start.
 
+## Sample a GPU texture
+
+Create the producer and the renderer from one native context. Use a single-layer, single-sample 2D RGBA8 UNORM texture with one mip and premultiplied sRGB values. Canvas records the key, so several clipped draws can share a binding.
+
+```rust
+let key = ImageKey::new(1);
+renderer.bind_texture(key, &texture, TextureContent::Tracked)?;
+canvas.push_image_key(rect, key, peniko::Extend::Pad, PatternSampling::Bilinear);
+```
+
+- Use `Tracked` for writes submitted on the same context. Submit the producer before Canvas. An accepted update invalidates every draw that references the texture and any dependent filters.
+- For host writes, synchronize queues and restore resource state and ownership before rebinding with a new `External(version)`. Use `Volatile` to redraw the affected regions on every frame when a version is unavailable.
+- Keep inputs distinct from the destination. Clone a single import when reusing a host texture. Wait for all relevant submissions before returning or freeing external resources.
+
+After `remove_image`, draws for a missing key are transparent. Use `insert_image` to replace a binding with a CPU image. Run `cargo run --release --example texture_producer` for a working example.
+
 ## Mesh Gradient
 
 `MeshGradient` takes row-major position and color arrays for a grid of at least 2×2 vertices. Each cell is a straight-sided convex quad with movable vertices. Construction rejects folded, degenerate, inconsistently wound, or self-intersecting meshes; either consistent winding direction is accepted.

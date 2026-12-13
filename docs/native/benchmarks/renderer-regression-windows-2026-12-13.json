@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-13",
+  "os": "Windows 11 Pro 10.0.26300",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "cpu": "AMD Ryzen 9 9950X3D",
+  "driver": "32.0.16.1088",
+  "rust": "1.99.0",
+  "profile": "release",
+  "rayon_threads": 1,
+  "method": "SHA-256 of the encoded PNG. Compare within each backend on this driver and toolchain. Inspect differing pixels before changing a reference.",
+  "examples": {
+    "mesh_gradient.png": {
+      "example": "mesh_gradient",
+      "dx12": "ce6e502d4d86a7a86cf330e37c77481d264f03deff35db00a4d497c2b6a4a7fa",
+      "vulkan": "305903bbb3f4e0ea42775d7770604b3bd1cef3faf9e6fede46974cff2e949201"
+    },
+    "program_brush.png": {
+      "example": "program_brush",
+      "dx12": "5d124edaeb51e2a27caad2027eecaf23cc2582481b1d09894983673a14f78988",
+      "vulkan": "5d124edaeb51e2a27caad2027eecaf23cc2582481b1d09894983673a14f78988"
+    },
+    "program_glass.png": {
+      "example": "program_glass",
+      "dx12": "90115ade795808c3b5b3b3aeb229ba98bbb8d33d2cc65fd02755bbcbbb9e341e",
+      "vulkan": "90115ade795808c3b5b3b3aeb229ba98bbb8d33d2cc65fd02755bbcbbb9e341e"
+    },
+    "progressive_blur.png": {
+      "example": "progressive_blur",
+      "dx12": "2dc911b7690c07f1a9f0bfe79d0d0d461d97d5ee9d4c66b564898f169617af6f",
+      "vulkan": "2dc911b7690c07f1a9f0bfe79d0d0d461d97d5ee9d4c66b564898f169617af6f"
+    },
+    "shader_graph.png": {
+      "example": "shader_graph",
+      "dx12": "1cbc750804743943fbd25255888978b80212606a3c0d9d9e7988c87aebfaa7d4",
+      "vulkan": "1cbc750804743943fbd25255888978b80212606a3c0d9d9e7988c87aebfaa7d4",
+      "rounding_change": {
+        "previous_sha256": "651368486ed88d8e3d2483ab46ccd1ef58917eb108d7fadd1ec568a847d720b8",
+        "pixels_changed": 1044,
+        "maximum_channel_delta": 1,
+        "reviewed": true
+      }
+    },
+    "shader_pipeline.png": {
+      "example": "shader_pipeline",
+      "dx12": "9992f32b3a8c982cb1320483cd0459c111784b2e955d5c0bee5ec03b472c18d3",
+      "vulkan": "9992f32b3a8c982cb1320483cd0459c111784b2e955d5c0bee5ec03b472c18d3"
+    },
+    "texture-producer.png": {
+      "example": "texture_producer",
+      "dx12": "16e31e3521208936246f926fe4c34932b49029541bf9401c03912685e59c7f4f",
+      "vulkan": "16e31e3521208936246f926fe4c34932b49029541bf9401c03912685e59c7f4f"
+    },
+    "model-viewer.png": {
+      "example": "model_viewer",
+      "dx12": "4efccfe8d209835982d10c8c6b15b0a0d68d20eb1468a47f3116e5a570106301",
+      "vulkan": "4efccfe8d209835982d10c8c6b15b0a0d68d20eb1468a47f3116e5a570106301",
+      "rounding_change": {
+        "previous_sha256": "bcd70d8362e4827eee89e0bd2f04b58d7ed0f3103fb4bbe7cd3a5f55796bdd78",
+        "pixels_changed": 2969,
+        "maximum_channel_delta": 1,
+        "reviewed": true
+      }
+    },
+    "canvas-material.png": {
+      "example": "canvas_material",
+      "dx12": "126b047ded615085f17d04334a2e8ca1b46f97c9d8c236f12ac6eed06df420a0",
+      "vulkan": "126b047ded615085f17d04334a2e8ca1b46f97c9d8c236f12ac6eed06df420a0"
+    },
+    "material-studio.png": {
+      "example": "material_studio",
+      "dx12": "05c8d9c87fe5d20e689ef24e40438eba77c5aa7d9f1734f5c08e36e6761724b5",
+      "vulkan": "031e489269aa3280be13a221806712cc5e7e4e9702437cdfd3b20d138cf71678"
+    },
+    "material-highlights.png": {
+      "example": "material_studio",
+      "dx12": "dcf2a452ce9be9172ec581df89ad1efac1643da4e0c8972346df8bd8641f6a08",
+      "vulkan": "5eee1256ebc87c8f66fd87f2a3a8cf2767d10157bde5b636346f7aec01e29b6a"
+    },
+    "material-direct.png": {
+      "example": "material_studio",
+      "dx12": "7f676e9aef6cf5d8e52100f4653acdffd9fc9076bc0e0cbf188799ab2e751c85",
+      "vulkan": "0b2f3a77bc238828ad464184a15dd717900ac0e4ab9460bcb9b3905d9c5bb993"
+    },
+    "material-unshadowed.png": {
+      "example": "material_studio",
+      "dx12": "8c06f26a2a81f49cfa231ae9bf2c05688db960154f938a08e71368652b5cbe6b",
+      "vulkan": "96cadcbb526e7df0f112f0f84db462bdbd4ae884fd138233f26daec0f5924d64"
+    },
+    "scale-full.png": {
+      "example": "scene_scale",
+      "dx12": "45752604ad044dd6dbf3c37a288f86e20ccc82570b5031ecc9a9d12473b90986",
+      "vulkan": "9c51060836f3246adfa1ba5f9d25012c34ff6c22dea5dca0455bc322313037c2"
+    },
+    "scale-lod.png": {
+      "example": "scene_scale",
+      "dx12": "0478a3d07d0887f0a9565eac5fa821ca38383c20e9950127729c120d7e906537",
+      "vulkan": "f7ed24c29532ae5d0820408ade7b21f606b522bbdf026efc70006714b9e4c408"
+    }
+  }
+}

@@ -88,6 +88,14 @@ fn imported_contexts_preserve_host_images_and_restore_declared_states() -> Resul
                 )?,
             }
         };
+        // Independent host wrappers can disagree on initialization and final
+        // layout, so they cannot both participate in one batch.
+        {
+            let mut batch = ComputeBatch::new();
+            let id = batch.import_texture(&image)?;
+            assert_eq!(id, batch.import_texture(&image.clone())?);
+            assert!(batch.import_texture(&texture).is_err());
+        }
         let mut receipts = Vec::new();
         for color in [0xff23_1347_u32, 0xff1d_710b] {
             let mut batch = ComputeBatch::new();

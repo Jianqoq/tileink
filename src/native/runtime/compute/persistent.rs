@@ -24,15 +24,24 @@ impl ComputeBatch {
         clippy::expect_used,
         reason = "Initialization passes own persistent textures; accepted writes must not reuse an exhausted content version"
     )]
-    pub(super) fn import_texture_inner(
+    /// Passing false is reserved for internal producers that overwrite every
+    /// texel before the first read (including the full-screen HDR light pass).
+    pub(in crate::native) fn import_texture_inner(
         &mut self,
         texture: &NativeTexture,
         initialize: bool,
     ) -> Result<ResourceId> {
-        if let Some(index) = self.resources.iter().position(|resource| {
-            matches!(resource, Resource::Texture(existing) if existing.persistent.as_ref().is_some_and(|existing| std::rc::Rc::ptr_eq(&existing.state, &texture.state)))
-        }) {
-            return Ok(ResourceId { owner: self.owner, index });
+        let allocation = texture.allocation_id();
+        if let Some(&id) = self.imports.get(&allocation) {
+            // Clones share initialization, layout and version state. Separate
+            // imports cannot safely share those transitions, even for reads.
+            if self
+                .persistent_texture(id)?
+                .is_some_and(|t| std::rc::Rc::ptr_eq(&t.state, &texture.state))
+            {
+                return Ok(id);
+            }
+            return Err("independent imports of the same native texture".into());
         }
         if initialize
             && texture.format != crate::ShaderTextureFormat::Rgba8Unorm
@@ -55,6 +64,7 @@ impl ComputeBatch {
             bytes: Vec::new().into(),
             persistent: Some(texture.clone()),
         }));
+        self.imports.insert(allocation, id);
         // Already initialized storage needs no clear command or uniform upload.
         // Uninitialized imports still defer the final decision to native recording:
         // batches prepared together may observe an earlier accepted initialization.
@@ -113,6 +123,9 @@ impl ComputeBatch {
         let mut written: Vec<_> = self.resources.iter().map(|resource| {
             matches!(resource, Resource::Texture(texture) if !texture.bytes.is_empty())
         }).collect();
+        if let Some(pass) = &self.graphics {
+            written[pass.target.index()] = true;
+        }
         for command in &self.commands {
             match command {
                 super::Command::CopyTexture(copy) => written[copy.destination.index()] = true,

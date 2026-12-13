@@ -17,5 +17,6 @@ void composite(uint2 p:SV_DispatchThreadID) {
     p+=uint2(config.region_x0,config.region_y0);
     if(any(p>=uint2(config.region_x0+config.region_width,config.region_y0+config.region_height))) return;
     float4 a=source.Load(int3(p,0)),b=backdrop.Load(int3(p,0));
-    output_image[p]=a+b*(1-a.a);
+    // Round to stored RGBA8 values before the driver converts to UNORM.
+    output_image[p]=round((a+b*(1-a.a))*255.0f)/255.0f;
 }

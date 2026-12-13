@@ -3,6 +3,19 @@ use super::*;
 use crate::native::runtime::renderer::recording::Limits;
 
 impl Dx12 {
+    pub(in crate::native::runtime) fn memory_usage(&self) -> Option<crate::NativeMemory> {
+        let adapter = self.gpu.memory_adapter.as_ref()?;
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: This queue uses node zero. The retained adapter and the
+        // output storage are valid for the duration of the query.
+        unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &raw mut info) }
+            .ok()?;
+        Some(crate::NativeMemory {
+            used_bytes: info.CurrentUsage,
+            budget_bytes: info.Budget,
+        })
+    }
+
     #[cfg(test)]
     pub fn new(identity: &str) -> Result<Self> {
         // Isolated verification creates native debug devices before rendering.
@@ -110,6 +123,8 @@ impl Dx12 {
             let event = CreateEventW(None, false, false, None)?;
             Ok(Self {
                 gpu: GpuOwners {
+                    memory_adapter: adapter.cast().ok(),
+                    frequency: queue.GetTimestampFrequency().unwrap_or_default(),
                     device,
                     messages,
                     queue,

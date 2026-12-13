@@ -108,6 +108,15 @@ impl Canvas {
                             hasher.write_u32(retained.id.slot);
                         }
                         let _ = write!(HasherWriter(&mut hasher), "{layer:?}");
+                        // A blur group's compiled sample region is derived from
+                        // child geometry. A translation can change that region
+                        // without changing any command or layer parameter.
+                        if matches!(layer, crate::shared::layer::Layer::BlurGroup { .. }) {
+                            let b = self.command_list_visual_bounds(*children);
+                            for edge in [b.x0, b.y0, b.x1, b.y1] {
+                                hasher.write_i32(edge);
+                            }
+                        }
                     }
                     Command::MaskLayer {
                         retained,

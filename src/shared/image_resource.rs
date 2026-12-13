@@ -3,6 +3,8 @@ mod atlas;
 mod source;
 mod upload;
 pub(crate) use source::ImageSource;
+#[cfg(tileink_native_runtime)]
+pub(crate) use source::ViewportFrame;
 pub(crate) use upload::{AtlasRect, GpuImageResourceUpload, ImageResourcePlacement};
 
 use rustc_hash::FxHashMap;

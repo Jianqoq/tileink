@@ -612,7 +612,6 @@ impl PatternBrush {
         ))
     }
 
-    #[cfg(test)]
     pub(crate) const fn image_key(&self) -> Option<ImageKey> {
         match self.image {
             PatternImage::Resource(ImageResourceId::Renderer(key)) => Some(key),

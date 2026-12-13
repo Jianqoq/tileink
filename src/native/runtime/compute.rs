@@ -71,11 +71,14 @@ impl Pass {
     }
 }
 pub struct ComputeBatch {
+    pub(crate) timer: std::cell::OnceCell<std::rc::Rc<super::Timer>>,
+    pub(crate) graphics: Option<std::rc::Rc<super::graphics::Pass>>,
     pub(crate) synchronization: Option<(ResourceId, crate::native::interop::Synchronization)>,
     accepted: std::rc::Rc<std::cell::Cell<bool>>,
     surface_pool: Option<std::rc::Rc<std::cell::RefCell<SurfacePool>>>,
     owner: u64,
     resources: Vec<Resource>,
+    imports: rustc_hash::FxHashMap<u64, ResourceId>,
     passes: Vec<Pass>,
     commands: Vec<Command>,
     outputs: Vec<ResourceId>,
@@ -96,10 +99,13 @@ impl ComputeBatch {
             .expect("native batch identity exhausted");
         Self {
             synchronization: None,
+            timer: std::cell::OnceCell::new(),
+            graphics: None,
             accepted: std::rc::Rc::new(std::cell::Cell::new(false)),
             surface_pool: None,
             owner,
             resources: Vec::new(),
+            imports: rustc_hash::FxHashMap::default(),
             passes: Vec::new(),
             commands: Vec::new(),
             outputs: Vec::new(),
@@ -134,6 +140,25 @@ impl ComputeBatch {
             index: self.resources.len(),
         };
         self.resources.push(Resource::TextureTable(images.to_vec()));
+        Ok(id)
+    }
+    pub(in crate::native) fn float_table(
+        &mut self,
+        size: [u32; 2],
+        bytes: Vec<u8>,
+    ) -> Result<ResourceId> {
+        let texture = Texture::with_format(
+            size,
+            1,
+            false,
+            crate::ShaderTextureFormat::Rgba32Float,
+            bytes.into(),
+        )?;
+        let id = ResourceId {
+            owner: self.owner,
+            index: self.resources.len(),
+        };
+        self.resources.push(Resource::Texture(texture));
         Ok(id)
     }
     pub fn texture_rgba8(&mut self, size: [u32; 2], bytes: Vec<u8>) -> Result<ResourceId> {

@@ -14,5 +14,6 @@ kernel void composite(constant ShaderConfig& config [[buffer(0)]],
     p+=uint2(config.region_x0,config.region_y0);
     if(any(p>=uint2(config.region_x0+config.region_width,config.region_y0+config.region_height))) return;
     float4 a=source.read(p),b=backdrop.read(p);
-    output_image.write(a+b*(1-a.a),p);
+    // Round to stored RGBA8 values before the driver converts to UNORM.
+    output_image.write(round((a+b*(1-a.a))*255.0f)/255.0f,p);
 }

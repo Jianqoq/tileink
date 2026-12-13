@@ -115,8 +115,8 @@ fn rejected_targets_preserve_damage_across_pruned_versions()
                     .contains("native output size differs from canvas")
             );
         }
-        // Both requests materialize new versions before target validation rejects them.
-        // The node array can still be shared after the first state delta is pruned.
+        // Target rejection leaves the previous version installed. The next
+        // valid request must recover even when the first delta was pruned.
         assert_fresh(
             &mut renderer,
             &context,

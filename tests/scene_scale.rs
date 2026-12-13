@@ -1,0 +1,267 @@
+#![cfg(tileink_native_runtime)]
+#[path = "support/graphics.rs"]
+mod graphics;
+use tileink::{scene3d::*, *};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn sampling_memory_keeps_in_flight_work_and_cloned_contexts_usable() -> TestResult {
+    let ctx = graphics::context()?;
+    let other = ctx.clone();
+    let supported = ctx.memory_usage().is_some();
+    let mut renderer = NativeRenderer::with_context(&ctx, 257, 113)?;
+    let target = ctx.create_texture(257, 113)?;
+    renderer.set_clear_color(peniko::Color::WHITE);
+    let receipt = renderer.render_to_texture(&Canvas::new(257, 113, 1.), &target)?;
+    let sample = other.memory_usage();
+    assert_eq!(sample.is_some(), supported);
+    receipt.wait()?;
+    assert!(
+        target
+            .readback()?
+            .readback()?
+            .pixels
+            .iter()
+            .all(|&v| v == u32::MAX)
+    );
+    assert_eq!(ctx.memory_usage().is_some(), supported);
+    Ok(())
+}
+
+fn mesh(ctx: &NativeContext, split: bool) -> TestResult<Mesh> {
+    let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [0., 0.]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5, 0.5],
+    });
+    let indices: &[u32] = if split {
+        &[0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]
+    } else {
+        &[0, 1, 2, 0, 2, 3]
+    };
+    Ok(Mesh::new(ctx, &vertices, indices)?)
+}
+fn white(ctx: &NativeContext) -> TestResult<NativeTexture> {
+    let t = ctx.create_texture(1, 1)?;
+    let mut ui = NativeRenderer::with_context(ctx, 1, 1)?;
+    ui.set_clear_color(peniko::Color::WHITE);
+    ui.render_to_texture(&Canvas::new(1, 1, 1.), &t)?.wait()?;
+    Ok(t)
+}
+
+#[test]
+fn lod_visibility_preserves_the_image_at_frustum_edges_and_across_edits() -> TestResult {
+    let ctx = graphics::context()?;
+    let full = mesh(&ctx, true)?;
+    let low = mesh(&ctx, false)?;
+    let mut chain = LodChain::new(&full);
+    assert!(chain.push(&low, 0.).is_err());
+    assert!(chain.push(&low, f32::INFINITY).is_err());
+    chain.push(&low, 0.025)?;
+    assert!(chain.push(&low, 0.01).is_err());
+    let sky = white(&ctx)?;
+    let mut scene = Scene3D::new(&ctx);
+    let mut renderer = Renderer3D::new(&ctx);
+    let light = Lighting::new(&sky);
+    let target = ctx.create_texture(128, 128)?;
+    let view = View::default();
+    let mut baseline = Vec::new();
+    for (id, x, z) in [
+        (0, 0., -16.),
+        (1, 2.6, 0.),
+        (2, -2.6, 0.),
+        (3, 0., 5.),
+        (4, 19., 0.),
+    ] {
+        let model = Mat4::from_translation(Vec3::new(x, 0., z));
+        let material = Material::new(&sky);
+        scene.set(
+            id,
+            SceneInstance {
+                geometry: &chain,
+                material,
+                model,
+            },
+        )?;
+        baseline.push(LitInstance {
+            motion_id: baseline.len() as u64,
+            mesh: &full,
+            material,
+            model,
+        });
+    }
+    for receipt in renderer.render_lit(&target, [128, 128], view, &baseline, light)? {
+        receipt.wait()?;
+    }
+    let expected = target.readback()?.readback()?;
+    let settings = RenderSettings {
+        max_error_pixels: 0.5,
+        ..Default::default()
+    };
+    let stats = scene
+        .render(&mut renderer, &target, [128, 128], view, light, settings)?
+        .wait()?;
+    assert_eq!(
+        (stats.culled, stats.simplified, stats.triangles),
+        (2, 1, 10)
+    );
+    let actual = target.readback()?.readback()?;
+    assert_eq!(expected.pixels, actual.pixels);
+    assert_ne!(actual.pixels[64 * 128], 0);
+    assert_ne!(actual.pixels[64 * 128 + 127], 0);
+    let stamp = scene.revision();
+    let invalid = SceneInstance {
+        geometry: &chain,
+        material: Material::new(&sky),
+        model: Mat4::ZERO,
+    };
+    assert!(scene.set(0, invalid).is_err());
+    assert_eq!(scene.revision(), stamp);
+    assert!(scene.remove(0));
+    assert!(!scene.remove(0));
+    assert!(scene.revision() > stamp);
+    scene
+        .render(&mut renderer, &target, [128, 128], view, light, settings)?
+        .wait()?;
+    assert_eq!(target.readback()?.readback()?.pixels[64 * 128 + 64], 0);
+    let model = Mat4::from_scale(Vec3::new(-0.3, 0.8, 1.));
+    scene.set(1, SceneInstance { model, ..invalid })?;
+    scene
+        .render(&mut renderer, &target, [128, 128], view, light, settings)?
+        .wait()?;
+    assert_ne!(target.readback()?.readback()?.pixels[64 * 128 + 64], 0);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn adjacent_instances_share_geometry_without_reusing_the_wrong_texture_or_transform() -> TestResult
+{
+    let ctx = graphics::context()?;
+    let a = mesh(&ctx, true)?;
+    let b = mesh(&ctx, false)?;
+    let target = ctx.create_texture(192, 64)?;
+    let first = white(&ctx)?;
+    let second = white(&ctx)?;
+    let mut ui = NativeRenderer::with_context(&ctx, 1, 1)?;
+    ui.set_clear_color(peniko::Color::from_rgb8(0, 0, 255));
+    ui.render_to_texture(&Canvas::new(1, 1, 1.), &second)?
+        .wait()?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let colors = [
+        [1., 0., 0., 1.],
+        [0., 1., 0., 1.],
+        [1.; 4],
+        [1.; 4],
+        [1.; 4],
+    ];
+    let draws = std::array::from_fn::<_, 5, _>(|i| Instance {
+        mesh: if i == 3 { &b } else { &a },
+        albedo: if i == 2 || i == 3 { &second } else { &first },
+        model: Mat4::from_translation(Vec3::new((i as f32 - 2.) * 2., 0., 0.))
+            * Mat4::from_scale(Vec3::splat(0.6)),
+        tint: colors[i],
+    });
+    renderer
+        .render(&target, [192, 64], View::default(), &draws)?
+        .ok_or("paused")?
+        .wait()?;
+    let result = target.readback()?.readback()?;
+    for (x, rgb) in [
+        (22, [255, 0, 0]),
+        (59, [0, 255, 0]),
+        (96, [0, 0, 255]),
+        (133, [0, 0, 255]),
+        (170, [255, 255, 255]),
+    ] {
+        assert_eq!(result.pixels[32 * 192 + x].to_le_bytes()[..3], rgb);
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn active_surface_budget_is_enforced_per_view_and_never_hides_an_offscreen_caster() -> TestResult {
+    let ctx = graphics::context()?;
+    let sky = white(&ctx)?;
+    let full = mesh(&ctx, true)?;
+    let geometry = LodChain::new(&full);
+    let mut scene = Scene3D::new(&ctx);
+    for (id, model) in [
+        (1, Mat4::IDENTITY),
+        (
+            2,
+            Mat4::from_translation(Vec3::new(2., 0., 1.)) * Mat4::from_scale(Vec3::splat(0.35)),
+        ),
+    ] {
+        scene.set(
+            id,
+            SceneInstance {
+                geometry: &geometry,
+                model,
+                material: Material::new(&sky),
+            },
+        )?;
+    }
+    let view = View {
+        light: Vec3::new(2., 0., 1.),
+        ..Default::default()
+    };
+    let light = Lighting {
+        environment_scale: 0.,
+        shadow: Some(ShadowMap {
+            center: Vec3::ZERO,
+            radius: 3.,
+            bias: 0.001,
+        }),
+        ..Lighting::new(&sky)
+    };
+    let mut a = Renderer3D::new(&ctx);
+    let mut b = Renderer3D::new(&ctx);
+    let first = ctx.create_texture(129, 129)?;
+    let second = ctx.create_texture(65, 65)?;
+    assert!(attachment_bytes([u32::MAX; 2], true).is_err());
+    assert_eq!(attachment_bytes([0, u32::MAX], true)?, 0);
+    let normal = RenderSettings::default();
+    let mut budget = normal;
+    budget.surface_budget = Some(0);
+    assert!(
+        scene
+            .render(&mut a, &first, [129, 129], view, light, budget)
+            .is_err()
+    );
+    let paused = scene.render(&mut a, &first, [0, 129], view, light, budget)?;
+    assert!(paused.submissions.is_empty());
+    let frame = scene.render(&mut a, &first, [129, 129], view, light, normal)?;
+    assert_eq!(frame.stats.culled, 0);
+    assert!(frame.stats.shadows);
+    assert_eq!(frame.stats.surface_bytes, attachment_bytes([129; 2], true)?);
+    budget.surface_budget = Some(frame.stats.surface_bytes - 1);
+    assert!(
+        scene
+            .render(&mut a, &first, [129, 129], view, light, budget)
+            .is_err()
+    );
+    let other = scene.render(&mut b, &second, [65, 65], view, light, budget)?;
+    assert!(other.stats.shadows);
+    frame.wait()?;
+    other.wait()?;
+    assert_eq!(
+        first.readback()?.readback()?.pixels[64 * 129 + 64].to_le_bytes(),
+        [0, 0, 0, 255]
+    );
+    budget.allow_shadow_fallback = true;
+    let stats = scene
+        .render(&mut a, &first, [129, 129], view, light, budget)?
+        .wait()?;
+    assert!(!stats.shadows);
+    assert_eq!(stats.culled, 1);
+    assert!(first.readback()?.readback()?.pixels[64 * 129 + 64].to_le_bytes()[0] > 50);
+    assert_eq!(
+        second.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes(),
+        [0, 0, 0, 255]
+    );
+    ctx.check_validation()?;
+    Ok(())
+}

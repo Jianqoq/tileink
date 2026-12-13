@@ -1,0 +1,269 @@
+//! GPU-independent surface parameters. Colors and scalar factors are linear.
+//! Only color slots are decoded from sRGB, before filtering.
+use super::{AddressMode, NativeError, invalid};
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(u8)]
+pub enum Minification {
+    Nearest,
+    Linear,
+    NearestMipNearest,
+    LinearMipNearest,
+    NearestMipLinear,
+    #[default]
+    LinearMipLinear,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Map {
+    pub image: usize,
+    pub uv: u8,
+    pub address: [AddressMode; 2],
+    pub nearest: bool,
+    pub minification: Minification,
+    pub offset: [f32; 2],
+    pub scale: [f32; 2],
+    pub rotation: f32,
+}
+
+#[repr(usize)]
+#[derive(Clone, Copy, Debug)]
+pub enum Slot {
+    Base,
+    Surface,
+    Normal,
+    Occlusion,
+    Emissive,
+    Specular,
+    SpecularColor,
+    Coat,
+    CoatRoughness,
+    CoatNormal,
+    SheenColor,
+    SheenRoughness,
+    Anisotropy,
+    Iridescence,
+    FilmThickness,
+    Transmission,
+    Thickness,
+    Retroreflection,
+    DiffuseTransmission,
+    DiffuseTransmissionColor,
+}
+const SLOTS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workflow {
+    MetallicRoughness,
+    SpecularGlossiness,
+    Unlit,
+}
+
+#[derive(Clone, Debug)]
+pub struct Material {
+    pub color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub cutoff: Option<f32>,
+    pub blend: bool,
+    pub double_sided: bool,
+    pub workflow: Workflow,
+    pub normal_scale: f32,
+    pub occlusion: f32,
+    pub emissive: [f32; 3],
+    pub emissive_strength: f32,
+    pub ior: f32,
+    pub specular: f32,
+    pub specular_color: [f32; 3],
+    pub clearcoat: f32,
+    pub coat_roughness: f32,
+    pub coat_normal_scale: f32,
+    pub sheen: [f32; 3],
+    pub sheen_roughness: f32,
+    pub anisotropy: f32,
+    pub rotation: f32,
+    pub iridescence: f32,
+    pub film_ior: f32,
+    pub film_nm: [f32; 2],
+    pub transmission: f32,
+    pub thickness: f32,
+    pub attenuation_color: [f32; 3],
+    pub attenuation_distance: f32,
+    pub dispersion: f32,
+    pub retroreflection: f32,
+    pub diffuse_transmission: f32,
+    pub diffuse_color: [f32; 3],
+    pub scatter_color: [f32; 3],
+    pub scatter_distance: f32,
+    pub maps: [Option<Map>; SLOTS],
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            color: [1.; 4],
+            metallic: 1.,
+            roughness: 1.,
+            cutoff: None,
+            blend: false,
+            double_sided: false,
+            workflow: Workflow::MetallicRoughness,
+            normal_scale: 1.,
+            occlusion: 1.,
+            emissive: [0.; 3],
+            emissive_strength: 1.,
+            ior: 1.5,
+            specular: 1.,
+            specular_color: [1.; 3],
+            clearcoat: 0.,
+            coat_roughness: 0.,
+            coat_normal_scale: 1.,
+            sheen: [0.; 3],
+            sheen_roughness: 0.,
+            anisotropy: 0.,
+            rotation: 0.,
+            iridescence: 0.,
+            film_ior: 1.3,
+            film_nm: [100., 400.],
+            transmission: 0.,
+            thickness: 0.,
+            attenuation_color: [1.; 3],
+            attenuation_distance: f32::INFINITY,
+            dispersion: 0.,
+            retroreflection: 0.,
+            diffuse_transmission: 0.,
+            diffuse_color: [1.; 3],
+            scatter_color: [0.; 3],
+            scatter_distance: f32::INFINITY,
+            maps: [None; SLOTS],
+        }
+    }
+}
+
+pub(super) const WIDTH: usize = 16 + 4 * SLOTS;
+pub(super) type Row = [[f32; 4]; WIDTH];
+
+impl Material {
+    /// # Errors
+    /// Rejects invalid scalar domains before submitting a model to the GPU.
+    pub fn validate(&self) -> Result<(), NativeError> {
+        let unit = [
+            self.metallic,
+            self.roughness,
+            self.occlusion,
+            self.specular,
+            self.clearcoat,
+            self.coat_roughness,
+            self.sheen_roughness,
+            self.anisotropy,
+            self.iridescence,
+            self.transmission,
+            self.retroreflection,
+            self.diffuse_transmission,
+        ];
+        if !unit
+            .iter()
+            .chain(&self.color)
+            .chain(&self.emissive)
+            .chain(&self.sheen)
+            .chain(&self.attenuation_color)
+            .chain(&self.scatter_color)
+            .chain(&self.diffuse_color)
+            .all(|v| (0.0..=1.).contains(v))
+            || ![
+                self.emissive_strength,
+                self.thickness,
+                self.dispersion,
+                self.film_nm[0],
+                self.film_nm[1],
+                self.cutoff.unwrap_or(0.),
+            ]
+            .iter()
+            .chain(&self.specular_color)
+            .all(|x| x.is_finite() && *x >= 0.)
+            || self.film_nm[0] > self.film_nm[1]
+            || self.film_ior < 1.
+            || (self.ior != 0. && self.ior < 1.)
+            || !(self.attenuation_distance > 0. && self.scatter_distance > 0.)
+            || ![
+                self.normal_scale,
+                self.coat_normal_scale,
+                self.rotation,
+                self.ior,
+                self.film_ior,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+            || (self.blend && self.cutoff.is_some())
+            || self.maps.iter().flatten().any(|m| {
+                m.uv >= 4
+                    || !m.rotation.is_finite()
+                    || !m.scale.iter().chain(&m.offset).all(|v| v.is_finite())
+            })
+        {
+            return Err(invalid("invalid surface material or texture transform"));
+        }
+        Ok(())
+    }
+    pub(super) fn encode(&self, atlas: &super::Atlas) -> Result<Row, NativeError> {
+        self.validate()?;
+        let mut row = [[0.; 4]; WIDTH];
+        let flags = u8::from(self.double_sided)
+            + 2 * u8::from(self.workflow == Workflow::Unlit)
+            + 4 * u8::from(self.blend)
+            + 8 * u8::from(self.workflow == Workflow::SpecularGlossiness);
+        let color = |[r, g, b]: [f32; 3], w| [r, g, b, w];
+        row[0] = self.color;
+        row[1] = [
+            self.metallic,
+            self.roughness,
+            self.cutoff.unwrap_or(-1.),
+            f32::from(flags),
+        ];
+        row[2] = color(self.emissive, self.emissive_strength);
+        row[3] = [self.normal_scale, self.occlusion, self.ior, self.dispersion];
+        row[4] = color(self.specular_color, self.specular);
+        row[5] = [
+            self.clearcoat,
+            self.coat_roughness,
+            self.coat_normal_scale,
+            self.retroreflection,
+        ];
+        row[6] = color(self.sheen, self.sheen_roughness);
+        row[7] = [
+            self.iridescence,
+            self.film_ior,
+            self.film_nm[0],
+            self.film_nm[1],
+        ];
+        row[8] = [
+            self.anisotropy,
+            self.rotation,
+            self.transmission,
+            self.thickness,
+        ];
+        row[9] = color(self.attenuation_color, self.attenuation_distance.recip());
+        row[10] = color(self.diffuse_color, self.diffuse_transmission);
+        row[11] = color(self.scatter_color, self.scatter_distance.recip());
+        for (slot, map) in self.maps.iter().enumerate() {
+            let Some(m) = map else { continue };
+            let image = atlas
+                .rects
+                .get(m.image)
+                .ok_or_else(|| invalid("surface image outside atlas"))?;
+            let at = 16 + slot * 4;
+            row[at] = image.base.map(|v| v as f32);
+            row[at + 3] = image.mips.map(|v| v as f32);
+            let [u, v] = m.address.map(|a| a as u8);
+            let (s, c) = m.rotation.sin_cos();
+            row[at + 1] = [m.offset[0], m.offset[1], c, s];
+            row[at + 2] = [
+                m.scale[0],
+                m.scale[1],
+                m.uv.into(),
+                f32::from(u + 3 * v + 9 * u8::from(m.nearest) + 18 * (m.minification as u8)),
+            ];
+        }
+        Ok(row)
+    }
+}

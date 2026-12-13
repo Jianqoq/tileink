@@ -16,6 +16,22 @@ pub struct NativeTexture {
 }
 
 impl NativeTexture {
+    /// Upload a complete premultiplied sRGB material or image without a Canvas.
+    ///
+    /// Supply tightly packed RGBA8 rows, top row first. Submit once for a
+    /// static asset. Accepted writes also invalidate tracked Canvas inputs.
+    /// # Errors
+    /// Rejects incompatible textures, incorrect byte counts and submission failures.
+    #[cfg(tileink_native_runtime)]
+    pub fn upload_rgba8(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<super::NativeSubmission, super::NativeError> {
+        let batch = super::runtime::compute::ComputeBatch::with_texture_upload(self, bytes)
+            .map_err(super::NativeError::Recording)?;
+        self.context.submit_compute(&batch)
+    }
+
     /// Submit an explicit GPU readback copy. The returned receipt waits/maps only
     /// when its `readback` method is called; normal rendering does not read pixels.
     ///

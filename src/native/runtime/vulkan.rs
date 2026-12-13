@@ -2,8 +2,10 @@ mod compute;
 pub(super) mod compute_memory;
 mod compute_pipeline;
 mod context;
+pub(super) mod graphics;
 mod limits;
 mod staging;
+pub(super) mod timing;
 mod upload;
 mod validation;
 use super::submissions::{Pending, Ticket};
@@ -13,13 +15,14 @@ use ash::{Entry, vk};
 use std::collections::BTreeMap;
 
 pub struct Vulkan {
+    graphics: GraphicsSupport,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
     entry: Entry,
     debug: ash::ext::debug_utils::Instance,
     messenger: vk::DebugUtilsMessengerEXT,
     messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     instance: ash::Instance,
-    #[cfg(test)]
+    memory_budget: std::cell::OnceCell<bool>,
     physical: vk::PhysicalDevice,
     device: ash::Device,
     memory: vk::PhysicalDeviceMemoryProperties,
@@ -35,6 +38,11 @@ pub struct Vulkan {
     families: Vec<vk::QueueFamilyProperties>,
     #[cfg(test)]
     injected_submit_error: Option<vk::Result>,
+}
+
+enum GraphicsSupport {
+    Forward,
+    Unavailable,
 }
 
 impl Vulkan {

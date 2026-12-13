@@ -9,13 +9,34 @@ use std::rc::{Rc, Weak};
 pub(crate) enum ImageSource {
     Raster(Rc<Image>),
     Vector(Rc<Canvas>),
+    // Only the dimensions participate in placement. Native ownership and
+    // content changes live in the renderer, never in recorded canvases.
+    Texture((u32, u32)),
+    #[cfg(tileink_native_runtime)]
+    Viewport(Rc<ViewportFrame>),
 }
 
+#[cfg(tileink_native_runtime)]
+pub(crate) struct ViewportFrame {
+    pub size: (u32, u32),
+    pub render: Box<ViewportPainter>,
+}
+#[cfg(tileink_native_runtime)]
+type ViewportPainter =
+    dyn Fn(&crate::NativeContext) -> Result<crate::NativeTexture, crate::NativeError>;
+
 impl ImageSource {
+    pub(super) const fn direct(&self) -> bool {
+        !matches!(self, Self::Raster(_) | Self::Vector(_))
+    }
+
     pub(crate) fn size(&self) -> (u32, u32) {
         match self {
             Self::Raster(image) => (image.width, image.height),
             Self::Vector(canvas) => canvas.physical_size(),
+            Self::Texture(size) => *size,
+            #[cfg(tileink_native_runtime)]
+            Self::Viewport(frame) => frame.size,
         }
     }
 
@@ -29,7 +50,7 @@ impl ImageSource {
     pub(crate) fn raster(&self) -> Option<&Image> {
         match self {
             Self::Raster(image) => Some(image),
-            Self::Vector(_) => None,
+            _ => None,
         }
     }
 
@@ -37,6 +58,9 @@ impl ImageSource {
         match self {
             Self::Raster(image) => (0, Rc::as_ptr(image) as usize as u64),
             Self::Vector(canvas) => (1, Rc::as_ptr(canvas) as usize as u64),
+            Self::Texture(_) => (2, 0),
+            #[cfg(tileink_native_runtime)]
+            Self::Viewport(frame) => (3, Rc::as_ptr(frame) as usize as u64),
         }
     }
 
@@ -47,6 +71,11 @@ impl ImageSource {
             },
             Self::Vector(canvas) => ImageIdentityGuard::Vector {
                 _owner: Rc::downgrade(canvas),
+            },
+            Self::Texture(_) => ImageIdentityGuard::Texture,
+            #[cfg(tileink_native_runtime)]
+            Self::Viewport(frame) => ImageIdentityGuard::Viewport {
+                _owner: Rc::downgrade(frame),
             },
         }
     }
@@ -80,6 +109,15 @@ impl From<Rc<Canvas>> for ImageSource {
 /// Weak references also prevent a caller's `Rc::make_mut` from editing a cached identity.
 #[derive(Clone)]
 pub(super) enum ImageIdentityGuard {
-    Raster { _owner: Weak<Image> },
-    Vector { _owner: Weak<Canvas> },
+    #[cfg(tileink_native_runtime)]
+    Viewport {
+        _owner: Weak<ViewportFrame>,
+    },
+    Texture,
+    Raster {
+        _owner: Weak<Image>,
+    },
+    Vector {
+        _owner: Weak<Canvas>,
+    },
 }

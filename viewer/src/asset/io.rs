@@ -1,0 +1,111 @@
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use std::{io::Cursor, path::Path};
+
+const MAX_FILE: u64 = 512 * 1024 * 1024;
+pub fn read(path: &Path) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    ensure!(file.metadata()?.len() <= MAX_FILE, "asset exceeds 512 MiB");
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_FILE, "asset exceeds 512 MiB");
+    Ok(bytes)
+}
+
+// Resolve local resources relative to the selected model. Decode paths before
+// canonicalizing to cover traversal via escaped separators or symlinks.
+pub fn uri(dir: &Path, uri: &str) -> Result<Vec<u8>> {
+    if let Some(payload) = uri.strip_prefix("data:") {
+        let (mime, data) = payload.split_once(',').context("invalid data URI")?;
+        let decoded = percent_encoding::percent_decode_str(data).collect::<Vec<_>>();
+        return if mime.ends_with(";base64") {
+            Ok(STANDARD.decode(decoded)?)
+        } else {
+            Ok(decoded)
+        };
+    }
+    let local = percent_encoding::percent_decode_str(uri).decode_utf8()?;
+    ensure!(
+        !local.starts_with(['/', '\\']) && !local.contains([':', '\\']),
+        "expected relative asset URI"
+    );
+    let path = dir
+        .join(local.as_ref())
+        .canonicalize()
+        .context("missing asset resource")?;
+    ensure!(path.starts_with(dir), "asset escapes the model directory");
+    read(&path)
+}
+pub fn image(bytes: &[u8]) -> Result<RgbaImage> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    ensure!(
+        matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)),
+        "expected PNG or JPEG"
+    );
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    Ok(reader.decode()?.into_rgba8())
+}
+pub fn buffers(g: &gltf::Gltf, dir: &Path) -> Result<Vec<Vec<u8>>> {
+    use gltf::buffer::Source;
+    let buffers = g
+        .buffers()
+        .map(|b| {
+            let bytes = match b.source() {
+                Source::Bin => g.blob.as_ref().context("missing GLB BIN chunk")?.clone(),
+                Source::Uri(u) => uri(dir, u)?,
+            };
+            ensure!(bytes.len() >= b.length(), "short buffer {}", b.index());
+            Ok(bytes)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for view in g.views() {
+        ensure!(
+            view.offset()
+                .checked_add(view.length())
+                .is_some_and(|end| end <= view.buffer().length()),
+            "buffer view out of bounds"
+        );
+    }
+    // Validate byte ranges before handing them to gltf's slice-based readers.
+    for a in g.accessors() {
+        ensure!(
+            a.count() > 0 && a.count() <= 16_777_216,
+            "invalid accessor count"
+        );
+        if let Some(view) = a.view() {
+            let stride = view.stride().unwrap_or(a.size());
+            let end = (a.count() - 1)
+                .checked_mul(stride)
+                .and_then(|v| v.checked_add(a.size()))
+                .and_then(|v| v.checked_add(a.offset()));
+            ensure!(
+                stride >= a.size() && end.is_some_and(|v| v <= view.length()),
+                "accessor outside buffer view"
+            );
+        }
+        if let Some(s) = a.sparse() {
+            let indices = s.indices();
+            let values = s.values();
+            ensure!(
+                s.count() > 0
+                    && s.count() <= a.count()
+                    && indices
+                        .offset()
+                        .checked_add(s.count() * indices.index_type().size())
+                        .is_some_and(|v| v <= indices.view().length())
+                    && values
+                        .offset()
+                        .checked_add(s.count() * a.size())
+                        .is_some_and(|v| v <= values.view().length()),
+                "invalid sparse accessor"
+            );
+        }
+    }
+    Ok(buffers)
+}

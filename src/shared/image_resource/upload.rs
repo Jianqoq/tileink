@@ -133,6 +133,7 @@ pub(crate) struct GpuImageResourceAtlasPageUpload {
 
 #[derive(Clone)]
 pub(crate) struct GpuImageResourceTextureUpload {
+    pub(crate) input: Option<ImageResourceId>,
     pub(crate) index: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -198,9 +199,18 @@ impl<'a> ImageResourceUploadBuilder<'a> {
     ) -> Self {
         let max_atlas_dimension = max_atlas_dimension.max(1);
         let texture_table_len = texture_table_len.min(MAX_IMAGE_RESOURCE_TEXTURES as u32) as usize;
-        let mut texture_entry_indices = Vec::new();
+        // Direct inputs have no CPU pixels to fall back to. Reserve their
+        // slots before assigning optional large-raster placements.
+        let mut texture_entry_indices: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| entry.image.direct().then_some(i))
+            .collect();
         let mut atlas_entry_indices = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
+            if entry.image.direct() {
+                continue;
+            }
             if texture_entry_indices.len() < texture_table_len
                 && should_use_texture_table(entry.image, max_atlas_dimension)
             {
@@ -317,6 +327,7 @@ impl<'a> ImageResourceUploadBuilder<'a> {
                 }),
             );
             textures.push(GpuImageResourceTextureUpload {
+                input: entry.image.direct().then_some(entry.id),
                 index: texture_index as u32,
                 width: entry.image.width(),
                 height: entry.image.height(),

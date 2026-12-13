@@ -41,8 +41,9 @@ impl NativeContext {
     /// the queue reaches Tileink. Host accesses must be GPU-synchronized with this
     /// queue. Ordinary calls start in the previous tracked state and restore
     /// `final_state`; an explicit `TargetUse` overrides both per-use states.
-    /// Set `initialized` only when every pixel has defined contents; reimport after
-    /// host writes to establish a new retained-content identity.
+    /// Set `initialized` only when every pixel has defined contents. After host
+    /// writes, reimport for output history. For a Canvas-only input, the host can
+    /// restore the tracked state and publish a new `TextureContent::External`.
     ///
     /// # Errors
     /// Returns an error for a foreign device, unsupported texture descriptor/state, or a failed native resource query.

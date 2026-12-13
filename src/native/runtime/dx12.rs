@@ -2,9 +2,11 @@ mod buffer_cache;
 mod context;
 mod creation;
 mod debug;
+pub(super) mod graphics;
 mod retirement;
 mod staging;
 mod storage;
+pub(super) mod timing;
 mod validation;
 use super::submissions::{Pending, Ticket};
 pub(super) use debug::enable_validation;
@@ -26,6 +28,8 @@ use windows::{
 // aggregate, so adding a fence/resource cannot silently omit it from quarantine.
 #[derive(Clone)]
 struct GpuOwners {
+    memory_adapter: Option<IDXGIAdapter3>,
+    frequency: u64,
     device: ID3D12Device,
     messages: Validation,
     queue: ID3D12CommandQueue,

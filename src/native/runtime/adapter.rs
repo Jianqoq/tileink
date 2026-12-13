@@ -19,6 +19,7 @@ pub struct Adapter(Rc<RefCell<Device>>);
 
 #[derive(Clone)]
 pub struct Receipt {
+    pub(crate) timer: Option<Rc<super::Timer>>,
     owner: Adapter,
     ticket: Ticket,
 }
@@ -28,6 +29,9 @@ impl std::fmt::Debug for Receipt {
     }
 }
 impl Receipt {
+    pub(crate) fn belongs_to(&self, adapter: &Adapter) -> bool {
+        self.owner.same_device(adapter)
+    }
     pub fn is_complete(&self) -> Result<bool> {
         match &mut *self.owner.0.borrow_mut() {
             #[cfg(feature = "dx12")]
@@ -56,6 +60,94 @@ enum Device {
 }
 
 impl Adapter {
+    #[cfg_attr(
+        feature = "metal",
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "Metal exposes these counters directly. DXGI and Vulkan can lack the optional query."
+        )
+    )]
+    pub(crate) fn memory_usage(&self) -> Option<crate::NativeMemory> {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.memory_usage(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.memory_usage(),
+            #[cfg(feature = "metal")]
+            Device::Metal(d) => {
+                use objc2_metal::MTLDevice;
+                Some(crate::NativeMemory {
+                    used_bytes: d.device.currentAllocatedSize() as u64,
+                    budget_bytes: d.device.recommendedMaxWorkingSetSize(),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn features(&self) -> (bool, bool) {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => (true, d.timestamps_supported()),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => (d.graphics_supported(), d.timestamps_supported()),
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => (true, true),
+        }
+    }
+    #[cfg_attr(
+        feature = "metal",
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "Metal uses command timing directly. Other adapters allocate fallible query resources."
+        )
+    )]
+    pub(crate) fn timer(&self) -> Result<super::Timer> {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.timer(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.timer(),
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => Ok(super::Timer::default()),
+        }
+    }
+    pub(crate) fn upload_geometry(
+        &self,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<super::graphics::Geometry> {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.upload_geometry(vertices, indices),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.upload_geometry(vertices, indices),
+            #[cfg(feature = "metal")]
+            Device::Metal(device) => device.upload_geometry(vertices, indices),
+        }
+    }
+    pub(crate) fn supports_samples(&self, samples: u32) -> bool {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.supports_samples(samples),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.supports_samples(samples),
+            #[cfg(feature = "metal")]
+            Device::Metal(d) => d.supports_samples(samples),
+        }
+    }
+    pub(crate) fn graphics_surface(
+        &self,
+        key: super::graphics::SurfaceKey,
+    ) -> Result<super::graphics::Surface> {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.graphics_surface(key),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.graphics_surface(key),
+            #[cfg(feature = "metal")]
+            Device::Metal(device) => device.graphics_surface(key),
+        }
+    }
     #[cfg(feature = "dx12")]
     pub fn import_dx12_texture(
         &self,
@@ -190,6 +282,7 @@ impl Adapter {
             .map(|ticket| {
                 batch.confirm_submission();
                 Receipt {
+                    timer: batch.timer.get().cloned(),
                     owner: self.clone(),
                     ticket,
                 }

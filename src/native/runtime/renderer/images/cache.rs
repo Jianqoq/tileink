@@ -29,6 +29,7 @@ impl<'a> Images<'a> {
         upload: &'a GpuImageResourceUpload,
         cache: &mut Option<ImageCache>,
         signature: ImageResourceUploadSignature,
+        inputs: &crate::native::inputs::TextureInputs,
         render: impl FnMut(
             &mut ComputeBatch,
             &Rc<Canvas>,
@@ -64,11 +65,16 @@ impl<'a> Images<'a> {
             .as_ref()
             .expect("The matching image cache is installed before native texture imports");
         let atlas = batch.import_texture(&cached.atlas)?;
-        let textures = cached
+        let mut textures = cached
             .textures
             .iter()
             .map(|texture| batch.import_texture(texture))
             .collect::<Result<Vec<_>>>()?;
+        for slot in upload.textures() {
+            if let Some(key) = slot.input {
+                textures[slot.index as usize] = batch.import_texture(inputs.texture(key)?)?;
+            }
+        }
         let textures = SceneImages {
             atlas,
             table: batch.texture_table(&textures)?,
@@ -90,9 +96,14 @@ mod tests {
         let mut batch = ComputeBatch::new();
         let mut cache = None;
         assert!(
-            Images::record_cached(&mut batch, &upload, &mut cache, signature, |_, _| panic!(
-                "empty vector resources"
-            ),)
+            Images::record_cached(
+                &mut batch,
+                &upload,
+                &mut cache,
+                signature,
+                &crate::native::inputs::TextureInputs::default(),
+                |_, _| panic!("empty vector resources"),
+            )
             .is_err()
         );
         assert!(cache.is_none());

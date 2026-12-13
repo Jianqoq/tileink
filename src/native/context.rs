@@ -60,7 +60,32 @@ impl Error for NativeError {
 pub struct NativeContext {
     backend: NativeBackend,
     #[cfg(tileink_native_runtime)]
+    timing: bool,
+    #[cfg(tileink_native_runtime)]
     pub(super) adapter: super::runtime::adapter::Adapter,
+}
+
+/// A driver sample for the process on the current adapter.
+///
+/// DXGI and Vulkan
+/// report local heaps, Metal reports allocated resources and its recommended
+/// working set. Values include other users of the device within this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeMemory {
+    pub used_bytes: u64,
+    /// A changing driver estimate. Usage can exceed this value.
+    pub budget_bytes: u64,
+}
+
+/// Limits for the active queue and the RGBA8 rendering paths.
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCapabilities {
+    pub max_texture_dimension: u32,
+    pub max_array_layers: u32,
+    pub max_canvas_textures: u32,
+    pub max_dispatch_dimension: u32,
+    pub graphics_3d: bool,
+    pub gpu_timestamps: bool,
 }
 
 #[cfg_attr(
@@ -71,12 +96,61 @@ pub struct NativeContext {
     )
 )]
 impl NativeContext {
+    /// Whether persistent resources and submissions can be shared without
+    /// import. Two independent devices on one adapter are not interchangeable.
+    #[cfg(tileink_native_runtime)]
+    #[must_use]
+    pub fn shares_device(&self, other: &Self) -> bool {
+        self.adapter.same_device(&other.adapter)
+    }
+
+    #[cfg(tileink_native_runtime)]
+    #[must_use]
+    pub fn capabilities(&self) -> NativeCapabilities {
+        let limits = self.adapter.limits();
+        let (graphics_3d, gpu_timestamps) = self.adapter.features();
+        NativeCapabilities {
+            max_texture_dimension: limits.image_dimension,
+            max_array_layers: limits.atlas_pages,
+            max_canvas_textures: limits.texture_table_len,
+            max_dispatch_dimension: limits.dispatch_dimension,
+            graphics_3d,
+            gpu_timestamps,
+        }
+    }
+
+    /// Sample memory without waiting on the queue. Returns `None` if the driver
+    /// cannot report usage. Sample outside timed regions to avoid skewing CPU
+    /// results. Short-lived peaks between observations can be missed.
+    #[cfg(tileink_native_runtime)]
+    #[must_use]
+    pub fn memory_usage(&self) -> Option<NativeMemory> {
+        self.adapter.memory_usage()
+    }
+
+    /// Enable per-submission GPU timestamps for this handle and future clones.
+    /// # Errors
+    /// Returns an error when the selected queue cannot measure GPU time.
+    #[cfg(tileink_native_runtime)]
+    pub fn set_gpu_timing(&mut self, enabled: bool) -> Result<(), NativeError> {
+        if enabled && !self.capabilities().gpu_timestamps {
+            return Err(NativeError::Initialization(
+                "GPU timestamps unavailable".into(),
+            ));
+        }
+        self.timing = enabled;
+        Ok(())
+    }
     #[cfg(tileink_native_runtime)]
     pub(super) const fn from_adapter(
         backend: NativeBackend,
         adapter: super::runtime::adapter::Adapter,
     ) -> Self {
-        Self { backend, adapter }
+        Self {
+            backend,
+            adapter,
+            timing: false,
+        }
     }
 
     #[cfg(tileink_native_runtime)]
@@ -85,6 +159,13 @@ impl NativeContext {
         batch: &super::runtime::compute::ComputeBatch,
     ) -> Result<super::NativeSubmission, NativeError> {
         use crate::native::runtime::adapter::SubmitError;
+        if self.timing {
+            let timer = self.adapter.timer().map_err(NativeError::Recording)?;
+            batch
+                .timer
+                .set(std::rc::Rc::new(timer))
+                .map_err(|_| NativeError::Recording("timed batch already submitted".into()))?;
+        }
         self.adapter
             .submit_compute(batch)
             .map(|receipt| super::NativeSubmission::new(self.backend(), receipt))
@@ -202,7 +283,7 @@ impl NativeContext {
             let adapter = super::runtime::adapter::Adapter::with_options(backend, options)
                 .map_err(NativeError::Initialization)?;
             validate_texture_table_capacity(adapter.limits().texture_table_len)?;
-            Ok(Self { backend, adapter })
+            Ok(Self::from_adapter(backend, adapter))
         }
         #[cfg(not(tileink_native_runtime))]
         {

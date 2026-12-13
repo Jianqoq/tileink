@@ -31,6 +31,12 @@ impl DamageBuffer {
         }
     }
 
+    pub(super) fn clip_since(&mut self, start: usize, clip: Bounds) {
+        for bounds in &mut self.values[self.start + start..] {
+            *bounds = bounds.intersect(clip);
+        }
+    }
+
     pub(super) fn enter_scope(&mut self, seeds: &[Bounds]) -> DamageScope {
         let scope = DamageScope {
             parent_start: self.start,

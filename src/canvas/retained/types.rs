@@ -153,6 +153,7 @@ pub(crate) struct RetainedFrame {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RetainedDamage {
+    pub(crate) images: rustc_hash::FxHashSet<crate::ImageKey>,
     pub(crate) node_bounds: HashMap<RetainedNodeId, Bounds>,
     pub(crate) unattributed: Vec<Bounds>,
 }

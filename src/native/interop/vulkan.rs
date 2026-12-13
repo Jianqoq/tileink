@@ -56,8 +56,9 @@ impl NativeContext {
     /// host must synchronize access and transfer queue-family ownership to this
     /// context before ordinary rendering. Ordinary calls restore `final_layout`;
     /// an explicit `TargetUse` overrides incoming/outgoing scopes and queue ownership.
-    /// Set `initialized` only when every pixel has defined contents. Reimport
-    /// after host writes to establish a new retained-content identity.
+    /// Set `initialized` only when every pixel has defined contents. After host
+    /// writes, reimport for output history. For a Canvas-only input, the host can
+    /// restore layout and ownership and publish a new `TextureContent::External`.
     ///
     /// # Errors
     /// Returns an error for an incompatible context, invalid extent/layout, or failed native image-view creation.

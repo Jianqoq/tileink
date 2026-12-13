@@ -4,6 +4,29 @@ use super::{ComputeBatch, Resource, ResourceId};
 use crate::native::{NativeTexture, runtime::Result};
 
 impl ComputeBatch {
+    /// Seed a persistent material asset through the same row-padded staging
+    /// path as cached images. A full upload needs no prior initialization.
+    pub(in crate::native) fn with_texture_upload(
+        texture: &NativeTexture,
+        bytes: Vec<u8>,
+    ) -> Result<Self> {
+        if texture.array || texture.format != crate::ShaderTextureFormat::Rgba8Unorm {
+            return Err("asset upload requires a 2D RGBA8 texture".into());
+        }
+        let mut input = super::Texture::new(texture.size, 1, false, bytes.into())?;
+        input.persistent = Some(texture.clone());
+        let mut batch = Self::new();
+        batch.imports.insert(
+            texture.allocation_id(),
+            ResourceId {
+                owner: batch.owner,
+                index: 0,
+            },
+        );
+        batch.resources.push(Resource::Texture(input));
+        Ok(batch)
+    }
+
     /// Transfer a fully initialized image to the renderer's immutable image cache.
     /// Its source stage may write before this call; later commands may only read it.
     /// Windows uploads directly into a pooled lease, removing the duplicate atlas
@@ -33,6 +56,9 @@ impl ComputeBatch {
                 unreachable!("validated image resource")
             };
             input.persistent = Some(texture.clone());
+            // An atlas promoted in place already has a full staging upload.
+            // A later table binding must resolve to that exact resource.
+            self.imports.insert(texture.allocation_id(), source);
             Ok(texture)
         }
         #[cfg(feature = "metal")]

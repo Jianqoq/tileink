@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "tileink_viewer"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["dx12"]
+dx12 = ["tileink/dx12", "gfx_ui/dx12", "gfx_ui_shadcn/dx12"]
+vulkan = ["tileink/vulkan", "gfx_ui/vulkan", "gfx_ui_shadcn/vulkan"]
+metal = ["tileink/metal", "gfx_ui/metal", "gfx_ui_shadcn/metal"]
+
+[dependencies]
+tileink = { path = "..", default-features = false }
+gfx_ui = { git = "https://github.com/Jianqoq/renderer.git", rev = "bd68c421982c2ac558d03c039c7492e176870f4c", default-features = false }
+gfx_ui_shadcn = { path = "../../gfx_ui_shadcn", default-features = false }
+anyhow = "1"
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64 = "0.22"
+percent-encoding = "2"
+rfd = "0.17"
+glam = "0.33"
+meshopt = "0.6"
+bevy_mikktspace = "1.0"
+tobj = { version = "4", default-features = false }
+stl_io = "0.10"
+bytemuck = "1"
+
+serde_json = "1"
+
+# Use the renderer revision required by the local shadcn checkout, with one
+# Tileink device, texture and Canvas type shared across all three crates.
+[patch."https://github.com/Jianqoq/tileink.git"]
+tileink = { path = ".." }

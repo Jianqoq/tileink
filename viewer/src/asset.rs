@@ -1,0 +1,208 @@
+//! CPU-only static scene import. GPU allocations happen on the window's device
+//! only after the entire model validates, so a failed reload keeps the old scene.
+mod exchange;
+mod io;
+mod materials;
+mod mesh;
+mod tangents;
+use anyhow::{Context, Result, ensure};
+use glam::{Mat4, Vec3};
+use image::RgbaImage;
+use std::{ops::Range, path::Path};
+use tileink::scene3d::Vertex;
+pub use tileink::scene3d::pbr::{Attributes, Material};
+
+pub struct Model {
+    pub name: String,
+    pub nodes: Vec<Node>,
+    pub primitives: Vec<Primitive>,
+    pub materials: Vec<Material>,
+    pub material_names: Vec<String>,
+    pub variants: Vec<String>,
+    pub images: Vec<RgbaImage>,
+    pub warnings: Vec<String>,
+}
+pub struct Primitive {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub material: usize,
+    pub attributes: Vec<Attributes>,
+    /// COLOR_0 stays in the default vertex stream. Higher sets are opt-in.
+    pub colors: Vec<Vec<[f32; 4]>>,
+    pub variants: Vec<(usize, usize)>,
+}
+impl Primitive {
+    pub fn selected(&self, variant: Option<usize>) -> usize {
+        variant
+            .and_then(|id| self.variants.iter().find(|m| m.0 == id))
+            .map_or(self.material, |m| m.1)
+    }
+}
+#[derive(Clone)]
+pub struct Node {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub local: Mat4,
+    pub primitives: Range<usize>,
+}
+
+impl Model {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().canonicalize()?;
+        let root = path.parent().context("missing model directory")?;
+        let name = path
+            .file_name()
+            .context("missing model name")?
+            .to_string_lossy()
+            .into_owned();
+        Self::decode(name, &io::read(&path)?, root)
+    }
+    pub fn decode(name: String, bytes: &[u8], root: &Path) -> Result<Self> {
+        match Path::new(&name).extension().and_then(|e| e.to_str()) {
+            Some(e) if e.eq_ignore_ascii_case("obj") => return exchange::obj(name, bytes, root),
+            Some(e) if e.eq_ignore_ascii_case("stl") => return exchange::stl(name, bytes),
+            Some(e) if e.eq_ignore_ascii_case("fbx") => {
+                anyhow::bail!("FBX is not supported. Export as GLB first.")
+            }
+            _ => {}
+        }
+        let (g, json) = materials::document(bytes)?;
+        let scene = g
+            .default_scene()
+            .or_else(|| g.scenes().next())
+            .context("no glTF scene")?;
+        let buffers = io::buffers(&g, root)?;
+        let images = g
+            .images()
+            .map(|img| match img.source() {
+                gltf::image::Source::View { view, .. } => io::image(
+                    &buffers[view.buffer().index()][view.offset()..view.offset() + view.length()],
+                ),
+                gltf::image::Source::Uri { uri, .. } => io::image(&io::uri(root, uri)?),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut warnings = Vec::new();
+        if g.animations().next().is_some() {
+            warnings.push("Animations use the authored static pose".into());
+        }
+        let variants = materials::variants(&json)?;
+        let mut materials = Vec::new();
+        let mut material_names = Vec::new();
+        let textures = g.textures().collect::<Vec<_>>();
+        for m in g.materials() {
+            material_names.push(
+                m.name()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Material {}", m.index().unwrap_or_default() + 1)),
+            );
+            materials.push(materials::read(
+                &json["materials"][materials.len()],
+                &textures,
+            )?);
+        }
+        let fallback = materials.len();
+        materials.push(Material::default());
+        material_names.push("Default".to_owned());
+        let mut seen = vec![false; g.nodes().len()];
+        let mut stack = scene.nodes().map(|n| (None, n)).collect::<Vec<_>>();
+        stack.reverse();
+        let mut ranges = vec![None; g.meshes().len()];
+        let mut primitives = Vec::new();
+        let mut nodes = Vec::new();
+        while let Some((parent, node)) = stack.pop() {
+            ensure!(
+                !std::mem::replace(&mut seen[node.index()], true),
+                "cycle or duplicate node in scene"
+            );
+            ensure!(
+                node.skin().is_none(),
+                "skinned meshes require a skinning pass"
+            );
+            let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+            ensure!(
+                local.is_finite() && local.determinant() != 0.0,
+                "invalid transform"
+            );
+            let range = if let Some(mesh) = node.mesh() {
+                if ranges[mesh.index()].is_none() {
+                    let first = primitives.len();
+                    for p in mesh.primitives() {
+                        if p.morph_targets().next().is_some() {
+                            warnings.push("Morph targets use the base shape".into());
+                        }
+                        let raw = &json["meshes"][mesh.index()]["primitives"][p.index()];
+                        let mappings = materials::mappings(raw, variants.len(), fallback)?;
+                        primitives.push(mesh::read(p, &buffers, &materials, mappings)?);
+                    }
+                    ranges[mesh.index()] = Some(first..primitives.len());
+                }
+                ranges[mesh.index()].clone().context("mesh not loaded")?
+            } else {
+                0..0
+            };
+            let id = nodes.len();
+            let label = node
+                .name()
+                .or_else(|| node.mesh().and_then(|m| m.name()))
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Node {}", node.index() + 1));
+            nodes.push(Node {
+                name: label,
+                parent,
+                local,
+                primitives: range,
+            });
+            let start = stack.len();
+            stack.extend(node.children().map(|n| (Some(id), n)));
+            stack[start..].reverse();
+        }
+        ensure!(!primitives.is_empty(), "scene has no geometry");
+        warnings.sort();
+        warnings.dedup();
+        let model = Self {
+            name,
+            nodes,
+            primitives,
+            materials,
+            material_names,
+            variants,
+            images,
+            warnings,
+        };
+        ensure!(
+            model.bounds(&model.world(&[]), None).is_some(),
+            "model has no finite spatial extent"
+        );
+        Ok(model)
+    }
+    pub fn world(&self, edits: &[Mat4]) -> Vec<Mat4> {
+        let mut world = Vec::with_capacity(self.nodes.len());
+        for (i, n) in self.nodes.iter().enumerate() {
+            let parent = n.parent.map_or(Mat4::IDENTITY, |p| world[p]);
+            world.push(parent * n.local * edits.get(i).copied().unwrap_or(Mat4::IDENTITY));
+        }
+        world
+    }
+    pub fn bounds(&self, world: &[Mat4], selected: Option<usize>) -> Option<(Vec3, f32)> {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = -min;
+        let mut include = vec![false; self.nodes.len()];
+        for (i, n) in self.nodes.iter().enumerate() {
+            include[i] =
+                selected.is_none() || selected == Some(i) || n.parent.is_some_and(|p| include[p]);
+            if !include[i] {
+                continue;
+            }
+            for p in &self.primitives[n.primitives.clone()] {
+                for &v in &p.indices {
+                    let point =
+                        world[i].transform_point3(Vec3::from(p.vertices[v as usize].position));
+                    min = min.min(point);
+                    max = max.max(point);
+                }
+            }
+        }
+        let radius = (max - min).length() * 0.5;
+        (radius.is_finite() && radius > 0.).then_some(((min + max) * 0.5, radius))
+    }
+}

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
 pub struct Frame {
+    timer: Option<std::rc::Rc<super::timing::Timer>>,
+    graphics: Option<super::graphics::Lease>,
     pub synchronization: Option<crate::native::interop::dx12::TargetSynchronization>,
     pub list: ID3D12GraphicsCommandList,
     allocator: ID3D12CommandAllocator,
@@ -64,6 +66,8 @@ impl Frame {
             let super::command_cache::Commands { allocator, list } =
                 super::command_cache::Commands::acquire(device, commands)?;
             let mut frame = Self {
+                timer: batch.timer.get().cloned(),
+                graphics: None,
                 synchronization: synchronization.map(|(_, sync)| sync.clone()),
                 list,
                 allocator,
@@ -74,6 +78,9 @@ impl Frame {
                 pipelines: Vec::new(),
                 readbacks: Vec::new(),
             };
+            if let Some(timer) = &frame.timer {
+                timer.begin(&frame.list);
+            }
             let gpu = super::compute_resources::Resources::record(
                 device,
                 &frame.list,
@@ -177,6 +184,15 @@ impl Frame {
                     .Dispatch(pass.grid[0], pass.grid[1], pass.grid[2]);
             }
             frame.tables = Some(tables);
+            if let Some(pass) = &batch.graphics {
+                frame.graphics = Some(super::graphics::record(
+                    device,
+                    &frame.list,
+                    &gpu,
+                    &mut states,
+                    pass,
+                )?);
+            }
             for id in batch.outputs() {
                 let id = id.index();
                 let size = batch.resources()[id].byte_len();
@@ -252,6 +268,9 @@ impl Frame {
                 }
             }
             (frame.buffers, frame.uploads, frame.storage) = gpu.into_owners();
+            if let Some(timer) = &frame.timer {
+                timer.end(&frame.list);
+            }
             frame.list.Close()?;
 
             Ok(frame)

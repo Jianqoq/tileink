@@ -1,10 +1,10 @@
 # Tileink
 
-Tileink is a tile-based GPU-compute 2D renderer for Rust. It provides immediate `Canvas` recording and a transactional `RetainedScene`, with paths, text, images, gradients, layers, masks, filters, and SVG.
+Tileink is a tile-based GPU renderer for Rust. It provides immediate `Canvas` recording and a transactional `RetainedScene`, with paths, text, images, gradients, layers, masks, filters, and SVG. An optional indexed 3D viewport shares native textures with both 2D paths.
 
 ## Backends
 
-The default feature selects native DX12 on Windows. Select Vulkan on Windows or Linux, or Metal on macOS, with an exclusive feature build:
+Windows supports DX12 (default) and Vulkan. macOS uses Metal. Linux supports Vulkan shader compilation and shared-code checks. Native device execution currently requires Windows or macOS. Select one feature per build.
 
 ```sh
 cargo test --release -- --test-threads=1
@@ -39,6 +39,18 @@ At a fractional device scale, deriving a layout origin from the integer damage r
 can shift the origin to the previous logical pixel. The geometry query preserves fractional
 edges where the recorder retains them and runs only when requested.
 
+## Texture exchange and 3D
+
+Open the [interactive model viewer](viewer/README.md) with `cargo run --release --manifest-path viewer/Cargo.toml`. The independent application uses native gfx_ui and Shadcn controls. It accepts GLB, glTF, OBJ with MTL, and ASCII or binary STL. Its desktop and importer dependencies stay out of the renderer crate.
+
+Run `cargo run --release --example texture_producer` to sample a moving GPU input in two rounded rectangles. The [native rendering guide](docs/native/texture-exchange.md) covers content versions, synchronization, graph lifetimes and the viewport API.
+
+- `cargo run --release --example model_viewer` saves `target/model-viewer.png`. Add `-- --no-blur` for a sharp overlay or `-- --capture --frames 96` for an animated PNG.
+- `cargo run --release --example canvas_material` maps a retained instrument panel onto a rotating mesh.
+- `cargo run --release --example scene_scale` compares [3D detail levels and resource budgets](docs/native/scene-scale.md) without a Canvas. Append `-- --stress 16384` for the two-view endurance check.
+- `cargo run --release --example material_studio` renders [physical materials](docs/native/physical-lighting.md), environment reflections, directional shadows and exposure variations.
+- `cargo run --release --example frame_inspector -- --baseline --gpu` reports warm CPU and GPU timing separately.
+
 ## Development
 
 - `cargo fmt --all`
@@ -51,6 +63,7 @@ Development documentation:
 
 - [Clippy quality policy, exceptions, and complete audit reports](docs/development/clippy.md)
 - [Scene model and rendering pipeline](website/docs/intro.md)
+- [Native API compatibility and regression baselines](NATIVE_API_CONTRACT.md#compatibility-and-regression-baselines)
 - [DXC toolchain discovery](docs/native/toolchain-discovery.md)
 - [Shared native filter validation](docs/native/filter-tile-validation.md)
 - [Conservative clip dispatch and bounded retained selection](docs/native/clip-tile-selection.md)

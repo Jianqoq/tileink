@@ -109,6 +109,29 @@ pub fn generate() -> io::Result<()> {
         );
         let explicit = env::var_os("TILEINK_NATIVE_DXC_PATH").map(PathBuf::from);
         let compiler = Dxc::discover(&toolchain::resolve(explicit, &roots)?)?;
+        // Graphics entry points have vertex/pixel interfaces, so they must
+        // never go through the compute catalog or its reflection contract.
+        let read = |name: &str| {
+            println!("cargo:rerun-if-changed=src/shaders/{name}");
+            std::fs::read_to_string(root.join("src/shaders").join(name))
+        };
+        let pbr = read("surface.hlsl")?
+            .replace("/* LIGHTING */", &read("lighting.hlsli")?)
+            .replace("/* BRDF */", &read("surface_brdf.hlsli")?)
+            .replace("/* SURFACE */", &read("surface.hlsli")?);
+        for (prefix, source) in [("", read("viewport.hlsl")?), ("surface_", pbr)] {
+            for &target in &targets {
+                for (entry, profile) in [("vertex_main", "vs_6_0"), ("fragment_main", "ps_6_0")] {
+                    let mut flags = Dxc::flags(target, entry)?;
+                    flags[1] = profile.into();
+                    if target == "spirv" && entry == "vertex_main" {
+                        flags.push("-fvk-invert-y".into());
+                    }
+                    let bytes = compiler.compile(&source, &flags, &out.join("viewport"), target)?;
+                    write_changed(&out.join(format!("{prefix}{entry}.{target}")), &bytes)?;
+                }
+            }
+        }
         for path in compiler.identity["files"]
             .as_object()
             .ok_or_else(|| io::Error::other("missing DXC file identity"))?

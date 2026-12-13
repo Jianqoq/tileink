@@ -1,4 +1,5 @@
 /target
+/viewer/target
 __pycache__/
 /website/node_modules
 /website/build

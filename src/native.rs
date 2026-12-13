@@ -73,11 +73,21 @@ impl fmt::Display for BackendUnavailable {
 impl Error for BackendUnavailable {}
 
 mod context;
+#[cfg(tileink_native_runtime)]
+pub mod graph;
+#[cfg(tileink_native_runtime)]
+mod inputs;
+#[cfg(tileink_native_runtime)]
+pub use inputs::TextureContent;
 mod renderer;
+#[cfg(tileink_native_runtime)]
+pub mod scene3d;
 mod submission;
 mod target;
 mod texture;
-pub use context::{NativeContext, NativeContextOptions, NativeError};
+pub use context::{
+    NativeCapabilities, NativeContext, NativeContextOptions, NativeError, NativeMemory,
+};
 pub use renderer::NativeRenderer;
 pub use submission::{NativeImageSubmission, NativeSubmission};
 pub use target::NativeRenderTarget;

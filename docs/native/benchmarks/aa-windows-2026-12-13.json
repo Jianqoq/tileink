@@ -1,0 +1,350 @@
+{
+  "date": "2026-12-13",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "cpu": "AMD Ryzen 9 9950X3D",
+  "os": "Windows 11 Pro 10.0.26300",
+  "driver": "32.0.16.1088",
+  "water_bottle_sha256": "B337E526FD6A162013C2984AEEC163F5FBB4F717252724DFC3F3458BD51DF94B",
+  "runs": [
+    {
+      "adapter": "3f3e010000000000",
+      "backend": "Dx12",
+      "frames": 32,
+      "quality_frames": 16,
+      "reference_samples": 16,
+      "results": [
+        {
+          "attachment_bytes": 5120000,
+          "driver_used_bytes_max": 23928832,
+          "gpu_ms_p50": 0.299008,
+          "gpu_ms_p95": 0.30207999999999996,
+          "mode": "Off",
+          "static_rmse": 3.0747162677153033,
+          "temporal_residual_rmse": 3.9291302481642663,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 6144000,
+          "driver_used_bytes_max": 25174016,
+          "gpu_ms_p50": 0.306016,
+          "gpu_ms_p95": 0.311296,
+          "mode": "FXAA",
+          "static_rmse": 2.415442693031717,
+          "temporal_residual_rmse": 2.388075225931683,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 8253440,
+          "driver_used_bytes_max": 27803648,
+          "gpu_ms_p50": 0.316416,
+          "gpu_ms_p95": 0.319488,
+          "mode": "SMAA 1x · High",
+          "static_rmse": 2.0921128160680653,
+          "temporal_residual_rmse": 2.300599118472053,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 9216000,
+          "driver_used_bytes_max": 28860416,
+          "gpu_ms_p50": 0.335712,
+          "gpu_ms_p95": 0.340672,
+          "mode": "MSAA 2x",
+          "static_rmse": 2.2256381579135764,
+          "temporal_residual_rmse": 2.6009885418932974,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 13312000,
+          "driver_used_bytes_max": 33447936,
+          "gpu_ms_p50": 0.36751999999999996,
+          "gpu_ms_p95": 0.37785599999999997,
+          "mode": "MSAA 4x",
+          "static_rmse": 1.6341045276915045,
+          "temporal_residual_rmse": 1.7177724128585632,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 21504000,
+          "driver_used_bytes_max": 42622976,
+          "gpu_ms_p50": 0.393216,
+          "gpu_ms_p95": 0.408512,
+          "mode": "MSAA 8x",
+          "static_rmse": 1.493290127628733,
+          "temporal_residual_rmse": 1.4807895860165323,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 10240000,
+          "driver_used_bytes_max": 30314496,
+          "gpu_ms_p50": 0.382976,
+          "gpu_ms_p95": 0.388096,
+          "mode": "TAA",
+          "static_rmse": 1.8182714885447353,
+          "temporal_residual_rmse": 2.4174388666585913,
+          "timestamp_samples": 32
+        }
+      ],
+      "scene": "Fluted porcelain",
+      "size": [
+        640,
+        400
+      ],
+      "warmup": 8
+    },
+    {
+      "adapter": "3f3e010000000000",
+      "backend": "Vulkan",
+      "frames": 32,
+      "quality_frames": 16,
+      "reference_samples": 16,
+      "results": [
+        {
+          "attachment_bytes": 5120000,
+          "driver_used_bytes_max": 16625664,
+          "gpu_ms_p50": 0.323712,
+          "gpu_ms_p95": 0.329248,
+          "mode": "Off",
+          "static_rmse": 3.0755597921558495,
+          "temporal_residual_rmse": 3.930089349256793,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 6144000,
+          "driver_used_bytes_max": 17936384,
+          "gpu_ms_p50": 0.335424,
+          "gpu_ms_p95": 0.342656,
+          "mode": "FXAA",
+          "static_rmse": 2.416989360004659,
+          "temporal_residual_rmse": 2.388739709331252,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 8253440,
+          "driver_used_bytes_max": 21934080,
+          "gpu_ms_p50": 0.34912000000000004,
+          "gpu_ms_p95": 0.35548799999999997,
+          "mode": "SMAA 1x · High",
+          "static_rmse": 2.0782314747086,
+          "temporal_residual_rmse": 2.3005974420446105,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 9216000,
+          "driver_used_bytes_max": 23244800,
+          "gpu_ms_p50": 0.361952,
+          "gpu_ms_p95": 0.372128,
+          "mode": "MSAA 2x",
+          "static_rmse": 2.2264202077271333,
+          "temporal_residual_rmse": 2.601236446943512,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 13312000,
+          "driver_used_bytes_max": 27176960,
+          "gpu_ms_p50": 0.39664000000000005,
+          "gpu_ms_p95": 0.40384,
+          "mode": "MSAA 4x",
+          "static_rmse": 1.6352038164870633,
+          "temporal_residual_rmse": 1.7178674338712008,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 21504000,
+          "driver_used_bytes_max": 36352000,
+          "gpu_ms_p50": 0.421248,
+          "gpu_ms_p95": 0.434464,
+          "mode": "MSAA 8x",
+          "static_rmse": 1.4942498977096903,
+          "temporal_residual_rmse": 1.4811546750413649,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 10240000,
+          "driver_used_bytes_max": 24555520,
+          "gpu_ms_p50": 0.429344,
+          "gpu_ms_p95": 0.436768,
+          "mode": "TAA",
+          "static_rmse": 1.816785388648583,
+          "temporal_residual_rmse": 2.417503372658156,
+          "timestamp_samples": 32
+        }
+      ],
+      "scene": "Fluted porcelain",
+      "size": [
+        640,
+        400
+      ],
+      "warmup": 8
+    },
+    {
+      "adapter": "3f3e010000000000",
+      "backend": "Dx12",
+      "frames": 32,
+      "quality_frames": 16,
+      "reference_samples": 16,
+      "results": [
+        {
+          "attachment_bytes": 5120000,
+          "driver_used_bytes_max": 141238272,
+          "gpu_ms_p50": 0.702464,
+          "gpu_ms_p95": 0.735232,
+          "mode": "Off",
+          "static_rmse": 2.935268070384634,
+          "temporal_residual_rmse": 4.027807602441502,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 6144000,
+          "driver_used_bytes_max": 142483456,
+          "gpu_ms_p50": 0.709504,
+          "gpu_ms_p95": 0.761856,
+          "mode": "FXAA",
+          "static_rmse": 2.2334290638613936,
+          "temporal_residual_rmse": 2.7097932173605557,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 8253440,
+          "driver_used_bytes_max": 145113088,
+          "gpu_ms_p50": 0.7280639999999999,
+          "gpu_ms_p95": 0.789504,
+          "mode": "SMAA 1x · High",
+          "static_rmse": 1.7656823310658918,
+          "temporal_residual_rmse": 2.163679241843032,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 9216000,
+          "driver_used_bytes_max": 146169856,
+          "gpu_ms_p50": 0.819008,
+          "gpu_ms_p95": 0.87552,
+          "mode": "MSAA 2x",
+          "static_rmse": 1.8016800393953052,
+          "temporal_residual_rmse": 2.3537472703796,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 13312000,
+          "driver_used_bytes_max": 150757376,
+          "gpu_ms_p50": 0.8663040000000001,
+          "gpu_ms_p95": 0.909312,
+          "mode": "MSAA 4x",
+          "static_rmse": 1.0965472878949836,
+          "temporal_residual_rmse": 1.2019594328091512,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 21504000,
+          "driver_used_bytes_max": 159932416,
+          "gpu_ms_p50": 0.888448,
+          "gpu_ms_p95": 0.959488,
+          "mode": "MSAA 8x",
+          "static_rmse": 1.15342134466978,
+          "temporal_residual_rmse": 1.222712958054087,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 10240000,
+          "driver_used_bytes_max": 147623936,
+          "gpu_ms_p50": 0.8299839999999999,
+          "gpu_ms_p95": 0.900064,
+          "mode": "TAA",
+          "static_rmse": 1.0364462775419037,
+          "temporal_residual_rmse": 1.946062731903654,
+          "timestamp_samples": 32
+        }
+      ],
+      "scene": "WaterBottle.glb",
+      "size": [
+        640,
+        400
+      ],
+      "warmup": 8
+    },
+    {
+      "adapter": "3f3e010000000000",
+      "backend": "Vulkan",
+      "frames": 32,
+      "quality_frames": 16,
+      "reference_samples": 16,
+      "results": [
+        {
+          "attachment_bytes": 5120000,
+          "driver_used_bytes_max": 133935104,
+          "gpu_ms_p50": 0.7309760000000001,
+          "gpu_ms_p95": 0.7756799999999999,
+          "mode": "Off",
+          "static_rmse": 2.9354398241250954,
+          "temporal_residual_rmse": 4.0283829175690755,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 6144000,
+          "driver_used_bytes_max": 135245824,
+          "gpu_ms_p50": 0.7247039999999999,
+          "gpu_ms_p95": 0.7726719999999999,
+          "mode": "FXAA",
+          "static_rmse": 2.2325775283389255,
+          "temporal_residual_rmse": 2.709333187615148,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 8253440,
+          "driver_used_bytes_max": 139243520,
+          "gpu_ms_p50": 0.7566400000000001,
+          "gpu_ms_p95": 0.781408,
+          "mode": "SMAA 1x · High",
+          "static_rmse": 1.7645605068539398,
+          "temporal_residual_rmse": 2.163559427814437,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 9216000,
+          "driver_used_bytes_max": 140554240,
+          "gpu_ms_p50": 0.824032,
+          "gpu_ms_p95": 0.8731519999999999,
+          "mode": "MSAA 2x",
+          "static_rmse": 1.801683939457805,
+          "temporal_residual_rmse": 2.354335486412369,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 13312000,
+          "driver_used_bytes_max": 144486400,
+          "gpu_ms_p50": 0.840384,
+          "gpu_ms_p95": 0.906144,
+          "mode": "MSAA 4x",
+          "static_rmse": 1.0960700073715959,
+          "temporal_residual_rmse": 1.202065710580967,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 21504000,
+          "driver_used_bytes_max": 153661440,
+          "gpu_ms_p50": 0.8711679999999999,
+          "gpu_ms_p95": 0.9297920000000001,
+          "mode": "MSAA 8x",
+          "static_rmse": 1.1528744871536896,
+          "temporal_residual_rmse": 1.22217497911951,
+          "timestamp_samples": 32
+        },
+        {
+          "attachment_bytes": 10240000,
+          "driver_used_bytes_max": 141864960,
+          "gpu_ms_p50": 0.8206399999999999,
+          "gpu_ms_p95": 0.876512,
+          "mode": "TAA",
+          "static_rmse": 1.0369188192994583,
+          "temporal_residual_rmse": 1.9458783254819831,
+          "timestamp_samples": 32
+        }
+      ],
+      "scene": "WaterBottle.glb",
+      "size": [
+        640,
+        400
+      ],
+      "warmup": 8
+    }
+  ]
+}

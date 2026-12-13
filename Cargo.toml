@@ -6,7 +6,7 @@ members = []
 name = "tileink"
 version = "0.1.2"
 edition = "2024"
-description = "Tile-based GPU-compute 2D renderer with immediate and transactional retained scene APIs"
+description = "GPU renderer with immediate and retained 2D drawing, indexed 3D views and shared textures"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Jianqoq/tileink"
 readme = "README.md"
@@ -22,6 +22,8 @@ include = [
     "/src/shaders/**/*.hlsli",
     "/src/shaders/**/*.metal",
     "/src/shaders/**/*.json",
+    "/src/shaders/smaa/*.bin",
+    "/src/shaders/smaa/LICENSE.txt",
     "/build.rs",
     "/build/**/*.rs",
     "/Cargo.toml",
@@ -34,6 +36,7 @@ include = [
 ]
 
 [dependencies]
+glam = { version = "0.33", optional = true }
 serde_json = { version = "1", optional = true }
 sha2 = { version = "0.11.0", optional = true }
 peniko = "0.6.1"
@@ -70,6 +73,7 @@ sha2 = "0.11.0"
 [features]
 default = ["dx12"]
 dx12 = [
+    "dep:glam",
     "dep:serde_json",
     "dep:sha2",
     "windows/Win32_Graphics_Direct3D",
@@ -79,8 +83,8 @@ dx12 = [
     "windows/Win32_System_Threading",
     "windows/Win32_Security",
 ]
-vulkan = ["dep:serde_json", "dep:sha2", "dep:ash"]
-metal = ["dep:serde_json", "dep:sha2", "dep:objc2", "dep:objc2-metal", "dep:objc2-foundation", "dep:dispatch2", "dep:block2"]
+vulkan = ["dep:serde_json", "dep:sha2", "dep:ash", "dep:glam"]
+metal = ["dep:glam", "dep:serde_json", "dep:sha2", "dep:objc2", "dep:objc2-metal", "dep:objc2-foundation", "dep:dispatch2", "dep:block2"]
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

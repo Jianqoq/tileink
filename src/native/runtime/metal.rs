@@ -3,6 +3,7 @@
 //! render pass; geometry preparation and neighborhood filters use compute.
 mod completion;
 mod frame;
+pub(super) mod graphics;
 #[cfg(test)]
 mod lifecycle_tests;
 mod memory;

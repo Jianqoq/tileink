@@ -14,6 +14,27 @@ use crate::shared::{
 };
 
 impl RetainedDamage {
+    fn uses_image(&self, brush: &crate::Brush) -> bool {
+        matches!(brush,crate::Brush::Pattern(pattern) if pattern.image_key().is_some_and(|key|self.images.contains(&key)))
+    }
+
+    fn filter_uses_image(&self, filter: &crate::Filter) -> bool {
+        use crate::{Filter, FilterPrimitiveKind};
+        if self.images.is_empty() {
+            return false;
+        }
+        match filter {
+            Filter::Flood { brush } | Filter::DropShadow { brush, .. } => self.uses_image(brush),
+            Filter::Chain { filters, .. } => filters.iter().any(|f| self.filter_uses_image(f)),
+            Filter::Graph { primitives, .. } => primitives.iter().any(|p| match &p.kind {
+                FilterPrimitiveKind::Image { brush } => self.uses_image(brush),
+                FilterPrimitiveKind::Filter(f) => self.filter_uses_image(f),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
     pub(crate) fn add_node(&mut self, id: RetainedNodeId, bounds: Bounds) {
         if bounds.is_empty() {
             return;
@@ -123,6 +144,16 @@ impl Canvas {
             bounds: propagated,
             dirty_backdrops,
         }
+    }
+
+    pub(crate) fn propagate_image_damage(
+        &self,
+        images: &rustc_hash::FxHashSet<crate::ImageKey>,
+    ) -> RetainedDamagePropagation {
+        self.propagate_damage(&RetainedDamage {
+            images: images.clone(),
+            ..RetainedDamage::default()
+        })
     }
 }
 fn canvas_visual_bounds(canvas: &Canvas) -> Bounds {
@@ -234,7 +265,21 @@ fn propagate_list_damage(
 ) {
     for command in &canvas.command_lists[list_id].commands {
         match command {
-            Command::Draw(_) => {}
+            Command::Draw(index) => {
+                let draw = &canvas.draw_records[*index];
+                if !pending.images.is_empty()
+                    && crate::shared::gpu_brush::GpuBrushUpload::draw_uses_resource_brush(
+                        draw,
+                        &canvas.brush_blob,
+                    )
+                    && canvas
+                        .draw_brush_for_record(draw)
+                        .as_ref()
+                        .is_some_and(|b| pending.uses_image(b))
+                {
+                    damage.push_unique(pixel_bounds(draw.pixel_bounds));
+                }
+            }
             Command::MaterializedRetainedScene { id, fragment, .. } => {
                 propagate_list_damage(
                     canvas,
@@ -260,6 +305,7 @@ fn propagate_list_damage(
                 {
                     append_node_damage(pending, key.id, damage);
                 }
+                let start = damage.current().len();
                 match layer {
                     Layer::Backdrop {
                         filter: value,
@@ -272,7 +318,15 @@ fn propagate_list_damage(
                             Bounds::canvas(canvas.physical_width(), canvas.physical_height()),
                             damage,
                         );
+                        let paint_changed = pending.filter_uses_image(value);
+                        if paint_changed {
+                            damage.push_unique(filter::unclipped_filtered_region_bounds(
+                                value,
+                                sample_region,
+                            ));
+                        }
                         if source_changed
+                            || paint_changed
                             || retained_owner
                                 .is_some_and(|id| pending.node_bounds.contains_key(&id))
                         {
@@ -337,6 +391,12 @@ fn propagate_list_damage(
                             damage,
                         );
                         damage.finish_scope(scope);
+                        if pending.filter_uses_image(value) {
+                            damage.push_unique(filter::unclipped_filtered_region_bounds(
+                                value,
+                                sample_region,
+                            ));
+                        }
                     }
                     Layer::Isolate { .. } | Layer::Opacity { .. } | Layer::Blend { .. }
                         if !canvas.can_fuse(layer, *children) =>
@@ -362,6 +422,11 @@ fn propagate_list_damage(
                         dirty_backdrops,
                         retained_owner,
                     ),
+                }
+                if !pending.images.is_empty()
+                    && let Layer::Clip { draw } | Layer::ClipSdf { draw } = layer
+                {
+                    damage.clip_since(start, pixel_bounds(canvas.draw_records[*draw].pixel_bounds));
                 }
                 if let Some(retained) = retained
                     && !matches!(layer, Layer::Backdrop { .. })

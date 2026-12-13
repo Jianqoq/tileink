@@ -484,19 +484,6 @@ impl PersistentSceneMaterializer {
             commands_dirty = true;
             plan_dirty = true;
         }
-        let position_plan_patched = plan_dirty
-            && !unpatchable_plan_change
-            && !compacted
-            && !position_plan_patches.is_empty()
-            && position_plan_patches
-                .iter()
-                .all(|&id| self.patch_scene_position_plan(id));
-        if position_plan_patched {
-            // The immutable plan Rc may still be owned by the renderer for the previous frame.
-            // Advance the key so prepare selects this patched Rc without recompiling the scene.
-            self.plan_cache_key = next_plan_cache_key();
-            plan_dirty = false;
-        }
         if scene_data_changed {
             self.sync_canvas_data(chunks_rebuilt, false);
             Rc::make_mut(&mut self.canvas)
@@ -509,6 +496,20 @@ impl PersistentSceneMaterializer {
             // (full) upload to shared/native preparation; publish an explicit empty
             // delta so unchanged geometry and spatial bins remain reusable.
             Rc::make_mut(&mut self.canvas).buffer_changes = Some(SceneBufferChanges::default());
+        }
+        // Compile position-dependent regions from the newly synchronized draw bounds.
+        let position_plan_patched = plan_dirty
+            && !unpatchable_plan_change
+            && !compacted
+            && !position_plan_patches.is_empty()
+            && position_plan_patches
+                .iter()
+                .all(|&id| self.patch_scene_position_plan(id));
+        if position_plan_patched {
+            // The immutable plan Rc may still be owned by the renderer for the previous frame.
+            // Advance the key so prepare selects this patched Rc without recompiling the scene.
+            self.plan_cache_key = next_plan_cache_key();
+            plan_dirty = false;
         }
         let root_layer_remove_patched =
             if let Some(id) = root_layer_remove_candidate.filter(|_| !compacted) {

@@ -1,0 +1,181 @@
+{
+  "os": "Windows 11 Pro 10.0.26300",
+  "cpu": "AMD Ryzen 9 9950X3D",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "driver": "32.0.16.1088",
+  "rust": "1.99.0",
+  "profile": "release",
+  "rayon_threads": 1,
+  "date": "2026-12-13",
+  "adapter_luid": "3f3e010000000000",
+  "workload": "scene_scale",
+  "width": 1280,
+  "height": 720,
+  "objects": 528,
+  "full_triangles": 4866048,
+  "detail_segments": [
+    96,
+    48,
+    32,
+    24
+  ],
+  "max_error_pixels": 1,
+  "warmup": 8,
+  "samples": 48,
+  "runs": 6,
+  "method": "Alternate full and selected within each frame. Alternate timed and untimed process order. Median of six within-run statistics. CPU to submission without timestamps. Wall includes CPU, sampling, queue execution and wait without timestamps. GPU sum of queue intervals with timestamps. Full path owns the first device pipeline warm-up. Both views coexist. Memory samples are driver process estimates after submission before wait. The maximum sample is not a continuous peak.",
+  "stress": "scene_scale --stress 16384",
+  "backends": {
+    "Dx12": {
+      "last_frame": {
+        "coverage_changed_within_one_pixel": 622,
+        "culled": 143,
+        "simplified": 357,
+        "surface_bytes": 25804800,
+        "triangles": 729792
+      },
+      "full": {
+        "cpu_ms": {
+          "first": 85.68205,
+          "p50": 0.66935,
+          "p95": 0.83415
+        },
+        "wall_ms": {
+          "first": 85.9321,
+          "p50": 1.2197,
+          "p95": 1.41955
+        },
+        "gpu_ms": {
+          "first": 0.9748,
+          "p50": 0.907776,
+          "p95": 0.9216
+        },
+        "sampled_peak_bytes": 79638528
+      },
+      "lod": {
+        "cpu_ms": {
+          "first": 3.34865,
+          "p50": 0.66065,
+          "p95": 0.8684
+        },
+        "wall_ms": {
+          "first": 3.5036,
+          "p50": 0.77615,
+          "p95": 0.99
+        },
+        "gpu_ms": {
+          "first": 0.392704,
+          "p50": 0.316928,
+          "p95": 0.321024
+        },
+        "sampled_peak_bytes": 79704064
+      },
+      "stress": {
+        "backend": "Dx12",
+        "budget_bytes": 24505221120,
+        "cycles": 16384,
+        "fallback": 15822,
+        "matches_fresh": true,
+        "paused": 1130,
+        "quarter_samples_bytes": [
+          20844544,
+          19927040,
+          19271680,
+          20516864
+        ],
+        "sampled_peak_bytes": 21368832,
+        "views": 2
+      },
+      "chart_sampled_peak_bytes": {
+        "cpu": {
+          "backdrop": 90873856,
+          "edit": 46596096,
+          "scroll": 46460928,
+          "static": 46460928
+        },
+        "gpu": {
+          "backdrop": 90877952,
+          "edit": 46600192,
+          "scroll": 46465024,
+          "static": 46465024
+        }
+      }
+    },
+    "Vulkan": {
+      "last_frame": {
+        "coverage_changed_within_one_pixel": 622,
+        "culled": 143,
+        "simplified": 357,
+        "surface_bytes": 25804800,
+        "triangles": 729792
+      },
+      "full": {
+        "cpu_ms": {
+          "first": 56.8937,
+          "p50": 0.1931,
+          "p95": 0.26805
+        },
+        "wall_ms": {
+          "first": 57.22685,
+          "p50": 1.0318,
+          "p95": 1.1712
+        },
+        "gpu_ms": {
+          "first": 0.943024,
+          "p50": 0.894608,
+          "p95": 0.91616
+        },
+        "sampled_peak_bytes": 72069120
+      },
+      "lod": {
+        "cpu_ms": {
+          "first": 2.0467,
+          "p50": 0.18845,
+          "p95": 0.2473
+        },
+        "wall_ms": {
+          "first": 2.46705,
+          "p50": 0.4674,
+          "p95": 0.60075
+        },
+        "gpu_ms": {
+          "first": 0.359312,
+          "p50": 0.31936,
+          "p95": 0.323728
+        },
+        "sampled_peak_bytes": 72069120
+      },
+      "stress": {
+        "backend": "Vulkan",
+        "budget_bytes": 24505221120,
+        "cycles": 16384,
+        "fallback": 15822,
+        "matches_fresh": true,
+        "paused": 1130,
+        "quarter_samples_bytes": [
+          14200832,
+          13021184,
+          11710464,
+          13479936
+        ],
+        "sampled_peak_bytes": 14790656,
+        "views": 2
+      },
+      "chart_sampled_peak_bytes": {
+        "cpu": {
+          "backdrop": 92975104,
+          "edit": 48738304,
+          "scroll": 46968832,
+          "static": 46968832
+        },
+        "gpu": {
+          "backdrop": 92975104,
+          "edit": 48738304,
+          "scroll": 46968832,
+          "static": 46968832
+        }
+      }
+    }
+  },
+  "chart_method": "frame_inspector --baseline, then --baseline --gpu. One process per run with a new renderer per case. 1920 x 1080. Includes first frame, 12 warmups and 96 samples. CPU and GPU labels indicate timestamps disabled or enabled."
+}

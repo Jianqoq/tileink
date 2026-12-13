@@ -1,0 +1,450 @@
+//! Forward, layered PBR for assets with independent maps, transparency and
+//! transmission.
+//!
+//! Light depth, opaque radiance and TAA depth are demand-driven.
+//! The simple forward and deferred paths retain their compact vertex layout.
+use super::{
+    AddressMode, AntiAliasing, ComputeBatch, Lighting, LodChain, Mat4, Mesh, NativeContext,
+    NativeError, NativeSubmission, NativeTexture, Renderer3D, SceneFrame, SceneStats, Vertex, View,
+    graphics, invalid, lighting::shading,
+};
+use crate::{NativeShaderBatch, ShaderTextureFormat};
+use std::rc::Rc;
+mod atlas;
+mod energy;
+mod geometry;
+mod material;
+mod transparency;
+pub use atlas::Atlas;
+pub use geometry::Attributes;
+pub(super) use geometry::pack_vertices;
+pub use material::{Map, Material, Minification, Slot, Workflow};
+use material::{Row, WIDTH};
+
+pub struct Instance<'a> {
+    /// Unique and stable within this viewport across frames. Used for rigid TAA motion.
+    pub motion_id: u64,
+    pub geometry: &'a LodChain<'a>,
+    pub model: Mat4,
+    pub material: usize,
+}
+pub struct Scene<'a> {
+    pub atlas: &'a Atlas,
+    pub materials: &'a [Material],
+    pub instances: &'a [Instance<'a>],
+    pub msaa: super::Msaa,
+    pub max_error_pixels: f32,
+    /// World-space radius for dynamic screen-space contact occlusion. Zero disables the depth pass.
+    pub contact_radius: f32,
+    /// Nearest alpha layers retained per pixel. Opaque depth is independent.
+    pub max_transparent_layers: u8,
+}
+pub(super) struct Targets {
+    size: [u32; 2],
+    single: Rc<graphics::Surface>,
+    multisample: Option<(u32, Rc<graphics::Surface>)>,
+    shadow: Option<NativeTexture>,
+    background: Option<NativeTexture>,
+    depth: Option<NativeTexture>,
+    transparent: Option<transparency::Layers>,
+}
+fn surface(
+    ctx: &NativeContext,
+    size: [u32; 2],
+    samples: u32,
+) -> Result<Rc<graphics::Surface>, NativeError> {
+    ctx.adapter
+        .graphics_surface(graphics::SurfaceKey {
+            size,
+            blend: false,
+            hdr: false,
+            samples,
+            pbr: true,
+        })
+        .map(Rc::new)
+        .map_err(NativeError::Recording)
+}
+impl Targets {
+    fn new(ctx: &NativeContext, size: [u32; 2]) -> Result<Self, NativeError> {
+        Ok(Self {
+            size,
+            single: surface(ctx, size, 1)?,
+            multisample: None,
+            depth: None,
+            background: None,
+            shadow: None,
+            transparent: None,
+        })
+    }
+    fn prepare(
+        &mut self,
+        ctx: &NativeContext,
+        needs: [bool; 3],
+        samples: u32,
+    ) -> Result<(), NativeError> {
+        for (slot, needed) in [&mut self.shadow, &mut self.background, &mut self.depth]
+            .into_iter()
+            .zip(needs)
+        {
+            if !needed {
+                *slot = None;
+            } else if slot.is_none() {
+                *slot = Some(ctx.create_texture(self.size[0], self.size[1])?);
+            }
+        }
+        if samples == 1 {
+            self.multisample = None;
+        } else if self.multisample.as_ref().is_none_or(|(n, _)| *n != samples) {
+            self.multisample = Some((samples, surface(ctx, self.size, samples)?));
+        }
+        Ok(())
+    }
+}
+struct Draw<'a> {
+    motion_id: u64,
+    mesh: &'a Mesh,
+    model: Mat4,
+    index: usize,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Color,
+    Shadow,
+    Depth,
+    Object,
+    Background,
+    Opaque,
+    Layer(u8),
+    LayerDepth(u8),
+}
+struct Frame<'a> {
+    ctx: &'a NativeContext,
+    table: Vec<Row>,
+    draws: Vec<Draw<'a>>,
+    sky: &'a NativeTexture,
+    camera: Mat4,
+    shadow: Mat4,
+    targets: &'a Targets,
+}
+impl Scene<'_> {
+    /// Submit a view. Reuse the renderer and atlas until resize or asset change.
+    /// # Errors
+    /// Rejects incompatible meshes, invalid parameters and texture feedback.
+    pub fn render(
+        &self,
+        renderer: &mut Renderer3D,
+        target: &NativeTexture,
+        size: [u32; 2],
+        view: View,
+        lighting: Lighting<'_>,
+    ) -> Result<SceneFrame, NativeError> {
+        let mut stats = SceneStats::default();
+        let mut submissions = Vec::new();
+        if size.contains(&0) {
+            return Ok(SceneFrame { submissions, stats });
+        }
+        let ctx = &renderer.context;
+        let sky = lighting.environment;
+        if target.size != size
+            || [target, sky, &self.atlas.image].iter().any(|t| {
+                !ctx.shares_device(&t.context)
+                    || t.array
+                    || t.format != ShaderTextureFormat::Rgba8Unorm
+            })
+            || target.aliases(sky)
+            || !self.contact_radius.is_finite()
+            || self.contact_radius < 0.
+            || self.max_transparent_layers == 0
+            || self.materials.len() >= 16384
+            || !self.max_error_pixels.is_finite()
+            || self.max_error_pixels < 0.
+        {
+            return Err(invalid(
+                "incompatible surface resources, count or LOD tolerance",
+            ));
+        }
+        let (projection, light) = view.matrices(size)?;
+        let camera = renderer.post.begin(ctx, size, projection)?;
+        let uniforms = shading::uniforms(camera, view, light, lighting, size)?;
+        let shadow = Mat4::from_cols_array_2d(&uniforms.shadow);
+        let mut header = [[0.; 4]; WIDTH];
+        header[..4].copy_from_slice(&uniforms.inverse);
+        header[4..8].copy_from_slice(&uniforms.shadow);
+        header[8..12].copy_from_slice(&camera.to_cols_array_2d());
+        header[12] = uniforms.eye_exposure;
+        header[13] = uniforms.direction_bias;
+        header[14] = uniforms.intensity;
+        header[15] = [
+            size[0] as f32,
+            size[1] as f32,
+            lighting.samples as f32,
+            renderer.debug as u32 as f32,
+        ];
+        header[16] = [self.contact_radius, 0., 0., 0.];
+        let mut table = Vec::with_capacity(1 + self.materials.len());
+        table.push(header);
+        for m in self.materials {
+            table.push(m.encode(self.atlas)?);
+        }
+        let mut background = false;
+        let mut alpha_triangles = 0u64;
+        let mut all_unlit = true;
+        let mut draws = Vec::with_capacity(self.instances.len());
+        for i in self.instances {
+            let Some(m) = self.materials.get(i.material) else {
+                return Err(invalid("surface material index out of range"));
+            };
+            if !i.geometry.original.extended
+                || !ctx.shares_device(&i.geometry.original.context)
+                || !i.model.inverse().is_finite()
+                || !(camera * i.model).is_finite()
+                || !(shadow * i.model).is_finite()
+            {
+                return Err(invalid("invalid surface mesh or transform"));
+            }
+            let Some(mesh) = i.geometry.select(
+                i.model,
+                camera,
+                lighting.shadow.map(|_| shadow),
+                size,
+                self.max_error_pixels,
+            ) else {
+                stats.culled += 1;
+                continue;
+            };
+            background |= m.transmission > 0.;
+            stats.triangles += u64::from(mesh.count / 3);
+            stats.simplified += usize::from(!std::ptr::eq(mesh, i.geometry.original));
+            if m.blend {
+                alpha_triangles += u64::from(mesh.count / 3);
+            }
+            all_unlit &= m.workflow == Workflow::Unlit;
+            draws.push(Draw {
+                motion_id: i.motion_id,
+                mesh,
+                model: i.model,
+                index: i.material,
+            });
+        }
+        let layers = alpha_triangles.min(u64::from(self.max_transparent_layers)) as u8;
+        let transparent = layers != 0 && renderer.debug == super::DebugView::Lit;
+        if renderer.pbr.as_ref().is_none_or(|s| s.size != size) {
+            renderer.pbr = Some(Targets::new(ctx, size)?);
+        }
+        let targets = renderer
+            .pbr
+            .as_mut()
+            .ok_or_else(|| invalid("missing surface targets"))?;
+        let aa = renderer.post.mode();
+        let ids = renderer
+            .post
+            .prepare_motion(draws.iter().map(|d| (d.motion_id, d.model)))?;
+        stats.shadows = lighting.shadow.is_some();
+        let needs = [
+            stats.shadows,
+            background,
+            aa == AntiAliasing::Taa || self.contact_radius > 0. || transparent,
+        ];
+        let samples = self.msaa.samples();
+        let coverage = if transparent { 1 } else { samples };
+        targets.prepare(ctx, needs, coverage)?;
+        if transparent {
+            if targets
+                .transparent
+                .as_ref()
+                .is_none_or(|p| p.samples != samples)
+            {
+                targets.transparent = Some(transparency::Layers::new(ctx, size, samples)?);
+            }
+        } else {
+            targets.transparent = None;
+        }
+        stats.surface_bytes = u64::from(size[0])
+            * u64::from(size[1])
+            * (8 + if coverage > 1 {
+                8 * u64::from(coverage)
+            } else {
+                0
+            } + targets
+                .transparent
+                .as_ref()
+                .map_or(0, transparency::Layers::bytes_per_pixel)
+                + needs.into_iter().map(u64::from).sum::<u64>() * 4
+                + aa.bytes_per_pixel())
+            + aa.lookup_bytes();
+        let frame = Frame {
+            ctx,
+            table,
+            draws,
+            sky,
+            camera,
+            shadow,
+            targets,
+        };
+        for (stage, output) in [
+            (Stage::Shadow, &targets.shadow),
+            (Stage::Depth, &targets.depth),
+            (Stage::Object, &ids),
+            (Stage::Background, &targets.background),
+        ] {
+            if let Some(output) = output {
+                submissions.push(self.pass(&frame, stage, output)?);
+            }
+        }
+        let color = renderer.post.destination(target);
+        if let Some(buffers) = &targets.transparent {
+            let params = transparency::Resolve {
+                layers,
+                exposure: lighting.exposure,
+                all_unlit,
+            };
+            buffers.render(self, &frame, color, params, &mut submissions)?;
+        } else {
+            submissions.push(self.pass(&frame, Stage::Color, color)?);
+        }
+        if aa != AntiAliasing::Off {
+            let mut batch = NativeShaderBatch::new(ctx);
+            let input = batch.import_texture(color)?;
+            let depth = batch.import_texture(targets.depth.as_ref().unwrap_or(color))?;
+            renderer.post.record(&mut batch, input, depth, target)?;
+            submissions.push(batch.submit()?);
+            renderer.post.accepted();
+        }
+        Ok(SceneFrame { submissions, stats })
+    }
+
+    fn pass(
+        &self,
+        f: &Frame<'_>,
+        stage: Stage,
+        out: &NativeTexture,
+    ) -> Result<NativeSubmission, NativeError> {
+        let mut batch = ComputeBatch::new();
+        // The render pass clears the full attachment, including uncovered
+        // pixels. Float targets have no implicit RGBA8 initialization pass.
+        let target = batch
+            .import_texture_inner(out, false)
+            .map_err(NativeError::Recording)?;
+        let mut import = |t| batch.import_texture(t).map_err(NativeError::Recording);
+        let texture = import(&self.atlas.image)?;
+        let sky = import(f.sky)?;
+        let shading = matches!(
+            stage,
+            Stage::Color | Stage::Opaque | Stage::Background | Stage::Layer(_)
+        );
+        let shadow = if shading {
+            import(f.targets.shadow.as_ref().unwrap_or(f.sky))?
+        } else {
+            sky
+        };
+        let background = if shading && stage != Stage::Background {
+            import(f.targets.background.as_ref().unwrap_or(f.sky))?
+        } else {
+            sky
+        };
+        let z = if shading || matches!(stage, Stage::LayerDepth(_)) {
+            import(f.targets.depth.as_ref().unwrap_or(f.sky))?
+        } else {
+            sky
+        };
+        let layer = match stage {
+            Stage::Layer(i) | Stage::LayerDepth(i) => i,
+            _ => 0,
+        };
+        let prior = if layer == 0 {
+            sky
+        } else {
+            let peel = f
+                .targets
+                .transparent
+                .as_ref()
+                .ok_or_else(|| invalid("missing layer depth"))?;
+            import(&peel.z[usize::from((layer - 1) % 2)])?
+        };
+        let table = batch
+            .float_table(
+                [WIDTH as u32, f.table.len() as u32],
+                bytemuck::cast_slice(&f.table).to_vec(),
+            )
+            .map_err(NativeError::Recording)?;
+        let mut draws = Vec::with_capacity(f.draws.len());
+        for (slot, d) in f.draws.iter().enumerate() {
+            let m = &self.materials[d.index];
+            let skip = match stage {
+                Stage::Shadow | Stage::Background => m.blend || m.transmission > 0.,
+                Stage::Depth | Stage::Opaque => m.blend,
+                Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
+                Stage::Color | Stage::Object => false,
+            };
+            if skip {
+                continue;
+            }
+            let projection = if stage == Stage::Shadow {
+                f.shadow
+            } else {
+                f.camera
+            };
+            let [a, b, c, e] = (projection * d.model).to_cols_array_2d();
+            let normal = d.model.inverse().transpose();
+            let sign = d.model.determinant().signum();
+            let scale =
+                [d.model.x_axis, d.model.y_axis, d.model.z_axis].map(|v| v.truncate().length());
+            let mode = match stage {
+                Stage::Shadow | Stage::Depth => 1.,
+                Stage::Background => 2.,
+                Stage::Color => 0.,
+                Stage::Opaque => 3.,
+                Stage::Layer(_) => 4.,
+                Stage::LayerDepth(_) => 5.,
+                Stage::Object => 6.,
+            };
+            let constants = [
+                a,
+                b,
+                c,
+                e,
+                normal.x_axis.truncate().extend(scale[0]).to_array(),
+                normal.y_axis.truncate().extend(scale[1]).to_array(),
+                normal.z_axis.truncate().extend(scale[2]).to_array(),
+                [
+                    (d.index + 1) as f32,
+                    mode,
+                    sign,
+                    if stage == Stage::Object {
+                        (slot + 1) as f32
+                    } else {
+                        f32::from(layer)
+                    },
+                ],
+            ];
+            draws.push(graphics::Draw {
+                geometry: Rc::clone(&d.mesh.geometry),
+                count: d.mesh.count,
+                texture,
+                constants,
+            });
+        }
+        let surface = match stage {
+            Stage::Opaque | Stage::Layer(_) => {
+                &f.targets
+                    .transparent
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing HDR target"))?
+                    .surface
+            }
+            Stage::Color => f
+                .targets
+                .multisample
+                .as_ref()
+                .map_or(&f.targets.single, |(_, s)| s),
+            _ => &f.targets.single,
+        };
+        batch.graphics = Some(Rc::new(graphics::Pass {
+            surface: Rc::clone(surface),
+            lighting: Some([table, sky, shadow, background, z, prior]),
+            draws,
+            target,
+        }));
+        f.ctx.submit_compute(&batch)
+    }
+}

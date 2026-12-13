@@ -14,6 +14,7 @@ pub(super) struct HistoryRecord {
     origin: [u32; 2],
 }
 pub(super) struct OutputRoute<'a> {
+    pub limits: crate::native::runtime::renderer::recording::Limits,
     size: (u32, u32),
     pub render_target: NativeTexture,
     pub owns_target: bool,
@@ -21,7 +22,7 @@ pub(super) struct OutputRoute<'a> {
     history_texture: NativeTexture,
     history_origin: [u32; 2],
     copy: Option<NativeRenderTarget<'a>>,
-    external: bool,
+    pub external: Option<&'a NativeTexture>,
 }
 impl<'a> OutputRoute<'a> {
     #[allow(
@@ -29,10 +30,12 @@ impl<'a> OutputRoute<'a> {
         reason = "Direct rendering requires an external output; absent output selects an owned target"
     )]
     pub fn prepare(
-        renderer: &NativeRenderer,
+        renderer: &mut NativeRenderer,
         size: (u32, u32),
         output: Option<NativeRenderTarget<'a>>,
     ) -> Result<Self, NativeError> {
+        let limits = renderer.context.adapter.limits();
+        super::validate_size(size, limits.image_dimension)?;
         if let Some(output) = output {
             if output.texture.array {
                 return Err(NativeError::Recording(
@@ -66,6 +69,8 @@ impl<'a> OutputRoute<'a> {
                 ));
             }
         }
+        let external = output.map(|target| target.texture);
+        renderer.recording.inputs.prepare(external)?;
         let copy = output.filter(|target| {
             matches!(target.history, History::Transient) || target.origin != [0; 2]
         });
@@ -78,7 +83,7 @@ impl<'a> OutputRoute<'a> {
                 Some(target) => match crate::render::target_capacity::resized_capacity(
                     target.size(),
                     size,
-                    || renderer.context.adapter.limits().image_dimension,
+                    || limits.image_dimension,
                 ) {
                     None => target.clone(),
                     Some(capacity) => renderer.context.create_texture(capacity.0, capacity.1)?,
@@ -90,6 +95,7 @@ impl<'a> OutputRoute<'a> {
         };
         let history = output.filter(|target| !matches!(target.history, History::Transient));
         Ok(Self {
+            limits,
             size,
             history_texture: history
                 .map_or_else(|| render_target.clone(), |target| target.texture.clone()),
@@ -101,7 +107,7 @@ impl<'a> OutputRoute<'a> {
             render_target,
             owns_target,
             copy,
-            external: output.is_some(),
+            external,
         })
     }
     pub fn matches(&self, previous: &HistoryRecord) -> bool {
@@ -173,7 +179,7 @@ impl<'a> OutputRoute<'a> {
     }
     pub const fn record_stats(&self, stats: &mut crate::IncrementalRenderStats) {
         stats.history_copied_to_output = self.copy.is_some();
-        stats.output_mode = if self.external && self.copy.is_none() {
+        stats.output_mode = if self.external.is_some() && self.copy.is_none() {
             crate::IncrementalOutputMode::ExternalHistory
         } else {
             crate::IncrementalOutputMode::InternalHistory

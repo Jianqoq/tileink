@@ -91,6 +91,7 @@ mod tests {
 
 #[derive(Default)]
 pub(crate) struct Recording {
+    pub(crate) inputs: crate::native::inputs::TextureInputs,
     filter_scenes: super::filter_scenes::FilterSceneCache,
     pub(crate) clear_color: u32,
     pub(crate) retained: crate::render::retained::RetainedRenderState<super::Surface>,
@@ -193,6 +194,7 @@ impl Recording {
             upload,
             &mut self.gpu_images,
             signature,
+            &self.inputs,
             |batch, child| {
                 let identity = std::rc::Rc::as_ptr(child);
                 if let Some(&image) = rendered.get(&identity) {

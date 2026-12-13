@@ -37,14 +37,20 @@ impl NativeRenderer {
     ) -> Result<NativeSubmission, NativeError> {
         #[cfg(tileink_native_runtime)]
         {
+            let timer = self.profiles.start();
+            let route = super::output::OutputRoute::prepare(
+                self,
+                selected.scene().physical_size(),
+                output,
+            )?;
             self.submit_frame(
                 selected,
                 text,
                 readback,
-                output,
+                route,
                 synchronization,
                 FrameStart {
-                    timer: self.profiles.start(),
+                    timer,
                     scroll: None,
                 },
             )
@@ -69,15 +75,17 @@ impl NativeRenderer {
         selected: crate::render::retained::SelectedScene<'_>,
         text: Option<(&mut TextFontSystem, &mut TextContext)>,
         readback: bool,
-        output: Option<crate::NativeRenderTarget<'_>>,
+        route: super::output::OutputRoute<'_>,
         synchronization: Option<crate::native::interop::Synchronization>,
         FrameStart { mut timer, scroll }: FrameStart,
     ) -> Result<NativeSubmission, NativeError> {
         let canvas = selected.scene();
-        let limits = self.context.adapter.limits();
+        self.recording.inputs.prepare_viewports(
+            &self.context,
+            canvas.scene_image_resources(),
+            &route.render_target,
+        )?;
         let size = canvas.physical_size();
-        validate_size(size, limits.image_dimension)?;
-        let route = super::output::OutputRoute::prepare(self, size, output)?;
         self.recording
             .retained
             .set_history_owner(route.history_owner);
@@ -93,6 +101,7 @@ impl NativeRenderer {
         let plan = self.recording.retained.plan_frame(
             selected.frame(),
             canvas,
+            self.recording.inputs.changed(),
             scroll.filter(|_| {
                 route.owns_target
                     && matches!(
@@ -124,7 +133,7 @@ impl NativeRenderer {
         let completed = self.completed.as_ref().filter(|completed| {
             completed.get()
                 && !readback
-                && output.is_none()
+                && route.external.is_none()
                 && synchronization.is_none()
                 && self
                     .recording
@@ -161,7 +170,7 @@ impl NativeRenderer {
                         canvas,
                         &self.images,
                         text,
-                        limits,
+                        route.limits,
                         crate::native::runtime::renderer::FrameOptions {
                             target: Some(output_id),
                             ..Default::default()
@@ -171,7 +180,7 @@ impl NativeRenderer {
                 route.encode_copy(&mut batch, target)?;
                 if let Some(sync) = synchronization {
                     batch
-                        .synchronize_target(output.expect("synchronized output").texture, sync)
+                        .synchronize_target(route.external.expect("synchronized output"), sync)
                         .map_err(NativeError::Recording)?;
                 }
                 if readback {
@@ -204,6 +213,7 @@ impl NativeRenderer {
             .retained
             .finish_frame(plan, result.is_ok(), result.is_ok());
         let submission = result?;
+        self.recording.inputs.commit();
         self.completed = Some(submission.completion());
         let stats = self.recording.retained.stats_mut();
         stats.queue_submissions = u32::from(!skipped);

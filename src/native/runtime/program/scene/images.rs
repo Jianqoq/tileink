@@ -82,6 +82,11 @@ impl SceneImages {
             let slot = textures
                 .get_mut(texture.index as usize)
                 .ok_or("native image texture index exceeds shader table")?;
+            if texture.input.is_some() {
+                // Keep the cached placeholder independent of the current frame.
+                // Images::record_cached imports the live allocation below.
+                continue;
+            }
             if texture.pixels.is_empty()
                 && upload.vectors().iter().any(|vector| {
                     matches!(vector.placement,

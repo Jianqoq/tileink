@@ -2,7 +2,83 @@
 use super::*;
 use crate::native::runtime::renderer::recording::Limits;
 
+// A compute-only family can precede a combined family. Prefer a single queue
+// that can run the complete graph, while preserving compute-only 2D devices.
+// Imported contexts keep the host's family and report its actual capabilities.
+fn queue_family(families: &[vk::QueueFamilyProperties]) -> Option<usize> {
+    families
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.queue_count > 0 && p.queue_flags.contains(vk::QueueFlags::COMPUTE))
+        .min_by_key(|(_, p)| !p.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .map(|(index, _)| index)
+}
+
+#[test]
+fn choose_shared_graphics_compute_queue_without_excluding_compute_only_devices() {
+    use vk::QueueFlags as Q;
+    let family = |queue_flags| vk::QueueFamilyProperties {
+        queue_flags,
+        queue_count: 1,
+        ..Default::default()
+    };
+    let graphics = family(Q::GRAPHICS);
+    let compute = family(Q::COMPUTE);
+    let shared = family(Q::GRAPHICS | Q::COMPUTE);
+    let unavailable = vk::QueueFamilyProperties {
+        queue_count: 0,
+        ..shared
+    };
+    assert_eq!(queue_family(&[unavailable, compute]), Some(1));
+    assert_eq!(queue_family(&[compute, graphics, shared, shared]), Some(2));
+    assert_eq!(queue_family(&[graphics, compute, compute]), Some(1));
+    assert_eq!(queue_family(&[graphics]), None);
+    assert_eq!(queue_family(&[]), None);
+}
+
 impl Vulkan {
+    pub(in crate::native::runtime) fn memory_usage(&self) -> Option<crate::NativeMemory> {
+        // Only physical-device properties are needed. This also works for
+        // imported devices without requiring changes to their feature chains.
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        // SAFETY: The instance owns this physical device. Extension names are
+        // NUL-terminated and both output structures live through the query.
+        unsafe {
+            if self.memory_budget.get().is_none() {
+                let extensions = self
+                    .instance
+                    .enumerate_device_extension_properties(self.physical)
+                    .ok()?;
+                self.memory_budget.get_or_init(|| {
+                    extensions.iter().any(|ext| {
+                        std::ffi::CStr::from_ptr(ext.extension_name.as_ptr())
+                            == ash::ext::memory_budget::NAME
+                    })
+                });
+            }
+            if !self.memory_budget.get().copied()? {
+                return None;
+            }
+            let mut props = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+            self.instance
+                .get_physical_device_memory_properties2(self.physical, &mut props);
+        }
+        let mut usage = crate::NativeMemory {
+            used_bytes: 0,
+            budget_bytes: 0,
+        };
+        for (i, heap) in self.memory.memory_heaps[..self.memory.memory_heap_count as usize]
+            .iter()
+            .enumerate()
+        {
+            if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                usage.used_bytes += budget.heap_usage[i];
+                usage.budget_bytes += budget.heap_budget[i];
+            }
+        }
+        Some(usage)
+    }
+
     #[cfg(test)]
     pub fn new(identity: &str) -> Result<Self> {
         Self::with_options(&crate::native::NativeContextOptions {
@@ -53,11 +129,10 @@ impl Vulkan {
                     {
                         continue;
                     }
-                    let family = instance
-                        .get_physical_device_queue_family_properties(physical)
-                        .iter()
-                        .position(|p| p.queue_flags.contains(vk::QueueFlags::COMPUTE))
-                        .ok_or("no compute queue")? as u32;
+                    let family = queue_family(
+                        &instance.get_physical_device_queue_family_properties(physical),
+                    )
+                    .ok_or("no compute queue")? as u32;
                     return Ok((physical, family));
                 }
                 Err("requested native Vulkan physical GPU unavailable".into())
@@ -193,14 +268,37 @@ impl Vulkan {
             let properties = instance.get_physical_device_properties(physical);
             let families = instance.get_physical_device_queue_family_properties(physical);
             let debug = ash::ext::debug_utils::Instance::new(&entry, &instance);
+            let supports = |format, flags| {
+                instance
+                    .get_physical_device_format_properties(physical, format)
+                    .optimal_tiling_features
+                    .contains(flags)
+            };
+            let graphics = families[family as usize]
+                .queue_flags
+                .contains(vk::QueueFlags::GRAPHICS)
+                && supports(
+                    vk::Format::D32_SFLOAT,
+                    vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT,
+                )
+                && supports(
+                    vk::Format::R8G8B8A8_UNORM,
+                    vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND
+                        | vk::FormatFeatureFlags::TRANSFER_SRC,
+                );
             let mut this = Self {
+                graphics: if graphics {
+                    super::GraphicsSupport::Forward
+                } else {
+                    super::GraphicsSupport::Unavailable
+                },
                 host_owner,
                 entry,
                 debug,
                 messenger: vk::DebugUtilsMessengerEXT::null(),
                 messages,
                 instance,
-                #[cfg(test)]
+                memory_budget: std::cell::OnceCell::new(),
                 physical,
                 device,
                 memory,

@@ -1,0 +1,523 @@
+{
+  "baseline": "93529ce4",
+  "candidate": "texture exchange and indexed viewport, including tile-size occlusion rejection",
+  "date": "2026-12-12",
+  "os": "Windows 11 Pro 10.0.26300",
+  "cpu": "AMD Ryzen 9 9950X3D",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "driver": "32.0.16.1088",
+  "rust": "1.99.0",
+  "profile": "release",
+  "workload": "frame_inspector --baseline",
+  "size": [
+    1920,
+    1080
+  ],
+  "rayon_threads": 1,
+  "warmup_frames": 12,
+  "frames_per_run": 96,
+  "cpu_runs": 6,
+  "cpu_order": "Alternate before/after and after/before on successive runs. Median of each within-run nearest-rank percentile. Excludes wait and scene construction.",
+  "gpu_runs_after": 1,
+  "gpu_order": "Separate --gpu run per backend, no baseline timestamp API. Null for no submitted work.",
+  "peak_vram_bytes": null,
+  "pairs": [
+    "p50",
+    "p95"
+  ],
+  "cold": "First frame of each case with a new renderer on the shared device.",
+  "dx12": {
+    "static": {
+      "dirty_tiles": [
+        0,
+        0
+      ],
+      "upload_bytes": [
+        0,
+        0
+      ],
+      "before": {
+        "cold_cpu_ms": 62.78145,
+        "cpu_ms": [
+          0.0003,
+          0.0004
+        ],
+        "materialization_ms": [
+          0.0,
+          0.0001
+        ],
+        "preparation_ms": [
+          0.0001,
+          0.0002
+        ],
+        "encoding_ms": [
+          0.0,
+          0.0
+        ],
+        "submission_ms": [
+          0.0,
+          0.0
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 62.67,
+        "cpu_ms": [
+          0.0003,
+          0.0004
+        ],
+        "materialization_ms": [
+          0.0,
+          0.0001
+        ],
+        "preparation_ms": [
+          0.0001,
+          0.0002
+        ],
+        "encoding_ms": [
+          0.0,
+          0.0
+        ],
+        "submission_ms": [
+          0.0,
+          0.0
+        ],
+        "cold_gpu_ms": 0.575488,
+        "gpu_ms": null,
+        "timed_submissions": 0
+      }
+    },
+    "scroll": {
+      "dirty_tiles": [
+        8160,
+        8160
+      ],
+      "upload_bytes": [
+        1855008,
+        1909532
+      ],
+      "before": {
+        "cold_cpu_ms": 16.67365,
+        "cpu_ms": [
+          1.5813,
+          1.8579
+        ],
+        "materialization_ms": [
+          0.53865,
+          0.71555
+        ],
+        "preparation_ms": [
+          0.007,
+          0.00925
+        ],
+        "encoding_ms": [
+          0.8572,
+          0.9129
+        ],
+        "submission_ms": [
+          0.145,
+          0.20665
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 16.48965,
+        "cpu_ms": [
+          1.3862,
+          1.6275
+        ],
+        "materialization_ms": [
+          0.51965,
+          0.62575
+        ],
+        "preparation_ms": [
+          0.00645,
+          0.009
+        ],
+        "encoding_ms": [
+          0.67115,
+          0.73495
+        ],
+        "submission_ms": [
+          0.13805,
+          0.20075
+        ],
+        "cold_gpu_ms": 0.581632,
+        "gpu_ms": [
+          0.219136,
+          0.251904
+        ],
+        "timed_submissions": 96
+      }
+    },
+    "edit": {
+      "dirty_tiles": [
+        147,
+        147
+      ],
+      "upload_bytes": [
+        2680,
+        22236
+      ],
+      "before": {
+        "cold_cpu_ms": 16.38045,
+        "cpu_ms": [
+          0.3553,
+          0.43855
+        ],
+        "materialization_ms": [
+          0.0026,
+          0.0079
+        ],
+        "preparation_ms": [
+          0.001,
+          0.00245
+        ],
+        "encoding_ms": [
+          0.3013,
+          0.3267
+        ],
+        "submission_ms": [
+          0.04965,
+          0.0986
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 16.02805,
+        "cpu_ms": [
+          0.18345,
+          0.2576
+        ],
+        "materialization_ms": [
+          0.00255,
+          0.00805
+        ],
+        "preparation_ms": [
+          0.001,
+          0.00235
+        ],
+        "encoding_ms": [
+          0.1294,
+          0.15295
+        ],
+        "submission_ms": [
+          0.0493,
+          0.09925
+        ],
+        "cold_gpu_ms": 0.574464,
+        "gpu_ms": [
+          0.04608,
+          0.047104
+        ],
+        "timed_submissions": 96
+      }
+    },
+    "backdrop": {
+      "dirty_tiles": [
+        8160,
+        8160
+      ],
+      "upload_bytes": [
+        1858776,
+        1913300
+      ],
+      "before": {
+        "cold_cpu_ms": 25.39015,
+        "cpu_ms": [
+          1.64755,
+          2.0191
+        ],
+        "materialization_ms": [
+          0.54635,
+          0.8082
+        ],
+        "preparation_ms": [
+          0.0075,
+          0.01015
+        ],
+        "encoding_ms": [
+          0.87145,
+          0.9441
+        ],
+        "submission_ms": [
+          0.18495,
+          0.2475
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 24.2949,
+        "cpu_ms": [
+          1.4631,
+          1.80365
+        ],
+        "materialization_ms": [
+          0.5353,
+          0.7997
+        ],
+        "preparation_ms": [
+          0.0072,
+          0.01
+        ],
+        "encoding_ms": [
+          0.6953,
+          0.7652
+        ],
+        "submission_ms": [
+          0.17955,
+          0.2461
+        ],
+        "cold_gpu_ms": 0.771072,
+        "gpu_ms": [
+          0.330752,
+          0.367616
+        ],
+        "timed_submissions": 96
+      }
+    }
+  },
+  "vulkan": {
+    "static": {
+      "dirty_tiles": [
+        0,
+        0
+      ],
+      "upload_bytes": [
+        0,
+        0
+      ],
+      "before": {
+        "cold_cpu_ms": 32.4632,
+        "cpu_ms": [
+          0.0003,
+          0.0004
+        ],
+        "materialization_ms": [
+          0.0,
+          0.0001
+        ],
+        "preparation_ms": [
+          0.0001,
+          0.0002
+        ],
+        "encoding_ms": [
+          0.0,
+          0.0
+        ],
+        "submission_ms": [
+          0.0,
+          0.0
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 32.0164,
+        "cpu_ms": [
+          0.0003,
+          0.0004
+        ],
+        "materialization_ms": [
+          0.0,
+          0.0001
+        ],
+        "preparation_ms": [
+          0.0002,
+          0.0002
+        ],
+        "encoding_ms": [
+          0.0,
+          0.0
+        ],
+        "submission_ms": [
+          0.0,
+          0.0
+        ],
+        "cold_gpu_ms": 0.623072,
+        "gpu_ms": null,
+        "timed_submissions": 0
+      }
+    },
+    "scroll": {
+      "dirty_tiles": [
+        8160,
+        8160
+      ],
+      "upload_bytes": [
+        1855008,
+        1909532
+      ],
+      "before": {
+        "cold_cpu_ms": 13.04185,
+        "cpu_ms": [
+          1.54785,
+          1.742
+        ],
+        "materialization_ms": [
+          0.534,
+          0.6158
+        ],
+        "preparation_ms": [
+          0.00695,
+          0.00905
+        ],
+        "encoding_ms": [
+          0.8596,
+          0.9183
+        ],
+        "submission_ms": [
+          0.11885,
+          0.1616
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 13.3602,
+        "cpu_ms": [
+          1.42655,
+          1.7308
+        ],
+        "materialization_ms": [
+          0.5628,
+          0.7785
+        ],
+        "preparation_ms": [
+          0.0068,
+          0.00915
+        ],
+        "encoding_ms": [
+          0.69575,
+          0.7618
+        ],
+        "submission_ms": [
+          0.12185,
+          0.1626
+        ],
+        "cold_gpu_ms": 0.701248,
+        "gpu_ms": [
+          0.2208,
+          0.24864
+        ],
+        "timed_submissions": 96
+      }
+    },
+    "edit": {
+      "dirty_tiles": [
+        147,
+        147
+      ],
+      "upload_bytes": [
+        2680,
+        22236
+      ],
+      "before": {
+        "cold_cpu_ms": 12.74885,
+        "cpu_ms": [
+          0.3305,
+          0.39365
+        ],
+        "materialization_ms": [
+          0.0021,
+          0.0078
+        ],
+        "preparation_ms": [
+          0.0008,
+          0.00205
+        ],
+        "encoding_ms": [
+          0.3005,
+          0.33235
+        ],
+        "submission_ms": [
+          0.02655,
+          0.0575
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 12.6172,
+        "cpu_ms": [
+          0.1597,
+          0.21445
+        ],
+        "materialization_ms": [
+          0.0023,
+          0.0084
+        ],
+        "preparation_ms": [
+          0.0009,
+          0.00215
+        ],
+        "encoding_ms": [
+          0.1288,
+          0.1476
+        ],
+        "submission_ms": [
+          0.02655,
+          0.05725
+        ],
+        "cold_gpu_ms": 0.682368,
+        "gpu_ms": [
+          0.041984,
+          0.0432
+        ],
+        "timed_submissions": 96
+      }
+    },
+    "backdrop": {
+      "dirty_tiles": [
+        8160,
+        8160
+      ],
+      "upload_bytes": [
+        1858776,
+        1913300
+      ],
+      "before": {
+        "cold_cpu_ms": 15.64215,
+        "cpu_ms": [
+          1.59295,
+          1.83765
+        ],
+        "materialization_ms": [
+          0.53735,
+          0.73165
+        ],
+        "preparation_ms": [
+          0.00685,
+          0.0095
+        ],
+        "encoding_ms": [
+          0.8472,
+          0.93085
+        ],
+        "submission_ms": [
+          0.1359,
+          0.18225
+        ]
+      },
+      "after": {
+        "cold_cpu_ms": 15.6475,
+        "cpu_ms": [
+          1.4206,
+          1.6579
+        ],
+        "materialization_ms": [
+          0.53645,
+          0.6268
+        ],
+        "preparation_ms": [
+          0.00715,
+          0.0098
+        ],
+        "encoding_ms": [
+          0.70605,
+          0.77905
+        ],
+        "submission_ms": [
+          0.13955,
+          0.2026
+        ],
+        "cold_gpu_ms": 0.81216,
+        "gpu_ms": [
+          0.331904,
+          0.358912
+        ],
+        "timed_submissions": 96
+      }
+    }
+  }
+}
