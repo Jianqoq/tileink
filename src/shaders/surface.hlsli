@@ -135,6 +135,10 @@ float contact(SAMPLE_IMAGE depth,LightingParams frame,float4x4 projection,float3
 }
 float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,
                SAMPLE_IMAGE sky,SAMPLE_IMAGE shadows,SAMPLE_IMAGE bg,SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z) {
+    if(info.y==1.0f && info.w>0.0f){
+        int2 tile=int2(v.position.xy)/(int2(HEADER(15).xy)/2);
+        if(any(tile>=2) || tile.x+2*tile.y+1!=int(info.w)){REJECT;}
+    }
     int row=int(info.x);
     float4 factors=MAT(1);
     uint flags=uint(factors.w);
@@ -199,6 +203,7 @@ float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels
     float ao=1.0f+MAT(3).y*(MAP(3).r-1.0f);
     float4x4 projection=COLUMNS(HEADER(8),HEADER(9),HEADER(10),HEADER(11));
     ao*=contact(camera_z,frame,projection,world,back?-geom:geom,v.position.xy,HEADER(16).x);
+    bool prepared=HEADER(16).y>0.0f;
     float env=frame.intensity.w*ao;
     float ior=MAT(3).z;
     float r=(ior-1.0f)/(ior+1.0f);
@@ -235,14 +240,28 @@ float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels
     float3 fms=favg*favg*avg/max(1.0f-favg*(1.0f-avg),1e-6f);
     s.multiple=fms*(1.0f-directional.x)/max(1.0f-avg,1e-5f);
     float3 ms=s.multiple*((1.0f-ggx_energy(pixels,nl,er).x)*nl/PI_F);
-    float3 direct=frame.intensity.xyz*visibility(shadows,frame,world,nl);
+    float shadowing;
+    if(HEADER(16).w>0.0f){
+        float zeye=dot(HEADER(34),float4(world,1));
+        float4 splits=HEADER(33);
+        int index=int(zeye>splits.x)+int(zeye>splits.y)+int(zeye>splits.z);
+        int i=17+4*index;
+        LightingParams split=frame;
+        split.shadow=COLUMNS(HEADER(i),HEADER(i+1),HEADER(i+2),HEADER(i+3));
+        int2 origin=int2(frame.extent.xy/2)*int2(index%2,index/2);
+        split.extent.xy=frame.extent.xy/2;
+        shadowing=visibility_region(shadows,split,world,nl,origin);
+    }else{
+        shadowing=visibility(shadows,frame,world,nl);
+    }
+    float3 direct=frame.intensity.xyz*shadowing;
     float3 sum=direct*(ggx(s,n,eye,l,nl,nv)+ms);
-    if(env>0.0f)sum+=env*sky_light(sky,pixels,s,n,eye,nv,frame.extent.z,er);
+    if(env>0.0f)sum+=env*sky_light(sky,pixels,s,n,eye,nv,frame.extent.z,er,prepared);
     float retro=MAT(5).w*MAP(17).r;
     if(retro>0.0f){
         float3 rv=reflect(-eye,n);
         float3 reverse_light=direct*(ggx(s,n,rv,l,nl,nv)+ms);
-        if(env>0.0f)reverse_light+=env*sky_light(sky,pixels,s,n,rv,nv,frame.extent.z,er);
+        if(env>0.0f)reverse_light+=env*sky_light(sky,pixels,s,n,rv,nv,frame.extent.z,er,prepared);
         sum=BLEND(sum,reverse_light,retro);
     }
     float3 emitted=MAT(2).rgb*MAT(2).w*COLOR_MAP(4).rgb;
@@ -253,36 +272,82 @@ float4 surface(Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels
     float3 attenuation=path>0.0f?exp(log(max(MAT(9).rgb,1e-12f))*(path*MAT(9).w)):float3(1,1,1);
     float scatter=1.0f-exp(-path*MAT(11).w);
     if(transmission>0.0f){
-        float3 tr=refracted(bg,sky,projection,world,ray,path,env,rough);
+        float3 tr=refracted(bg,sky,projection,world,ray,path,env,rough,prepared);
         float spread=max(ior-1.0f,0.0f)*0.025f*MAT(3).w;
         if(spread>0.0f){
             float3 red=refract(-eye,n,1.0f/max(ior-spread,1.0f));
             float3 blue=refract(-eye,n,1.0f/(ior+spread));
-            tr.r=refracted(bg,sky,projection,world,red,path,env,rough).r;
-            tr.b=refracted(bg,sky,projection,world,blue,path,env,rough).b;
+            tr.r=refracted(bg,sky,projection,world,red,path,env,rough,prepared).r;
+            tr.b=refracted(bg,sky,projection,world,blue,path,env,rough,prepared).b;
         }
         sum+=energy*transmission*base.rgb*attenuation*tr*(1.0f-scatter);
     }
-    float3 backlight=frame.intensity.xyz*(saturate(-dot(n,l))/PI_F)+env*environment(sky,-n);
-    sum+=energy*diffuse_t*(1.0f-transmission)*MAT(10).rgb*COLOR_MAP(19).rgb*backlight*attenuation*(1.0f-scatter);
+    float3 backlight=frame.intensity.xyz*(saturate(-dot(n,l))/PI_F)+env*(prepared?panorama(sky,-n,64,int2(256,256)):environment(sky,-n));
+    // Derivatives are only defined outside divergent light attenuation branches.
+    // Evaluate all material maps once and reuse their values across the lights.
+    float3 through=energy*diffuse_t*(1.0f-transmission)*MAT(10).rgb*COLOR_MAP(19).rgb;
+    sum+=through*backlight*attenuation*(1.0f-scatter);
     sum+=energy*scatter*MAT(11).rgb*attenuation*(backlight+direct*nl/PI_F);
     float3 sheen=MAT(6).rgb*COLOR_MAP(10).rgb;
+    float sr=MAT(6).w*MAP(11).a;
     if(any(sheen>0.0f)){
-        float sr=MAT(6).w*MAP(11).a;
         float nh=saturate(dot(n,unit_or(eye+l,n)));
         float rim=pow(1.0f-saturate(nv),5.0f)*(1.0f-0.5f*sr);
-        sum=sum*(1.0f-rim*max(max(sheen.x,sheen.y),sheen.z))+sheen*(direct*cloth(sr,nh,nv,nl)+env*rim*environment(sky,reflect(-eye,n)));
+        sum=sum*(1.0f-rim*max(max(sheen.x,sheen.y),sheen.z))+sheen*(direct*cloth(sr,nh,nv,nl)+env*rim*filtered_sky(sky,reflect(-eye,n),prepared?sr:-1.0f));
     }
     sum+=emitted;
     float coat=MAT(5).x*MAP(7).r;
+    float cr=max(0.045f,MAT(5).y*MAP(8).g);
     if(coat>0.0f){
-        float cr=max(0.045f,MAT(5).y*MAP(8).g);
         float cnv=max(dot(coat_n,eye),1e-4f),cnl=saturate(dot(coat_n,l));
         float3 f0=float3(0.04f,0.04f,0.04f),black=float3(0,0,0);
         float a2=cr*cr*cr*cr;
         float3 layer=cnl>0.0f?direct*direct_light(black,f0,coat_n,eye,l,cnv,cnl,a2):black;
-        if(env>0.0f)layer+=env*indirect_light(sky,black,f0,coat_n,eye,cnv,a2,frame.extent.z);
+        if(env>0.0f){
+            if(prepared){
+                float2 ab=split_brdf(sky,cnv,cr);
+                layer+=env*filtered_sky(sky,reflect(-eye,coat_n),cr)*(f0*ab.x+ab.y);
+            }else layer+=env*indirect_light(sky,black,f0,coat_n,eye,cnv,a2,frame.extent.z);
+        }
         sum=sum*(1.0f-coat*fresnel(f0,cnv))+coat*layer;
+    }
+    // Additional punctual sources share the primary BRDF, including the
+    // backward diffuse, retroreflective, sheen and clearcoat responses.
+    for(int index=0;index<int(HEADER(16).z);index++){
+        int offset=35+3*index;
+        float4 source=HEADER(offset),power=HEADER(offset+1),cone=HEADER(offset+2);
+        float3 incident=source.xyz;
+        float3 intensity=power.rgb;
+        if(source.w>0.0f){
+            float3 delta_light=source.xyz-world;
+            float dist2=dot(delta_light,delta_light);
+            if(dist2>=source.w*source.w || dist2<1e-12f)continue;
+            incident=delta_light/sqrt(dist2);
+            float d=dist2/(source.w*source.w);
+            intensity*=saturate(1.0f-d*d)/max(dist2,1e-6f);
+            if(power.w>=0.0f){
+                float angular=saturate((dot(cone.xyz,-incident)-cone.w)/(power.w-cone.w));
+                intensity*=angular*angular;
+            }
+        }
+        float cosine=saturate(dot(n,incident));
+        float3 extra=ggx(s,n,eye,incident,cosine,nv);
+        if(retro>0.0f)extra=BLEND(extra,ggx(s,n,reflect(-eye,n),incident,cosine,nv),retro);
+        extra+=s.multiple*((1.0f-ggx_energy(pixels,cosine,er).x)*cosine/PI_F);
+        float back_cosine=saturate(-dot(n,incident))/PI_F;
+        extra+=through*back_cosine*attenuation*(1.0f-scatter);
+        extra+=energy*scatter*MAT(11).rgb*attenuation*(back_cosine+cosine/PI_F);
+        if(any(sheen>0.0f)){
+            float rim=pow(1.0f-saturate(nv),5.0f)*(1.0f-0.5f*sr);
+            extra=extra*(1.0f-rim*max(max(sheen.x,sheen.y),sheen.z))+sheen*cloth(sr,saturate(dot(n,unit_or(eye+incident,n))),nv,cosine);
+        }
+        if(coat>0.0f){
+            float cnv=max(dot(coat_n,eye),1e-4f),cnl=saturate(dot(coat_n,incident));
+            float3 f0=float3(0.04f,0.04f,0.04f),black=float3(0,0,0);
+            float3 layer=cnl>0.0f?direct_light(black,f0,coat_n,eye,incident,cnv,cnl,cr*cr*cr*cr):black;
+            extra=extra*(1.0f-coat*fresnel(f0,cnv))+coat*layer;
+        }
+        sum+=intensity*extra;
     }
     if(info.y==2.0f)return float4(log2(1.0f+min(sum,65504.0f))/16.0f,1);
     if(info.y>=3.0f)return float4(min(sum,65504.0f)*alpha,alpha);

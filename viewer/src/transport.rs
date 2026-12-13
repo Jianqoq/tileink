@@ -1,0 +1,159 @@
+//! Playback advances only after presentation. A single outstanding wakeup
+//! caps the rate without sleeping on the UI thread or polling while paused.
+use crate::panel::{Message, Panel};
+use anyhow::{Context, Result};
+use gfx_ui::{
+    build::Widget,
+    elements::{DynChildrenHandle, Text},
+    var::{State, StateCell},
+};
+use std::{
+    cell::{Cell, RefCell},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use tileink_runtime::playback::{Mode, Playback};
+
+pub struct Transport {
+    pub editing: StateCell<bool>,
+    pub game: RefCell<Playback>,
+    bar: DynChildrenHandle,
+    clock: RefCell<Option<mpsc::Sender<(Instant, u64)>>>,
+    pending: Cell<Option<u64>>,
+    last: Cell<Instant>,
+    time: State<String>,
+}
+impl Transport {
+    pub fn new(bar: DynChildrenHandle) -> Self {
+        Self {
+            editing: StateCell::new(true),
+            game: RefCell::default(),
+            bar,
+            clock: RefCell::default(),
+            pending: Cell::default(),
+            last: Cell::new(Instant::now()),
+            time: State::default(),
+        }
+    }
+    pub fn mode(&self) -> Mode {
+        self.game.borrow().mode()
+    }
+    pub fn schedule(&self, id: u64, fps: u32) {
+        if self.pending.get() == Some(id) {
+            return;
+        }
+        if let Some(tx) = self.clock.borrow().as_ref() {
+            let deadline = self.last.get() + Duration::from_secs_f64(1. / f64::from(fps));
+            if tx.send((deadline, id)).is_ok() {
+                self.pending.set(Some(id));
+            }
+        }
+    }
+    fn timecode(&self) {
+        let frames = self.game.borrow().ticks();
+        self.time.set(format!(
+            "  {:02}:{:02}:{:02}     ·     60 Hz",
+            frames / 3600,
+            frames / 60 % 60,
+            frames % 60
+        ));
+    }
+}
+impl Panel {
+    pub fn transport_bar(&self) -> Result<()> {
+        let t = &self.transport;
+        let bar = &t.bar;
+        bar.clear()?;
+        let mode = t.mode();
+        t.editing.set(mode == Mode::Edit);
+        self.update_mode();
+        if mode == Mode::Edit {
+            self.viewport_tools()?;
+            return self.button(bar, "Play", true, |p| p.start_game());
+        }
+        self.viewport_tools.clear()?;
+        t.timecode();
+        let time = t.time.clone();
+        let color = self.theme.tokens.get_val().muted_foreground;
+        self.viewport_tools.push_with::<Text, _>(move |label, _| {
+            label
+                .text(&time)
+                .font_size(12.)
+                .line_height(17.)
+                .color(color)
+                .family(gfx_ui_shadcn::theme::FONT_FAMILY)
+                .automation_id("timecode");
+            label.semantics_handle().set_name(&time);
+            Ok(())
+        })?;
+        if mode == Mode::Playing {
+            self.button(bar, "Pause", true, |p| {
+                p.transport.game.borrow_mut().pause();
+                p.refresh_transport()
+            })?;
+        } else {
+            self.button(bar, "Resume", true, |p| {
+                p.transport.game.borrow_mut().resume();
+                p.refresh_transport()
+            })?;
+            self.button(bar, "Step", false, |p| {
+                p.transport.game.borrow_mut().step();
+                p.refresh_transport()
+            })?;
+        }
+        self.button(bar, "Stop", false, |p| {
+            p.transport.game.borrow_mut().stop();
+            p.refresh_transport()
+        })
+    }
+    fn start_game(&self) -> Result<()> {
+        if self.gesture.get().is_some() || !self.transport.editing.get_val() {
+            return Ok(());
+        }
+        let sender = self.sender.get().context("window not mounted")?.clone();
+        let (tx, rx) = mpsc::channel::<(Instant, u64)>();
+        std::thread::Builder::new()
+            .name("preview-clock".into())
+            .spawn(move || {
+                while let Ok((deadline, id)) = rx.recv() {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    if sender.send(Message::Tick(id)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        self.transport.clock.replace(Some(tx));
+        // Retire pending file responses before snapshotting the active document.
+        self.request.set(self.request.get() + 1);
+        self.samples.set(0);
+        self.transport.game.borrow_mut().play(&self.studio.borrow());
+        self.refresh_transport()
+    }
+    pub fn refresh_transport(&self) -> Result<()> {
+        self.transport.last.set(Instant::now());
+        self.transport.pending.set(None);
+        self.transport_bar()?;
+        if self.transport.mode() == Mode::Edit {
+            self.transport.clock.take();
+            self.navigate(|s| s.reset_history());
+        } else {
+            self.publish();
+        }
+        Ok(())
+    }
+    pub fn tick(&self, id: u64) -> Result<()> {
+        let t = &self.transport;
+        if t.pending.get() != Some(id) || t.mode() != Mode::Playing {
+            return Ok(());
+        }
+        t.pending.set(None);
+        let elapsed = t.last.replace(Instant::now()).elapsed();
+        t.game.borrow_mut().advance(elapsed);
+        if t.mode() == Mode::Edit {
+            return self.refresh_transport();
+        }
+        t.timecode();
+        self.publish();
+        Ok(())
+    }
+}

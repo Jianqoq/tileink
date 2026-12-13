@@ -1,0 +1,242 @@
+//! Versioned authoring data. Asset references are relative to the project so
+//! it travels with its source files. Native resources and Entity IDs are local.
+use super::{Origin, Snapshot, assets::MountModel, scene};
+use crate::{
+    asset::{self, Model},
+    studio::Studio,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+use tileink::scene3d::pbr::EnvironmentMap;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Project {
+    version: u32,
+    #[serde(default)]
+    imports: Vec<PathBuf>,
+    model: Option<PathBuf>,
+    source_nodes: Vec<(String, Option<usize>)>,
+    material_names: Vec<String>,
+    scene: Snapshot,
+}
+pub struct Loaded {
+    started: std::time::Instant,
+    catalog: super::Components,
+    imports: Vec<super::Mount>,
+    model: Model,
+    path: Option<PathBuf>,
+    source: Option<PathBuf>,
+    snapshot: Option<Snapshot>,
+    environment: Option<EnvironmentMap>,
+}
+fn is_project(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("tkscene"))
+}
+impl Snapshot {
+    fn validate(&self, model: &Model, catalog: &super::Components) -> Result<()> {
+        scene::validate(&self.nodes, model)?;
+        for n in &self.nodes {
+            catalog.validate(&n.components)?;
+        }
+        ensure!(
+            self.selected < self.nodes.len() && self.materials.len() == model.materials.len(),
+            "invalid selection or material table"
+        );
+        ensure!(
+            self.variant.is_none_or(|v| v < model.variants.len())
+                && self.color_set
+                    <= model
+                        .primitives
+                        .iter()
+                        .map(|p| p.colors.len())
+                        .max()
+                        .unwrap_or(0),
+            "invalid material choice"
+        );
+        for m in &self.materials {
+            ensure!(
+                m.color
+                    .iter()
+                    .copied()
+                    .chain([m.metallic, m.roughness])
+                    .all(|f| (0.0..=1.).contains(&f)),
+                "invalid material factors"
+            );
+        }
+        let s = self.settings;
+        ensure!(
+            (0.5..=1.5).contains(&s.scale)
+                && (0.01..=3.).contains(&s.exposure)
+                && (0.0..=3.).contains(&s.environment)
+                && (0.0..=8.).contains(&s.fill)
+                && (0.0..=12.).contains(&s.intensity)
+                && s.direction.is_finite()
+                && (0.0..=0.25).contains(&s.contact)
+                && (0.0..=20.).contains(&s.lod),
+            "invalid render settings"
+        );
+        Ok(())
+    }
+}
+impl Loaded {
+    /// Parse the entire document before replacing the live scene. This can run
+    /// on a background worker because it never constructs ECS or GPU objects.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with(path, super::Components::editor())
+    }
+    pub fn open_with(path: impl AsRef<Path>, catalog: super::Components) -> Result<Self> {
+        let started = std::time::Instant::now();
+        let path = path.as_ref().canonicalize()?;
+        if !is_project(&path) {
+            return Ok(Self {
+                started,
+                catalog,
+                imports: Vec::new(),
+                model: Model::load(&path)?,
+                source: Some(path),
+                path: None,
+                snapshot: None,
+                environment: None,
+            });
+        }
+        let root = path.parent().context("missing project directory")?;
+        let file = std::fs::File::open(&path)?;
+        ensure!(
+            file.metadata()?.len() <= 64 << 20,
+            "scene file exceeds 64 MiB"
+        );
+        let mut project: Project = serde_json::from_reader(std::io::BufReader::new(file))?;
+        ensure!(
+            project.version == 2 || (project.version == 1 && project.imports.is_empty()),
+            "unsupported scene version"
+        );
+        let source = project
+            .model
+            .map(|file| root.join(file).canonicalize())
+            .transpose()?;
+        let mut model = match source.as_ref() {
+            Some(file) => Model::load(file)?,
+            None => bevy_tileink::sample(),
+        };
+        let mut imports = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if let Some(path) = &source {
+            seen.insert(path.clone());
+        }
+        for file in project.imports {
+            let path = root.join(file).canonicalize()?;
+            ensure!(seen.insert(path.clone()), "duplicate source in project");
+            imports.push(model.mount(super::Import::read(path)?)?);
+        }
+        ensure!(
+            model.material_names == project.material_names
+                && model
+                    .nodes
+                    .iter()
+                    .map(|n| (&n.name, n.parent))
+                    .eq(project.source_nodes.iter().map(|(n, p)| (n, *p))),
+            "source hierarchy or material list changed, reopen the model to reimport"
+        );
+        project.scene.validate(&model, &catalog)?;
+        let environment = if let Some(file) = &mut project.scene.panorama {
+            *file = root.join(&*file);
+            Some(asset::environment(file)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            started,
+            catalog,
+            imports,
+            model,
+            path: Some(path),
+            source,
+            snapshot: Some(project.scene),
+            environment,
+        })
+    }
+    pub fn activate(self) -> Studio {
+        let mut studio = Studio::with_catalog(self.model, self.catalog);
+        studio.document_at = self.started;
+        studio.path = self.path;
+        studio.imports = self.imports;
+        studio.source = self.source.map_or(Origin::Builtin, Origin::File);
+        if let Some(snapshot) = self.snapshot {
+            studio.restore(snapshot);
+            studio.environment_map = self.environment.map(Rc::new);
+            studio.focus(false);
+        }
+        studio
+    }
+}
+impl Studio {
+    /// Save an editor document without modifying its referenced model or HDRI.
+    pub fn save_scene(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        ensure!(is_project(path), "choose a .tkscene file");
+        let root = std::path::absolute(path)?
+            .parent()
+            .context("missing project directory")?
+            .canonicalize()?;
+        let path = root.join(path.file_name().context("missing scene filename")?);
+        // File dialogs on Windows can return a drive path while the project
+        // directory has a verbatim prefix. Compare like forms before diffing.
+        let relative = |p: &PathBuf| -> Result<PathBuf> {
+            let path = p
+                .canonicalize()
+                .with_context(|| format!("missing asset {}", p.display()))?;
+            if path.components().next() != root.components().next() {
+                return Ok(path);
+            }
+            Ok(pathdiff::diff_paths(&path, &root).unwrap_or(path))
+        };
+        let model = match &self.source {
+            Origin::Builtin => None,
+            Origin::File(file) => Some(relative(file)?),
+            Origin::Runtime => {
+                anyhow::bail!("open the source model from disk before saving a scene")
+            }
+        };
+        let mut scene = self.snapshot();
+        scene.validate(&self.model, self.scene.catalog())?;
+        scene.panorama = scene.panorama.as_ref().map(relative).transpose()?;
+        let document = Project {
+            version: 2,
+            imports: self
+                .imports
+                .iter()
+                .map(|i| relative(&i.path))
+                .collect::<Result<_>>()?,
+            model,
+            scene,
+            material_names: self.model.material_names.clone(),
+            source_nodes: self
+                .model
+                .nodes
+                .iter()
+                .map(|n| (n.name.clone(), n.parent))
+                .collect(),
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(&root)?;
+        serde_json::to_writer_pretty(&mut temp, &document)?;
+        temp.write_all(b"\n")?;
+        ensure!(
+            temp.as_file().metadata()?.len() <= 64 << 20,
+            "scene file exceeds 64 MiB"
+        );
+        temp.as_file().sync_all()?;
+        temp.persist(&path)?;
+        self.document_at = std::time::Instant::now();
+        self.path = Some(path.canonicalize().unwrap_or(path));
+        self.history.saved = self.history.revision;
+        self.history.last = None;
+        Ok(())
+    }
+}

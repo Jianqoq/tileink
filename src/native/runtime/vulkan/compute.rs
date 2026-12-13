@@ -148,6 +148,20 @@ impl Frame {
                 .ok_or("native readback size overflow")?;
         }
         let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        // Append once to the existing frame staging allocation. It cannot
+        // re-enter the cache until the fence for this frame has retired.
+        let data;
+        let instances = if let Some(pass) = &batch.graphics
+            && !pass.draws.is_empty()
+        {
+            data = pass.instances()?;
+            Some(upload.push(
+                bytemuck::cast_slice(&data),
+                limits.min_uniform_buffer_offset_alignment.max(16) as usize,
+            )? as u64)
+        } else {
+            None
+        };
         if upload.len() != 0 {
             this.upload = Some(super::staging::Staging::prepare(
                 device,
@@ -387,6 +401,16 @@ impl Frame {
                     device,
                     command,
                     pass,
+                    instances.map(|offset| {
+                        (
+                            this.upload
+                                .as_ref()
+                                .expect("staged instances")
+                                .arena
+                                .buffers[0],
+                            offset,
+                        )
+                    }),
                     |id| match &gpu[id] {
                         GpuResource::Image(image) => image,
                         _ => unreachable!("validated graphics texture"),

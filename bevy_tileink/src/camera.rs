@@ -3,7 +3,7 @@ use tileink::scene3d::View;
 
 /// Orbit about a fitted bounding sphere. Distances and pan rates scale with
 /// scene units so a model authored in millimetres behaves like one in metres.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, bevy_ecs::prelude::Component)]
 pub struct Orbit {
     pub center: Vec3,
     pub radius: f32,

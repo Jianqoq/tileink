@@ -68,7 +68,7 @@ struct Spatial {
     lookup: NativeTexture,
 }
 impl Spatial {
-    fn new(ctx: &NativeContext, [w, h]: [u32; 2]) -> Result<Self, NativeError> {
+    fn lookup(ctx: &NativeContext) -> Result<NativeTexture, NativeError> {
         // SMAA 1x only uses the zero-offset slice of the AreaTex atlas.
         let area = include_bytes!("../../shaders/smaa/AreaTex.bin");
         let search = include_bytes!("../../shaders/smaa/SearchTex.bin");
@@ -85,8 +85,19 @@ impl Spatial {
             pixels[4 * ((80 + i / 64) * 160 + i % 64)] = v;
         }
         let lookup = ctx.create_texture(160, 96)?;
-        // The first use is ordered after upload on the same native queue.
-        drop(lookup.upload_rgba8(pixels)?);
+        // Retire the one-time upload before publishing the immutable atlas.
+        lookup.upload_rgba8(pixels)?.wait()?;
+        Ok(lookup)
+    }
+    fn new(
+        ctx: &NativeContext,
+        [w, h]: [u32; 2],
+        prior: Option<&Self>,
+    ) -> Result<Self, NativeError> {
+        let lookup = match prior {
+            Some(s) => s.lookup.clone(),
+            None => Self::lookup(ctx)?,
+        };
         Ok(Self {
             edges: ctx.create_texture(w, h)?,
             weights: ctx.create_texture(w, h)?,
@@ -165,7 +176,11 @@ impl Post {
                 pipeline: pipeline::build(size, self.mode).map_err(|e| invalid(&e.to_string()))?,
                 color: new()?,
                 smaa: if self.mode == AntiAliasing::Smaa {
-                    Some(Spatial::new(ctx, size)?)
+                    Some(Spatial::new(
+                        ctx,
+                        size,
+                        self.storage.as_ref().and_then(|s| s.smaa.as_ref()),
+                    )?)
                 } else {
                     None
                 },

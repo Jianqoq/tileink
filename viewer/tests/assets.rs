@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use glam::{Mat4, Vec3};
 use serde_json::{Value, json};
 use tileink::scene3d::pbr::Workflow;
-use tileink_viewer::asset::Model;
+use tileink_runtime::asset::Model;
 
 fn geometry() -> Vec<u8> {
     [0f32, 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1.]
@@ -54,6 +54,31 @@ fn embedded() -> Value {
     ));
     doc
 }
+#[test]
+fn fallback_only_consumes_a_row_when_used() {
+    let mut doc = embedded();
+    let decode = |doc: &Value| {
+        Model::decode(
+            "Triangle".into(),
+            doc.to_string().as_bytes(),
+            std::path::Path::new("."),
+        )
+    };
+    let explicit = decode(&doc).unwrap();
+    assert_eq!(explicit.materials.len(), 1);
+    doc["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("material");
+    let implicit = decode(&doc).unwrap();
+    assert_eq!(implicit.material_names, ["Material 1", "Default"]);
+    assert_eq!(implicit.primitives[0].material, 1);
+    doc["materials"] = json!(vec![json!({}); 16383]);
+    assert!(decode(&doc).is_err());
+    doc["meshes"][0]["primitives"][0]["material"] = json!(16382);
+    assert_eq!(decode(&doc).unwrap().materials.len(), 16383);
+}
+
 #[test]
 fn gltf_glb_and_external_files_share_mesh_hierarchy_and_materials() {
     let root = std::env::temp_dir().join(format!("tileink-viewer-test-{}", std::process::id()));

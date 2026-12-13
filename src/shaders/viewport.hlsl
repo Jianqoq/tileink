@@ -1,14 +1,14 @@
-// The same 128-byte block fits Vulkan's minimum push-constant limit
-// and DX12 root constants. Matrices use column-major vectors.
-struct Draw {
-    float4x4 clip;
-    float4 normal_x, normal_y, normal_z;
-    float4 tint;
-};
+// The 128 records fit the minimum Vulkan uniform range.
+struct InstanceData { float4 a,b,c,d,x,y,z,data; };
+#ifdef __spirv__
+[[vk::binding(7,0)]]
+#endif
+cbuffer Instances : register(b0) { InstanceData instances[128]; };
+struct Range { uint first; };
 #ifdef __spirv__
 [[vk::push_constant]]
 #endif
-ConstantBuffer<Draw> draw : register(b0);
+ConstantBuffer<Range> batch : register(b1);
 Texture2D<float4> albedo : register(t0);
 
 struct Vertex {
@@ -17,15 +17,20 @@ struct Vertex {
     float2 uv : TEXCOORD0;
 };
 struct Varying {
+    nointerpolation float4 data : TEXCOORD2;
+    nointerpolation float3 factors : TEXCOORD3;
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
     float3 normal : NORMAL;
 };
 
-Varying vertex_main(Vertex v) {
+Varying vertex_main(Vertex v, uint id : SV_InstanceID) {
+    InstanceData draw=instances[batch.first+id];
     Varying o;
-    o.position = mul(draw.clip, float4(v.position, 1));
-    o.normal = v.normal.x * draw.normal_x.xyz + v.normal.y * draw.normal_y.xyz + v.normal.z * draw.normal_z.xyz;
+    o.data=draw.data;
+    o.factors=float3(draw.x.w,draw.y.w,draw.z.w);
+    o.position = mul(transpose(float4x4(draw.a,draw.b,draw.c,draw.d)), float4(v.position, 1));
+    o.normal = v.normal.x * draw.x.xyz + v.normal.y * draw.y.xyz + v.normal.z * draw.z.xyz;
     o.uv = v.uv;
     return o;
 }
@@ -42,7 +47,7 @@ float4 fragment_main(Varying v) : SV_Target {
     float2 p = clamp(v.uv * float2(w,h) - 0.5, 0.0, float2(w-1,h-1));
     int2 lo = int2(p);
     int2 hi = min(lo + 1, int2(w-1,h-1));
-    uint flags = uint(max(0.0,draw.normal_x.w)) / 8;
+    uint flags = uint(max(0.0,v.factors.x)) / 8;
     if (flags != 0) {
         p = v.uv * float2(w,h) - 0.5;
         int2 i = int2(floor(p));
@@ -53,13 +58,13 @@ float4 fragment_main(Varying v) : SV_Target {
     float4 texel = lerp(
         lerp(albedo.Load(int3(lo,0)), albedo.Load(int3(hi.x,lo.y,0)), f.x),
         lerp(albedo.Load(int3(lo.x,hi.y,0)), albedo.Load(int3(hi,0)), f.x), f.y);
-    float3 light = float3(draw.normal_x.w, draw.normal_y.w, draw.normal_z.w);
+    float3 light = v.factors;
     // Deferred draws share the same alpha test in all camera and light passes.
     if (light.x >= 2.0) {
         light.x -= float(flags * 8);
-        if (texel.a <= 0.0 || texel.a < draw.tint.a) discard;
-        if (light.x == 6.0) return float4(draw.tint.rgb, 1);
-        if (light.x == 2.0) return float4(texel.rgb / texel.a * draw.tint.rgb, 1);
+        if (texel.a <= 0.0 || texel.a < v.data.a) discard;
+        if (light.x == 6.0) return float4(v.data.rgb, 1);
+        if (light.x == 2.0) return float4(texel.rgb / texel.a * v.data.rgb, 1);
         if (light.x == 3.0 || light.x == 5.0) {
             if (light.x == 5.0) light.yz *= texel.gb;
             float3 n = v.normal / max(dot(abs(v.normal), float3(1,1,1)), 1e-20);
@@ -72,5 +77,5 @@ float4 fragment_main(Varying v) : SV_Target {
         return float4(float3(z & 255, (z >> 8) & 255, z >> 16) / 255.0, 1.0);
     }
     float brightness = 0.2 + 0.8 * saturate(dot(normalize(v.normal), light));
-    return float4(texel.rgb * draw.tint.rgb * brightness, texel.a) * draw.tint.a;
+    return float4(texel.rgb * v.data.rgb * brightness, texel.a) * v.data.a;
 }

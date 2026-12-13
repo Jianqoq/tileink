@@ -2,6 +2,7 @@
 //! only after the entire model validates, so a failed reload keeps the old scene.
 mod exchange;
 mod io;
+pub use io::environment;
 mod materials;
 mod mesh;
 mod tangents;
@@ -12,6 +13,28 @@ use std::{ops::Range, path::Path};
 use tileink::scene3d::Vertex;
 pub use tileink::scene3d::pbr::{Attributes, Material};
 
+/// Studio and game worlds share immutable decoded assets until the first
+/// edit. A running game cannot modify the authoring copy through its handle.
+#[derive(Clone, bevy_asset::Asset, bevy_reflect::TypePath)]
+pub struct SharedModel(std::sync::Arc<Model>);
+impl From<Model> for SharedModel {
+    fn from(model: Model) -> Self {
+        Self(std::sync::Arc::new(model))
+    }
+}
+impl std::ops::Deref for SharedModel {
+    type Target = Model;
+    fn deref(&self) -> &Model {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for SharedModel {
+    fn deref_mut(&mut self) -> &mut Model {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+#[derive(Clone)]
 pub struct Model {
     pub name: String,
     pub nodes: Vec<Node>,
@@ -22,6 +45,7 @@ pub struct Model {
     pub images: Vec<RgbaImage>,
     pub warnings: Vec<String>,
 }
+#[derive(Clone)]
 pub struct Primitive {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -101,8 +125,11 @@ impl Model {
             )?);
         }
         let fallback = materials.len();
-        materials.push(Material::default());
-        material_names.push("Default".to_owned());
+        let capacity = tileink::scene3d::pbr::MAX_MATERIALS;
+        ensure!(
+            fallback <= capacity,
+            "material table exceeds {capacity} rows"
+        );
         let mut seen = vec![false; g.nodes().len()];
         let mut stack = scene.nodes().map(|n| (None, n)).collect::<Vec<_>>();
         stack.reverse();
@@ -129,6 +156,16 @@ impl Model {
                     for p in mesh.primitives() {
                         if p.morph_targets().next().is_some() {
                             warnings.push("Morph targets use the base shape".into());
+                        }
+                        // The default row belongs to the active scene only when
+                        // a primitive actually refers to the implicit material.
+                        if p.material().index().is_none() && materials.len() == fallback {
+                            ensure!(
+                                fallback < capacity,
+                                "default material would exceed {capacity} rows"
+                            );
+                            materials.push(Material::default());
+                            material_names.push("Default".to_owned());
                         }
                         let raw = &json["meshes"][mesh.index()]["primitives"][p.index()];
                         let mappings = materials::mappings(raw, variants.len(), fallback)?;

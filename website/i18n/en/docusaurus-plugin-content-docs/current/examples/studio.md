@@ -1,18 +1,41 @@
 ---
-title: Interactive 3D viewer
+title: Bevy scene editor
 ---
 
 # Tileink Studio
 
-Place the `gfx_ui_shadcn` checkout beside Tileink. From the repository root, run the desktop example. Windows defaults to DX12. Select one backend per build.
+Tileink Studio hosts Shadcn controls in a native gfx_ui window. Bevy ECS holds the hierarchy and transforms. Tileink draws the viewport, composites the UI and presents each frame. Cargo fetches the pinned dependencies on the first build. Run the following from the repository root. Windows defaults to DX12. Select one backend per build.
 
 ```powershell
 cargo run --release --manifest-path viewer/Cargo.toml
 cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.glb"
+cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.tkscene"
 cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --features vulkan
 ```
 
-Use **Open** for static glTF, GLB, OBJ with MTL, or STL files. Drag to orbit and scroll to zoom. Select **Pan** to translate the camera. Use the scene tree to select or hide nodes. **Focus** fits the selected subtree. **Material** edits a shared material and **Transform** edits the local transform.
+## Preview and settings
+
+**Play** launches the current document, including unsaved edits, in a separate Bevy world. **Pause** freezes time. **Step** advances one 60 Hz interval. **Resume** continues playback and **Stop** returns to the original workspace. The sample uses an editable **Spin** component.
+
+Select **Settings** beside **File**. The sidebar searches appearance, viewport, playback and shortcut preferences. In **Shortcuts** press Ctrl and a letter, optionally with Shift, in a shortcut field. **Save** becomes available when values change. **Cancel** or Escape discards pending changes. Opening settings during playback pauses the preview.
+
+The standalone game shares the editor's scene loader and Bevy schedule.
+
+```powershell
+cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -- "C:\models\scene.tkscene"
+```
+
+## Selection and editing
+
+Use **File → Open** for static glTF, GLB, OBJ with MTL or STL files. Drag to orbit and scroll to zoom. Select **Pan** to translate the camera. Click a mesh in the viewport or an entity in the hierarchy. **Focus** fits the selected subtree.
+
+- The **Inspector** follows the selection. **Transform** edits local XYZ translation, rotation in degrees and per-axis scale. Press Enter to apply. **Material** edits the first primitive's shared material and displays the number of affected entities.
+- **Duplicate** creates an independently transformable subtree with its own visibility and shared geometry and materials. **Delete** removes a subtree. **Undo** and **Redo** restore edits.
+- Select **Move**, **Rotate** or **Scale** and drag the local handles. Each drag creates a single undo step. The grid is an editor overlay.
+- **Add component** lists registered Bevy components. Edit text, numbers, booleans and nested fields. Use JSON for collections. See the [registration example](https://github.com/Jianqoq/tileink/blob/main/viewer/README.md#component-inspector).
+- **File → Import model** adds an asset to the current scene. Find an existing instance in **Project assets** or use **+** to place another copy.
+- **Save** and **Save as** write an editor-specific `.tkscene` file with the hierarchy, transforms, material edits, lighting and output settings. Each document can reference multiple source models and a panorama. Move the model, textures and panorama with the document.
+- Opening an HDR or EXR panorama replaces the environment light. **Render** controls the whole viewport. **Fill and rim** adjusts two additional lights. **Shadows** cycles through one map, four cascades and off.
 
 ## Antialiasing for each view
 
@@ -25,7 +48,7 @@ left.set_anti_aliasing(AntiAliasing::Fxaa);
 right.set_anti_aliasing(AntiAliasing::Off);
 ```
 
-In **Render**, click **AA** to cycle FXAA, SMAA 1x High, supported MSAA counts (2×, 4×, 8×), TAA and Off. The viewer defaults to FXAA. The library defaults to Off. SMAA uses orthogonal and diagonal searches, lookup tables and corner handling. Query `context.supports_msaa(Msaa::X4)` before setting `pbr::Scene::msaa`.
+In **Render**, click **AA** to cycle FXAA, SMAA 1x High, supported MSAA counts (2×, 4×, 8×), TAA and Off. The editor defaults to FXAA. The library defaults to Off. SMAA uses orthogonal and diagonal searches, lookup tables and corner handling. Query `context.supports_msaa(Msaa::X4)` before setting `pbr::Scene::msaa`.
 
 TAA tracks camera and rigid object motion with stable `motion_id` values. Depth and object checks reject disocclusions. Neighborhood bounds limit trails. Keep history during ordinary transforms and call `reset_history()` after cuts, asset replacements or abrupt material and lighting changes. Blended pixels use current color. Per-vertex deformation history remains unsupported. See [quality and performance measurements](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md).
 

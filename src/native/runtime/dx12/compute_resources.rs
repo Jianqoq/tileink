@@ -8,6 +8,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 /// Owns uploads and their resource views until the enclosing submission retires.
 pub(super) struct Resources {
     handles: Vec<Option<ID3D12Resource>>,
+    pub(super) instances: u64,
     staging: Vec<super::buffer_cache::Buffer>,
     storage: Vec<super::buffer_cache::Buffer>,
     uniform_offsets: Vec<Option<u64>>,
@@ -31,10 +32,11 @@ impl Resources {
         )?;
         // Empty / persistent-texture-only batches must not evict the previous
         // frame's upload cache: their next real draw can reuse it unchanged.
-        let has_uploads = batch
-            .resources()
-            .iter()
-            .any(|input| !input.bytes().is_empty());
+        let has_uploads = batch.graphics.as_ref().is_some_and(|p| !p.draws.is_empty())
+            || batch
+                .resources()
+                .iter()
+                .any(|input| !input.bytes().is_empty());
         let mut cached = if has_uploads {
             staging.acquire()
         } else {
@@ -61,10 +63,20 @@ impl Resources {
             };
             let mut this = Self {
                 handles: Vec::new(),
+                instances: 0,
                 staging: uniform.iter().cloned().collect(),
                 storage: Vec::new(),
                 uniform_offsets: uniforms.offsets,
             };
+            if let Some(pass) = &batch.graphics
+                && !pass.draws.is_empty()
+            {
+                let data = pass.instances()?;
+                let bytes = bytemuck::cast_slice(&data);
+                let upload = super::staging::prepare(device, bytes, &mut cached)?;
+                this.instances = upload.resource.GetGPUVirtualAddress();
+                this.staging.push(upload);
+            }
             for (index, input) in batch.resources().iter().enumerate() {
                 if this.uniform_offset(index).is_some() {
                     // Uniforms only assigns offsets into its nonempty arena.

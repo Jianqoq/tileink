@@ -1,5 +1,7 @@
 /target
 /viewer/target
+/bevy_tileink/target
+/tileink_runtime/target
 __pycache__/
 /website/node_modules
 /website/build

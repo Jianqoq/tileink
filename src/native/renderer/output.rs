@@ -30,7 +30,7 @@ impl<'a> OutputRoute<'a> {
         reason = "Direct rendering requires an external output; absent output selects an owned target"
     )]
     pub fn prepare(
-        renderer: &mut NativeRenderer,
+        renderer: &NativeRenderer,
         size: (u32, u32),
         output: Option<NativeRenderTarget<'a>>,
     ) -> Result<Self, NativeError> {
@@ -70,7 +70,7 @@ impl<'a> OutputRoute<'a> {
             }
         }
         let external = output.map(|target| target.texture);
-        renderer.recording.inputs.prepare(external)?;
+        renderer.recording.inputs.validate_target(external)?;
         let copy = output.filter(|target| {
             matches!(target.history, History::Transient) || target.origin != [0; 2]
         });

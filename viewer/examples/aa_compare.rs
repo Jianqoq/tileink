@@ -1,10 +1,10 @@
 //! Compare the actual Studio PBR path, without window compositing or readback
 //! inside the GPU timing interval. Pass a model path to replace the built-in asset.
-use glam::Vec3;
+
 use serde_json::json;
 use std::{env, error::Error};
 use tileink::{NativeBackend, NativeContext, NativeContextOptions, NativeTexture};
-use tileink_viewer::{
+use tileink_runtime::{
     asset::Model,
     studio::{Filter, Studio},
 };
@@ -36,12 +36,16 @@ fn pose(view: &mut Studio, i: usize) {
     let mut camera = view.camera;
     camera.pan(glam::Vec2::new(-0.375 * i as f32, 0.), H as f32);
     let offset = camera.center - view.camera.center;
-    for (v, node) in view.offsets.iter_mut().zip(&view.model.nodes) {
-        *v = if node.parent.is_none() {
-            offset
-        } else {
-            Vec3::ZERO
-        };
+    for i in 0..view.scene.len() {
+        if view.scene.parent(i).is_none() {
+            let mut pose = view.scene.pose(i);
+            pose.translation = view.model.nodes[view.scene.object(i).source]
+                .local
+                .w_axis
+                .truncate()
+                + offset;
+            view.scene.set_pose(i, pose);
+        }
     }
 }
 fn render(

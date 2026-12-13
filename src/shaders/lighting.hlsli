@@ -41,6 +41,8 @@ float3 unpack_normal(float2 enc) {
 // decoded texels. Filtering encoded colors would darken the horizon.
 float3 environment(SAMPLE_IMAGE sky, float3 d) {
     int2 size = int2(dimensions(sky));
+    // A constant environment has no seam, filtering or angular dependence.
+    if (all(size==int2(1,1))) return decode_srgb(READ(sky,int2(0,0)).rgb);
     float longitude = abs(d.x)+abs(d.z)>1e-7f ? atan2(d.z,d.x) : 0.0f;
     float2 uv = float2(longitude*(0.5f/PI_F)+0.5f,acos(clamp(d.y,-1.0f,1.0f))/PI_F);
     float2 p = uv * float2(size)-0.5f;
@@ -55,7 +57,7 @@ float3 environment(SAMPLE_IMAGE sky, float3 d) {
     return BLEND(BLEND(a,b,f.x),BLEND(c,e,f.x),f.y);
 }
 
-float visibility(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl) {
+float visibility_region(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl, int2 origin) {
     float bias = frame.direction_bias.w;
     if (bias<0.0f) return 1.0f;
     float3 q=TRANSFORM(frame.shadow,float4(world,1)).xyz;
@@ -69,10 +71,14 @@ float visibility(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float n
     for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
         int2 p=center+int2(x,y);
         if (any(p<0) || any(p>=size)) { lit+=1.0f; continue; }
-        float4 sample_z=READ(depth,p);
+        float4 sample_z=READ(depth,origin+p);
         if (sample_z.a==0.0f || receiver<=unpack_depth(sample_z)) lit+=1.0f;
     }
     return lit/9.0f;
+}
+
+float visibility(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl) {
+    return visibility_region(depth,frame,world,nl,int2(0,0));
 }
 
 float3 fresnel(float3 f0,float vh) {

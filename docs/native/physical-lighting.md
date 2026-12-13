@@ -2,6 +2,18 @@
 
 For independent texture coordinates, glTF layers, alpha blending and refraction use [`pbr::Scene`](surface-materials.md). It supports the per-view filters below and native 2×, 4× or 8× coverage via `Scene::msaa`. Tileink Studio uses this path in every mode.
 
+## Layered lighting in the Bevy editor
+
+Pass `pbr::Illumination` to `pbr::Scene::render` for an optional prefiltered environment, additional lights and four directional shadow cascades. Passing `Lighting` directly keeps a single primary light and a conventionally sampled sky.
+
+- **HDR environments.** Decode a linear equirectangular panorama with positive Y up. Run `pbr::EnvironmentMap::integrate` on a worker, upload the result on the rendering device and retire the returned receipt. A 512 × 512 RGBA32F atlas stores the 512 × 256 source, five GGX convolutions, diffuse irradiance divided by π and a 64 × 64 split-sum BRDF table. Integration uses 256 samples. A finite panorama loses small bright features. The split sum approximates anisotropy with a single effective roughness and cannot reproduce directional stretching in the reflected sky.
+- **Additional lights.** Up to 16 linear RGB directional, point and spot lights supplement the primary directional source. Point and spot intensities use unit-distance values, inverse-square attenuation and a finite range. Spot cones use inner and outer half-angles in radians about the outgoing axis. Extra lights have no shadow maps. Studio's fill control adds one point and one directional light.
+- **Shadows.** Enable `primary.shadow` and `cascades` together. The primary light fits four stabilized camera-depth intervals into a 2 × 2 atlas. Each tile has half the atlas width and height rounded down. Camera depth selects one tile. Split boundaries do not crossfade. Include distant casters in the primary light's depth bounds.
+
+[Editor tests](../../viewer/tests/lighting.rs) compare HDR and EXR radiance, reopening a document with a relative environment reference, enabling cascades and adding fill lights. The tests cover SDR output on a shared GPU device.
+
+## Opaque and alpha-tested lighting
+
 Use `Renderer3D::render_lit` for an opaque or alpha-tested surface with a metallic/roughness material. Use `render` for the lower-cost forward path. The two modes share indexed meshes, the camera convention, depth testing and the lifetime rules in [texture exchange](texture-exchange.md). Canvas-only applications allocate neither mode's geometry nor lighting surfaces.
 
 ```rust

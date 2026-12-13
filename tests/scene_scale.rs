@@ -177,6 +177,18 @@ fn adjacent_instances_share_geometry_without_reusing_the_wrong_texture_or_transf
     ] {
         assert_eq!(result.pixels[32 * 192 + x].to_le_bytes()[..3], rgb);
     }
+    // Cross two 16 KiB windows. Equal-depth copies of the first red mesh
+    // must not shift the texture or per-instance tint of any following draw.
+    for count in [126, 127, 128, 255, 256] {
+        let mut repeated = Vec::new();
+        repeated.extend(std::iter::repeat_n(draws[0], count));
+        repeated.extend(draws);
+        renderer
+            .render(&target, [192, 64], View::default(), &repeated)?
+            .ok_or("paused")?
+            .wait()?;
+        assert_eq!(target.readback()?.readback()?.pixels, result.pixels);
+    }
     ctx.check_validation()?;
     Ok(())
 }

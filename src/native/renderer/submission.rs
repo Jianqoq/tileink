@@ -84,7 +84,9 @@ impl NativeRenderer {
             &self.context,
             canvas.scene_image_resources(),
             &route.render_target,
+            route.external,
         )?;
+        self.recording.inputs.refresh_bindings();
         let size = canvas.physical_size();
         self.recording
             .retained

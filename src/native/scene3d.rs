@@ -8,6 +8,8 @@ pub use glam::{Mat4, Vec3};
 use std::rc::Rc;
 
 mod aa;
+#[cfg(test)]
+mod lifetime_tests;
 mod lighting;
 pub mod pbr;
 pub use aa::{AntiAliasing, Msaa};
@@ -126,12 +128,31 @@ impl Default for View {
 /// Resources are allocated lazily and reused until the extent changes.
 pub struct Renderer3D {
     surface: Option<(graphics::SurfaceKey, Rc<graphics::Surface>)>,
-    context: NativeContext,
     lighting: Option<lighting::Plan>,
     debug: DebugView,
     post: aa::Post,
     pbr: Option<pbr::Targets>,
+    // Raw Vulkan attachments must be destroyed before the last device owner.
+    context: NativeContext,
 }
+// Every accepted pass owns a separate queue ticket. Returning a later
+// recording error without retiring the prefix strands its GPU allocations.
+fn record_passes(
+    record: impl FnOnce(&mut Vec<NativeSubmission>) -> Result<(), NativeError>,
+) -> Result<Vec<NativeSubmission>, NativeError> {
+    let mut work = Vec::new();
+    if let Err(error) = record(&mut work) {
+        let mut first_error = None;
+        for receipt in work {
+            if let Err(e) = receipt.wait() {
+                first_error.get_or_insert(e);
+            }
+        }
+        return Err(first_error.unwrap_or(error));
+    }
+    Ok(work)
+}
+
 impl Renderer3D {
     #[must_use]
     pub fn new(context: &NativeContext) -> Self {
@@ -274,6 +295,14 @@ impl Renderer3D {
             {
                 return Err(invalid("invalid model transform or tint"));
             }
+            // Test the current pass projection. Objects outside the camera
+            // can still contribute to a light's shadow map.
+            let texture = batch
+                .import_texture(texture)
+                .map_err(NativeError::Recording)?;
+            if instance.mesh.bounds.outside(clip) {
+                continue;
+            }
             let [x, y, z, w] = clip.to_cols_array_2d();
             let mut constants = [
                 x,
@@ -291,9 +320,7 @@ impl Renderer3D {
             draws.push(graphics::Draw {
                 geometry: Rc::clone(&instance.mesh.geometry),
                 count: instance.mesh.count,
-                texture: batch
-                    .import_texture(texture)
-                    .map_err(NativeError::Recording)?,
+                texture,
                 constants,
             });
         }
@@ -304,7 +331,7 @@ impl Renderer3D {
         } else {
             let surface = Rc::new(
                 device
-                    .graphics_surface(key)
+                    .graphics_surface(key, &self.context.pipelines)
                     .map_err(NativeError::Recording)?,
             );
             self.surface = Some((key, Rc::clone(&surface)));

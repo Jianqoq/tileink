@@ -21,13 +21,26 @@ pub(crate) struct Surface {
     _depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
-    root: ID3D12RootSignature,
-    pipeline: ID3D12PipelineState,
+    state: Rc<Pipeline>,
 }
-#[derive(Clone)]
+pub(crate) struct Pipeline {
+    idle: std::cell::RefCell<Vec<(u32, ID3D12DescriptorHeap)>>,
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+}
 pub(super) struct Lease {
-    _pass: Rc<Pass>,
-    _views: ID3D12DescriptorHeap,
+    pass: Rc<Pass>,
+    views: ID3D12DescriptorHeap,
+    capacity: u32,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Only the last frame clone may recycle its shader-visible descriptors.
+        let mut idle = self.pass.surface.state.idle.borrow_mut();
+        if idle.len() < 8 {
+            idle.push((self.capacity, self.views.clone()));
+        }
+    }
 }
 
 fn heap(
@@ -165,6 +178,7 @@ impl Dx12 {
     pub(crate) fn graphics_surface(
         &self,
         key: super::super::graphics::SurfaceKey,
+        cache: &super::super::graphics::Pipelines,
     ) -> Result<Surface> {
         let super::super::graphics::SurfaceKey {
             size,
@@ -182,7 +196,14 @@ impl Dx12 {
         if samples > 1 && !self.supports_samples(samples) {
             return Err(format!("unsupported {samples}x viewport MSAA").into());
         }
-        let (root, pipeline) = pipeline::create(device, blend, samples, pbr, format)?;
+        let state = cache.get(key, || {
+            let (root, pipeline) = pipeline::create(device, blend, samples, pbr, format)?;
+            Ok(Pipeline {
+                root,
+                pso: pipeline,
+                idle: std::cell::RefCell::default(),
+            })
+        })?;
         let color = attachment(device, size, false, samples, format)?;
         let depth = attachment(device, size, true, samples, format)?;
         let rtv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)?;
@@ -200,8 +221,7 @@ impl Dx12 {
             _depth: depth,
             rtv,
             dsv,
-            root,
-            pipeline,
+            state,
         })
     }
 }
@@ -212,15 +232,22 @@ pub(super) fn record(
     gpu: &Resources,
     states: &mut [D3D12_RESOURCE_STATES],
     pass: &Rc<Pass>,
-) -> Result<Lease> {
+) -> Result<Rc<Lease>> {
     let surface = &pass.surface;
     let [width, height] = surface.size;
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    let views = heap(
-        device,
-        kind,
-        u32::try_from(pass.runs().count().max(1) * pass.slots() as usize)?,
-    )?;
+    let required = u32::try_from(pass.runs().count().max(1) * pass.slots() as usize)?;
+    let (capacity, views) = {
+        let mut idle = surface.state.idle.borrow_mut();
+        if let Some(index) = idle.iter().position(|(size, _)| *size >= required) {
+            idle.swap_remove(index)
+        } else {
+            if idle.len() >= 8 {
+                idle.pop();
+            }
+            (required, heap(device, kind, required)?)
+        }
+    };
     let mut transition = |i: usize, next| {
         if states[i] != next {
             buffer::transition(list, gpu.get(i), states[i], next);
@@ -228,11 +255,10 @@ pub(super) fn record(
         }
     };
     // SAFETY: The submission retains all buffers, attachments and per-frame
-    // descriptors. Validated indices address whole vertices. Both the
-    // root block and the shader layout have exactly 32 four-byte components.
+    // descriptors. Instance ranges partition the validated upload in order.
     unsafe {
-        list.SetGraphicsRootSignature(&surface.root);
-        list.SetPipelineState(&surface.pipeline);
+        list.SetGraphicsRootSignature(&surface.state.root);
+        list.SetPipelineState(&surface.state.pso);
         list.SetDescriptorHeaps(&[Some(views.clone())]);
         let rtv = surface.rtv.GetCPUDescriptorHandleForHeapStart();
         let dsv = surface.dsv.GetCPUDescriptorHandleForHeapStart();
@@ -255,8 +281,13 @@ pub(super) fn record(
         let stride = device.GetDescriptorHandleIncrementSize(kind);
         let mut cpu = views.GetCPUDescriptorHandleForHeapStart();
         let mut handle = views.GetGPUDescriptorHandleForHeapStart();
+        let mut first = 0u32;
         for run in pass.runs() {
-            list.SetGraphicsRootDescriptorTable(1, handle);
+            list.SetGraphicsRootDescriptorTable(0, handle);
+            list.SetGraphicsRootConstantBufferView(
+                1,
+                gpu.instances + u64::from(first / 128) * 16384,
+            );
             for resource in pass.textures(run.texture) {
                 let texture = resource.index();
                 transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -280,10 +311,10 @@ pub(super) fn record(
                     SizeInBytes: draw.count * 4,
                     Format: DXGI_FORMAT_R32_UINT,
                 }));
-                for draw in draws {
-                    list.SetGraphicsRoot32BitConstants(0, 32, draw.constants.as_ptr().cast(), 0);
-                    list.DrawIndexedInstanced(draw.count, 1, 0, 0, 0);
-                }
+                let count = draws.len() as u32;
+                list.SetGraphicsRoot32BitConstant(2, first % 128, 0);
+                list.DrawIndexedInstanced(draw.count, count, 0, 0, 0);
+                first += count;
             }
         }
         let target = pass.target.index();
@@ -317,8 +348,9 @@ pub(super) fn record(
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
     }
-    Ok(Lease {
-        _pass: Rc::clone(pass),
-        _views: views,
-    })
+    Ok(Rc::new(Lease {
+        pass: Rc::clone(pass),
+        views,
+        capacity,
+    }))
 }

@@ -38,6 +38,28 @@ pub fn uri(dir: &Path, uri: &str) -> Result<Vec<u8>> {
     ensure!(path.starts_with(dir), "asset escapes the model directory");
     read(&path)
 }
+/// Decode linear floating-point radiance away from the UI thread. Avoid the
+/// RGBA8 material path, which discards illumination above display white.
+pub fn environment(path: &Path) -> Result<tileink::scene3d::pbr::EnvironmentMap> {
+    let mut reader = ImageReader::new(Cursor::new(read(path)?)).with_guessed_format()?;
+    ensure!(
+        matches!(
+            reader.format(),
+            Some(ImageFormat::Hdr | ImageFormat::OpenExr)
+        ),
+        "expected Radiance HDR or OpenEXR panorama"
+    );
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(512 << 20);
+    reader.limits(limits);
+    let image = reader.decode()?.into_rgb32f();
+    let size = [image.width(), image.height()];
+    tileink::scene3d::pbr::EnvironmentMap::integrate(size, bytemuck::cast_slice(image.as_raw()))
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 pub fn image(bytes: &[u8]) -> Result<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     ensure!(

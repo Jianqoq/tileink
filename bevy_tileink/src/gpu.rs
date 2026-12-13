@@ -1,6 +1,8 @@
 use crate::{
+    RenderFrame,
     asset::{Model, Primitive},
-    studio::{Filter, Studio},
+    camera::Orbit,
+    settings::{Filter, Settings},
 };
 use glam::Vec3;
 use std::{
@@ -9,18 +11,6 @@ use std::{
 };
 use tileink::{NativeContext, NativeError, NativeSubmission, NativeTexture, scene3d::*};
 type Result<T> = std::result::Result<T, NativeError>;
-
-fn texture(
-    ctx: &NativeContext,
-    w: u32,
-    h: u32,
-    pixels: Vec<u8>,
-    work: &mut Vec<NativeSubmission>,
-) -> Result<NativeTexture> {
-    let t = ctx.create_texture(w, h)?;
-    work.push(t.upload_rgba8(pixels)?);
-    Ok(t)
-}
 
 fn studio_sky() -> Vec<u8> {
     let mut sky = Vec::new();
@@ -95,13 +85,30 @@ impl Geometry {
     }
 }
 
+/// Inputs borrowed for one draw. Both embedded and standalone hosts submit
+/// the same extracted world, material table, camera and light rig.
+pub struct View<'a> {
+    pub model: &'a Model,
+    pub frame: &'a RenderFrame,
+    pub camera: Orbit,
+    pub settings: Settings,
+    pub bounds: (Vec3, f32),
+    pub variant: Option<usize>,
+    pub color_set: usize,
+    pub environment_map: Option<&'a std::rc::Rc<pbr::EnvironmentMap>>,
+    pub lights: &'a [pbr::Light],
+}
+
 pub struct Gpu {
+    pub stats: String,
+    local_bounds: Vec<Option<(Vec3, Vec3)>>,
     pub ctx: NativeContext,
     renderer: Renderer3D,
     meshes: Vec<Geometry>,
     color_set: usize,
     atlas: pbr::Atlas,
     sky: NativeTexture,
+    environment: Option<(std::rc::Rc<pbr::EnvironmentMap>, pbr::Environment)>,
     target: Option<NativeTexture>,
     pending: VecDeque<Vec<NativeSubmission>>,
     last: Option<Instant>,
@@ -120,14 +127,29 @@ impl Drop for Gpu {
     }
 }
 impl Gpu {
+    /// Transform cached local bounds in O(instances), independent of triangle count.
+    pub fn bounds(&self, frame: &RenderFrame) -> Option<(Vec3, f32)> {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = -min;
+        for o in &frame.instances {
+            let Some(Some((center, half))) = self.local_bounds.get(o.source) else {
+                continue;
+            };
+            let c = o.world.transform_point3(*center);
+            let h = glam::Mat3::from_mat4(o.world).abs() * *half;
+            min = min.min(c - h);
+            max = max.max(c + h);
+        }
+        let radius = (max - min).length() * 0.5;
+        (radius.is_finite() && radius > 0.).then_some(((min + max) * 0.5, radius))
+    }
     pub fn reset_history(&mut self) {
         self.renderer.reset_history();
     }
     pub fn new(ctx: &NativeContext, model: &Model) -> Result<Self> {
         let mut ctx = ctx.clone();
         ctx.set_gpu_timing(ctx.capabilities().gpu_timestamps)?;
-        let mut work = vec![];
-        let sky = texture(&ctx, 128, 64, studio_sky(), &mut work)?;
+        let sky = ctx.create_texture(128, 64)?;
         let meshes = model
             .primitives
             .iter()
@@ -140,15 +162,40 @@ impl Gpu {
                 .iter()
                 .map(|im| ([im.width(), im.height()], im.as_raw().as_slice())),
         )?;
-        work.push(receipt);
+        let upload = match sky.upload_rgba8(studio_sky()) {
+            Ok(upload) => upload,
+            Err(error) => {
+                receipt.wait()?;
+                return Err(error);
+            }
+        };
         Ok(Self {
+            stats: String::new(),
+            local_bounds: model
+                .nodes
+                .iter()
+                .map(|node| {
+                    let mut min = Vec3::splat(f32::INFINITY);
+                    let mut max = -min;
+                    for p in &model.primitives[node.primitives.clone()] {
+                        for &i in &p.indices {
+                            let v = Vec3::from(p.vertices[i as usize].position);
+                            min = min.min(v);
+                            max = max.max(v);
+                        }
+                    }
+                    min.is_finite()
+                        .then_some(((min + max) * 0.5, (max - min) * 0.5))
+                })
+                .collect(),
             renderer: Renderer3D::new(&ctx),
             meshes,
             color_set: 0,
             atlas,
             sky,
+            environment: None,
             target: None,
-            pending: VecDeque::from([work]),
+            pending: VecDeque::from([vec![receipt, upload]]),
             last: None,
             gpu_ms: None,
             attachment_bytes: 0,
@@ -171,10 +218,18 @@ impl Gpu {
             }
             if let Some(done) = self.pending.pop_front() {
                 let mut time = Duration::ZERO;
+                let mut failure = None;
                 for receipt in done {
-                    if let Some(t) = receipt.wait_with_gpu_time()? {
-                        time += t;
+                    match receipt.wait_with_gpu_time() {
+                        Ok(Some(t)) => time += t,
+                        Ok(None) => {}
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                        }
                     }
+                }
+                if let Some(error) = failure {
+                    return Err(error);
                 }
                 if !time.is_zero() {
                     self.gpu_ms = Some(time.as_secs_f64() * 1000.);
@@ -184,9 +239,23 @@ impl Gpu {
         Ok(())
     }
 
-    pub fn draw(&mut self, s: &mut Studio, size: [u32; 2]) -> Result<NativeTexture> {
+    pub fn draw(&mut self, s: View<'_>, size: [u32; 2]) -> Result<NativeTexture> {
         let start = Instant::now();
         self.retire(false)?;
+        if let Some(map) = s.environment_map {
+            if self
+                .environment
+                .as_ref()
+                .is_none_or(|(current, _)| !std::rc::Rc::ptr_eq(current, map))
+            {
+                let (sky, upload) = map.upload(&self.ctx)?;
+                self.pending.push_back(vec![upload]);
+                self.environment = Some((map.clone(), sky));
+                self.reset_history();
+            }
+        } else if self.environment.take().is_some() {
+            self.reset_history();
+        }
         if self.color_set != s.color_set {
             let changes = s
                 .model
@@ -212,23 +281,32 @@ impl Gpu {
             .iter()
             .map(Geometry::chain)
             .collect::<Result<Vec<_>>>()?;
-        let world = s.world();
-        let visible = s.effective_visibility();
         let mut instances = Vec::new();
-        for (i, n) in s.model.nodes.iter().enumerate() {
-            if !visible[i] {
+        let mut last = 0;
+        for object in &s.frame.instances {
+            if object.id <= last {
+                return Err(NativeError::Recording(
+                    "expected unique nonzero object IDs".into(),
+                ));
+            }
+            last = object.id;
+            if !object.visible {
                 continue;
             }
+            let n = s.model.nodes.get(object.source).ok_or_else(|| {
+                NativeError::Recording("object references a missing model node".into())
+            })?;
             for j in n.primitives.clone() {
                 instances.push(pbr::Instance {
-                    motion_id: ((i as u64) << 32) | j as u64,
+                    motion_id: (u64::from(object.motion_key) << 32) | j as u64,
                     geometry: &chains[j],
-                    model: world[i],
+                    model: object.world,
                     material: s.model.primitives[j].selected(s.variant),
                 });
             }
         }
-        let cfg = s.settings;
+        let mut cfg = s.settings;
+        cfg.filter = cfg.filter.on_device(|mode| self.ctx.supports_msaa(mode));
         let mut lighting = Lighting::new(&self.sky);
         lighting.samples = 8;
         lighting.exposure = cfg.exposure;
@@ -247,6 +325,27 @@ impl Gpu {
             Filter::Smaa => AntiAliasing::Smaa,
             Filter::Taa => AntiAliasing::Taa,
         });
+        let mut lights = s.lights.to_vec();
+        if cfg.fill > 0. {
+            let center = s.bounds.0;
+            let r = s.bounds.1;
+            lights.push(pbr::Light::Point {
+                position: center + Vec3::new(-1.6, 0.7, 1.) * r,
+                intensity: Vec3::new(0.55, 0.7, 1.) * cfg.fill * r * r,
+                range: 5. * r,
+            });
+            lights.push(pbr::Light::Directional {
+                toward: Vec3::new(1., 0.5, -1.),
+                irradiance: Vec3::new(1., 0.75, 0.5) * cfg.fill * 0.5,
+            });
+        }
+        lights.extend(
+            s.frame
+                .lights
+                .iter()
+                .copied()
+                .take(16usize.saturating_sub(lights.len())),
+        );
         let frame = pbr::Scene {
             atlas: &self.atlas,
             materials: &s.model.materials,
@@ -261,7 +360,12 @@ impl Gpu {
             target,
             size,
             s.camera.view(light),
-            lighting,
+            pbr::Illumination {
+                primary: lighting,
+                environment: self.environment.as_ref().map(|(_, env)| env),
+                lights: &lights,
+                cascades: cfg.cascades,
+            },
         )?;
         self.attachment_bytes = frame.stats.surface_bytes + 4 * u64::from(w) * u64::from(h);
         self.pending.push_back(frame.submissions);
@@ -279,11 +383,18 @@ impl Gpu {
             .gpu_ms
             .map_or_else(|| "—".into(), |v| format!("{v:.2} ms"));
         let cpu = start.elapsed().as_secs_f64() * 1000.;
-        s.stats = format!(
+        self.stats = format!(
             "{fps}     CPU {cpu:.2} ms     GPU {gpu}     {} tris     {:.1} MiB     {w} × {h}",
             frame.stats.triangles,
             self.attachment_bytes as f64 / 1048576.
         );
+        if cfg.filter != s.settings.filter {
+            self.stats.push_str(&format!(
+                "    {} → {}",
+                s.settings.filter.label(),
+                cfg.filter.label()
+            ));
+        }
         Ok(target.clone())
     }
 }

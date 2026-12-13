@@ -138,14 +138,15 @@ impl Adapter {
     pub(crate) fn graphics_surface(
         &self,
         key: super::graphics::SurfaceKey,
+        cache: &super::graphics::Pipelines,
     ) -> Result<super::graphics::Surface> {
         match &*self.0.borrow() {
             #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.graphics_surface(key),
+            Device::Dx12(device) => device.graphics_surface(key, cache),
             #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.graphics_surface(key),
+            Device::Vulkan(device) => device.graphics_surface(key, cache),
             #[cfg(feature = "metal")]
-            Device::Metal(device) => device.graphics_surface(key),
+            Device::Metal(device) => device.graphics_surface(key, cache),
         }
     }
     #[cfg(feature = "dx12")]

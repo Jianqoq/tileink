@@ -319,29 +319,32 @@ impl Renderer3D {
         let motion = self
             .post
             .prepare_motion(instances.iter().map(|i| (i.motion_id, i.model)))?;
-        let ids = if let Some(target) = motion {
-            let draws = instances.iter().enumerate().map(|(slot, i)| {
-                let [r, g, b, _] = (slot as u32 + 1).to_le_bytes();
-                let [u, v] = i.material.address.map(|a| a as u8);
-                let mode = OBJECT + f32::from((u + 3 * v) * 8);
-                (
-                    Instance {
-                        mesh: i.mesh,
-                        model: i.model,
-                        albedo: i.material.albedo,
-                        tint: [
-                            f32::from(r) / 255.,
-                            f32::from(g) / 255.,
-                            f32::from(b) / 255.,
-                            i.material.alpha_cutoff,
-                        ],
-                    },
-                    [mode, 0., 0.],
-                )
-            });
-            Some(self.rasterize(&target, key, camera, draws)?)
-        } else {
-            None
+        let record_ids = |renderer: &mut Self,
+                          submissions: &mut Vec<NativeSubmission>|
+         -> Result<(), NativeError> {
+            if let Some(target) = motion {
+                let draws = instances.iter().enumerate().map(|(slot, i)| {
+                    let [r, g, b, _] = (slot as u32 + 1).to_le_bytes();
+                    let [u, v] = i.material.address.map(|a| a as u8);
+                    let mode = OBJECT + f32::from((u + 3 * v) * 8);
+                    (
+                        Instance {
+                            mesh: i.mesh,
+                            model: i.model,
+                            albedo: i.material.albedo,
+                            tint: [
+                                f32::from(r) / 255.,
+                                f32::from(g) / 255.,
+                                f32::from(b) / 255.,
+                                i.material.alpha_cutoff,
+                            ],
+                        },
+                        [mode, 0., 0.],
+                    )
+                });
+                submissions.push(renderer.rasterize(&target, key, camera, draws)?);
+            }
+            Ok(())
         };
         let shadows = lighting.shadow.is_some();
         let textures = imports.len();
@@ -357,49 +360,50 @@ impl Renderer3D {
             _ => Plan::new(self, size, textures, shadows)?,
         };
         imports.push(target);
-        let result = plan.graph.execute(size, &imports, |pass| {
-            if pass.stage == GraphStage::Compute {
-                return shading::submit(
-                    &self.context,
-                    &plan.pipeline,
-                    pass.inputs,
-                    &plan.hdr,
-                    pass.output,
-                    &uniforms,
-                    &mut self.post,
-                );
-            }
-            let mode = [BASE_COLOR, NORMAL_MATERIAL, DEPTH, DEPTH][pass.index];
-            let projection = if pass.index == 3 {
-                Mat4::from_cols_array_2d(&uniforms.shadow)
-            } else {
-                camera
-            };
-            let instances = draws.iter().map(|&(i, id, surface)| {
-                let material = i.material;
-                let (id, mode) = match (mode, surface) {
-                    (NORMAL_MATERIAL, Some(id)) => (id, MAPPED_MATERIAL),
-                    _ => (id, mode),
+        let result = super::record_passes(|submissions| {
+            record_ids(self, submissions)?;
+            let passes = plan.graph.execute(size, &imports, |pass| {
+                if pass.stage == GraphStage::Compute {
+                    return shading::submit(
+                        &self.context,
+                        &plan.pipeline,
+                        pass.inputs,
+                        &plan.hdr,
+                        pass.output,
+                        &uniforms,
+                        &mut self.post,
+                    );
+                }
+                let mode = [BASE_COLOR, NORMAL_MATERIAL, DEPTH, DEPTH][pass.index];
+                let projection = if pass.index == 3 {
+                    Mat4::from_cols_array_2d(&uniforms.shadow)
+                } else {
+                    camera
                 };
-                // Modes fit into the low three bits of an exact integer float.
-                let [u, v] = material.address.map(|a| a as u8);
-                let mode = mode + f32::from((u + 3 * v) * 8);
-                let [r, g, b] = material.base_color;
-                let draw = Instance {
-                    mesh: i.mesh,
-                    model: i.model,
-                    albedo: pass.inputs[id],
-                    tint: [r, g, b, material.alpha_cutoff],
-                };
-                (draw, [mode, material.roughness, material.metallic])
-            });
-            self.rasterize(pass.output, key, projection, instances)
+                let instances = draws.iter().map(|&(i, id, surface)| {
+                    let material = i.material;
+                    let (id, mode) = match (mode, surface) {
+                        (NORMAL_MATERIAL, Some(id)) => (id, MAPPED_MATERIAL),
+                        _ => (id, mode),
+                    };
+                    // Modes fit into the low three bits of an exact integer float.
+                    let [u, v] = material.address.map(|a| a as u8);
+                    let mode = mode + f32::from((u + 3 * v) * 8);
+                    let [r, g, b] = material.base_color;
+                    let draw = Instance {
+                        mesh: i.mesh,
+                        model: i.model,
+                        albedo: pass.inputs[id],
+                        tint: [r, g, b, material.alpha_cutoff],
+                    };
+                    (draw, [mode, material.roughness, material.metallic])
+                });
+                self.rasterize(pass.output, key, projection, instances)
+            })?;
+            submissions.extend(passes);
+            Ok(())
         });
         self.lighting = Some(plan);
-        let mut submissions = result?;
-        if let Some(ids) = ids {
-            submissions.insert(0, ids);
-        }
-        Ok(submissions)
+        result
     }
 }

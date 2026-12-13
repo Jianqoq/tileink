@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
 pub struct Frame {
     timer: Option<std::rc::Rc<super::timing::Timer>>,
-    graphics: Option<super::graphics::Lease>,
+    graphics: Option<std::rc::Rc<super::graphics::Lease>>,
     pub synchronization: Option<crate::native::interop::dx12::TargetSynchronization>,
     pub list: ID3D12GraphicsCommandList,
     allocator: ID3D12CommandAllocator,

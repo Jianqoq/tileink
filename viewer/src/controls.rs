@@ -2,8 +2,9 @@ use super::panel::Panel;
 use anyhow::Result;
 use gfx_ui::{
     build::Widget,
-    elements::{DynChildrenHandle, Text},
+    elements::{DynChildrenHandle, Rect, Text},
     layout::StyleExt,
+    macros::component,
     prelude::*,
     var::State,
 };
@@ -14,8 +15,19 @@ use gfx_ui_shadcn::{
     theme::FONT_FAMILY,
 };
 use std::rc::Rc;
-use tileink_viewer::studio::Studio;
+use tileink_runtime::studio::Studio;
 
+#[component(hierarchy:row {name track value})]
+struct Scalar {
+    #[child]
+    row: Rect,
+    #[child]
+    name: Text,
+    #[child]
+    track: Slider,
+    #[child]
+    value: Text,
+}
 impl Panel {
     pub fn button(
         &self,
@@ -28,12 +40,23 @@ impl Panel {
         let this = self.clone();
         target.push_with::<Button, _>(move |btn, ctx| {
             let cb = this.clone();
+            let icon = crate::chrome::symbol(&label);
+            let compact = matches!(
+                label.as_str(),
+                "Frame all" | "Focus" | "Grid" | "Undo" | "Redo"
+            );
             btn.configure(
                 ctx,
                 &this.theme,
                 ButtonProps {
-                    label: &label,
-                    size: ButtonSize::Sm,
+                    label: if compact { "" } else { &label },
+                    accessible_name: Some(&label),
+                    leading_icon: icon.as_deref(),
+                    size: if compact {
+                        ButtonSize::IconSm
+                    } else {
+                        ButtonSize::Sm
+                    },
                     variant: if active {
                         ButtonVariant::Secondary
                     } else {
@@ -44,6 +67,65 @@ impl Panel {
                 ButtonEvents::new(move |_| click(&cb)),
             )?;
             btn.automation_id(label);
+            Ok(())
+        })?;
+        Ok(())
+    }
+    pub fn section(&self, name: &str) -> Result<()> {
+        let label = name.to_owned();
+        let fg = self.theme.tokens.get_val().foreground;
+        self.inspector.push_with::<Text, _>(move |t, _| {
+            t.text(label)
+                .color(fg)
+                .weight(gfx_ui::text::TextWeight::MEDIUM)
+                .font_size(13.)
+                .family(FONT_FAMILY)
+                .line_height(30.);
+            Ok(())
+        })?;
+        Ok(())
+    }
+    pub fn tree_item(
+        &self,
+        index: usize,
+        label: String,
+        shown: bool,
+        active: bool,
+        depth: usize,
+    ) -> Result<()> {
+        let panel = self.clone();
+        self.tree.push_with::<Button, _>(move |btn, ctx| {
+            let on = panel.clone();
+            let symbol = if shown {
+                crate::chrome::icon(crate::chrome::CUBE)
+            } else {
+                crate::chrome::symbol("Show selected").unwrap()
+            };
+            btn.configure(
+                ctx,
+                &panel.theme,
+                ButtonProps {
+                    label: &label,
+                    leading_icon: Some(&symbol),
+                    size: ButtonSize::Sm,
+                    variant: if active {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    },
+                    ..Default::default()
+                },
+                ButtonEvents::new(move |_| on.select(index)),
+            )?;
+            btn.surface
+                .justify_content(justify_flex_start())
+                .pad_left(px(10. + 12. * depth.min(4) as f32));
+            btn.height(px(if panel.settings.values.get().compact {
+                24.
+            } else {
+                30.
+            }))
+            .automation_id(label);
             Ok(())
         })?;
         Ok(())
@@ -68,14 +150,38 @@ impl Panel {
         range: [f32; 2],
         apply: impl Fn(&mut Studio, f32) + 'static,
     ) -> Result<()> {
-        // Transform drags supply rigid motion. Material and lighting edits
-        // invalidate the radiance history even if geometry did not move.
-        let transform = self.tab.get() == 1;
+        // Material and lighting edits invalidate the radiance history.
         let [min, max] = range;
-        let label = State::new(format!("{name}     {v:.2}"));
-        self.caption(&self.inspector, label.clone())?;
+        let caption = move |value: f32| {
+            let value = if value.abs() < 0.005 { 0. } else { value };
+            format!("{value:.2}")
+        };
+        let label = State::new(caption(v));
+
         let this = self.clone();
-        self.inspector.push_with::<Slider, _>(move |slider, ctx| {
+        self.inspector.push_with::<Scalar, _>(move |item, ctx| {
+            let t = this.theme.tokens.get_val();
+            item.row
+                .flex_direction(flex_row())
+                .align_items(align_center())
+                .height(px(30.))
+                .gap(px(12.))
+                .flex_shrink(0.);
+            item.name
+                .text(name.to_owned())
+                .width(px(98.))
+                .font_size(12.)
+                .line_height(17.)
+                .color(t.muted_foreground)
+                .family(FONT_FAMILY);
+            item.value
+                .text(&label)
+                .width(px(39.))
+                .font_size(12.)
+                .line_height(17.)
+                .color(t.foreground)
+                .family(FONT_FAMILY);
+            let slider = &mut item.track;
             let state = SliderState::new(SliderValue::Scalar(f64::from(
                 100. * (v - min) / (max - min),
             )));
@@ -91,19 +197,15 @@ impl Panel {
                     on_value_change: Some(Rc::new(move |event| {
                         if let SliderValue::Scalar(n) = event.value {
                             let value = min + n as f32 * (max - min) / 100.;
-                            label.set(format!("{name}     {value:.2}"));
-                            if transform {
-                                this.navigate(|s| apply(s, value));
-                            } else {
-                                this.edit(|s| apply(s, value));
-                            }
+                            label.set(caption(value));
+                            this.change(Some(name), true, |s| apply(s, value));
                         }
                         Ok(ChangeDecision::Accept)
                     })),
                     ..Default::default()
                 },
             )?;
-            slider.width(pct(100.)).height(px(20.)).automation_id(name);
+            slider.flex_grow(1.).height(px(20.)).automation_id(name);
             Ok(())
         })?;
         Ok(())

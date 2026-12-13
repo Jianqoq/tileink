@@ -1,5 +1,5 @@
 use std::path::Path;
-use tileink_viewer::asset::Model;
+use tileink_runtime::asset::Model;
 
 #[test]
 fn ascii_binary_stl_ignore_unreliable_export_normals() {

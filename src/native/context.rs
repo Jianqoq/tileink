@@ -62,6 +62,10 @@ pub struct NativeContext {
     #[cfg(tileink_native_runtime)]
     timing: bool,
     #[cfg(tileink_native_runtime)]
+    // Cached Vulkan handles must release before the device. Queue receipts
+    // retain any in-flight pipeline independently through their pass leases.
+    pub(super) pipelines: std::rc::Rc<super::runtime::graphics::Pipelines>,
+    #[cfg(tileink_native_runtime)]
     pub(super) adapter: super::runtime::adapter::Adapter,
 }
 
@@ -142,13 +146,14 @@ impl NativeContext {
         Ok(())
     }
     #[cfg(tileink_native_runtime)]
-    pub(super) const fn from_adapter(
+    pub(super) fn from_adapter(
         backend: NativeBackend,
         adapter: super::runtime::adapter::Adapter,
     ) -> Self {
         Self {
             backend,
             adapter,
+            pipelines: std::rc::Rc::default(),
             timing: false,
         }
     }

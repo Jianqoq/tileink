@@ -1,20 +1,13 @@
 use super::platform::{Size, Window};
+use super::surface::Host;
+pub use super::surface::Result;
 use peniko::Color;
 use peniko::kurbo::{Affine, Rect};
-use std::{error::Error, rc::Rc};
+use std::rc::Rc;
 use tileink::{
-    Canvas, NativeContext, NativeRenderTarget, NativeRenderer, NativeTargetSubmission,
-    NativeTargetUse, NativeTexture, Radius, RetainedNodeId, RetainedParent, RetainedScene,
+    Canvas, NativeRenderTarget, NativeRenderer, Radius, RetainedNodeId, RetainedParent,
+    RetainedScene,
 };
-pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
-pub trait Host {
-    fn preserves_target(&self) -> bool;
-    fn context(&self) -> &NativeContext;
-    fn acquire(&mut self, size: [u32; 2]) -> Result<NativeTexture>;
-    fn target_use<'a>(&self, target: NativeRenderTarget<'a>) -> Result<NativeTargetUse<'a>>;
-    fn present(&mut self, submission: NativeTargetSubmission) -> Result;
-    fn finish(&mut self) -> Result;
-}
 struct State {
     // Renderer resources and imported images must be released before the host window.
     renderer: NativeRenderer,
@@ -59,17 +52,9 @@ fn scene(size: [u32; 2]) -> Result<RetainedScene> {
 impl App {
     fn new(backend: String, smoke: bool) -> Result<Self> {
         let window = Window::new(&format!("Tileink native {backend}"), !smoke)?;
-        let host: Box<dyn Host> = match backend.as_str() {
-            #[cfg(all(target_os = "macos", feature = "metal"))]
-            "metal" => Box::new(super::metal::Host::new(&window)?),
-            #[cfg(feature = "dx12")]
-            "dx12" => Box::new(super::dx12::Host::new(&window)?),
-            #[cfg(feature = "vulkan")]
-            "vulkan" => Box::new(super::vulkan::Host::new(&window)?),
-            _ => return Err("requested backend was not compiled".into()),
-        };
         let size = window.inner_size()?;
         let size = [size.width, size.height];
+        let host = super::surface::create(&backend, &window, size, true)?;
         let renderer = NativeRenderer::with_context(host.context(), size[0], size[1])?;
         // Construction owns the complete initialized state; the event loop
         // never needs an absent-state path or deferred initialization checks.

@@ -27,6 +27,11 @@ impl NativeTexture {
         &self,
         bytes: Vec<u8>,
     ) -> Result<super::NativeSubmission, super::NativeError> {
+        if self.format != crate::ShaderTextureFormat::Rgba8Unorm {
+            return Err(super::NativeError::Recording(
+                "expected RGBA8 upload target".into(),
+            ));
+        }
         let batch = super::runtime::compute::ComputeBatch::with_texture_upload(self, bytes)
             .map_err(super::NativeError::Recording)?;
         self.context.submit_compute(&batch)

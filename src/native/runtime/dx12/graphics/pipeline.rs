@@ -10,16 +10,6 @@ fn root_signature(device: &ID3D12Device, pbr: bool) -> Result<ID3D12RootSignatur
     };
     let parameters = [
         D3D12_ROOT_PARAMETER {
-            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-            Anonymous: D3D12_ROOT_PARAMETER_0 {
-                Constants: D3D12_ROOT_CONSTANTS {
-                    Num32BitValues: 32,
-                    ..Default::default()
-                },
-            },
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-        },
-        D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
                 DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
@@ -29,9 +19,27 @@ fn root_signature(device: &ID3D12Device, pbr: bool) -> Result<ID3D12RootSignatur
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
         },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR::default(),
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 1,
+                    Num32BitValues: 1,
+                    ..Default::default()
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+        },
     ];
     let desc = D3D12_ROOT_SIGNATURE_DESC {
-        NumParameters: 2,
+        NumParameters: 3,
         pParameters: parameters.as_ptr(),
         Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
         ..Default::default()
@@ -67,7 +75,7 @@ pub(super) fn create(
         AlignedByteOffset: offset,
         ..Default::default()
     };
-    let attributes = [
+    let vertex = [
         attribute(c"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT),
         attribute(c"NORMAL", 12, DXGI_FORMAT_R32G32B32_FLOAT),
         attribute(c"TEXCOORD", 24, DXGI_FORMAT_R32G32_FLOAT),
@@ -76,6 +84,7 @@ pub(super) fn create(
         attribute(c"UVONE", 64, DXGI_FORMAT_R32G32_FLOAT),
         attribute(c"UVPAIR", 72, DXGI_FORMAT_R32G32B32A32_FLOAT),
     ];
+    let attributes = &vertex[..if pbr { 7 } else { 3 }];
     let shader = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
         pShaderBytecode: bytes.as_ptr().cast(),
         BytecodeLength: bytes.len(),
@@ -94,7 +103,7 @@ pub(super) fn create(
         }),
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: attributes.as_ptr(),
-            NumElements: if pbr { 7 } else { 3 },
+            NumElements: attributes.len() as u32,
         },
         PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
         RasterizerState: D3D12_RASTERIZER_DESC {

@@ -86,6 +86,126 @@ impl Fixture {
         Ok(self.target.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes())
     }
 }
+#[test]
+fn unlit_skips_shadow_and_contact_passes_but_retains_temporal_depth() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let chain = LodChain::new(&f.mesh);
+    let instances = [pbr::Instance {
+        motion_id: 3,
+        geometry: &chain,
+        material: 0,
+        model: Mat4::IDENTITY,
+    }];
+    let materials = [Material {
+        workflow: pbr::Workflow::Unlit,
+        ..Material::default()
+    }];
+    let scene = pbr::Scene {
+        atlas: &f.atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 1.,
+        max_transparent_layers: 1,
+    };
+    let mut light = Lighting::new(&f.sky);
+    light.shadow = Some(ShadowMap {
+        center: Vec3::ZERO,
+        radius: 2.,
+        bias: 0.002,
+    });
+    for (mode, passes) in [(AntiAliasing::Off, 1), (AntiAliasing::Taa, 4)] {
+        f.renderer.set_anti_aliasing(mode);
+        let frame = scene.render(&mut f.renderer, &f.target, [65, 65], View::default(), light)?;
+        assert_eq!(frame.submissions.len(), passes);
+        assert!(!frame.wait()?.shadows);
+    }
+    f.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> {
+    use pbr::{Illumination, Light};
+    let mut f = Fixture::new()?;
+    let chain = LodChain::new(&f.mesh);
+    let instances = [pbr::Instance {
+        motion_id: 2,
+        geometry: &chain,
+        material: 0,
+        model: Mat4::IDENTITY,
+    }];
+    let materials = [Material {
+        metallic: 0.,
+        roughness: 0.55,
+        ..Default::default()
+    }];
+    let scene = pbr::Scene {
+        atlas: &f.atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let (map, ticket) =
+        pbr::EnvironmentMap::integrate([2, 1], &[[4., 0.01, 0.]; 2])?.upload(&f.ctx)?;
+    ticket.wait()?;
+    let mut primary = Lighting::new(&f.sky);
+    primary.irradiance = Vec3::ZERO;
+    primary.environment_scale = 0.;
+    primary.shadow = Some(ShadowMap {
+        center: Vec3::ZERO,
+        radius: 2.,
+        bias: 0.002,
+    });
+    let mut render = |lights: &[Light], env: bool, cascades: bool| -> Result<[u8; 4]> {
+        let mut primary = primary;
+        if env {
+            primary.environment_scale = 1.;
+        }
+        let rig = Illumination {
+            primary,
+            lights,
+            environment: env.then_some(&map),
+            cascades,
+        };
+        scene
+            .render(&mut f.renderer, &f.target, [65; 2], View::default(), rig)?
+            .wait()?;
+        Ok(f.target.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes())
+    };
+    let black = render(&[], false, true)?;
+    assert_eq!(black, [0, 0, 0, 255]);
+    let hdr = render(&[], true, false)?;
+    assert!(hdr[0] > 200 && hdr[1] < 50, "{hdr:?}");
+    let point = Light::Point {
+        position: Vec3::Z,
+        intensity: Vec3::Y,
+        range: 3.,
+    };
+    let spot = |axis| Light::Spot {
+        position: Vec3::Z,
+        axis,
+        inner: 0.1,
+        outer: 0.5,
+        range: 2.,
+        intensity: Vec3::Z,
+    };
+    let directional = Light::Directional {
+        toward: Vec3::Z,
+        irradiance: Vec3::X,
+    };
+    assert_eq!(render(&[spot(Vec3::Z)], false, false)?, black);
+    let rgb = render(&[point, spot(-Vec3::Z), directional], false, true)?;
+    assert!(rgb[..3].iter().all(|c| *c > 100), "{rgb:?}");
+    assert!(render(&[spot(Vec3::ZERO)], false, true).is_err());
+    assert!(render(&[point; 17], false, false).is_err());
+    f.ctx.check_validation()?;
+    Ok(())
+}
 const fn map() -> pbr::Map {
     pbr::Map {
         image: 0,

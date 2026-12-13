@@ -1,32 +1,91 @@
-# Tileink Studio
+# Tileink Studio · Bevy scene editor
 
-This standalone Rust application embeds a live Tileink viewport in a native gfx_ui window. Controls come from the Rust port of Shadcn UI. There is no browser or WebView. The separate Cargo workspace keeps the model parsers, window system and UI dependencies out of the core renderer.
+Open a model directly or edit a scene in the existing `tileink_viewer` application. The native gfx_ui window hosts Shadcn controls and a live Tileink viewport. A Bevy 0.20.1 App stores scene entities, names, visibility, local transforms and parent relationships. Bevy's TransformPlugin propagates world transforms before drawing or picking. Tileink owns GPU resources, 3D rendering, UI composition and presentation on one device.
+
+The editor owns the native UI event loop. [bevy_tileink](../bevy_tileink/README.md) provides the renderer plugin and primary window presenter. [tileink_runtime](../tileink_runtime/README.md) supplies the same document loader and Bevy simulation for the embedded preview and standalone game. Neither crate depends on the editor UI.
 
 ## Run from the Tileink checkout
 
-Keep `gfx_ui_shadcn` next to `tileink`. This workspace was tested with Shadcn revision `1bfe6736`. Cargo uses its matching gfx_ui revision `bd68c421` and patches the transitive Tileink dependency to this checkout. The older local gfx_ui branch can remain unchanged.
+Cargo fetches the pinned `gfx_ui_shadcn` revision `1bfe6736` and its matching `gfx_ui` revision `bd68c421`. The workspace patches their Tileink dependency to this checkout. A clean checkout needs access to the Git dependencies on the first build. No sibling source directories are required.
 
 ```powershell
+cargo build --release --locked --manifest-path viewer/Cargo.toml --all-targets
 cargo run --release --manifest-path viewer/Cargo.toml
 cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.glb"
+cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.tkscene" "--import=C:\models\lamp.glb"
 cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --features vulkan
 ```
 
 The default backend is DX12 on Windows. Choose a single backend per build. Metal needs macOS and Xcode and has not been verified on this Windows host.
 
+## Documents
+
+Start with the porcelain scene or choose **Open** to replace it with a model or a `.tkscene` file. **Save** and **Save as** write a versioned JSON document. It stores the entity hierarchy and IDs, selection, local transforms, visibility, shared material edits, variants, vertex color set, lighting and output settings. Camera navigation and the diagnostic shading mode are temporary. Undo history lasts for the current session. The dot in the title marks unsaved changes. Opening another scene or closing prompts to save changes.
+
+A version 2 document references the initial model or built-in sample plus an ordered list of imported models. Existing version 1 scenes open with an empty import list. The next save writes version 2. It can also reference an HDR panorama. Keep assets with the document when moving it. Paths use the project directory where possible. The editor checks the original node names, parent indices and material names on reopen. A changed layout requires reopening the source model. Saving replaces the scene file via a temporary file and leaves original model data untouched. Use `tileink_runtime::editor::Loaded` to read the same file in a game.
+
+## Game preview
+
+Click **Play** in the viewport toolbar. Studio starts a separate Bevy world including unsaved edits. **Pause** freezes the game. **Step** advances one 60 Hz interval. **Resume** continues without counting paused wall time. **Stop** returns to the unchanged editor, including its selection, camera, undo and redo stacks. In the sample scene the porcelain has a **Spin** component. Add it to an imported object to set a rotation speed in degrees per second. The status bar shows the tool or play state and optional frame statistics.
+
+Run a saved scene without Studio using `cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -- "C:\models\scene.tkscene"`. Register custom systems in the shared game entry point. The document contains component values, and the compiled game supplies the systems that consume them.
+
+## Settings
+
+Select **Settings** beside **File**. Search for a setting, command or chord. **Appearance** controls the accent, hierarchy row density and frame statistics. **Viewport** controls guides, camera speed and zoom direction. **Playback** chooses the presentation cap independently of the simulation. In **Shortcuts**, select a command and press Ctrl with a letter and optional Shift. Use Command on macOS. Duplicate chords are rejected.
+
+Changes across pages form one draft. **Save** is enabled only while values differ from the active preferences. Saving keeps the page open. **Cancel**, Escape or toggling Settings discards pending changes. Opening Settings pauses a running preview. Preferences are stored under the user's local configuration directory, outside the scene. The native window aligns text to physical pixels independently of the viewport's rendering scale and AA.
+
+## Editing a scene
+
+Use **File → Open** (Ctrl+O) to replace the scene. **Import model** (Ctrl+I) adds a GLB, glTF, OBJ or STL to the scene. A new root groups its nodes and places the model beside the current scene in its original units. You can also repeat `--import=path` at startup. In **Project assets**, select a filename to find an instance or use **+** to place another copy. Repeated placements share source geometry, textures and materials. Removing the last instance keeps that asset in the project library. Undoing the original import removes its library entry. A new source rebuilds the shared atlas and GPU geometry. Very large imports may pause the UI during upload.
+
+**Save** (Ctrl+S) and **Save as** (Ctrl+Shift+S) preserve external asset references. **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) are available in the hierarchy header. Text controls keep their own undo behavior. Use Command in place of Ctrl on macOS.
+
+## Component Inspector
+
+**Transform → Add component** lists available types for the selection. Choose an attached component to edit or remove it. Enter commits a typed field. Toggle a boolean directly. Nested structs expand into fields. Collections use JSON. The built-in `Annotation` stores notes and a review flag, and `PointEmitter` adds a light at the entity's world position. The 16 extra light slots include fill and rim. Visible enabled emitters fill the remaining slots in hierarchy order.
+
+Register custom Rust data types in [Components::editor](../tileink_runtime/src/editor/components.rs) for the desktop build, or pass a catalog to `Loaded::open_with` for an embedded scene. No per-component UI implementation or Serde derive is required.
+
+```rust
+use bevy_ecs::prelude::Component;
+use bevy_reflect::Reflect;
+use tileink_runtime::editor::{Components, Loaded};
+
+#[derive(Component, Reflect, Default)]
+struct Health {
+    current: u16,
+    limits: [i32; 2],
+    invulnerable: bool,
+    player: String,
+}
+
+fn open_game_scene(path: &std::path::Path) -> anyhow::Result<()> {
+    let mut components = Components::editor();
+    components.register::<Health>()?;
+    let _scene = Loaded::open_with(path, components)?.activate();
+    Ok(())
+}
+```
+
+Use data types with a JSON-compatible Bevy reflection representation and a stable type path. The loader rejects unavailable types and invalid values before replacing the scene. Type registration happens at compile time. Runtime entity handles, game systems, arbitrary plugins and binary component layouts are outside this document format.
+
 ## Controls
 
 - Drag the title area around the filename to move the window. Double-click uses native maximize and restore behavior. The buttons request minimize, maximize or restore, and close.
-- Choose **Open** to load a model. Parsing takes place off the UI thread. The latest request wins. A parse failure leaves the current scene visible.
-- Drag the model to orbit. **Pan** changes dragging to translation. Use the wheel to zoom. **Frame all** fits the scene and **Focus** fits the selected subtree.
-- The scene list follows node hierarchy. Hide or show a node with its descendants. **Transform** edits local translation, Y rotation and uniform scale. **Material** edits the first primitive's shared color, metallic and roughness factors. **Variant** cycles the model's named material assignments and the default. Primitives without a mapping retain their defaults.
+- **Open** also accepts equirectangular Radiance HDR and OpenEXR panoramas. Choosing one replaces only the lighting. Parsing and environment integration run on a worker. The latest request wins. A parse failure leaves the current scene visible.
+- Select an entity in the hierarchy or click a triangle in the viewport. The ray test uses the base mesh and visibility of the entire parent chain. It ignores alpha holes and visual effects. **Duplicate** copies the selected subtree with independent IDs and shared meshes. **Delete** keeps at least one root. **Undo** and **Redo** restore scene edits. Continuous slider changes on one field are grouped.
+- **Move**, **Rotate** and **Scale** use local X, Y and Z handles. Drag an arrow, ring or square. Release to commit a single history entry. Grid and handles are editor overlays drawn at logical resolution. The grid is a visual guide and does not receive shadows or take part in picking.
+- Drag outside the handles to orbit. **Pan** changes dragging to translation. Use the wheel to zoom. **Frame all** fits the scene and **Focus** fits the selected subtree.
+- The inspector follows the selected entity. Hide or show a node with its descendants. **Transform** edits local XYZ translation, XYZ Euler angles in degrees and independent XYZ scale. Press Enter to commit. **Reset transform** restores the imported local transform. **Material** shows how many entities reference the first primitive's material and edits its shared color, metallic and roughness factors. **Variant** cycles the model's named material assignments and the default. Primitives without a mapping retain their defaults.
 - **Material → Vertex colors** cycles the model's vertex color sets when multiple sets exist. The default is `COLOR_0`. Primitives without the selected set keep the default.
-- **Render** controls exposure, directional and environment light, shadows, resolution, LOD pixel error and G-buffer visualization. **Contact radius** adds contact occlusion from visible surfaces within a fraction of the scene radius. It defaults to 0.08 and accepts 0 to 0.25. Zero disables it. Zero LOD error always uses original geometry. Meshoptimizer can produce a second level for sufficiently large primitives. Its position error is an estimate.
+- **Render** controls the viewport. **Fill and rim** adds a cool point light and a warm directional light. **Shadows** cycles through a single map, four cascades and off. Other settings include exposure, directional and environment light, resolution, LOD pixel error and debug views. **Contact radius** adds contact occlusion from visible surfaces within a fraction of the scene radius. It defaults to 0.08 and accepts 0 to 0.25. Zero disables it. Zero LOD error always uses original geometry. Meshoptimizer can produce a second level for sufficiently large primitives. Its position error is an estimate.
 - The status bar shows redraw cadence, CPU submission time, the last retired GPU interval when supported, submitted triangle count before repeated passes, estimated active attachment storage and physical render extent. It does not report total process VRAM.
 
 ## Antialiasing
 
-In **Render**, **AA** cycles through FXAA, SMAA 1x High, supported hardware MSAA counts (2×, 4×, 8×), TAA and Off. Unsupported counts are skipped. Studio defaults to FXAA. The library defaults to Off. Each mode uses the same layered PBR path. TAA tracks the camera and independent rigid objects, with up to eight samples on demand. It resets after discontinuous lighting, material and visibility changes. [Implementation and limitations](../docs/native/physical-lighting.md).
+In **Render**, **AA** cycles through FXAA, SMAA 1x High, supported hardware MSAA counts (2×, 4×, 8×), TAA and Off. Unsupported counts are skipped. A document requesting unsupported MSAA renders with FXAA, reports the fallback and retains its saved choice. Studio defaults to FXAA. The library defaults to Off. Each mode uses the same layered PBR path. TAA tracks the camera and independent rigid objects, with up to eight samples on demand. It resets after discontinuous lighting, material and visibility changes. [Implementation and limitations](../docs/native/physical-lighting.md).
 
 Use one `Renderer3D` per independent view. A window may composite both of these with `Canvas::push_viewport` and still render its UI independently.
 
@@ -56,6 +115,6 @@ cargo test --release --test native_viewport --test physical_lighting --test surf
 cargo run --release --manifest-path viewer/Cargo.toml -- --smoke
 ```
 
-The smoke test drives the actual window and saves screenshots to `viewer/target/studio-*.png`. Screenshot readback is limited to automation. The ordinary viewport passes the same-device texture to Canvas. The test checks gestures by comparing central pixels and checks the status bar after resize. Native window move loops are excluded from synthetic input by gfx_ui.
+The smoke test drives the actual window and saves screenshots to `viewer/target/studio-*.png`. Screenshot readback is limited to automation. The ordinary viewport passes the same-device texture to Canvas. The test checks the File menu, hierarchy and viewport selection, reflected fields, all three gizmos, asset placement, keyboard history, subtree duplication and deletion, undo and redo, camera gestures, resizing and supported AA modes. Native window move loops are excluded from synthetic input by gfx_ui.
 
 The [review report](../docs/native/viewer-review.md) covers the renderer before integration. Native allocation identities now detect duplicate host wrappers and feedback across graph frames, with indexed lookups for large binding lists. Material-count changes retain scratch storage. In a 960 × 640 DX12 workload with 255 and 256 alternating materials on an RTX 4090, four 90-frame measured runs after ten warm-up frames each gave median frame times of 4.36–4.98 ms before these changes and 2.02–2.15 ms after. These numbers include GPU completion and apply to that specific workload.

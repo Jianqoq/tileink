@@ -1,8 +1,8 @@
-use crate::panel::Panel;
+use crate::{commands::Action, panel::Panel};
 use anyhow::Result;
 use gfx_ui::{
     build::{BuildContext, Widget},
-    elements::{DynChildren, Rect, Text},
+    elements::{CanvasScene, CanvasView, DynChildren, Rect, Text},
     layout::StyleExt,
     macros::component,
     prelude::*,
@@ -12,20 +12,31 @@ use gfx_ui_shadcn::{
     button::{Button, ButtonEvents, ButtonProps, ButtonSize, ButtonVariant},
     theme::FONT_FAMILY,
 };
+use gfx_ui_shadcn::{checkable::ChangeDecision, dropdown_menu::*};
 
 pub struct Close;
-#[component(hierarchy:bar {brand toolbar drag {file} minimize maximize close})]
+#[component(hierarchy:bar {identity {logo brand owner trigger settings} drag {file} window_actions {minimize maximize close}})]
 pub struct TitleBar {
     #[child]
     bar: Rect,
     #[child]
+    identity: Rect,
+    #[child]
+    logo: CanvasView,
+    #[child]
     brand: Text,
     #[child]
-    toolbar: DynChildren,
+    owner: DropdownMenu,
+    #[child]
+    trigger: DropdownMenuTrigger<Button>,
+    #[child]
+    window_actions: Rect,
     #[child]
     drag: Rect,
     #[child]
     file: Text,
+    #[child]
+    settings: Button,
     #[child]
     minimize: Button,
     #[child]
@@ -37,28 +48,145 @@ impl TitleBar {
     pub fn configure(self: &mut Box<Self>, ctx: &mut BuildContext, panel: &Panel) -> Result<()> {
         let t = panel.theme.tokens.get_val();
         self.bar
-            .height(px(48.))
+            .height(px(42.))
             .flex_shrink(0.)
             .flex_direction(flex_row())
             .align_items(align_center())
             .gap(px(3.))
-            .color(t.background);
+            .color(gfx_ui::Color::rgb(22, 25, 30));
         // Only non-interactive areas route presses into the system move loop.
         // gfx_ui handles double-click maximize, resize hit testing and Snap.
         self.bar.on_native_window_drag();
+        for area in [&mut self.identity, &mut self.window_actions] {
+            area.width(px(290.))
+                .height(pct(100.))
+                .flex_direction(flex_row())
+                .align_items(align_center())
+                .flex_shrink(0.);
+            area.on_native_window_drag();
+        }
+        self.window_actions.justify_content(justify_flex_end());
+        self.identity.pad_left(px(14.)).gap(px(9.));
+        self.logo
+            .width(px(22.))
+            .height(px(24.))
+            .scene(CanvasScene::new(|canvas, _| {
+                use gfx_ui::lib::peniko::{Color, kurbo::Point};
+                for (y, alpha) in [(16., 130), (11., 193), (6., 255)] {
+                    let color = Color::from_rgba8(108, 228, 210, alpha);
+                    let points = [(2., y), (11., y + 4.5), (20., y)];
+                    let shape = points.map(|(x, y)| Point::new(x, y));
+                    canvas.push_polyline(&shape, 2.4, tileink::SdfLineCap::Round, color);
+                    if y == 6. {
+                        canvas.push_polyline(
+                            &[shape[0], Point::new(11., 1.8), shape[2]],
+                            2.4,
+                            tileink::SdfLineCap::Round,
+                            color,
+                        );
+                    }
+                }
+                Ok(())
+            }));
+        self.logo.on_native_window_drag();
         self.brand
-            .text("    Tileink Studio    ".to_owned())
+            .text("Tileink Studio".to_owned())
             .family(FONT_FAMILY)
             .weight(TextWeight::MEDIUM)
-            .font_size(15.)
-            .line_height(24.)
+            .font_size(14.)
+            .line_height(22.)
             .color(t.foreground);
         self.brand.on_native_window_drag();
-        self.toolbar
-            .flex_direction(flex_row())
-            .gap(px(4.))
-            .flex_shrink(0.);
-        panel.toolbar(&self.toolbar.handle())?;
+        let menu = self.owner.context();
+        let owner = panel.clone();
+        self.owner.configure::<DynChildren, _>(
+            ctx,
+            &panel.theme,
+            &DropdownMenuState::default(),
+            DropdownMenuProps::default(),
+            DropdownMenuEvents::default(),
+            move |popup, _, menu| {
+                popup
+                    .surface_mut()
+                    .min_width(px(254.))
+                    .automation_id("file-menu");
+                let body = popup.body();
+                for action in Action::FILES {
+                    if matches!(action, Action::Save) {
+                        let theme = owner.theme.clone();
+                        body.push_with::<DropdownMenuSeparator, _>(move |divider, _| {
+                            divider.configure(&theme);
+                            Ok(())
+                        })
+                        .map_err(anyhow::Error::from)?;
+                    }
+                    let p = owner.clone();
+                    let binding = p.settings.bindings[action as usize].clone();
+                    let menu = menu.clone();
+                    body.push_with::<DropdownMenuItem, _>(move |item, ctx| {
+                        let theme = p.theme.clone();
+                        let icon = crate::chrome::symbol(action.label())
+                            .map(|svg| {
+                                gfx_ui::elements::SvgDocument::parse(
+                                    &svg,
+                                    theme.tokens.get_val().popover_foreground,
+                                )
+                            })
+                            .transpose()?;
+                        item.configure(
+                            ctx,
+                            &theme,
+                            &menu,
+                            DropdownMenuItemProps {
+                                icon,
+                                ..DropdownMenuItemProps::new(action.label())
+                            },
+                            DropdownMenuItemEvents::new(move |_| {
+                                p.run_action(action)?;
+                                Ok(ChangeDecision::Accept)
+                            }),
+                        )?;
+                        item.automation_id(action.label()).min_width(px(238.));
+                        item.adornments()
+                            .push_with::<DropdownMenuShortcut, _>(move |key, _| {
+                                key.configure(&theme, &binding.get_ref());
+                                key.root.text(&binding);
+                                Ok(())
+                            })
+                            .map_err(anyhow::Error::from)?;
+                        Ok(())
+                    })
+                    .map_err(anyhow::Error::from)?;
+                }
+                Ok(())
+            },
+        )?;
+        self.trigger.configure(
+            ctx,
+            &panel.theme,
+            &menu,
+            ButtonProps {
+                label: "File",
+                size: ButtonSize::Sm,
+                variant: ButtonVariant::Ghost,
+                ..Default::default()
+            },
+            DropdownMenuTriggerEvents::default(),
+        )?;
+        self.trigger.automation_id("File");
+        let p = panel.clone();
+        self.settings.configure(
+            ctx,
+            &panel.theme,
+            ButtonProps {
+                label: "Settings",
+                size: ButtonSize::Sm,
+                variant: ButtonVariant::Ghost,
+                ..Default::default()
+            },
+            ButtonEvents::new(move |_| p.toggle_settings()),
+        )?;
+        self.settings.automation_id("Settings");
         self.drag
             .flex_grow(1.)
             .min_width(px(32.))
@@ -72,7 +200,9 @@ impl TitleBar {
             .text(&panel.file)
             .font_size(13.)
             .family(FONT_FAMILY)
-            .color(t.muted_foreground);
+            .color(gfx_ui::Color::rgb(186, 194, 206));
+        self.file.automation_id("project-dirty");
+        self.file.semantics_handle().set_name(&panel.file);
         self.file.on_native_window_drag();
 
         for (button, label, path, action) in [

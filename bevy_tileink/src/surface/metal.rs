@@ -2,8 +2,7 @@
 //! RGBA target to Tileink, then to a host render pass converting into a BGRA drawable.
 //! Presentation never reads pixels back or waits on the CPU; teardown is explicit.
 mod present;
-use super::app::Result;
-use super::platform::Window;
+use super::Result;
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::NSView;
 use objc2_core_foundation::CGSize;
@@ -47,7 +46,7 @@ pub struct Host {
     frames: VecDeque<Frame>,
 }
 impl Host {
-    pub fn new(window: &Window) -> Result<Self> {
+    pub fn new(window: &impl HasWindowHandle) -> Result<Self> {
         let device = if let Ok(id) = std::env::var("TILEINK_NATIVE_GPU") {
             MTLCopyAllDevices()
                 .iter()
@@ -129,7 +128,7 @@ impl Host {
         Ok(())
     }
 }
-impl super::app::Host for Host {
+impl super::Host for Host {
     fn preserves_target(&self) -> bool {
         true
     }

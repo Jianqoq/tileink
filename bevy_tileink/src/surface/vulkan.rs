@@ -4,8 +4,7 @@ use tileink::native_interop::vulkan::{
 use tileink::{NativeRenderTarget, NativeTargetSubmission, NativeTargetUse};
 #[path = "vulkan_capabilities.rs"]
 mod capabilities;
-use super::app::Result;
-use super::platform::Window;
+use super::Result;
 use ash::{Entry, vk};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::rc::Rc;
@@ -79,7 +78,7 @@ pub struct Host {
     image: usize,
 }
 impl Host {
-    pub fn new(window: &Window) -> Result<Self> {
+    pub fn new(window: &impl HasWindowHandle, validation: bool) -> Result<Self> {
         // SAFETY: The window and creation descriptors remain live; instance/device/surface owners preserve parent lifetimes and selected queue capabilities.
         unsafe {
             let entry = Entry::load()?;
@@ -94,8 +93,12 @@ impl Host {
                     .application_info(
                         &vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_2),
                     )
-                    .enabled_extension_names(&extensions)
-                    .enabled_layer_names(&layers),
+                    .enabled_extension_names(if validation {
+                        &extensions
+                    } else {
+                        &extensions[..2]
+                    })
+                    .enabled_layer_names(if validation { &layers } else { &[] }),
                 None,
             )?;
             let surface_api = ash::khr::surface::Instance::new(&entry, &instance);
@@ -175,7 +178,7 @@ impl Host {
                 queue_family: family,
                 texture_tables: true,
                 timeline_semaphores: false,
-                validation: true,
+                validation,
                 owner: std::rc::Rc::<Device>::clone(&owner),
             })?;
             let this = Self {
@@ -301,7 +304,7 @@ impl Host {
         Ok(())
     }
 }
-impl super::app::Host for Host {
+impl super::Host for Host {
     fn preserves_target(&self) -> bool {
         false
     }

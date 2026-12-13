@@ -79,7 +79,8 @@ impl<'a> Scene3D<'a> {
     pub fn set(&mut self, id: u64, instance: SceneInstance<'a>) -> Result<(), NativeError> {
         let device = &self.context.adapter;
         let m = instance.material;
-        if !device.same_device(&instance.geometry.original.context.adapter)
+        if instance.geometry.original.extended
+            || !device.same_device(&instance.geometry.original.context.adapter)
             || !device.same_device(&m.albedo.context.adapter)
             || !instance.model.is_finite()
             || !instance.model.inverse().is_finite()

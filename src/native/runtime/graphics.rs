@@ -2,11 +2,11 @@
 //! No scene objects or device-owning wrappers enter the retirement list.
 use super::compute::ResourceId;
 #[cfg(feature = "dx12")]
-pub(crate) use super::dx12::graphics::{Geometry, Surface};
+pub(crate) use super::dx12::graphics::{Geometry, Pipeline, Surface};
 #[cfg(feature = "metal")]
-pub(crate) use super::metal::graphics::{Geometry, Surface};
+pub(crate) use super::metal::graphics::{Geometry, Pipeline, Surface};
 #[cfg(feature = "vulkan")]
-pub(crate) use super::vulkan::graphics::{Geometry, Surface};
+pub(crate) use super::vulkan::graphics::{Geometry, Pipeline, Surface};
 use std::rc::Rc;
 
 /// Data attachments store independent channels (including metallic in A).
@@ -18,6 +18,49 @@ pub(crate) struct SurfaceKey {
     pub samples: u32,
     pub pbr: bool,
     pub hdr: bool,
+}
+
+// Only immutable graphics state belongs here. Attachment dimensions change
+// on resize and are deliberately absent from the bounded set of variants.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PipelineKey {
+    blend: bool,
+    samples: u32,
+    pbr: bool,
+    hdr: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Pipelines {
+    states: std::cell::RefCell<std::collections::HashMap<PipelineKey, Rc<Pipeline>>>,
+    #[cfg(feature = "metal")]
+    pub(crate) libraries:
+        [std::cell::OnceCell<super::metal::Object<dyn objc2_metal::MTLLibrary>>; 2],
+}
+impl Pipelines {
+    pub(crate) fn get(
+        &self,
+        key: SurfaceKey,
+        build: impl FnOnce() -> super::Result<Pipeline>,
+    ) -> super::Result<Rc<Pipeline>> {
+        let key = PipelineKey {
+            blend: key.blend,
+            samples: key.samples,
+            pbr: key.pbr,
+            hdr: key.hdr,
+        };
+        let mut states = self.states.borrow_mut();
+        match states.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => Ok(Rc::clone(e.get())),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                Ok(Rc::clone(e.insert(Rc::new(build()?))))
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.states.borrow().len()
+    }
 }
 
 pub(crate) struct Draw {
@@ -36,6 +79,16 @@ pub(crate) struct Pass {
 }
 
 impl Pass {
+    /// Index each batch in a 16 KiB window (the portable Vulkan uniform
+    /// range). The last block has padding so every descriptor stays in bounds.
+    pub(crate) fn instances(&self) -> super::Result<Vec<[[f32; 4]; 8]>> {
+        if self.draws.len() > u32::MAX as usize / 128 {
+            return Err("instance stream exceeds buffer view".into());
+        }
+        let mut data: Vec<_> = self.draws.iter().map(|d| d.constants).collect();
+        data.resize(data.len().next_multiple_of(128), [[0.; 4]; 8]);
+        Ok(data)
+    }
     pub(crate) fn textures(&self, first: ResourceId) -> impl Iterator<Item = ResourceId> {
         std::iter::once(first).chain(self.lighting.into_iter().flatten())
     }
@@ -48,7 +101,8 @@ impl Pass {
     // same vertex, index and sampled resources only once per contiguous run.
     pub(crate) fn runs(&self) -> impl Iterator<Item = TextureRun<'_>> {
         self.draws
-            .chunk_by(|a, b| a.texture == b.texture)
+            .chunks(128)
+            .flat_map(|chunk| chunk.chunk_by(|a, b| a.texture == b.texture))
             .map(|draws| TextureRun {
                 texture: draws[0].texture,
                 draws,

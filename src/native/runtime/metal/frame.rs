@@ -164,7 +164,7 @@ impl Frame {
             }
         }
         if let Some(pass) = &batch.graphics {
-            super::graphics::record(&command, pass, |id| resources[id].texture())?;
+            super::graphics::record(&device.device, &command, pass, |id| resources[id].texture())?;
         }
         if let Some(timer) = batch.timer.get() {
             timer.attach(&command)?;

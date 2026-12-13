@@ -10,7 +10,14 @@ use super::{
 };
 use crate::{NativeShaderBatch, ShaderTextureFormat};
 use std::rc::Rc;
+/// The first material-table row is reserved for scene uniforms.
+pub const MAX_MATERIALS: usize = 16_383;
+
 mod atlas;
+mod environment;
+mod rig;
+pub use environment::{Environment, EnvironmentMap};
+pub use rig::{Illumination, Light};
 mod energy;
 mod geometry;
 mod material;
@@ -54,13 +61,16 @@ fn surface(
     samples: u32,
 ) -> Result<Rc<graphics::Surface>, NativeError> {
     ctx.adapter
-        .graphics_surface(graphics::SurfaceKey {
-            size,
-            blend: false,
-            hdr: false,
-            samples,
-            pbr: true,
-        })
+        .graphics_surface(
+            graphics::SurfaceKey {
+                size,
+                blend: false,
+                hdr: false,
+                samples,
+                pbr: true,
+            },
+            &ctx.pipelines,
+        )
         .map(Rc::new)
         .map_err(NativeError::Recording)
 }
@@ -124,29 +134,35 @@ struct Frame<'a> {
     sky: &'a NativeTexture,
     camera: Mat4,
     shadow: Mat4,
+    cascades: Option<[Mat4; 4]>,
     targets: &'a Targets,
 }
 impl Scene<'_> {
     /// Submit a view. Reuse the renderer and atlas until resize or asset change.
     /// # Errors
     /// Rejects incompatible meshes, invalid parameters and texture feedback.
-    pub fn render(
+    pub fn render<'a>(
         &self,
         renderer: &mut Renderer3D,
         target: &NativeTexture,
         size: [u32; 2],
         view: View,
-        lighting: Lighting<'_>,
+        lighting: impl Into<Illumination<'a>>,
     ) -> Result<SceneFrame, NativeError> {
         let mut stats = SceneStats::default();
-        let mut submissions = Vec::new();
         if size.contains(&0) {
+            let submissions = Vec::new();
             return Ok(SceneFrame { submissions, stats });
         }
         let ctx = &renderer.context;
-        let sky = lighting.environment;
+        let rig = lighting.into();
+        let lighting = rig.primary;
+        let sky = rig.environment.map_or(lighting.environment, |map| &map.0);
         if target.size != size
-            || [target, sky, &self.atlas.image].iter().any(|t| {
+            || !ctx.shares_device(&sky.context)
+            || sky.array
+            || (rig.environment.is_none() && sky.format != ShaderTextureFormat::Rgba8Unorm)
+            || [target, &self.atlas.image].iter().any(|t| {
                 !ctx.shares_device(&t.context)
                     || t.array
                     || t.format != ShaderTextureFormat::Rgba8Unorm
@@ -155,7 +171,7 @@ impl Scene<'_> {
             || !self.contact_radius.is_finite()
             || self.contact_radius < 0.
             || self.max_transparent_layers == 0
-            || self.materials.len() >= 16384
+            || self.materials.len() > MAX_MATERIALS
             || !self.max_error_pixels.is_finite()
             || self.max_error_pixels < 0.
         {
@@ -181,6 +197,7 @@ impl Scene<'_> {
             renderer.debug as u32 as f32,
         ];
         header[16] = [self.contact_radius, 0., 0., 0.];
+        let cascades = rig.encode(&mut header, view, size, shadow)?;
         let mut table = Vec::with_capacity(1 + self.materials.len());
         table.push(header);
         for m in self.materials {
@@ -239,11 +256,14 @@ impl Scene<'_> {
         let ids = renderer
             .post
             .prepare_motion(draws.iter().map(|d| (d.motion_id, d.model)))?;
-        stats.shadows = lighting.shadow.is_some();
+        // Unlit and debug fragments exit before consulting any light maps.
+        // Camera depth is still needed for reprojection and alpha peeling.
+        let shading = !all_unlit && renderer.debug == super::DebugView::Lit;
+        stats.shadows = shading && lighting.shadow.is_some();
         let needs = [
             stats.shadows,
-            background,
-            aa == AntiAliasing::Taa || self.contact_radius > 0. || transparent,
+            shading && background,
+            aa == AntiAliasing::Taa || (shading && self.contact_radius > 0.) || transparent,
         ];
         let samples = self.msaa.samples();
         let coverage = if transparent { 1 } else { samples };
@@ -279,37 +299,41 @@ impl Scene<'_> {
             sky,
             camera,
             shadow,
+            cascades,
             targets,
         };
-        for (stage, output) in [
-            (Stage::Shadow, &targets.shadow),
-            (Stage::Depth, &targets.depth),
-            (Stage::Object, &ids),
-            (Stage::Background, &targets.background),
-        ] {
-            if let Some(output) = output {
-                submissions.push(self.pass(&frame, stage, output)?);
+        let submissions = super::record_passes(|submissions| {
+            for (stage, output) in [
+                (Stage::Shadow, &targets.shadow),
+                (Stage::Depth, &targets.depth),
+                (Stage::Object, &ids),
+                (Stage::Background, &targets.background),
+            ] {
+                if let Some(output) = output {
+                    submissions.push(self.pass(&frame, stage, output)?);
+                }
             }
-        }
-        let color = renderer.post.destination(target);
-        if let Some(buffers) = &targets.transparent {
-            let params = transparency::Resolve {
-                layers,
-                exposure: lighting.exposure,
-                all_unlit,
-            };
-            buffers.render(self, &frame, color, params, &mut submissions)?;
-        } else {
-            submissions.push(self.pass(&frame, Stage::Color, color)?);
-        }
-        if aa != AntiAliasing::Off {
-            let mut batch = NativeShaderBatch::new(ctx);
-            let input = batch.import_texture(color)?;
-            let depth = batch.import_texture(targets.depth.as_ref().unwrap_or(color))?;
-            renderer.post.record(&mut batch, input, depth, target)?;
-            submissions.push(batch.submit()?);
-            renderer.post.accepted();
-        }
+            let color = renderer.post.destination(target);
+            if let Some(buffers) = &targets.transparent {
+                let params = transparency::Resolve {
+                    layers,
+                    exposure: lighting.exposure,
+                    all_unlit,
+                };
+                buffers.render(self, &frame, color, params, submissions)?;
+            } else {
+                submissions.push(self.pass(&frame, Stage::Color, color)?);
+            }
+            if aa != AntiAliasing::Off {
+                let mut batch = NativeShaderBatch::new(ctx);
+                let input = batch.import_texture(color)?;
+                let depth = batch.import_texture(targets.depth.as_ref().unwrap_or(color))?;
+                renderer.post.record(&mut batch, input, depth, target)?;
+                submissions.push(batch.submit()?);
+                renderer.post.accepted();
+            }
+            Ok(())
+        })?;
         Ok(SceneFrame { submissions, stats })
     }
 
@@ -379,50 +403,60 @@ impl Scene<'_> {
             if skip {
                 continue;
             }
-            let projection = if stage == Stage::Shadow {
-                f.shadow
+            let projections: &[Mat4] = if stage == Stage::Shadow {
+                f.cascades
+                    .as_ref()
+                    .map_or_else(|| std::slice::from_ref(&f.shadow), |m| m.as_slice())
             } else {
-                f.camera
+                std::slice::from_ref(&f.camera)
             };
-            let [a, b, c, e] = (projection * d.model).to_cols_array_2d();
-            let normal = d.model.inverse().transpose();
-            let sign = d.model.determinant().signum();
-            let scale =
-                [d.model.x_axis, d.model.y_axis, d.model.z_axis].map(|v| v.truncate().length());
-            let mode = match stage {
-                Stage::Shadow | Stage::Depth => 1.,
-                Stage::Background => 2.,
-                Stage::Color => 0.,
-                Stage::Opaque => 3.,
-                Stage::Layer(_) => 4.,
-                Stage::LayerDepth(_) => 5.,
-                Stage::Object => 6.,
-            };
-            let constants = [
-                a,
-                b,
-                c,
-                e,
-                normal.x_axis.truncate().extend(scale[0]).to_array(),
-                normal.y_axis.truncate().extend(scale[1]).to_array(),
-                normal.z_axis.truncate().extend(scale[2]).to_array(),
-                [
-                    (d.index + 1) as f32,
-                    mode,
-                    sign,
-                    if stage == Stage::Object {
-                        (slot + 1) as f32
-                    } else {
-                        f32::from(layer)
-                    },
-                ],
-            ];
-            draws.push(graphics::Draw {
-                geometry: Rc::clone(&d.mesh.geometry),
-                count: d.mesh.count,
-                texture,
-                constants,
-            });
+            for (split, projection) in projections.iter().enumerate() {
+                let clip = *projection * d.model;
+                if !clip.is_finite() {
+                    return Err(invalid("cascade projection overflow"));
+                }
+                let [a, b, c, e] = clip.to_cols_array_2d();
+                let normal = d.model.inverse().transpose();
+                let sign = d.model.determinant().signum();
+                let scale =
+                    [d.model.x_axis, d.model.y_axis, d.model.z_axis].map(|v| v.truncate().length());
+                let mode = match stage {
+                    Stage::Shadow | Stage::Depth => 1.,
+                    Stage::Background => 2.,
+                    Stage::Color => 0.,
+                    Stage::Opaque => 3.,
+                    Stage::Layer(_) => 4.,
+                    Stage::LayerDepth(_) => 5.,
+                    Stage::Object => 6.,
+                };
+                let constants = [
+                    a,
+                    b,
+                    c,
+                    e,
+                    normal.x_axis.truncate().extend(scale[0]).to_array(),
+                    normal.y_axis.truncate().extend(scale[1]).to_array(),
+                    normal.z_axis.truncate().extend(scale[2]).to_array(),
+                    [
+                        (d.index + 1) as f32,
+                        mode,
+                        sign,
+                        if stage == Stage::Shadow && f.cascades.is_some() {
+                            (split + 1) as f32
+                        } else if stage == Stage::Object {
+                            (slot + 1) as f32
+                        } else {
+                            f32::from(layer)
+                        },
+                    ],
+                ];
+                draws.push(graphics::Draw {
+                    geometry: Rc::clone(&d.mesh.geometry),
+                    count: d.mesh.count,
+                    texture,
+                    constants,
+                });
+            }
         }
         let surface = match stage {
             Stage::Opaque | Stage::Layer(_) => {

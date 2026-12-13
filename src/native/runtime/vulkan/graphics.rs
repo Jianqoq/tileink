@@ -9,7 +9,6 @@ use attachment::Attachment;
 use std::rc::Rc;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
-const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL_GRAPHICS;
 
 pub(crate) struct Geometry {
     arena: Arena,
@@ -20,13 +19,18 @@ pub(crate) struct Surface {
     samples: vk::SampleCountFlags,
     device: ash::Device,
     extent: vk::Extent2D,
-    render_pass: vk::RenderPass,
     framebuffer: vk::Framebuffer,
+    state: Rc<Pipeline>,
+    color: Attachment,
+    _depth: Attachment,
+}
+pub(crate) struct Pipeline {
+    device: ash::Device,
+    samples: vk::SampleCountFlags,
+    render_pass: vk::RenderPass,
     descriptors: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
-    color: Attachment,
-    depth: Attachment,
+    handle: vk::Pipeline,
 }
 
 impl Vulkan {
@@ -75,6 +79,7 @@ impl Vulkan {
     pub(crate) fn graphics_surface(
         &self,
         key: super::super::graphics::SurfaceKey,
+        cache: &super::super::graphics::Pipelines,
     ) -> Result<Surface> {
         let super::super::graphics::SurfaceKey {
             size,
@@ -99,69 +104,95 @@ impl Vulkan {
         }
         let device = &self.device;
         let [width, height] = size;
-        let mut s = Surface {
-            samples,
-            device: device.clone(),
-            extent: vk::Extent2D { width, height },
-            render_pass: vk::RenderPass::null(),
-            framebuffer: vk::Framebuffer::null(),
-            descriptors: vk::DescriptorSetLayout::null(),
-            layout: vk::PipelineLayout::null(),
-            pipeline: vk::Pipeline::null(),
-            color: Attachment::new(self, size, format, false, samples)?,
-            depth: Attachment::new(self, size, DEPTH, true, samples)?,
-        };
-        s.render_pass = pipeline::render_pass(device, samples, format)?;
-        let bindings = (0..if pbr { 7 } else { 1 })
-            .map(|index| {
+        let state = cache.get(key, || {
+            let mut s = Pipeline {
+                samples,
+                device: device.clone(),
+                render_pass: pipeline::render_pass(device, samples, format)?,
+                descriptors: vk::DescriptorSetLayout::null(),
+                layout: vk::PipelineLayout::null(),
+                handle: vk::Pipeline::null(),
+            };
+            let mut bindings = (0..if pbr { 7 } else { 1 })
+                .map(|index| {
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(index)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .descriptor_count(1)
+                        .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                })
+                .collect::<Vec<_>>();
+            bindings.push(
                 vk::DescriptorSetLayoutBinding::default()
-                    .binding(index)
-                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .binding(7)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(1)
-                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
-            })
-            .collect::<Vec<_>>();
-        // SAFETY: The viewport owns the attachments and all partial handles.
-        // Layout and constant size correspond to the two embedded shader stages.
-        unsafe {
-            s.framebuffer = device.create_framebuffer(
+                    .stage_flags(vk::ShaderStageFlags::VERTEX),
+            );
+            // SAFETY: The viewport owns the attachments and all partial handles.
+            // Layout and constant size correspond to the two embedded shader stages.
+            unsafe {
+                s.descriptors = device.create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                    None,
+                )?;
+                s.layout = device.create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default()
+                        .set_layouts(&[s.descriptors])
+                        .push_constant_ranges(&[vk::PushConstantRange::default()
+                            .size(4)
+                            .stage_flags(vk::ShaderStageFlags::VERTEX)]),
+                    None,
+                )?;
+            }
+            s.handle = pipeline::create(&s, blend, pbr)?;
+            Ok(s)
+        })?;
+        let color = Attachment::new(self, size, format, false, samples)?;
+        let depth = Attachment::new(self, size, DEPTH, true, samples)?;
+        // SAFETY: Both views were created for this extent and sample count.
+        // All owners survive until the framebuffer is released.
+        let framebuffer = unsafe {
+            device.create_framebuffer(
                 &vk::FramebufferCreateInfo::default()
-                    .render_pass(s.render_pass)
-                    .attachments(&[s.color.view, s.depth.view])
+                    .render_pass(state.render_pass)
+                    .attachments(&[color.view, depth.view])
                     .width(width)
                     .height(height)
                     .layers(1),
                 None,
-            )?;
-            s.descriptors = device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-                None,
-            )?;
-            let ranges = [vk::PushConstantRange::default()
-                .size(128)
-                .stage_flags(STAGES)];
-            s.layout = device.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default()
-                    .set_layouts(&[s.descriptors])
-                    .push_constant_ranges(&ranges),
-                None,
-            )?;
-        }
-        s.pipeline = pipeline::create(&s, blend, pbr)?;
-        Ok(s)
+            )?
+        };
+        Ok(Surface {
+            samples,
+            device: device.clone(),
+            extent: vk::Extent2D { width, height },
+            state,
+            framebuffer,
+            color,
+            _depth: depth,
+        })
     }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        // SAFETY: Leases retain this surface until the queue is done. Null handles
-        // are valid on error paths, and attachment views drop after the framebuffer.
+        // SAFETY: All submissions retain this surface until retirement.
         unsafe {
-            self.device.destroy_pipeline(self.pipeline, None);
+            self.device.destroy_framebuffer(self.framebuffer, None);
+        }
+    }
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        // SAFETY: All surfaces and leases have released this pipeline. Null
+        // handles are valid on partial creation failures.
+        unsafe {
+            self.device.destroy_pipeline(self.handle, None);
             self.device.destroy_pipeline_layout(self.layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.descriptors, None);
-            self.device.destroy_framebuffer(self.framebuffer, None);
             self.device.destroy_render_pass(self.render_pass, None);
         }
     }
@@ -188,14 +219,21 @@ pub(super) fn record<'a>(
     device: &ash::Device,
     cmd: vk::CommandBuffer,
     pass: &Rc<Pass>,
+    instances: Option<(vk::Buffer, u64)>,
     image: impl Fn(usize) -> &'a Image,
 ) -> Result<Lease> {
     let s = &pass.surface;
     let count = u32::try_from(pass.runs().count().max(1))?;
-    let sizes = [vk::DescriptorPoolSize {
-        ty: vk::DescriptorType::SAMPLED_IMAGE,
-        descriptor_count: count * pass.slots(),
-    }];
+    let sizes = [
+        vk::DescriptorPoolSize {
+            ty: vk::DescriptorType::SAMPLED_IMAGE,
+            descriptor_count: count * pass.slots(),
+        },
+        vk::DescriptorPoolSize {
+            ty: vk::DescriptorType::UNIFORM_BUFFER,
+            descriptor_count: count,
+        },
+    ];
     let clear = [
         vk::ClearValue {
             color: vk::ClearColorValue { float32: [0.; 4] },
@@ -209,7 +247,7 @@ pub(super) fn record<'a>(
     ];
     let begin = vk::RenderPassBeginInfo::default()
         .framebuffer(s.framebuffer)
-        .render_pass(s.render_pass)
+        .render_pass(s.state.render_pass)
         .render_area(vk::Rect2D::default().extent(s.extent))
         .clear_values(&clear);
     // SAFETY: Images are in GENERAL at entry. The frame holds all images,
@@ -227,7 +265,7 @@ pub(super) fn record<'a>(
         let sets = device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(lease.pool)
-                .set_layouts(&vec![s.descriptors; count as usize]),
+                .set_layouts(&vec![s.state.descriptors; count as usize]),
         )?;
         device.cmd_pipeline_barrier(
             cmd,
@@ -241,7 +279,17 @@ pub(super) fn record<'a>(
             &[],
         );
         device.cmd_begin_render_pass(cmd, &begin, vk::SubpassContents::INLINE);
-        device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, s.pipeline);
+        device.cmd_set_viewport(
+            cmd,
+            0,
+            &[vk::Viewport::default()
+                .width(s.extent.width as f32)
+                .height(s.extent.height as f32)
+                .max_depth(1.)],
+        );
+        device.cmd_set_scissor(cmd, 0, &[vk::Rect2D::default().extent(s.extent)]);
+        device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, s.state.handle);
+        let mut first = 0u32;
         for (run, set) in pass.runs().zip(sets) {
             let mut descriptors = [vk::DescriptorImageInfo::default(); 7];
             for (slot, id) in pass.textures(run.texture).enumerate() {
@@ -250,17 +298,29 @@ pub(super) fn record<'a>(
                     .image_layout(vk::ImageLayout::GENERAL);
             }
             let binding = &descriptors[..pass.slots() as usize];
+            let (buffer, offset) = instances.ok_or("missing instance upload")?;
+            let range = [vk::DescriptorBufferInfo::default()
+                .buffer(buffer)
+                .offset(offset + u64::from(first / 128) * 16384)
+                .range(16384)];
             device.update_descriptor_sets(
-                &[vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                    .image_info(binding)],
+                &[
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(binding),
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(7)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .buffer_info(&range),
+                ],
                 &[],
             );
             device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
-                s.layout,
+                s.state.layout,
                 0,
                 &[set],
                 &[],
@@ -274,16 +334,16 @@ pub(super) fn record<'a>(
                     mesh.offset,
                     vk::IndexType::UINT32,
                 );
-                for draw in draws {
-                    device.cmd_push_constants(
-                        cmd,
-                        s.layout,
-                        STAGES,
-                        0,
-                        bytemuck::bytes_of(&draw.constants),
-                    );
-                    device.cmd_draw_indexed(cmd, draw.count, 1, 0, 0, 0);
-                }
+                let count = draws.len() as u32;
+                device.cmd_push_constants(
+                    cmd,
+                    s.state.layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    0,
+                    bytemuck::bytes_of(&(first % 128)),
+                );
+                device.cmd_draw_indexed(cmd, draws[0].count, count, 0, 0, 0);
+                first += count;
             }
         }
         device.cmd_end_render_pass(cmd);

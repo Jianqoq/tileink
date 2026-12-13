@@ -10,30 +10,30 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = ["dx12"]
-dx12 = ["tileink/dx12", "gfx_ui/dx12", "gfx_ui_shadcn/dx12"]
-vulkan = ["tileink/vulkan", "gfx_ui/vulkan", "gfx_ui_shadcn/vulkan"]
-metal = ["tileink/metal", "gfx_ui/metal", "gfx_ui_shadcn/metal"]
+dx12 = ["tileink_runtime/dx12", "tileink/dx12", "gfx_ui/dx12", "gfx_ui_shadcn/dx12"]
+vulkan = ["tileink_runtime/vulkan", "tileink/vulkan", "gfx_ui/vulkan", "gfx_ui_shadcn/vulkan"]
+metal = ["tileink_runtime/metal", "tileink/metal", "gfx_ui/metal", "gfx_ui_shadcn/metal"]
 
 [dependencies]
+tileink_runtime = {path="../tileink_runtime", default-features=false}
 tileink = { path = "..", default-features = false }
 gfx_ui = { git = "https://github.com/Jianqoq/renderer.git", rev = "bd68c421982c2ac558d03c039c7492e176870f4c", default-features = false }
-gfx_ui_shadcn = { path = "../../gfx_ui_shadcn", default-features = false }
+gfx_ui_shadcn = { git = "https://github.com/Jianqoq/gfx_ui_shadcn.git", rev = "1bfe6736e755fb1e4f742c52564490df7170fa95", default-features = false }
 anyhow = "1"
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr"] }
 base64 = "0.22"
-percent-encoding = "2"
 rfd = "0.17"
 glam = "0.33"
-meshopt = "0.6"
-bevy_mikktspace = "1.0"
-tobj = { version = "4", default-features = false }
-stl_io = "0.10"
 bytemuck = "1"
 
 serde_json = "1"
+serde = {version="1",features=["derive"]}
+tempfile = "3"
+bevy_reflect = { version = "=0.20.1", default-features = false, features = ["std","glam"] }
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "bevy_reflect"] }
+bevy_transform = { version = "=0.20.1", default-features = false, features = ["std", "bevy-support", "bevy_reflect"] }
 
-# Use the renderer revision required by the local shadcn checkout, with one
+# Use the renderer revision required by the pinned shadcn revision, with one
 # Tileink device, texture and Canvas type shared across all three crates.
 [patch."https://github.com/Jianqoq/tileink.git"]
 tileink = { path = ".." }

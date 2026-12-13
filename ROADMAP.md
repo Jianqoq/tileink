@@ -12,6 +12,30 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 
 第一项可以独立交付的能力是**让 Canvas 直接采样同一设备上的 GPU 纹理**。宿主可以先用自己的 3D 渲染器生成画面，再由 Tileink 完成裁剪、滤镜、文字和合成。这个用例可以先验证资源共享的设计，随后接入 Tileink 自己的 3D 管线。
 
+## 下一阶段　Bevy 场景编辑器与独立渲染后端
+
+**已接入**　[Tileink Studio](viewer/README.md) 从独立 Viewer 演进为 Bevy 场景编辑器。gfx_ui 和 Shadcn 负责原生窗口、自定义标题栏与控件。Bevy App、ECS 和 TransformPlugin 维护实体、父子关系与变换。Tileink 在同一设备上绘制 3D、合成界面并呈现。原有直接打开模型的方式保留，核心 crate 不依赖 Bevy 或编辑器。
+
+**运行时**　[bevy_tileink](bevy_tileink/README.md) 提供独立后端。[tileink_runtime](tileink_runtime/README.md) 让编辑器预览和独立游戏使用同一份场景、反射组件与 Bevy 调度。游戏窗口由 Bevy Winit 驱动。Tileink 负责 GPU 资源、绘制、合成和呈现。
+
+| 顺序 | 交付内容 | 验收依据 |
+| --- | --- | --- |
+| P0 已实施 | 审查原生资源生命周期、失败回收和纹理反馈。缓存管线与 Metal 着色器库，按连续实例合批，按需运行辅助通道。Viewer 固定远程依赖 | [审查与实测](docs/native/audits/studio-integration.md)。Windows 验证 DX12 和 Vulkan。Metal 真机后续单独验证 |
+| P0 编辑器首版 | 场景树与视口拾取联动，支持局部变换、共享材质、复制与删除子树、撤销重做、保存和重开 `.tkscene` | [场景测试](viewer/tests/editor.rs) 检查 ECS 传播、资产引用与无效文件。窗口测试覆盖拾取、编辑、缩放和 AA 切换 |
+| P0 已实施 | 独立适配 crate `bevy_tileink`。从 [native_window](examples/native_window) 提取同设备的呈现逻辑。Bevy 负责窗口事件，Tileink 负责图像获取、提交、呈现与重建 | 关闭默认绘制路径及其依赖的渲染插件。单窗口、单相机、一个旋转网格和 Canvas 叠加。验证缩放、最小化、恢复、重建与关闭，主循环无需 CPU 像素回读 |
+| P0 已实施 | [复审与架构调整](docs/native/audits/bevy-runtime.md)。按实体代际提取变换、层级可见性、灯光和模型实例，跟踪 Bevy 资产更新 | [提取测试](bevy_tileink/tests/extraction.rs) 验证父子变换、删除与 ID 复用。桌面示例验证最小化、材质变更和恢复 |
+| P0 已实施 | 编辑器与独立游戏共用场景入口，支持 Play、Pause、Step、Resume、Stop。设置页管理外观、视口、预览帧率及快捷键 | [运行时](tileink_runtime/tests/game.rs) 和[播放测试](tileink_runtime/tests/playback.rs) 验证场景一致性、固定步、停止隔离及重做历史 |
+| P0 后续 | 文件热重载、按资产细分上传和多相机视图 | 实例共享网格。热重载、删除与 ID 复用不串资源。GPU 完成前保留旧版本。两台相机可独立控制 AA |
+| P1 光照已实施 | HDRI、预积分 IBL、多光源与主光四级阴影。编辑器可载入 HDR 和 EXR，调整补光与阴影 | [渲染验证](viewer/tests/lighting.rs) 与[精度边界](docs/native/physical-lighting.md) |
+| P1 动画 | Bevy 求值关键帧、混合和层级。适配层传递关节姿势、逆绑定矩阵和形态权重。Tileink 负责顶点变形、法线切线、保守包围盒、阴影及逐顶点运动矢量 | 蒙皮与 Morph 同时生效。运动、跳帧和重置时，主视图和阴影轮廓一致，TAA 不沿用错误的变形历史 |
+| P1 资源 | 优先支持有实际内容需求的 KTX2、Basis Universal。按设备支持选择 GPU 纹理格式和 mip。Draco、Meshopt 解码放入导入层，按需共享给两个宿主 | 同一模型在两个宿主中保持材质语义。压缩格式缺失时明确报错或采用有验证的回退路径 |
+| 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
+| P2 编辑器后续 | 动画预览和多视口对比 | 编辑器独立启动。视口共享模型与纹理，各自持有相机、历史和输出，可进行同机 A/B 比较 |
+
+**职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。Bevy 的材质、相机、光照和 UI 组件需要显式映射，逐项验证覆盖范围。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
+
+**接口依据**　Bevy 的[默认渲染模块](https://docs.rs/bevy/latest/bevy/render/index.html)使用 wgpu。后端接入以 [窗口句柄](https://docs.rs/bevy/latest/bevy/window/struct.RawHandleWrapper.html)、[资产系统](https://docs.rs/bevy/latest/bevy/asset/index.html)、[动画图](https://docs.rs/bevy/latest/bevy/animation/graph/struct.AnimationGraph.html)、[关节与逆绑定矩阵](https://docs.rs/bevy/latest/bevy/mesh/skinning/struct.SkinnedMesh.html)和[形态权重](https://docs.rs/bevy/latest/bevy/mesh/morph/struct.MorphWeights.html)为数据边界。集成时固定实际验证的 Bevy 版本。
+
 ## 1. 当前能力与缺口
 
 | 领域 | 当前基础 | 接下来要补齐的能力 |

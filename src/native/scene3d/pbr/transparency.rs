@@ -45,7 +45,7 @@ impl Layers {
             samples,
             surface: Rc::new(
                 ctx.adapter
-                    .graphics_surface(key)
+                    .graphics_surface(key, &ctx.pipelines)
                     .map_err(NativeError::Recording)?,
             ),
             z: [z()?, z()?],

@@ -63,7 +63,7 @@ pub(super) fn render_pass(
     })
 }
 
-pub(super) fn create(surface: &Surface, blend: bool, pbr: bool) -> Result<vk::Pipeline> {
+pub(super) fn create(surface: &Pipeline, blend: bool, pbr: bool) -> Result<vk::Pipeline> {
     let device = &surface.device;
     let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
         let words = ash::util::read_spv(&mut std::io::Cursor::new(bytes))?;
@@ -94,14 +94,11 @@ pub(super) fn create(surface: &Surface, blend: bool, pbr: bool) -> Result<vk::Pi
         .vertex_binding_descriptions(&bindings);
     let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
         .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-    let viewports = [vk::Viewport::default()
-        .width(surface.extent.width as f32)
-        .height(surface.extent.height as f32)
-        .max_depth(1.)];
-    let scissors = [vk::Rect2D::default().extent(surface.extent)];
     let viewport = vk::PipelineViewportStateCreateInfo::default()
-        .viewports(&viewports)
-        .scissors(&scissors);
+        .viewport_count(1)
+        .scissor_count(1);
+    let states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
     let raster = vk::PipelineRasterizationStateCreateInfo::default()
         .polygon_mode(vk::PolygonMode::FILL)
         .cull_mode(vk::CullModeFlags::NONE)
@@ -150,6 +147,7 @@ pub(super) fn create(surface: &Surface, blend: bool, pbr: bool) -> Result<vk::Pi
             .vertex_input_state(&input)
             .input_assembly_state(&assembly)
             .viewport_state(&viewport)
+            .dynamic_state(&dynamic)
             .rasterization_state(&raster)
             .multisample_state(&samples)
             .depth_stencil_state(&depth)

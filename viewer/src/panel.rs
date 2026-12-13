@@ -10,19 +10,27 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use tileink::{PatternSampling, scene3d::DebugView};
-use tileink_viewer::{
-    asset::Model,
+use tileink::PatternSampling;
+use tileink_runtime::{
+    editor::Loaded,
     studio::{Filter, Studio},
 };
 
 pub enum Message {
     Frame(u64, String),
-    Loaded(u64, Box<Result<Model, String>>),
+    Tick(u64),
+    Imported(u64, Box<Result<tileink_runtime::editor::Import, String>>),
+    Loaded(u64, Box<Result<Loaded, String>>),
+    Environment(
+        u64,
+        std::path::PathBuf,
+        Result<tileink::scene3d::pbr::EnvironmentMap, String>,
+    ),
 }
 
 #[derive(Clone)]
 pub struct Panel {
+    pub transport: Rc<crate::transport::Transport>,
     pub sender: Rc<std::cell::OnceCell<MessageSender>>,
     pub generation: Rc<Cell<u64>>,
     pub samples: Rc<Cell<u8>>,
@@ -31,28 +39,85 @@ pub struct Panel {
     pub theme: Theme,
     pub scene: State<CanvasScene>,
     pub status: State<String>,
+    pub output: State<String>,
     pub file: State<String>,
     pub tree: DynChildrenHandle,
+    pub assets: DynChildrenHandle,
+    pub asset_page: Rc<Cell<usize>>,
     pub inspector: DynChildrenHandle,
+    pub tabs: DynChildrenHandle,
+    pub viewport_tools: DynChildrenHandle,
+    pub heading: State<String>,
     pub page: Rc<Cell<usize>>,
     pub tab: Rc<Cell<usize>>,
-    pub pan: Rc<Cell<bool>>,
+    pub component: Rc<Cell<Option<&'static str>>>,
+    pub part: Rc<Cell<usize>>,
+    pub tool: Rc<Cell<tileink_runtime::editor::gizmo::Tool>>,
+    pub gesture: Rc<Cell<Option<tileink_runtime::editor::gizmo::Gesture>>>,
+    pub settings: Rc<crate::settings::Settings>,
 }
 impl Panel {
     pub fn receive(&self, msg: Message) -> Result<()> {
+        // A background import may finish with the pointer still down. Commit
+        // that preview against its original selection before switching assets.
+        if let Message::Imported(id, _) | Message::Loaded(id, _) | Message::Environment(id, _, _) =
+            &msg
+            && *id == self.request.get()
+            && let Some(op) = self.gesture.take()
+        {
+            self.navigate(|s| op.finish(s, false));
+            self.update_title();
+            self.inspect()?;
+        }
         match msg {
+            Message::Tick(id) if id == self.generation.get() => self.tick(id)?,
             Message::Frame(id, stats) if self.generation.get() == id => {
-                self.status.set(stats);
-                if self.samples.get() > 0 {
+                let prefs = self.settings.values.get();
+                self.status
+                    .set(if prefs.metrics { stats } else { String::new() });
+                if self.transport.mode() == tileink_runtime::playback::Mode::Playing {
+                    self.transport.schedule(id, prefs.fps);
+                } else if self.samples.get() > 0 {
                     self.samples.set(self.samples.get() - 1);
                     self.publish();
                 }
             }
+            Message::Environment(id, path, result) if self.request.get() == id => match result {
+                Ok(map) => {
+                    self.edit(|s| s.set_environment(Some((path, map))));
+                    self.inspect()?;
+                }
+                Err(e) => self.status.set(format!("Could not load environment · {e}")),
+            },
+            Message::Imported(id, result) if id == self.request.get() => {
+                let result = (*result).and_then(|new| {
+                    self.studio
+                        .borrow_mut()
+                        .import(new)
+                        .map_err(|e| e.to_string())
+                });
+                if let Err(e) = result {
+                    self.status.set(format!("Could not import · {e}"));
+                } else {
+                    self.tab.set(1);
+                    self.inspector_tabs()?;
+                    self.rebuild()?;
+                }
+            }
             Message::Loaded(id, result) if self.request.get() == id => match *result {
                 Ok(model) => {
-                    *self.studio.borrow_mut() = Studio::new(model);
+                    if !self.may_discard() {
+                        self.status.set("Open cancelled".into());
+                        return Ok(());
+                    }
+                    if let Err(error) = self.studio.borrow_mut().replace_scene(model.activate()) {
+                        self.status
+                            .set(format!("Could not prepare model · {error}"));
+                        return Ok(());
+                    }
                     self.page.set(0);
-                    self.tab.set(0);
+                    self.tab.set(1);
+                    self.inspector_tabs()?;
                     self.rebuild()?;
                 }
                 Err(e) => self.status.set(format!("Could not open model · {e}")),
@@ -62,8 +127,21 @@ impl Panel {
         Ok(())
     }
     pub fn edit(&self, apply: impl FnOnce(&mut Studio)) {
-        self.studio.borrow_mut().reset_history();
-        self.navigate(apply);
+        self.change(None, true, apply);
+    }
+    pub fn change(
+        &self,
+        field: Option<&'static str>,
+        reset: bool,
+        apply: impl FnOnce(&mut Studio),
+    ) {
+        self.navigate(|s| {
+            if reset {
+                s.reset_history();
+            }
+            s.edit(field, apply);
+        });
+        self.update_title();
     }
     pub fn navigate(&self, apply: impl FnOnce(&mut Studio)) {
         let mut state = self.studio.borrow_mut();
@@ -76,130 +154,117 @@ impl Panel {
         drop(state);
         self.publish();
     }
-    fn publish(&self) {
-        let scale = self.studio.borrow().settings.scale;
+    pub fn publish(&self) {
+        let transport = self.transport.clone();
+        let settings = transport
+            .game
+            .borrow()
+            .settings()
+            .unwrap_or(self.studio.borrow().settings);
+        let scale = settings.scale;
         let studio = self.studio.clone();
         let tx = self.sender.clone();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        let tool = self.tool.get();
+        let active = self.gesture.get().map(|g| g.axis);
+        let prefs = self.settings.values.get();
         self.scene.set(CanvasScene::new(move |canvas, m| {
             let size =
                 [m.width, m.height].map(|d| (d * m.scale_factor * scale).round().max(1.) as u32);
-            let studio = studio.clone();
+            let extent = glam::Vec2::new(m.width, m.height);
+            if transport.editing.get_val() {
+                studio.borrow_mut().prepare_view(size);
+                crate::viewport::backdrop(canvas, &studio.borrow(), extent, prefs.grid);
+            } else {
+                tileink_runtime::backdrop(canvas, extent.x.into(), extent.y.into());
+            }
+            let playback = transport.clone();
+            let live = studio.clone();
             let tx = tx.clone();
             canvas.push_viewport(
                 Rect::new(0., 0., m.width.into(), m.height.into()),
                 size.into(),
                 PatternSampling::Bilinear,
                 move |ctx| {
-                    let mut studio = studio.borrow_mut();
-                    let image = studio.render(ctx, size)?;
+                    let (image, stats) = if playback.editing.get_val() {
+                        let mut studio = live.borrow_mut();
+                        (studio.render(ctx, size)?, studio.stats.clone())
+                    } else {
+                        playback.game.borrow_mut().draw(ctx, size)?
+                    };
                     // Deliver measurements after painting. No widget mutations
                     // or recursive rebuilds during Canvas recording.
                     if let Some(tx) = tx.get() {
-                        let _ = tx.send(Message::Frame(generation, studio.stats.clone()));
+                        let _ = tx.send(Message::Frame(generation, stats));
                     }
                     Ok(image)
                 },
             );
+            if transport.editing.get_val() {
+                crate::viewport::overlay(
+                    canvas,
+                    &studio.borrow(),
+                    extent,
+                    tool,
+                    active,
+                    prefs.compass,
+                );
+            } else {
+                transport
+                    .game
+                    .borrow()
+                    .overlay(canvas, [m.width as u32, m.height as u32]);
+            }
             Ok(())
         }));
     }
-    pub fn toolbar(&self, bar: &DynChildrenHandle) -> Result<()> {
-        self.button(bar, "Open…", true, |p| {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("3D models", &["gltf", "glb", "obj", "stl"])
-                .add_filter("glTF 2.0", &["gltf", "glb"])
-                .add_filter("Wavefront", &["obj"])
-                .add_filter("Stereolithography", &["stl"])
-                .pick_file()
-            {
-                let tx = p
-                    .sender
-                    .get()
-                    .ok_or_else(|| anyhow::anyhow!("window not mounted"))?
-                    .clone();
-                let id = p.request.get() + 1;
-                p.request.set(id);
-                p.status.set("Loading model…".into());
-                std::thread::Builder::new()
-                    .name("model-import".into())
-                    .spawn(move || {
-                        let result = Model::load(path).map_err(|e| format!("{e:#}"));
-                        let _ = tx.send(Message::Loaded(id, Box::new(result)));
-                    })?;
-            }
-            Ok(())
-        })?;
-        self.button(bar, "Frame all", false, |p| {
-            p.edit(|s| s.focus(false));
-            Ok(())
-        })?;
-        self.button(bar, "Focus", false, |p| {
-            p.edit(|s| s.focus(true));
-            Ok(())
-        })?;
-        for (label, pan) in [("Orbit", false), ("Pan", true)] {
-            self.button(bar, label, false, move |p| {
-                p.pan.set(pan);
-                p.status.set(format!("{label} mode"));
-                Ok(())
-            })?;
-        }
-        for (name, tab) in [("Material", 0), ("Transform", 1), ("Render", 2)] {
-            self.button(bar, name, false, move |p| {
-                p.tab.set(tab);
-                p.inspect()
-            })?;
-        }
-        Ok(())
-    }
     pub fn rebuild(&self) -> Result<()> {
-        let s = self.studio.borrow();
-        self.file.set(s.model.name.clone());
-        self.status
-            .set(format!("{} primitives", s.model.primitives.len()));
-        drop(s);
-        self.edit(|_| {});
+        self.update_title();
+        let index = self.studio.borrow().selected;
+        self.select(index)
+    }
+    pub fn select(&self, index: usize) -> Result<()> {
+        self.studio.borrow_mut().selected = index;
+        if self.tab.get() == 3 {
+            self.tab.set(1);
+            self.inspector_tabs()?;
+        }
+        self.part.set(0);
+        {
+            let s = self.studio.borrow();
+            let name = crate::library::shorten(s.scene.name(index), 18);
+            self.heading.set(format!(
+                "Inspector    #{}    /    {name}",
+                s.scene.object(index).id
+            ));
+        }
+        self.asset_page
+            .set(self.studio.borrow().entity_asset(index) / 3);
+        self.assets()?;
+        self.page.set(index / 7);
         self.nodes()?;
+        self.navigate(|_| {});
         self.inspect()
     }
     fn nodes(&self) -> Result<()> {
         let s = self.studio.borrow();
         let tree = &self.tree;
         tree.clear()?;
-        let count = s.model.nodes.len();
-        let unit = if count == 1 { "node" } else { "nodes" };
+        let count = s.scene.len();
+        let unit = if count == 1 { "entity" } else { "entities" };
         self.caption(tree, State::new(format!("{count} {unit}")))?;
         let page = self.page.get();
         let visible = s.effective_visibility();
-        for (i, n) in s.model.nodes.iter().enumerate().skip(page * 12).take(12) {
+        for (i, &shown) in visible.iter().enumerate().skip(page * 7).take(7) {
             let mut depth = 0;
-            let mut parent = n.parent;
+            let mut parent = s.scene.parent(i);
             while let Some(idx) = parent {
                 depth += 1;
-                parent = s.model.nodes[idx].parent;
+                parent = s.scene.parent(idx);
             }
-            let prefix = if visible[i] {
-                if depth == 0 { "" } else { "↳ " }
-            } else {
-                "○ "
-            };
-            self.button(
-                tree,
-                format!(
-                    "{}{}{}",
-                    "  ".repeat(depth.min(4)),
-                    prefix,
-                    n.name.chars().take(22).collect::<String>()
-                ),
-                s.selected == i,
-                move |p| {
-                    p.studio.borrow_mut().selected = i;
-                    p.nodes()?;
-                    p.inspect()
-                },
-            )?;
+            let label = crate::library::shorten(s.scene.name(i), 20 - depth.min(4) * 2);
+            self.tree_item(i, label, shown, s.selected == i, depth)?;
         }
         if page > 0 {
             self.button(tree, "Previous", false, |p| {
@@ -207,7 +272,7 @@ impl Panel {
                 p.nodes()
             })?;
         }
-        if (page + 1) * 12 < count {
+        if (page + 1) * 7 < count {
             self.button(tree, "Next", false, |p| {
                 p.page.set(p.page.get() + 1);
                 p.nodes()
@@ -215,174 +280,19 @@ impl Panel {
         }
         self.button(
             tree,
-            if s.visible[s.selected] {
+            if s.scene.object(s.selected).visible {
                 "Hide selected"
             } else {
                 "Show selected"
             },
             true,
             |p| {
-                p.edit(|s| s.visible[s.selected] ^= true);
+                p.edit(|s| s.scene.toggle(s.selected));
                 p.nodes()
             },
         )?;
-        for warning in &s.model.warnings {
+        for warning in s.model.warnings.iter().take(1) {
             self.caption(tree, State::new(warning.clone()))?;
-        }
-        Ok(())
-    }
-    fn inspect(&self) -> Result<()> {
-        let s = self.studio.borrow();
-        let side = &self.inspector;
-        side.clear()?;
-        let i = s.selected;
-        let cfg = s.settings;
-        match self.tab.get() {
-            0 => {
-                let Some(mid) = s.material() else {
-                    return self.caption(
-                        side,
-                        State::new("Select a mesh to edit its material".to_owned()),
-                    );
-                };
-                let mat = &s.model.materials[mid];
-                let max_set = s
-                    .model
-                    .primitives
-                    .iter()
-                    .map(|p| p.colors.len())
-                    .max()
-                    .unwrap_or(0);
-                if max_set > 0 {
-                    self.button(
-                        side,
-                        format!("Vertex colors   COLOR_{}", s.color_set),
-                        true,
-                        move |p| {
-                            p.edit(|s| s.color_set = (s.color_set + 1) % (max_set + 1));
-                            p.inspect()
-                        },
-                    )?;
-                }
-                if !s.model.variants.is_empty() {
-                    let label = s
-                        .variant
-                        .map_or("Default", |id| s.model.variants[id].as_str());
-                    self.button(side, format!("Variant   {label}"), true, |p| {
-                        p.edit(|s| {
-                            s.variant = match s.variant {
-                                None => Some(0),
-                                Some(i) => (i + 1 < s.model.variants.len()).then_some(i + 1),
-                            }
-                        });
-                        p.inspect()
-                    })?;
-                }
-                self.caption(
-                    side,
-                    State::new(format!("Material   /   {}", s.model.material_names[mid])),
-                )?;
-                for (j, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
-                    self.slider(name, mat.color[j], [0., 1.], move |s, v| {
-                        s.model.materials[mid].color[j] = v
-                    })?;
-                }
-                self.slider("Metallic", mat.metallic, [0., 1.], move |s, v| {
-                    s.model.materials[mid].metallic = v
-                })?;
-                self.slider("Roughness", mat.roughness, [0., 1.], move |s, v| {
-                    s.model.materials[mid].roughness = v
-                })?;
-            }
-            1 => {
-                self.caption(
-                    side,
-                    State::new(format!("Transform   /   {}", s.model.nodes[i].name)),
-                )?;
-                for (j, name) in ["Local X", "Local Y", "Local Z"].into_iter().enumerate() {
-                    self.slider(
-                        name,
-                        s.offsets[i][j],
-                        [-s.camera.radius, s.camera.radius],
-                        move |s, v| s.offsets[i][j] = v,
-                    )?;
-                }
-                self.slider(
-                    "Rotation Y",
-                    s.rotations[i],
-                    [-std::f32::consts::PI, std::f32::consts::PI],
-                    move |s, v| s.rotations[i] = v,
-                )?;
-                self.slider("Scale", s.scales[i], [0.1, 3.1], move |s, v| {
-                    s.scales[i] = v
-                })?;
-                self.button(side, "Reset transform", true, move |p| {
-                    p.navigate(|s| {
-                        s.offsets[i] = glam::Vec3::ZERO;
-                        s.rotations[i] = 0.;
-                        s.scales[i] = 1.;
-                    });
-                    p.inspect()
-                })?;
-            }
-            _ => {
-                self.caption(side, State::new("Lighting and output".to_owned()))?;
-                self.button(side, format!("AA   {}", cfg.filter.label()), true, |p| {
-                    p.edit(Studio::next_filter);
-                    p.inspect()
-                })?;
-                self.slider(
-                    "Light direction",
-                    cfg.direction,
-                    [-std::f32::consts::PI, std::f32::consts::PI],
-                    |s, v| s.settings.direction = v,
-                )?;
-                self.slider("Resolution", cfg.scale, [0.5, 1.5], |s, v| {
-                    s.settings.scale = v
-                })?;
-                self.slider("Light intensity", cfg.intensity, [0., 12.], |s, v| {
-                    s.settings.intensity = v
-                })?;
-                self.slider("Environment", cfg.environment, [0., 3.], |s, v| {
-                    s.settings.environment = v
-                })?;
-                self.slider("Exposure", cfg.exposure, [0.01, 3.], |s, v| {
-                    s.settings.exposure = v
-                })?;
-                self.slider("LOD error (px)", cfg.lod, [0., 20.], |s, v| {
-                    s.settings.lod = v
-                })?;
-                self.button(
-                    side,
-                    if cfg.shadows {
-                        "Shadows   On"
-                    } else {
-                        "Shadows   Off"
-                    },
-                    cfg.shadows,
-                    |p| {
-                        p.edit(|s| s.settings.shadows ^= true);
-                        p.inspect()
-                    },
-                )?;
-                self.slider("Contact radius", cfg.contact, [0., 0.25], |s, v| {
-                    s.settings.contact = v
-                })?;
-                self.button(side, format!("View   {:?}", cfg.debug), true, |p| {
-                    use DebugView::*;
-                    p.edit(|s| {
-                        s.settings.debug = match s.settings.debug {
-                            Lit => Albedo,
-                            Albedo => Normals,
-                            Normals => Roughness,
-                            Roughness => Metallic,
-                            Metallic => Depth,
-                            Depth => Lit,
-                        }
-                    });
-                    p.inspect()
-                })?;
-            }
         }
         Ok(())
     }

@@ -10,10 +10,11 @@ impl ComputeBatch {
         texture: &NativeTexture,
         bytes: Vec<u8>,
     ) -> Result<Self> {
-        if texture.array || texture.format != crate::ShaderTextureFormat::Rgba8Unorm {
-            return Err("asset upload requires a 2D RGBA8 texture".into());
+        if texture.array {
+            return Err("asset upload requires a 2D texture".into());
         }
-        let mut input = super::Texture::new(texture.size, 1, false, bytes.into())?;
+        let mut input =
+            super::Texture::with_format(texture.size, 1, false, texture.format, bytes.into())?;
         input.persistent = Some(texture.clone());
         let mut batch = Self::new();
         batch.imports.insert(

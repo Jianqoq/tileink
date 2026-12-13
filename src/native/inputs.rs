@@ -125,6 +125,7 @@ impl TextureInputs {
         context: &NativeContext,
         images: &ImageResourceStore,
         target: &NativeTexture,
+        external: Option<&NativeTexture>,
     ) -> Result<(), NativeError> {
         self.viewports.retain(|key, _| images.contains(*key));
         for (key, image) in images.iter() {
@@ -154,7 +155,8 @@ impl TextureInputs {
                 }
                 self.viewports.insert(key, (Rc::downgrade(frame), t));
             }
-            if self.viewports[&key].1.aliases(target) {
+            let input = &self.viewports[&key].1;
+            if input.aliases(target) || external.is_some_and(|dest| input.aliases(dest)) {
                 return Err(NativeError::Recording(
                     "viewport aliases output texture".into(),
                 ));
@@ -171,13 +173,23 @@ impl TextureInputs {
         true
     }
 
-    pub(crate) fn prepare(&mut self, target: Option<&NativeTexture>) -> Result<(), NativeError> {
-        for (&key, b) in &self.bound {
+    pub(crate) fn validate_target(
+        &self,
+        target: Option<&NativeTexture>,
+    ) -> Result<(), NativeError> {
+        for b in self.bound.values() {
             if target.is_some_and(|t| b.texture.aliases(t)) {
                 return Err(NativeError::Recording(
                     "Canvas input aliases output texture".into(),
                 ));
             }
+        }
+        Ok(())
+    }
+    // A viewport producer may also update a tracked Canvas binding. Read
+    // versions after all callbacks, before committing retained damage.
+    pub(crate) fn refresh_bindings(&mut self) {
+        for (&key, b) in &self.bound {
             if b.content == TextureContent::Volatile || b.accepted != Some(b.stamp()) {
                 self.changed.insert(key);
                 // A host write changes storage, including every other key
@@ -190,7 +202,6 @@ impl TextureInputs {
                 }
             }
         }
-        Ok(())
     }
     pub(crate) const fn changed(&self) -> &FxHashSet<ImageKey> {
         &self.changed

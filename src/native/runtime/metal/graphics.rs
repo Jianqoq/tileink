@@ -5,7 +5,7 @@ use super::{Metal, Object, Result, memory};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::*;
-use std::{cell::OnceCell, ptr::NonNull, time::Duration};
+use std::{cell::OnceCell, time::Duration};
 
 pub(crate) struct Geometry {
     vertex: Object<dyn MTLBuffer>,
@@ -14,9 +14,12 @@ pub(crate) struct Geometry {
 
 pub(crate) struct Surface {
     multisample: Option<Object<dyn MTLTexture>>,
-    pipeline: Object<dyn MTLRenderPipelineState>,
-    depth_state: Object<dyn MTLDepthStencilState>,
+    state: std::rc::Rc<Pipeline>,
     depth: Object<dyn MTLTexture>,
+}
+pub(crate) struct Pipeline {
+    pso: Object<dyn MTLRenderPipelineState>,
+    depth_state: Object<dyn MTLDepthStencilState>,
 }
 
 impl Metal {
@@ -32,6 +35,7 @@ impl Metal {
     pub(crate) fn graphics_surface(
         &self,
         key: super::super::graphics::SurfaceKey,
+        cache: &super::super::graphics::Pipelines,
     ) -> Result<Surface> {
         let super::super::graphics::SurfaceKey {
             size,
@@ -50,52 +54,63 @@ impl Metal {
         if !device.supportsTextureSampleCount(samples) {
             return Err("unsupported viewport sample count".into());
         }
-        let source = if pbr {
-            NSString::from_str(
-                &include_str!("../../../shaders/surface.metal")
-                    .replace(
-                        "/* LIGHTING */",
-                        include_str!("../../../shaders/lighting.hlsli"),
+        let state = cache.get(key, || {
+            let slot = &cache.libraries[usize::from(pbr)];
+            if slot.get().is_none() {
+                let source = if pbr {
+                    NSString::from_str(
+                        &include_str!("../../../shaders/surface.metal")
+                            .replace(
+                                "/* LIGHTING */",
+                                include_str!("../../../shaders/lighting.hlsli"),
+                            )
+                            .replace(
+                                "/* BRDF */",
+                                include_str!("../../../shaders/surface_brdf.hlsli"),
+                            )
+                            .replace(
+                                "/* SURFACE */",
+                                include_str!("../../../shaders/surface.hlsli"),
+                            ),
                     )
-                    .replace(
-                        "/* BRDF */",
-                        include_str!("../../../shaders/surface_brdf.hlsli"),
-                    )
-                    .replace(
-                        "/* SURFACE */",
-                        include_str!("../../../shaders/surface.hlsli"),
-                    ),
-            )
-        } else {
-            NSString::from_str(include_str!("../../../shaders/viewport.metal"))
-        };
-        let library = device.newLibraryWithSource_options_error(&source, None)?;
-        let vs = library
-            .newFunctionWithName(&NSString::from_str("vertex_main"))
-            .ok_or("missing Metal vertex shader")?;
-        let fs = library
-            .newFunctionWithName(&NSString::from_str("fragment_main"))
-            .ok_or("missing Metal fragment shader")?;
-        let desc = MTLRenderPipelineDescriptor::new();
-        desc.setRasterSampleCount(samples);
-        desc.setVertexFunction(Some(&vs));
-        desc.setFragmentFunction(Some(&fs));
-        desc.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
-        // SAFETY: Attachment zero is valid and the view size is device-validated.
-        let color = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
-        color.setPixelFormat(format);
-        color.setBlendingEnabled(blend);
-        color.setSourceRGBBlendFactor(MTLBlendFactor::One);
-        color.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-        color.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        color.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        let pipeline = device.newRenderPipelineStateWithDescriptor_error(&desc)?;
-        let state = MTLDepthStencilDescriptor::new();
-        state.setDepthCompareFunction(MTLCompareFunction::Less);
-        state.setDepthWriteEnabled(true);
-        let depth_state = device
-            .newDepthStencilStateWithDescriptor(&state)
-            .ok_or("Metal depth state allocation failed")?;
+                } else {
+                    NSString::from_str(include_str!("../../../shaders/viewport.metal"))
+                };
+                let library = device.newLibraryWithSource_options_error(&source, None)?;
+                let _ = slot.set(library);
+            }
+            let library = slot.get().ok_or("Metal shader library unavailable")?;
+            let vs = library
+                .newFunctionWithName(&NSString::from_str("vertex_main"))
+                .ok_or("missing Metal vertex shader")?;
+            let fs = library
+                .newFunctionWithName(&NSString::from_str("fragment_main"))
+                .ok_or("missing Metal fragment shader")?;
+            let desc = MTLRenderPipelineDescriptor::new();
+            desc.setRasterSampleCount(samples);
+            desc.setVertexFunction(Some(&vs));
+            desc.setFragmentFunction(Some(&fs));
+            desc.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            // SAFETY: Attachment zero is valid and the view size is device-validated.
+            let color = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+            color.setPixelFormat(format);
+            color.setBlendingEnabled(blend);
+            color.setSourceRGBBlendFactor(MTLBlendFactor::One);
+            color.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+            color.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            color.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            let pipeline = device.newRenderPipelineStateWithDescriptor_error(&desc)?;
+            let state = MTLDepthStencilDescriptor::new();
+            state.setDepthCompareFunction(MTLCompareFunction::Less);
+            state.setDepthWriteEnabled(true);
+            let depth_state = device
+                .newDepthStencilStateWithDescriptor(&state)
+                .ok_or("Metal depth state allocation failed")?;
+            Ok(Pipeline {
+                pso: pipeline,
+                depth_state,
+            })
+        })?;
         let depth = MTLTextureDescriptor::new();
         depth.setTextureType(if samples > 1 {
             MTLTextureType::Type2DMultisample
@@ -126,14 +141,14 @@ impl Metal {
             .ok_or("Metal depth texture allocation failed")?;
         Ok(Surface {
             multisample,
-            pipeline,
-            depth_state,
+            state,
             depth,
         })
     }
 }
 
 pub(super) fn record<'a>(
+    device: &ProtocolObject<dyn MTLDevice>,
     command: &ProtocolObject<dyn MTLCommandBuffer>,
     pass: &Pass,
     texture: impl Fn(usize) -> &'a ProtocolObject<dyn MTLTexture>,
@@ -166,14 +181,23 @@ pub(super) fn record<'a>(
     depth.setLoadAction(MTLLoadAction::Clear);
     depth.setClearDepth(1.);
     depth.setStoreAction(MTLStoreAction::DontCare);
+    let instances = if pass.draws.is_empty() {
+        None
+    } else {
+        Some(memory::upload(
+            device,
+            bytemuck::cast_slice(&pass.instances()?),
+        )?)
+    };
+    let mut first = 0;
     let encoder = command
         .renderCommandEncoderWithDescriptor(&descriptor)
         .ok_or("Metal viewport encoder unavailable")?;
-    encoder.setRenderPipelineState(&surface.pipeline);
-    encoder.setDepthStencilState(Some(&surface.depth_state));
+    encoder.setRenderPipelineState(&surface.state.pso);
+    encoder.setDepthStencilState(Some(&surface.state.depth_state));
     for run in pass.runs() {
-        // SAFETY: Vertex and index ranges were checked at upload. Metal copies
-        // all 128 bytes of the draw block before returning from each call.
+        // SAFETY: Each mesh run consumes a contiguous range of the instance
+        // upload. The command buffer retains both vertex streams.
         unsafe {
             for (slot, id) in pass.textures(run.texture).enumerate() {
                 encoder.setFragmentTexture_atIndex(Some(texture(id.index())), slot);
@@ -183,19 +207,10 @@ pub(super) fn record<'a>(
             }
             for draws in run.meshes() {
                 encoder.setVertexBuffer_offset_atIndex(Some(&draws[0].geometry.vertex), 0, 0);
-                for draw in draws {
-                    let data = NonNull::from(&draw.constants).cast();
-                    encoder.setVertexBytes_length_atIndex(data, 128, 1);
-                    encoder.setFragmentBytes_length_atIndex(data, 128, 1);
-                    encoder
-                        .drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset(
-                            MTLPrimitiveType::Triangle,
-                            draw.count as usize,
-                            MTLIndexType::UInt32,
-                            &draw.geometry.index,
-                            0,
-                        );
-                }
+                encoder.setVertexBuffer_offset_atIndex(instances.as_deref(), first * 128, 1);
+                encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
+                    MTLPrimitiveType::Triangle, draws[0].count as usize,MTLIndexType::UInt32,&draws[0].geometry.index,0,draws.len());
+                first += draws.len();
             }
         }
     }

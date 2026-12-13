@@ -1,5 +1,4 @@
-use super::app::Result;
-use super::platform::Window;
+use super::Result;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tileink::native_interop::dx12::TargetSynchronization;
 use tileink::{
@@ -41,10 +40,12 @@ pub struct Host {
     incoming: D3D12_RESOURCE_STATES,
 }
 impl Host {
-    pub fn new(window: &Window) -> Result<Self> {
+    pub fn new(window: &impl HasWindowHandle, size: [u32; 2], validation: bool) -> Result<Self> {
         // SAFETY: The main thread enables validation before creation; the window and all factory/device output storage remain live.
         unsafe {
-            NativeContext::enable_dx12_validation()?;
+            if validation {
+                NativeContext::enable_dx12_validation()?;
+            }
             let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             let adapter = factory.EnumAdapters1(0)?;
             let mut device = None;
@@ -58,14 +59,13 @@ impl Host {
             let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
                 return Err("expected Win32 window".into());
             };
-            let size = window.inner_size()?;
             let swapchain: IDXGISwapChain3 = factory
                 .CreateSwapChainForHwnd(
                     &queue,
                     HWND(handle.hwnd.get() as *mut std::ffi::c_void),
                     &DXGI_SWAP_CHAIN_DESC1 {
-                        Width: size.width,
-                        Height: size.height,
+                        Width: size[0],
+                        Height: size[1],
                         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
                         SampleDesc: DXGI_SAMPLE_DESC {
                             Count: 1,
@@ -83,7 +83,7 @@ impl Host {
             let context = NativeContext::from_dx12(ContextDescriptor {
                 device: device.clone(),
                 queue: queue.clone(),
-                validation: true,
+                validation,
             })?;
             let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
             let mut frames = Vec::new();
@@ -104,7 +104,7 @@ impl Host {
                 queue,
                 fence,
                 serial: 0,
-                size: [size.width, size.height],
+                size,
                 index: 0,
                 unconfirmed: false,
                 incoming: D3D12_RESOURCE_STATE_COMMON,
@@ -180,7 +180,7 @@ impl Host {
         Ok(())
     }
 }
-impl super::app::Host for Host {
+impl super::Host for Host {
     fn preserves_target(&self) -> bool {
         true
     }

@@ -20,18 +20,21 @@ struct Varying {
     float4 position [[position]];
     float3 normal;
     float4 tangent,color,uv01,uv23;
+    float4 data [[flat]];
+    float3 factors [[flat]];
 };
-vertex Varying vertex_main(uint i [[vertex_id]], device const Vertex* vertices [[buffer(0)]],constant Draw& draw [[buffer(1)]]) {
+vertex Varying vertex_main(uint i [[vertex_id]], device const Vertex* vertices [[buffer(0)]],device const Draw* draws [[buffer(1)]], uint instance [[instance_id]]) {
+    Draw draw=draws[instance];
     Vertex v=vertices[i];
     float3 t=v.tangent.x*cross(draw.y.xyz,draw.z.xyz)+v.tangent.y*cross(draw.z.xyz,draw.x.xyz)+v.tangent.z*cross(draw.x.xyz,draw.y.xyz);
     return {draw.clip*float4(v.position,1),float3x3(draw.x.xyz,draw.y.xyz,draw.z.xyz)*float3(v.normal),
-        float4(t,v.tangent.w)*draw.info.z,float4(v.color),float4(v.uv,v.uv1),float4(v.uv23)};
+        float4(t,v.tangent.w)*draw.info.z,float4(v.color),float4(v.uv,v.uv1),float4(v.uv23),draw.info,float3(draw.x.w,draw.y.w,draw.z.w)};
 }
 /* BRDF */
 /* SURFACE */
-fragment float4 fragment_main(Varying v [[stage_in]], bool front [[front_facing]], constant Draw& draw [[buffer(1)]],
+fragment float4 fragment_main(Varying v [[stage_in]], bool front [[front_facing]],
     SAMPLE_IMAGE pixels [[texture(0)]], SAMPLE_IMAGE params [[texture(1)]], SAMPLE_IMAGE sky_map [[texture(2)]],
     SAMPLE_IMAGE shadows [[texture(3)]], SAMPLE_IMAGE background [[texture(4)]],
     SAMPLE_IMAGE camera_z [[texture(5)]], SAMPLE_IMAGE previous_z [[texture(6)]]) {
-    return surface(v,front,draw.info,float3(draw.x.w,draw.y.w,draw.z.w),pixels,params,sky_map,shadows,background,camera_z,previous_z);
+    return surface(v,front,v.data,v.factors,pixels,params,sky_map,shadows,background,camera_z,previous_z);
 }

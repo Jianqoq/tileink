@@ -32,15 +32,20 @@ impl Bounds {
         value + roundoff
     }
 
+    pub(super) fn outside(self, transform: Mat4) -> bool {
+        let rows = transform.transpose();
+        let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
+        [w + x, w - x, w + y, w - y, z, w - z]
+            .into_iter()
+            .any(|p| self.maximum(p) < 0.)
+    }
+
     // None means completely outside one plane. Some(infinity) means
     // potentially visible but too close to the eye to safely simplify.
     fn projected_scale(self, transform: Mat4, size: [u32; 2]) -> Option<f32> {
         let rows = transform.transpose();
         let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
-        if [w + x, w - x, w + y, w - y, z, w - z]
-            .into_iter()
-            .any(|p| self.maximum(p) < 0.)
-        {
+        if self.outside(transform) {
             return None;
         }
         let nearest = -self.maximum(-w);

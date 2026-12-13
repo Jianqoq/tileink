@@ -69,7 +69,41 @@ float3 ggx(Lobe s,float3 n,float3 v,float3 l,float nl,float nv) {
     float3 f=surface_f(s,saturate(dot(v,h)));
     return nl*((1.0f-f)*s.albedo/PI_F+dist*g*f);
 }
-float3 sky_light(SAMPLE_IMAGE sky,SAMPLE_IMAGE pixels,Lobe s,float3 n,float3 v,float nv,uint count,float rough) {
+// Packed linear panorama levels. Filter in the local rectangle, wrapping
+// across longitude without touching the neighbouring irradiance or DFG tile.
+float3 panorama(SAMPLE_IMAGE sky,float3 d,int width,int2 origin) {
+    float lon=abs(d.x)+abs(d.z)>1e-7f?atan2(d.z,d.x):0.0f;
+    float2 uv=float2(lon*(0.5f/PI_F)+0.5f,acos(clamp(d.y,-1.0f,1.0f))/PI_F);
+    float2 p=uv*float2(width,width/2)-0.5f;
+    int2 lo=int2(floor(p));
+    int x0=(lo.x+width)%width,x1=(x0+1)%width;
+    int y0=max(lo.y,0),y1=min(lo.y+1,width/2-1);
+    float2 f=p-floor(p);
+    return BLEND(BLEND(READ(sky,origin+int2(x0,y0)).rgb,READ(sky,origin+int2(x1,y0)).rgb,f.x),
+                 BLEND(READ(sky,origin+int2(x0,y1)).rgb,READ(sky,origin+int2(x1,y1)).rgb,f.x),f.y);
+}
+float3 filtered_sky(SAMPLE_IMAGE sky,float3 d,float rough) {
+    if(rough<0.0f)return environment(sky,d);
+    float level=saturate(rough)*5.0f;
+    int a=int(512u>>uint(level)),b=max(16,a/2);
+    return BLEND(panorama(sky,d,a,int2(0,512-a)),panorama(sky,d,b,int2(0,512-b)),level-floor(level));
+}
+float2 split_brdf(SAMPLE_IMAGE sky,float nv,float rough){
+    float2 p=clamp(float2(nv,rough)*64.0f-0.5f,0.0f,63.0f);
+    int2 a=int2(p)+int2(320,256),b=min(a+1,int2(383,319));
+    float2 f=p-floor(p);
+    return BLEND(BLEND(READ(sky,a).xy,READ(sky,int2(b.x,a.y)).xy,f.x),
+                 BLEND(READ(sky,int2(a.x,b.y)).xy,READ(sky,b).xy,f.x),f.y);
+}
+float3 sky_light(SAMPLE_IMAGE sky,SAMPLE_IMAGE pixels,Lobe s,float3 n,float3 v,float nv,uint count,float rough,bool prepared) {
+    if(prepared) {
+        float3 diffuse=panorama(sky,n,64,int2(256,256));
+        float3 reflected=filtered_sky(sky,reflect(-v,n),rough);
+        float2 ab=split_brdf(sky,nv,rough);
+        float3 specular=surface_f(s,1.0f)*ab.x+s.weight*ab.y;
+        float missing=1.0f-ggx_energy(pixels,nv,rough).y;
+        return diffuse*(s.albedo*(1.0f-surface_f(s,nv))+s.multiple*missing)+reflected*specular;
+    }
     float3 sum=float3(0,0,0);
     for(uint i=0;i<count;i++) {
         float u=(float(i)+0.5f)/float(count);
@@ -99,10 +133,10 @@ float cloth(float rough,float nh,float nv,float nl) {
 // The background pass writes logarithmically compressed opaque radiance.
 // Rays leaving the screen, or crossing holes, see the environment.
 float3 refracted(SAMPLE_IMAGE bg,SAMPLE_IMAGE sky,float4x4 projection,float3 world,float3 ray,
-                 float distance,float env,float rough) {
+                 float distance,float env,float rough,bool prepared) {
     float4 q=TRANSFORM(projection,float4(world+ray*distance,1));
     float2 uv=q.xy/max(q.w,1e-6f)*float2(0.5f,-0.5f)+0.5f;
-    float3 fallback=environment(sky,ray)*env;
+    float3 fallback=filtered_sky(sky,ray,prepared?rough:-1.0f)*env;
     if(q.w<=0.0f||any(uv<0.0f)||any(uv>=1.0f))return fallback;
     int2 size=int2(dimensions(bg));
     float2 pos=uv*float2(size);
