@@ -8,9 +8,10 @@ use crate::{
 use std::rc::Rc;
 mod config;
 mod frame_diff;
+mod scroll;
 pub use config::{
     FullRedrawReason, IncrementalOutputMode, IncrementalRenderConfig, IncrementalRenderMode,
-    IncrementalRenderStats,
+    IncrementalRenderStats, ScrollReuse,
 };
 #[cfg(test)]
 use frame_diff::diff_frames;

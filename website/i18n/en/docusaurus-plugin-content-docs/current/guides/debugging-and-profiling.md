@@ -5,6 +5,28 @@ title: Debugging and profiling
 
 # Debugging and profiling
 
+## Inspect a frame
+
+```rust
+renderer.set_profile_capacity(120);
+renderer.set_scroll_reuse(true);
+renderer.render_retained(&scene)?.wait()?;
+if let Some(frame) = renderer.frame_profiles().back() {
+    println!("{:?} / {} tiles", frame.cpu_time(), frame.stats.dirty_tiles);
+}
+```
+
+Run `cargo run --release --example frame_inspector -- report.html` in the repository.
+Open the local file and select a frame to inspect timings, GPU uploads and copied pixels.
+The example compares scalar and batched chart recording and alternates conventional
+and scroll-aware frames. Wall time includes waiting for completion and excludes
+presentation. Applications can read samples without inserting waits. Set
+`TILEINK_NATIVE_GPU` to a physical adapter ID for repeatable device selection.
+
+Scroll reuse snapshots overlapping pixels in a temporary texture and uploads only
+draws crossing the exposed tiles. It requires valid output history and fewer dirty
+tiles below the redraw threshold. Compare completed frame times on your own workload.
+
 Use `NativeContextOptions { validation: true, ..Default::default() }` to request API validation. Rendering returns an explicit submission receipt. When CPU pixels are needed, call `render_to_image(...).readback()`.
 
 `incremental_render_stats()` reports redraw reason, dirty tiles, rebuilt chunks/fragments, copied/uploaded bytes, surface reuse, draw batches, and arena usage.

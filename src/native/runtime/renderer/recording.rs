@@ -1,6 +1,7 @@
 //! Immediate scene preparation; vector children and the root share one GPU batch.
 
 use super::Images;
+mod scroll;
 use crate::{
     Canvas, TextContext, TextFontSystem,
     native::runtime::{
@@ -94,6 +95,7 @@ pub(crate) struct Recording {
     pub(crate) clear_color: u32,
     pub(crate) retained: crate::render::retained::RetainedRenderState<super::Surface>,
     scene: SceneCache,
+    scroll: Option<Box<scroll::ScrollScene>>,
     vectors: crate::render::vector_images::VectorImageCache<Self>,
     // A snapshot and its identity enter the cache together; before first use neither exists.
     upload: Option<(ImageResourceUploadSignature, GpuImageResourceUpload)>,
@@ -103,6 +105,10 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
+    pub(crate) fn release_scroll_scene(&mut self) {
+        self.scroll = None;
+    }
+
     pub(crate) fn release_retained_plan(&mut self) {
         self.scene.release_retained_plan();
     }
@@ -216,10 +222,17 @@ impl Recording {
         } else {
             self.text = None;
         }
+        let (cache, scene) = if let Some(region) = self.retained.stats().scroll_reuse {
+            self.scroll
+                .get_or_insert_with(|| Box::new(scroll::ScrollScene::new(canvas)))
+                .prepare(canvas, region)
+        } else {
+            (&mut self.scene, canvas)
+        };
         super::frame::record(
-            &mut self.scene,
+            cache,
             batch,
-            canvas,
+            scene,
             super::FrameResources {
                 filter_scenes: self.filter_scenes.frame(),
                 images: &images,

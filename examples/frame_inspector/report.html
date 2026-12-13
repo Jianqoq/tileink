@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tileink · 帧分析器</title>
+<style>
+:root{color-scheme:dark;--bg:#0e141e;--line:#273346;--soft:#a5b5ca;--a:#ffa877;--b:#52dfbd}
+*{box-sizing:border-box}body{margin:0 auto;padding:4vh 5vw;max-width:1400px;background:var(--bg);color:#ecf1f9;font:14px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:18px}header b{font:700 18px ui-monospace,monospace;letter-spacing:2px;color:var(--b)}
+h1{font-size:26px;margin:26px 0 6px}h2{font-weight:560;font-size:16px;margin:0 0 12px}p,small,header,aside,footer{color:var(--soft)}small,footer{font-size:12px}p{margin:0 0 22px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}section{border:1px solid var(--line);border-radius:12px;padding:20px;background:#131d2b;margin-bottom:16px}
+strong{font-size:26px;font-weight:560}.a{color:var(--a)}.b{color:var(--b)}#timeline{display:block;width:100%;height:165px;cursor:crosshair;touch-action:none}
+svg{width:100%;display:block}input{width:100%;accent-color:var(--b);cursor:pointer}
+button{background:transparent;border:1px solid var(--line);color:inherit;border-radius:6px;padding:5px 12px;cursor:pointer}button:hover{background:var(--line)}
+#map{background:var(--a);border-radius:5px}#phases{margin:18px 0}.track{height:7px;border-radius:4px;background:#273346;margin:6px 0 11px}.track div{background:#82affc;height:100%;border-radius:4px}
+aside{padding-top:12px;line-height:2}footer{padding:5px 0 16px}#cursor{color:white}
+@media(max-width:730px){.grid{display:block}section{padding:14px}strong{font-size:21px}}
+</style>
+<header><b>◩ TILEINK</b><span id="meta"></span></header>
+<h1>帧分析器</h1>
+<p id="scene"></p>
+<div class="grid" id="summary"></div>
+<section>
+<div class="row"><h2>整帧耗时 · ms</h2><div><span class="a">━ 常规重绘</span>　<span class="b">━ 滚动复用</span></div></div>
+<svg id="timeline" viewBox="0 0 1000 165" preserveAspectRatio="none" aria-label="每帧耗时趋势"></svg>
+<input type="range" id="frame" aria-label="选择帧" min="0" value="0">
+<div class="row"><span id="cursor"></span><div><button id="prev">← 上一帧</button> <button id="next">下一帧 →</button></div></div>
+</section>
+<div class="grid">
+<section><h2>滚动复用 · 像素分区</h2><svg id="map" aria-label="复制与重绘区域"></svg>
+<aside id="stats"></aside></section>
+<section><h2>滚动复用 · CPU 分段耗时</h2><div id="phases"></div><aside id="work"></aside></section>
+</div>
+<footer>图元录制使用相同几何和画刷，分别计量逐个与批量写入。整帧测试交替运行两套渲染器，均使用批量场景，计时包含提交和等待完成，不含场景事务、回读和显示。CPU 分段不包含 GPU 执行。像素分区来自实际复制矩形。结果仅代表本次设备与场景。</footer>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id),[a,b]=data.series,[width,height]=data.size,n=b.length;
+const fmt=t=>t.toFixed(3), quant=(arr,p)=>[...arr].sort((x,y)=>x-y)[Math.ceil(p*arr.length)-1];
+el('meta').textContent=data.backend+'  /  '+width+' × '+height+'  /  '+n+' 帧';
+el('scene').textContent='深度热图与 K 线　·　'+data.draws.toLocaleString()+' 个图元　·　每帧左移 4 px　·　已排除预热帧';
+function compare(title,labels,sets){
+  const metric=(d,i)=>'<div><small>'+labels[i]+'</small><br><strong class="'+(i?'b':'a')+'">'+fmt(quant(d,.5))+'</strong> ms<br><small>P95　'+fmt(quant(d,.95))+' ms</small></div>';
+  return '<section><h2>'+title+' · P50</h2><div class="row">'+metric(sets[0],0)+'<span>→</span>'+metric(sets[1],1)+'</div></section>';
+}
+el('summary').innerHTML=compare('图元录制',['逐个','批量'],data.record)+compare('整帧完成',['常规重绘','滚动复用'],data.series.map(s=>s.map(f=>f.wall)));
+const timeline=el('timeline'),frame=el('frame'),max=Math.max(...a.concat(b).map(f=>f.wall))*1.08;
+const x=i=>45+i/(n-1)*948, y=t=>154-t/max*144;
+timeline.innerHTML=[0,.25,.5,.75,1].map(k=>'<path stroke="#273346" d="M45 '+y(k*max)+'h948"/><text fill="#a5b5ca" x="0" y="'+(y(k*max)+4)+'">'+(k*max).toFixed(1)+'</text>').join('')+
+  data.series.map((s,i)=>'<polyline stroke="'+(i?'var(--b)':'var(--a)')+'" fill="none" stroke-width="2" points="'+s.map((f,j)=>x(j)+','+y(f.wall)).join(' ')+'"/>').join('')+'<line id="marker" stroke="white" y1="5" y2="158"/>';
+el('map').setAttribute('viewBox','0 0 '+width+' '+height);
+frame.max=n-1;
+function select(index){
+  frame.value=index;
+  const i=+frame.value,p=b[i],[[u,v],[w,h]]=p.copy;
+  for(const key of ['x1','x2'])el('marker').setAttribute(key,x(i));
+  el('cursor').textContent='第 '+(i+1)+' 帧　常规 '+fmt(a[i].wall)+' ms　复用 '+fmt(p.wall)+' ms';
+  el('map').innerHTML='<rect fill="var(--b)" x="'+u+'" y="'+v+'" width="'+w+'" height="'+h+'"/>';
+  el('stats').innerHTML='<span class="b">■ 复制 '+(w*h).toLocaleString()+' 像素</span>　<span class="a">■ 重绘 '+p.dirty+' / '+p.tiles+' 瓦片</span><br>常规重绘 '+a[i].dirty+' 瓦片 · '+(a[i].reason||'局部更新');
+  const total=p.phases.reduce((x,y)=>x+y,0);
+  el('phases').innerHTML=p.phases.map((t,j)=>'<div class="row"><span>'+['场景更新','重绘规划','指令录制','后端提交'][j]+'</span><b>'+fmt(t)+' ms</b></div><div class="track"><div style="width:'+100*t/(total||1)+'%"></div></div>').join('');
+  el('work').textContent='CPU 合计 '+fmt(total)+' ms　·　上传 '+(p.upload/1024).toFixed(1)+' KiB　·　'+p.batches+' 个绘制批次';
+}
+frame.oninput=()=>select(frame.value);
+el('prev').onclick=()=>select(+frame.value-1);
+el('next').onclick=()=>select(+frame.value+1);
+timeline.onpointerdown=e=>{timeline.setPointerCapture(e.pointerId);seek(e)};
+timeline.onpointermove=e=>{if(timeline.hasPointerCapture(e.pointerId))seek(e)};
+function seek(e){select(Math.round((e.offsetX/timeline.clientWidth*1000-45)/948*(n-1)))}
+select(0);
+</script>
+</html>

@@ -16,7 +16,7 @@ impl CandleStick {
     #[must_use]
     ///
     /// # Panics
-    /// Panics if body width is nonpositive or NaN.
+    /// Panics if the body or wick width is invalid.
     pub fn new(
         center_x: f32,
         high_y: f32,
@@ -26,15 +26,7 @@ impl CandleStick {
         body_width: u32,
         wick_width: u32,
     ) -> Self {
-        assert!(
-            Self::valid_body_width(body_width),
-            "candlestick body width must be positive"
-        );
-        assert!(
-            Self::valid_wick_width(wick_width),
-            "candlestick wick width must be positive"
-        );
-        Self {
+        let candle = Self {
             center_x,
             high_y,
             low_y,
@@ -42,7 +34,20 @@ impl CandleStick {
             body_bottom_y,
             body_width,
             wick_width,
-        }
+        };
+        candle.validate_widths();
+        candle
+    }
+
+    pub(crate) fn validate_widths(self) {
+        assert!(
+            Self::valid_body_width(self.body_width),
+            "candlestick body width must be positive"
+        );
+        assert!(
+            Self::valid_wick_width(self.wick_width),
+            "candlestick wick width must be positive"
+        );
     }
 
     #[must_use]

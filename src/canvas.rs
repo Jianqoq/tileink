@@ -74,6 +74,7 @@ use crate::{TextContext, TextFontSystem, TextLayout};
 
 pub(crate) use journal::MaterializationStamp;
 pub(crate) use painter::{PainterKey, PainterMetadata};
+pub use primitives::DrawBatch;
 pub use retained::RetainedNodeId;
 pub(crate) mod damage_history;
 

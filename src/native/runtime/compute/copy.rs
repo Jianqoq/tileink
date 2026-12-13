@@ -19,6 +19,31 @@ pub enum Command {
 }
 
 impl ComputeBatch {
+    /// Snapshot the overlapping source before writing any destination pixels.
+    /// The scratch image is fully overwritten and both transfers stay on GPU.
+    pub(crate) fn move_pixels(
+        &mut self,
+        target: ResourceId,
+        region: crate::ScrollReuse,
+    ) -> Result<()> {
+        let scratch = self.reusable_overwritten_surface(region.extent)?;
+        let extent = [region.extent[0], region.extent[1], 1];
+        self.copy_texture(TextureCopy {
+            source: target,
+            destination: scratch,
+            source_origin: [region.source[0], region.source[1], 0],
+            destination_origin: [0; 3],
+            extent,
+        })?;
+        self.copy_texture(TextureCopy {
+            source: scratch,
+            destination: target,
+            source_origin: [0; 3],
+            destination_origin: [region.destination[0], region.destination[1], 0],
+            extent,
+        })
+    }
+
     /// Copies raw RGBA8 texels, without sampling or color conversion. Distinct
     /// resources are required; self-copy would have incompatible API states.
     pub fn copy_texture(&mut self, copy: TextureCopy) -> Result<()> {
