@@ -25,7 +25,7 @@ mod page;
 pub use blocks::BlockFormat;
 mod environment;
 pub(super) mod sky;
-pub use sky::Atmosphere;
+pub use sky::{Atmosphere, CloudLayer};
 mod coverage;
 pub(super) mod ocean;
 mod planar;
@@ -82,6 +82,10 @@ pub(super) struct Targets {
     multisample: Option<(u32, Rc<graphics::Surface>)>,
     shadow: Option<(Rc<graphics::Surface>, NativeTexture)>,
     shadow_key: Option<shadows::Snapshot>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    shadow_hits: shadows::demand::Counts,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    exact: virtual_geometry::streamed::Leases,
     background: Option<NativeTexture>,
     planar: Option<NativeTexture>,
     depth: Option<NativeTexture>,
@@ -136,6 +140,10 @@ impl Targets {
             planar: None,
             shadow: None,
             shadow_key: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            shadow_hits: Rc::new(std::cell::Cell::new((0, [0; 64]))),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            exact: virtual_geometry::streamed::Leases::default(),
             transparent: None,
             effects: None,
         })
@@ -207,7 +215,42 @@ enum Stage {
     Layer(u8),
     LayerDepth(u8),
 }
+impl Stage {
+    const fn mode(self) -> f32 {
+        match self {
+            Self::Color => 0.,
+            Self::Shadow | Self::Depth => 1.,
+            Self::Background => 2.,
+            Self::Opaque => 3.,
+            Self::Layer(_) => 4.,
+            Self::LayerDepth(_) => 5.,
+            Self::Object => 6.,
+            Self::Warp => 7.,
+            Self::Normals => 8.,
+        }
+    }
+    // Object and cascade IDs override this channel in the draw encoder.
+    fn auxiliary(self, single_sample_depth: bool) -> f32 {
+        match self {
+            Self::Layer(i) | Self::LayerDepth(i) => f32::from(i),
+            Self::Normals | Self::Opaque | Self::Color => f32::from(single_sample_depth),
+            _ => 0.,
+        }
+    }
+}
+impl Frame<'_> {
+    fn geometry(&self, mesh: &Mesh) -> Result<Rc<graphics::Geometry>, NativeError> {
+        let geometry = mesh.exact()?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if mesh.stream().is_some() {
+            self.exact.borrow_mut().retain(mesh, &geometry);
+        }
+        Ok(geometry)
+    }
+}
 struct Frame<'a> {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    exact: std::cell::RefCell<virtual_geometry::streamed::Leases>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     visibility: std::cell::Cell<Option<virtual_geometry::streamed::Visibility>>,
     ctx: &'a NativeContext,
@@ -215,6 +258,7 @@ struct Frame<'a> {
     table: Vec<Row>,
     draws: Vec<Draw<'a>>,
     sky: &'a NativeTexture,
+    cloud_view: Option<&'a NativeTexture>,
     sea: Option<&'a NativeTexture>,
     irradiance: Option<&'a NativeTexture>,
     rays: Option<NativeTexture>,
@@ -296,6 +340,7 @@ impl Scene<'_> {
             .atmosphere
             .or_else(|| (sea_visible && rig.environment.is_none()).then(Atmosphere::default));
         let sky_key = atmosphere.map(|atmosphere| sky::Key {
+            clouds: renderer.clouds,
             atmosphere,
             toward: light,
             intensity: lighting.irradiance,
@@ -316,6 +361,9 @@ impl Scene<'_> {
         let sky_visible = (rig.background || sea_visible)
             && renderer.debug == super::DebugView::Lit
             && (sky_key.is_some() || rig.environment.is_some());
+        let window = sky_key
+            .filter(|k| sky_visible && k.clouds.coverage > 0. && k.clouds.extinction > 0.)
+            .map(|_| sky::Window::new(view, size));
         let external = if let Some(trace) = &mut renderer.rays
             && renderer.debug == super::DebugView::Lit
         {
@@ -367,7 +415,11 @@ impl Scene<'_> {
         header[97][0] = f32::from(renderer.specular_filter);
         header[94] = [
             f32::from(sky_visible),
-            f32::from(sky_key.is_some()),
+            if window.is_some() {
+                2.
+            } else {
+                f32::from(sky_key.is_some())
+            },
             lighting.environment_scale,
             rig.quality.angular_radius,
         ];
@@ -381,7 +433,15 @@ impl Scene<'_> {
         header[96] = glam::Vec3::from(rig.ocean.absorption)
             .extend(rig.ocean.direction)
             .to_array();
-        let cascades = rig.encode(&mut header, view, size, shadow, layout)?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let hits = renderer
+            .pbr
+            .as_ref()
+            .filter(|t| t.size == size)
+            .map_or([0; 64], |t| t.shadow_hits.get().1);
+        #[cfg(feature = "metal")]
+        let hits = [0; 64];
+        let mut cascades = rig.encode(&mut header, view, size, shadow, layout, &hits)?;
         let mirror =
             (sea_visible && renderer.planar_reflections && header[12][1] > rig.ocean.level)
                 .then(|| planar::camera(camera, rig.ocean.level));
@@ -461,6 +521,21 @@ impl Scene<'_> {
                     .or_else(|| {
                         i.geometry
                             .select(i.model, mirror?, None, size, self.max_error_pixels)
+                    })
+                    .or_else(|| {
+                        // A local caster can lie outside both the camera and
+                        // the entire sun volume. Keep the finest required face.
+                        let map = cascades.as_ref()?;
+                        if m.blend || m.transmission > 0. {
+                            return None;
+                        }
+                        map.clip[map.local_faces.clone()]
+                            .iter()
+                            .filter_map(|face| {
+                                i.geometry
+                                    .select(i.model, *face, None, size, self.max_error_pixels)
+                            })
+                            .max_by_key(|mesh| mesh.count)
                     })
             }) else {
                 stats.culled += 1;
@@ -636,7 +711,7 @@ impl Scene<'_> {
                 || particle_bytes > 0
                 || curve_bytes > 0
                 || aa == AntiAliasing::Taa
-                || (stats.shadows && rig.quality.contact_length > 0.)
+                || (stats.shadows && (rig.quality.contact_length > 0. || header[102][0] > 0.))
                 || (shading && (self.contact_radius > 0. || fx.gtao > 0.))
                 || transparent,
             mirror.is_some(),
@@ -760,18 +835,25 @@ impl Scene<'_> {
             None
         };
         let mut generated = None;
+        let mut cloud_view = None;
         if sky_key.is_some() {
             if renderer.sky.is_none() {
                 renderer.sky = Some(sky::Cache::new(ctx)?);
             }
-            generated = renderer.sky.as_ref().map(|s| s.map.clone());
+            if let Some(cache) = &mut renderer.sky {
+                cloud_view = cache.window(ctx, window.is_some())?;
+                if cloud_view.is_some() {
+                    stats.surface_bytes += sky::WINDOW_BYTES;
+                }
+                generated = Some(cache.map.clone());
+            }
             stats.surface_bytes += 512 * 768 * 16;
         } else {
             renderer.sky = None;
         }
         let mut sea = None;
-        if irradiance.is_some() {
-            stats.surface_bytes += trace::GpuVolume::SURFACE_BYTES;
+        if let Some(field) = irradiance {
+            stats.surface_bytes += u64::from(field.size[1] / 4) * (2 * 400 + 384) * 16;
         }
         if sea_visible {
             if renderer.ocean.is_none() {
@@ -814,15 +896,34 @@ impl Scene<'_> {
             None
         };
         let old = targets.shadow_key.take();
-        stats.shadow_reused = key.is_some() && key == old;
+        if stats.shadows {
+            stats.shadow_redrawn = projections;
+            if let (Some(current), Some(previous)) = (&key, &old) {
+                if current == previous {
+                    stats.shadow_redrawn = 0;
+                } else if let Some(map) = &mut cascades {
+                    if cfg!(any(feature = "dx12", feature = "vulkan")) {
+                        current.invalidate(previous, map);
+                    }
+                    stats.shadow_redrawn = map.redraw.iter().filter(|b| **b).count();
+                }
+            }
+            stats.shadow_cached = projections - stats.shadow_redrawn;
+            stats.shadow_reused = stats.shadow_redrawn == 0;
+        }
         let mut frame = Frame {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            exact: std::cell::RefCell::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             visibility: std::cell::Cell::new(None),
             ctx,
             plan,
             table,
             draws,
-            sky: generated.as_ref().unwrap_or(sky),
+            // A depth-only shadow pass binds the original environment as
+            // a placeholder. It must not transition any generated sky image.
+            sky,
+            cloud_view: cloud_view.as_ref(),
             sea: sea.as_ref(),
             irradiance,
             rays: None,
@@ -832,20 +933,26 @@ impl Scene<'_> {
             targets,
         };
         let submissions = super::record_passes(|submissions| {
-            if let Some(o) = &mut renderer.ocean
-                && let Some(work) = o.update(ctx, rig.ocean)?
-            {
-                submissions.push(work);
-            }
-            if let (Some(cache), Some(key)) = (&mut renderer.sky, sky_key)
-                && let Some(upload) = cache.update(ctx, key)?
-            {
-                submissions.push(upload);
-            }
             if !stats.shadow_reused
                 && let Some((_, texture)) = &targets.shadow
             {
                 submissions.push(self.pass(&frame, Stage::Shadow, texture)?);
+            }
+            if let (Some(cache), Some(key)) = (&mut renderer.sky, sky_key)
+                && let Some(upload) = cache.update(
+                    ctx,
+                    key,
+                    window,
+                    renderer.async_sky && !submissions.is_empty(),
+                )?
+            {
+                submissions.push(upload);
+            }
+            frame.sky = generated.as_ref().unwrap_or(sky);
+            if let Some(o) = &mut renderer.ocean
+                && let Some(work) = o.update(ctx, rig.ocean)?
+            {
+                submissions.push(work);
             }
             if let (Some(camera), Some(out)) = (mirror, &targets.planar) {
                 submissions.push(self.reflection(&mut frame, camera, out)?);
@@ -871,6 +978,14 @@ impl Scene<'_> {
                 if let Some(output) = output {
                     submissions.push(self.pass(&frame, stage, output)?);
                 }
+            }
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if stats.shadows
+                && frame.table[0][102][0] > 0.
+                && targets.depth.is_some()
+                && (!stats.shadow_reused || targets.shadow_hits.get().0 == 0)
+            {
+                submissions.push(shadows::demand::record(&frame, generation)?);
             }
             let scene_target = renderer.curves.input().unwrap_or(target);
             let resolved = renderer.post.destination(scene_target);
@@ -1006,6 +1121,10 @@ impl Scene<'_> {
             }
             Ok(())
         })?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            targets.exact = frame.exact.into_inner();
+        }
         targets.shadow_key = key;
         if let Some(fx) = &mut targets.effects
             && fx.objects.is_some()
@@ -1178,6 +1297,11 @@ impl Scene<'_> {
                     std::slice::from_ref(&f.camera)
                 };
                 for (split, projection) in projections.iter().enumerate() {
+                    if stage == Stage::Shadow
+                        && f.cascades.as_ref().is_some_and(|m| !m.redraw[split])
+                    {
+                        continue;
+                    }
                     let clip = *projection * d.model;
                     if !clip.is_finite() {
                         return Err(invalid("cascade projection overflow"));
@@ -1194,17 +1318,7 @@ impl Scene<'_> {
                         }
                     }
                     let [a, b, c, e] = clip.to_cols_array_2d();
-                    let mode = match stage {
-                        Stage::Shadow | Stage::Depth => 1.,
-                        Stage::Background => 2.,
-                        Stage::Color => 0.,
-                        Stage::Opaque => 3.,
-                        Stage::Layer(_) => 4.,
-                        Stage::LayerDepth(_) => 5.,
-                        Stage::Object => 6.,
-                        Stage::Warp => 7.,
-                        Stage::Normals => 8.,
-                    };
+                    let mode = stage.mode();
                     let constants = [
                         a,
                         b,
@@ -1225,12 +1339,10 @@ impl Scene<'_> {
                                 (split + 1) as f32
                             } else if stage == Stage::Object {
                                 (slot + 1) as f32
-                            } else if matches!(stage, Stage::Normals | Stage::Opaque | Stage::Color)
-                            {
-                                // Only matching sample positions may reuse camera coverage.
-                                f32::from(f.targets.depth.is_some() && self.msaa.samples() == 1)
                             } else {
-                                f32::from(layer)
+                                stage.auxiliary(
+                                    f.targets.depth.is_some() && self.msaa.samples() == 1,
+                                )
                             },
                         ],
                     ];
@@ -1285,7 +1397,7 @@ impl Scene<'_> {
                     draws.push(graphics::Draw {
                         meshlets: None,
                         candidates: None,
-                        geometry: d.mesh.exact()?,
+                        geometry: f.geometry(d.mesh)?,
                         count: d.mesh.count,
                         texture: textures[d.atlas],
                         stream,
@@ -1338,6 +1450,14 @@ impl Scene<'_> {
             guides,
             indirect: None,
             meshlet_args: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            regions: if stage == Stage::Shadow {
+                f.cascades.as_ref().map_or_else(Vec::new, |m| {
+                    m.regions(f.table[0][83][0] as u32, f.table[0][92][0] as u32)
+                })
+            } else {
+                Vec::new()
+            },
             surface: Rc::clone(surface),
             lighting: Some(graphics::Lighting {
                 inputs: [table, sky, shadow, background, z, prior],

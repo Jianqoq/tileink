@@ -182,7 +182,7 @@ impl NativeContext {
         }
         self.adapter
             .submit_compute(batch)
-            .map(|receipt| super::NativeSubmission::new(self.backend(), receipt))
+            .map(|receipt| super::NativeSubmission::new(self.backend(), receipt).profiled(batch))
             .map_err(|error| match error {
                 SubmitError::Rejected(error) => NativeError::SubmissionRejected(error),
                 SubmitError::Unconfirmed(error) => NativeError::SubmissionUnconfirmed(error),

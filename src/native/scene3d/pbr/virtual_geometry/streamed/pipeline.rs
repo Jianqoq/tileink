@@ -233,6 +233,7 @@ pub(super) fn record(
             u32::from(count_samples),
             pages.demands.len() as u32,
         ]);
+        row[26] = pages.resident_groups().unwrap_or(0);
         instances[index].push(row);
     }
     stats.page_feedback += bits as usize;
@@ -277,16 +278,29 @@ pub(super) fn record(
             }
             stats.streamed_batches += 1;
             stats.meshlets += count as usize * rows.len();
-            draws.push((count, n, params, addresses, cuts, clusters, image));
+            draws.push((
+                pages.resident_groups(),
+                count,
+                n,
+                params,
+                addresses,
+                cuts,
+                clusters,
+                image,
+            ));
         }
     }
     for mode in 0..2_u32 {
         let phase = batch.buffer(mode.to_le_bytes().to_vec())?;
-        for &(count, n, params, addresses, cuts, clusters, image) in &draws {
+        for &(groups, count, n, params, addresses, cuts, clusters, image) in &draws {
             programs.dispatch(
                 batch,
-                "raster",
-                grid(count, n),
+                if groups.is_some() {
+                    "raster_pages"
+                } else {
+                    "raster"
+                },
+                grid(groups.unwrap_or(count), n),
                 [64, 1, 1],
                 &[
                     (0, params),

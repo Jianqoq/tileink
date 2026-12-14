@@ -9,6 +9,7 @@ use std::rc::{Rc, Weak};
 
 struct Caster {
     mesh: Weak<graphics::Geometry>,
+    bounds: super::super::super::visibility::Bounds,
     model: Mat4,
     two_sided: bool,
     mask: Option<(Weak<State>, Box<Row>)>,
@@ -59,6 +60,7 @@ impl Snapshot {
             };
             casters.push(Caster {
                 mesh: Rc::downgrade(mesh),
+                bounds: draw.mesh.bounds,
                 model: draw.model,
                 two_sided: material.double_sided,
                 mask: material.cutoff.map(|_| {
@@ -78,5 +80,56 @@ impl Snapshot {
             tile: header[92][0],
             depth: [header[101][0], header[101][1]],
         })
+    }
+}
+
+impl Snapshot {
+    /// Projection changes dirty only their physical slot. For rigid edits,
+    /// test both old and new bounds to erase the previous silhouette too.
+    pub(in crate::native::scene3d::pbr) fn invalidate(&self, old: &Self, map: &mut ShadowAtlas) {
+        if self.grid != old.grid
+            || self.tile != old.tile
+            || self.depth != old.depth
+            || self.indirect != old.indirect
+        {
+            return;
+        }
+        for (tile, dirty) in map.redraw.iter_mut().enumerate() {
+            let matrix = self.light[tile];
+            if old.light.get(tile) != Some(&matrix) {
+                continue;
+            }
+            let touches = |c: &Caster| !c.bounds.outside(matrix * c.model);
+            *dirty = (0..self.casters.len().max(old.casters.len())).any(|i| {
+                let a = old.casters.get(i);
+                let b = self.casters.get(i);
+                a != b && (a.is_some_and(touches) || b.is_some_and(touches))
+            });
+        }
+    }
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl ShadowAtlas {
+    // Resolve only changed rectangles from the graphics surface already
+    // owned by the atlas. Merge adjacent tiles on the same scanline.
+    pub(in crate::native::scene3d::pbr) fn regions(&self, grid: u32, tile: u32) -> Vec<[u32; 4]> {
+        let mut regions: Vec<[u32; 4]> = Vec::new();
+        if self.redraw.iter().all(|&b| b) {
+            return regions;
+        }
+        for (id, _) in self.redraw.iter().enumerate().filter(|(_, b)| **b) {
+            let x = id as u32 % grid * tile;
+            let y = id as u32 / grid * tile;
+            if let Some(last) = regions.last_mut()
+                && last[1] == y
+                && last[0] + last[2] == x
+            {
+                last[2] += tile;
+            } else {
+                regions.push([x, y, tile, tile]);
+            }
+        }
+        regions
     }
 }

@@ -188,3 +188,39 @@ fn indirect_light_bounces_between_facing_surfaces() {
     field.update(&scene, &[], 8);
     assert!(field.grid(1., 1.).texels[5 * 64 + 36][1] > 0.1);
 }
+
+#[test]
+fn batched_bounces_match_serial_updates_and_preserve_stable_bounds() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let mesh = quad();
+    let mat = Material {
+        emissive: [0.3, 0.4, 0.1],
+        metallic: 0.,
+        ..Default::default()
+    };
+    let scene = Scene::new(vec![Instance::new(&mesh, Mat4::IDENTITY, &mat).unwrap()]);
+    assert!(GpuVolume::with_quality(&ctx, 3, 3, 0).is_err());
+    assert!(GpuVolume::with_quality(&ctx, 3, 3, 4).is_err());
+    let mut multi = GpuVolume::with_quality(&ctx, 3, 3, 2)?;
+    let mut serial = GpuVolume::new(&ctx)?;
+    let extent = Vec3::splat(0.45);
+    let [lo, hi] = multi.fit(-extent, extent);
+    for field in [&mut multi, &mut serial] {
+        for _ in 0..3u32.div_ceil(field.quality()[2]) {
+            field.update(&ctx, &scene, &[], lo, hi)?.unwrap().wait()?;
+        }
+        assert!(field.update(&ctx, &scene, &[], lo, hi)?.is_none());
+        assert_eq!(field.fit(-extent, extent + Vec3::X * 0.01), [lo, hi]);
+        assert_ne!(field.fit(-extent, extent + Vec3::X), [lo, hi]);
+    }
+    let mut read = crate::native::scene3d::ComputeBatch::new();
+    for field in [&multi, &serial] {
+        let id = read
+            .import_texture(field.image())
+            .map_err(NativeError::Recording)?;
+        read.readback(id).map_err(NativeError::Recording)?;
+    }
+    let results = ctx.submit_compute(&read)?.readback()?;
+    assert_eq!(results[0], results[1]);
+    ctx.check_validation()
+}

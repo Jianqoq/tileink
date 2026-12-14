@@ -8,6 +8,7 @@ using namespace metal;
 #define COL(t,i,k) as_type<float4>(t[(i)*5+(k)])
 #define PREVIOUS_SLOT(t,i) t[(i)*5+4].x
 #define OUTPUT texture2d<float,access::write>
+float2 cloud_size(IMAGE img){return float2(img.get_width(),img.get_height());}
 /* COMMON */
 kernel void illuminate(constant Params& params [[buffer(0)]],
     IMAGE scene_map [[texture(1)]],
@@ -17,10 +18,11 @@ kernel void illuminate(constant Params& params [[buffer(0)]],
     IMAGE shadow_map [[texture(11)]],
     IMAGE waves_map [[texture(12)]],
     IMAGE mirror_map [[texture(13)]],
+    IMAGE cloud_map [[texture(14)]],
     OUTPUT hdr_out [[texture(4)]],
     uint2 p [[thread_position_in_grid]]){
     if(any(p>=uint2(params.extent.xy)))return;
-    hdr_out.write(scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map),p);
+    hdr_out.write(scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map),p);
 }
 kernel void bright_rows(constant Params& params [[buffer(0)]],
     IMAGE scene_map [[texture(1)]],

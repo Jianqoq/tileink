@@ -13,3 +13,6 @@ RWTexture2D<float4> output_map : register(u2);
 void sky_radiance(uint2 p:SV_DispatchThreadID){output_map[p]=float4(inscatter(solar,sky_direction(p,512)),1);}
 [numthreads(8,8,1)]
 void sky_filter(uint2 p:SV_DispatchThreadID){output_map[p]=convolve_sky(input_map,p);}
+ConstantBuffer<CloudView> window_cfg : register(b3);
+[numthreads(8,8,1)]
+void cloud_view(uint2 p:SV_DispatchThreadID){output_map[p]=visible_radiance(window_cfg,p);}

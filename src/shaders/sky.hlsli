@@ -1,7 +1,7 @@
 // Distances in km. The observer sits at sea level on a spherical planet.
 // Single scattering with separate molecular and aerosol scale heights.
 #define PI_SKY 3.14159265359f
-struct Solar { float4 sun; float4 energy; float4 ground; };
+struct Solar { float4 sun; float4 energy; float4 ground; float4 clouds; float4 drift; };
 float3 sky_direction(uint2 p,uint w){
     float2 a=(float2(p)+0.5f)*(2.0f*PI_SKY/float(w));
     return float3(-sin(a.y)*cos(a.x),cos(a.y),-sin(a.y)*sin(a.x));
@@ -12,6 +12,68 @@ float2 density_at(float3 pos){
 float exit_distance(float3 pos,float3 ray){
     float y=dot(pos,ray);
     return sqrt(max(0.0f,y*y+6420.0f*6420.0f-dot(pos,pos)))-y;
+}
+// Trilinear value noise with integer-domain hashing. Advection is in
+// world kilometres so a stationary clock produces a stable environment.
+float cloud_hash(int3 cell){
+    uint v=uint(cell.x)*1597334677u+uint(cell.y)*3812015801u+uint(cell.z)*2798796415u;
+    v=(v^(v>>16u))*2246822519u;
+    return float(v^(v>>13u))*(1.0f/4294967296.0f);
+}
+float cloud_field(float3 p){
+    int3 cell=int3(floor(p));
+    float3 u=p-floor(p);
+    u=u*u*(3.0f-2.0f*u);
+    float n=0.0f;
+    for(int i=0;i<8;i++){
+        int3 c=int3(i&1,(i>>1)&1,i>>2);
+        float3 w=1.0f-abs(float3(c)-u);
+        n+=w.x*w.y*w.z*cloud_hash(cell+c);
+    }
+    return n;
+}
+float density_cloud(Solar s,float3 p){
+    float h=(length(p)-6360.0f-s.clouds.y)/s.clouds.z;
+    if(h<=0.0f||h>=1.0f)return 0.0f;
+    float3 q=(p-float3(s.drift.x,6360.0f,s.drift.y))*0.38f;
+    float n=0.62f*cloud_field(q)+0.26f*cloud_field(q*2.15f)+0.12f*cloud_field(q*5.6f);
+    float cover=smoothstep(1.0f-s.clouds.x,1.22f-s.clouds.x,n);
+    return s.clouds.w*cover*smoothstep(0.0f,0.18f,h)*(1.0f-smoothstep(0.55f,1.0f,h));
+}
+float shell_distance(float mu,float height){
+    float y=6360.0f*mu;
+    return sqrt(y*y+height*(12720.0f+height))-y;
+}
+float3 integrate_clouds(Solar s,float3 ray,float3 sky){
+    if(s.clouds.x<=0.0f||s.clouds.w<=0.0f||ray.y<=0.0f)return sky;
+    float t=shell_distance(ray.y,s.clouds.y);
+    // Near the horizon a fixed number of samples steps over whole noise
+    // cells. Limit the interval to a quarter of the finest 470 m cell.
+    // Fractional last segments keep the sample lattice continuous in angle.
+    float span=shell_distance(ray.y,s.clouds.y+s.clouds.z)-t;
+    float dt=clamp(0.115f,span/128.0f,span/24.0f);
+    float mu=clamp(dot(s.sun.xyz,ray),-1.0f,1.0f);
+    float phase=0.64f/(4.0f*PI_SKY*pow(1.36f-1.2f*mu,1.5f));
+    float tau=1.0f;
+    float3 scatter=float3(0,0,0);
+    float ds=s.clouds.z*0.28f;
+    for(int i=0;i<128;i++){
+        float offset=float(i)*dt;
+        float step_len=min(dt,span-offset);
+        if(step_len<=0.0f)break;
+        float3 p=float3(0,6360,0)+ray*(t+offset+0.5f*step_len);
+        float rho=density_cloud(s,p);
+        if(rho<=0.0f)continue;
+        float optical=0.0f;
+        for(int j=0;j<5;j++)optical+=ds*density_cloud(s,p+s.sun.xyz*(float(j)+0.5f)*ds);
+        float3 ambient=sky*0.45f+s.energy.xyz*(0.024f*max(0.0f,s.sun.y));
+        float3 radiance=ambient+s.energy.xyz*(phase*exp(-optical)*smoothstep(-0.05f,0.1f,s.sun.y));
+        float transmit=exp(-rho*step_len);
+        scatter+=tau*(1.0f-transmit)*radiance;
+        tau*=transmit;
+        if(tau<0.005f)break;
+    }
+    return MIX(sky,scatter+tau*sky,smoothstep(0.0f,0.08f,ray.y));
 }
 float3 inscatter(Solar s,float3 ray){
     float3 sun=s.sun.xyz;
@@ -44,7 +106,8 @@ float3 inscatter(Solar s,float3 ray){
         }
         sum+=exp(-br*column.x-bm*column.y)*(pr*br*h.x+pm*bm*0.9f*h.y);
     }
-    return min(MIX(ground,sum*s.energy.xyz,smoothstep(-0.05f,0.0f,ray.y)),65504.0f);
+    float3 sky=MIX(ground,sum*s.energy.xyz,smoothstep(-0.05f,0.0f,ray.y));
+    return min(integrate_clouds(s,ray,sky),65504.0f);
 }
 float3 sky_lookup(IMAGE img,float3 d){
     float a=abs(d.x)+abs(d.z)>1e-6f?atan2(d.z,d.x):0.0f;
@@ -99,4 +162,13 @@ float4 convolve_sky(IMAGE img,uint2 p){
         }
     }
     return float4(sum/max(0.00001f,weight),1);
+}
+
+// Screen-aligned rays use the unjittered camera basis. Convolution and
+// reflections retain the original spherical map and its own resolution.
+struct CloudView { Solar solar; float4 across; float4 up; float4 forward; float4 extent; };
+float4 visible_radiance(CloudView cfg,uint2 p){
+    float2 ndc=(float2(p)+0.5f)/cfg.extent.xy*float2(2,-2)+float2(-1,1);
+    float3 ray=normalize(cfg.forward.xyz+ndc.x*cfg.across.xyz+ndc.y*cfg.up.xyz);
+    return float4(inscatter(cfg.solar,ray),1);
 }

@@ -123,6 +123,11 @@ impl Mesh {
 
 #[derive(Debug)]
 pub(in crate::native) enum Feedback {
+    Shadow {
+        output: usize,
+        tick: u64,
+        counts: Rc<Cell<(u64, [u32; 64])>>,
+    },
     Indexed {
         output: usize,
         entries: Vec<(Rc<Demand>, u64)>,
@@ -138,6 +143,22 @@ pub(in crate::native) enum Feedback {
 impl Feedback {
     pub(in crate::native) fn apply(&self, results: &[Vec<u8>]) {
         match self {
+            Self::Shadow {
+                output,
+                tick,
+                counts,
+            } => {
+                if let Some(bytes) = results.get(*output)
+                    && bytes.len() == 256
+                    && *tick > counts.get().0
+                {
+                    let mut values = [0; 64];
+                    for (value, b) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                        *value = u32::from_le_bytes(*b);
+                    }
+                    counts.set((*tick, values));
+                }
+            }
             Self::Indexed { output, entries } => {
                 if let Some(bits) = results.get(*output) {
                     for ((demand, tick), value) in entries.iter().zip(bits.as_chunks::<4>().0) {

@@ -9,6 +9,7 @@ pub struct PathWorld<'a> {
     pub panorama: Option<&'a EnvironmentMap>,
     /// Atmosphere and top-of-atmosphere solar irradiance. Mutually exclusive with a panorama.
     pub atmosphere: Option<(Atmosphere, Vec3)>,
+    pub clouds: crate::scene3d::pbr::CloudLayer,
     pub ocean: Ocean,
 }
 
@@ -22,7 +23,8 @@ impl PathWorld<'_> {
             return Err(invalid("invalid ocean or conflicting environment sources"));
         }
         let environment = if let Some((atmosphere, intensity)) = self.atmosphere {
-            if !atmosphere.valid()
+            if !self.clouds.valid()
+                || !atmosphere.valid()
                 || intensity
                     .to_array()
                     .iter()
@@ -34,10 +36,13 @@ impl PathWorld<'_> {
             if let Some(submission) = cache.update(
                 ctx,
                 sky::Key {
+                    clouds: self.clouds,
                     atmosphere,
                     toward,
                     intensity,
                 },
+                None,
+                false,
             )? {
                 submission.wait()?;
             }

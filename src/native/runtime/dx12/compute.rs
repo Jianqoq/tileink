@@ -5,6 +5,7 @@ use crate::native::runtime::compute::ComputeBatch;
 use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
 pub struct Frame {
+    pub(super) secondary: bool,
     _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
     graphics: Option<std::rc::Rc<super::graphics::Lease>>,
@@ -35,7 +36,11 @@ impl Frame {
         clippy::expect_used,
         reason = "Batch validation establishes persistent synchronized targets before command recording"
     )]
-    pub(super) fn record(owners: &mut super::GpuOwners, batch: &ComputeBatch) -> Result<Self> {
+    pub(super) fn record(
+        owners: &mut super::GpuOwners,
+        batch: &ComputeBatch,
+        secondary: bool,
+    ) -> Result<Self> {
         let device = &owners.device;
         let pipelines = &owners.compute_pipelines;
         let synchronization = match &batch.synchronization {
@@ -59,9 +64,18 @@ impl Frame {
         }
         // SAFETY: The batch has validated resources and bindings; recording owns same-device allocators, lists and resources until retirement.
         unsafe {
+            let (pool, kind) = if secondary {
+                (
+                    &mut owners.compute_commands,
+                    D3D12_COMMAND_LIST_TYPE_COMPUTE,
+                )
+            } else {
+                (&mut owners.commands, D3D12_COMMAND_LIST_TYPE_DIRECT)
+            };
             let super::command_cache::Commands { allocator, list } =
-                super::command_cache::Commands::acquire(device, &mut owners.commands)?;
+                super::command_cache::Commands::acquire(device, pool, kind)?;
             let mut frame = Self {
+                secondary,
                 timer: batch.timer.get().cloned(),
                 _reconstruction: batch
                     .reconstruction

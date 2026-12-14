@@ -30,6 +30,8 @@ use windows::{
 // aggregate, so adding a fence/resource cannot silently omit it from quarantine.
 #[derive(Clone)]
 struct GpuOwners {
+    compute_queue: std::cell::OnceCell<Option<AsyncCompute>>,
+    compute_commands: Vec<command_cache::Commands>,
     memory_adapter: Option<IDXGIAdapter3>,
     frequency: u64,
     timers: timing::Pool,
@@ -48,6 +50,32 @@ struct GpuOwners {
     cache_identity: Vec<u8>,
 }
 
+/// Keep the public timeline on DIRECT. Only the short, private signal
+/// from a sky update lives on COMPUTE, and it is joined before retirement.
+#[derive(Clone)]
+struct AsyncCompute {
+    queue: ID3D12CommandQueue,
+    done: ID3D12Fence,
+}
+impl AsyncCompute {
+    fn create(device: &ID3D12Device, frequency: u64) -> Option<Self> {
+        // SAFETY: Both objects belong to this device and are retained along
+        // with pending frames, including on failed submission.
+        unsafe {
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
+                    ..Default::default()
+                })
+                .ok()?;
+            if frequency != 0 && queue.GetTimestampFrequency().ok()? != frequency {
+                return None;
+            }
+            let done = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            Some(Self { queue, done })
+        }
+    }
+}
 pub struct Dx12 {
     gpu: GpuOwners,
     event: HANDLE,
@@ -151,13 +179,32 @@ impl Dx12 {
                 pass,
             )?;
         }
-        let frame = compute::Frame::record(&mut self.gpu, batch)?;
-        self.submit_work(frame)
+        let secondary = batch.overlap.eligible(self.gpu.pending.len())
+            && self
+                .gpu
+                .compute_queue
+                .get_or_init(|| AsyncCompute::create(&self.gpu.device, self.gpu.frequency))
+                .is_some();
+        let frame = compute::Frame::record(&mut self.gpu, batch, secondary)?;
+        let ticket = self.submit_work(frame)?;
+        batch.overlap.submitted.set(secondary);
+        Ok(ticket)
     }
     fn submit_work(&mut self, work: compute::Frame) -> Result<Ticket> {
         // Record before registering; uncertain submissions retain every owner.
         let lists = [Some(work.list.cast()?)];
         let synchronization = work.synchronization.clone();
+        let secondary = if work.secondary {
+            Some(
+                self.gpu
+                    .compute_queue
+                    .get()
+                    .and_then(Option::as_ref)
+                    .ok_or("missing compute queue")?,
+            )
+        } else {
+            None
+        };
         let ticket = self.gpu.pending.track(work)?;
         // SAFETY: Validated waits, resources and command lists belong to this queue; pending work retains all owners until completion or quarantine.
         unsafe {
@@ -167,7 +214,13 @@ impl Dx12 {
                     self.gpu.queue.Wait(&point.fence, point.value)?;
                 }
             }
-            self.gpu.queue.ExecuteCommandLists(&lists);
+            if let Some(branch) = secondary {
+                branch.queue.ExecuteCommandLists(&lists);
+                branch.queue.Signal(&branch.done, ticket.serial())?;
+                self.gpu.queue.Wait(&branch.done, ticket.serial())?;
+            } else {
+                self.gpu.queue.ExecuteCommandLists(&lists);
+            }
             #[cfg(test)]
             if std::mem::take(&mut self.inject_signal_failure) {
                 return Err("injected Signal failure after Execute".into());
@@ -221,7 +274,11 @@ impl Dx12 {
         // permits overwriting upload memory that belonged to an earlier frame.
         self.gpu.staging.retire(std::mem::take(&mut work.uploads));
         self.gpu.storage.retire(std::mem::take(&mut work.storage));
-        self.gpu.commands.push(work.command_owners());
+        if work.secondary {
+            self.gpu.compute_commands.push(work.command_owners());
+        } else {
+            self.gpu.commands.push(work.command_owners());
+        }
         for image in work.textures {
             self.gpu.textures.retire(image);
         }

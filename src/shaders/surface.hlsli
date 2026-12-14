@@ -266,13 +266,19 @@ float3 local_indirect(SAMPLE_IMAGE params,float3 world,float3 n,float3 ray,float
         float3 center=BLEND(bounds.xyz,upper.xyz,float3(p)/float(side-1));
         if(HEADER(90).z>0.0f){
             float3 delta=world-center;
-            float3 a=abs(delta);
-            int k=a.x>=a.y&&a.x>=a.z?0:(a.y>=a.z?1:2);
-            float4 m=probe_read(params,row,390+k*2+int(delta[k]<0.0f));
-            float excess=max(0.0f,length(delta)/length(upper.xyz-bounds.xyz)-m.x);
+            // Match the CPU reference and the secondary probe lookup.
+            float dist=length(delta);
+            float3 dir=delta/max(dist,1.e-10f);
+            float4 m=float4(0,0,0,0);
+            for(uint axis=0u;axis<3u;axis++){
+                float axisWeight=dist<1.e-10f?float(axis==0u):dir[axis]*dir[axis];
+                m+=axisWeight*probe_read(params,row,390+2*int(axis)+int(delta[axis]<0.0f));
+            }
+            float excess=max(0.0f,dist/length(upper.xyz-bounds.xyz)-m.x);
             float variance=max(1.e-6f,m.y-m.x*m.x);
-            float visible=variance/(variance+excess*excess);
-            w*=visible*visible*visible*m.a;
+            float vis=variance/(variance+excess*excess);
+            float facing=dist<1.e-10f?1.0f:max(0.0f,1.0f-dot(dir,n))*0.5f;
+            w*=vis*vis*vis*m.a*facing*facing;
             total+=w;
         }
         if(gain.x>0.0f)diffuse+=w*irradiance(params,row,n);

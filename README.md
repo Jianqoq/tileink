@@ -2,7 +2,7 @@
 
 Tileink is a tile-based GPU renderer for Rust. It provides immediate `Canvas` recording and a transactional `RetainedScene`, with paths, text, images, gradients, layers, masks, filters, and SVG. An optional indexed 3D viewport shares native textures with both 2D paths.
 
-The native `Renderer3D` accepts meshes, PBR scenes, cameras and particle emitters directly. It has no Bevy dependency. [bevy_tileink](bevy_tileink/README.md) adapts Bevy worlds for [Tileink Studio](viewer/README.md) and the standalone [Windglass](games/windglass/README.md) and [Cloudstep](games/cloudstep/README.md) games.
+The native `Renderer3D` accepts meshes, PBR scenes, cameras and particle emitters directly. It has no Bevy dependency. [bevy_tileink](bevy_tileink/README.md) adapts Bevy worlds for [Tileink Studio](viewer/README.md) and the standalone [Windglass](games/windglass/README.md), [Cloudstep](games/cloudstep/README.md) and [Breakwater](games/breakwater/README.md) games. See the [large scene measurements](docs/native/large-scene-performance.md) for geometry, lighting and profiling tradeoffs.
 
 ## Backends
 

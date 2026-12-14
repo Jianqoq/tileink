@@ -108,8 +108,8 @@ mod native;
 pub use native::{
     BackendUnavailable, BackendUnavailableReason, NativeBackend, NativeCapabilities, NativeContext,
     NativeContextOptions, NativeError, NativeImageSubmission, NativeMemory, NativeRenderTarget,
-    NativeRenderer, NativeShaderArtifact, NativeSubmission, NativeTexture,
-    SHADER_ARTIFACTS as NATIVE_SHADER_ARTIFACTS,
+    NativeRenderer, NativeShaderArtifact, NativeSubmission, NativeTexture, PassResources,
+    ResourceKey, SHADER_ARTIFACTS as NATIVE_SHADER_ARTIFACTS,
 };
 
 #[cfg(any(feature = "dx12", feature = "vulkan", feature = "metal"))]

@@ -258,6 +258,11 @@ pub struct Settings {
     pub elevation: f32,
     #[serde(default)]
     pub sky: bool,
+    #[serde(default)]
+    pub weather: Weather,
+    /// Scheduling only. Measure with the target GPU and scene before opting in.
+    #[serde(default)]
+    pub async_sky: bool,
     #[serde(default, with = "SavedAtmosphere")]
     pub atmosphere: Atmosphere,
     #[serde(default, with = "SavedOcean")]
@@ -273,6 +278,9 @@ pub struct Settings {
     pub local_shadows: bool,
     #[serde(default)]
     pub dynamic_gi: bool,
+    /// Probe count per axis, convergence limit, bounces per moving frame.
+    #[serde(default = "default_probe_quality")]
+    pub probe_quality: [u32; 3],
     #[serde(default)]
     pub ray_shadows: bool,
     #[serde(default)]
@@ -299,6 +307,60 @@ pub struct Settings {
     pub effects: Effects,
 }
 impl Settings {
+    /// Resolve from the simulation clock, never wall time. Pausing freezes
+    /// the sun and the cloud field in both views and in static captures.
+    pub fn weather_at(
+        self,
+        seconds: f32,
+    ) -> Result<(Self, tileink::scene3d::pbr::CloudLayer), tileink::NativeError> {
+        let mut out = self;
+        let w = self.weather;
+        if !seconds.is_finite()
+            || !(0.0..=24.).contains(&w.hour)
+            || !(0.0..=864000.).contains(&w.day_seconds)
+            || !(0.0..=1.).contains(&w.coverage)
+            || !(0.0..=1.).contains(&w.fog)
+            || w.wind.iter().any(|v| !(-200.0..=200.).contains(v))
+            || !(0.0..=1.).contains(&w.night_light)
+        {
+            return Err(tileink::NativeError::Recording(
+                "invalid weather parameters".into(),
+            ));
+        }
+        if w.day_seconds > 0. {
+            let phase = (w.hour / 24. + seconds.rem_euclid(w.day_seconds) / w.day_seconds)
+                * std::f32::consts::TAU;
+            // Fixed latitude. East at dawn, west at dusk. A faint
+            // opposite light below the horizon supplies the moonlit phase.
+            let sun = glam::vec3(phase.sin(), -phase.cos() * 0.8660254, phase.cos() * 0.5);
+            let daylight = sun.y >= 0.;
+            let source = if daylight { sun } else { -sun };
+            out.elevation = source.y.asin();
+            out.direction = source.x.atan2(source.z);
+            if !daylight {
+                out.intensity *= w.night_light;
+            }
+            out.sky = true;
+        }
+        out.effects.fog = out.effects.fog.max(w.fog);
+        if w.coverage > 0. {
+            out.sky = true;
+        }
+        let drift = if w.coverage == 0. {
+            [0.; 2]
+        } else {
+            w.wind.map(|v| v * seconds * 0.001)
+        };
+        Ok((
+            out,
+            tileink::scene3d::pbr::CloudLayer {
+                coverage: w.coverage,
+                drift,
+                ..Default::default()
+            },
+        ))
+    }
+
     /// Incoming solar direction, shared by the rasterizer and probe captures.
     pub fn sunlight(&self) -> glam::Vec3 {
         let (s, c) = self.direction.sin_cos();
@@ -338,6 +400,9 @@ impl Settings {
         lights
     }
 }
+const fn default_probe_quality() -> [u32; 3] {
+    [3, 3, 1]
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -348,6 +413,8 @@ impl Default for Settings {
             direction: -0.65,
             elevation: default_elevation(),
             sky: false,
+            weather: Weather::default(),
+            async_sky: false,
             atmosphere: Atmosphere::default(),
             ocean: Ocean::default(),
             planar_reflections: false,
@@ -357,6 +424,7 @@ impl Default for Settings {
             shadow_quality: ShadowSettings::default(),
             local_shadows: false,
             dynamic_gi: false,
+            probe_quality: default_probe_quality(),
             ray_shadows: false,
             ray_reflections: false,
             ray_gi: false,
@@ -395,4 +463,56 @@ impl Baked {
             reflections: settings.probe_reflections,
         }
     }
+}
+
+/// Weather is opt-in. Zero day length preserves the manually authored sun.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Weather {
+    pub hour: f32,
+    pub day_seconds: f32,
+    pub coverage: f32,
+    /// Horizontal wind velocity in metres per second.
+    pub wind: [f32; 2],
+    pub fog: f32,
+    pub night_light: f32,
+}
+impl Default for Weather {
+    fn default() -> Self {
+        Self {
+            hour: 12.,
+            day_seconds: 0.,
+            coverage: 0.,
+            wind: [8., 0.],
+            fog: 0.,
+            night_light: 0.035,
+        }
+    }
+}
+#[test]
+fn simulated_weather_wraps_without_changing_authored_lighting() {
+    let mut cfg = Settings::default();
+    assert_eq!(cfg.weather_at(120.).unwrap().0, cfg);
+    assert!(!cfg.async_sky);
+    cfg.async_sky = true;
+    assert!(
+        serde_json::from_value::<Settings>(serde_json::to_value(cfg).unwrap())
+            .unwrap()
+            .async_sky
+    );
+    cfg.weather = Weather {
+        day_seconds: 120.,
+        coverage: 0.6,
+        fog: 0.002,
+        ..Default::default()
+    };
+    let (day, clouds) = cfg.weather_at(0.).unwrap();
+    let (night, wind) = cfg.weather_at(60.).unwrap();
+    assert_eq!(day, cfg.weather_at(120.).unwrap().0);
+    assert!(night.intensity < day.intensity);
+    assert!(day.sky && day.effects.fog >= 0.002);
+    assert_ne!(clouds.drift, wind.drift);
+    assert!(cfg.weather_at(f32::NAN).is_err());
+    cfg.weather.coverage = 2.;
+    assert!(cfg.weather_at(0.).is_err());
 }

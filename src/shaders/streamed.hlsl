@@ -134,12 +134,8 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
         else if(winners.Load(at)==code)winners.InterlockedMin(at+4,view.w+addr);
     }
 }
-[numthreads(64,1,1)]
-void raster(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
-    uint id=gid.y*65535+gid.x;
-    uint instance=112*gid.z;
-    if(id>=config.Load(instance+92))return;
-    uint cut_base=gid.z*config.Load(instance+100);
+void raster_cluster(uint id,uint instance,uint lane){
+    uint cut_base=(instance/112)*config.Load(instance+100);
     uint4 c=clusters.Load4(id*16);
     if(cuts.Load((cut_base+c.x)*4)==0)return;
     if(c.y!=0xffffffffu){if(cuts.Load((cut_base+c.y)*4)!=0)return;}
@@ -149,4 +145,25 @@ void raster(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
     for(uint j=lane;j<c.w;j+=64)triangle_at(first+j,lane,false,instance);
     GroupMemoryBarrierWithGroupSync();
     for(uint k=0;k<largeCount;k++)triangle_at(largeIds[k],lane,true,instance);
+}
+
+[numthreads(64,1,1)]
+void raster(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
+    uint id=gid.y*65535+gid.x;
+    uint instance=112*gid.z;
+    if(id<config.Load(instance+92))raster_cluster(id,instance,lane);
+}
+// Each physical slot describes a contiguous run of clusters. The DAG cut
+// still uses stable virtual IDs. Synchronize before reusing wide-triangle IDs.
+[numthreads(64,1,1)]
+void raster_pages(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
+    uint instance=112*gid.z;
+    uint id=gid.y*65535+gid.x;
+    if(id>=config.Load(instance+104))return;
+    uint slot=id/32;
+    uint2 span=pages.Load2(4*(config.Load(instance+100)+2*slot));
+    for(uint j=id%32;j<span.y;j+=32){
+        raster_cluster(span.x+j,instance,lane);
+        GroupMemoryBarrierWithGroupSync();
+    }
 }

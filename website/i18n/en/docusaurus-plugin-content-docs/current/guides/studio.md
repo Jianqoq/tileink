@@ -39,11 +39,11 @@ Use **Material** to connect nodes or edit a bounded fragment expression with up 
 
 Use **Render → Lighting** to adjust the sun, physical sky and local lights. **Shadows** controls map resolution, cascade transitions, angular radius and contact shadows. **Water** enables a spectral ocean.
 
-- Enable **Dynamic GI** for GPU updates to indirect diffuse lighting and local reflections. Each sweep traces 10,368 primary rays on a 3 × 3 × 3 grid. Updates stop after three bounces in a stationary scene.
+- Enable **Dynamic GI** for GPU updates to indirect diffuse lighting and local reflections. By default each sweep traces 10,368 primary rays on a 3 × 3 × 3 grid. Updates stop after three bounces in a stationary scene. Set `probe_quality` to choose the grid side, bounce limit and iterations per frame.
 - Disable **Dynamic GI** and choose **Bake lighting** for a 4 × 4 × 4 grid and four bounces on a separate GPU queue. Save the scene when the bake completes. Rebake after moving a light or an object. Live probes temporarily take precedence over an existing bake.
-- Both paths use compute shaders. The CPU builds spatial indices. The GPU traces rays, evaluates visibility and integrates lighting. Dynamic probes use bind-pose triangles. Offline bakes snapshot the current pose. Both use material factors. Per-texel shading and transmission are outside the capture. Device failures are reported to the host.
+- Both paths use compute shaders. The CPU builds spatial indices. The GPU traces rays, evaluates visibility and integrates lighting. Dynamic probes read back deformed vertices for CPU updates to the bounding volume hierarchy. Offline bakes snapshot the current pose. Both use material factors. Per-texel shading and transmission are outside the capture. Device failures are reported to the host.
 
-Open **Render → Lighting → Ray tracing…** to toggle main-light shadows, specular reflections and diffuse indirect light independently. Both views share these lighting settings. Rasterization supplies the first visible surface. Secondary rays use hardware queries when enabled on the device, with a GPU compute fallback. With NRD installed, SIGMA handles sun shadows and REBLUR filters reflections and indirect light. The panel reports Raw rays if no compatible library is installed. Control planar reflection separately under **Water**.
+Open **Render → Lighting → Ray tracing…** to toggle main-light shadows, specular reflections and diffuse indirect light independently. Both views share these lighting settings. Rasterization supplies the first visible surface. Secondary rays use hardware queries when enabled on the device, with a GPU compute fallback. With NRD installed, SIGMA handles sun shadows and REBLUR filters reflections and indirect light. The panel reports Raw rays if no compatible library is installed. Control planar reflection separately under **Water**. The ocean uses the finest shadow projection that covers its nine-tap filter and blends at the usable map boundary. Water retains raster shadows even when main-light ray tracing is enabled. Set the glTF material property `extras.tileinkRayVisible` to `false` to exclude a surface from the ray scene without changing raster visibility.
 
 **DLSS Ray Reconstruction** appears only when the installed NGX runtime confirms support on the current device. Used alone, it reconstructs the HDR image at native resolution, skipping NRD and post-process AA. Choose **Auto**, **D**, **E** or **F** to request a model. The driver can override this hint. Switching resets that viewport's history. A saved request falls back to NRD on unsupported devices when available. Cloudstep offers the same preference in its pause menu. See `docs/native/ray-lighting.md` in the source tree for local installation.
 
@@ -52,6 +52,8 @@ The same panel checks **DLSS Super Resolution** independently. Quality, Balanced
 On DX12 and Vulkan, compare **LOD error (px)** at 0 and 1 to try hierarchical meshlets on large opaque static meshes. Each level regroups meshlets across shared edges. Simplification considers normals, tangents, vertex color and four UV sets. The threshold estimates detail loss and cannot bound individual pixel colors. Coarser pieces stay visible until shared refinements are ready. A fast camera turn may briefly reveal coarser silhouettes. All levels share the original vertex stream. Only page indices need additional uploads. Shadows and ray queries retain original geometry. Compare candidate meshlets (`meshlets`) with indirect arguments per pass (`meshlet_commands`) in `SceneStats`.
 
 To test GPU traversal, launch Studio with `cargo run --release --manifest-path viewer/Cargo.toml --features streamed-geometry`. On DX12 or Vulkan, open a rigid opaque primitive with at least 8,192 triangles, disable MSAA and choose a positive **LOD error (px)**. TAA works with this mode. Check `SceneStats.streamed_instances` to confirm activation. Compute shaders traverse the hierarchy, determine the visible triangle at each pixel and defer the material lookup until shading. The camera can render without permanently resident source vertices and indices. Each mesh may reserve up to 160 MiB of child pages, plus roots, visibility storage and temporary exact geometry. Shadows, planar reflections, transparency, deformation and MSAA can still require original geometry. This mode is opt-in. Its performance depends on the camera, hardware and scene.
+
+The renderer can spill exact geometry and refinement pages to disk using `Mesh::streamed_on_disk`. Resident parents cover asynchronous child reads. Passes requiring exact geometry may block on the first read. Each viewport can retain up to 256 MiB of frequently used exact meshes outside the child budget.
 
 Profiler rows such as `Visibility + depth` include geometry visibility and the next camera pass in a single submission. Add the two corresponding rows when comparing older recordings. Instances of the same mesh share a page request bitset while selecting detail independently. Meshes with room only for roots or with every page resident need no request readback.
 
@@ -79,6 +81,19 @@ Choose **Play** and click Game. Press **E** to speak to Mira, follow the sandy p
 - Select a leg and open **Animator**. Connect states by dragging between them, insert events at the playhead and set one-dimensional blend thresholds. Choose **Lantern arm → TwoBoneIk → Skeleton** to inspect the target and bend direction.
 - Adjust launch velocity, trails, tint, size and opacity curves in each bell's **ParticleEmitter**. Interacting with the bell enables it in the game. A view supports 32 emitters with up to 128 particles each.
 - Select an unrotated terrain at unit scale and choose **Bake navigation**. Click the map to choose start and destination. A **Walker** can route around **Obstacle** components. Choose **AI** during Play to cycle through behavior traces. The navigation surface supports a single walkable height per location.
+
+## Pilot a launch in Breakwater
+
+```powershell
+cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features editor --bin editor
+cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features desktop --bin game
+```
+
+Press Play in Studio and focus Game. Use W and S to move ahead or reverse, A and D to steer. Six ferries travel between 49 islands. Select Launch and edit its Pilot component to change speed. Pausing freezes the boats and the weather clock together. Circular shallows limit docking and the boats use procedural motion.
+
+Freeze a frame in Profiler and select **Resources** to see pass bindings and their last writers. **GPU max** marks the longest timed pass. Scratch and upload figures use logical binding sizes. They can include reused memory more than once, so summing them overstates physical allocation.
+
+The scene's `weather` stores time, day length, cloud coverage, wind and fog. One day lasts 12 minutes in the sample. The optional `async_sky` setting lets capable devices schedule sky and shadow work on separate queues. Compare wall time because these passes can overlap. The default is off.
 
 ## Headless tests
 

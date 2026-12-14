@@ -74,6 +74,7 @@ pub(in crate::native::scene3d) struct Hybrid {
     budget: RayBudget,
     effects: RayEffects,
     placements: Vec<(u64, Mat4)>,
+    sources: Vec<u64>,
     pool: Geometry,
     upload: Upload,
     data: Vec<Word>,
@@ -87,10 +88,11 @@ impl Renderer3D {
     /// Set a per-view hybrid trace budget. Leave primary sun shadows and
     /// offline exports independent of the bounce range.
     /// # Errors
-    /// Rejects nonpositive or nonfinite distances and roughness outside 0..=1.
+    /// Requires a finite distance greater than the native query's 1e-8
+    /// origin cutoff, and perceptual roughness within 0..=1.
     pub fn set_ray_budget(&mut self, budget: RayBudget) -> Result<(), NativeError> {
         if !budget.max_distance.is_finite()
-            || budget.max_distance <= 0.
+            || budget.max_distance <= 1.0e-8
             || !(0.0..=1.0).contains(&budget.max_reflection_roughness)
         {
             return Err(invalid("invalid secondary ray budget"));
@@ -182,12 +184,17 @@ impl Renderer3D {
                 || trace.placements != placements
                 || effects != trace.effects
             {
+                // Rigid movement is tracked by the camera's object table.
+                // Resetting that table here repeats the first TAA sample
+                // every moving frame. Ray history still requires its own reset.
+                if effects != trace.effects || !trace.same_surfaces(offset, &data) {
+                    self.post.reset_history();
+                }
                 trace.data = data;
                 trace.placements = placements;
                 trace.effects = effects;
                 trace.offset = offset;
                 trace.reset();
-                self.post.reset_history();
             }
             return Ok(());
         }
@@ -206,7 +213,17 @@ impl Renderer3D {
             .as_mut()
             .filter(|r| r.hardware == hardware)
             .and_then(|r| r.maps.take());
+        // A new posed BLAS invalidates secondary-ray history but preserves
+        // the primary temporal sequence. Motion comes from the previous pose.
+        let sources: Vec<_> = meshes.iter().map(|m| m.3).collect();
+        let continuous = self.rays.as_ref().is_some_and(|r| {
+            r.hardware == hardware
+                && r.effects == effects
+                && r.sources == sources
+                && r.same_surfaces(offset, &data)
+        });
         self.rays = Some(Hybrid {
+            sources,
             budget: self.ray_budget,
             hardware,
             effects,
@@ -220,11 +237,28 @@ impl Renderer3D {
             sunlight: [[0.; 4]; 2],
             iteration: 0,
         });
-        self.post.reset_history();
+        if !continuous {
+            self.post.reset_history();
+        }
         Ok(())
     }
 }
 impl Hybrid {
+    fn same_surfaces(&self, offset: usize, data: &[Word]) -> bool {
+        // Diffuse descriptors contain three inverse-transform rows followed
+        // by two surface rows (including the bit-packed mesh address).
+        let old = &self.data[self.offset..];
+        let new = &data[offset..];
+        old.len() == new.len()
+            && old
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .zip(new.as_chunks::<5>().0)
+                .all(|(a, b)| {
+                    bytemuck::cast_slice::<_, u8>(&a[3..]) == bytemuck::cast_slice::<_, u8>(&b[3..])
+                })
+    }
     pub(in crate::native::scene3d) const fn reset(&mut self) {
         self.iteration = 0;
     }

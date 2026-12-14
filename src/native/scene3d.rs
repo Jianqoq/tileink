@@ -15,7 +15,7 @@ pub use resolution::SuperResolution;
 pub use supersample::Supersampling;
 pub mod deform;
 #[cfg(test)]
-mod lifetime_tests;
+pub(crate) mod lifetime_tests;
 mod lighting;
 pub mod particles;
 pub mod pbr;
@@ -184,6 +184,8 @@ pub struct Renderer3D {
     resolution: resolution::Resolution,
     pbr: Option<pbr::Targets>,
     sky: Option<pbr::sky::Cache>,
+    clouds: pbr::CloudLayer,
+    async_sky: bool,
     ocean: Option<pbr::ocean::Field>,
     irradiance: Option<pbr::trace::gpu::Binding>,
     rays: Option<pbr::trace::gpu::hybrid::Hybrid>,
@@ -247,6 +249,8 @@ impl Renderer3D {
             resolution: resolution::Resolution::default(),
             pbr: None,
             sky: None,
+            clouds: pbr::CloudLayer::default(),
+            async_sky: false,
             ocean: None,
             irradiance: None,
             rays: None,
@@ -436,6 +440,8 @@ impl Renderer3D {
             lighting: None,
             indirect: None,
             meshlet_args: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            regions: Vec::new(),
             surface,
             draws,
             target: output,

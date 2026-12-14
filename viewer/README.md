@@ -147,6 +147,8 @@ The **Shader source** field accepts a bounded fragment expression language. Pres
 
 Use the waveform button next to Split view. Select Scene or Game and click a column in the history strip to inspect one of the last 120 completed frames. Freeze holds the capture while simulation continues. Live resumes sampling. Next passes cycles through groups of six. Blue spans show CPU recording offsets and teal spans show cumulative GPU submission durations, each on its own clock. The chart excludes queue idle gaps. A dash indicates missing timestamps. Post effects and AA each report one aggregate submission. Draws count indexed commands including zero-instance indirect draws. Targets are logical viewport attachments. Heap is a process-wide driver sample when the frame is collected. See the [measurement protocol and limitations](../docs/native/audits/studio-production.md).
 
+Switch to Resources to inspect the inputs, outputs and last writers for each pass. GPU max highlights the longest measured pass. The scratch and upload bars describe logical binding sizes, which can include reused memory. They cannot be summed into physical VRAM usage. GPU durations can overlap when asynchronous sky integration is enabled. See [large scene measurements](../docs/native/large-scene-performance.md).
+
 Scene effects and Game effects have separate Inspector controls and saved values. The Game view uses its own settings in Play. Set LOD error to zero for full-rate pose updates at every distance.
 
 ## Controls

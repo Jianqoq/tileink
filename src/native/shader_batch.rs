@@ -130,6 +130,16 @@ impl NativeShaderBatch {
         )
         .map_err(NativeError::Recording)
     }
+    /// Private full-overwrite sky resources are independent of the atlas.
+    /// Other shader batches must keep the normal submission order.
+    pub(in crate::native) fn submit_sky(
+        mut self,
+        after_shadow: bool,
+    ) -> Result<(NativeSubmission, bool), NativeError> {
+        self.batch.overlap.after_shadow = after_shadow;
+        let work = self.context.submit_compute(&self.batch)?;
+        Ok((work, self.batch.overlap.submitted.get()))
+    }
     /// Submit ordered passes without CPU waits or readbacks between passes.
     ///
     /// # Errors

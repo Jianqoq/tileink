@@ -44,8 +44,43 @@ pub struct Stream {
     pub(super) count: usize,
 }
 impl Stream {
+    /// Read current mesh-space positions for ray BVH refits. Submit every
+    /// changed pose together so the host waits once, not once per primitive.
+    /// # Errors
+    /// All streams must be initialized and resident on the same device.
+    pub fn ray_positions(streams: &[&Self]) -> Result<Vec<Vec<[f32; 3]>>, NativeError> {
+        let Some(first) = streams.first() else {
+            return Ok(Vec::new());
+        };
+        let ctx = &first.image.context;
+        let mut read = ComputeBatch::new();
+        for stream in streams {
+            if !ctx.shares_device(&stream.image.context) {
+                return Err(invalid("foreign posed ray stream"));
+            }
+            let id = read
+                .import_texture(&stream.image)
+                .map_err(NativeError::Recording)?;
+            read.readback(id).map_err(NativeError::Recording)?;
+        }
+        let data = ctx.submit_compute(&read)?.readback()?;
+        Ok(data
+            .iter()
+            .zip(streams)
+            .map(|(bytes, s)| {
+                bytes
+                    .as_chunks::<48>()
+                    .0
+                    .iter()
+                    .take(s.count)
+                    .map(|row| bytemuck::pod_read_unaligned(&row[..12]))
+                    .collect()
+            })
+            .collect())
+    }
+
     /// Freeze one evaluated GPU pose for offline acceleration structure
-    /// construction. The interactive renderer never reads this stream back.
+    /// construction. Raster-only rendering never reads the stream back.
     /// # Errors
     /// Fails on mismatched source streams or a device readback error.
     pub fn snapshot(

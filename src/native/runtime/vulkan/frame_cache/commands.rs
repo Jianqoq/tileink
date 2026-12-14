@@ -8,6 +8,7 @@ pub(crate) struct Commands {
     pool: vk::CommandPool,
     pub descriptors: vk::DescriptorPool,
     pub fence: vk::Fence,
+    join: vk::Semaphore,
     pub command: vk::CommandBuffer,
     counts: [u32; 6],
     sets: u32,
@@ -34,12 +35,25 @@ impl Commands {
         Ok(this)
     }
 
+    /// This command slot and the binary semaphore are recycled only when
+    /// the main queue fence confirms the wait consumed the signal.
+    pub(crate) fn join(&mut self) -> Result<vk::Semaphore> {
+        if self.join == vk::Semaphore::null() {
+            // SAFETY: This slot owns the new semaphore and its live device.
+            self.join = unsafe {
+                self.device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+            };
+        }
+        Ok(self.join)
+    }
     fn new(device: &ash::Device, family: u32) -> Result<Self> {
         let mut this = Self {
             device: device.clone(),
             pool: vk::CommandPool::null(),
             descriptors: vk::DescriptorPool::null(),
             fence: vk::Fence::null(),
+            join: vk::Semaphore::null(),
             command: vk::CommandBuffer::null(),
             counts: [0; 6],
             sets: 0,
@@ -151,6 +165,7 @@ impl Drop for Commands {
             self.device.destroy_descriptor_pool(self.descriptors, None);
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_fence(self.fence, None);
+            self.device.destroy_semaphore(self.join, None);
         }
     }
 }

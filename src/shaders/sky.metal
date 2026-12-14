@@ -12,3 +12,6 @@ kernel void sky_radiance(constant Solar& solar [[buffer(0)]],OUTPUT output_map [
 kernel void sky_filter(IMAGE input_map [[texture(1)]],OUTPUT output_map [[texture(2)]],uint2 p [[thread_position_in_grid]]){
     output_map.write(convolve_sky(input_map,p),p);
 }
+kernel void cloud_view(constant CloudView& window_cfg [[buffer(3)]],OUTPUT output_map [[texture(2)]],uint2 p [[thread_position_in_grid]]){
+    output_map.write(visible_radiance(window_cfg,p),p);
+}

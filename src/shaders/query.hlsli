@@ -137,13 +137,19 @@ float3 indirect_at(GRID_ARGS float3 point_ws,float3 n){
         float3 f=1.0f-abs(at-q);
         uint row=4u*uint(dot(at,float3(1,side,side*side)))+3u;
         float3 delta=(q-at)*size/(side-1.0f);
-        float3 a=abs(delta);
-        uint k=a.x>=a.y&&a.x>=a.z?0u:(a.y>=a.z?1u:2u);
-        float4 m=FETCH(history,90u+2u*k+uint(delta[k]<0.0f),row);
-        float x=max(0.0f,length(delta)/length(size)-m.x);
+        // Match the CPU reference and the secondary probe lookup.
+        float dist=length(delta);
+        float3 dir=delta/max(dist,1.e-10f);
+        float4 m=float4(0,0,0,0);
+        for(uint axis=0u;axis<3u;axis++){
+            float axisWeight=dist<1.e-10f?float(axis==0u):dir[axis]*dir[axis];
+            m+=axisWeight*FETCH(history,90u+2u*axis+uint(delta[axis]<0.0f),row);
+        }
+        float excess=max(0.0f,dist/length(size)-m.x);
         float variance=max(1.e-6f,m.y-m.x*m.x);
-        float vis=variance/(variance+x*x);
-        float w=f.x*f.y*f.z*vis*vis*vis*m.a;
+        float vis=variance/(variance+excess*excess);
+        float facing=dist<1.e-10f?1.0f:max(0.0f,1.0f-dot(dir,n))*0.5f;
+        float w=f.x*f.y*f.z*vis*vis*vis*m.a*facing*facing;
         for(uint j=0u;j<3u;j++){
             sum+=w*n[j]*n[j]*FETCH(history,84u+j*2u+uint(n[j]<0.0f),row).rgb;
         }

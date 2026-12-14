@@ -177,11 +177,12 @@ impl Geometry {
         Ok(data)
     }
 }
-/// One independently converging 3³ probe field. Each sweep shades 10,368
-/// rays. A static field stops scheduling work after three diffuse bounces.
+/// A cached probe field. Defaults to 3³ probes, one 10,368-ray sweep per
+/// update, stopping after three diffuse bounces in static scenes.
 pub struct GpuVolume {
     side: u32,
     bounces: u32,
+    per_frame: u32,
     geometry: Option<Geometry>,
     field: [NativeTexture; 2],
     rays: NativeTexture,
@@ -194,8 +195,46 @@ pub struct GpuVolume {
     uploads: u32,
 }
 impl GpuVolume {
-    pub(in crate::native::scene3d) const SURFACE_BYTES: u64 =
-        (2 * 400 + 384) * LIVE_SIDE.pow(3) as u64 * 16;
+    /// Choose cubic resolution, convergence limit and work per moving frame.
+    /// Each iteration reads the last complete grid, never its own writes.
+    /// # Errors
+    /// Requires 2 to 8 probes per axis and 1 to 16 bounces, with no more
+    /// work per frame than the convergence limit.
+    pub fn with_quality(
+        ctx: &NativeContext,
+        side: u32,
+        bounces: u32,
+        per_frame: u32,
+    ) -> Result<Self, NativeError> {
+        if per_frame == 0 || per_frame > bounces {
+            return Err(invalid("invalid probe work budget"));
+        }
+        let mut volume = Self::allocate(ctx, side, bounces)?;
+        volume.per_frame = per_frame;
+        Ok(volume)
+    }
+
+    #[must_use]
+    pub const fn quality(&self) -> [u32; 3] {
+        [self.side, self.bounces, self.per_frame]
+    }
+
+    /// Retain the exact lattice during small rigid movements. An expanding
+    /// scene that crosses the padded guard band starts a fresh capture.
+    #[must_use]
+    pub fn fit(&self, lo: Vec3, hi: Vec3) -> [Vec3; 2] {
+        let span = (hi - lo).max_element().max(0.001);
+        let guard = Vec3::splat(span * 0.02);
+        if self.sweeps > 0
+            && self.bounds[0].cmple(lo - guard).all()
+            && self.bounds[1].cmpge(hi + guard).all()
+            && (self.bounds[1] - self.bounds[0]).max_element() <= span * 2.
+        {
+            return self.bounds;
+        }
+        let pad = Vec3::splat(span * 0.1);
+        [lo - pad, hi + pad]
+    }
     /// # Errors
     /// Returns allocation and kernel construction errors.
     pub fn new(ctx: &NativeContext) -> Result<Self, NativeError> {
@@ -210,6 +249,7 @@ impl GpuVolume {
         Ok(Self {
             side,
             bounces,
+            per_frame: 1,
             geometry: None,
             field: [image([100, count * 4])?, image([100, count * 4])?],
             rays: image([384, count])?,
@@ -284,7 +324,7 @@ impl GpuVolume {
         ];
         // The first dispatch binds an initialized one-pixel texture as a
         // dummy history. No uninitialized float surface is sampled.
-        let args = [
+        let mut args = [
             batch.buffer(bytemuck::cast_slice(&control).to_vec())?,
             batch.buffer(bytemuck::cast_slice(&data).to_vec())?,
             handles[0],
@@ -302,7 +342,22 @@ impl GpuVolume {
             batch.overwrite_texture(&self.rays)?,
             batch.overwrite_texture(&self.field[1 - self.version])?,
         ];
-        batch.record(&self.kernel, &args)?;
+        let done = if changed { 0 } else { self.sweeps };
+        let count = self.per_frame.min(self.bounces - done);
+        let mut version = self.version;
+        for i in 0..count {
+            if i > 0 {
+                if reset && i == 1 {
+                    let mut reuse = control;
+                    reuse[2][1] = 1.;
+                    args[0] = batch.buffer(bytemuck::cast_slice(&reuse).to_vec())?;
+                }
+                args[4] = args[6];
+                args[6] = batch.overwrite_texture(&self.field[1 - version])?;
+            }
+            batch.record(&self.kernel, &args)?;
+            version = 1 - version;
+        }
         let receipt = batch.submit()?.measured("GPU irradiance probes", start, 0);
         if let Some((g, _)) = next {
             self.geometry = Some(g);
@@ -312,8 +367,8 @@ impl GpuVolume {
             }
         }
         self.last = data;
-        self.version = 1 - self.version;
-        self.sweeps = if changed { 1 } else { self.sweeps + 1 };
+        self.version = version;
+        self.sweeps = done + count;
         self.bounds = [lo, hi];
         Ok(Some(receipt))
     }

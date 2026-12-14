@@ -34,22 +34,29 @@ impl Resources {
         )?;
         // Empty / persistent-texture-only batches must not evict the previous
         // frame's upload cache: their next real draw can reuse it unchanged.
-        let has_uploads = batch.graphics.as_ref().is_some_and(|p| !p.draws.is_empty())
-            || batch
-                .resources()
-                .iter()
-                .any(|input| !input.bytes().is_empty());
+        let mut uploads = usize::from(!uniforms.bytes.is_empty())
+            + usize::from(
+                batch
+                    .graphics
+                    .as_ref()
+                    .is_some_and(|p| p.indirect.is_none() && !p.draws.is_empty()),
+            );
+        let mut stores = 0;
+        for (input, offset) in batch.resources().iter().zip(&uniforms.offsets) {
+            if offset.is_none() {
+                uploads += usize::from(!input.bytes().is_empty());
+                stores += usize::from(matches!(input, Resource::Buffer(_) | Resource::Scratch(_)));
+            }
+        }
+        let has_uploads = uploads != 0;
+        let has_storage = stores != 0;
         let mut cached = if has_uploads {
-            staging.acquire()
+            staging.acquire(uploads)
         } else {
             Vec::new().into()
         };
-        let has_storage = batch.resources().iter().enumerate().any(|(index, input)| {
-            matches!(input, Resource::Buffer(_) | Resource::Scratch(_))
-                && uniforms.offsets[index].is_none()
-        });
         let mut cached_storage = if has_storage {
-            storage.acquire()
+            storage.acquire(stores)
         } else {
             Vec::new().into()
         };

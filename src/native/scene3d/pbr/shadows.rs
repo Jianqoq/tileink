@@ -3,6 +3,8 @@
 use super::{Illumination, Light, Mat4, NativeError, Row, View, invalid};
 use glam::Vec3;
 mod cache;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) mod demand;
 mod pages;
 pub(super) use cache::Snapshot;
 
@@ -151,12 +153,22 @@ impl Layout {
         let mut splits = Vec::with_capacity(4);
         let mut start = near;
         let mut previous = near;
+        // A fixed linear share gives the first split 8.75% of the entire
+        // scene, even with the camera just metres from a receiver. In a
+        // deep view, grow coverage by five per split instead. This bounds
+        // adjacent density changes without wasting a cascade at the near
+        // clip. Blend over one octave to keep moving splits continuous.
+        let range = far / near;
+        let max_ratio = 5.0_f32.powi(4);
+        let wide = (range / max_ratio - 1.).clamp(0., 1.);
         for i in 0..4 {
             let t = (i + 1) as f32 / 4.;
             let end = if i == 3 {
                 far
             } else {
-                0.65 * near * (far / near).powf(t) + 0.35 * (near + (far - near) * t)
+                let practical = 0.65 * near * range.powf(t) + 0.35 * (near + (far - near) * t);
+                let geometric = far / max_ratio.powf(1. - t);
+                practical * (1. - wide) + geometric * wide
             };
             let blend = (end - previous) * options.transition;
             header[33][i] = end;
@@ -195,6 +207,35 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wide_depth_ranges_keep_two_cascades_inside_the_near_field() {
+        let layout = Layout {
+            tile: 1024,
+            edge: 4096,
+            grid: 4,
+            interval: Some((0.04, 1250.)),
+            paged: true,
+        };
+        let mut h = [[0.; 4]; super::super::WIDTH];
+        let view = View {
+            camera: Mat4::IDENTITY,
+            ..Default::default()
+        };
+        layout
+            .splits(
+                &mut h,
+                view,
+                [1920, 1080],
+                Mat4::from_scale(Vec3::splat(1. / 1250.)),
+                ShadowSettings::default(),
+            )
+            .unwrap();
+        // Extending the far plane to encompass a large landscape must not
+        // force the entire harbour into a single 100+ metre cascade.
+        assert!(h[33][0] <= 12. && h[33][1] <= 55., "{:?}", h[33]);
+        assert_eq!(h[33][3], 1250.);
+        assert!(h[33].windows(2).all(|pair| pair[0] < pair[1]));
+    }
     #[test]
     fn budget_limits_faces_independently_of_the_camera() {
         let mut q = ShadowSettings::default();
@@ -269,7 +310,7 @@ fn page_budget_preserves_parents_and_has_a_small_atlas_fallback() -> Result<(), 
     let mut header = [[0.; 4]; super::WIDTH];
     let matrix = Mat4::from_scale(Vec3::splat(0.083));
     let projection = rig
-        .encode(&mut header, v, [640, 480], matrix, sparse)?
+        .encode(&mut header, v, [640, 480], matrix, sparse, &[0; 64])?
         .unwrap();
     assert!(projection.clip.len() > 4);
     assert!(projection.clip.len() <= 16);

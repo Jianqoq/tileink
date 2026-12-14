@@ -57,6 +57,15 @@ fn gpu_visibility_matches_host_for_layered_materials_and_shadow_pages()
         bias: 0.0001,
     });
     let mut light = pbr::Illumination::from(primary);
+    // The remote casters are invisible to both camera and sun. A point
+    // light can still see them and must get the same faces on either path.
+    let lights = [pbr::Light::Point {
+        position: Vec3::new(32., 0., 2.),
+        intensity: Vec3::ONE,
+        range: 8.,
+    }];
+    light.local_shadows = true;
+    light.lights = &lights;
     light.cascades = true;
     light.quality.resolution = 512;
     light.quality.atlas_limit = 1024;
@@ -73,6 +82,22 @@ fn gpu_visibility_matches_host_for_layered_materials_and_shadow_pages()
         let pixels = dst.readback()?.readback()?.pixels;
         assert_ne!(pixels[48 * 96 + 48], pixels[48 * 96 + 24]);
         assert!(!stats.shadow_reused);
+        assert!(
+            renderer
+                .pbr
+                .as_ref()
+                .unwrap()
+                .shadow_hits
+                .get()
+                .1
+                .iter()
+                .any(|&count| count > 0)
+        );
+        // Let receiver priorities settle before checking the static cache.
+        scene
+            .render(&mut renderer, &dst, [96; 2], View::default(), light)?
+            .wait()?;
+        let pixels = dst.readback()?.readback()?.pixels;
         let steady = scene
             .render(&mut renderer, &dst, [96; 2], View::default(), light)?
             .wait()?;
@@ -101,14 +126,85 @@ fn gpu_visibility_matches_host_for_layered_materials_and_shadow_pages()
             instances: &moved,
             ..scene
         };
+        // Freeze demand for the reference. Moving the object can change
+        // next frame's receiver priorities and thus physical tile order.
+        let previous = renderer.pbr.as_ref().unwrap().shadow_hits.get();
         let changed = moved_scene
             .render(&mut renderer, &dst, [96; 2], View::default(), light)?
             .wait()?;
         assert!(!changed.shadow_reused);
+        assert!(changed.shadow_cached >= 6);
+        assert!(changed.shadow_redrawn > 0);
+        let partial = renderer
+            .pbr
+            .as_ref()
+            .unwrap()
+            .shadow
+            .as_ref()
+            .unwrap()
+            .1
+            .readback()?
+            .readback()?
+            .pixels;
+        renderer.pbr.as_mut().unwrap().shadow_key = None;
+        renderer.pbr.as_ref().unwrap().shadow_hits.set(previous);
+        moved_scene
+            .render(&mut renderer, &dst, [96; 2], View::default(), light)?
+            .wait()?;
+        let full = renderer
+            .pbr
+            .as_ref()
+            .unwrap()
+            .shadow
+            .as_ref()
+            .unwrap()
+            .1
+            .readback()?
+            .readback()?
+            .pixels;
+        let differences = partial.iter().zip(&full).filter(|(a, b)| a != b).count();
+        assert_eq!(differences, 0, "partial refresh must erase old silhouettes");
         let restored = scene
             .render(&mut renderer, &dst, [96; 2], View::default(), light)?
             .wait()?;
         assert!(!restored.shadow_reused);
+        // Only a distant local light sees this caster. In particular the
+        // final directional page is clean. Using its absence to infer the
+        // indirect argument base would fetch unrelated instance data.
+        let mut remote = instances
+            .iter()
+            .map(|i| pbr::Instance { ..*i })
+            .collect::<Vec<_>>();
+        remote[1].model = Mat4::from_translation(Vec3::new(33., 1., 0.));
+        let remote_scene = pbr::Scene {
+            instances: &remote,
+            ..scene
+        };
+        let render_remote = |r: &mut Renderer3D| -> Result<_, Box<dyn std::error::Error>> {
+            let stats = remote_scene
+                .render(r, &dst, [96; 2], View::default(), light)?
+                .wait()?;
+            let pixels = r
+                .pbr
+                .as_ref()
+                .unwrap()
+                .shadow
+                .as_ref()
+                .unwrap()
+                .1
+                .readback()?
+                .readback()?
+                .pixels;
+            Ok((stats, pixels))
+        };
+        let (partial, tiles) = render_remote(&mut renderer)?;
+        assert!(partial.shadow_redrawn > 0 && partial.shadow_cached > 0);
+        renderer.pbr.as_mut().unwrap().shadow_key = None;
+        let (_, expected) = render_remote(&mut renderer)?;
+        assert!(
+            tiles == expected,
+            "local-only page updates must retain the correct indirect argument base"
+        );
     }
     assert_eq!(
         captures[0]

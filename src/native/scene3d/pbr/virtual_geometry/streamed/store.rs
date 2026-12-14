@@ -11,9 +11,10 @@ use rustc_hash::FxHashMap;
 const MISSING: u32 = u32::MAX;
 type Texel = [f32; 4];
 struct Block {
-    data: Vec<u8>,
+    data: super::Payload,
     len: usize,
     pinned: bool,
+    clusters: [u32; 2],
 }
 fn block(id: usize, level: usize, node: &Node, v: &[Vertex], a: &[Attributes]) -> Result<Block> {
     // Relative triangle links stay valid at every slot address. Attribute
@@ -63,18 +64,21 @@ fn block(id: usize, level: usize, node: &Node, v: &[Vertex], a: &[Attributes]) -
         data: encode(&out)?,
         len: out.len(),
         pinned: node.parents == 0,
+        clusters: [0, node.clusters.len() as u32],
     })
 }
 impl Block {
     fn decode(&self) -> Recording<Vec<Texel>> {
         Ok(meshopt::decode_vertex_buffer::<Texel>(
-            &self.data, self.len,
+            &self.data.bytes()?,
+            self.len,
         )?)
     }
 }
 #[derive(Default)]
 struct Residency {
     accepted: Option<Rc<Cell<bool>>>,
+    pending: Option<super::disk::Pending>,
     occupied: Vec<Option<usize>>,
     addresses: Vec<u32>,
 }
@@ -92,6 +96,15 @@ pub(super) struct Pages {
     pub demands: Rc<[Demand]>,
 }
 impl Pages {
+    pub(super) fn spill(&mut self, writer: &mut super::disk::Writer) -> std::io::Result<()> {
+        for block in &mut self.blocks {
+            if !block.pinned {
+                writer.spill(&mut block.data)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn pack(nodes: &[Node], v: &[Vertex], a: &[Attributes], budget: usize) -> Result<Self> {
         let mut parents = vec![Vec::new(); nodes.len()];
         let mut levels = Vec::<[u32; 2]>::new();
@@ -131,12 +144,17 @@ impl Pages {
             row[7] = start;
             row[8] = parents[id].len() as u32;
         }
-        let blocks = nodes
+        let mut blocks = nodes
             .par_iter()
             .enumerate()
             .map(|(id, n)| block(id, depth[id], n, v, a).map_err(|e| e.to_string()))
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| invalid(&e))?;
+        let mut first = 0;
+        for block in &mut blocks {
+            block.clusters[0] = first;
+            first += block.clusters[1];
+        }
         let rows = blocks
             .iter()
             .map(|b| b.len.div_ceil(WIDTH as usize))
@@ -252,6 +270,11 @@ impl Pages {
         }
         updates
     }
+    // Dense cuts keep one group per cluster. Under pressure the work
+    // list is bounded by the physical slot count instead of source size.
+    pub fn resident_groups(&self) -> Option<u32> {
+        (self.slots.get() * 4 < self.blocks.len()).then(|| self.slots.get() as u32 * 32)
+    }
     pub fn upload(
         &self,
         programs: &super::Programs,
@@ -272,8 +295,30 @@ impl Pages {
             // just to upload a handful of pinned coarse pages.
             programs.clear(batch, image, self.texels() / WIDTH)?;
         }
+        // A queued disk read is not residency. Publish only decoded
+        // addresses, so traversal keeps the complete parent cut meanwhile.
+        let (mut ready, busy) = super::disk::collect(&mut state.pending)?;
+        let mut jobs = Vec::new();
+        let mut queued = 0;
         for (slot, id) in changes {
-            let mut data = self.blocks[id].decode()?;
+            let block = &self.blocks[id];
+            let mut data = match &block.data {
+                super::Payload::Memory(_) => block.decode()?,
+                super::Payload::Disk(slice) => {
+                    if let Some(data) = ready.remove(&id) {
+                        data
+                    } else {
+                        state.occupied[slot] = None;
+                        state.addresses[id] = MISSING;
+                        // Bound background decode memory even on huge meshes.
+                        if !busy && queued < 8 << 20 {
+                            jobs.push((id, slice.clone(), block.len));
+                            queued += block.len * size_of::<Texel>();
+                        }
+                        continue;
+                    }
+                }
+            };
             data.resize(data.len().next_multiple_of(WIDTH as usize), [0.; 4]);
             transfer(
                 batch,
@@ -283,13 +328,21 @@ impl Pages {
                 stats,
             )?;
         }
+        if !jobs.is_empty() {
+            state.pending = Some(super::disk::queue(jobs));
+        }
         stats.resident_bytes += u64::from(self.texels()) * 16;
         stats.virtual_pages += state.occupied.iter().flatten().count();
         stats.compressed_page_bytes += self.compressed;
-        Ok((
-            image,
-            batch.buffer(bytemuck::cast_slice(&state.addresses).to_vec())?,
-        ))
+        let mut data = bytemuck::cast_slice(&state.addresses).to_vec();
+        if self.resident_groups().is_some() {
+            for slot in &state.occupied {
+                let range = slot.map_or([0; 2], |i| self.blocks[i].clusters);
+                data.extend_from_slice(bytemuck::bytes_of(&range));
+            }
+            stats.candidate_bytes += (state.occupied.len() * 8) as u64;
+        }
+        Ok((image, batch.buffer(data)?))
     }
 }
 fn transfer(

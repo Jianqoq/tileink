@@ -121,6 +121,8 @@ impl Light {
 
 pub(super) struct ShadowAtlas {
     pub clip: Vec<Mat4>,
+    pub local_faces: std::ops::Range<usize>,
+    pub redraw: Vec<bool>,
     pub atlas: Vec<Mat4>,
 }
 impl Illumination<'_> {
@@ -133,9 +135,11 @@ impl Illumination<'_> {
         size: [u32; 2],
         shadow: Mat4,
         layout: super::shadows::Layout,
+        hits: &[u32; 64],
     ) -> Result<Option<ShadowAtlas>, NativeError> {
         self.encode_lights(header)?;
         let mut clip = layout.splits(header, view, size, shadow, self.quality)?;
+        let local_start = clip.len();
         if self.primary.shadow.is_some() && self.local_shadows {
             for (i, light) in self.lights.iter().enumerate() {
                 let (Light::Point {
@@ -180,7 +184,8 @@ impl Illumination<'_> {
                 }
             }
         }
-        layout.refine(&mut clip, header, view, size);
+        let local_faces = local_start..clip.len();
+        layout.refine(&mut clip, header, view, size, hits);
         if clip.len() == 1 {
             return Ok(None);
         }
@@ -191,7 +196,12 @@ impl Illumination<'_> {
             .enumerate()
             .map(|(i, p)| tile_transform([layout.edge; 2], i, grid) * *p)
             .collect();
-        Ok(Some(ShadowAtlas { clip, atlas }))
+        Ok(Some(ShadowAtlas {
+            redraw: vec![true; clip.len()],
+            clip,
+            atlas,
+            local_faces,
+        }))
     }
     fn encode_lights(&self, header: &mut Row) -> Result<(), NativeError> {
         header[16][2] = self.lights.len() as f32;

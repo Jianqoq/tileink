@@ -26,6 +26,7 @@ impl Layout {
         header: &mut Row,
         view: View,
         size: [u32; 2],
+        hits: &[u32; 64],
     ) {
         if !self.paged {
             return;
@@ -71,12 +72,18 @@ impl Layout {
                 }
                 let point = origin + Vec2::splat(0.5);
                 let score = (point.distance_squared(center) * 8.).round() as usize + split * 6;
-                candidates.push((score, split, id));
+                // Quantize visible demand to powers of two so subpixel
+                // changes cannot constantly reshuffle competing receivers.
+                let rank = hits[split * SIDE * SIDE + id].leading_zeros();
+                candidates.push((rank, score, split, id));
             }
         }
         candidates.sort_unstable();
         let available = (self.grid * self.grid) as usize - clip.len();
-        for (_, split, id) in candidates.into_iter().take(available) {
+        candidates.truncate(available);
+        // Stable virtual order retains physical slots as counts change.
+        candidates.sort_unstable_by_key(|&(_, _, split, id)| (split, id));
+        for (_, _, split, id) in candidates {
             let col = id % SIDE;
             let row = id / SIDE;
             let center = Vec3::new(col as f32 * 0.5 - 0.75, 0.75 - row as f32 * 0.5, 0.);
@@ -108,7 +115,10 @@ mod tests {
             paged: true,
         };
         let mut clip = vec![Mat4::IDENTITY; 7];
-        layout.refine(&mut clip, &mut header, view, [800, 600]);
+        let mut hits = [0; 64];
+        hits[15] = 400;
+        layout.refine(&mut clip, &mut header, view, [800, 600], &hits);
+        assert!(header[DIRECTORY + 3][3] > 0.);
         assert_eq!(clip.len(), 9);
         let mut pages = Vec::new();
         for y in 0..4 {

@@ -5,6 +5,7 @@
 #define MOTION_TABLE ByteAddressBuffer
 #define COL(t,i,k) asfloat(t.Load4((i)*80+(k)*16))
 #define PREVIOUS_SLOT(t,i) t.Load((i)*80+64)
+float2 cloud_size(IMAGE img){uint w,h; img.GetDimensions(w,h);return float2(w,h);}
 /* COMMON */
 ConstantBuffer<Params> params : register(b0);
 IMAGE scene_map : register(t1);
@@ -18,6 +19,7 @@ IMAGE sky_map : register(t10);
 IMAGE shadow_map : register(t11);
 IMAGE waves_map : register(t12);
 IMAGE mirror_map : register(t13);
+IMAGE cloud_map : register(t14);
 #ifdef __spirv__
 [[vk::image_format("rgba16f")]]
 #endif
@@ -80,7 +82,7 @@ void restore_coverage(uint2 p:SV_DispatchThreadID){
 [numthreads(8,8,1)]
 void illuminate(uint2 p:SV_DispatchThreadID){
     if(any(p>=uint2(params.extent.xy)))return;
-    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map);
+    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map);
 }
 [numthreads(8,8,1)]
 void bright_rows(uint2 p:SV_DispatchThreadID){

@@ -231,7 +231,10 @@ impl Plan<'_> {
         let input = batch.import_buffer(device, &patches)?;
         self.cache.accepted.set(Some(batch.acceptance()));
         let atlas = f.cascades.as_ref().filter(|_| stage == Stage::Shadow);
-        let planes = atlas.map_or(1, |a| a.clip.len());
+        // Compact complete windows. args_offset and the culling kernel
+        // must agree on the number of active planes even when the last
+        // physical tile is cached. Pass its physical ID separately.
+        let planes = atlas.map_or(1, |a| a.redraw.iter().filter(|b| **b).count());
         let capacity = self.cache.prior.len();
         // Plane-major output keeps each constant window aligned. A segment
         // never crosses a window or aliases another projection's arguments.
@@ -246,7 +249,7 @@ impl Plan<'_> {
                     .map(|t| batch.import_texture(t))
                     .transpose()?;
                 pass.draws.push(graphics::Draw {
-                    geometry: s.mesh.exact()?,
+                    geometry: f.geometry(s.mesh)?,
                     count: s.mesh.count,
                     texture: textures[d.atlas],
                     stream,
@@ -259,33 +262,24 @@ impl Plan<'_> {
         }
         let output = batch.scratch(capacity * OUTPUT * planes)?;
         let [w, h] = f.targets.size;
-        let mode = match stage {
-            Stage::Shadow | Stage::Depth => 1.,
-            Stage::Color => 0.,
-            Stage::Opaque => 3.,
-            Stage::Object => 6.,
-            Stage::Warp => 7.,
-            Stage::Normals => 8.,
-            Stage::Background => 2.,
-            Stage::Layer(_) => 4.,
-            Stage::LayerDepth(_) => 5.,
-        };
+        let mode = stage.mode();
         let mut uniforms = f.camera.to_cols_array_2d().to_vec();
         uniforms.extend(f.shadow.to_cols_array_2d());
         uniforms.push([w as f32, h as f32, self.tolerance, mode]);
         uniforms.push([
             f32::from(u8::from(stage == Stage::Shadow)),
             f32::from(u8::from(self.shadows)),
-            atlas.map_or(0., |a| a.clip.len() as f32),
-            match stage {
-                Stage::Layer(k) | Stage::LayerDepth(k) => f32::from(k),
-                _ => 0.,
-            },
+            if atlas.is_some() { planes as f32 } else { 0. },
+            stage.auxiliary(self.hierarchical_z),
         ]);
         if let Some(map) = atlas {
-            for (clip, packed) in map.clip.iter().zip(&map.atlas) {
+            for (index, (clip, packed)) in map.clip.iter().zip(&map.atlas).enumerate() {
+                if !map.redraw[index] {
+                    continue;
+                }
                 uniforms.extend(clip.to_cols_array_2d());
                 uniforms.extend(packed.to_cols_array_2d());
+                uniforms.push([(index + 1) as f32, 0., 0., 0.]);
             }
         }
         let config = batch.buffer(bytemuck::cast_slice(&uniforms).to_vec())?;

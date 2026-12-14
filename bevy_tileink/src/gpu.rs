@@ -51,6 +51,14 @@ struct Geometry {
     simplified: Vec<(Mesh, f32)>,
 }
 impl Geometry {
+    fn ray_mesh(&self, p: &Primitive) -> Result<&pbr::trace::Mesh> {
+        if self.rays.get().is_none() {
+            let _ = self
+                .rays
+                .set(pbr::trace::Mesh::build(&p.vertices, &p.indices)?);
+        }
+        Ok(self.rays.get().expect("initialized ray geometry"))
+    }
     fn new(ctx: &NativeContext, p: &Primitive, set: usize) -> Result<Self> {
         let mut overrides;
         let attributes = if let Some(colors) = set.checked_sub(1).and_then(|i| p.colors.get(i)) {
@@ -376,7 +384,9 @@ impl Gpu {
             self.reset_history();
         }
         let [w, h] = size;
-        let mut cfg = s.settings;
+        let (mut cfg, clouds) = s.settings.weather_at(s.frame.elapsed)?;
+        self.renderer.set_clouds(clouds)?;
+        self.renderer.set_async_sky(cfg.async_sky);
         // A debug frame is always a native sample, never a blend of
         // unrelated meshlet colors from multiple frames or MSAA samples.
         if cfg.debug.geometry() || cfg.debug == DebugView::MaterialCost {
@@ -429,6 +439,10 @@ impl Gpu {
         )?;
         let mut current = std::collections::HashMap::new();
         let mut draws = vec![];
+        let needs_rays = cfg.dynamic_gi || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi;
+        if needs_rays {
+            streams.refit(s.model, &self.meshes, s.frame, &self.residency)?;
+        }
         let mut rigid = Vec::new();
         let mut last = 0;
         for object in &s.frame.instances {
@@ -477,14 +491,14 @@ impl Gpu {
                     ));
                 }
                 draws.push((chain, id, object.world, source.offset + local));
-                if cfg.dynamic_gi || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi {
-                    let mesh = &source.meshes[j].rays;
-                    if mesh.get().is_none() {
-                        let prim = &source.model.primitives[j];
-                        let _ = mesh.set(pbr::trace::Mesh::build(&prim.vertices, &prim.indices)?);
-                    }
+                if needs_rays && source.model.materials[local].ray_visible {
+                    let mesh = if let Some(posed) = streams.posed(id) {
+                        posed
+                    } else {
+                        source.meshes[j].ray_mesh(&source.model.primitives[j])?
+                    };
                     if let Some(instance) = pbr::trace::Instance::new(
-                        mesh.get().expect("initialized ray geometry"),
+                        mesh,
                         object.world,
                         &source.model.materials[local],
                     ) {
@@ -550,7 +564,6 @@ impl Gpu {
         )?;
         if cfg.dynamic_gi {
             if let Some((lo, hi)) = scene.bounds() {
-                let pad = Vec3::splat((hi - lo).max_element().max(0.001) * 0.1);
                 let mut irradiance = lighting.irradiance;
                 if (cfg.sky || cfg.ocean.enabled) && self.environment.is_none() {
                     irradiance = cfg.atmosphere.sunlight(light.y, irradiance);
@@ -560,14 +573,21 @@ impl Gpu {
                     irradiance,
                 }];
                 sources.extend_from_slice(&lights);
-                if self.irradiance.is_none() {
-                    self.irradiance = Some(pbr::trace::GpuVolume::new(&self.ctx)?);
-                }
-                if let Some(field) = &mut self.irradiance
-                    && let Some(workload) =
-                        field.update(&self.ctx, &scene, &sources, lo - pad, hi + pad)?
+                let [side, bounces, budget] = cfg.probe_quality;
+                if self
+                    .irradiance
+                    .as_ref()
+                    .is_none_or(|f| f.quality() != cfg.probe_quality)
                 {
-                    work.receipts.push(workload);
+                    self.irradiance = Some(pbr::trace::GpuVolume::with_quality(
+                        &self.ctx, side, bounces, budget,
+                    )?);
+                }
+                if let Some(field) = &mut self.irradiance {
+                    let [min, max] = field.fit(lo, hi);
+                    if let Some(workload) = field.update(&self.ctx, &scene, &sources, min, max)? {
+                        work.receipts.push(workload);
+                    }
                 }
             } else {
                 self.irradiance = None;

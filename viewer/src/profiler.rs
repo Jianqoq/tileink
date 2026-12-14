@@ -43,6 +43,7 @@ pub struct Profiler {
     history: [RefCell<History>; 2],
     frozen: Cell<Option<usize>>,
     page: Cell<usize>,
+    resources: Cell<bool>,
     columns: [State<String>; 4],
     stats: State<String>,
     summary: State<String>,
@@ -57,6 +58,7 @@ impl Profiler {
             history: Default::default(),
             frozen: Cell::new(None),
             page: Cell::new(0),
+            resources: Cell::new(false),
             columns: Default::default(),
             summary: State::default(),
             stats: State::default(),
@@ -88,7 +90,14 @@ impl Profiler {
         let mut cpu = "CPU ms".to_owned();
         let mut gpu = "GPU ms".to_owned();
         let mut commands = "Draws".to_owned();
+        let resources = self.resources.get();
+        let mut links = Vec::new();
         let mut spans = vec![];
+        if resources {
+            cpu = "Img MiB".into();
+            gpu = "Buf MiB".into();
+            commands = "From".into();
+        }
         let mut elapsed = 0.;
         let ms = |d: Duration| d.as_secs_f64() * 1000.;
         let clock = |v: Option<Duration>| v.map_or("—".into(), |d| format!("{:.3}", ms(d)));
@@ -101,10 +110,32 @@ impl Profiler {
                 timed = false;
             }
             if i / ROWS == page {
-                names += &format!("\n{}", p.label);
-                cpu += &format!("\n{:.3}", ms(p.cpu));
-                gpu += &format!("\n{}", clock(p.gpu));
-                commands += &format!("\n{}", p.draws);
+                if resources {
+                    let value = |b: u64| format!("{:.2}", b as f64 / 1048576.);
+                    let upstream = p
+                        .dependencies
+                        .iter()
+                        .take(2)
+                        .map(|v| (v + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let suffix = if p.dependencies.len() > 2 { "+" } else { "" };
+                    names += &format!("\n{}  {}", i + 1, p.label);
+                    cpu += &format!("\n{}", value(p.memory.images));
+                    gpu += &format!("\n{}", value(p.memory.buffers));
+                    commands += &format!("\n{upstream}{suffix}");
+                    links.push((
+                        i,
+                        p.dependencies.clone(),
+                        p.memory.transient,
+                        p.memory.uploads,
+                    ));
+                } else {
+                    names += &format!("\n{}", p.label);
+                    cpu += &format!("\n{:.3}", ms(p.cpu));
+                    gpu += &format!("\n{}", clock(p.gpu));
+                    commands += &format!("\n{}", p.draws);
+                }
                 spans.push((
                     ms(p.offset),
                     ms(p.cpu),
@@ -134,8 +165,39 @@ impl Profiler {
                 )
             },
         );
-        self.stats.set(format!("{} × {}    ·    {} draws    ·    {} tris    ·    {} meshes    ·    {} images    ·    {} materials    ·    {} poses    ·    Targets {:.1} MiB    ·    {device}",
+        if !resources {
+            self.stats.set(format!("{} × {}    ·    {} draws    ·    {} tris    ·    {} meshes    ·    {} images    ·    {} materials    ·    {} poses    ·    Targets {:.1} MiB    ·    {device}",
             f.size[0],f.size[1],f.draws(),f.scene.triangles,f.meshes,f.images,f.materials,f.poses,mib(f.attachment_bytes)));
+        } else {
+            let upload: u64 = f.passes.iter().map(|p| p.memory.uploads).sum();
+            let scratch = f
+                .passes
+                .iter()
+                .map(|p| p.memory.transient)
+                .max()
+                .unwrap_or(0);
+            let cost = if let Some((i, time)) = f
+                .passes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.gpu.map(|t| (i, t)))
+                .max_by_key(|(_, t)| *t)
+            {
+                format!(
+                    "GPU max #{} {} {:.2} ms",
+                    i + 1,
+                    f.passes[i].label,
+                    ms(time)
+                )
+            } else {
+                "GPU timestamps unavailable".to_owned()
+            };
+            self.stats.set(format!(
+                "{cost}  ·  Uploads {:.2} MiB  ·  Peak temporary {:.2} MiB  ·  {device}",
+                mib(upload),
+                mib(scratch)
+            ));
+        }
         let bars: Vec<_> = frames
             .iter()
             .map(|(s, _)| (ms(s.cpu), s.gpu().map(ms)))
@@ -153,20 +215,48 @@ impl Profiler {
             let mut strip = |x: f64, y: f64, dx: f64, dy: f64, c| {
                 canvas.push_rect(Rect::new(x, y, x + dx, y + dy), Radius::all(1.), c);
             };
-            for i in 0..=4 {
-                strip(
-                    w * i as f64 / 4.,
-                    18.,
-                    1.,
-                    h - 18.,
-                    Color::from_rgb8(51, 57, 69),
-                );
-            }
-            for (i, &(t, c, s, g)) in spans.iter().enumerate() {
-                let y = 21. + i as f64 * 18.;
-                for (x, width, y, ink) in [(t, c, y, blue), (s, g, y + 6., teal)] {
-                    if width > 0. {
-                        strip(w * x / span, y, (w * width / span).max(1.), 4., ink);
+            if resources {
+                // Source dots, orthogonal edges and destination bars follow
+                // the pass rows. Off-page producers remain numbered in From.
+                let scale = links.iter().map(|v| v.2.max(v.3)).max().unwrap_or(1).max(1) as f64;
+                for (i, from, scratch, upload) in &links {
+                    let y = 26. + (i % ROWS) as f64 * 18.;
+                    let x = 8. + (i % ROWS) as f64 * w * 0.055;
+                    for &src in from.iter().filter(|v| **v / ROWS == page) {
+                        let sy = 26. + (src % ROWS) as f64 * 18.;
+                        let sx = 8. + (src % ROWS) as f64 * w * 0.055;
+                        strip(sx, sy, (x - sx).max(1.), 1., blue);
+                        strip(x, sy, 1., y - sy, blue);
+                    }
+                    strip(x - 2., y - 2., 5., 5., teal);
+                    for (b, offset, color) in [(*scratch, -4., blue), (*upload, 2., teal)] {
+                        if b > 0 {
+                            strip(
+                                w * 0.42,
+                                y + offset,
+                                (w * 0.57 * b as f64 / scale).max(1.),
+                                4.,
+                                color,
+                            );
+                        }
+                    }
+                }
+            } else {
+                for i in 0..=4 {
+                    strip(
+                        w * i as f64 / 4.,
+                        18.,
+                        1.,
+                        h - 18.,
+                        Color::from_rgb8(51, 57, 69),
+                    );
+                }
+                for (i, &(t, c, s, g)) in spans.iter().enumerate() {
+                    let y = 21. + i as f64 * 18.;
+                    for (x, width, y, ink) in [(t, c, y, blue), (s, g, y + 6., teal)] {
+                        if width > 0. {
+                            strip(w * x / span, y, (w * width / span).max(1.), 4., ink);
+                        }
                     }
                 }
             }
@@ -268,6 +358,11 @@ impl Panel {
                 panel.profiler_tools()
             },
         )?;
+        self.button(bar, "Resources", p.resources.get(), |panel| {
+            let p = &panel.profiler;
+            p.resources.set(!p.resources.get());
+            panel.profiler_tools()
+        })?;
         self.button(bar, "Next passes", false, |panel| {
             let p = &panel.profiler;
             p.page.set(p.page.get().wrapping_add(1));

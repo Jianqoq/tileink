@@ -137,6 +137,8 @@ impl Dx12 {
                     storage: super::buffer_cache::Pool::default(),
                     tables: Vec::new(),
                     commands: Vec::new(),
+                    compute_commands: Vec::new(),
+                    compute_queue: std::cell::OnceCell::new(),
                     compute_pipelines: BTreeMap::new(),
                     cache_identity,
                 },

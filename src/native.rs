@@ -89,7 +89,7 @@ pub use context::{
     NativeCapabilities, NativeContext, NativeContextOptions, NativeError, NativeMemory,
 };
 pub use renderer::NativeRenderer;
-pub use submission::{NativeImageSubmission, NativeSubmission};
+pub use submission::{NativeImageSubmission, NativeSubmission, PassResources, ResourceKey};
 pub use target::NativeRenderTarget;
 pub use texture::NativeTexture;
 

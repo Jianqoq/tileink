@@ -64,7 +64,7 @@ impl Volume {
             let f = Vec3::ONE - (p - q).abs();
             let data = &self.previous[get(p) * STRIDE..];
             let delta = (q - p) * (self.max - self.min) / last as f32;
-            let w = f.x * f.y * f.z * visibility(data, delta, (self.max - self.min).length());
+            let w = f.x * f.y * f.z * visibility(data, delta, (self.max - self.min).length(), n);
             total += w;
             for (j, axis) in AXES.iter().enumerate() {
                 energy += Vec3::from_slice(&data[384 + j]) * n.dot(*axis).max(0.).powi(2) * w;
@@ -140,12 +140,37 @@ impl Volume {
         }
     }
 }
-fn visibility(data: &[[f32; 4]], delta: Vec3, span: f32) -> f32 {
-    let axis = delta.abs().max_position();
-    let m = data[390 + axis * 2 + usize::from(delta[axis] < 0.)];
-    let excess = (delta.length() / span - m[0]).max(0.);
-    let variance = (m[1] - m[0] * m[0]).max(1e-6);
-    (variance / (variance + excess * excess)).powi(3) * m[3]
+// Blend all six distance lobes continuously. A dominant-axis switch
+// created a visible seam near diagonals. The receiver's back hemisphere
+// must not import radiance from a probe across a thin wall.
+fn visibility(data: &[[f32; 4]], delta: Vec3, span: f32, normal: Vec3) -> f32 {
+    let distance = delta.length();
+    let dir = delta / distance.max(1e-10);
+    let mut moments = Vec4::ZERO;
+    for axis in 0..3 {
+        let tap = data[390 + axis * 2 + usize::from(delta[axis] < 0.)];
+        moments += Vec4::from(tap) * dir[axis].powi(2);
+    }
+    if distance < 1e-10 {
+        return data[390][3];
+    }
+    let excess = (distance / span - moments.x).max(0.);
+    let variance = (moments.y - moments.x * moments.x).max(1e-6);
+    let facing = (1. - dir.dot(normal)).max(0.) * 0.5;
+    (variance / (variance + excess * excess)).powi(3) * moments.w * facing * facing
+}
+#[test]
+fn probe_visibility_rejects_backfaces_and_crosses_diagonal_continuously() {
+    let mut data = [[1.; 4]; STRIDE];
+    data[390] = [0.1, 0.01, 0., 1.];
+    let sample = |d| visibility(&data, d, 2., Vec3::Z);
+    assert_eq!(sample(Vec3::Z), 0.);
+    assert_eq!(sample(Vec3::NEG_Z), 1.);
+    assert_eq!(sample(Vec3::ZERO), 1.);
+    assert!(sample(Vec3::X) < 1.0e-6);
+    assert!(
+        (sample(Vec3::new(1., 0.99999, 0.)) - sample(Vec3::new(1., 1.00001, 0.))).abs() < 0.0001
+    );
 }
 fn rays() -> Vec<(Vec3, f32)> {
     let mut result = Vec::with_capacity(384);

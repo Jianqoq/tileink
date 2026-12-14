@@ -63,7 +63,7 @@ pub(super) fn build(
         } else {
             color
         };
-        kinds.extend([color, env, color, env, color]);
+        kinds.extend([color, env, color, env, color, env]);
     }
     let motion = kinds.len();
     if k.velocity() && !light_only && !scaled {
@@ -120,6 +120,7 @@ pub(super) fn build(
                 (11, "shadow_map", t, 6),
                 (12, "waves_map", t, 7),
                 (13, "mirror_map", t, 8),
+                (14, "cloud_map", t, 9),
                 (4, "hdr_out", write, scene),
             ],
         )?;

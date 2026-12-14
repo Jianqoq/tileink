@@ -9,7 +9,11 @@ pub(super) struct Commands {
 }
 
 impl Commands {
-    pub(super) fn acquire(device: &ID3D12Device, free: &mut Vec<Self>) -> Result<Self> {
+    pub(super) fn acquire(
+        device: &ID3D12Device,
+        free: &mut Vec<Self>,
+        kind: D3D12_COMMAND_LIST_TYPE,
+    ) -> Result<Self> {
         // SAFETY: Only retired command slots enter the free list; their retained allocator and list belong to this live device.
         unsafe {
             if let Some(commands) = free.pop() {
@@ -17,9 +21,8 @@ impl Commands {
                 commands.list.Reset(&commands.allocator, None)?;
                 return Ok(commands);
             }
-            let allocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-            let list =
-                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+            let allocator = device.CreateCommandAllocator(kind)?;
+            let list = device.CreateCommandList(0, kind, &allocator, None)?;
             Ok(Self { list, allocator })
         }
     }

@@ -39,11 +39,11 @@ Windows 默认使用 DX12。验证 Vulkan 时，把 `--features editor` 换成 `
 
 在 **Render → Lighting** 调整太阳、物理天空和局部光源。**Shadows** 控制阴影贴图、级联过渡、太阳角半径和接触阴影。**Water** 可打开频谱海面。
 
-- 打开 **Dynamic GI** 后，GPU 在 3 × 3 × 3 探针网格上更新漫反射与局部反射。每次更新采集 10,368 条主射线。光照和场景静止后，完成三轮反弹便停止更新。
+- 打开 **Dynamic GI** 后，GPU 在 3 × 3 × 3 探针网格上更新漫反射与局部反射。默认每次更新采集 10,368 条主射线。光照和场景静止后，完成三轮反弹便停止更新。`probe_quality` 依次指定每轴探针数、反弹上限和每帧更新轮数。
 - 关闭 **Dynamic GI**，选择 **Bake lighting**，在独立 GPU 队列上烘焙 4 × 4 × 4 探针和四次反弹。烘焙完成后保存场景。移动光源和物体后需要重新烘焙。动态模式会临时取代已有烘焙结果。
-- 两种模式都使用 GPU 计算着色器。CPU 建立几何索引，GPU 计算射线交点、可见性和光照。动态探针使用绑定姿态，离线烘焙使用快照中的当前姿态。两者都使用材质常量，无法逐纹素重现贴图和透射材质。GPU 不可用时会报告错误。
+- 两种模式都使用 GPU 计算着色器。CPU 建立几何索引，GPU 计算射线交点、可见性和光照。动态探针会读取 GPU 变形后的顶点，CPU 更新包围盒层次结构。离线烘焙使用快照中的当前姿态。两者都使用材质常量，无法逐纹素重现贴图和透射材质。GPU 不可用时会报告错误。
 
-打开 **Render → Lighting → Ray tracing…**，可分别开启主光阴影、镜面反射和间接光。三个开关由场景共享。实时路径先光栅化可见表面，再为启用的效果追踪射线。具备相应能力的设备使用硬件查询，其他设备用 GPU 计算着色器遍历几何。安装 NRD 后，SIGMA 处理主光阴影，REBLUR 处理反射与间接光。没有可用重建库时，面板显示 Raw rays。水面在 **Water** 下单独控制平面反射。
+打开 **Render → Lighting → Ray tracing…**，可分别开启主光阴影、镜面反射和间接光。三个开关由场景共享。实时路径先光栅化可见表面，再为启用的效果追踪射线。具备相应能力的设备使用硬件查询，其他设备用 GPU 计算着色器遍历几何。安装 NRD 后，SIGMA 处理主光阴影，REBLUR 处理反射与间接光。没有可用重建库时，面板显示 Raw rays。水面在 **Water** 下单独控制平面反射。海面优先使用覆盖九点采样范围的最精细阴影贴图，在贴图边缘向下一级过渡。开启主光光追后，水面依然使用这条光栅阴影路径。设置 glTF 材质的 `extras.tileinkRayVisible` 为 `false` 可从射线场景排除该材质，光栅可见性不变。
 
 设备、驱动和本地运行库通过 NGX 检测后才会显示 **DLSS Ray Reconstruction**。单独开启时，在原生分辨率重建整张 HDR 画面，跳过 NRD 和后处理抗锯齿。模型偏好可选 **Auto、D、E、F**，运行库决定最终模型。切换后会重建当前视口的历史。换到不支持的设备时，优先使用 NRD。Cloudstep 的暂停菜单也能选择并保存该偏好。安装步骤见源码中的 `docs/native/ray-lighting.md`。
 
@@ -64,6 +64,8 @@ Windows 默认使用 DX12。验证 Vulkan 时，把 `--features editor` 换成 `
 | Material cost | 按贴图槽、材质图指令和额外光照项估算，蓝色较少，红色较多。实际 GPU 时间请查 Profiler |
 
 需要测试 GPU 全层级选择时，用 `cargo run --release --manifest-path viewer/Cargo.toml --features streamed-geometry` 启动 Studio。在 DX12 或 Vulkan 上打开至少有 8192 个三角形的静态不透明图元，关闭 MSAA，设置正的 **LOD error (px)**。可搭配 TAA。检查 `SceneStats.streamed_instances` 确认生效。GPU 从根页开始逐层选择细节，通过计算着色器确定每个像素可见的三角形，再读取材质属性。相机可见性通道无需常驻原始顶点和索引，但每个网格最多另配 160 MiB 子页，根页、可见性缓冲和临时精确网格需单独计入。阴影、平面反射、透明、蒙皮或 MSAA 等路径仍可能用到原始网格。此模式默认关闭，实际收益随视角、硬件和场景而变。
+
+渲染器可用 `Mesh::streamed_on_disk` 将精确几何和细节页暂存到磁盘。子页异步读取时继续绘制常驻父页。第一次需要精确几何的通道可能等待读盘。每个视口最多保留 256 MiB 常用精确网格，独立于子页预算。
 
 Profiler 中的 `Visibility + depth` 或其他 `Visibility + …` 行包含几何可见性计算和紧接着的相机通道。两者共用一次提交，比较旧录制时请合计旧的两行。多个实例共享一个网格的分页请求位图，并合并到同一组计算调度，各实例仍按自己的变换选择细节。超过存储或调度上限时自动拆分。原生应用可通过 `NativeContext::set_geometry_page_budget` 调整跨网格的子页预算，默认 512 MiB，不含根页和等待 GPU 完成的旧分配。如果只容纳根页或已经载入全部页，该网格就无需回读请求。
 
@@ -91,6 +93,19 @@ cargo run --release --manifest-path games/windglass/Cargo.toml --features deskto
 - 选中角色的腿并打开 **Animator**。拖动状态之间的连线，按播放位置添加事件，调整一维混合阈值。在 **Lantern arm → TwoBoneIk** 下打开 **Skeleton** 检查手臂的目标点和弯曲方向。
 - 风铃塔的 **ParticleEmitter** 允许调整速度、拖尾、颜色、半径和透明度曲线。游戏在交互后开启发射器。每个视图最多 32 个发射器，每个最多 128 个粒子。
 - 选中未旋转、未缩放的地形，点击 **Bake navigation**。在右侧地图点选起点和终点。运行时 **Walker** 会绕过 **Obstacle**，工具栏的 **AI** 切换查看各角色的行为树记录。当前网格按地形表面寻路，不支持同一位置有多层可行走楼板。
+
+## 在 Breakwater 群岛试航
+
+```powershell
+cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features editor --bin editor
+cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features desktop --bin game
+```
+
+在 Studio 里点击 Play，聚焦 Game 视口。用 W、S 控制前进和倒车，A、D 转向。49 座岛屿之间有 6 艘渡船往返。选中 Launch 可调整 Pilot 的航速。暂停会同时冻结船只和天气时钟。岛屿使用圆形浅水区限制靠岸，船体起伏由程序驱动。
+
+在 Profiler 中冻结一帧，切换到 **Resources** 查看各通道使用的资源及上一次写入它们的通道。**GPU max** 标出计时最长的通道。临时资源和上传量按绑定大小统计，重复使用的内存可能出现多次，不能相加当作实际显存占用。
+
+场景的 `weather` 保存时刻、昼夜时长、云量、风和雾。示例中 12 分钟为一天。`async_sky` 默认关闭。在有额外队列的设备上可尝试让天空与阴影并行计算。对比时请看整帧耗时，并行通道的时间会重叠。
 
 ## 无窗口测试
 

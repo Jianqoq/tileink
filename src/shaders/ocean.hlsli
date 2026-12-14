@@ -88,7 +88,7 @@ float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IM
     float fresnel=0.5f*(rs*rs+rp*rp);
     float3 light=cfg.light.xyz;
     float nl=saturate(dot(n,light));
-    float shadow=sun_visibility(cfg,world,shadows);
+    float shadow=sun_visibility(cfg,world,shadows,true);
     float3 direct=cfg.energy.xyz*shadow;
     float3 sky_fill=sky_at(cfg,sky,float3(0,1,0));
     float3 illumination=sky_fill+direct*(nl/3.14159265f);

@@ -17,6 +17,8 @@ use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
+mod disk;
+use disk::Payload;
 mod pipeline;
 mod pool;
 pub(in crate::native) use pool::Pool;
@@ -36,15 +38,40 @@ pub(in crate::native::scene3d) struct Stream {
     clusters: crate::native::runtime::buffer::Buffer,
     exact: Exact,
 }
+/// Keep one view's exact shadow / mirror uploads warm across serial waits.
+/// Only assets actually referenced in the current frame enter the next set.
+/// The page pool has a separate budget. Oversized leases stay receipt-only.
+#[derive(Default)]
+pub(in crate::native::scene3d::pbr) struct Leases {
+    live: rustc_hash::FxHashMap<*const graphics::Geometry, Rc<graphics::Geometry>>,
+    bytes: u64,
+}
+impl Leases {
+    pub(in crate::native::scene3d::pbr) fn retain(
+        &mut self,
+        mesh: &Mesh,
+        g: &Rc<graphics::Geometry>,
+    ) {
+        let bytes = mesh.vertices as u64 * 88 + u64::from(mesh.count) * 4;
+        if self.bytes + bytes <= 256 << 20 {
+            self.live.entry(Rc::as_ptr(g)).or_insert_with(|| {
+                self.bytes += bytes;
+                Rc::clone(g)
+            });
+        }
+    }
+}
 struct Exact {
     live: RefCell<Weak<graphics::Geometry>>,
-    vertices: Vec<u8>,
+    vertices: Payload,
     count: usize,
-    indices: Vec<u8>,
+    indices: Payload,
     len: usize,
 }
-fn encode<T>(values: &[T]) -> Result<Vec<u8>> {
-    meshopt::encode_vertex_buffer(values).map_err(|e| invalid(&e.to_string()))
+fn encode<T>(values: &[T]) -> Result<Payload> {
+    meshopt::encode_vertex_buffer(values)
+        .map(Payload::Memory)
+        .map_err(|e| invalid(&e.to_string()))
 }
 impl Stream {
     pub(in crate::native::scene3d::pbr) const fn texels(&self) -> u32 {
@@ -58,9 +85,9 @@ impl Stream {
         if let Some(g) = data.live.borrow().upgrade() {
             return Ok(g);
         }
-        let v = meshopt::decode_vertex_buffer::<[u32; 22]>(&data.vertices, data.count)
+        let v = meshopt::decode_vertex_buffer::<[u32; 22]>(&data.vertices.bytes()?, data.count)
             .map_err(|e| invalid(&e.to_string()))?;
-        let i = meshopt::decode_vertex_buffer::<u32>(&data.indices, data.len)
+        let i = meshopt::decode_vertex_buffer::<u32>(&data.indices.bytes()?, data.len)
             .map_err(|e| invalid(&e.to_string()))?;
         let g = Rc::new(
             ctx.adapter
@@ -75,7 +102,7 @@ impl Mesh {
     /// Build paged geometry for GPU traversal and compute visibility on
     /// opaque single-sample cameras with positive LOD tolerance. The budget
     /// covers child slots only. Roots are pinned even at zero budget.
-    /// Exact passes share a transient upload until the last receipt retires.
+    /// Exact passes share uploads, with bounded one-frame retention per view.
     /// # Errors
     /// Rejects invalid triangles, attributes, or roots exceeding one atlas.
     pub fn streamed(

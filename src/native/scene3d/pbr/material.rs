@@ -66,6 +66,9 @@ pub struct Material {
     pub roughness: f32,
     pub cutoff: Option<f32>,
     pub blend: bool,
+    /// Participate as an occluder / hit in hybrid rays and live probes.
+    /// The primary raster and full optical export remain independent.
+    pub ray_visible: bool,
     pub double_sided: bool,
     pub workflow: Workflow,
     pub normal_scale: f32,
@@ -107,6 +110,7 @@ impl Default for Material {
             roughness: 1.,
             cutoff: None,
             blend: false,
+            ray_visible: true,
             double_sided: false,
             workflow: Workflow::MetallicRoughness,
             normal_scale: 1.,

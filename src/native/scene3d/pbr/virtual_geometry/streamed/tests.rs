@@ -61,6 +61,28 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
         contact_radius: 0.,
         max_transparent_layers: 1,
     };
+    // Serial renderers retire every receipt before starting the next
+    // frame. Reuse the exact upload while requested, then release it on
+    // the first streamed-only frame (checked inside the loop below).
+    let regular = pbr::Scene {
+        max_error_pixels: 0.,
+        ..scene
+    };
+    let mut render_exact = || -> Recording<_> {
+        regular
+            .render(
+                &mut renderer,
+                &dst,
+                [95; 2],
+                View::default(),
+                Lighting::new(&env),
+            )?
+            .wait()?;
+        Ok(stream.exact.live.borrow().clone())
+    };
+    let previous = render_exact()?;
+    assert!(previous.upgrade().is_some());
+    assert!(previous.ptr_eq(&render_exact()?));
     let mut pages = 0;
     let mut frames = Vec::new();
     for _ in 0..stream.store.levels.len() + 2 {
@@ -382,6 +404,115 @@ fn debug_views_count_fragments_once_and_release_the_counter() -> Recording<()> {
     let (work, _, _) = render(DebugView::MaterialCost, 1)?;
     assert_ne!(work, fine);
     assert_eq!(render(DebugView::Overdraw, 1)?.0, cold);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn disk_stream_keeps_roots_and_matches_resident_pixels_after_refinement() -> Recording<()> {
+    use crate::scene3d::{Lighting, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let env = ctx.create_texture(1, 1)?;
+    env.upload_rgba8(vec![170, 200, 135, 255])?.wait()?;
+    let dst = ctx.create_texture(96, 96)?;
+    let (atlas, ticket) = pbr::Atlas::upload(&ctx, [])?;
+    ticket.wait()?;
+    let (v, i) = grid(96);
+    let a = vec![Attributes::default(); v.len()];
+    let dir = tempfile::tempdir()?;
+    assert!(Mesh::streamed_on_disk(&ctx, &v, &i, &a, 1, dir.path().join("missing")).is_err());
+    let disk = Mesh::streamed_on_disk(&ctx, &v, &i, &a, 16 << 20, dir.path())?;
+    let memory = Mesh::streamed(&ctx, &v, &i, &a, 16 << 20)?;
+    assert!(Rc::ptr_eq(&disk.exact()?, &disk.exact()?));
+    let render = |mesh: &Mesh| -> Recording<_> {
+        let mut renderer = Renderer3D::new(&ctx);
+        let chain = LodChain::new(mesh);
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material::default()],
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                geometry: &chain,
+                model: Mat4::IDENTITY,
+                material: 0,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 1e-9,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let count = mesh.stream().unwrap().store.demands.len();
+        let start = std::time::Instant::now();
+        loop {
+            let stats = scene
+                .render(
+                    &mut renderer,
+                    &dst,
+                    [96; 2],
+                    View::default(),
+                    Lighting::new(&env),
+                )?
+                .wait()?;
+            assert!(stats.virtual_pages > 0);
+            if stats.virtual_pages == count {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 20, "disk refinement stalled");
+        }
+        Ok(dst.readback()?.readback()?.pixels)
+    };
+    assert_eq!(render(&disk)?, render(&memory)?);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn physical_slot_dispatch_matches_full_cluster_scan_at_root_cut() -> Recording<()> {
+    use crate::scene3d::{Lighting, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let env = ctx.create_texture(1, 1)?;
+    env.upload_rgba8(vec![170, 200, 135, 255])?.wait()?;
+    let dst = ctx.create_texture(96, 96)?;
+    let (atlas, ticket) = pbr::Atlas::upload(&ctx, [])?;
+    ticket.wait()?;
+    let (v, i) = grid(224);
+    let a = vec![Attributes::default(); v.len()];
+    let mut captures = vec![];
+    for cap in [0, 128 << 20] {
+        let mesh = Mesh::streamed(&ctx, &v, &i, &a, cap)?;
+        let chain = LodChain::new(&mesh);
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material::default()],
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                geometry: &chain,
+                model: Mat4::IDENTITY,
+                material: 0,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 1.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        assert_eq!(
+            mesh.stream().unwrap().store.resident_groups().is_some(),
+            cap == 0
+        );
+        scene
+            .render(
+                &mut Renderer3D::new(&ctx),
+                &dst,
+                [96; 2],
+                View::default(),
+                Lighting::new(&env),
+            )?
+            .wait()?;
+        let pixels = dst.readback()?.readback()?.pixels;
+        assert_ne!(pixels[0], pixels[48 * 96 + 48]);
+        captures.push(pixels);
+    }
+    assert_eq!(captures[0], captures[1]);
     ctx.check_validation()?;
     Ok(())
 }

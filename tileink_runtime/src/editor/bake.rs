@@ -14,6 +14,7 @@ pub struct Bake {
     view: tileink::scene3d::View,
     sky: Vec3,
     panorama: Option<tileink::scene3d::pbr::EnvironmentMap>,
+    clouds: Option<tileink::scene3d::pbr::CloudLayer>,
     atmosphere: Option<(tileink::scene3d::pbr::Atmosphere, Vec3)>,
     ocean: tileink::scene3d::pbr::Ocean,
     segments: Arc<[SharedModel]>,
@@ -46,7 +47,12 @@ impl Studio {
         self.scene.update();
         self.update_bounds(&self.world());
         let frame = self.scene.world().resource::<RenderFrame>();
-        let cfg = self.settings;
+        // Snapshot creation is infallible. Validate the capture before
+        // either asynchronous job consumes its lighting.
+        let (cfg, clouds) = self
+            .settings
+            .weather_at(frame.elapsed)
+            .map_or((self.settings, None), |(cfg, layer)| (cfg, Some(layer)));
         let toward = cfg.sunlight();
         let mut irradiance = Vec3::splat(cfg.intensity);
         if (cfg.sky || cfg.ocean.enabled) && self.environment_map.is_none() {
@@ -63,6 +69,7 @@ impl Studio {
             view: self.camera.view(toward),
             sky: Vec3::splat(cfg.environment),
             panorama: self.environment_map.as_deref().cloned(),
+            clouds,
             atmosphere: ((cfg.sky || cfg.ocean.enabled) && self.environment_map.is_none())
                 .then_some((cfg.atmosphere, Vec3::splat(cfg.intensity))),
             ocean: tileink::scene3d::pbr::Ocean {
@@ -125,6 +132,7 @@ impl Bake {
             (2..=8).contains(&side) && (1..=16).contains(&bounces),
             "invalid probe or bounce count"
         );
+        ensure!(self.clouds.is_some(), "invalid capture weather");
         let field = self.with_geometry(ctx, false, |scene| {
             let (lo, hi) = scene
                 .bounds()
@@ -168,6 +176,9 @@ impl Bake {
             !size.contains(&0) && (1..=65536).contains(&samples) && (1..=64).contains(&bounces),
             "invalid path settings"
         );
+        let clouds = self
+            .clouds
+            .ok_or_else(|| anyhow::anyhow!("invalid capture weather"))?;
         // Keep the base level and both mip tails within the device atlas.
         let limit = ctx.capabilities().max_texture_dimension.min(16384);
         let mut edge = 4096;
@@ -233,6 +244,7 @@ impl Bake {
                     trace::PathWorld {
                         panorama: self.panorama.as_ref(),
                         atmosphere: self.atmosphere,
+                        clouds,
                         ocean: self.ocean,
                     },
                 )

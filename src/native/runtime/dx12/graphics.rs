@@ -498,6 +498,17 @@ pub(super) fn record(
             buffer::transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, source);
             if surface.multisampled {
                 list.ResolveSubresource(gpu.get(target), 0, color, 0, surface.format);
+            } else if !pass.regions.is_empty() {
+                for &[x, y, w, h] in &pass.regions {
+                    super::compute_copy::region(
+                        list,
+                        color,
+                        gpu.get(target),
+                        [x, y, 0],
+                        [x, y, 0],
+                        [w, h, 1],
+                    );
+                }
             } else {
                 list.CopyResource(gpu.get(target), color);
             }

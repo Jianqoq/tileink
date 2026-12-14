@@ -216,6 +216,10 @@ pub(crate) struct Pass {
     pub lighting: Option<Lighting>,
     pub indirect: Option<ResourceId>,
     pub meshlet_args: Option<ResourceId>,
+    /// Nonempty only for partial, single-sample shadow atlas resolves.
+    /// Coordinates are [x, y, width, height] in the shared attachment.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub regions: Vec<[u32; 4]>,
     pub draws: Vec<Draw>,
     pub target: ResourceId,
     pub guides: Option<[ResourceId; 2]>,

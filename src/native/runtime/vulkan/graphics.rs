@@ -491,13 +491,35 @@ pub(super) fn record<'a>(
                     depth: 1,
                 });
             if s.samples == vk::SampleCountFlags::TYPE_1 {
+                let updates: Vec<_> = pass
+                    .regions
+                    .iter()
+                    .map(|&[x, y, width, height]| {
+                        let origin = vk::Offset3D {
+                            x: x as i32,
+                            y: y as i32,
+                            z: 0,
+                        };
+                        area.src_offset(origin)
+                            .dst_offset(origin)
+                            .extent(vk::Extent3D {
+                                width,
+                                height,
+                                depth: 1,
+                            })
+                    })
+                    .collect();
                 device.cmd_copy_image(
                     cmd,
                     color.image,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     dst.image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[area],
+                    if updates.is_empty() {
+                        std::slice::from_ref(&area)
+                    } else {
+                        &updates
+                    },
                 );
             } else {
                 let resolve = vk::ImageResolve::default()
@@ -563,6 +585,8 @@ fn graphics_sets_follow_surface_and_fence_lifetimes() -> Result<()> {
                 lighting: None,
                 indirect: None,
                 meshlet_args: None,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                regions: Vec::new(),
                 draws: std::iter::repeat_with(|| Draw {
                     geometry: Rc::clone(&geometry),
                     count: 3,

@@ -76,15 +76,18 @@ pub(in crate::native) unsafe fn create(
     // chains and queue priority arrays live until create_device returns.
     unsafe {
         let requested = present.map_or(Lighting::ALL, PresentationOptions::requested);
+        let families = instance.get_physical_device_queue_family_properties(physical);
+        let available = families
+            .get(family as usize)
+            .ok_or("invalid queue family")?
+            .queue_count;
         let priorities = if let Some(options) = present {
-            let families = instance.get_physical_device_queue_family_properties(physical);
-            let available = families
-                .get(family as usize)
-                .ok_or("invalid queue family")?
-                .queue_count;
             options
                 .priorities(available)
                 .ok_or("invalid presentation queue count")?
+        } else if available >= 2 {
+            // Same family, so private images need no queue-family transfer.
+            &[1.0, 1.0][..]
         } else {
             &[1.0][..]
         };

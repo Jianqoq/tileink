@@ -163,7 +163,12 @@ impl Triangle {
     }
 }
 mod shading;
-pub struct Mesh(Tree<Triangle>, u64, Option<shading::Shading>);
+pub struct Mesh(Tree<Triangle>, u64, Option<shading::Shading>, u64);
+mod refit;
+fn next_mesh_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 impl Mesh {
     /// # Errors
     /// Rejects incomplete faces, invalid indices or non-finite geometry.
@@ -229,13 +234,8 @@ impl Mesh {
                 });
             }
         }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let tree = Tree::new(tris, Triangle::bounds);
-        Ok(Self(
-            tree,
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            attrs,
-        ))
+        let id = next_mesh_id();
+        Ok(Self(Tree::new(tris, Triangle::bounds), id, attrs, id))
     }
 }
 pub struct Instance<'a> {
@@ -249,7 +249,7 @@ impl<'a> Instance<'a> {
     /// transmissive surfaces require a different hit shader.
     #[must_use]
     pub fn new(mesh: &'a Mesh, world: Mat4, mat: &'a Material) -> Option<Self> {
-        if mat.transmission > 0. {
+        if !mat.ray_visible || mat.transmission > 0. {
             return None;
         }
         Self::optical(mesh, world, mat)

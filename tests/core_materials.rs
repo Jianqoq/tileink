@@ -440,6 +440,72 @@ fn moving_sun_updates_the_background_and_diffuse_ibl_without_stale_views() -> Re
     Ok(())
 }
 #[test]
+fn cloud_background_tracks_the_view_and_releases_its_extra_attachment() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let mut render = |coverage, yaw, overlap| {
+        r.renderer.set_async_sky(overlap);
+        let mut primary = Lighting::new(&r.sky);
+        primary.shadow = Some(ShadowMap {
+            center: Vec3::ZERO,
+            radius: 6.,
+            bias: 0.002,
+        });
+        r.renderer.set_clouds(pbr::CloudLayer {
+            coverage,
+            ..Default::default()
+        })?;
+        let view = View::default();
+        let scene = pbr::Scene {
+            atlas: &r.atlas,
+            materials: &[Material::default()],
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                geometry: &chain,
+                model: Mat4::from_scale(Vec3::splat(0.1)),
+                material: 0,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let frame = scene.render(
+            &mut r.renderer,
+            &r.target,
+            [SIZE; 2],
+            View {
+                camera: Mat4::from_rotation_y(yaw) * view.camera,
+                light: Vec3::new(coverage, 0.65, 0.3),
+                ..view
+            },
+            pbr::Illumination {
+                atmosphere: Some(pbr::Atmosphere::default()),
+                background: true,
+                ..primary.into()
+            },
+        )?;
+        let bytes = frame.stats.surface_bytes;
+        frame.wait()?;
+        Result::Ok((bytes, r.target.readback()?.readback()?.pixels))
+    };
+    let clear = render(0., 0., false)?;
+    let cloud = render(0.62, 0., false)?;
+    assert!(cloud.0 > clear.0);
+    assert_ne!(cloud.1, clear.1);
+    assert_ne!(cloud.1, render(0.62, 0.5, false)?.1);
+    assert_eq!(cloud, render(0.62, 0., false)?);
+    // Repeatedly change both jobs. Waiting for the presented image must
+    // observe all sky writes, including after semaphore/allocator reuse.
+    for _ in 0..3 {
+        assert_eq!(clear, render(0., 0., true)?);
+        assert_eq!(cloud, render(0.62, 0., true)?);
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+#[test]
 fn planar_water_reflects_above_water_geometry_only_and_turns_off_cleanly() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
@@ -491,6 +557,113 @@ fn planar_water_reflects_above_water_geometry_only_and_turns_off_cleanly() -> Re
     assert!(on[reflected].to_le_bytes()[0] > off[reflected].to_le_bytes()[0]);
     assert_eq!(off, render(1., false)?);
     assert_eq!(render(-0.7, false)?, render(-0.7, true)?);
+    r.ctx.check_validation()?;
+    Ok(())
+}
+// Isolate the receiver. The occluder sits outside the overhead camera,
+// the ocean is still and AA is off. A magnified shadow texel must give
+// partial visibility at the silhouette without losing its dark interior.
+#[test]
+fn still_water_filters_a_magnified_shadow_without_screen_aa() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[Material::default()],
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::new(-3., 1.5, 0.))
+                * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+                * Mat4::from_scale(Vec3::splat(0.7)),
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let view = View {
+        camera: glam::camera::rh::view::look_at_mat4(Vec3::Y * 3., Vec3::ZERO, Vec3::NEG_Z),
+        light: Vec3::new(-2., 1., 0.).normalize(),
+        ..View::default()
+    };
+    let mut primary = Lighting::new(&r.sky);
+    primary.irradiance = Vec3::splat(12.);
+    primary.shadow = Some(ShadowMap {
+        center: Vec3::ZERO,
+        radius: 12.,
+        bias: 0.,
+    });
+    let mut rig = pbr::Illumination::from(primary);
+    rig.quality.resolution = 128;
+    rig.ocean.enabled = true;
+    rig.ocean.wind_speed = 0.;
+    scene
+        .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+        .wait()?;
+    let image = r.target.readback()?.readback()?.pixels;
+    let row = &image.as_chunks::<{ SIZE as usize }>().0[(SIZE / 2) as usize];
+    let green = |x: usize| row[x].to_le_bytes()[1];
+    let mid = row.len() / 2;
+    let dark = green(mid);
+    let lit = green(mid + 27);
+    assert!(lit > dark + 10, "{dark} / {lit}");
+    let partial = (mid..mid + 27)
+        .filter(|&x| green(x) > dark + 3 && green(x) < lit - 3)
+        .count();
+    assert!(partial >= 3, "only {partial} intermediate pixels");
+
+    // The water still fits the finer light projection when its camera
+    // depth crosses a split. Even zero overlap must not force a blurrier
+    // tile solely because the camera moved a fraction of a millimetre.
+    rig.cascades = true;
+    let mut render = |height, far, transition| {
+        rig.quality.transition = transition;
+        let camera =
+            glam::camera::rh::view::look_at_mat4(Vec3::Y * height, Vec3::ZERO, Vec3::NEG_Z);
+        scene
+            .render(
+                &mut r.renderer,
+                &r.target,
+                [SIZE; 2],
+                View {
+                    camera,
+                    far,
+                    ..view
+                },
+                rig,
+            )?
+            .wait()?;
+        Result::Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let split = 0.65 * (view.near * 13.).sqrt() + 0.35 * (view.near + 13.) * 0.5;
+    let before = render(split - 0.0001, 13., 0.)?;
+    let after = render(split + 0.0001, 13., 0.)?;
+    let peak = before
+        .iter()
+        .zip(&after)
+        .map(|(a, b)| a.to_le_bytes()[1].abs_diff(b.to_le_bytes()[1]))
+        .max()
+        .unwrap();
+    assert!(
+        peak <= 2,
+        "water changed resolution at camera split by {peak}"
+    );
+    // With a smaller light-space margin, the first tile's guard band
+    // crosses the silhouette. The overlap must change only edge coverage.
+    let hard = render(3., 15., 0.)?;
+    let smooth = render(3., 15., 0.4)?;
+    let changes = smooth.iter().zip(&hard).filter(|(a, b)| a != b).count();
+    assert!(
+        changes > 10,
+        "water ignored the cascade transition ({changes})"
+    );
+    let center = (SIZE * SIZE / 2) as usize;
+    assert_eq!(hard[center], smooth[center]);
+    assert_eq!(hard[center + 27], smooth[center + 27]);
+    assert_eq!(hard, render(3., 15., 0.)?);
     r.ctx.check_validation()?;
     Ok(())
 }

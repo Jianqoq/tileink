@@ -28,8 +28,22 @@ pub(super) struct Pool {
 }
 
 impl Pool {
-    pub fn acquire(&mut self) -> Available {
-        let mut resources = self.frames.pop().unwrap_or_default();
+    pub fn acquire(&mut self, count: usize) -> Available {
+        // A geometry submission can use thousands of short-lived buffers,
+        // followed by post effects using just one. LIFO swaps their sets
+        // every frame and overflows the spare pool. Match retired sets by
+        // cardinality first, keeping LIFO order when equally suitable.
+        let Some(index) = self
+            .frames
+            .iter()
+            .enumerate()
+            .rev()
+            .min_by_key(|(_, set)| set.len().abs_diff(count))
+            .map(|(i, _)| i)
+        else {
+            return std::mem::take(&mut self.idle).into();
+        };
+        let mut resources = self.frames.swap_remove(index);
         resources.append(&mut self.idle);
         resources.into()
     }

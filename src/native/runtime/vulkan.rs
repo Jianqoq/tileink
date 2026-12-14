@@ -29,6 +29,7 @@ pub struct Vulkan {
     device: ash::Device,
     memory: vk::PhysicalDeviceMemoryProperties,
     queue: vk::Queue,
+    secondary: Option<vk::Queue>,
     pending: Pending<compute::Frame>,
     frame_cache: frame_cache::Cache,
     properties: vk::PhysicalDeviceProperties,
@@ -189,9 +190,23 @@ impl Vulkan {
             &self.compute_pipelines,
             &mut self.frame_cache,
         )?;
-        self.submit_work(frame)
+        let secondary = self
+            .secondary
+            .filter(|_| batch.overlap.eligible(self.pending.len()));
+        let ticket = self.submit_work(frame, secondary)?;
+        batch.overlap.submitted.set(secondary.is_some());
+        Ok(ticket)
     }
-    fn submit_work(&mut self, work: compute::Frame) -> Result<Ticket> {
+    fn submit_work(
+        &mut self,
+        mut work: compute::Frame,
+        secondary: Option<vk::Queue>,
+    ) -> Result<Ticket> {
+        let join = if secondary.is_some() {
+            Some(work.commands.join()?)
+        } else {
+            None
+        };
         let buffers = [work.commands.command];
         let synchronization = work.synchronization.clone();
         let waits: Vec<_> = synchronization
@@ -245,7 +260,16 @@ impl Vulkan {
         let ticket = self.pending.track(work)?;
         // SAFETY: The context serializes this queue; frame ownership retains commands, resources and synchronization handles until fence completion.
         unsafe {
-            let submit = || self.device.queue_submit(self.queue, &[info], fence);
+            let submit = || {
+                if let (Some(queue), Some(done)) = (secondary, join) {
+                    let signal = [done];
+                    let compute = info.signal_semaphores(&signal);
+                    self.device
+                        .queue_submit(queue, &[compute], vk::Fence::null())
+                } else {
+                    self.device.queue_submit(self.queue, &[info], fence)
+                }
+            };
             #[cfg(test)]
             let result = match self.injected_submit_error.take() {
                 Some(error) => Err(error),
@@ -269,6 +293,19 @@ impl Vulkan {
                     self.failed = true;
                 }
                 return Err(error.into());
+            }
+            if let Some(done) = join {
+                let wait = [done];
+                let stages = [vk::PipelineStageFlags::ALL_COMMANDS];
+                let joined = vk::SubmitInfo::default()
+                    .wait_semaphores(&wait)
+                    .wait_dst_stage_mask(&stages);
+                if let Err(error) = self.device.queue_submit(self.queue, &[joined], fence) {
+                    // Even an allocation failure here cannot roll back the
+                    // first submit. Retain the entire slot in quarantine.
+                    self.failed = true;
+                    return Err(error.into());
+                }
             }
         }
         self.pending.confirm(&ticket)?;

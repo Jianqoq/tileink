@@ -70,7 +70,33 @@ impl Pass {
             .map_or(self.shader.entry, |s| &s.entry)
     }
 }
+/// Only the procedural sky can overlap the immediately preceding shadow
+/// pass. Neither job consumes the other's output. Older pending users may
+/// still sample the previous sky, so a busy queue falls back to serial.
+#[derive(Default)]
+pub(crate) struct Overlap {
+    pub(crate) after_shadow: bool,
+    pub(crate) submitted: std::cell::Cell<bool>,
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl Overlap {
+    pub(crate) const fn eligible(&self, pending: usize) -> bool {
+        self.after_shadow && pending == 1
+    }
+}
+#[test]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn independent_sky_cannot_overtake_a_previous_frame() {
+    let mut overlap = Overlap::default();
+    assert!(!overlap.eligible(1));
+    overlap.after_shadow = true;
+    assert!(!overlap.eligible(0));
+    assert!(overlap.eligible(1));
+    assert!(!overlap.eligible(2));
+}
+
 pub struct ComputeBatch {
+    pub(crate) overlap: Overlap,
     pub(crate) reconstruction: Option<super::reconstruction::Pass>,
     pub(crate) timer: std::cell::OnceCell<std::rc::Rc<super::Timer>>,
     pub(crate) graphics: Option<std::rc::Rc<super::graphics::Pass>>,
@@ -103,6 +129,7 @@ impl ComputeBatch {
             reconstruction: None,
             timer: std::cell::OnceCell::new(),
             graphics: None,
+            overlap: Overlap::default(),
             accepted: std::rc::Rc::new(std::cell::Cell::new(false)),
             surface_pool: None,
             owner,

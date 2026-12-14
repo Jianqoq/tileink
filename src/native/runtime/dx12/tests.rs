@@ -461,3 +461,48 @@ fn completed_unused_buffers_survive_alternating_frame_sizes() -> Result<()> {
     assert_eq!(device.readback_batch(&c)?, vec![vec![17; 4096]]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires explicitly pinned physical GPU; run with --ignored"]
+fn alternate_large_scene_and_small_post_batches_reuse_retired_buffers() -> Result<()> {
+    if super::super::isolation::run(
+        "native::runtime::dx12::tests::alternate_large_scene_and_small_post_batches_reuse_retired_buffers",
+    )? {
+        return Ok(());
+    }
+    let mut device = Dx12::new(&std::env::var("TILEINK_NATIVE_GPU")?)?;
+    let batch = |n| -> Result<_> {
+        let mut b = super::super::compute::ComputeBatch::new();
+        for _ in 0..n {
+            b.buffer(vec![7; 32])?;
+        }
+        Ok(b)
+    };
+    let large = batch(24)?;
+    let a = device.submit_compute(&large)?;
+    let b = device.submit_compute(&batch(1)?)?;
+    let first = device
+        .gpu
+        .pending
+        .get(&a)
+        .unwrap()
+        .uploads
+        .iter()
+        .map(|b| b.resource.clone())
+        .collect::<Vec<_>>();
+    device.readback_batch(&a)?;
+    device.readback_batch(&b)?;
+    let c = device.submit_compute(&large)?;
+    let reused = device
+        .gpu
+        .pending
+        .get(&c)
+        .unwrap()
+        .uploads
+        .iter()
+        .filter(|b| first.contains(&b.resource))
+        .count();
+    device.readback_batch(&c)?;
+    assert_eq!(reused, 24);
+    Ok(())
+}

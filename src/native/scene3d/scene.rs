@@ -69,6 +69,9 @@ pub struct SceneStats {
     pub shadows: bool,
     /// A matching immutable caster set reused the previously submitted atlas.
     pub shadow_reused: bool,
+    /// Actual atlas tiles rendered or retained, including punctual faces.
+    pub shadow_redrawn: usize,
+    pub shadow_cached: usize,
 }
 
 pub struct SceneFrame {

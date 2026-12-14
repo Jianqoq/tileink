@@ -201,6 +201,7 @@ struct Params {
     shadow: [[f32; 4]; 4],
     tiles: [f32; 4],
     splits: [f32; 4],
+    transition: [f32; 4],
     forward: [f32; 4],
     projections: [[[f32; 4]; 4]; 4],
     sea: [f32; 4],
@@ -350,6 +351,7 @@ impl Filters {
                 f32::from(f.targets.shadow.is_some()),
             ],
             splits: header[33],
+            transition: header[93],
             forward: header[34],
             projections: std::array::from_fn(|i| std::array::from_fn(|j| header[17 + i * 4 + j])),
             sea: header[95],
@@ -372,6 +374,13 @@ impl Filters {
                 depth
             }))?);
             args.push(batch.import_texture(f.targets.planar.as_ref().unwrap_or(depth))?);
+            args.push(
+                batch.import_texture(f.cloud_view.unwrap_or(if self.key.sky {
+                    f.sky
+                } else {
+                    depth
+                }))?,
+            );
             Ok(())
         };
         // RR needs the whole lit frame, including procedural sky and water,

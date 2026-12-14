@@ -10,6 +10,9 @@ pub struct PassProfile {
     pub cpu: Duration,
     pub gpu: Option<Duration>,
     pub draws: usize,
+    pub memory: tileink::PassResources,
+    /// Zero-based indices of the last writers of imported resources.
+    pub dependencies: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,14 +54,24 @@ impl Pending {
     }
     pub fn complete(mut self) -> Result<Option<FrameProfile>> {
         let mut failure = None;
-        for receipt in self.receipts {
+        let mut writers = std::collections::HashMap::new();
+        for mut receipt in self.receipts {
+            let memory = receipt.take_resources().unwrap_or_default();
             let info = receipt.pass_info();
             match receipt.wait_with_gpu_time() {
                 Ok(gpu) => {
                     if let Some(frame) = &mut self.frame {
                         let (label, start, cpu, draws) =
                             info.unwrap_or(("Other", frame.start, Duration::ZERO, 0));
+                        let dependencies = edges(
+                            &mut writers,
+                            &memory.reads,
+                            &memory.writes,
+                            frame.passes.len(),
+                        );
                         frame.passes.push(PassProfile {
+                            memory,
+                            dependencies,
                             label,
                             offset: start.saturating_duration_since(frame.start),
                             cpu,
@@ -148,10 +161,40 @@ fn disabled_timer_does_not_turn_missing_measurements_into_zero() {
         cpu: Duration::ZERO,
         gpu: Some(Duration::from_micros(32)),
         draws: 3,
+        memory: Default::default(),
+        dependencies: vec![],
     };
     f.passes.push(pass.clone());
     assert_eq!(f.gpu(), pass.gpu);
     f.passes.push(PassProfile { gpu: None, ..pass });
     assert_eq!(f.draws(), 6);
     assert_eq!(f.gpu(), None);
+}
+
+// A later writer supersedes earlier versions. Deduplicate multiple inputs
+// from the same producer, without inferring edges from human-readable labels.
+fn edges<K: Copy + Eq + std::hash::Hash>(
+    writers: &mut std::collections::HashMap<K, usize>,
+    inputs: &[K],
+    outputs: &[K],
+    index: usize,
+) -> Vec<usize> {
+    let mut deps = inputs
+        .iter()
+        .filter_map(|id| writers.get(id).copied())
+        .collect::<Vec<_>>();
+    deps.sort_unstable();
+    deps.dedup();
+    for id in outputs {
+        writers.insert(*id, index);
+    }
+    deps
+}
+#[test]
+fn frame_edges_follow_latest_writer_and_ignore_external_inputs() {
+    let mut writers = std::collections::HashMap::new();
+    assert!(edges(&mut writers, &[1], &[2, 3], 0).is_empty());
+    assert_eq!(edges(&mut writers, &[1, 2, 3], &[2], 1), [0]);
+    assert_eq!(edges(&mut writers, &[2, 3], &[], 2), [0, 1]);
+    assert_eq!(edges(&mut writers, &[2], &[], 3), [1]);
 }

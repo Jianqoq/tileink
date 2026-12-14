@@ -1,7 +1,7 @@
 use super::*;
 use crate::{NativeBackend, NativeContextOptions};
 
-pub(super) fn context() -> Result<NativeContext, NativeError> {
+pub(crate) fn context() -> Result<NativeContext, NativeError> {
     let backend = if cfg!(feature = "dx12") {
         NativeBackend::Dx12
     } else if cfg!(feature = "vulkan") {

@@ -224,6 +224,26 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         }
         ui.wait_for_id("Profile Game").visible().await?;
         ui.screenshot_full().await?.save(frame("profiler"))?;
+        ui.find_by_id("Resources").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        let summary = ui
+            .find_by_id("Profile counters")
+            .await?
+            .snapshot()
+            .await?
+            .name
+            .unwrap_or_default();
+        ensure!(
+            summary.contains("Uploads") && summary.contains("temporary"),
+            "missing resource totals: {summary}"
+        );
+        // A second line used to be clipped by the fixed-height profiler footer.
+        ensure!(
+            summary.chars().count() <= 108,
+            "resource footer wraps: {summary}"
+        );
+        ui.screenshot_full().await?.save(frame("resource-graph"))?;
+        ui.find_by_id("Resources").await?.click().await?;
         for name in ["Profile Game", "Play"] {
             ui.find_by_id(name).await?.click().await?;
         }

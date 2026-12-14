@@ -270,6 +270,9 @@ impl Vulkan {
                 } else {
                     super::GraphicsSupport::Unavailable
                 },
+                // Imported devices expose only the host-authorized queue.
+                secondary: (host_owner.is_none() && families[family as usize].queue_count >= 2)
+                    .then(|| device.get_device_queue(family, 1)),
                 host_owner,
                 entry,
                 debug,

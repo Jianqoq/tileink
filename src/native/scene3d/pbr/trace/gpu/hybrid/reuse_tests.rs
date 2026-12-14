@@ -10,9 +10,14 @@ fn ray_budget_rejects_invalid_values_without_resetting() -> Result<(), NativeErr
         secondary_sun: false,
     };
     renderer.set_ray_budget(budget)?;
-    for (max_distance, max_reflection_roughness) in
-        [(0., 1.), (f32::INFINITY, 0.), (1., f32::NAN), (1., 1.1)]
-    {
+    for (max_distance, max_reflection_roughness) in [
+        (0., 1.),
+        (1e-10, 1.),
+        (1e-8, 0.),
+        (f32::INFINITY, 0.),
+        (1., f32::NAN),
+        (1., 1.1),
+    ] {
         assert!(
             renderer
                 .set_ray_budget(RayBudget {
@@ -113,5 +118,41 @@ fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals
         ticket.wait()?;
     }
     ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn rigid_motion_keeps_camera_jitter_but_resets_ray_history() -> Result<(), NativeError> {
+    use crate::scene3d::AntiAliasing;
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let mesh = super::super::super::tests::quad();
+    let mat = Material::default();
+    let scene = |x| {
+        Scene::new(vec![
+            Instance::new(&mesh, Mat4::from_translation(Vec3::X * x), &mat).unwrap(),
+        ])
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    renderer.set_anti_aliasing(AntiAliasing::Taa);
+    let effects = RayEffects {
+        shadows: true,
+        traversal: Traversal::Compute,
+        ..Default::default()
+    };
+    renderer.set_ray_effects(&scene(0.), effects)?;
+    let first = renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?;
+    renderer.post.accepted(None);
+    renderer.rays.as_mut().unwrap().iteration = 4;
+    renderer.set_ray_effects(&scene(0.25), effects)?;
+    assert_eq!(renderer.rays.as_ref().unwrap().iteration, 0);
+    assert_ne!(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?, first);
+    renderer.set_ray_effects(
+        &scene(0.25),
+        RayEffects {
+            indirect: true,
+            ..effects
+        },
+    )?;
+    assert_eq!(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?, first);
     Ok(())
 }

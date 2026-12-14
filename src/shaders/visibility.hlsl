@@ -98,7 +98,7 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     uint capacity=bytes/CANDIDATE;
     uint planes=uint(asfloat(params.Load(152)));
     uint index=tid.y*capacity+i;
-    uint view=160+tid.y*128;
+    uint view=160+tid.y*144;
     uint base=CANDIDATE*i;
     uint4 low=candidates.Load4(base+STRIDE);
     uint4 high=candidates.Load4(base+STRIDE+16);
@@ -146,7 +146,7 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
         [unroll]for(uint col=0;col<4;col++)visible.Store4(dst+16*col,asuint(cols[col]));
         [unroll]for(uint k=4;k<7;k++)visible.Store4(dst+16*k,candidates.Load4(base+16*k));
         attr.y=cfg.w;
-        if(cfg.w!=6)attr.w=planes!=0?float(tid.y+1):asfloat(params.Load(156));
+        if(cfg.w!=6)attr.w=planes!=0?asfloat(params.Load(view+128)):asfloat(params.Load(156));
         visible.Store4(dst+112,asuint(attr));
     }
     if(high.w!=0&&lane==first){

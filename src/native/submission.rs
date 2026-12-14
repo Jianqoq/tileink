@@ -3,6 +3,25 @@ use crate::Image;
 #[cfg(tileink_native_runtime)]
 use std::rc::Rc;
 
+/// Submission-local logical resource footprints, collected only when
+/// timing is enabled.
+///
+/// Persistent IDs are opaque and frame-local. These
+/// extents do not include allocator alignment, BLAS or driver overhead.
+#[derive(Clone, Debug, Default)]
+pub struct PassResources {
+    pub images: u64,
+    pub buffers: u64,
+    pub uploads: u64,
+    pub transient: u64,
+    pub reads: Vec<ResourceKey>,
+    pub writes: Vec<ResourceKey>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ResourceKey(bool, u64);
+#[cfg(tileink_native_runtime)]
+mod resources;
+
 /// Owns the context generation through GPU completion. Dropping it surrenders
 /// unread results without cancelling work.
 ///
@@ -12,6 +31,7 @@ use std::rc::Rc;
 #[derive(Debug)]
 pub struct NativeSubmission {
     backend: NativeBackend,
+    resources: Option<Box<PassResources>>,
     #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
     feedback: Vec<super::scene3d::pbr::virtual_geometry::Feedback>,
     #[cfg(tileink_native_runtime)]
@@ -30,6 +50,17 @@ pub struct NativeSubmission {
     )
 )]
 impl NativeSubmission {
+    /// Transfer the captured dependencies without cloning the resource lists.
+    pub fn take_resources(&mut self) -> Option<PassResources> {
+        self.resources.take().map(|p| *p)
+    }
+    #[cfg(tileink_native_runtime)]
+    pub(super) fn profiled(mut self, batch: &super::runtime::compute::ComputeBatch) -> Self {
+        if batch.timer.get().is_some() {
+            self.resources = Some(Box::new(PassResources::capture(batch)));
+        }
+        self
+    }
     #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
     pub(super) fn with_page_feedback(
         mut self,
@@ -97,6 +128,7 @@ impl NativeSubmission {
         Self {
             backend,
             pass: None,
+            resources: None,
             #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
             feedback: Vec::new(),
             receipt: Some(receipt),
@@ -118,6 +150,7 @@ impl NativeSubmission {
         Self {
             backend,
             pass: None,
+            resources: None,
             #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
             feedback: Vec::new(),
             receipt: None,
