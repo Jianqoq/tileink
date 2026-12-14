@@ -99,7 +99,7 @@ impl MountModel for Model {
             name: part.name.clone(),
             parent: None,
             local: Mat4::IDENTITY,
-            primitives: if matches!(mount.path, Source::Builtin { .. }) {
+            primitives: if matches!(mount.path, Source::Builtin { .. } | Source::Terrain { .. }) {
                 mount.primitives..mount.primitives + part.primitives.len()
             } else {
                 0..0

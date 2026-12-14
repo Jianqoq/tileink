@@ -57,6 +57,27 @@
 
 **Render → Lighting** 提供局部阴影和后台烘焙。点光和聚光灯各用六个面，共享主光阴影图。默认烘焙 64 个探针，每个探针追踪 384 个方向。探针记录静态几何的一次反弹和局部反射，采用材质常量，不包含纹理细节、透明折射、动画变形和自定义片元程序。修改场景后重新烘焙。GTAO 只衰减环境光。具体算法和限制见[光照说明](../../viewer/README.md#baked-lighting)。
 
+## 山谷项目与可视化创作
+
+在仓库根目录执行以下命令。第一条打开包含项目组件的 Studio，第二条直接启动游戏。
+
+```powershell
+cargo run --release --manifest-path games/windglass/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path games/windglass/Cargo.toml --features desktop --bin game
+```
+
+点击 **Play** 并把焦点放在 Game。按 **E** 与 Mira 交谈，沿沙路寻找三座风铃塔，靠近后按 **E** 点亮，再回营交付。**WASD** 移动，**Shift** 奔跑，空格跳跃，按住鼠标右键旋转相机，滚轮缩放，**R** 重开。
+
+- 拖动面板标题到中心合为标签页，到边缘拆分。点标题栏右端的箭头可移到独立窗口。DX12 和 Vulkan 在后台预热材质图。编译过程中编辑器先显示基础材质。
+- 选择 **Add → Terrain**，在 Transform 下导入灰度高度图，或用笔刷雕刻、混合地表和散布树木。松开鼠标提交一次可撤销的笔画。分区单独保留网格和纹理，默认 512 MiB 预算只估算流送资源。
+- 选中角色的腿并打开 **Animator**。拖动状态之间的连线，按播放位置添加事件，调整一维混合阈值。在 **Lantern arm → TwoBoneIk** 下打开 **Skeleton** 检查手臂的目标点和弯曲方向。
+- 风铃塔的 **ParticleEmitter** 允许调整速度、拖尾、颜色、半径和透明度曲线。游戏在交互后开启发射器。每个视图最多 32 个发射器，每个最多 128 个粒子。
+- 选中未旋转、未缩放的地形，点击 **Bake navigation**。在右侧地图点选起点和终点。运行时 **Walker** 会绕过 **Obstacle**，工具栏的 **AI** 切换查看各角色的行为树记录。当前网格按地形表面寻路，不支持同一位置有多层可行走楼板。
+
+地形采用厘米高度与三通道覆盖率。导航按原始地形三角形检查坡度，在陡坡和外缘留出净空。A* 经共边网格寻路，动态圆形障碍阻断路径时重新规划。每个 `TraceLog` 条目记录本次固定更新访问的节点和剩余路径。粒子使用发射器局部坐标解析计算弹道，做深度测试和加法混合，适合火花与光迹。烟雾、碰撞和持久化的粒子状态尚未覆盖。
+
+[本轮审查和性能测量](audits/studio-open-world.md)记录了真实材质图的首次响应时间和分区切换开销。Metal 真机与实际多显示器迁移仍待验证。
+
 ## 发布当前平台的游戏
 
 将所有启动资源放入工程的资产目录。检查 `game.tkproject` 的 `scene` 指向已保存的启动场景。旧工程请先按[当前模板](../../tileink_runtime/src/project/template.rs)更新 `src/bin/game.rs`，使用 `Project::runtime` 在可执行文件旁查找工程清单。

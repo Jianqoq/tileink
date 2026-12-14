@@ -1,6 +1,8 @@
 mod profile;
+mod residency;
 use profile::Pending;
 pub use profile::{FrameProfile, PassProfile};
+use residency::Residency;
 mod update;
 use crate::{
     RenderFrame,
@@ -34,9 +36,12 @@ fn studio_sky() -> Vec<u8> {
     }
     sky
 }
+mod adaptive;
 mod lod;
 mod skin;
+pub use skin::snapshot_mesh;
 struct Geometry {
+    rays: std::cell::OnceCell<pbr::trace::Mesh>,
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
     simplified: Vec<(Mesh, f32)>,
@@ -62,6 +67,7 @@ impl Geometry {
             })?;
         }
         Ok(Self {
+            rays: Default::default(),
             full,
             simplified,
             deformer: skin::upload(ctx, p, attributes)?,
@@ -100,13 +106,16 @@ pub struct Gpu {
     streams: Rc<std::cell::RefCell<skin::Streams>>,
     color_set: usize,
     atlas: Rc<pbr::Atlas>,
+    residency: Rc<Residency>,
     sky: NativeTexture,
     environment: Option<(std::rc::Rc<pbr::EnvironmentMap>, Rc<pbr::Environment>)>,
     target: Option<NativeTexture>,
     pending: VecDeque<Pending>,
-    profile: Option<FrameProfile>,
+    completed: profile::Completed,
     last: Option<Instant>,
     gpu_ms: Option<f64>,
+    adaptive: adaptive::Adaptive,
+    irradiance: Option<pbr::trace::GpuVolume>,
     attachment_bytes: u64,
 }
 impl Drop for Gpu {
@@ -127,43 +136,37 @@ impl Gpu {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = -min;
         for o in &frame.instances {
-            let Some(Some(extent)) = self.local_bounds.get(o.source) else {
+            let Some(Some(extent)) = self
+                .residency
+                .bounds(o.segment, &self.local_bounds)
+                .get(o.source)
+            else {
                 continue;
             };
-            let (mut center, mut half) = (extent.center, extent.half);
-            let pose = frame.poses.get(&o.motion_key);
-            if let Some(p) = pose {
-                for (&w, &(lo, hi)) in p.weights.iter().zip(&extent.morph) {
-                    center += (lo + hi) * (0.5 * w);
-                    half += (hi - lo) * (0.5 * w.abs());
-                }
-            }
-            let mut extend = |m: glam::Mat4, c: Vec3, h: Vec3| {
-                let c = m.transform_point3(c);
-                let h = glam::Mat3::from_mat4(m).abs() * h;
-                min = min.min(c - h);
-                max = max.max(c + h);
-            };
-            extend(o.world, center, half);
-            // Bounds stay conservative without composing a second CPU palette.
-            // Transform the box into each joint's rest space, then world space.
-            if let Some(p) = pose {
-                for (i, &joint) in p.joints.iter().enumerate() {
-                    let bind = p
-                        .inverse_bind
-                        .get(i)
-                        .copied()
-                        .unwrap_or(glam::Mat4::IDENTITY);
-                    extend(
-                        joint,
-                        bind.transform_point3(center),
-                        glam::Mat3::from_mat4(bind).abs() * half,
-                    );
-                }
-            }
+            let (center, half) = extent.posed(frame.poses.get(&o.motion_key), o.world);
+            min = min.min(center - half);
+            max = max.max(center + half);
         }
         let radius = (max - min).length() * 0.5;
         (radius.is_finite() && radius > 0.).then_some(((min + max) * 0.5, radius))
+    }
+    pub fn prewarm_graph(&self, settings: Settings, transparent: bool) -> Result<bool> {
+        let coverage = settings
+            .filter
+            .on_device(|m| self.ctx.supports_msaa(m))
+            .coverage();
+        self.atlas.prepare_graph(
+            &self.ctx,
+            coverage,
+            transparent || settings.sky || settings.ocean.enabled || settings.effects.enabled(),
+            false,
+        )
+    }
+    pub fn progressive_materials(&mut self, enable: bool) {
+        self.renderer.set_progressive_materials(enable);
+    }
+    pub fn material_pending(&self) -> bool {
+        self.renderer.material_pending()
     }
     pub fn reset_history(&mut self) {
         self.previous.clear();
@@ -178,7 +181,7 @@ impl Gpu {
             .iter()
             .map(|p| Geometry::new(&ctx, p, 0).map(Rc::new))
             .collect::<Result<_>>()?;
-        let (atlas, receipt) = crate::asset::texture::upload(&ctx, &model.images)?;
+        let (atlas, receipt) = crate::asset::texture::upload(&ctx, model)?;
         let upload = match sky.upload_rgba8(studio_sky()) {
             Ok(upload) => upload,
             Err(error) => {
@@ -195,13 +198,16 @@ impl Gpu {
             streams: Default::default(),
             color_set: 0,
             atlas: Rc::new(atlas),
+            residency: Rc::default(),
             sky,
             environment: None,
             target: None,
             pending: VecDeque::from([Pending::upload(vec![receipt, upload])]),
-            profile: None,
+            completed: Default::default(),
             last: None,
             gpu_ms: None,
+            adaptive: Default::default(),
+            irradiance: None,
             attachment_bytes: 0,
             ctx,
         })
@@ -220,13 +226,16 @@ impl Gpu {
             streams: Default::default(),
             color_set: self.color_set,
             atlas: self.atlas.clone(),
+            residency: self.residency.clone(),
             sky: self.sky.clone(),
             environment: self.environment.clone(),
             target: None,
             pending: VecDeque::new(),
-            profile: None,
+            completed: Default::default(),
             last: None,
             gpu_ms: None,
+            adaptive: Default::default(),
+            irradiance: None,
             attachment_bytes: 0,
         }
     }
@@ -259,6 +268,7 @@ impl Gpu {
     pub(crate) fn sync_observer(&mut self, source: &Gpu) {
         self.sync_view(source);
         self.streams = source.streams.clone();
+        self.residency = source.residency.clone();
     }
     pub fn finish_frame(&mut self) -> Result<(Option<f64>, u64)> {
         self.retire(true)?;
@@ -277,7 +287,7 @@ impl Gpu {
                 && let Some(frame) = done.complete()?
             {
                 self.gpu_ms = frame.gpu().map(|t| t.as_secs_f64() * 1000.);
-                self.profile = Some(frame);
+                self.completed.push(frame);
             }
         }
         Ok(())
@@ -324,6 +334,22 @@ impl Gpu {
             self.reset_history();
         }
         let [w, h] = size;
+        let mut cfg = s.settings;
+        if cfg.filter == Filter::Auto {
+            cfg.filter = self.adaptive.select(
+                camera.unwrap_or_else(|| s.camera.view(Vec3::Y)).camera,
+                s.frame.elapsed,
+                size,
+                cfg.sampling.target_fps,
+                self.gpu_ms,
+            );
+        } else {
+            self.adaptive = Default::default();
+        }
+        let limit = self.ctx.capabilities().max_texture_dimension;
+        cfg.filter = adaptive::resolve(cfg.filter, size, limit, |m| self.ctx.supports_msaa(m));
+        let supersampling = cfg.filter.supersampling();
+        self.renderer.set_supersampling(supersampling);
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
             self.target = Some(self.ctx.create_texture(w, h)?);
         }
@@ -335,12 +361,20 @@ impl Gpu {
         let work = self.pending.back_mut().unwrap();
         let sampling = (s.settings.lod > 0.).then(|| skin::Sampling {
             view: camera.unwrap_or_else(|| s.camera.view(Vec3::Y)),
-            height: h,
+            height: h.saturating_mul(supersampling as u32),
             bounds: &self.local_bounds,
         });
-        streams.prepare(s.frame, s.model, &self.meshes, &mut work.receipts, sampling)?;
+        streams.prepare(
+            s.frame,
+            s.model,
+            &self.meshes,
+            &self.residency,
+            &mut work.receipts,
+            sampling,
+        )?;
         let mut current = std::collections::HashMap::new();
         let mut draws = vec![];
+        let mut rigid = Vec::new();
         let mut last = 0;
         for object in &s.frame.instances {
             if object.id <= last {
@@ -352,27 +386,49 @@ impl Gpu {
             if !object.visible {
                 continue;
             }
-            let n = s.model.nodes.get(object.source).ok_or_else(|| {
+            let source = self
+                .residency
+                .source(object.segment, s.model, &self.meshes)?;
+            let n = source.model.nodes.get(object.source).ok_or_else(|| {
                 NativeError::Recording("object references a missing model node".into())
             })?;
             for j in n.primitives.clone() {
                 let id = (u64::from(object.motion_key) << 32) | j as u64;
-                let mut chain = self.meshes[j].chain()?;
+                let mut chain = source.meshes[j].chain()?;
                 if let Some(stream) = streams.get(id) {
                     let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));
-                    if s.settings.filter == Filter::Taa || s.settings.effects.shutter > 0. {
+                    if cfg.filter.temporal() || cfg.effects.shutter > 0. {
                         current.insert(id, stream.clone());
                     }
                     chain = chain.with_stream(stream, old.map(|p| &**p))?;
                 }
-                draws.push((
-                    chain,
-                    id,
-                    object.world,
-                    object
-                        .material
-                        .unwrap_or_else(|| s.model.primitives[j].selected(s.variant)),
-                ));
+                let local = object.material.unwrap_or_else(|| {
+                    source.model.primitives[j].selected(if object.segment.is_none() {
+                        s.variant
+                    } else {
+                        None
+                    })
+                });
+                if local >= source.model.materials.len() {
+                    return Err(NativeError::Recording(
+                        "material outside resident model".into(),
+                    ));
+                }
+                draws.push((chain, id, object.world, source.offset + local));
+                if cfg.dynamic_gi || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi {
+                    let mesh = &source.meshes[j].rays;
+                    if mesh.get().is_none() {
+                        let prim = &source.model.primitives[j];
+                        let _ = mesh.set(pbr::trace::Mesh::build(&prim.vertices, &prim.indices)?);
+                    }
+                    if let Some(instance) = pbr::trace::Instance::new(
+                        mesh.get().expect("initialized ray geometry"),
+                        object.world,
+                        &source.model.materials[local],
+                    ) {
+                        rigid.push(instance);
+                    }
+                }
             }
         }
         let instances: Vec<_> = draws
@@ -384,8 +440,6 @@ impl Gpu {
                 material: *material,
             })
             .collect();
-        let mut cfg = s.settings;
-        cfg.filter = cfg.filter.on_device(|mode| self.ctx.supports_msaa(mode));
         let mut lighting = Lighting::new(&self.sky);
         lighting.samples = 8;
         lighting.exposure = cfg.exposure;
@@ -396,19 +450,80 @@ impl Gpu {
             radius: s.bounds.1 * 1.1,
             bias: 0.002,
         });
-        let light = Vec3::new(cfg.direction.sin(), 0.88, cfg.direction.cos());
+        let light = cfg.sunlight();
         self.renderer.set_debug_view(cfg.debug);
+        self.renderer.set_thin_geometry(cfg.sampling.thin_geometry);
+        self.renderer.set_specular_filter(cfg.sampling.specular);
+        self.renderer.set_planar_reflections(cfg.planar_reflections);
         self.renderer.set_effects(cfg.effects)?;
+        self.renderer.set_emitters(&s.frame.particles)?;
+        self.renderer
+            .set_curves(&s.frame.curves, cfg.sampling.curve_width)?;
         self.renderer.set_anti_aliasing(match cfg.filter {
-            Filter::Off | Filter::Msaa2 | Filter::Msaa4 | Filter::Msaa8 => AntiAliasing::Off,
+            Filter::Off
+            | Filter::Msaa2
+            | Filter::Msaa4
+            | Filter::Msaa8
+            | Filter::Ssaa2
+            | Filter::Ssaa4 => AntiAliasing::Off,
             Filter::Fxaa => AntiAliasing::Fxaa,
             Filter::Smaa => AntiAliasing::Smaa,
-            Filter::Taa => AntiAliasing::Taa,
+            Filter::Taa | Filter::Hybrid | Filter::TaaSsaa2 => AntiAliasing::Taa,
+            Filter::Auto | Filter::Performance | Filter::Quality => {
+                unreachable!("presets are resolved before recording")
+            }
         });
         let lights = cfg.additional_lights(s.bounds, s.lights, &s.frame.lights);
+        let scene = pbr::trace::Scene::new(rigid);
+        self.renderer.set_ray_effects(
+            &scene,
+            pbr::trace::RayEffects {
+                shadows: cfg.ray_shadows,
+                reflections: cfg.ray_reflections,
+                indirect: cfg.ray_gi,
+                dlss_rr: cfg.dlss_rr.then_some(cfg.rr_model),
+                ..Default::default()
+            },
+        )?;
+        if cfg.dynamic_gi {
+            if let Some((lo, hi)) = scene.bounds() {
+                let pad = Vec3::splat((hi - lo).max_element().max(0.001) * 0.1);
+                let mut irradiance = lighting.irradiance;
+                if (cfg.sky || cfg.ocean.enabled) && self.environment.is_none() {
+                    irradiance = cfg.atmosphere.sunlight(light.y, irradiance);
+                }
+                let mut sources = vec![pbr::Light::Directional {
+                    toward: light,
+                    irradiance,
+                }];
+                sources.extend_from_slice(&lights);
+                if self.irradiance.is_none() {
+                    self.irradiance = Some(pbr::trace::GpuVolume::new(&self.ctx)?);
+                }
+                if let Some(field) = &mut self.irradiance
+                    && let Some(workload) =
+                        field.update(&self.ctx, &scene, &sources, lo - pad, hi + pad)?
+                {
+                    work.receipts.push(workload);
+                }
+            } else {
+                self.irradiance = None;
+            }
+        } else {
+            self.irradiance = None;
+        }
+        self.renderer.set_dynamic_probes(
+            self.irradiance.as_ref(),
+            [cfg.baked_diffuse, cfg.probe_reflections],
+        )?;
+        let materials = if self.residency.pages_active() {
+            &self.residency.materials
+        } else {
+            &s.model.materials
+        };
         let frame = pbr::Scene {
-            atlas: &self.atlas,
-            materials: &s.model.materials,
+            atlas: self.residency.atlas.as_ref().unwrap_or(&self.atlas),
+            materials,
             instances: &instances,
             msaa: cfg.filter.coverage(),
             max_error_pixels: cfg.lod,
@@ -433,6 +548,13 @@ impl Gpu {
                 environment: self.environment.as_ref().map(|(_, env)| &**env),
                 lights: &lights,
                 cascades: cfg.cascades,
+                quality: cfg.shadow_quality,
+                atmosphere: (cfg.sky && self.environment.is_none()).then_some(cfg.atmosphere),
+                background: cfg.sky,
+                ocean: pbr::Ocean {
+                    time: cfg.ocean.time + s.frame.elapsed,
+                    ..cfg.ocean
+                },
                 probes: s.frame.baked.as_ref().map(|b| b.view(cfg)),
                 local_shadows: cfg.local_shadows,
             },
@@ -447,9 +569,9 @@ impl Gpu {
             size,
             scene: frame.stats,
             attachment_bytes: self.attachment_bytes,
-            meshes: self.meshes.len(),
-            images: s.model.images.len(),
-            materials: s.model.materials.len(),
+            meshes: self.meshes.len() + self.residency.meshes,
+            images: s.model.images.len() + self.residency.images,
+            materials: materials.len(),
             instances: instance_count,
             poses: s.frame.poses.len(),
             passes: Vec::with_capacity(work.receipts.len()),

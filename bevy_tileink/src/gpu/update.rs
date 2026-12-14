@@ -1,5 +1,5 @@
 //! Build replacement resources before swapping any live buffers. Meshes are
-//! immutable, and one atlas contains all images and their two mip chains.
+//! immutable. A change to texture assignments can also invalidate sparse pages.
 use super::{Geometry, Gpu, Model, Primitive, Result, Vec3};
 #[derive(Debug, PartialEq, Eq)]
 pub struct UploadPlan {
@@ -46,6 +46,44 @@ pub(super) struct Extent {
     pub half: Vec3,
     pub morph: Vec<(Vec3, Vec3)>,
 }
+impl Extent {
+    /// All observers, including the animation scheduler, must see the same
+    /// conservative envelope. Negative weights swap the displacement extrema.
+    pub fn posed(
+        &self,
+        pose: Option<&tileink::scene3d::deform::Pose>,
+        world: glam::Mat4,
+    ) -> (Vec3, Vec3) {
+        let (mut center, mut half) = (self.center, self.half);
+        if let Some(p) = pose {
+            for (&w, &(lo, hi)) in p.weights.iter().zip(&self.morph) {
+                center += (lo + hi) * (0.5 * w);
+                half += (hi - lo) * (0.5 * w.abs());
+            }
+        }
+        let transform = |m: glam::Mat4| {
+            (
+                m.transform_point3(center),
+                glam::Mat3::from_mat4(m).abs() * half,
+            )
+        };
+        let (c, h) = transform(world);
+        let (mut min, mut max) = (c - h, c + h);
+        if let Some(p) = pose {
+            for (i, &joint) in p.joints.iter().enumerate() {
+                let bind = p
+                    .inverse_bind
+                    .get(i)
+                    .copied()
+                    .unwrap_or(glam::Mat4::IDENTITY);
+                let (c, h) = transform(joint * bind);
+                min = min.min(c - h);
+                max = max.max(c + h);
+            }
+        }
+        ((min + max) * 0.5, (max - min) * 0.5)
+    }
+}
 pub(super) fn bounds(model: &Model) -> Vec<Option<Extent>> {
     model
         .nodes
@@ -55,17 +93,29 @@ pub(super) fn bounds(model: &Model) -> Vec<Option<Extent>> {
             let mut max = -min;
             let mut morph: Vec<(Vec3, Vec3)> = vec![];
             for p in &model.primitives[node.primitives.clone()] {
+                let mut target_count = 0;
                 if let Some(targets) = p.bind.as_ref().and_then(|m| m.morph_targets()) {
                     for (i, target) in targets.chunks(p.vertices.len()).enumerate() {
                         if i == morph.len() {
-                            morph.push((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)))
+                            // Only a primitive missing this target contributes
+                            // zero. A uniform displacement translates a box.
+                            morph.push(if min.is_finite() {
+                                (Vec3::ZERO, Vec3::ZERO)
+                            } else {
+                                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY))
+                            })
                         }
+                        target_count = i + 1;
                         let (lo, hi) = &mut morph[i];
                         for d in target {
                             *lo = lo.min(d.position);
                             *hi = hi.max(d.position);
                         }
                     }
+                }
+                for (lo, hi) in &mut morph[target_count..] {
+                    *lo = lo.min(Vec3::ZERO);
+                    *hi = hi.max(Vec3::ZERO);
                 }
                 for &i in &p.indices {
                     let v = Vec3::from(p.vertices[i as usize].position);
@@ -83,7 +133,8 @@ pub(super) fn bounds(model: &Model) -> Vec<Option<Extent>> {
 }
 impl Gpu {
     pub fn refresh(&mut self, old: &Model, next: &Model) -> Result<UploadPlan> {
-        let plan = UploadPlan::between(old, next);
+        let mut plan = UploadPlan::between(old, next);
+        plan.atlas |= !self.atlas.covers(&next.materials);
         self.apply(next, &plan)?;
         Ok(plan)
     }
@@ -93,7 +144,7 @@ impl Gpu {
             model,
             &UploadPlan {
                 meshes: (self.meshes.len()..model.primitives.len()).collect(),
-                atlas: old_images != model.images.len(),
+                atlas: old_images != model.images.len() || !self.atlas.covers(&model.materials),
             },
         )
     }
@@ -113,7 +164,7 @@ impl Gpu {
             self.retire(true)?;
         }
         if plan.atlas {
-            let (atlas, receipt) = crate::asset::texture::upload(&self.ctx, &model.images)?;
+            let (atlas, receipt) = crate::asset::texture::upload(&self.ctx, model)?;
             self.pending
                 .push_back(super::Pending::upload(vec![receipt]));
             self.atlas = atlas.into();

@@ -1,6 +1,7 @@
 //! The editor owns anchors, the running Bevy World owns transient contents.
 //! Decoding runs on workers. Only the owner thread commits entities and the
-//! matching model handle, so extraction cannot observe stale mesh indices.
+//! matching segment directory, so extraction cannot observe stale mesh indices.
+mod budget;
 mod resident;
 use super::{Components, PreparedLayer, Studio};
 use crate::{asset::SharedModel, camera::Orbit};
@@ -9,6 +10,7 @@ use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
 use bevy_tileink::{RenderFrame, WindowScene};
 use bevy_transform::components::GlobalTransform;
+pub use budget::StreamBudget;
 use glam::Vec3;
 use resident::Resident;
 use std::{collections::BTreeMap, path::PathBuf, thread::JoinHandle};
@@ -54,6 +56,7 @@ pub struct StreamOrigin(pub Vec3);
 pub enum CellState {
     Loading,
     Resident,
+    WaitingForBudget,
     Failed(String),
 }
 #[derive(Component)]
@@ -68,7 +71,7 @@ struct Grid {
     catalog: Components,
     fallback: Vec3,
     base: Handle<SharedModel>,
-    combined: Option<(Handle<SharedModel>, SharedModel)>,
+    costs: BTreeMap<Entity, (PathBuf, u64)>,
     live: BTreeMap<Entity, Resident>,
     jobs: BTreeMap<Entity, Job>,
     failed: BTreeMap<Entity, PathBuf>,
@@ -80,23 +83,24 @@ pub(crate) fn install(app: &mut bevy_app::App, s: &Studio, base: Handle<SharedMo
         .and_then(|p| p.parent())
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_owned();
-    app.insert_resource(Grid {
-        root,
-        catalog: s.scene.catalog().clone(),
-        fallback: s
-            .game_camera()
-            .view(Vec3::Y)
-            .camera
-            .inverse()
-            .w_axis
-            .truncate(),
-        base,
-        combined: None,
-        live: BTreeMap::new(),
-        jobs: BTreeMap::new(),
-        failed: BTreeMap::new(),
-    })
-    .add_systems(bevy_app::PreUpdate, tick);
+    app.init_resource::<StreamBudget>()
+        .insert_resource(Grid {
+            root,
+            catalog: s.scene.catalog().clone(),
+            fallback: s
+                .game_camera()
+                .view(Vec3::Y)
+                .camera
+                .inverse()
+                .w_axis
+                .truncate(),
+            base,
+            costs: Default::default(),
+            live: BTreeMap::new(),
+            jobs: BTreeMap::new(),
+            failed: BTreeMap::new(),
+        })
+        .add_systems(bevy_app::PreUpdate, tick);
 }
 fn center(w: &mut World, fallback: Vec3) -> Vec3 {
     if let Some(origin) = w.get_resource::<StreamOrigin>() {
@@ -116,18 +120,21 @@ fn tick(w: &mut World) {
         let Some(active) = w.get_resource::<WindowScene>() else {
             return;
         };
-        if active.model != *grid.combined.as_ref().map_or(&grid.base, |pair| &pair.0) {
+        if active.model != grid.base {
             // A gameplay system replaced its model. Never publish over it.
             for (_, r) in std::mem::take(&mut grid.live) {
                 r.release(w);
             }
-            grid.combined = None;
+            if !w.resource::<RenderFrame>().segments.is_empty() {
+                grid.publish(w);
+            }
             // Detached workers only own decoded data. Drop their handles
             // and diagnostics when switching to an independent world.
             let stale: Vec<_> = grid
                 .jobs
                 .keys()
                 .chain(grid.failed.keys())
+                .chain(grid.costs.keys())
                 .copied()
                 .collect();
             for id in stale {
@@ -137,10 +144,12 @@ fn tick(w: &mut World) {
             }
             grid.jobs.clear();
             grid.failed.clear();
+            grid.costs.clear();
             return;
         }
         if grid.live.is_empty()
             && grid.failed.is_empty()
+            && grid.costs.is_empty()
             && grid.jobs.is_empty()
             && w.query::<&WorldCell>().iter(w).next().is_none()
         {
@@ -159,18 +168,47 @@ fn tick(w: &mut World) {
                 wanted.insert(id, grid.root.join(&cell.scene));
             }
         }
-        grid.poll(w, &wanted);
+        grid.costs.retain(|id, (path, _)| {
+            if wanted.get(id) == Some(path) {
+                return true;
+            }
+            if let Ok(mut e) = w.get_entity_mut(*id) {
+                e.remove::<CellState>();
+            }
+            false
+        });
+        let mut priority: Vec<_> = wanted.keys().copied().collect();
+        priority.sort_by_key(|&id| {
+            let distance = w
+                .get::<GlobalTransform>(id)
+                .map_or(f32::INFINITY, |t| t.translation().distance_squared(origin));
+            (distance.to_bits(), id)
+        });
+        grid.poll(w, &wanted, &priority);
     });
 }
 impl Grid {
     fn fail(&mut self, w: &mut World, id: Entity, path: PathBuf, error: String) {
+        self.costs.remove(&id);
         self.failed.insert(id, path);
         w.entity_mut(id).insert(CellState::Failed(error));
     }
-    fn poll(&mut self, w: &mut World, wanted: &BTreeMap<Entity, PathBuf>) {
+    fn poll(&mut self, w: &mut World, wanted: &BTreeMap<Entity, PathBuf>, priority: &[Entity]) {
+        let limit = w.resource::<StreamBudget>().limit_bytes;
+        let mut left = limit;
+        let mut blocked = std::collections::BTreeSet::new();
+        for &id in priority {
+            if let Some((_, bytes)) = self.costs.get(&id) {
+                if *bytes > left {
+                    blocked.insert(id);
+                } else {
+                    left -= *bytes;
+                }
+            }
+        }
         let mut changed = false;
         self.live.retain(|id, r| {
-            if wanted.get(id) == Some(&r.path) {
+            if !blocked.contains(id) && wanted.get(id) == Some(&r.path) {
                 return true;
             }
             changed = true;
@@ -189,14 +227,19 @@ impl Grid {
         let Some(base) = w.resource::<Assets<SharedModel>>().get(&self.base).cloned() else {
             return;
         };
-        if let Some((_, prior)) = &self.combined {
-            changed |= !std::ptr::eq(&**prior, &*base);
+        let mut used: u64 = self.live.values().map(|r| r.bytes).sum();
+        for &id in priority {
+            if blocked.contains(&id) && w.get::<CellState>(id) != Some(&CellState::WaitingForBudget)
+            {
+                w.entity_mut(id).insert(CellState::WaitingForBudget);
+            }
         }
-        let finished: Vec<_> = self
+        let mut finished: Vec<_> = self
             .jobs
             .iter()
             .filter_map(|(&id, j)| j.task.is_finished().then_some(id))
             .collect();
+        finished.sort_by_key(|id| priority.iter().position(|p| p == id));
         for id in finished {
             let job = self.jobs.remove(&id).unwrap();
             if wanted.get(&id) != Some(&job.path) {
@@ -208,23 +251,38 @@ impl Grid {
             let result = job
                 .task
                 .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("cell worker stopped")))
-                .and_then(|data| {
-                    Resident::prepare(w, id, job.path.clone(), data, &base, self.live.values())
-                });
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("cell worker stopped")));
+            let data = match result {
+                Ok(data) => data,
+                Err(e) => {
+                    self.fail(w, id, job.path, e.to_string());
+                    continue;
+                }
+            };
+            let bytes = budget::estimate(&data.loaded.model);
+            self.costs.insert(id, (job.path.clone(), bytes));
+            if bytes > limit.saturating_sub(used) || blocked.contains(&id) {
+                w.entity_mut(id).insert(CellState::WaitingForBudget);
+                continue;
+            }
+            let result =
+                Resident::prepare(w, id, job.path.clone(), data, &base, self.live.values());
             match result {
                 Ok(r) => {
+                    used += r.bytes;
                     self.live.insert(id, r);
                     changed = true;
                 }
                 Err(e) => self.fail(w, id, job.path, e.to_string()),
             }
         }
-        for (&id, path) in wanted {
+        for &id in priority {
+            let path = &wanted[&id];
             if self.jobs.len() >= 2 {
                 break;
             }
-            if self.live.contains_key(&id)
+            if blocked.contains(&id)
+                || self.live.contains_key(&id)
                 || self.jobs.contains_key(&id)
                 || self.failed.contains_key(&id)
             {
@@ -245,31 +303,15 @@ impl Grid {
             }
         }
         if changed {
-            self.publish(w, base);
+            self.publish(w);
         }
     }
-    fn publish(&mut self, w: &mut World, base: SharedModel) {
-        if self.live.is_empty() {
-            w.resource_mut::<WindowScene>().model = self.base.clone();
-            self.combined = None;
-            return;
+    fn publish(&self, w: &mut World) {
+        for (slot, r) in self.live.values().enumerate() {
+            r.select(w, slot);
         }
-        let mut model = (*base).clone();
-        let mut rejected = Vec::new();
-        for (&id, r) in &mut self.live {
-            if let Err(e) = r.append(w, &mut model) {
-                rejected.push((id, e.to_string()));
-            }
-        }
-        for (id, error) in rejected {
-            let r = self.live.remove(&id).unwrap();
-            r.release(w);
-            self.fail(w, id, r.path, error);
-        }
-        let handle = w
-            .resource_mut::<Assets<SharedModel>>()
-            .add(SharedModel::from(model));
-        w.resource_mut::<WindowScene>().model = handle.clone();
-        self.combined = Some((handle, base));
+        w.resource_mut::<RenderFrame>().segments =
+            self.live.values().map(|r| r.model.clone()).collect();
+        w.resource_mut::<StreamBudget>().used = self.live.values().map(|r| r.bytes).sum();
     }
 }

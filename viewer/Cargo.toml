@@ -22,8 +22,8 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 tileink_runtime = {path="../tileink_runtime", default-features=false}
 tileink = { path = "..", default-features = false }
-gfx_ui = { git = "https://github.com/Jianqoq/renderer.git", rev = "bd68c421982c2ac558d03c039c7492e176870f4c", default-features = false }
-gfx_ui_shadcn = { git = "https://github.com/Jianqoq/gfx_ui_shadcn.git", rev = "1bfe6736e755fb1e4f742c52564490df7170fa95", default-features = false }
+gfx_ui = { git = "https://github.com/Jianqoq/renderer.git", rev = "b19a0c3564b348c35825ebc60e63e31b2a91123d", default-features = false }
+gfx_ui_shadcn = { git = "https://github.com/Jianqoq/gfx_ui_shadcn.git", rev = "a8802e989a250de0e42f76b78d9ea322c11167fc", default-features = false }
 arboard = { version = "3", default-features = false }
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr"] }
@@ -39,7 +39,9 @@ bevy_reflect = { version = "=0.20.1", default-features = false, features = ["std
 bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "bevy_reflect"] }
 bevy_transform = { version = "=0.20.1", default-features = false, features = ["std", "bevy-support", "bevy_reflect"] }
 
-# Use the renderer revision required by the pinned shadcn revision, with one
-# Tileink device, texture and Canvas type shared across all three crates.
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_Foundation"]}
+
+# Share one local Tileink device, texture and Canvas type across all three crates.
 [patch."https://github.com/Jianqoq/tileink.git"]
 tileink = { path = ".." }

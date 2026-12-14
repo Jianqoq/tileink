@@ -125,3 +125,28 @@ fn nested_instances_update_in_place_and_refuse_reference_cycles() -> anyhow::Res
     assert_eq!(old, other.scene.snapshot());
     Ok(())
 }
+
+#[test]
+fn invalid_prefab_expansion_never_replaces_files() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Studio::blank(Components::editor());
+    for i in 1..=32 {
+        s.create(Kind::Empty, Some(i - 1))?;
+    }
+    for i in (1..=32).rev() {
+        s.selected = i;
+        s.create_prefab(&dir.path().join(format!("{i}.tkprefab")))?;
+    }
+    s.selected = 0;
+    let extra = dir.path().join("overflow.tkprefab");
+    assert!(s.create_prefab(&extra).is_err());
+    assert!(!extra.exists());
+    s.selected = 1;
+    let top = dir.path().join("1.tkprefab");
+    let original = std::fs::read(&top)?;
+    std::fs::remove_file(dir.path().join("2.tkprefab"))?;
+    s.edit(None, |s| s.scene.rename(1, "Should not be published"));
+    assert!(s.publish_prefab().is_err());
+    assert_eq!(std::fs::read(top)?, original);
+    Ok(())
+}

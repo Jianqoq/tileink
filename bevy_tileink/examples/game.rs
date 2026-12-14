@@ -60,6 +60,10 @@ fn main() -> AppExit {
         },
     );
     if smoke {
+        let mut scene = app.world_mut().resource_mut::<WindowScene>();
+        scene.settings.dlss_rr = std::env::var_os("TILEINK_REQUIRE_RR").is_some();
+        scene.settings.ray_shadows =
+            scene.settings.dlss_rr || std::env::var_os("TILEINK_REQUIRE_NRD").is_some();
         app.add_systems(Update, verify);
     }
     app.run()
@@ -67,13 +71,14 @@ fn main() -> AppExit {
 
 fn verify(
     report: Res<Presented>,
+    support: Res<bevy_tileink::ReconstructionSupport>,
     mut windows: Query<&mut Window>,
     mut exit: MessageWriter<AppExit>,
-    mut tries: Local<u32>,
-    mut phase: Local<u8>,
+    mut progress: Local<(u32, u8)>,
     mut assets: ResMut<Assets<SharedModel>>,
     scene: Res<WindowScene>,
 ) {
+    let (tries, phase) = &mut *progress;
     *tries += 1;
     let mut window = windows.single_mut().unwrap();
     match *phase {
@@ -96,6 +101,14 @@ fn verify(
         _ => {}
     }
     if report.frames >= 10 && report.size == [640, 400] && *phase == 4 {
+        // Validate the actual presentation device, which can enable fewer
+        // optional features than an off-screen device on the same adapter.
+        if std::env::var_os("TILEINK_REQUIRE_NRD").is_some() {
+            assert!(support.nrd, "NRD unavailable on presentation queue");
+        }
+        if std::env::var_os("TILEINK_REQUIRE_RR").is_some() {
+            assert!(support.dlss_rr, "NGX unavailable on presentation queue");
+        }
         println!(
             "Presented {} frames after resize · {}",
             report.frames, report.stats

@@ -3,26 +3,11 @@ use anyhow::Result;
 use gfx_ui::var::State;
 
 use tileink::scene3d::DebugView;
-use tileink_runtime::studio::Studio;
 
+mod lighting;
+mod rays;
+mod sampling;
 impl Panel {
-    fn bake(&self) -> Result<()> {
-        let Some(tx) = self.sender.get().cloned() else {
-            return Ok(());
-        };
-        if self.baking.get() {
-            return Ok(());
-        }
-        let job = self.studio.borrow_mut().prepare_bake();
-        std::thread::Builder::new()
-            .name("irradiance".into())
-            .spawn(move || {
-                let result = job.integrate(4).map_err(|e| e.to_string());
-                let _ = tx.send(crate::panel::Message::Baked(result));
-            })?;
-        self.baking.set(true);
-        self.inspect()
-    }
     // Drag-start selection and drag-end commit can arrive in the same input
     // batch. Rebuild once, after both, or a transient select loses its queued options.
     pub fn inspect(&self) -> Result<()> {
@@ -38,6 +23,9 @@ impl Panel {
         self.draw_inspector()
     }
     pub(super) fn draw_inspector(&self) -> Result<()> {
+        self.hosted().draw_inspector_here()
+    }
+    fn draw_inspector_here(&self) -> Result<()> {
         if (self.tab.get() != 3 || self.component.get() != Some(tileink_runtime::timeline::path()))
             && self.timeline.get().preview.is_some()
         {
@@ -109,20 +97,24 @@ impl Panel {
                 self.slider("Roughness", mat.roughness, [0., 1.], move |s, v| {
                     s.model.materials[mid].roughness = v
                 })?;
+                if let Err(e) = s.prewarm_graph() {
+                    self.status.set(format!("Material warmup · {e}"));
+                }
                 self.shader_controls(mid, mat.shader.as_deref())?;
             }
             1 => self.transform_fields(&s)?,
             3 => self.component_fields(&s)?,
             _ => {
+                self.render_navigation()?;
+                match self.render_page.get() {
+                    1 => return self.light_fields(&s),
+                    2 => return self.shadow_fields(cfg),
+                    3 => return self.ocean_fields(cfg),
+                    4 => return self.sampling_details(&s),
+                    5 => return self.ray_fields(&s),
+                    _ => {}
+                }
                 self.section("Viewport")?;
-                self.button(side, format!("AA   {}", cfg.filter.label()), true, |p| {
-                    p.edit(Studio::next_filter);
-                    p.view_bars()?;
-                    p.inspect()
-                })?;
-                self.slider("Resolution", cfg.scale, [0.5, 1.5], |s, v| {
-                    s.settings.scale = v
-                })?;
                 let game = self.game_effects.get();
                 self.action_row(move |p, row| {
                     for (label, dst) in [("Scene effects", false), ("Game effects", true)] {
@@ -133,6 +125,8 @@ impl Panel {
                     }
                     Ok(())
                 })?;
+                self.sampling_fields(if game { s.game_settings() } else { cfg }, game)?;
+                self.section("Post effects")?;
                 use tileink::scene3d::pbr::Effects;
                 let effects = if game {
                     s.game_view.effects
@@ -156,105 +150,10 @@ impl Panel {
                 field("Focus depth", [0.01, 20.], |e| &mut e.focus)?;
                 field("Motion blur", [0., 1.], |e| &mut e.shutter)?;
                 field("Fog density", [0., 1.], |e| &mut e.fog)?;
-                self.group("Lighting")?;
-                self.flag(
-                    "Local shadows".into(),
-                    cfg.shadows && cfg.local_shadows,
-                    |p, enabled| {
-                        p.edit(|s| {
-                            s.settings.local_shadows = enabled;
-                            if enabled {
-                                s.settings.shadows = true;
-                            }
-                        });
-                        p.inspect()
-                    },
-                )?;
-                let baked = s.baked().is_some();
-                self.action_row(move |p, line| {
-                    p.button(
-                        line,
-                        if p.baking.get() {
-                            "Baking…"
-                        } else if baked {
-                            "Rebake lighting"
-                        } else {
-                            "Bake lighting"
-                        },
-                        true,
-                        Self::bake,
-                    )?;
-                    if baked {
-                        p.button(line, "Clear bake", false, |p| {
-                            p.studio.borrow_mut().clear_bake();
-                            p.update_title();
-                            p.navigate(|_| {});
-                            p.inspect()
-                        })?;
-                    }
-                    Ok(())
-                })?;
-                if baked {
-                    self.slider("Baked diffuse", cfg.baked_diffuse, [0., 1.], |s, v| {
-                        s.settings.baked_diffuse = v
-                    })?;
-                    self.slider("Probe specular", cfg.probe_reflections, [0., 1.], |s, v| {
-                        s.settings.probe_reflections = v
-                    })?;
-                }
-                self.slider(
-                    "Light direction",
-                    cfg.direction,
-                    [-std::f32::consts::PI, std::f32::consts::PI],
-                    |s, v| s.settings.direction = v,
-                )?;
-                self.slider("Light intensity", cfg.intensity, [0., 12.], |s, v| {
-                    s.settings.intensity = v
-                })?;
-                self.slider("Environment", cfg.environment, [0., 3.], |s, v| {
-                    s.settings.environment = v
-                })?;
-                self.slider("Fill and rim", cfg.fill, [0., 8.], |s, v| {
-                    s.settings.fill = v
-                })?;
-                if s.environment_map.is_some() {
-                    self.button(side, "Reset HDR environment", false, |p| {
-                        p.edit(|s| s.set_environment(None));
-                        p.inspect()
-                    })?;
-                }
-                self.slider("Exposure", cfg.exposure, [0.01, 3.], |s, v| {
-                    s.settings.exposure = v
-                })?;
-                self.section("Geometry and shadows")?;
+                self.section("Geometry")?;
                 self.slider("LOD error (px)", cfg.lod, [0., 20.], |s, v| {
                     s.settings.lod = v
                 })?;
-                self.button(
-                    side,
-                    if cfg.shadows {
-                        if cfg.cascades {
-                            "Shadows   4 cascades"
-                        } else {
-                            "Shadows   On"
-                        }
-                    } else {
-                        "Shadows   Off"
-                    },
-                    cfg.shadows,
-                    |p| {
-                        p.edit(|s| {
-                            let cfg = &mut s.settings;
-                            (cfg.shadows, cfg.cascades) = match (cfg.shadows, cfg.cascades) {
-                                (true, false) => (true, true),
-                                (true, true) => (false, false),
-                                _ => (true, false),
-                            };
-                            cfg.local_shadows &= cfg.shadows;
-                        });
-                        p.inspect()
-                    },
-                )?;
                 self.slider("Contact radius", cfg.contact, [0., 0.25], |s, v| {
                     s.settings.contact = v
                 })?;
@@ -268,7 +167,7 @@ impl Panel {
                             Normals => Roughness,
                             Roughness => Metallic,
                             Metallic => Depth,
-                            Depth => Lit,
+                            Depth | Irradiance => Lit,
                         }
                     });
                     p.inspect()

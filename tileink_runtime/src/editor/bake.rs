@@ -1,22 +1,24 @@
-//! Single-bounce irradiance and local reflection captures. Jobs hold a shared
-//! immutable model and extracted data. No worker accesses ECS or the GPU.
-mod bvh;
+//! A bake owns a snapshot and uses a private native queue on its worker.
+//! Static and interactive probes use the same GPU visibility and radiance
+//! kernels. No window, ECS reference or device handle crosses threads.
+mod geometry;
 use super::Studio;
 use anyhow::{Result, ensure};
 use bevy_tileink::{Instance, RenderFrame, asset::SharedModel, settings::Baked};
-use bvh::{Bvh, Triangle};
-use glam::{Vec3, Vec4};
+use glam::Vec3;
 use std::sync::Arc;
-use tileink::scene3d::pbr::{Light, PROBE_TEXELS, Workflow};
-const AXES: [Vec3; 6] = [
-    Vec3::X,
-    Vec3::NEG_X,
-    Vec3::Y,
-    Vec3::NEG_Y,
-    Vec3::Z,
-    Vec3::NEG_Z,
-];
+use tileink::scene3d::pbr::{Light, trace};
+use tileink::{NativeBackend, NativeContext, NativeContextOptions};
 pub struct Bake {
+    backend: NativeBackend,
+    view: tileink::scene3d::View,
+    sky: Vec3,
+    panorama: Option<tileink::scene3d::pbr::EnvironmentMap>,
+    atmosphere: Option<(tileink::scene3d::pbr::Atmosphere, Vec3)>,
+    ocean: tileink::scene3d::pbr::Ocean,
+    segments: Arc<[SharedModel]>,
+    poses: std::collections::HashMap<u32, tileink::scene3d::deform::Pose>,
+    color_set: usize,
     model: SharedModel,
     instances: Vec<Instance>,
     lights: Vec<Light>,
@@ -45,10 +47,12 @@ impl Studio {
         self.update_bounds(&self.world());
         let frame = self.scene.world().resource::<RenderFrame>();
         let cfg = self.settings;
-        let mut lights = vec![Light::Directional {
-            toward: Vec3::new(cfg.direction.sin(), 0.88, cfg.direction.cos()).normalize(),
-            irradiance: Vec3::splat(cfg.intensity),
-        }];
+        let toward = cfg.sunlight();
+        let mut irradiance = Vec3::splat(cfg.intensity);
+        if (cfg.sky || cfg.ocean.enabled) && self.environment_map.is_none() {
+            irradiance = cfg.atmosphere.sunlight(toward.y, irradiance);
+        }
+        let mut lights = vec![Light::Directional { toward, irradiance }];
         let bounds = self
             .gpu
             .as_ref()
@@ -56,6 +60,30 @@ impl Studio {
             .unwrap_or(self.bounds);
         lights.extend(cfg.additional_lights(bounds, &self.lights, &frame.lights));
         Bake {
+            view: self.camera.view(toward),
+            sky: Vec3::splat(cfg.environment),
+            panorama: self.environment_map.as_deref().cloned(),
+            atmosphere: ((cfg.sky || cfg.ocean.enabled) && self.environment_map.is_none())
+                .then_some((cfg.atmosphere, Vec3::splat(cfg.intensity))),
+            ocean: tileink::scene3d::pbr::Ocean {
+                time: cfg.ocean.time + frame.elapsed,
+                ..cfg.ocean
+            },
+            segments: frame.segments.clone(),
+            poses: frame.poses.clone(),
+            color_set: self.color_set,
+            backend: self.gpu.as_ref().map_or_else(
+                || {
+                    if cfg!(feature = "dx12") {
+                        NativeBackend::Dx12
+                    } else if cfg!(feature = "vulkan") {
+                        NativeBackend::Vulkan
+                    } else {
+                        NativeBackend::Metal
+                    }
+                },
+                |g| g.ctx.backend(),
+            ),
             model: self.model.clone(),
             instances: frame.instances.clone(),
             lights,
@@ -69,6 +97,10 @@ impl Studio {
                 && std::ptr::eq(&*capture.model, &*self.model),
             "scene changed while baking"
         );
+        ensure!(
+            self.model.materials.len() <= capture.field.view(self.settings).material_capacity(),
+            "baked probes exceed material table capacity"
+        );
         self.edit(None, |s| {
             s.scene.app.world_mut().resource_mut::<RenderFrame>().baked = Some(capture.field)
         });
@@ -77,182 +109,140 @@ impl Studio {
     }
 }
 impl Bake {
-    fn geometry(&self) -> Result<Bvh> {
-        let mut triangles = Vec::new();
-        for instance in self.instances.iter().filter(|i| i.visible) {
-            for primitive in
-                &self.model.primitives[self.model.nodes[instance.source].primitives.clone()]
-            {
-                let mat = &self.model.materials[instance
-                    .material
-                    .unwrap_or_else(|| primitive.selected(self.variant))];
-                if mat.blend
-                    || mat.transmission > 0.
-                    || mat.cutoff.is_some_and(|v| mat.color[3] < v)
-                {
-                    continue;
-                }
-                let color = Vec4::from_array(mat.color).truncate();
-                let emission = if mat.workflow == Workflow::Unlit {
-                    color
-                } else {
-                    Vec3::from(mat.emissive) * mat.emissive_strength
-                };
-                let diffuse = if mat.workflow == Workflow::Unlit {
-                    Vec3::ZERO
-                } else {
-                    color * (1. - mat.metallic) / std::f32::consts::PI
-                };
-                ensure!(
-                    triangles.len() + primitive.indices.len() / 3 <= 4_000_000,
-                    "simplify the bake geometry or split the scene"
-                );
-                for face in primitive.indices.as_chunks::<3>().0 {
-                    let at = |k: usize| {
-                        instance
-                            .world
-                            .transform_point3(primitive.vertices[face[k] as usize].position.into())
-                    };
-                    let p = at(0);
-                    let u = at(1) - p;
-                    let v = at(2) - p;
-                    if let Some(normal) = u.cross(v).try_normalize() {
-                        triangles.push(Triangle {
-                            p,
-                            u,
-                            v,
-                            normal,
-                            diffuse,
-                            emission,
-                        });
-                    }
-                }
-            }
-        }
-        ensure!(!triangles.is_empty(), "no visible static surfaces to bake");
-        Ok(Bvh::build(triangles))
-    }
+    /// Four GPU bounces. Creating the private device on this thread keeps
+    /// kernel compilation, queue retirement and readback off the UI thread.
     pub fn integrate(self, side: u32) -> Result<Capture> {
         ensure!((2..=8).contains(&side), "choose 2 to 8 probes per axis");
-        let bvh = self.geometry()?;
-        let (lo, hi) = bvh.bounds();
-        let span = (hi - lo).max_element().max(0.001);
-        let min = lo - Vec3::splat(span * 0.1);
-        let max = hi + Vec3::splat(span * 0.1);
-        let rays = rays();
-        let mut texels = Vec::with_capacity(PROBE_TEXELS * side.pow(3) as usize);
-        for z in 0..side {
-            for y in 0..side {
-                for x in 0..side {
-                    let p = min
-                        + (max - min) * Vec3::new(x as f32, y as f32, z as f32) / (side - 1) as f32;
-                    let mut incident = [Vec4::ZERO; 6];
-                    let mut weights = [0.; 6];
-                    for &(d, area) in &rays {
-                        let ray = if let Some((surface, t)) = bvh.trace(p, d, f32::INFINITY, false)
-                        {
-                            let n = if surface.normal.dot(d) > 0. {
-                                -surface.normal
-                            } else {
-                                surface.normal
-                            };
-                            let origin = p + d * t + n * (span * 0.00001);
-                            let mut radiance = surface.emission;
-                            for &light in &self.lights {
-                                if let Some((l, range, power)) = sample(light, origin) {
-                                    let cosine = l.dot(n);
-                                    if cosine > 0. && bvh.trace(origin, l, range, true).is_none() {
-                                        radiance += surface.diffuse * power * cosine;
-                                    }
-                                }
-                            }
-                            radiance.clamp(Vec3::ZERO, Vec3::splat(65504.)).extend(1.)
-                        } else {
-                            Vec4::ZERO
-                        };
-                        texels.push(ray.to_array());
-                        for (i, axis) in AXES.iter().enumerate() {
-                            let w = area * axis.dot(d).max(0.);
-                            incident[i] += w * ray;
-                            weights[i] += w;
-                        }
-                    }
-                    for (c, w) in incident.into_iter().zip(weights) {
-                        texels.push(
-                            (c / w)
-                                .clamp(Vec4::ZERO, Vec4::new(65504., 65504., 65504., 1.))
-                                .to_array(),
-                        );
-                    }
-                }
-            }
-        }
-        let field = Arc::new(Baked {
-            min: min.to_array(),
-            max: max.to_array(),
-            side,
-            texels,
-        });
+        let ctx = self.device()?;
+        let result = self.integrate_on(&ctx, side, 4)?;
+        ctx.check_validation().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(result)
+    }
+    /// Headless hosts can reuse a long-lived device and set their own
+    /// quality budget without a renderer, window or render loop.
+    pub fn integrate_on(self, ctx: &NativeContext, side: u32, bounces: u32) -> Result<Capture> {
         ensure!(
-            field.view(Default::default()).valid(),
-            "invalid probe radiance"
+            (2..=8).contains(&side) && (1..=16).contains(&bounces),
+            "invalid probe or bounce count"
         );
+        let field = self.with_geometry(ctx, false, |scene| {
+            let (lo, hi) = scene
+                .bounds()
+                .ok_or_else(|| anyhow::anyhow!("no visible static surfaces to bake"))?;
+            let pad = Vec3::splat((hi - lo).max_element().max(0.001) * 0.1);
+            let (min, max) = (lo - pad, hi + pad);
+            let texels = scene
+                .bake(ctx, &self.lights, min, max, side, bounces)
+                .map_err(|e| anyhow::anyhow!("GPU bake failed: {e}"))?;
+            Ok(Arc::new(Baked {
+                min: min.to_array(),
+                max: max.to_array(),
+                side,
+                texels,
+            }))
+        })?;
         Ok(Capture {
             field,
             revision: self.revision,
             model: self.model,
         })
     }
-}
-fn rays() -> Vec<(Vec3, f32)> {
-    let mut result = Vec::with_capacity(384);
-    for axis in AXES {
-        let up = if axis.y != 0. { Vec3::Z } else { Vec3::Y };
-        for y in 0..8 {
-            for x in 0..8 {
-                let ray =
-                    axis + axis.cross(up) * ((x as f32 - 3.5) / 4.) - up * ((y as f32 - 3.5) / 4.);
-                let len = ray.length();
-                result.push((ray / len, len.powi(-3)));
-            }
-        }
+    fn device(&self) -> Result<NativeContext> {
+        let options = NativeContextOptions {
+            physical_adapter: std::env::var("TILEINK_NATIVE_GPU").ok(),
+            validation: std::env::var_os("TILEINK_TEST_VALIDATION").is_some(),
+        };
+        NativeContext::new(self.backend, &options)
+            .map_err(|e| anyhow::anyhow!("{} bake unavailable: {e}", self.backend))
     }
-    result
-}
-fn sample(light: Light, p: Vec3) -> Option<(Vec3, f32, Vec3)> {
-    match light {
-        Light::Directional { toward, irradiance } => {
-            Some((toward.try_normalize()?, f32::INFINITY, irradiance))
+    /// Trace the frozen scene from the editor camera, independently
+    /// of the window and its interactive GPU history. Return linear RGBA.
+    pub fn trace_on(
+        &self,
+        ctx: &NativeContext,
+        size: [u32; 2],
+        samples: u32,
+        bounces: u32,
+    ) -> Result<Vec<[f32; 4]>> {
+        ensure!(
+            !size.contains(&0) && (1..=65536).contains(&samples) && (1..=64).contains(&bounces),
+            "invalid path settings"
+        );
+        // Keep the base level and both mip tails within the device atlas.
+        let limit = ctx.capabilities().max_texture_dimension.min(16384);
+        let mut edge = 4096;
+        while self
+            .images()
+            .map(|img| {
+                let [w, h] = img.size();
+                u64::from(w.min(edge)) * u64::from(h.min(edge))
+            })
+            .sum::<u64>()
+            * 2
+            + 65536
+            > u64::from(limit).pow(2)
+        {
+            ensure!(edge > 1, "too many textures for the offline atlas");
+            edge /= 2;
         }
-        Light::Point {
-            position,
-            intensity,
-            range,
-        }
-        | Light::Spot {
-            position,
-            intensity,
-            range,
-            ..
-        } => {
-            let delta = position - p;
-            let dist = delta.length();
-            if dist >= range || dist <= 1e-6 {
-                return None;
-            }
-            let l = delta / dist;
-            let mut power =
-                intensity * (1. - (dist / range).powi(4)).max(0.).powi(2) / dist.powi(2);
-            if let Light::Spot {
-                axis, inner, outer, ..
-            } = light
-            {
-                let t = ((-l.dot(axis.try_normalize()?) - outer.cos())
-                    / (inner.cos() - outer.cos()))
-                .clamp(0., 1.);
-                power *= t * t;
-            }
-            Some((l, dist, power))
-        }
+        let images = self
+            .images()
+            .map(|img| {
+                let mut level = 0;
+                while level + 1 < img.level_count()
+                    && img.size().into_iter().max().unwrap_or(0) >> level > edge
+                {
+                    level += 1;
+                }
+                let pixels = img.rgba8(level)?;
+                Ok(if pixels.width().max(pixels.height()) <= edge {
+                    pixels
+                } else {
+                    image::imageops::resize(
+                        &pixels,
+                        pixels.width().min(edge),
+                        pixels.height().min(edge),
+                        image::imageops::FilterType::Triangle,
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (atlas, upload) = tileink::scene3d::pbr::Atlas::upload(
+            ctx,
+            images
+                .iter()
+                .map(|i| ([i.width(), i.height()], i.as_raw().as_slice())),
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        upload.wait().map_err(|e| anyhow::anyhow!("{e}"))?;
+        drop(images);
+        self.with_geometry(ctx, true, |scene| {
+            scene
+                .path_trace_world(
+                    ctx,
+                    &self.lights,
+                    trace::PathOptions {
+                        size,
+                        view: self.view,
+                        sky: self.sky,
+                        samples,
+                        bounces,
+                        ..Default::default()
+                    },
+                    Some(&atlas),
+                    trace::PathWorld {
+                        panorama: self.panorama.as_ref(),
+                        atmosphere: self.atmosphere,
+                        ocean: self.ocean,
+                    },
+                )
+                .map_err(|e| anyhow::anyhow!("camera path tracing failed: {e}"))
+        })
+    }
+    pub fn trace(&self, size: [u32; 2], samples: u32, bounces: u32) -> Result<Vec<[f32; 4]>> {
+        let ctx = self.device()?;
+        let image = self.trace_on(&ctx, size, samples, bounces)?;
+        ctx.check_validation().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(image)
     }
 }

@@ -20,6 +20,30 @@ fn axis(j: usize) -> Color {
 fn line(c: &mut Canvas, a: Vec2, b: Vec2, w: f32, color: Color) {
     c.push_polyline(&[point(a), point(b)], w, SdfLineCap::Round, color);
 }
+pub fn brush(c: &mut Canvas, s: &Studio, size: Vec2, land: &crate::terrain::Tools) {
+    let Some(t) = s.terrain(s.selected) else {
+        return;
+    };
+    let m = s.scene.global(s.selected);
+    let p = Projection::new(s, size);
+    let project = |at: Vec2| p.project(m.transform_point3(Vec3::new(at.x, t.elevation(at)?, at.y)));
+    let stroke = land.stroke.borrow();
+    let Some(&center) = stroke.last() else { return };
+    let ink = Color::from_rgba8(167, 255, 243, 223);
+    for pair in stroke.windows(2) {
+        if let (Some(a), Some(b)) = (project(pair[0]), project(pair[1])) {
+            line(c, a, b, 2., ink);
+        }
+    }
+    let edge = |i: f32| {
+        project(center + Vec2::from_angle(i * std::f32::consts::TAU / 48.) * land.radius.get())
+    };
+    for k in 0..48 {
+        if let (Some(a), Some(b)) = (edge(k as f32), edge(k as f32 + 1.)) {
+            line(c, a, b, 1.5, ink);
+        }
+    }
+}
 pub fn backdrop(c: &mut Canvas, s: &Studio, size: Vec2, grid: bool) {
     tileink_runtime::backdrop(c, size.x.into(), size.y.into());
     if !grid {

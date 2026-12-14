@@ -24,6 +24,7 @@ pub use layer::PreparedLayer;
 mod scene;
 mod shader_serde;
 mod spatial;
+mod terrain;
 use crate::studio::{Settings, Studio};
 pub use project::Loaded;
 use scene::Node;
@@ -98,6 +99,7 @@ pub(crate) enum Origin {
     Runtime,
 }
 struct Entry {
+    terrains: terrain::Terrains,
     mounts: usize,
     detached: Vec<assets::Detached>,
     revision: u64,
@@ -149,6 +151,7 @@ impl Studio {
         self.game_view = state.game_view.unwrap_or(crate::views::GameView {
             scale: self.settings.scale,
             filter: self.settings.filter,
+            sampling: self.settings.sampling,
             effects: self.settings.effects,
             camera: None,
         });
@@ -165,6 +168,7 @@ impl Studio {
     }
     fn entry(&self) -> Entry {
         Entry {
+            terrains: self.terrain_history(),
             mounts: self.imports.len(),
             detached: vec![],
             revision: self.history.revision,
@@ -184,6 +188,25 @@ impl Studio {
         let old = (!merge).then(|| self.entry());
         self.record(old, field);
         apply(self);
+        // Discrete commands and undo/redo must start on the same sample,
+        // including headless edits. A continuous field drag can reproject
+        // earlier samples unless it replaces a fragment program.
+        if field.is_none()
+            || self.history.undo.back().is_some_and(|entry| {
+                entry
+                    .state
+                    .materials
+                    .iter()
+                    .zip(&self.model.materials)
+                    .any(|(old, new)| !match (&old.shader, &new.shader) {
+                        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    })
+            })
+        {
+            self.reset_history();
+        }
     }
     fn record(&mut self, old: Option<Entry>, field: Option<&'static str>) {
         if let Some(entry) = old {
@@ -200,6 +223,9 @@ impl Studio {
         self.history.last = field.map(|key| (key, self.selected, Instant::now()));
     }
     fn recover(&mut self, entry: Entry) {
+        for (i, t) in entry.terrains {
+            self.restore_terrain(i, t);
+        }
         self.restore(entry.state);
         self.environment_map = entry.environment;
         self.history.revision = entry.revision;

@@ -78,10 +78,53 @@ impl Pending {
         Ok(self.frame)
     }
 }
-impl Gpu {
-    pub fn profile(&self) -> Option<&FrameProfile> {
-        self.profile.as_ref()
+/// Completed receipts can arrive several at a time. Retain one bounded
+/// observation window per camera so readers can consume every completion.
+#[derive(Default)]
+pub(super) struct Completed(VecDeque<FrameProfile>);
+impl Completed {
+    pub(super) fn push(&mut self, frame: FrameProfile) {
+        if self.0.len() == 120 {
+            self.0.pop_front();
+        }
+        self.0.push_back(frame);
     }
+    fn frames(&self) -> &VecDeque<FrameProfile> {
+        &self.0
+    }
+}
+impl Gpu {
+    pub fn profiles(&self) -> &VecDeque<FrameProfile> {
+        self.completed.frames()
+    }
+}
+
+#[test]
+fn every_retired_frame_reaches_the_profiler_in_queue_order() {
+    let mut completed = Completed::default();
+    for n in 0..125 {
+        completed.push(FrameProfile {
+            start: Instant::now(),
+            cpu: Duration::ZERO,
+            passes: vec![],
+            size: [n, 1],
+            scene: SceneStats::default(),
+            attachment_bytes: 0,
+            meshes: 0,
+            images: 0,
+            materials: 0,
+            instances: 0,
+            poses: 0,
+        });
+    }
+    assert_eq!(
+        completed
+            .frames()
+            .iter()
+            .map(|f| f.size[0])
+            .collect::<Vec<_>>(),
+        (5..125).collect::<Vec<_>>()
+    );
 }
 
 #[test]

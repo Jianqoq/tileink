@@ -5,6 +5,37 @@ use bevy_mesh::{Mesh as BevyMesh, VertexAttributeValues as V};
 use std::{collections::HashMap, rc::Weak};
 use tileink::scene3d::deform::{Deformer, Influence, MorphDelta, Pose, Stream};
 
+/// Freeze the same vertex streams as a live draw for a one-shot bake.
+/// A GPU readback is needed only for posed meshes because the CPU builds
+/// the immutable triangle hierarchy before GPU traversal.
+pub fn snapshot_mesh(
+    ctx: &NativeContext,
+    p: &Primitive,
+    pose: Option<&Pose>,
+    set: usize,
+    shaded: bool,
+) -> Result<pbr::trace::Mesh> {
+    let mut vertices = std::borrow::Cow::Borrowed(p.vertices.as_slice());
+    let mut attrs = std::borrow::Cow::Borrowed(p.attributes.as_slice());
+    if let Some(colors) = set.checked_sub(1).and_then(|i| p.colors.get(i)) {
+        for (a, &c) in attrs.to_mut().iter_mut().zip(colors) {
+            a.color = c;
+        }
+    }
+    if let Some(pose) = pose
+        && let Some(deformer) = upload(ctx, p, &attrs)?
+    {
+        let stream = deformer.stream()?;
+        deformer.evaluate(pose, &stream)?.wait()?;
+        stream.snapshot(vertices.to_mut(), attrs.to_mut())?;
+    }
+    if shaded {
+        pbr::trace::Mesh::build_with_attributes(&vertices, &p.indices, &attrs)
+    } else {
+        pbr::trace::Mesh::build(&vertices, &p.indices)
+    }
+}
+
 pub(super) fn upload(
     ctx: &NativeContext,
     p: &Primitive,
@@ -80,14 +111,20 @@ fn rejected_pose_preserves_the_last_published_stream()
     let mut icon = main.fork_view();
     icon.sync_view(&main);
     let mut work = Vec::new();
-    main.streams
-        .borrow_mut()
-        .prepare(&frame, &model, &main.meshes, &mut work, None)?;
+    main.streams.borrow_mut().prepare(
+        &frame,
+        &model,
+        &main.meshes,
+        &main.residency,
+        &mut work,
+        None,
+    )?;
     let key = u64::from(frame.instances[0].motion_key) << 32;
     icon.streams.borrow_mut().prepare(
         &RenderFrame::default(),
         &model,
         &icon.meshes,
+        &icon.residency,
         &mut work,
         None,
     )?;
@@ -100,16 +137,37 @@ fn rejected_pose_preserves_the_last_published_stream()
     let mut work = Vec::new();
     let key = frame.instances[0].motion_key;
     let id = u64::from(key) << 32;
-    streams.prepare(&frame, &model, &meshes, &mut work, None)?;
+    streams.prepare(
+        &frame,
+        &model,
+        &meshes,
+        &Residency::default(),
+        &mut work,
+        None,
+    )?;
     let prior = streams.get(id).unwrap().clone();
     frame.poses.get_mut(&key).unwrap().weights[0] = f32::NAN;
     assert!(
         streams
-            .prepare(&frame, &model, &meshes, &mut work, None)
+            .prepare(
+                &frame,
+                &model,
+                &meshes,
+                &Residency::default(),
+                &mut work,
+                None
+            )
             .is_err()
     );
     frame.poses.get_mut(&key).unwrap().weights[0] = 0.5;
-    streams.prepare(&frame, &model, &meshes, &mut work, None)?;
+    streams.prepare(
+        &frame,
+        &model,
+        &meshes,
+        &Residency::default(),
+        &mut work,
+        None,
+    )?;
     for receipt in work {
         receipt.wait()?;
     }
@@ -124,13 +182,13 @@ pub(super) struct Sampling<'a> {
     pub bounds: &'a [Option<update::Extent>],
 }
 impl Sampling<'_> {
-    fn interval(&self, instance: &crate::Instance) -> u64 {
+    fn interval(&self, instance: &crate::Instance, pose: &Pose) -> u64 {
         let Some(Some(b)) = self.bounds.get(instance.source) else {
             return 1;
         };
-        let m = self.view.camera * instance.world;
-        let distance = -m.transform_point3(b.center).z;
-        let radius = (glam::Mat3::from_mat4(m).abs() * b.half).length();
+        let (center, half) = b.posed(Some(pose), instance.world);
+        let distance = -self.view.camera.transform_point3(center).z;
+        let radius = half.length();
         if distance <= radius + self.view.near || radius <= 0. {
             return 1;
         }
@@ -168,6 +226,7 @@ impl Streams {
         frame: &RenderFrame,
         model: &Model,
         meshes: &[Rc<Geometry>],
+        pages: &Residency,
         pending: &mut Vec<NativeSubmission>,
         sampling: Option<Sampling<'_>>,
     ) -> Result<()> {
@@ -179,12 +238,20 @@ impl Streams {
             let Some(pose) = frame.poses.get(&obj.motion_key) else {
                 continue;
             };
-            let Some(node) = model.nodes.get(obj.source) else {
+            let src = pages.source(obj.segment, model, meshes)?;
+            let Some(node) = src.model.nodes.get(obj.source) else {
                 continue;
             };
-            let interval = sampling.as_ref().map_or(1, |s| s.interval(obj));
+            let interval = sampling.as_ref().map_or(1, |s| {
+                Sampling {
+                    view: s.view,
+                    height: s.height,
+                    bounds: pages.bounds(obj.segment, s.bounds),
+                }
+                .interval(obj, pose)
+            });
             for j in node.primitives.clone() {
-                let geo = &meshes[j];
+                let geo = &src.meshes[j];
                 let Some(deformer) = &geo.deformer else {
                     continue;
                 };
@@ -284,25 +351,34 @@ fn animation_lod_only_skips_small_projected_poses() {
     let data = [Some(update::Extent {
         center: Vec3::ZERO,
         half: Vec3::splat(0.5),
-        morph: vec![],
+        morph: vec![(-Vec3::splat(8.), Vec3::splat(8.))],
     })];
     let sampling = Sampling {
         view: tileink::scene3d::View::default(),
         height: 720,
         bounds: &data,
     };
-    let rate = |distance| {
-        sampling.interval(&crate::Instance {
-            world: glam::Mat4::from_translation(-Vec3::Z * distance),
-            source: 0,
-            motion_key: 1,
-            id: 1,
-            material: None,
-            visible: true,
-        })
+    let rate = |distance, weight| {
+        sampling.interval(
+            &crate::Instance {
+                segment: None,
+                world: glam::Mat4::from_translation(-Vec3::Z * distance),
+                source: 0,
+                motion_key: 1,
+                id: 1,
+                material: None,
+                visible: true,
+            },
+            &Pose {
+                weights: vec![weight],
+                ..Default::default()
+            },
+        )
     };
-    assert_eq!(rate(0.), 1);
-    assert_eq!(rate(40.), 2);
-    assert_eq!(rate(200.), 4);
-    assert_eq!(rate(-4.), 1);
+    assert_eq!(rate(0., 0.), 1);
+    assert_eq!(rate(40., 0.), 2);
+    assert_eq!(rate(200., 0.), 4);
+    assert_eq!(rate(-4., 0.), 1);
+    assert_eq!(rate(200., -1.), 1);
+    assert_eq!(rate(200., 1.), 1);
 }

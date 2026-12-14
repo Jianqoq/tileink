@@ -4,7 +4,7 @@ use crate::{
     editor::{History, Origin, Scene},
     gpu::Gpu,
 };
-pub use bevy_tileink::{Filter, Settings};
+pub use bevy_tileink::{Filter, RayPreset, ReconstructionSupport, Settings};
 use glam::{Mat4, Vec3};
 use tileink::scene3d::Msaa;
 use tileink::{NativeContext, NativeError, NativeTexture};
@@ -32,6 +32,8 @@ pub struct Studio {
     pub(crate) bounds_world: Vec<Mat4>,
     floor: f32,
     pub(crate) gpu: Option<Gpu>,
+    /// Interactive hosts must wake the viewport after compilation completes.
+    pub progressive_materials: bool,
     pub(crate) prefabs: Vec<crate::editor::Link>,
     pub(crate) imports: Vec<crate::editor::Mount>,
 }
@@ -51,11 +53,21 @@ impl Default for Studio {
     }
 }
 impl Studio {
+    pub fn reconstruction_support(&self) -> Option<ReconstructionSupport> {
+        self.gpu
+            .as_ref()
+            .map(|g| ReconstructionSupport::query(&g.ctx))
+    }
+    pub fn supports_ray_queries(&self) -> Option<bool> {
+        self.gpu.as_ref().map(|g| g.ctx.supports_ray_queries())
+    }
     pub fn next_filter(&mut self) {
         self.settings.filter = self.successor(self.settings.filter);
     }
     pub fn successor(&self, current: Filter) -> Filter {
-        let start = Filter::ALL.iter().position(|&m| m == current).unwrap();
+        let Some(start) = Filter::ALL.iter().position(|&m| m == current) else {
+            return Filter::Taa;
+        };
         Filter::ALL
             .iter()
             .copied()
@@ -144,6 +156,7 @@ impl Studio {
             bounds_world: Vec::new(),
             floor: 0.,
             gpu: None,
+            progressive_materials: false,
             prefabs: vec![],
             imports: Vec::new(),
         }
@@ -233,6 +246,7 @@ impl Studio {
         };
         let frame = self.scene.world().resource::<bevy_tileink::RenderFrame>();
         let bounds = gpu.bounds(frame).unwrap_or(self.bounds);
+        gpu.progressive_materials(self.progressive_materials);
         let result = gpu.draw(
             bevy_tileink::gpu::View {
                 model: &self.model,

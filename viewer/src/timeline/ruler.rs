@@ -28,6 +28,7 @@ impl Panel {
     pub(super) fn ruler(&self, index: usize, track: &Track, time: f32) -> Result<()> {
         let p = self.clone();
         let duration = track.duration;
+        let markers: Vec<_> = track.markers.iter().map(|m| m.time).collect();
         let marks: Vec<_> = track.keys.iter().map(|k| k.time).collect();
         self.inspector
             .push_with::<CanvasView, _>(move |view, ctx| {
@@ -65,6 +66,14 @@ impl Panel {
                             );
                         }
                         canvas.push_rect(Rect::new(12., 38., at(1.), 40.), Radius::all(1.), rail);
+                        for &time in &markers {
+                            let x = at(time / duration);
+                            canvas.push_rect(
+                                Rect::new(x - 2.5, 21., x + 2.5, 28.),
+                                Radius::all(1.),
+                                Color::from_rgb8(196, 150, 248),
+                            );
+                        }
                         let x = at(time / duration);
                         draw(canvas, x, 5., 56., accent);
                         canvas.push_rect(

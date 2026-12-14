@@ -203,11 +203,16 @@ impl Panel {
                 continue;
             }
             let sample = if self.transport.editing.get_val() {
-                studio.profile(i == 1)
+                studio.profiles(i == 1)
             } else {
-                playback.profile(i == 1)
+                playback.profiles(i == 1)
             };
-            let changed = sample.is_some_and(|f| p.history[i].borrow_mut().record(f, memory));
+            let mut history = p.history[i].borrow_mut();
+            let mut changed = false;
+            for f in sample.into_iter().flatten() {
+                changed |= history.record(f, memory);
+            }
+            drop(history);
             if changed && p.game.get() == (i == 1) {
                 p.display();
             }

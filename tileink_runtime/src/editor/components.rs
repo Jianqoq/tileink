@@ -46,6 +46,14 @@ impl Components {
         let mut c = Self::default();
         c.register::<crate::physics::PhysicsBody>()
             .expect("physics schema");
+        c.register::<crate::timeline::ik::TwoBoneIk>()
+            .expect("IK schema");
+        c.register::<crate::navigation::Walker>()
+            .expect("navigation agent");
+        c.register::<crate::navigation::Obstacle>()
+            .expect("navigation blocker");
+        c.register::<crate::navigation::WalkSurface>()
+            .expect("navigation surface");
         c.register::<crate::timeline::Animator>()
             .expect("animation schema");
         c.register::<super::partition::WorldCell>()
@@ -54,7 +62,11 @@ impl Components {
         c.register::<crate::game::Spin>().expect("motion schema");
         c.register::<bevy_tileink::native::Lens>()
             .expect("lens schema");
+        c.register::<bevy_tileink::ParticleEmitter>()
+            .expect("particle schema");
         c.register::<PointEmitter>().expect("light schema");
+        c.register::<bevy_tileink::CurveSegment>()
+            .expect("curve schema");
         c.register::<bevy_tileink::ui::UiNode>()
             .expect("game UI schema");
         c
@@ -156,6 +168,47 @@ impl Components {
                         "invalid collider dimensions, surface or movement settings"
                     );
                 }
+                if let Some(w) = concrete
+                    .as_any()
+                    .downcast_ref::<crate::navigation::Walker>()
+                {
+                    ensure!(
+                        (0. ..=1e4).contains(&w.speed)
+                            && w.offset.is_finite()
+                            && w.target.iter().all(|x| x.is_finite()),
+                        "invalid destination or speed"
+                    );
+                }
+                if let Some(o) = concrete
+                    .as_any()
+                    .downcast_ref::<crate::navigation::Obstacle>()
+                {
+                    ensure!((0. ..=1e4).contains(&o.radius), "invalid obstacle radius");
+                }
+                if let Some(w) = concrete
+                    .as_any()
+                    .downcast_ref::<crate::navigation::WalkSurface>()
+                {
+                    ensure!(
+                        (0. ..=89.).contains(&w.slope) && (0. ..=2048.).contains(&w.clearance),
+                        "invalid navigation slope or clearance"
+                    );
+                }
+                if let Some(p) = concrete
+                    .as_any()
+                    .downcast_ref::<bevy_tileink::ParticleEmitter>()
+                {
+                    ensure!(
+                        p.extract(glam::Mat4::IDENTITY).valid(),
+                        "invalid particle settings or curves"
+                    );
+                }
+                if let Some(ik) = concrete
+                    .as_any()
+                    .downcast_ref::<crate::timeline::ik::TwoBoneIk>()
+                {
+                    ensure!(ik.valid(), "invalid two-bone target, pole or weight");
+                }
                 if let Some(graph) = concrete
                     .as_any()
                     .downcast_ref::<crate::timeline::Animator>()
@@ -164,6 +217,15 @@ impl Components {
                 }
                 if let Some(node) = concrete.as_any().downcast_ref::<bevy_tileink::ui::UiNode>() {
                     ensure!(node.valid(), "invalid UI layout, size or style");
+                }
+                if let Some(curve) = concrete
+                    .as_any()
+                    .downcast_ref::<bevy_tileink::CurveSegment>()
+                {
+                    ensure!(
+                        curve.extract(glam::Mat4::IDENTITY).valid(),
+                        "invalid curve dimensions or color"
+                    );
                 }
                 if let Some(light) = concrete.as_any().downcast_ref::<PointEmitter>() {
                     ensure!(

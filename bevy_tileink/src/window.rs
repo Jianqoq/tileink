@@ -32,6 +32,7 @@ impl Plugin for TileinkWindowPlugin {
         }
         app.init_resource::<Presented>()
             .init_resource::<WindowScene>()
+            .init_resource::<crate::ReconstructionSupport>()
             .add_systems(Last, present);
         app.world_mut().insert_non_send(Output {
             validation: self.validation,
@@ -145,6 +146,7 @@ fn present(
     inputs: Inputs,
     mut output: NonSendMut<Output>,
     mut report: ResMut<Presented>,
+    mut support: ResMut<crate::ReconstructionSupport>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(config) = inputs.config else {
@@ -176,7 +178,9 @@ fn present(
     };
     let result = (|| -> surface::Result<String> {
         if output.live.is_none() {
-            output.live = Some(Surface::new(entity, &owner, size, output.validation)?);
+            let surface = Surface::new(entity, &owner, size, output.validation)?;
+            *support = crate::ReconstructionSupport::query(surface.host.context());
+            output.live = Some(surface);
         }
         output.live.as_mut().unwrap().draw(
             size,

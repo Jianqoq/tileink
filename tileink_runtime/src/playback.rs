@@ -29,8 +29,11 @@ struct Session {
     input: crate::input::PreviewInput,
 }
 impl Playback {
-    pub fn profile(&self, game: bool) -> Option<&crate::gpu::FrameProfile> {
-        self.live.as_ref()?.renderer.profile(game)
+    pub fn profiles(
+        &self,
+        game: bool,
+    ) -> Option<&std::collections::VecDeque<crate::gpu::FrameProfile>> {
+        self.live.as_ref()?.renderer.profiles(game)
     }
     pub fn mode(&self) -> Mode {
         match self.live.as_ref() {
@@ -219,6 +222,14 @@ impl Playback {
             .live
             .as_mut()
             .ok_or_else(|| NativeError::Recording("preview has stopped".into()))?;
+        let support = bevy_tileink::ReconstructionSupport::query(ctx);
+        if s.app
+            .world()
+            .get_resource::<bevy_tileink::ReconstructionSupport>()
+            != Some(&support)
+        {
+            s.app.world_mut().insert_resource(support);
+        }
         let input = GameInput::from_world(s.app.world())
             .ok_or_else(|| NativeError::Recording("no active game model".into()))?;
         let image = s.renderer.draw(ctx, size, input)?;

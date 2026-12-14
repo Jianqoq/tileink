@@ -17,7 +17,7 @@ pub(crate) struct Link {
     pub(super) base: Vec<Node>,
     keys: Vec<u32>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Template {
     version: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,12 +106,17 @@ impl Template {
         );
         Ok(data)
     }
-    fn write(&self, path: &Path, replace: bool) -> Result<()> {
+    fn write(&self, path: &Path, replace: bool) -> Result<PreparedPrefab> {
         ensure!(
             path.extension().is_some_and(|s| s == "tkprefab"),
             "choose a .tkprefab file"
         );
-        let mut f = tempfile::NamedTempFile::new_in(path.parent().context("prefab directory")?)?;
+        // Resolve the complete tree before publishing. A failed expansion
+        // must never replace the last loadable revision or add a dead link.
+        let dir = path.parent().context("prefab directory")?.canonicalize()?;
+        let target = dir.join(path.file_name().context("missing prefab name")?);
+        let prepared = nested::expanded(target, self.clone(), &mut Vec::new(), &mut 400_000)?;
+        let mut f = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(&mut f, self)?;
         ensure!(
             f.as_file().metadata()?.len() <= 16 << 20,
@@ -123,7 +128,7 @@ impl Template {
         } else {
             f.persist_noclobber(path)?;
         }
-        Ok(())
+        Ok(prepared)
     }
 }
 fn merge(before: &Value, local: &Value, updated: &mut Value) {
@@ -439,12 +444,6 @@ impl Studio {
             &mut template.nodes,
             file.parent().context("missing directory")?,
         )?;
-        template.write(&file, true)?;
-        self.refresh_prefab(nested::expanded(
-            file,
-            template,
-            &mut Vec::new(),
-            &mut 400_000,
-        )?)
+        self.refresh_prefab(template.write(&file, true)?)
     }
 }

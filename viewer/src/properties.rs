@@ -1,5 +1,6 @@
 //! Native, typed Inspector controls. Values commit on Enter, so intermediate
 //! strings such as "-" never invalidate a transform or a reflected component.
+pub(crate) mod particles;
 mod physics;
 use crate::panel::Panel;
 use anyhow::{Context, Result, ensure};
@@ -152,69 +153,78 @@ impl Panel {
             ("Scale", pose.scale.to_array()),
         ];
         for (which, (title, values)) in rows.into_iter().enumerate() {
-            let panel = self.clone();
-            self.inspector.push_with::<Triple, _>(move |item, ctx| {
-                row(&mut item.row, &mut item.label, title, &panel, 54.);
-                for (j, (axis, input)) in [
-                    (&mut item.x, &mut item.a),
-                    (&mut item.y, &mut item.b),
-                    (&mut item.z, &mut item.c),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let name = ["X", "Y", "Z"][j];
-                    axis.text(name.to_owned())
-                        .family(FONT_FAMILY)
-                        .font_size(11.)
-                        .color(crate::chrome::AXES[j])
-                        .flex_shrink(0.);
-                    let id = format!("{title} {name}");
-                    let v = if values[j].abs() < 0.0005 {
-                        0.
-                    } else {
-                        values[j]
-                    };
-                    input.configure(
-                        ctx,
-                        &panel.theme,
-                        &InputState::new(format!("{v:.3}")),
-                        InputProps {
-                            accessible_name: &id,
-                            ..Default::default()
-                        },
-                        submit(&panel, move |p, text| {
-                            let value: f32 = text.trim().parse()?;
-                            ensure!(
-                                value.is_finite()
-                                    && value.abs() <= 1e8
-                                    && (which != 2 || value.abs() > 1e-6),
-                                "out of range"
-                            );
-                            let mut next = pose;
-                            match which {
-                                0 => next.translation[j] = value,
-                                1 => {
-                                    let mut a = values;
-                                    a[j] = value;
-                                    let [x, y, z] = a.map(f32::to_radians);
-                                    next.rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
-                                }
-                                _ => next.scale[j] = value,
-                            }
-                            apply(p, next)
-                        }),
-                    )?;
-                    compact(input);
-                    input
-                        .width(px(55.))
-                        .min_width(px(0.))
-                        .flex_grow(1.)
-                        .automation_id(id);
+            self.vector_fields(title, values, move |p, v, j| {
+                let mut next = pose;
+                match which {
+                    0 => next.translation = v.into(),
+                    1 => {
+                        let [x, y, z] = v.map(f32::to_radians);
+                        next.rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
+                    }
+                    _ => {
+                        ensure!(v[j].abs() > 1e-6, "nonzero scale required");
+                        next.scale = v.into();
+                    }
                 }
-                Ok(())
+                apply(p, next)
             })?;
         }
+        Ok(())
+    }
+    pub(crate) fn vector_fields(
+        &self,
+        title: &'static str,
+        values: [f32; 3],
+        apply: impl Fn(&Panel, [f32; 3], usize) -> Result<()> + Copy + 'static,
+    ) -> Result<()> {
+        let panel = self.clone();
+        self.inspector.push_with::<Triple, _>(move |item, ctx| {
+            row(&mut item.row, &mut item.label, title, &panel, 54.);
+            for (j, (axis, input)) in [
+                (&mut item.x, &mut item.a),
+                (&mut item.y, &mut item.b),
+                (&mut item.z, &mut item.c),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let name = ["X", "Y", "Z"][j];
+                axis.text(name.to_owned())
+                    .family(FONT_FAMILY)
+                    .font_size(11.)
+                    .color(crate::chrome::AXES[j])
+                    .flex_shrink(0.);
+                let id = format!("{title} {name}");
+                let v = if values[j].abs() < 0.0005 {
+                    0.
+                } else {
+                    values[j]
+                };
+                input.configure(
+                    ctx,
+                    &panel.theme,
+                    &InputState::new(format!("{v:.3}")),
+                    InputProps {
+                        accessible_name: &id,
+                        ..Default::default()
+                    },
+                    submit(&panel, move |p, text| {
+                        let value: f32 = text.trim().parse()?;
+                        ensure!(value.is_finite() && value.abs() <= 1e8, "out of range");
+                        let mut input = values;
+                        input[j] = value;
+                        apply(p, input, j)
+                    }),
+                )?;
+                compact(input);
+                input
+                    .width(px(55.))
+                    .min_width(px(0.))
+                    .flex_grow(1.)
+                    .automation_id(id);
+            }
+            Ok(())
+        })?;
         Ok(())
     }
     pub fn transform_fields(&self, s: &Studio) -> Result<()> {
@@ -242,6 +252,10 @@ impl Panel {
             });
             p.inspect()
         })?;
+        if !s.model.rigs.is_empty() || crate::timeline::skeleton::controller(s).is_some() {
+            self.bone_toggle()?;
+        }
+        self.terrain_fields(s)?;
         self.material_card(s)?;
         self.section("Components")?;
         let attached = s.scene.components(i);
@@ -315,11 +329,27 @@ impl Panel {
             }
             return self.component_list(&keys, true);
         };
+        if path == crate::routes::path() {
+            return self.nav_fields(s);
+        }
+        if path == particles::path() {
+            return self.emitter_fields(s);
+        }
         if path == tileink_runtime::timeline::path() {
             return self.animation_fields(s);
         }
         if path == <tileink_runtime::physics::PhysicsBody as bevy_reflect::TypePath>::type_path() {
             return self.physics_fields(path, &items[path]);
+        }
+        if path == <tileink_runtime::timeline::ik::TwoBoneIk as bevy_reflect::TypePath>::type_path()
+        {
+            self.bone_toggle()?;
+            if crate::timeline::skeleton::preview(s).is_none() {
+                self.caption(
+                    &self.inspector,
+                    State::new("Select a root with two linked child bones".into()),
+                )?;
+            }
         }
         self.section(short(path))?;
         let mut entries = Vec::new();
@@ -336,6 +366,26 @@ impl Panel {
             } else {
                 label
             };
+            if path
+                == <tileink_runtime::timeline::ik::TwoBoneIk as bevy_reflect::TypePath>::type_path()
+                && matches!(pointer.as_str(), "/target" | "/pole")
+            {
+                let key = if pointer == "/target" {
+                    "/target"
+                } else {
+                    "/pole"
+                };
+                self.vector_fields(
+                    if pointer == "/target" {
+                        "Target"
+                    } else {
+                        "Pole"
+                    },
+                    serde_json::from_value(value.clone())?,
+                    move |p, v, _| p.apply_field(path, key, serde_json::json!(v)),
+                )?;
+                continue;
+            }
             if path == crate::interface::colors::light_path() && pointer == "/color" {
                 let [r, g, b]: [f32; 3] = serde_json::from_value(value.clone())?;
                 self.linear_picker(crate::interface::colors::Ink::Light, [r, g, b, 1.])?;

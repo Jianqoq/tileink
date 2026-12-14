@@ -13,6 +13,8 @@ pub struct GameView {
     pub camera: Option<Orbit>,
     pub scale: f32,
     pub filter: Filter,
+    #[serde(default)]
+    pub sampling: bevy_tileink::settings::Sampling,
     #[serde(default, with = "bevy_tileink::settings::SavedEffects")]
     pub effects: tileink::scene3d::pbr::Effects,
 }
@@ -23,6 +25,7 @@ impl Default for GameView {
             camera: None,
             scale: s.scale,
             filter: s.filter,
+            sampling: s.sampling,
             effects: s.effects,
         }
     }
@@ -31,6 +34,7 @@ impl GameView {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         ensure!((0.5..=1.5).contains(&self.scale), "invalid game resolution");
         ensure!(self.effects.valid(), "invalid game effects");
+        ensure!(self.sampling.valid(), "invalid Game sampling settings");
         if let Some(camera) = self.camera {
             ensure!(
                 camera.center.is_finite()
@@ -49,11 +53,32 @@ impl GameView {
 }
 impl Studio {
     pub fn profile(&self, game: bool) -> Option<&crate::gpu::FrameProfile> {
-        if game {
-            self.preview.as_ref()?.profile()
+        self.profiles(game)?.back()
+    }
+    pub fn profiles(
+        &self,
+        game: bool,
+    ) -> Option<&std::collections::VecDeque<crate::gpu::FrameProfile>> {
+        Some(if game {
+            self.preview.as_ref()?.profiles()
         } else {
-            self.gpu.as_ref()?.profile()
+            self.gpu.as_ref()?.profiles()
+        })
+    }
+    pub fn prewarm_graph(&self) -> Result<(), NativeError> {
+        if let Some(gpu) = &self.gpu {
+            let blend = self.model.materials.iter().any(|m| m.blend);
+            gpu.prewarm_graph(self.settings, blend)?;
+            if let Some(preview) = &self.preview {
+                preview.prewarm_graph(self.game_settings(), blend)?;
+            }
         }
+        Ok(())
+    }
+    pub fn material_pending(&self, game: bool) -> bool {
+        (if game { &self.preview } else { &self.gpu })
+            .as_ref()
+            .is_some_and(|g| g.material_pending())
     }
     pub fn game_camera(&self) -> Orbit {
         self.game_view
@@ -63,6 +88,7 @@ impl Studio {
     pub fn game_settings(&self) -> Settings {
         Settings {
             filter: self.game_view.filter,
+            sampling: self.game_view.sampling,
             effects: self.game_view.effects,
             scale: self.game_view.scale,
             debug: Settings::default().debug,
@@ -87,6 +113,7 @@ impl Studio {
         let primary = self.gpu.as_ref().unwrap();
         let gpu = self.preview.get_or_insert_with(|| primary.fork_view());
         gpu.sync_view(primary);
+        gpu.progressive_materials(self.progressive_materials);
         let bounds = gpu.bounds(frame).unwrap_or(self.bounds);
         let camera =
             camera.unwrap_or_else(|| Orbit::fit(bounds, size[0] as f32 / size[1].max(1) as f32));
@@ -130,6 +157,7 @@ impl Studio {
         }
         let gpu = cache.as_mut().unwrap();
         gpu.sync_view(primary);
+        gpu.progressive_materials(self.progressive_materials);
         let mut frame = bevy_tileink::RenderFrame::default();
         let range = self.asset_nodes(asset);
         let mut poses = Vec::with_capacity(range.len());
@@ -144,6 +172,7 @@ impl Studio {
             if !n.primitives.is_empty() {
                 let key = (id + 1) as u32;
                 frame.instances.push(bevy_tileink::Instance {
+                    segment: None,
                     motion_key: key,
                     id: key,
                     source: id,

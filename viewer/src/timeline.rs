@@ -1,6 +1,8 @@
 //! Local time and preview are transient. Each curve/edge edit goes through the
 //! same validated reflected write and history as the rest of the Inspector.
+mod board;
 mod ruler;
+pub mod skeleton;
 use crate::panel::Panel;
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::entity::Entity;
@@ -19,6 +21,7 @@ use tileink_runtime::{
 pub(crate) struct Cursor {
     track: usize,
     time: f32,
+    blend: f32,
     pub preview: Option<(Entity, Transform)>,
 }
 
@@ -38,11 +41,18 @@ impl Panel {
                 (0.0..=strip.duration).contains(&time),
                 "playhead outside track"
             );
-            let preview = strip.sample(time).map(|p| (s.scene.entity(s.selected), p));
+            let blend = self.timeline.get().blend;
+            let preview = (!strip.keys.is_empty() || !strip.blend.is_empty()).then(|| {
+                (
+                    s.scene.entity(s.selected),
+                    a.sample(track, time, blend, s.scene.pose(s.selected)),
+                )
+            });
             self.timeline.set(Cursor {
                 track,
                 time,
                 preview,
+                blend,
             });
         }
         self.publish();
@@ -172,6 +182,7 @@ impl Panel {
             }
             Ok(())
         })?;
+        self.state_board(a, i)?;
         // Make every node directly selectable, even without outgoing edges.
         for (id, t) in a.tracks.iter().enumerate() {
             let title = crate::library::shorten(&t.name, 15);
@@ -197,22 +208,7 @@ impl Panel {
                         format!("Link to {id}"),
                         "Link here".into(),
                         false,
-                        move |p| {
-                            p.change_graph(|a| {
-                                let mut trigger = String::new();
-                                let mut n = 1;
-                                while a.edges.iter().any(|e| e.from == i && e.trigger == trigger) {
-                                    trigger = format!("event_{n}");
-                                    n += 1;
-                                }
-                                a.edges.push(Edge {
-                                    from: i,
-                                    to: id,
-                                    trigger,
-                                    fade: 0.2_f32.min(a.tracks[id].duration),
-                                });
-                            })
-                        },
+                        move |p| p.link_state(i, id),
                     )?;
                 }
                 Ok(())
@@ -222,6 +218,7 @@ impl Panel {
             self.group("Transitions")?;
             self.links(a, i)?;
         }
+        self.branch_controls(a, i, time)?;
         self.remove_component(timeline::path())
     }
     fn links(&self, a: &Animator, current: usize) -> Result<()> {

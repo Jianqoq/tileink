@@ -35,9 +35,42 @@ Drag the hierarchy, inspector and asset panels to a dock or leave them floating.
 
 Use **File → Import model…** to add a `.tkscene`, or add **WorldCell** to an empty anchor for distance-based streaming. Keep leaf scenes and their dependencies under project assets. Unloading discards transient state.
 
-Use **Material** to connect nodes or edit a bounded fragment expression with up to 24 instructions. In **Render → Lighting**, enable shadows for point and spot lights or bake indirect diffuse and local reflections. Probes capture static mesh positions and material constants. Rebake after moving a light.
+Use **Material** to connect nodes or edit a bounded fragment expression with up to 24 instructions.
+
+Use **Render → Lighting** to adjust the sun, physical sky and local lights. **Shadows** controls map resolution, cascade transitions, angular radius and contact shadows. **Water** enables a spectral ocean.
+
+- Enable **Dynamic GI** for GPU updates to indirect diffuse lighting and local reflections. Each sweep traces 10,368 primary rays on a 3 × 3 × 3 grid. Updates stop after three bounces in a stationary scene.
+- Disable **Dynamic GI** and choose **Bake lighting** for a 4 × 4 × 4 grid and four bounces on a separate GPU queue. Save the scene when the bake completes. Rebake after moving a light or an object. Live probes temporarily take precedence over an existing bake.
+- Both paths use compute shaders. The CPU builds spatial indices. The GPU traces rays, evaluates visibility and integrates lighting. Dynamic probes use bind-pose triangles. Offline bakes snapshot the current pose. Both use material factors. Per-texel shading and transmission are outside the capture. Device failures are reported to the host.
+
+Open **Render → Lighting → Ray tracing…** to toggle main-light shadows, specular reflections and diffuse indirect light independently. Both views share these lighting settings. Rasterization supplies the first visible surface. Secondary rays use hardware queries when enabled on the device, with a GPU compute fallback. With NRD installed, SIGMA handles sun shadows and REBLUR filters reflections and indirect light. The panel reports Raw rays if no compatible library is installed. Control planar reflection separately under **Water**.
+
+**DLSS Ray Reconstruction** appears only when the installed NGX runtime confirms support on the current device. It reconstructs the HDR image at native resolution, skipping NRD and post-process AA. Choose **Auto**, **D**, **E** or **F** to request a model. The driver can override this hint. Switching resets that viewport's history. A saved request falls back to NRD on unsupported devices when available. Cloudstep offers the same preference in its pause menu. See `docs/native/ray-lighting.md` in the source tree for local installation.
+
+Choose **Export image…** to freeze the Scene camera, visible resident models, skin and morph poses, four UV sets, active vertex colors, sky or HDR panorama, and the ocean at its current simulation time. Raise samples per pixel to reduce grain and the maximum surface hits to follow longer paths. PNG applies the scene exposure. EXR preserves linear HDR. Water uses a height field and approximate single scattering. The export omits editor overlays, particles, alpha-blended layers, custom shader graphs and viewport post-processing.
+
+Under **Render → Output → Sampling…**, select Scene or Game to adjust each camera independently. New views start with **TAA**, **Thin geometry** and **Specular AA**. Static wires accumulate up to 16 samples over successive frames. Rapid camera motion can still miss subpixel triangles. **Curve min px** affects explicit curve segments only. Manual **TAA + SSAA 2×2** runs temporal reconstruction at twice the width and height before downsampling. The extra coverage samples cost GPU time and memory.
+
+Existing scenes keep their saved settings. The Windglass valley uses **FXAA** in both views. If you see shimmering along tree crowns or rooflines while walking, try **MSAA 4x** in Game and keep Scene as a reference. FXAA filters the current frame, MSAA adds geometry coverage samples, and TAA uses motion vectors to reproject previous colors. Keep the render scale fixed when comparing modes.
 
 Press **1** or **2** at the Cloudstep title to select a route. Jump and press **Shift** to dash between islands in Moonrise. Press **E** to send a pulse. Continue from the last saved island on the next launch.
+
+## Author a valley in Windglass
+
+Run either command from the repository root. The first opens Studio with the project plugin. The second runs the standalone game.
+
+```powershell
+cargo run --release --manifest-path games/windglass/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path games/windglass/Cargo.toml --features desktop --bin game
+```
+
+Choose **Play** and click Game. Press **E** to speak to Mira, follow the sandy paths to the three bells, press **E** at each one and return to camp. Move with **WASD**, run with **Shift**, jump with Space and orbit with the right mouse button. Scroll to zoom and press **R** to restart.
+
+- Drop a panel title on the center of another to group tabs, or on an edge to split. The arrow opens a separate window. DX12 and Vulkan prewarm material graphs in the background. Studio shows the base surface during compilation.
+- Use **Add → Terrain** and import a grayscale heightmap or sculpt, paint and scatter trees under Transform. Releasing the pointer commits one undoable stroke. Streamed cells retain separate meshes and textures. The default 512 MiB budget estimates streamed payload only.
+- Select a leg and open **Animator**. Connect states by dragging between them, insert events at the playhead and set one-dimensional blend thresholds. Choose **Lantern arm → TwoBoneIk → Skeleton** to inspect the target and bend direction.
+- Adjust launch velocity, trails, tint, size and opacity curves in each bell's **ParticleEmitter**. Interacting with the bell enables it in the game. A view supports 32 emitters with up to 128 particles each.
+- Select an unrotated terrain at unit scale and choose **Bake navigation**. Click the map to choose start and destination. A **Walker** can route around **Obstacle** components. Choose **AI** during Play to cycle through behavior traces. The navigation surface supports a single walkable height per location.
 
 ## Headless tests
 

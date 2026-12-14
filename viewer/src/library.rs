@@ -47,6 +47,9 @@ struct MaterialRow {
 
 impl Panel {
     pub fn assets(&self) -> Result<()> {
+        self.hosted().assets_here()
+    }
+    fn assets_here(&self) -> Result<()> {
         let rows = &self.assets;
         rows.clear()?;
         if self.shader_board()? || self.asset_tabs()? {

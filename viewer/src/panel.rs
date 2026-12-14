@@ -11,12 +11,65 @@ use std::{
     rc::Rc,
 };
 use tileink::PatternSampling;
-use tileink_runtime::{
-    editor::Loaded,
-    studio::{Filter, Studio},
-};
+#[test]
+fn settling_includes_a_complete_cycle_for_either_visible_camera() {
+    use tileink_runtime::studio::Filter;
+    let n = tileink::scene3d::AntiAliasing::TAA_SAMPLES;
+    let settle_frames = |scene: Option<Filter>, game: Option<Filter>, profiling| {
+        let settings = |filter| tileink_runtime::studio::Settings {
+            filter,
+            ..Default::default()
+        };
+        settling([scene.map(settings), game.map(settings)], profiling)
+    };
+    assert_eq!(settle_frames(Some(Filter::Taa), None, false) + 1, n);
+    assert_eq!(
+        settle_frames(Some(Filter::Fxaa), Some(Filter::Taa), true) + 1,
+        n
+    );
+    assert_eq!(settle_frames(None, Some(Filter::Off), false), 0);
+    assert_eq!(settle_frames(None, Some(Filter::Msaa4), true), 3);
+}
+#[test]
+fn ray_history_needs_samples_even_with_no_aa() {
+    use tileink_runtime::studio::Filter;
+    let mut s = tileink_runtime::studio::Settings {
+        filter: Filter::Off,
+        ..Default::default()
+    };
+    assert_eq!(lighting_frames(s), 0);
+    s.ray_reflections = true;
+    assert!(lighting_frames(s) >= 7);
+    s.ray_reflections = false;
+    s.dynamic_gi = true;
+    assert_eq!(lighting_frames(s), 2);
+}
+use tileink_runtime::{editor::Loaded, studio::Studio};
 
 type TreeRows = Vec<(gfx_ui::ids::ElementId, Option<usize>)>;
+fn lighting_frames(s: tileink_runtime::studio::Settings) -> u8 {
+    // Spatial AA and disabled AA still need the secondary-ray denoiser
+    // to gather independent samples before an idle viewport stops drawing.
+    let history = if s.ray_shadows || s.ray_reflections || s.ray_gi {
+        15
+    } else {
+        0
+    };
+    history.max(if s.filter.temporal() {
+        tileink::scene3d::AntiAliasing::TAA_SAMPLES - 1
+    } else {
+        0
+    }) + if s.dynamic_gi { 2 } else { 0 }
+}
+fn settling(views: [Option<tileink_runtime::studio::Settings>; 2], profiling: bool) -> u8 {
+    views
+        .into_iter()
+        .flatten()
+        .map(lighting_frames)
+        .max()
+        .unwrap_or(0)
+        .max(if profiling { 3 } else { 0 })
+}
 type OpenProject = Result<(tileink_runtime::project::Project, Loaded), String>;
 pub enum Imported {
     Layer(Box<tileink_runtime::editor::PreparedLayer>),
@@ -24,8 +77,10 @@ pub enum Imported {
     Prefab(Box<tileink_runtime::editor::PreparedPrefab>),
 }
 pub enum Message {
+    Traced(Result<std::path::PathBuf, String>),
     Baked(Result<tileink_runtime::editor::bake::Capture, String>),
     RefreshInspector,
+    MaterialsReady(u64),
     Library(u64, tileink_runtime::library::Change),
     Project(u64, Box<OpenProject>),
     Build(String, bool),
@@ -42,8 +97,14 @@ pub enum Message {
 
 #[derive(Clone)]
 pub struct Panel {
+    pub probe: Rc<Cell<crate::routes::Probe>>,
+    pub bones: Rc<Cell<bool>>,
+    pub land: Rc<crate::terrain::Tools>,
     pub graph: Rc<crate::material::Editor>,
     pub baking: Rc<Cell<bool>>,
+    pub tracing: Rc<Cell<bool>>,
+    pub path_samples: Rc<Cell<u32>>,
+    pub path_bounces: Rc<Cell<u32>>,
     pub profiler: Rc<crate::profiler::Profiler>,
     pub dock: Rc<crate::dock::Workspace>,
     pub views: Rc<crate::views::Views>,
@@ -82,6 +143,7 @@ pub struct Panel {
     pub page: Rc<Cell<usize>>,
     pub tab: Rc<Cell<usize>>,
     pub game_effects: Rc<Cell<bool>>,
+    pub render_page: Rc<Cell<usize>>,
     pub timeline: Rc<Cell<crate::timeline::Cursor>>,
     pub component: Rc<Cell<Option<&'static str>>>,
     pub tool: Rc<Cell<tileink_runtime::editor::gizmo::Tool>>,
@@ -111,6 +173,17 @@ impl Panel {
                 }
                 return self.inspect();
             }
+            Message::Traced(result) => {
+                self.tracing.set(false);
+                self.status.set(match result {
+                    Ok(path) => format!(
+                        "Rendered · {}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(e) => format!("Render failed · {e}"),
+                });
+                return self.inspect();
+            }
             Message::RefreshInspector => {
                 self.inspect_pending.set(false);
                 return self.draw_inspector();
@@ -137,6 +210,9 @@ impl Panel {
             self.inspect()?;
         }
         match msg {
+            Message::MaterialsReady(id) if id == self.generation.get() => {
+                self.navigate(|s| s.reset_history());
+            }
             Message::Tick(id) if id == self.generation.get() => self.tick(id)?,
             Message::Frame(id, stats, memory) if self.generation.get() == id => {
                 self.collect_profile(memory);
@@ -223,26 +299,17 @@ impl Panel {
     pub fn navigate(&self, apply: impl FnOnce(&mut Studio)) {
         let mut state = self.studio.borrow_mut();
         apply(&mut state);
-        self.samples.set(
-            if state.settings.filter == Filter::Taa
-                || self.views.game_visible.get_val()
-                    && self
-                        .transport
-                        .game
-                        .borrow()
-                        .settings()
-                        .map_or(state.game_view.filter, |s| s.filter)
-                        == Filter::Taa
-            {
-                7
-            } else if self.profiler.sampling() {
-                // Drain the bounded frames in flight after resizing or editing,
-                // even with temporal AA disabled. No synchronous fence wait.
-                3
-            } else {
-                0
-            },
-        );
+        let scene = self.views.scene_visible.get_val().then_some(state.settings);
+        let game = self.views.game_visible.get_val().then(|| {
+            self.transport
+                .game
+                .borrow()
+                .settings()
+                .unwrap_or_else(|| state.game_settings())
+        });
+        // Allow three irradiance sweeps before the stable TAA cycle starts.
+        self.samples
+            .set(settling([scene, game], self.profiler.sampling()));
         drop(state);
         self.publish();
     }
@@ -267,6 +334,9 @@ impl Panel {
         };
         let studio = self.studio.clone();
         let tx = self.sender.clone();
+        let bones = self.bones.get();
+        let land = self.land.clone();
+        let painting = self.painting();
         let tool = self.tool.get();
         let sample = self.timeline.get().preview;
         let active = self.gesture.get().and_then(|g| g.axis());
@@ -292,10 +362,26 @@ impl Panel {
                 size.into(),
                 PatternSampling::Bilinear,
                 move |ctx| {
+                    if playback.editing.get_val() {
+                        live.borrow_mut().progressive_materials = true;
+                    }
                     let (image, stats) = match (game, playback.editing.get_val()) {
                         (false, true) => {
                             let mut studio = live.borrow_mut();
-                            let image = if let Some((_, pose)) =
+                            let image = if bones
+                                && let Some(ik) = crate::timeline::skeleton::preview(&studio)
+                            {
+                                let originals = ik.map(|(i, _)| (i, studio.scene.pose(i)));
+                                for (i, pose) in ik {
+                                    studio.scene.set_pose(i, pose);
+                                }
+                                let result = studio.render(ctx, size);
+                                for (i, pose) in originals {
+                                    studio.scene.set_pose(i, pose);
+                                }
+                                studio.scene.update();
+                                result?
+                            } else if let Some((_, pose)) =
                                 sample.filter(|(e, _)| studio.scene.entity(studio.selected) == *e)
                             {
                                 // Evaluate the selected track for this recording only. Saving,
@@ -324,6 +410,20 @@ impl Panel {
                             )?
                         }
                     };
+                    // A compile never owns widgets. Wake only the view generation
+                    // that requested it, including a paused split preview.
+                    let pending =
+                        playback.editing.get_val() && live.borrow().material_pending(game);
+                    if pending && let Some(wake) = tx.get().cloned() {
+                        ctx.after_material_warmup(move || {
+                            let _ = wake.send(Message::MaterialsReady(generation));
+                        });
+                    }
+                    let stats = if pending {
+                        "Compiling material…".to_owned()
+                    } else {
+                        stats
+                    };
                     // Deliver measurements after painting. No widget mutations
                     // or recursive rebuilds during Canvas recording.
                     if primary && let Some(tx) = tx.get() {
@@ -347,8 +447,14 @@ impl Panel {
                     tool,
                     active,
                     prefs.compass,
-                    sample.is_some(),
+                    sample.is_some() || painting,
                 );
+                if bones {
+                    crate::timeline::skeleton::draw(canvas, &studio.borrow(), extent);
+                }
+                if painting {
+                    crate::viewport::brush(canvas, &studio.borrow(), extent, &land);
+                }
             } else if game && !transport.editing.get_val() {
                 transport
                     .game
@@ -370,6 +476,9 @@ impl Panel {
     }
     pub fn select_group(&self, indices: Vec<usize>) -> Result<()> {
         let index = indices[0];
+        self.probe.set(Default::default());
+        self.land.brush.set(None);
+        self.land.stroke.borrow_mut().clear();
         self.selection.replace(indices);
         self.timeline.set(Default::default());
         self.studio.borrow_mut().selected = index;
@@ -396,6 +505,9 @@ impl Panel {
         self.inspect()
     }
     pub fn create_menu(&self) -> Result<()> {
+        self.hosted().create_menu_here()
+    }
+    fn create_menu_here(&self) -> Result<()> {
         let tree = &self.tree;
         tree.clear()?;
         self.caption(tree, State::new("Create entity".into()))?;
@@ -411,6 +523,7 @@ impl Panel {
                 p.rebuild()
             })?;
         }
+        self.button(tree, "Terrain", false, Self::make_terrain)?;
         if self.studio.borrow().prefab_path().is_some() {
             self.button(tree, "Apply to prefab", false, |p| {
                 let result = p.studio.borrow_mut().publish_prefab();
@@ -461,6 +574,9 @@ impl Panel {
         self.button(tree, "Back", true, Self::nodes)
     }
     pub fn nodes(&self) -> Result<()> {
+        self.hosted().nodes_here()
+    }
+    fn nodes_here(&self) -> Result<()> {
         let s = self.studio.borrow();
         let tree = &self.tree;
         tree.clear()?;

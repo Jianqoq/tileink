@@ -1,7 +1,11 @@
 //! Native 3D rendering and Canvas presentation for Bevy applications.
 pub mod asset;
 pub mod camera;
+mod curve;
+pub use curve::CurveSegment;
 mod frame;
+mod particles;
+pub use particles::ParticleEmitter;
 pub mod native;
 pub use native::{Surface3d, SurfaceMaterial};
 pub use {bevy_asset, bevy_camera, bevy_image, bevy_light, bevy_math, bevy_mesh, bevy_shape};
@@ -11,9 +15,9 @@ mod sample;
 pub mod settings;
 pub mod ui;
 use bevy_asset::Handle;
-pub use frame::{Instance, MaterialOverride, PointEmitter, RenderFrame, SceneObject};
+pub use frame::{Instance, MaterialOverride, ModelSegment, PointEmitter, RenderFrame, SceneObject};
 pub use sample::sample;
-pub use settings::{Filter, Settings};
+pub use settings::{Filter, RayPreset, ReconstructionSupport, Settings};
 use std::rc::Rc;
 use tileink::scene3d::pbr;
 #[derive(Resource, Default)]
@@ -52,6 +56,7 @@ impl Plugin for TileinkPlugin {
         }
         native::init(app);
         app.init_resource::<WindowScene>()
+            .init_resource::<ReconstructionSupport>()
             .init_resource::<bevy_asset::Assets<asset::SharedModel>>()
             .init_resource::<RenderFrame>()
             .init_resource::<ui::UiFrame>()

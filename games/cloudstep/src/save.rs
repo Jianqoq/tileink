@@ -36,6 +36,8 @@ pub(super) struct Profile {
     version: u32,
     pub resume: Option<Checkpoint>,
     pub best: [Option<u64>; 2],
+    #[serde(default)]
+    pub shadows: Option<quality::Shadows>,
     #[serde(skip)]
     pub failed: bool,
 }
@@ -45,6 +47,7 @@ impl Default for Profile {
             version: 1,
             resume: None,
             best: [None; 2],
+            shadows: None,
             failed: false,
         }
     }
@@ -124,7 +127,16 @@ pub(super) fn load(w: &mut World) {
     w.insert_resource(profile);
 }
 #[derive(PartialEq)]
-pub(super) struct Stamp(bool, u32, usize, usize, u8, u32, Screen);
+pub(super) struct Stamp(
+    bool,
+    u32,
+    usize,
+    usize,
+    u8,
+    u32,
+    Screen,
+    Option<quality::Shadows>,
+);
 
 type Objective = Or<(With<Prism>, With<Guard>)>;
 
@@ -147,6 +159,7 @@ pub(super) fn capture(
         run.health,
         run.falls,
         run.screen,
+        profile.shadows,
     );
     if last.as_ref() == Some(&stamp) {
         return;

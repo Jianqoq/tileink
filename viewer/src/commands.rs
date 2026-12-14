@@ -335,6 +335,9 @@ impl Panel {
         })
     }
     pub fn inspector_tabs(&self) -> Result<()> {
+        self.hosted().inspector_tabs_here()
+    }
+    fn inspector_tabs_here(&self) -> Result<()> {
         let bar = &self.tabs;
         bar.clear()?;
         self.scroll.scroll_to(0., 0.)?;

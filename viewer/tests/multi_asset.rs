@@ -41,6 +41,11 @@ fn live_device_import_undo_redo_and_reflected_light()
     pose.translation = Vec3::new(1.5, 1., 1.5);
     studio.edit(None, |s| s.scene.set_pose(i, pose));
     let ambient = pixels(&mut studio)?;
+    studio.reset_history();
+    assert!(
+        ambient == pixels(&mut studio)?,
+        "discrete placement inherited the previous TAA jitter and coverage"
+    );
     studio.add_component(PointEmitter::type_path())?;
     assert_ne!(ambient, pixels(&mut studio)?);
     assert!(studio.undo());

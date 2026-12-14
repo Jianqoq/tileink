@@ -35,6 +35,9 @@ impl Studio {
     /// Closest visible triangle. Input uses top-left viewport coordinates
     /// normalized to [0,1] independently of resolution scaling and DPI.
     pub fn pick(&mut self, uv: Vec2) -> Option<usize> {
+        self.pick_local(uv).map(|(i, _)| i)
+    }
+    pub(super) fn pick_local(&mut self, uv: Vec2) -> Option<(usize, Vec3)> {
         if self.size.contains(&0)
             || !uv.is_finite()
             || uv.min_element() < 0.
@@ -85,7 +88,7 @@ impl Studio {
                     let depth = f.dot(q) / det;
                     if v >= 0. && u + v <= 1. && depth >= view.near && depth < nearest {
                         nearest = depth;
-                        picked = Some(i);
+                        picked = Some((i, o + d * depth));
                     }
                 }
             }

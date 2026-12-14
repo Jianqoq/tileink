@@ -1,8 +1,7 @@
-//! Cell-local indices remain stable in the saved scene. When an earlier
-//! cell leaves, only rebased draw indices change for surviving entities.
+//! Geometry and texture indices stay local, even when a neighbor leaves.
+//! Only the segment selector changes and GPU motion identities stay stable.
 use super::{CellMember, CellState, Entity, PathBuf, PreparedLayer, World, WorldCell};
-use crate::asset::Model;
-use crate::editor::{Import, Source, assets::MountModel};
+use crate::asset::{Model, SharedModel};
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::prelude::{ChildOf, Name};
 use bevy_reflect::TypePath;
@@ -11,10 +10,10 @@ use std::collections::HashMap;
 pub(super) struct Resident {
     pub path: PathBuf,
     anchor: Entity,
-    model: Model,
-    members: Vec<(Entity, usize)>,
+    pub model: SharedModel,
+    members: Vec<Entity>,
     players: Vec<Entity>,
-    offset: usize,
+    pub bytes: u64,
 }
 
 impl Resident {
@@ -35,8 +34,16 @@ impl Resident {
             count += 1 + r.model.nodes.len();
             materials += r.model.materials.len();
         }
+        let capacity = w
+            .resource::<bevy_tileink::RenderFrame>()
+            .baked
+            .as_ref()
+            .map_or(tileink::scene3d::pbr::MAX_MATERIALS, |b| {
+                b.view(w.resource::<bevy_tileink::WindowScene>().settings)
+                    .material_capacity()
+            });
         ensure!(
-            count < 100_000 && materials <= tileink::scene3d::pbr::MAX_MATERIALS,
+            count < 100_000 && materials <= capacity,
             "world cell exceeds model capacity"
         );
         ensure!(
@@ -46,17 +53,12 @@ impl Resident {
                 .all(|n| !n.components.contains_key(WorldCell::type_path())),
             "a streamed cell cannot contain more cell anchors"
         );
-        for (i, (mat, mut f)) in model
-            .materials
-            .iter_mut()
-            .zip(snapshot.materials)
-            .enumerate()
-        {
-            if let Some(prior) = snapshot.defaults.get(i) {
-                f.rebase(prior, &mut super::super::Factors::from(&*mat));
-            }
-            f.apply(mat);
-        }
+        super::super::layer::restore_materials(
+            &mut model.materials,
+            snapshot.materials,
+            &snapshot.defaults,
+            |_| {},
+        );
         let last = w
             .query::<&SceneObject>()
             .iter(w)
@@ -86,7 +88,7 @@ impl Resident {
             e.insert(ChildOf(n.parent.map_or(anchor, |parent| entities[&parent])));
             let id = e.id();
             entities.insert(n.id, id);
-            members.push((id, n.source));
+            members.push(id);
             actors.push((n.placement, n.source, id));
         }
         let players = crate::animation::bind_cell(w, &model, &actors);
@@ -94,35 +96,27 @@ impl Resident {
         Ok(Self {
             path,
             anchor,
-            model,
+            bytes: super::budget::estimate(&model),
+            model: model.into(),
             members,
             players,
-            offset: 0,
         })
     }
-    pub(super) fn append(&mut self, w: &mut World, model: &mut Model) -> Result<()> {
-        let mount = model.mount(Import {
-            path: Source::File(self.path.clone()),
-            model: self.model.clone(),
-        })?;
-        for &(entity, source) in &self.members {
-            if let Some(mut o) = w.get_mut::<SceneObject>(entity) {
-                o.source = mount.nodes + 1 + source;
-            }
-            if let Some(mut slot) = w.get_mut::<MaterialOverride>(entity)
-                && (self.offset..self.offset + self.model.materials.len()).contains(&slot.0)
+    pub(super) fn select(&self, w: &mut World, slot: usize) {
+        for &entity in &self.members {
+            if let Ok(mut e) = w.get_entity_mut(entity)
+                && e.get::<bevy_tileink::ModelSegment>()
+                    .is_none_or(|s| s.0 != slot)
             {
-                slot.0 = mount.materials + (slot.0 - self.offset);
+                e.insert(bevy_tileink::ModelSegment(slot));
             }
         }
-        self.offset = mount.materials;
-        Ok(())
     }
     pub(super) fn release(&self, w: &mut World) {
         for &e in &self.players {
             let _ = w.try_despawn(e);
         }
-        for &(id, _) in self.members.iter().rev() {
+        for &id in self.members.iter().rev() {
             let _ = w.try_despawn(id);
         }
         if let Ok(mut e) = w.get_entity_mut(self.anchor) {

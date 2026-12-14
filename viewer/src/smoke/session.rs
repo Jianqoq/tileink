@@ -44,7 +44,7 @@ pub(super) async fn session(
             .unwrap_or_default())
     };
     ensure!(
-        read_label("Game AA").await? == "SMAA" && read_label("Scene AA").await? == "FXAA",
+        read_label("Game AA").await? != "TAA" && read_label("Scene AA").await? == "TAA",
         "AA was linked"
     );
     ensure!(
@@ -58,7 +58,7 @@ pub(super) async fn session(
     }
     ui.wait_until_idle(delay).await?;
     ensure!(
-        read_label("Game AA").await? == "FXAA" && read_label("Game resolution").await? == "100%",
+        read_label("Game AA").await? == "TAA" && read_label("Game resolution").await? == "100%",
         "undo failed to restore Game settings"
     );
     ui.find_by_id("Set game camera").await?.click().await?;
@@ -86,7 +86,7 @@ pub(super) async fn session(
     ui.find_by_id("Scene AA").await?.click().await?;
     ui.wait_until_idle(delay).await?;
     ensure!(
-        read_label("Scene AA").await? == "SMAA" && read_label("Game AA").await? == "FXAA",
+        read_label("Scene AA").await? != "TAA" && read_label("Game AA").await? == "TAA",
         "paused AA was linked"
     );
     ui.screenshot_full().await?.save(frame("paused"))?;
@@ -177,8 +177,100 @@ pub(super) async fn menu(
     tap("p", KeyCode::KeyP).await?;
     ui.screenshot_full().await?;
     ui.screenshot_full().await?.save(frame("break"))?;
+    if std::env::args_os().any(|a| a == "--rr-test") {
+        for (x, y, label) in [
+            (117., 152., "game-rr"),
+            (130., 192., "game-f"),
+            (-30., 152., "game-off"),
+        ] {
+            ui.click((center.0 + x, center.1 - 62. + y), MouseButton::Left)
+                .await?;
+            ui.screenshot_full().await?;
+            ui.screenshot_full().await?.save(frame(label))?;
+        }
+    }
     ui.click(center, MouseButton::Left).await?;
     ui.screenshot_full().await?;
     ui.screenshot_full().await?.save(frame("continue"))?;
+    Ok(())
+}
+
+/// Drive the project through the focused game viewport, including physical
+/// key codes. Wait for simulation time instead of assuming a host frame rate.
+pub(super) async fn valley(
+    ui: &UiAutomation,
+    frame: &impl Fn(&str) -> std::path::PathBuf,
+) -> Result<()> {
+    use gfx_ui::input::{Key, KeyCode, KeyInput, MouseButton, PhysicalKey};
+    let time = async || -> Result<u32> {
+        let code = ui
+            .find_by_id("timecode")
+            .await?
+            .snapshot()
+            .await?
+            .name
+            .unwrap_or_default();
+        let part = code.split_whitespace().next().unwrap_or_default();
+        Ok(part
+            .split(':')
+            .filter_map(|k| k.parse::<u32>().ok())
+            .fold(0, |n, i| n * 60 + i))
+    };
+    let key = async |letter: &str, code: KeyCode, pressed: bool| -> Result<()> {
+        let k = Key::Character(letter.into());
+        ui.key(
+            (if pressed {
+                KeyInput::pressed(k)
+            } else {
+                KeyInput::released(k)
+            })
+            .with_physical_key(PhysicalKey::Code(code)),
+        )
+        .await?;
+        Ok(())
+    };
+    let wait = async |target: u32| -> Result<()> {
+        let start = std::time::Instant::now();
+        while time().await? < target {
+            ensure!(
+                start.elapsed().as_secs() < 25,
+                "simulation did not reach {target}"
+            );
+            ui.screenshot_full().await?;
+        }
+        Ok(())
+    };
+    ui.find_by_id("Resume").await?.click().await?;
+    ui.wait_for_id("Pause").visible().await?;
+    let b = ui
+        .find_by_id("game-viewport")
+        .await?
+        .snapshot()
+        .await?
+        .bounds;
+    ui.click(
+        (b.x + b.width * 0.51, b.y + b.height * 0.5),
+        MouseButton::Left,
+    )
+    .await?;
+    key("e", KeyCode::KeyE, true).await?;
+    key("e", KeyCode::KeyE, false).await?;
+    wait(time().await? + 4).await?;
+    ui.screenshot_full().await?.save(frame("quest"))?;
+    key("w", KeyCode::KeyW, true).await?;
+    key("Shift", KeyCode::ShiftLeft, true).await?;
+    let start = time().await?;
+    wait(start + 42).await?;
+    ui.screenshot_full().await?.save(frame("stride"))?;
+    wait(start + 281).await?;
+    key("Shift", KeyCode::ShiftLeft, false).await?;
+    key("w", KeyCode::KeyW, false).await?;
+    key("e", KeyCode::KeyE, true).await?;
+    key("e", KeyCode::KeyE, false).await?;
+    wait(time().await? + 12).await?;
+    ui.find_by_id("Pause").await?.click().await?;
+    ui.wait_for_id("Resume").visible().await?;
+    ui.wait_until_idle(Duration::from_secs(5)).await?;
+    ui.screenshot_full().await?.save(frame("bell"))?;
     Ok(())
 }

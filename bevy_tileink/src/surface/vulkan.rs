@@ -88,11 +88,16 @@ impl Host {
                 ash::ext::debug_utils::NAME.as_ptr(),
             ];
             let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+            let api = entry
+                .try_enumerate_instance_version()?
+                .unwrap_or(vk::API_VERSION_1_0)
+                .min(vk::API_VERSION_1_3);
+            if api < vk::API_VERSION_1_2 {
+                return Err("Vulkan presentation requires API 1.2".into());
+            }
             let instance = entry.create_instance(
                 &vk::InstanceCreateInfo::default()
-                    .application_info(
-                        &vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_2),
-                    )
+                    .application_info(&vk::ApplicationInfo::default().api_version(api))
                     .enabled_extension_names(if validation {
                         &extensions
                     } else {
@@ -146,19 +151,19 @@ impl Host {
                 }
             }
             let (physical, family) = selected.ok_or("no Vulkan compute/present queue")?;
-            let priorities = [1.0];
-            let queues = [vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(family)
-                .queue_priorities(&priorities)];
-            let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
-                .shader_sampled_image_array_non_uniform_indexing(true);
-            let device = platform.instance.create_device(
+            // The host creates the presentation queue. Negotiate Tileink's
+            // optional features here since an imported queue cannot add them.
+            let (device, features) = tileink::native_interop::vulkan::create_presentation_device(
+                &platform.instance,
                 physical,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&[ash::khr::swapchain::NAME.as_ptr()])
-                    .push_next(&mut indexing),
-                None,
+                family,
+                api,
+                tileink::native_interop::vulkan::PresentationOptions {
+                    ray_queries: true,
+                    denoising: true,
+                    ray_reconstruction: true,
+                    ..Default::default()
+                },
             )?;
             let queue = device.get_device_queue(family, 0);
             let swapchain_api = ash::khr::swapchain::Device::new(&platform.instance, &device);
@@ -169,14 +174,14 @@ impl Host {
                 queue,
                 swapchain_api,
             });
-            let context = NativeContext::from_vulkan(ContextDescriptor {
+            let context = features.import(ContextDescriptor {
                 entry: owner.platform.entry.clone(),
                 instance: owner.platform.instance.clone(),
                 physical_device: physical,
                 device: owner.device.clone(),
                 queue,
                 queue_family: family,
-                texture_tables: true,
+                texture_tables: false,
                 timeline_semaphores: false,
                 validation,
                 owner: std::rc::Rc::<Device>::clone(&owner),

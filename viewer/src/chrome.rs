@@ -63,6 +63,12 @@ pub fn icon(path: &str) -> String {
 pub const CUBE: &str = "M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10";
 pub fn symbol(label: &str) -> Option<String> {
     let d = match label {
+        "Hierarchy" => "M4 3h6v5H4ZM7 8v10h5M7 12h5M12 10h8v4h-8ZM12 16h8v4h-8Z",
+        "Inspector" => {
+            "M4 6h8m4 0h4M4 12h3m4 0h9M4 18h10m4 0h2M12 4h4v4h-4ZM7 10h4v4H7ZM14 16h4v4h-4Z"
+        }
+        "Assets" => "M3 6h7l2 2h9v12H3ZM3 10h18",
+        "Separate window" => "M10 5H4v15h15v-6M13 4h7v7m0-7L10 14",
         "Appearance" => {
             "M12 3a9 9 0 0 0 0 18c2 0 2-2 1-3s0-3 2-3h2c6 0 5-12-5-12ZM7 11h1m2-4h1m4 1h1"
         }

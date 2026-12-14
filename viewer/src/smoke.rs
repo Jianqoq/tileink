@@ -13,6 +13,17 @@ async fn select_command(ui: &UiAutomation, menu: &str, item: &str) -> Result<()>
     ui.find_by_id(item).await?.click().await?;
     Ok(())
 }
+pub async fn satellite(ui: UiAutomation) -> Result<()> {
+    ui.wait_for_id("Dock panel").visible().await?;
+    ui.find_by_id("Material").await?.click().await?;
+    ui.wait_for_id("Checker").visible().await?;
+    ui.wait_until_idle(Duration::from_secs(5)).await?;
+    ui.screenshot_full().await?.save(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/studio-satellite.png"),
+    )?;
+    ui.find_by_id("Dock panel").await?.click().await?;
+    Ok(())
+}
 pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     let frame = |name: &str| dir.join(format!("studio-{name}.png"));
@@ -25,13 +36,126 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let b = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
     let c = (b.x + b.width * 0.5, b.y + b.height * 0.5);
     ui.screenshot_full().await?.save(frame("start"))?;
+    if std::env::args_os().any(|arg| arg == "--particle-test") {
+        for id in ["Add component", "Add ParticleEmitter"] {
+            ui.find_by_id(id).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        ui.screenshot_full().await?.save(frame("emitter"))?;
+        let r = ui
+            .find_by_id("Radius curve")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        ui.drag(
+            (r.x + r.width * 0.35, r.y + 34.),
+            (r.x + r.width * 0.35, r.y + 10.),
+            10,
+        )
+        .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("flare"))?;
+        ui.find_by_id("Undo").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("undo-flare"))?;
+        return Ok(());
+    }
+    if std::env::args_os().any(|arg| arg == "--terrain-test") {
+        select_command(&ui, "Add", "Terrain").await?;
+        ui.wait_for_id("Raise").visible().await?;
+        ui.find_by_id("Focus").await?.click().await?;
+        for (name, offset) in [("Raise", -12.), ("Sand", 10.), ("Scatter trees", 18.)] {
+            ui.find_by_id(name).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+            ui.drag(
+                (c.0 - 80., c.1 + offset),
+                (c.0 + 105., c.1 + offset - 15.),
+                20,
+            )
+            .await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        ui.screenshot_full().await?.save(frame("terrain"))?;
+        ui.find_by_id("Undo").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("sculpt"))?;
+        ui.find_by_id("Redo").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("regrow"))?;
+        if std::env::args_os().any(|a| a == "--nav-test") {
+            ui.find_by_id("Bake navigation").await?.click().await?;
+            ui.wait_for_id("Route map").visible().await?;
+            let r = ui.find_by_id("Route map").await?.snapshot().await?.bounds;
+            for sign in [-1., 1.] {
+                ui.click(
+                    (r.x + r.width * 0.5 + sign * 68., r.y + 124. + sign * 60.),
+                    gfx_ui::input::MouseButton::Left,
+                )
+                .await?;
+                ui.wait_until_idle(delay).await?;
+            }
+            ui.screenshot_full().await?.save(frame("navmesh"))?;
+        }
+        return Ok(());
+    }
+    if std::env::args_os().any(|arg| arg == "--windows-test") {
+        let drag = ui
+            .find_by_id("hierarchy-drag")
+            .await?
+            .snapshot()
+            .await?
+            .bounds;
+        ui.drag((drag.x + 25., drag.y + 8.), (b.x + b.width + 154., c.1), 16)
+            .await?;
+        ui.wait_for_id("Show Inspector tab").visible().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("stack"))?;
+        ui.find_by_id("Show Inspector tab").await?.click().await?;
+        ui.wait_for_id("Show Hierarchy tab").visible().await?;
+        let h = ui.find_by_id("selection").await?.snapshot().await?.bounds;
+        ui.drag((h.x + 18., h.y + 9.), (c.0, 49.), 12).await?;
+        ui.wait_until_idle(delay).await?;
+        let viewport = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
+        ensure!(
+            viewport.y > b.y + 90.,
+            "inspector did not split the upper dock"
+        );
+        ui.screenshot_full().await?.save(frame("split-top"))?;
+        select_command(&ui, "File", "Reset layout").await?;
+        ui.wait_until_idle(delay).await?;
+        ui.find_by_id("Detach Inspector").await?.click().await?;
+        ui.wait_for_id("Checker")
+            .visible()
+            .timeout(Duration::from_secs(30))
+            .await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("redocked"))?;
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--graph-test") {
         use gfx_ui::input::{Key, ModifiersState, NamedKey};
+        let started = std::time::Instant::now();
         for item in ["Material", "Checker"] {
             ui.find_by_id(item).await?.click().await?;
             ui.wait_until_idle(delay).await?;
         }
         ui.wait_for_id("Graph 06   mix").visible().await?;
+        // Readiness of the editor and readiness of a driver program are
+        // independent. Keep the normal interaction deadline even on a cold GPU.
+        ensure!(
+            started.elapsed() < delay,
+            "material graph interaction exceeded five seconds"
+        );
+        println!("Material editor ready in {:?}", started.elapsed());
+        if let Some(loading) = ui.try_find_by_name("Compiling material…").await? {
+            loading
+                .wait_for_absent()
+                .timeout(Duration::from_secs(60))
+                .await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        println!("Material preview ready in {:?}", started.elapsed());
         ui.screenshot_full().await?.save(frame("nodes"))?;
         let source = ui
             .find_by_id("Graph 03   checker")
@@ -125,6 +249,14 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         }
         return Ok(());
     }
+    if std::env::args_os().any(|a| a == "--wind-test") {
+        for id in ["Lantern arm", "Focus", "TwoBoneIk", "Skeleton    Off"] {
+            ui.find_by_id(id).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        ui.wait_for_id("Skeleton    On").visible().await?;
+        ui.screenshot_full().await?.save(frame("skeleton"))?;
+    }
     if std::env::args_os().any(|a| a == "--play-test") {
         ui.find_by_id("Play").await?.click().await?;
         ui.wait_for_id("Pause").visible().await?;
@@ -136,6 +268,9 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.find_by_id("Step").await?.click().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("project-game"))?;
+        if std::env::args_os().any(|a| a == "--wind-test") {
+            session::valley(&ui, &frame).await?;
+        }
         if std::env::args_os().any(|a| a == "--menu-test") {
             session::menu(&ui, &frame).await?;
         }
@@ -229,8 +364,117 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.screenshot_full().await?.save(frame("physics"))?;
         return Ok(());
     }
+    if std::env::args_os().any(|a| a == "--sampling-test") {
+        for (button, check, capture) in [
+            ("Render", "AA   TAA", ""),
+            ("Sampling…", "Thin geometry    On", "sampling"),
+            ("Thin geometry    On", "Thin geometry    Off", ""),
+            ("Game camera", "Thin geometry    On", ""),
+            ("Auto", "Target fps", "auto"),
+            ("Scene camera", "Thin geometry    Off", ""),
+            ("Thin geometry    Off", "Thin geometry    On", ""),
+            ("Game camera", "Target fps", ""),
+            ("Custom", "SMAA", ""),
+            ("SMAA", "Thin geometry    On", "manual"),
+        ] {
+            ui.find_by_id(button).await?.click().await?;
+            ui.wait_for_id(check).visible().await?;
+            ui.wait_until_idle(delay).await?;
+            if !capture.is_empty() {
+                ui.screenshot_full().await?.save(frame(capture))?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--lighting-test") {
+        for (button, check, capture) in [
+            ("Render", "Lighting", ""),
+            ("Lighting", "Physical sky    Off", ""),
+            ("Physical sky    Off", "Haze", "daylight"),
+            ("Shadows", "Shadows   On", ""),
+            ("Shadows   On", "Show cascades    Off", "shadows"),
+            ("Show cascades    Off", "Show cascades    On", "splits"),
+            ("Show cascades    On", "Show cascades    Off", ""),
+            ("Water", "Ocean surface    Off", ""),
+            ("Ocean surface    Off", "Wind (m/s)", "ocean"),
+            (
+                "Planar reflection    Off",
+                "Planar reflection    On",
+                "mirror",
+            ),
+            ("Lighting", "Physical sky    On", ""),
+            ("Physical sky    On", "Physical sky    Off", ""),
+            ("Undo", "Physical sky    On", ""),
+            ("Water", "Ocean surface    On", ""),
+        ] {
+            ui.find_by_id(button).await?.click().await?;
+            ui.wait_for_id(check).visible().await?;
+            ui.wait_until_idle(delay).await?;
+            if !capture.is_empty() {
+                ui.screenshot_full().await?.save(frame(capture))?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--ray-test") {
+        for (button, check, capture) in [
+            ("Render", "Lighting", ""),
+            ("Lighting", "Ray tracing…", ""),
+            ("Ray tracing…", "Ray shadows    Off", "raster"),
+            ("Ray shadows    Off", "Ray shadows    On", "rtshadows"),
+            (
+                "Ray reflections    Off",
+                "Ray reflections    On",
+                "rtreflect",
+            ),
+            ("Ray GI    Off", "Ray GI    On", "hybrid"),
+        ] {
+            ui.find_by_id(button).await?.click().await?;
+            ui.wait_for_id(check).visible().await?;
+            ui.wait_until_idle(delay).await?;
+            if !capture.is_empty() {
+                ui.screenshot_full().await?.save(frame(capture))?;
+            }
+        }
+        if std::env::args_os().any(|a| a == "--rr-test") {
+            for (id, capture) in [
+                ("DLSS Ray Reconstruction    Off", "rr-auto"),
+                ("D", "rr-d"),
+                ("E", "rr-e"),
+                ("F", "rr-f"),
+                ("DLSS Ray Reconstruction    On", "rr-back"),
+            ] {
+                ui.find_by_id(id).await?.click().await?;
+                ui.wait_until_idle(delay).await?;
+                ui.screenshot_full().await?.save(frame(capture))?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args_os().any(|a| a == "--gi-test") {
+        for (button, check, capture) in [
+            ("Render", "Lighting", ""),
+            ("Lighting", "Dynamic GI    Off", "direct"),
+            ("Dynamic GI    Off", "GI diffuse", "dynamic"),
+            ("Isolate GI    Off", "Isolate GI    On", "irradiance"),
+            ("Isolate GI    On", "Isolate GI    Off", ""),
+            ("Dynamic GI    On", "Bake lighting", ""),
+            ("Bake lighting", "Clear bake", "gpu-bake"),
+            ("Clear bake", "Bake lighting", ""),
+        ] {
+            ui.find_by_id(button).await?.click().await?;
+            ui.wait_for_id(check).visible().await?;
+            ui.wait_until_idle(delay).await?;
+            if !capture.is_empty() {
+                ui.screenshot_full().await?.save(frame(capture))?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--bake-test") {
         ui.find_by_id("Render").await?.click().await?;
+        ui.wait_for_id("Lighting").visible().await?;
+        ui.find_by_id("Lighting").await?.click().await?;
         ui.wait_until_idle(delay).await?;
         let rect = ui
             .find_by_id("Fill and rim")
@@ -706,7 +950,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         "stale measurements after resizing ({before:?}, {current:?})"
     );
     use tileink_runtime::studio::Filter;
-    let mut aa = Filter::Fxaa;
+    let mut aa = Filter::Taa;
     for _ in 0..Filter::ALL.len() {
         ui.find_by_id(format!("AA   {}", aa.label()))
             .await?
@@ -734,11 +978,11 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.screenshot_full()
             .await?
             .save(frame(&format!("{aa:?}")))?;
-        if aa == Filter::Fxaa {
+        if aa == Filter::Taa {
             break;
         }
     }
-    ensure!(aa == Filter::Fxaa, "incomplete AA cycle");
+    ensure!(aa == Filter::Taa, "incomplete AA cycle");
     let maximize = ui.find_by_id("Maximize or restore").await?;
     let width = ui
         .find_by_id("viewport")

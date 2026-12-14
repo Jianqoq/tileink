@@ -374,6 +374,7 @@ pub(crate) fn extract(s: Scene, mut frame: ResMut<RenderFrame>, mut cache: Local
         }
         cache.motion.insert(id, (key, motion_key));
         frame.instances.push(Instance {
+            segment: None,
             id: next_id,
             material: None,
             motion_key,

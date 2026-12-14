@@ -149,18 +149,12 @@ impl Studio {
             self.model.detach(mount);
             return Err(error);
         }
-        for (i, (mat, mut f)) in self.model.materials[mount.materials..]
-            .iter_mut()
-            .zip(snap.materials)
-            .enumerate()
-        {
-            let mut default = Factors::from(&*mat);
-            if let Some(prior) = snap.defaults.get(i) {
-                f.rebase(prior, &mut default);
-            }
-            self.defaults.push(default);
-            f.apply(mat);
-        }
+        restore_materials(
+            &mut self.model.materials[mount.materials..],
+            snap.materials,
+            &snap.defaults,
+            |base| self.defaults.push(base),
+        );
         self.imports.push(mount);
         self.gpu = None;
         self.preview = None;
@@ -170,5 +164,21 @@ impl Studio {
         self.record_structure(old);
         self.focus(false);
         Ok(())
+    }
+}
+
+pub(super) fn restore_materials(
+    materials: &mut [tileink::scene3d::pbr::Material],
+    factors: Vec<Factors>,
+    prior: &[Factors],
+    mut record: impl FnMut(Factors),
+) {
+    for (i, (mat, mut f)) in materials.iter_mut().zip(factors).enumerate() {
+        let mut base = Factors::from(&*mat);
+        if let Some(previous) = prior.get(i) {
+            f.rebase(previous, &mut base);
+        }
+        record(base);
+        f.apply(mat);
     }
 }

@@ -69,9 +69,13 @@ impl Studio {
                     .after(bevy_input::InputSystems),
             )
             .insert_resource(Time::<Fixed>::from_hz(60.))
-            .add_systems(FixedUpdate, spin);
+            .add_systems(FixedUpdate, (spin, particle_clock));
+        // Scene::empty also serves offscreen editing without AssetServer.
+        // Register ownership after AssetPlugin but before allocating game handles.
+        bevy_asset::AssetApp::init_asset::<SharedModel>(&mut scene.app);
         crate::physics::install(&mut scene.app);
         crate::timeline::install(&mut scene.app);
+        crate::navigation::install(&mut scene.app, self);
         crate::animation::bind(&mut scene, &self.model);
         crate::animation::install_scrub(&mut scene.app);
         let mut app = scene.app;
@@ -134,4 +138,11 @@ pub fn run(mut studio: Studio, title: String, smoke: bool) -> anyhow::Result<bev
         );
     }
     Ok(app.run())
+}
+fn particle_clock(time: Res<Time<Fixed>>, mut emitters: Query<&mut bevy_tileink::ParticleEmitter>) {
+    for mut p in &mut emitters {
+        if p.enabled {
+            p.seconds += time.delta_secs();
+        }
+    }
 }

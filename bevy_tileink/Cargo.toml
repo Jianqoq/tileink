@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = ["dx12", "window"]
-desktop = ["window","dep:bevy_a11y","dep:bevy_input_focus","dep:bevy_winit","dep:bevy_input","dep:bevy_time"]
+desktop = ["window","dep:bevy_a11y","dep:bevy_input_focus","dep:bevy_winit","dep:bevy_input"]
 dx12 = ["tileink/dx12"]
 vulkan = ["tileink/vulkan", "dep:ash"]
 metal = ["tileink/metal"]
@@ -55,7 +55,7 @@ bevy_a11y = {version="=0.20.1",optional=true}
 bevy_input_focus = {version="=0.20.1",optional=true}
 bevy_winit = {version="=0.20.1",optional=true}
 bevy_input = {version="=0.20.1",optional=true}
-bevy_time = {version="=0.20.1",optional=true}
+bevy_time = "=0.20.1"
 peniko = "0.6.1"
 bevy_window = { version = "=0.20.1", optional = true }
 raw-window-handle = { version = "0.6", features = ["std"], optional = true }

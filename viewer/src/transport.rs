@@ -22,6 +22,8 @@ pub struct Transport {
     pending: Cell<Option<u64>>,
     last: Cell<Instant>,
     time: State<String>,
+    agent: Cell<usize>,
+    trace: State<String>,
 }
 impl Transport {
     pub fn new(bar: DynChildrenHandle) -> Self {
@@ -33,6 +35,8 @@ impl Transport {
             pending: Cell::default(),
             last: Cell::new(Instant::now()),
             time: State::default(),
+            agent: Cell::new(0),
+            trace: State::default(),
         }
     }
     pub fn mode(&self) -> Mode {
@@ -50,7 +54,15 @@ impl Transport {
         }
     }
     fn timecode(&self) {
-        let frames = self.game.borrow().ticks();
+        let game = self.game.borrow();
+        let label = game
+            .world()
+            .and_then(|w| crate::routes::trace(w, self.agent.get()))
+            .unwrap_or_default();
+        if *self.trace.get_ref() != label {
+            self.trace.set(label);
+        }
+        let frames = game.ticks();
         self.time.set(format!(
             "  {:02}:{:02}:{:02}     ·     60 Hz",
             frames / 3600,
@@ -105,6 +117,32 @@ impl Panel {
             label.semantics_handle().set_name(&time);
             Ok(())
         })?;
+        if t.game
+            .borrow()
+            .world()
+            .and_then(|w| w.get_resource::<tileink_runtime::navigation::Navigation>())
+            .is_some_and(|n| !n.0.is_empty())
+        {
+            self.button(&self.viewport_tools, "AI", false, |p| {
+                p.transport
+                    .agent
+                    .set(p.transport.agent.get().wrapping_add(1));
+                p.transport.timecode();
+                Ok(())
+            })?;
+            let info = t.trace.clone();
+            self.viewport_tools.push_with::<Text, _>(move |label, _| {
+                label
+                    .text(&info)
+                    .font_size(12.)
+                    .line_height(18.)
+                    .family(gfx_ui_shadcn::theme::FONT_FAMILY)
+                    .color(color)
+                    .automation_id("Behavior trace");
+                label.semantics_handle().set_name(&info);
+                Ok(())
+            })?;
+        }
         if mode == Mode::Playing {
             self.button(bar, "Pause", true, |p| {
                 p.transport.game.borrow_mut().pause();
@@ -119,7 +157,7 @@ impl Panel {
                 ] {
                     self.button(bar, label, false, move |p| {
                         p.transport.game.borrow_mut().seek_animation(next, dt);
-                        p.publish();
+                        p.navigate(|_| {});
                         Ok(())
                     })?;
                 }
@@ -174,6 +212,9 @@ impl Panel {
         if self.transport.mode() == Mode::Edit {
             self.transport.clock.take();
             self.navigate(|s| s.reset_history());
+        } else if self.transport.mode() == Mode::Paused {
+            // Finish reconstruction without advancing simulation or input.
+            self.navigate(|_| {});
         } else {
             self.publish();
         }

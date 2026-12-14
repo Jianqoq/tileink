@@ -49,6 +49,10 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
         let (w, h) = e.size(id)?;
         if let Some((x, y)) = e.global_pos(id) {
             let uv = Vec2::new((e.event.x - x) / w, (e.event.y - y) / h);
+            if picking.painting() {
+                picking.stroke_sample(uv);
+                return picking.finish_stroke(false);
+            }
             let hit = {
                 let mut s = picking.studio.borrow_mut();
                 let size = Vec2::new(w, h);
@@ -71,6 +75,11 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
         let (w, h) = e.size(id)?;
         if let Some((x, y)) = e.global_pos(id) {
             let start = Vec2::new(e.event.start_x - x, e.event.start_y - y);
+            if begin.painting() {
+                begin.land.stroke.borrow_mut().clear();
+                begin.stroke_sample(start / Vec2::new(w, h));
+                return Ok(());
+            }
             let ui = begin.studio.borrow_mut().pick_ui(
                 start,
                 Vec2::new(w, h),
@@ -94,6 +103,9 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
     });
     let finish = panel.clone();
     view.on_drag_ended(ctx, move |e| {
+        if !finish.land.stroke.borrow().is_empty() {
+            return finish.finish_stroke(e.event.cancelled);
+        }
         if let Some(op) = finish.gesture.take() {
             finish.navigate(|s| {
                 if !e.event.cancelled {
@@ -109,6 +121,14 @@ pub fn bind(view: &mut CanvasView, ctx: &mut BuildContext, panel: &Panel) {
     });
     let orbit = panel.clone();
     view.on_drag(ctx, move |e| {
+        if orbit.transport.editing.get_val() && orbit.painting() {
+            let id = e.event.id;
+            let (w, h) = e.size(id)?;
+            if let Some((x, y)) = e.global_pos(id) {
+                orbit.stroke_sample(Vec2::new((e.event.x - x) / w, (e.event.y - y) / h));
+            }
+            return Ok(());
+        }
         orbit.navigate(|s| {
             let delta = Vec2::new(e.event.dx, e.event.dy);
             if let Some(op) = orbit.gesture.get() {

@@ -1,6 +1,9 @@
 //! Positions are relative to the workspace. Keeping the same element IDs
 //! preserves focus, editor bindings and the viewport's surface when docking.
-use crate::preferences::Preferences;
+mod layout;
+mod monitors;
+mod satellite;
+use crate::panel::Panel;
 use anyhow::Result;
 use gfx_ui::{
     build::{BuildContext, Widget},
@@ -12,107 +15,12 @@ use gfx_ui::{
     props::{RectShadow, RectShadowLayer},
     var::{State, StateCell},
 };
-use serde::{Deserialize, Serialize};
-use std::{cell::Cell, rc::Rc};
-const MIN_WIDTH: [f32; 3] = [226., 324., 288.];
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-enum Dock {
-    Left,
-    Right,
-    Bottom,
-    Float(f32, f32),
-}
-
-#[test]
-fn soft_shadows_follow_floating_panels_only() {
-    let ws = Workspace::default();
-    let mut layout = Layout::default();
-    layout.place(0, Dock::Float(0.4, 0.3));
-    ws.layout.set(layout);
-    ws.apply();
-    let layers = ws.panes[0].shadow.get_ref();
-    assert!(layers.iter().filter(|s| s.shadow.std_dev > 0.).count() >= 2);
-    assert!(layers.iter().any(|s| s.shadow.std_dev >= 10.));
-    assert!(ws.panes[1].shadow.get_ref().is_empty());
-    drop(layers);
-    ws.layout.set(Layout::default());
-    ws.apply();
-    assert!(ws.panes[0].shadow.get_ref().is_empty());
-}
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Layout([Dock; 3], [f32; 3], [f32; 3]);
-impl Default for Layout {
-    fn default() -> Self {
-        Self(
-            [Dock::Left, Dock::Right, Dock::Bottom],
-            [252., 348., 408.],
-            [520., 576., 192.],
-        )
-    }
-}
-impl Layout {
-    fn place(&mut self, i: usize, where_to: Dock) {
-        if !matches!(where_to, Dock::Float(..))
-            && let Some(other) = self.0.iter().position(|d| *d == where_to)
-        {
-            self.0.swap(i, other)
-        }
-        self.0[i] = where_to;
-    }
-    fn drop_at(&mut self, i: usize, x: f32, y: f32, width: f32, height: f32) {
-        let target = if x < 90. {
-            Dock::Left
-        } else if x > width - 90. {
-            Dock::Right
-        } else if (height - 70. ..=height).contains(&y) {
-            Dock::Bottom
-        } else {
-            let w = (width - self.1[i]).max(1.);
-            let h = (height - self.2[i]).max(1.);
-            Dock::Float(
-                ((x - self.1[i] * 0.5) / w).clamp(0., 1.),
-                ((y - 22.) / h).clamp(0., 1.),
-            )
-        };
-        self.place(i, target)
-    }
-    fn save(self) -> Result<()> {
-        if let Some(p) = Preferences::path() {
-            let dir = p.parent().unwrap();
-            std::fs::create_dir_all(dir)?;
-            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-            serde_json::to_writer(&mut temp, &self)?;
-            temp.persist(dir.join("workspace.json"))?;
-        }
-        Ok(())
-    }
-    fn load() -> Option<Self> {
-        let path = Preferences::path()?.with_file_name("workspace.json");
-        let l: Self = serde_json::from_reader(std::fs::File::open(path).ok()?).ok()?;
-        l.valid().then_some(l)
-    }
-    fn valid(&self) -> bool {
-        self.0.iter().enumerate().all(|(i, d)| {
-            (MIN_WIDTH[i]..=900.).contains(&self.1[i])
-                && (144. ..=1200.).contains(&self.2[i])
-                && match d {
-                    Dock::Float(x, y) => (0. ..=1.).contains(x) && (0. ..=1.).contains(y),
-                    _ => !self.0[..i].contains(d),
-                }
-        })
-    }
-    fn resize(&mut self, i: usize, dx: f32, dy: f32) {
-        let dock = self.0[i];
-        if dock != Dock::Bottom {
-            self.1[i] =
-                (self.1[i] + if dock == Dock::Right { -dx } else { dx }).clamp(MIN_WIDTH[i], 900.);
-        }
-        if matches!(dock, Dock::Float(..) | Dock::Bottom) {
-            self.2[i] =
-                (self.2[i] + if dock == Dock::Bottom { -dy } else { dy }).clamp(144., 1200.);
-        }
-    }
-}
+use layout::{Area, Layout, Placement, STAGE};
+pub(super) use satellite::{Action, Hosts, Satellite};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 // A fine edge, contact penumbra and wider ambient falloff keep dark
 // surfaces legible over a textured viewport. Outer layers do not affect hit tests.
 pub(crate) fn elevation() -> Vec<RectShadowLayer> {
@@ -133,6 +41,8 @@ pub(crate) fn elevation() -> Vec<RectShadowLayer> {
     ]
 }
 struct BoxState {
+    show: StateCell<bool>,
+    tabs: [StateCell<bool>; 3],
     shadow: State<Vec<RectShadowLayer>>,
     left: StateCell<Length>,
     right: StateCell<Length>,
@@ -146,6 +56,8 @@ struct BoxState {
 impl Default for BoxState {
     fn default() -> Self {
         Self {
+            show: StateCell::new(false),
+            tabs: std::array::from_fn(|_| StateCell::new(false)),
             shadow: State::default(),
             left: StateCell::new(auto()),
             right: StateCell::new(auto()),
@@ -158,101 +70,109 @@ impl Default for BoxState {
         }
     }
 }
+
+impl BoxState {
+    fn position(&self, area: Area, size: (f32, f32)) {
+        for (inset, d) in [&self.left, &self.right, &self.top, &self.bottom]
+            .into_iter()
+            .zip(area.insets(size))
+        {
+            inset.set(Length::length(d));
+        }
+    }
+    fn bind(&self, pane: &mut Rect) {
+        pane.visible(&self.show)
+            .position(absolute())
+            .inset_left(&self.left)
+            .inset_right(&self.right)
+            .inset_top(&self.top)
+            .inset_bottom(&self.bottom);
+    }
+    fn place(&self, p: Placement, size: (f32, f32), floating: bool, edit: bool) {
+        self.show.set(edit && p.show);
+        if !p.show {
+            return;
+        }
+        self.position(p.area, size);
+        for (tab, visible) in self.tabs.iter().zip(p.tabs) {
+            tab.set(visible);
+        }
+        if floating == self.shadow.get_ref().is_empty() {
+            self.shadow.set(if floating { elevation() } else { vec![] });
+        }
+        let mut cells = [
+            (&self.grip_x, &self.grip_right),
+            (&self.grip_top, &self.grip_y),
+        ];
+        for ((lo, hi), reverse) in cells.iter_mut().zip(p.grips) {
+            let (lo, hi) = if reverse == Some(true) {
+                (lo, hi)
+            } else {
+                (hi, lo)
+            };
+            lo.set(Length::length(3.));
+            hi.set(auto());
+        }
+    }
+}
 pub struct Workspace {
-    layout: Cell<Layout>,
+    layout: RefCell<Layout>,
     panes: [BoxState; 3],
-    margins: [StateCell<Length>; 3],
+    guide: BoxState,
+    margins: [StateCell<Length>; 4],
     size: Cell<(f32, f32)>,
     editing: Cell<bool>,
+    pub hosts: RefCell<Hosts>,
 }
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            layout: Cell::new(Layout::load().unwrap_or_default()),
+            layout: RefCell::new(Layout::load().unwrap_or_default()),
             panes: Default::default(),
+            guide: Default::default(),
+            margins: std::array::from_fn(|_| StateCell::new(auto())),
             size: Cell::new((1440., 800.)),
             editing: Cell::new(true),
-            margins: std::array::from_fn(|_| StateCell::new(auto())),
+            hosts: Default::default(),
         }
     }
 }
+pub(super) const TOOLS: [&str; 3] = ["Hierarchy", "Inspector", "Assets"];
 impl Workspace {
     fn apply(&self) {
-        let (w, h) = self.size.get();
-        let layout = self.layout.get();
-        let mut space = [0.; 3];
-        let limit = (w * 0.34).max(1.);
-        for (i, dock) in layout.0.iter().enumerate() {
-            match dock {
-                Dock::Left => space[0] = layout.1[i].min(limit) + 1.,
-                Dock::Right => space[1] = layout.1[i].min(limit) + 1.,
-                Dock::Bottom => space[2] = layout.2[i].min(h * 0.5) + 1.,
-                _ => {}
-            }
+        let size = self.size.get();
+        let layout = self.layout.borrow();
+        let panes = layout.arrange(size);
+        for (i, b) in self.panes.iter().enumerate() {
+            b.place(
+                panes[i],
+                size,
+                layout.floats[i].is_some(),
+                self.editing.get(),
+            );
         }
-        for (i, dock) in layout.0.into_iter().enumerate() {
-            let b = &self.panes[i];
-            let (left, right, top, bottom) = match dock {
-                Dock::Left => (0., w - space[0] + 1., 0., 0.),
-                Dock::Right => (w - space[1] + 1., 0., 0., 0.),
-                Dock::Bottom => (space[0], space[1], h - space[2] + 1., 0.),
-                Dock::Float(x, y) => {
-                    let free_x = (w - layout.1[i]).max(0.);
-                    let free_y = (h - layout.2[i]).max(0.);
-                    (free_x * x, free_x * (1. - x), free_y * y, free_y * (1. - y))
-                }
-            };
-            let floating = matches!(dock, Dock::Float(..));
-            if floating == b.shadow.get_ref().is_empty() {
-                b.shadow.set(if floating { elevation() } else { vec![] });
-            }
-            b.left.set(Length::length(left));
-            b.right.set(Length::length(right));
-            b.grip_x.set(if dock == Dock::Right {
-                Length::length(3.)
-            } else {
-                auto()
-            });
-            b.grip_right.set(if dock == Dock::Right {
-                auto()
-            } else {
-                Length::length(3.)
-            });
-            b.grip_top.set(if dock == Dock::Bottom {
-                Length::length(3.)
-            } else {
-                auto()
-            });
-            b.grip_y.set(if dock == Dock::Bottom {
-                auto()
-            } else {
-                Length::length(3.)
-            });
-            b.top.set(Length::length(top));
-            b.bottom.set(Length::length(bottom));
-        }
-        for (i, margin) in self.margins.iter().enumerate() {
-            margin.set(Length::length(if self.editing.get() {
-                space[i]
-            } else {
-                0.
-            }))
+        for (m, d) in self.margins.iter().zip(panes[STAGE].area.insets(size)) {
+            m.set(Length::length(if self.editing.get() { d } else { 0. }));
         }
     }
     pub fn editing(&self, edit: bool) {
         self.editing.set(edit);
         self.apply();
     }
-    pub fn reset(&self) -> Result<()> {
-        self.layout.set(Layout::default());
+    fn commit(&self, layout: Layout) -> Result<()> {
+        self.layout.replace(layout);
         self.apply();
-        self.layout.get().save()
+        self.layout.borrow().save()
+    }
+    pub fn reset(&self) -> Result<()> {
+        self.commit(Layout::default())
     }
     pub fn bind(
         self: &Rc<Self>,
         ctx: &mut BuildContext,
         body: &mut Rect,
         stage: &mut Rect,
+        guide: &mut Rect,
         panes: [(&mut Rect, &mut Text, &mut Rect); 3],
     ) {
         let area = body.id();
@@ -260,22 +180,22 @@ impl Workspace {
         body.on_layout_update(ctx, move |e| {
             let size = e.size(area)?;
             if state.size.replace(size) != size {
-                state.apply()
+                state.apply();
             }
             Ok(())
         });
         stage
             .margin_left(&self.margins[0])
             .margin_right(&self.margins[1])
-            .margin_bottom(&self.margins[2]);
+            .margin_top(&self.margins[2])
+            .margin_bottom(&self.margins[3]);
+        self.guide.bind(guide);
+        guide.color(gfx_ui::Color::rgba(109, 208, 202, 0.22));
+        guide.set_pointer_events(gfx_ui::interaction::PointerEvents::None);
         for (i, (pane, handle, grip)) in panes.into_iter().enumerate() {
             let b = &self.panes[i];
-            pane.shadows(&b.shadow)
-                .position(absolute())
-                .inset_left(&b.left)
-                .inset_right(&b.right)
-                .inset_top(&b.top)
-                .inset_bottom(&b.bottom);
+            b.bind(pane);
+            pane.shadows(&b.shadow);
             grip.position(absolute())
                 .inset_left(&b.grip_x)
                 .inset_right(&b.grip_right)
@@ -291,90 +211,133 @@ impl Workspace {
         self.apply();
     }
     fn resize(self: &Rc<Self>, ctx: &mut BuildContext, grip: &mut Rect, i: usize) {
-        let initial = Rc::new(Cell::new((self.layout.get(), 0., 0.)));
+        let initial = Rc::new(RefCell::new((Layout::default(), 0., 0.)));
         let saved = initial.clone();
         let state = self.clone();
         grip.on_drag_started(ctx, move |e| {
-            saved.set((state.layout.get(), e.event.start_x, e.event.start_y));
+            saved.replace((
+                state.layout.borrow().clone(),
+                e.event.start_x,
+                e.event.start_y,
+            ));
             Ok(())
         });
         let start = initial.clone();
         let state = self.clone();
         grip.on_drag(ctx, move |e| {
-            let (mut layout, x, y) = start.get();
+            let (mut layout, x, y) = start.borrow().clone();
             layout.resize(i, e.event.x - x, e.event.y - y);
-            state.layout.set(layout);
+            state.layout.replace(layout);
             state.apply();
             Ok(())
         });
         let state = self.clone();
         grip.on_drag_ended(ctx, move |e| {
             if e.event.cancelled {
-                state.layout.set(initial.get().0);
+                state.layout.replace(initial.borrow().0.clone());
                 state.apply();
             } else {
-                state.layout.get().save()?;
+                state.layout.borrow().save()?;
             }
             Ok(())
         });
     }
     fn drag(self: &Rc<Self>, ctx: &mut BuildContext, area: ElementId, handle: &mut Text, i: usize) {
+        // Keep the original widget alive and under capture until the drop commits.
+        let pending = Rc::new(RefCell::new(None));
+        let drag = pending.clone();
         let state = self.clone();
-        let original = Rc::new(Cell::new(self.layout.get()));
-        let start = original.clone();
-        handle.on_drag_started(ctx, move |_| {
-            start.set(state.layout.get());
-            Ok(())
-        });
-        let state = self.clone();
-        let snap = original.clone();
+        handle.on_drag_started(ctx, |_| Ok(()));
         handle.on_drag(ctx, move |e| {
             if let Some((x, y)) = e.global_pos(area) {
-                let (w, h) = e.size(area)?;
-                let mut layout = snap.get();
-                layout.drop_at(i, e.event.x - x, e.event.y - y, w, h);
-                state.layout.set(layout);
-                state.apply();
+                let mut layout = state.layout.borrow().clone();
+                let size = e.size(area)?;
+                layout.drop_at(i, e.event.x - x, e.event.y - y, size);
+                state.guide.position(layout.arrange(size)[i].area, size);
+                state.guide.show.set(true);
+                drag.replace(Some(layout));
             }
             Ok(())
         });
         let state = self.clone();
         handle.on_drag_ended(ctx, move |e| {
-            if e.event.cancelled {
-                state.layout.set(original.get());
-                state.apply();
-            } else {
-                state.layout.get().save()?;
+            state.guide.show.set(false);
+            if let Some(layout) = pending.take()
+                && !e.event.cancelled
+            {
+                state.commit(layout)?;
             }
             Ok(())
         });
     }
 }
-#[test]
-fn dock_swap_float_and_persist() {
-    let mut l = Layout::default();
-    l.drop_at(0, 1170., 0., 1200., 720.);
-    assert_eq!(l.0, [Dock::Right, Dock::Left, Dock::Bottom]);
-    l.drop_at(1, 600., 860., 1200., 720.);
-    assert!(matches!(l.0[1], Dock::Float(_, 1.)));
-    let restored: Layout = serde_json::from_slice(&serde_json::to_vec(&l).unwrap()).unwrap();
-    assert_eq!(restored, l);
-    l.drop_at(1, 1190., 100., 1200., 720.);
-    assert_eq!(l.0[1], Dock::Right);
-    assert!(matches!(l.0[0], Dock::Float(..)));
+impl Panel {
+    pub fn tool_tabs(&self, i: usize, row: &mut gfx_ui::elements::DynChildren) -> Result<()> {
+        use gfx_ui_shadcn::button::{Button, ButtonEvents, ButtonProps, ButtonSize, ButtonVariant};
+        row.flex_direction(flex_row())
+            .align_items(align_center())
+            .gap(px(2.))
+            .flex_shrink(0.);
+        for (k, title) in TOOLS.into_iter().chain(["Separate window"]).enumerate() {
+            if k == i {
+                continue;
+            }
+            let p = self.clone();
+            row.handle().push_with::<Button, _>(move |btn, ctx| {
+                let name = if k == 3 {
+                    format!("Detach {}", TOOLS[i])
+                } else {
+                    format!("Show {title} tab")
+                };
+                let icon = crate::chrome::symbol(title);
+                let theme = p.theme.clone();
+                if k < 3 {
+                    btn.visible(&p.dock.panes[i].tabs[k]);
+                }
+                btn.configure(
+                    ctx,
+                    &theme,
+                    ButtonProps {
+                        label: "",
+                        leading_icon: icon.as_deref(),
+                        accessible_name: Some(&name),
+                        size: ButtonSize::IconSm,
+                        variant: ButtonVariant::Ghost,
+                        ..Default::default()
+                    },
+                    ButtonEvents::new(move |_| {
+                        if k == 3 {
+                            if let Some(tx) = p.sender.get() {
+                                tx.send(Action::Open(i))?;
+                            }
+                        } else {
+                            let mut l = p.dock.layout.borrow().clone();
+                            l.activate(k);
+                            p.dock.commit(l)?;
+                        }
+                        Ok(())
+                    }),
+                )?;
+                btn.automation_id(name);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
 }
 #[test]
-fn bottom_dock_swaps_and_all_sizes_are_validated() {
-    let mut l = Layout::default();
-    l.drop_at(1, 512., 710., 1280., 720.);
-    assert_eq!(l.0, [Dock::Left, Dock::Bottom, Dock::Right]);
-    l.resize(1, 100., 1000.);
-    assert_eq!(l.2[1], 144.);
-    l.resize(2, -120., 0.);
-    assert_eq!(l.1[2], 528.);
-    assert!(l.valid());
-    l.0[1] = Dock::Right;
-    assert!(!l.valid());
-    l.0[1] = Dock::Float(f32::NAN, 0.);
-    assert!(!l.valid());
+fn soft_shadows_follow_floating_panels_only() {
+    let ws = Workspace::default();
+    let mut layout = Layout::default();
+    layout.drop_at(0, 530., 240., ws.size.get());
+    ws.layout.replace(layout);
+    ws.apply();
+    let layers = ws.panes[0].shadow.get_ref();
+    assert!(layers.iter().filter(|s| s.shadow.std_dev > 0.).count() >= 2);
+    assert!(layers.iter().any(|s| s.shadow.std_dev >= 10.));
+    assert!(ws.panes[1].shadow.get_ref().is_empty());
+    drop(layers);
+    ws.layout.replace(Layout::default());
+    ws.apply();
+    assert!(ws.panes[0].shadow.get_ref().is_empty());
 }

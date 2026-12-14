@@ -21,6 +21,7 @@ pub use save::SaveSlot;
 mod combat;
 mod hud;
 mod menu;
+mod quality;
 mod sound;
 pub use combat::{Guard, Pulse};
 pub use menu::Screen;
@@ -117,6 +118,7 @@ impl Plugin for Game {
                     save::load,
                     particles::pool,
                     menu::spawn,
+                    quality::spawn,
                 )
                     .chain(),
             )
@@ -142,7 +144,14 @@ impl Plugin for Game {
             )
             .add_systems(
                 Update,
-                (menu::click, menu::show, save::capture, hud::update).chain(),
+                (
+                    menu::click,
+                    menu::show,
+                    quality::update,
+                    save::capture,
+                    hud::update,
+                )
+                    .chain(),
             );
     }
 }

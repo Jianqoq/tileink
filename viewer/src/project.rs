@@ -88,7 +88,10 @@ impl Panel {
             self.toggle_settings()?;
         }
         if matches!(command, CommandId::Layout) {
-            return self.dock.reset();
+            if let Some(tx) = self.sender.get() {
+                tx.send(crate::dock::Action::Reset)?;
+            }
+            return Ok(());
         }
         let tx = self.sender.get().context("window not mounted")?.clone();
         let dialog = rfd::FileDialog::new();

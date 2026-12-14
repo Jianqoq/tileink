@@ -220,8 +220,9 @@ impl MaterialImage {
 
 pub(crate) fn upload(
     ctx: &NativeContext,
-    images: &[MaterialImage],
+    model: &super::Model,
 ) -> std::result::Result<(pbr::Atlas, tileink::NativeSubmission), tileink::NativeError> {
+    let images = &model.images;
     let mut pages = Vec::new();
     let mut prepared = Vec::with_capacity(images.len());
     for image in images {
@@ -238,5 +239,5 @@ pub(crate) fn upload(
         prepared.push(target);
     }
     let views = prepared.iter().map(|m| m.view()).collect::<Vec<_>>();
-    pbr::Atlas::upload_images(ctx, &views)
+    pbr::Atlas::upload_materials(ctx, &views, &model.materials)
 }

@@ -71,7 +71,7 @@ pub(super) fn transition(w: &mut World) {
     let landing = w
         .query_filtered::<(&SceneObject, &Transform), With<Island>>()
         .iter(w)
-        .find(|(obj, _)| obj.id == saved.island)
+        .find(|(obj, _)| obj.visible && obj.id == saved.island)
         .map(|(_, t)| t.translation);
     let mut count = 0;
     let mut cleared = 0;
@@ -119,4 +119,36 @@ pub(super) fn transition(w: &mut World) {
     particles::reset(w);
     *w.resource_mut::<Controls>() = Controls::default();
     w.insert_resource(r);
+}
+
+#[test]
+fn hidden_checkpoint_returns_to_start() {
+    let mut w = World::new();
+    w.insert_resource(Controls {
+        transition: Some(Intent::Resume),
+        ..Default::default()
+    });
+    w.insert_resource(Run {
+        start: Vec3::Y,
+        ..Default::default()
+    });
+    w.init_resource::<Profile>();
+    w.resource_mut::<Profile>().resume = Some(Checkpoint {
+        island: 7,
+        ..Default::default()
+    });
+    w.insert_resource(WindowScene::default());
+    w.insert_resource(Daylight(Settings::default()));
+    w.spawn((
+        Island {},
+        SceneObject {
+            id: 7,
+            visible: false,
+            source: 0,
+        },
+        Transform::from_xyz(15., 2., 0.),
+    ));
+    transition(&mut w);
+    let r = w.resource::<Run>();
+    assert_eq!((r.checkpoint_id, r.checkpoint), (0, Vec3::Y));
 }

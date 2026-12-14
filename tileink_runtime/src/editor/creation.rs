@@ -39,6 +39,10 @@ pub enum Source {
         blank: bool,
         parts: Vec<Source>,
     },
+    Terrain {
+        id: u32,
+        terrain: std::sync::Arc<crate::terrain::Terrain>,
+    },
     Sample {
         sample: (),
     },
@@ -100,6 +104,10 @@ impl Source {
             } => Ok(Import {
                 path: self.clone(),
                 model: super::layer::decode(name, base.as_deref(), *blank, parts)?,
+            }),
+            Self::Terrain { terrain, .. } => Ok(Import {
+                path: self.clone(),
+                model: terrain.model()?,
             }),
             Self::Sample { .. } => Ok(Import {
                 path: self.clone(),

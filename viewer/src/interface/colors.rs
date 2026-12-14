@@ -34,6 +34,7 @@ pub(crate) enum Ink {
     Base(usize),
     Constant(usize, usize),
     Light,
+    Particle,
 }
 impl Ink {
     fn label(self) -> &'static str {
@@ -43,6 +44,7 @@ impl Ink {
             Self::Accent => "Accent",
             Self::Base(_) => "Base color",
             Self::Constant(..) => "Node color",
+            Self::Particle => "Particle color",
             Self::Light => "Light color",
         }
     }
@@ -152,6 +154,27 @@ impl Panel {
                 n.value = [r, g, b];
                 Ok(i)
             }),
+            Ink::Particle => {
+                let [r, g, b] = {
+                    let s = self.studio.borrow();
+                    let Some(e) = s
+                        .scene
+                        .world()
+                        .get::<tileink_runtime::bevy_tileink::ParticleEmitter>(
+                            s.scene.entity(s.selected),
+                        )
+                    else {
+                        return Ok(());
+                    };
+                    e.color
+                };
+                let [r, g, b, _] = scene_color(bytes, [r, g, b, 1.]);
+                self.apply_field(
+                    crate::properties::particles::path(),
+                    "/color",
+                    json!([r, g, b]),
+                )
+            }
             Ink::Light => {
                 let [r, g, b] = {
                     let s = self.studio.borrow();
@@ -296,9 +319,11 @@ impl Edit {
             .flex_direction(flex_row())
             .justify_content(justify_flex_end())
             .gap(px(8.));
-        self.notice
-            .visible(matches!(ink, Ink::Light | Ink::Constant(..)));
-        if matches!(ink, Ink::Light | Ink::Constant(..)) {
+        self.notice.visible(matches!(
+            ink,
+            Ink::Particle | Ink::Light | Ink::Constant(..)
+        ));
+        if matches!(ink, Ink::Particle | Ink::Light | Ink::Constant(..)) {
             rgb_notice(&mut self.notice, panel);
         }
         let draft = self.picker.context();

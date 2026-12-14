@@ -1,13 +1,13 @@
 use bevy_asset::Assets;
 use bevy_ecs::prelude::*;
 use bevy_reflect::TypePath;
-use bevy_tileink::{SceneObject, WindowScene};
+use bevy_tileink::{RenderFrame, SceneObject, WindowScene};
 use glam::Vec3;
 use std::time::{Duration, Instant};
 use tileink_runtime::{
     editor::{
         Components, Kind,
-        partition::{CellMember, CellState, StreamOrigin, WorldCell},
+        partition::{CellMember, CellState, StreamBudget, StreamOrigin, WorldCell},
     },
     studio::Studio,
 };
@@ -29,7 +29,7 @@ fn wait(app: &mut bevy_app::App, n: usize) {
     }
 }
 #[test]
-fn cells_stream_with_hysteresis_and_rebase_the_surviving_world() -> anyhow::Result<()> {
+fn cells_stream_with_hysteresis_without_rebuilding_surviving_models() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut cell = Studio::blank(Components::editor());
     cell.create(Kind::Cube, None)?;
@@ -47,6 +47,11 @@ fn cells_stream_with_hysteresis_and_rebase_the_surviving_world() -> anyhow::Resu
     }
     s.save_scene(dir.path().join("main.tkscene"))?;
     let mut app = s.game_app();
+    let assets = |w: &World| {
+        w.resource::<Assets<tileink_runtime::asset::SharedModel>>()
+            .len()
+    };
+    let baseline = assets(app.world());
     let start = app.world().resource::<WindowScene>().model.clone();
     let at = |a: &mut bevy_app::App, x| a.world_mut().insert_resource(StreamOrigin(Vec3::X * x));
     at(&mut app, 0.);
@@ -64,16 +69,18 @@ fn cells_stream_with_hysteresis_and_rebase_the_surviving_world() -> anyhow::Resu
             .count(),
         2
     );
+    let retained = app.world().resource::<WindowScene>().model.clone();
     at(&mut app, 15.);
     wait(&mut app, 2);
-    let count = |w: &World| {
-        let handle = &w.resource::<WindowScene>().model;
-        w.resource::<Assets<tileink_runtime::asset::SharedModel>>()
-            .get(handle)
-            .unwrap()
-            .materials
-            .len()
-    };
+    let count = |w: &World| w.resource::<RenderFrame>().segments.len();
+    assert_eq!(app.world().resource::<WindowScene>().model, start);
+    let frame = app.world().resource::<RenderFrame>();
+    let right = frame
+        .instances
+        .iter()
+        .find(|o| o.segment.is_some() && o.world.w_axis.x > 25.)
+        .unwrap();
+    let survivor = frame.segments[right.segment.unwrap()].clone();
     assert_eq!(count(app.world()), 2);
     at(&mut app, 18.);
     app.update();
@@ -84,19 +91,47 @@ fn cells_stream_with_hysteresis_and_rebase_the_surviving_world() -> anyhow::Resu
     let w = app.world_mut();
     let mut query = w.query_filtered::<&SceneObject, With<CellMember>>();
     assert_eq!(query.iter(w).count(), 2);
-    let model = w
-        .resource::<Assets<tileink_runtime::asset::SharedModel>>()
-        .get(&w.resource::<WindowScene>().model)
-        .unwrap();
+    let frame = w.resource::<RenderFrame>();
+    assert!(std::ptr::eq(&*frame.segments[0], &*survivor));
     let mut slots: Vec<_> = query.iter(w).map(|o| o.source).collect();
     slots.sort_unstable();
-    assert_eq!(slots, [s.model.nodes.len() + 1, s.model.nodes.len() + 2]);
-    assert!(model.nodes[slots[0]].primitives.is_empty());
-    assert_eq!(model.nodes[slots[1]].primitives.len(), 1);
+    assert_eq!(slots, [0, 1]);
+    assert!(survivor.nodes[slots[0]].primitives.is_empty());
+    assert_eq!(survivor.nodes[slots[1]].primitives.len(), 1);
+    assert!(
+        frame
+            .instances
+            .iter()
+            .filter(|i| i.segment.is_some())
+            .all(|i| i.segment == Some(0))
+    );
+    let usage = app.world().resource::<StreamBudget>().used_bytes();
+    assert!(usage > 0);
+    app.world_mut().resource_mut::<StreamBudget>().limit_bytes = usage - 1;
+    app.update();
+    assert_eq!(count(app.world()), 0);
+    assert_eq!(app.world().resource::<StreamBudget>().used_bytes(), 0);
+    app.world_mut().resource_mut::<StreamBudget>().limit_bytes = usage;
+    wait(&mut app, 1);
     at(&mut app, 80.);
     wait(&mut app, 0);
     assert_eq!(app.world().resource::<WindowScene>().model, start);
     assert_eq!(query.iter(app.world()).count(), 0);
+    app.update();
+    assert!(
+        app.world()
+            .resource::<Assets<tileink_runtime::asset::SharedModel>>()
+            .contains(&retained)
+    );
+    drop(retained);
+    for _ in 0..3 {
+        at(&mut app, 0.);
+        wait(&mut app, 1);
+        at(&mut app, 80.);
+        wait(&mut app, 0);
+        app.update();
+        assert_eq!(assets(app.world()), baseline);
+    }
     Ok(())
 }
 
@@ -173,4 +208,43 @@ fn removing_the_render_resource_suspends_streaming() {
     let mut app = Studio::default().game_app();
     app.world_mut().remove_resource::<WindowScene>();
     app.update();
+}
+
+#[test]
+fn save_as_preserves_live_and_undo_cell_references() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a");
+    std::fs::create_dir(&a)?;
+    let mut cell = Studio::blank(Components::editor());
+    cell.save_scene(a.join("yard.tkscene"))?;
+    let mut s = Studio::blank(Components::editor());
+    let key = WorldCell::type_path();
+    s.add_component(key)?;
+    let mut v = s.scene.components(0)[key].clone();
+    v["scene"] = "yard.tkscene".into();
+    s.write_component(key, Some(v))?;
+    s.save_scene(a.join("root.tkscene"))?;
+    s.edit(None, |s| s.scene.rename(0, "Main"));
+    let target = dir.path().join("moved.tkscene");
+    s.save_scene(&target)?;
+    for step in 0..3 {
+        match step {
+            1 => assert!(s.undo()),
+            2 => assert!(s.redo()),
+            _ => {}
+        }
+        let rel = s.scene.components(0)[key]["scene"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            dir.path().join(rel).canonicalize()?,
+            a.join("yard.tkscene").canonicalize()?
+        );
+        s.save_scene(&target)?;
+        let mut app = s.game_app();
+        app.world_mut().insert_resource(StreamOrigin(Vec3::ZERO));
+        wait(&mut app, 1);
+    }
+    Ok(())
 }

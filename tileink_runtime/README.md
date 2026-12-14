@@ -49,6 +49,10 @@ The [timeline](src/timeline.rs) stores an entity's local transforms in an `Anima
 
 The runtime creates a `Player` for each animator. Call `player.trigger("jump")` to follow a matching transition at the next fixed update. A matching trigger takes precedence over an automatic edge. The blend moves from the outgoing pose to the new state's moving pose with smoothstep. Its clock survives loop boundaries. Interrupting a transition captures the current pose. The clock, triggers and pending blend disappear with the play world.
 
+Drive a one-dimensional blend tree with `Player::set_blend`. Zero samples the current state's keys. Positive thresholds select neighboring child tracks at the same normalized phase. Inputs are strictly increasing through one, with a maximum depth of twelve and no cycles. The active state emits `AnimationEvent` messages at marker crossings. Time zero fires on entry and loop wrap. Blend inputs contribute poses. Their markers do not start separate event streams.
+
+For a three-joint chain, `timeline::ik::TwoBoneIk` solves a target and pole after animation and before propagation. It requires positive uniform scales and nonzero bone lengths. Inaccessible goals clamp to the reachable ray. The runtime restores the prior input pose before sampling again so a fractional weight stays stable.
+
 Use child transforms to animate visual parts independently of a physics root. Imported skeletal and morph clips keep their Bevy animation path. The [timeline tests](tests/timeline.rs) cover editing, persistence, playback and blending.
 
 ## Scene composition
@@ -56,6 +60,12 @@ Use child transforms to animate visual parts independently of a physics root. Im
 Use `PreparedLayer::start` with the project component catalog, then commit its result on the editor thread with `Studio::add_layer`. This materializes editable data with fresh identities. Use `editor::partition::WorldCell` for temporary gameplay content instead. The runtime publishes `CellState` on the anchor and a `CellMember` component on each streamed entity. A failed read leaves the base intact. Move outside the preload range and back in to retry. Cell scenes must be leaves. Place them and all referenced assets under the project asset directory for export. See the [streaming tests](tests/partition.rs).
 
 `Studio::prepare_bake` extracts a shared model, instances and lights. Call `integrate(side)` on a worker and `commit_bake` on the owner thread. Saving stores the probe grid with the scene. Preview and the standalone host share the field. See [capture limits](../viewer/README.md#baked-lighting).
+
+## Navigation
+
+A `WalkSurface` on an unrotated, unscaled terrain bakes at game startup. The mesh retains pairs of triangles whose two slopes pass the limit. Clearance conservatively erodes the edges. There is one ground height per XZ position. Changing the terrain requires another bake. Bridges above walkable ground, arbitrary imported triangle soups and navigation links are unsupported.
+
+`NavMesh::path` runs A* over shared edges then checks shortcuts against all touched cells. Dynamic obstacle discs are expanded by the surface clearance. A root `Walker` uses the first containing surface for id zero, or the requested scene id. It replans when the target or surface changes or its next segment becomes blocked. Each fixed step writes a reactive selector and sequence trace to `TraceLog`. Agents do not implicitly avoid one another. See [the moving obstacle test](tests/navigation.rs).
 
 ## Input
 

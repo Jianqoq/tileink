@@ -67,5 +67,16 @@ pub(super) async fn exercise(
     .await?;
     ui.wait_until_idle(delay).await?;
     ui.screenshot_full().await?.save(frame("scrub"))?;
+    if std::env::args_os().any(|a| a == "--blend-test") {
+        for id in ["Add event at playhead", "Blend input 1"] {
+            ui.move_mouse((r.x + 85., r.y + 15.)).await?;
+            ui.scroll(0., -18.).await?;
+            ui.wait_until_idle(delay).await?;
+            ui.find_by_id(id).await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+        }
+        ui.wait_for_id("Remove blend 0").visible().await?;
+        ui.screenshot_full().await?.save(frame("blended"))?;
+    }
     Ok(())
 }

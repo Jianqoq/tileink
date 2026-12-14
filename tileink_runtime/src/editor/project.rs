@@ -46,21 +46,30 @@ impl Snapshot {
     // A cell is lazy and may be offline when saving. Rebase paths without
     // requiring the file to exist, including pristine prefab override bases.
     fn map_cells(&mut self, map: impl Fn(&Path) -> PathBuf) -> Result<()> {
-        use bevy_reflect::TypePath;
-        let key = super::partition::WorldCell::type_path();
-        for n in self
-            .nodes
-            .iter_mut()
-            .chain(self.prefabs.iter_mut().flat_map(|l| &mut l.base))
-        {
-            if let Some(path) = n.components.get_mut(key).and_then(|v| v.get_mut("scene"))
-                && let Some(s) = path.as_str().filter(|s| !s.is_empty())
-            {
-                *path = serde_json::to_value(map(Path::new(s)))?;
-            }
-        }
-        Ok(())
+        map_cells(
+            self.nodes
+                .iter_mut()
+                .chain(self.prefabs.iter_mut().flat_map(|l| &mut l.base)),
+            map,
+        )
     }
+}
+fn map_cells<'a>(
+    nodes: impl Iterator<Item = &'a mut super::Node>,
+    map: impl Fn(&Path) -> PathBuf,
+) -> Result<()> {
+    use bevy_reflect::TypePath;
+    let key = super::partition::WorldCell::type_path();
+    for n in nodes {
+        if let Some(path) = n.components.get_mut(key).and_then(|v| v.get_mut("scene"))
+            && let Some(s) = path.as_str().filter(|s| !s.is_empty())
+        {
+            *path = serde_json::to_value(map(Path::new(s)))?;
+        }
+    }
+    Ok(())
+}
+impl Snapshot {
     fn validate(&self, model: &Model, catalog: &super::Components) -> Result<()> {
         scene::validate(&self.nodes, model)?;
         super::prefab::validate_links(&self.prefabs, &self.nodes)?;
@@ -99,7 +108,11 @@ impl Snapshot {
         ensure!(
             (0. ..=1.).contains(&s.baked_diffuse)
                 && (0. ..=1.).contains(&s.probe_reflections)
-                && self.baked.as_ref().is_none_or(|b| b.view(s).valid()),
+                && self
+                    .baked
+                    .as_ref()
+                    .is_none_or(|b| b.view(s).valid()
+                        && model.materials.len() <= b.view(s).material_capacity()),
             "invalid baked lighting"
         );
         ensure!(
@@ -109,6 +122,12 @@ impl Snapshot {
                 && (0.0..=8.).contains(&s.fill)
                 && (0.0..=12.).contains(&s.intensity)
                 && s.direction.is_finite()
+                && s.elevation.is_finite()
+                && s.elevation.abs() <= std::f32::consts::FRAC_PI_2
+                && s.shadow_quality.valid()
+                && s.atmosphere.valid()
+                && s.ocean.valid()
+                && s.sampling.valid()
                 && (0.0..=0.25).contains(&s.contact)
                 && (0.0..=20.).contains(&s.lod)
                 && s.effects.valid(),
@@ -244,6 +263,28 @@ impl Studio {
     /// Save an editor document without modifying its referenced model or HDRI.
     pub fn save_scene(&mut self, path: impl AsRef<Path>) -> Result<()> {
         let path = self.write_scene(path.as_ref())?;
+        // Relative anchors in a fresh document acquire a home on first
+        // save. Keep that home in the live ECS and both undo directions.
+        let dest = path.parent().context("missing document directory")?;
+        let prior = self.path.as_deref().and_then(Path::parent);
+        if prior != Some(dest) {
+            let home = prior.unwrap_or(dest);
+            let world = self.scene.app.world_mut();
+            for mut cell in world
+                .query::<&mut super::partition::WorldCell>()
+                .iter_mut(world)
+            {
+                if !cell.scene.is_empty() && Path::new(&cell.scene).is_relative() {
+                    cell.scene = home.join(&cell.scene).to_string_lossy().into_owned();
+                }
+            }
+            for entry in self.history.undo.iter_mut().chain(&mut self.history.redo) {
+                entry.state.map_cells(|p| home.join(p))?;
+            }
+            map_cells(self.prefabs.iter_mut().flat_map(|l| &mut l.base), |p| {
+                home.join(p)
+            })?;
+        }
         self.document_at = std::time::Instant::now();
         self.path = Some(path);
         self.history.saved = self.history.revision;

@@ -11,6 +11,7 @@ use gfx_ui::{
 use gfx_ui_shadcn::{
     button::{Button, ButtonEvents, ButtonProps, ButtonSize, ButtonVariant},
     checkable::ChangeDecision,
+    input::{Input, InputProps, InputState},
     slider::{Slider, SliderEvents, SliderProps, SliderState, SliderValue},
     theme::FONT_FAMILY,
 };
@@ -26,7 +27,22 @@ struct Scalar {
     #[child]
     track: Slider,
     #[child]
-    value: Text,
+    value: Input,
+}
+fn numeric(text: &str, min: f32, max: f32) -> Result<f32> {
+    let value = text.trim().parse::<f32>()?;
+    anyhow::ensure!(
+        value.is_finite() && (min..=max).contains(&value),
+        "expected {min} to {max}"
+    );
+    Ok(value)
+}
+#[test]
+fn precise_entry_validates_the_authored_range() {
+    assert_eq!(numeric(" -0.125 ", -1., 1.).unwrap(), -0.125);
+    for input in ["NaN", "-inf", "2.", "0x01", ""] {
+        assert!(numeric(input, -1., 1.).is_err());
+    }
 }
 impl Panel {
     pub fn button(
@@ -129,7 +145,9 @@ impl Panel {
             let value = if value.abs() < 0.005 { 0. } else { value };
             format!("{value:.2}")
         };
-        let label = State::new(caption(v));
+        let input = InputState::new(caption(v));
+        let label = input.value.clone();
+        let apply = Rc::new(apply);
 
         let this = self.clone();
         self.inspector.push_with::<Scalar, _>(move |item, ctx| {
@@ -148,22 +166,44 @@ impl Panel {
                 .line_height(17.)
                 .color(t.muted_foreground)
                 .family(FONT_FAMILY);
-            item.value
-                .automation_id(format!("{name} readout"))
-                .text(&label)
-                .width(px(39.))
-                .flex_shrink(0.)
-                .font_size(12.)
-                .line_height(17.)
-                .color(t.foreground)
-                .family(FONT_FAMILY);
-            item.value.semantics_handle().set_name(&label);
             let slider = &mut item.track;
             // Scalar defaults to two coincident thumbs in this shadcn release.
             // A one-value array requests exactly one physical hit target.
             let state = SliderState::new(SliderValue::Array(vec![f64::from(
                 100. * (v - min) / (max - min),
             )]));
+            let typed = apply.clone();
+            let thumb = state.clone();
+            let invalid = input.invalid.clone();
+            item.value.configure(
+                ctx,
+                &this.theme,
+                &input,
+                InputProps {
+                    accessible_name: name,
+                    ..Default::default()
+                },
+                crate::properties::submit(&this, move |p, text| {
+                    let parsed = numeric(text, min, max);
+                    invalid.set(parsed.is_err());
+                    let value = parsed?;
+                    p.change(Some(name), true, |s| typed(s, value));
+                    thumb.set_value(SliderValue::Array(vec![f64::from(
+                        100. * (value - min) / (max - min),
+                    )]));
+                    if name == "Resolution" {
+                        p.view_bars()?;
+                    }
+                    Ok(())
+                }),
+            )?;
+            crate::properties::compact(&mut item.value);
+            item.value
+                .width(px(64.))
+                .min_width(px(0.))
+                .flex_shrink(0.)
+                .automation_id(format!("{name} readout"));
+            item.value.semantics_handle().set_name(&label);
             let theme = this.theme.clone();
             slider.configure(
                 ctx,
@@ -182,6 +222,7 @@ impl Panel {
                             _ => return Ok(ChangeDecision::Cancel),
                         };
                         let value = min + n as f32 * (max - min) / 100.;
+                        input.invalid.set(false);
                         label.set(caption(value));
                         this.change(Some(name), true, |s| apply(s, value));
                         if name == "Resolution" {

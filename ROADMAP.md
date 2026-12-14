@@ -43,6 +43,9 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 | P1 场景 | 异步叠加场景、嵌套预制体、按相机或角色加载世界分区 | [场景合并](tileink_runtime/tests/layers.rs)、[分区与卸载](tileink_runtime/tests/partition.rs)、[预制体](tileink_runtime/tests/prefab.rs) |
 | P1 光照 | GTAO 仅影响环境光，点光源和聚光灯阴影、局部反射探针与单次反弹漫反射烘焙 | [使用方法与精度边界](viewer/README.md#baked-lighting)、[捕获、撤销和重开](viewer/tests/lighting.rs) |
 | P2 游戏 | [Cloudstep 第二关 Moonrise](games/cloudstep/README.md)，加入冲刺、俯冲守卫、粒子、配乐和存档 | [按键回放](games/cloudstep/tests/game.rs)从第二座收集岛中断并读档，随后完成全部目标和终点 |
+| P0 已实施 | [8,227 行复审与依赖修复](docs/native/audits/studio-open-world.md)、材质图异步预热和磁盘缓存、分区独立驻留与预算、嵌套拆分与独立面板窗口 | DX12 和 Vulkan 空应用缓存时，材质图交互分别为 385 和 344 ms。最终着色仍需等待编译完成。多显示器迁移与 Metal 真机待验 |
+| P1 已实施 | [地形编辑与分块 LOD](viewer/README.md#terrain)、[状态机、混合树、事件与 IK](viewer/README.md#animation-and-physics)、[GPU 粒子和导航](viewer/README.md#particles-and-navigation) | [动态避障与行为跟踪](tileink_runtime/tests/navigation.rs)。适用于单层地形、直线拖尾和一维动画混合 |
+| P2 已实施 | [Windglass](games/windglass/README.md) 开放山谷、向导、角色动画、探索与任务 | [按键通关回放](games/windglass/tests/quest.rs)覆盖非顺序激活、重复交互、交付、暂停与重开 |
 | 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
 
 **职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机和光源。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
@@ -190,13 +193,15 @@ flowchart TD
 
 2D 的脏区算法不能直接套到 3D。相机、阴影、遮挡或间接光照变化可能影响整个视口。初期允许重绘完整 3D 视口，2D 侧只失效视口及其依赖范围。
 
-### 4.2 光追、虚拟几何体与全局光照（1.x，后续独立研究）
+### 4.2 光追、虚拟几何体与全局光照
+
+当前已有稳定级联阴影、PCSS、接触阴影、大气与海面、GPU 动态探针和离线烘焙。DX12 与 Vulkan 提供硬件射线查询，支持主光阴影、反射、间接光和当前场景姿态、天空及海面的路径追踪导出。实时重建可接入 NRD，在 NGX 检测通过时还可切换 DLSS Ray Reconstruction。详情见[光照与射线查询](docs/native/ray-lighting.md)。Metal 真机验证、逐对象和逐材质筛选、逐光源光追开关留待后续。以下研究方向不改变 1.x 的选型安排。
 
 Nanite 和 Lumen 用作技术方向参考。Tileink 按通用渲染能力设计接口，保留可独立启用和降级的实现。
 
 | 方向 | Tileink 负责 | 宿主负责 | 建议起点 |
 | --- | --- | --- | --- |
-| 硬件光线追踪 | 后端能力查询、加速结构构建与更新、光线查询、阴影或反射、降噪 | 提交实例变化、参与遮罩和画质预算 | 先实现一种光追效果，并保留光栅化路径 |
+| 硬件光线追踪 | 后端能力查询、加速结构构建与更新、光线查询、阴影或反射、降噪 | 提交实例变化、参与遮罩和画质预算 | 继续验证变形网格、材质覆盖与跨设备重建质量 |
 | 虚拟几何体，参考 Nanite | 离线网格分簇与简化、运行时误差选择、剔除、渲染页驻留与缺页反馈 | 提供资产来源、I/O 服务、世界加载策略和总预算 | 先做普通 LOD、Meshlet 和间接绘制，再评估分页 |
 | 动态全局光照，参考 Lumen | 屏幕空间追踪、屏幕外场景表示、光照缓存、历史更新和降噪 | 提供几何、变换、材质、光源变化及质量目标 | 先验证动态光源、屏幕外贡献和历史失效 |
 | 虚拟阴影与时序重建 | 阴影页分配与缓存、运动矢量、历史重投影和拒绝策略 | 提供投影变化、镜头切换和分辨率策略 | 从稳定的阴影贴图和每视图历史开始 |

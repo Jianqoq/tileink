@@ -13,14 +13,17 @@ mod inspector;
 mod interface;
 mod library;
 mod material;
+pub mod offline;
 mod panel;
 mod preferences;
 mod profiler;
 mod properties;
+mod routes;
 mod selection;
 mod settings;
 mod smoke;
 mod status;
+mod terrain;
 mod timeline;
 mod title;
 mod transport;
@@ -32,19 +35,22 @@ use gfx_ui::{
     build::{BuildContext, Widget, WidgetInit},
     elements::{CanvasScene, CanvasView, DynChildren, Rect, Text},
     layout::StyleExt,
-    macros::{app, component},
+    macros::component,
     prelude::*,
     var::State,
 };
 use gfx_ui_shadcn::theme::{FONT_FAMILY, FONT_INTER};
 use panel::Panel;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 mod navigation;
 use tileink_runtime::{editor::Loaded, studio::Studio};
 
 #[component(hierarchy:root {
     header
-    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}} perf {perf_tools perf_plot {perf_names perf_graph perf_cpu perf_gpu perf_draws} perf_stats}} left {scene_head {scene_title history} hierarchy_tools search tree tree_grip} right {inspect_head {inspect_title inspect_object} tabs inspector inspect_grip} shelf {asset_head {asset_title asset_tabs} assets asset_grip}}
+    body {stage {toolbar {viewport_tools transport} panes {scene_pane {scene_bar view} game_pane {game_bar game}} perf {perf_tools perf_plot {perf_names perf_graph perf_cpu perf_gpu perf_draws} perf_stats}} left {scene_head {scene_title history tree_buttons} hierarchy_tools search tree tree_grip} right {inspect_head {inspect_title inspect_object inspect_buttons} tabs inspector inspect_grip} shelf {asset_head {asset_title asset_tabs asset_buttons} assets asset_grip} guide}
     build_panel {build_actions build_output command_input}
     footer {output status}
     settings_page
@@ -62,6 +68,14 @@ struct Viewer {
     left: Rect,
     #[child]
     scene_head: Rect,
+    #[child]
+    tree_buttons: DynChildren,
+    #[child]
+    inspect_buttons: DynChildren,
+    #[child]
+    asset_buttons: DynChildren,
+    #[child]
+    guide: Rect,
     #[child]
     scene_title: Text,
     #[child]
@@ -203,8 +217,14 @@ impl WidgetInit for Viewer {
                 .pad_bottom(px(6.));
         }
         let panel = Panel {
+            probe: Default::default(),
+            bones: Default::default(),
+            land: Default::default(),
             graph: Default::default(),
             baking: Default::default(),
+            tracing: Default::default(),
+            path_samples: Rc::new(Cell::new(32)),
+            path_bounces: Rc::new(Cell::new(6)),
             profiler: Rc::new(profiler::Profiler::new(self.perf_tools.handle())),
             dock: Default::default(),
             views: Rc::new(views::Views::new(
@@ -246,6 +266,7 @@ impl WidgetInit for Viewer {
             component: Default::default(),
             timeline: Default::default(),
             game_effects: Default::default(),
+            render_page: Default::default(),
             tab: Rc::new(std::cell::Cell::new(1)),
             tool: Default::default(),
             gesture: Default::default(),
@@ -254,6 +275,10 @@ impl WidgetInit for Viewer {
             samples: Default::default(),
             request: Default::default(),
         };
+        panel.register_home();
+        panel.tool_tabs(0, &mut self.tree_buttons)?;
+        panel.tool_tabs(1, &mut self.inspect_buttons)?;
+        panel.tool_tabs(2, &mut self.asset_buttons)?;
         self.root
             .width(pct(100.))
             .height(pct(100.))
@@ -279,6 +304,7 @@ impl WidgetInit for Viewer {
             ctx,
             &mut self.body,
             &mut self.stage,
+            &mut self.guide,
             [
                 (&mut self.left, &mut self.scene_title, &mut self.tree_grip),
                 (
@@ -290,8 +316,7 @@ impl WidgetInit for Viewer {
             ],
         );
         for side in [&mut self.left, &mut self.right, &mut self.shelf] {
-            side.visible(&panel.transport.editing)
-                .flex_shrink(0.)
+            side.flex_shrink(0.)
                 .flex_direction(flex_column())
                 .pad(px(13.))
                 .gap(px(9.))
@@ -311,6 +336,8 @@ impl WidgetInit for Viewer {
             .height(px(28.))
             .flex_shrink(0.);
         self.inspect_object
+            .min_width(px(0.))
+            .pad_right(px(5.))
             .text(&panel.heading)
             .font_size(12.)
             .line_height(18.)
@@ -366,7 +393,12 @@ impl WidgetInit for Viewer {
             .color(t.foreground)
             .family(FONT_FAMILY)
             .automation_id("assets-drag");
-        self.asset_tabs.flex_direction(flex_row()).gap(px(2.));
+        self.asset_tabs
+            .flex_direction(flex_row())
+            .gap(px(2.))
+            .flex_grow(1.)
+            .min_width(px(0.))
+            .clip_children(true);
         self.inspector
             .flex_grow(1.)
             .min_height(px(0.))
@@ -491,9 +523,9 @@ struct Launch {
     project: Option<Project>,
     studio: Studio,
 }
-#[app(hierarchy:window,args:Launch)]
 struct ViewerApp {
     window: Window<Viewer>,
+    tools: [Window<dock::Satellite>; 3],
 }
 impl ViewerApp {
     fn may_close(&mut self) -> bool {
@@ -506,6 +538,13 @@ impl ViewerApp {
 fn desktop_window() -> WindowConfig {
     WindowConfig {
         title: "Tileink Studio · Bevy Scene Editor".into(),
+        // Only the 3D host needs optional Vulkan features at device creation.
+        // Detached inspector and utility windows keep the UI-only default.
+        device_features: Some(gfx_ui::app::DeviceFeatures {
+            ray_queries: true,
+            denoising: true,
+            ray_reconstruction: true,
+        }),
         logical_size: Some((1440, 884)),
         min_width: 1120,
         min_height: 712,
@@ -523,6 +562,12 @@ fn desktop_window() -> WindowConfig {
 #[test]
 fn native_text_uses_physical_pixel_alignment() {
     assert!(desktop_window().pixel_align);
+}
+#[test]
+fn only_the_studio_viewport_requests_lighting_features() {
+    let request = desktop_window().device_features.unwrap();
+    assert!(request.ray_queries && request.denoising && request.ray_reconstruction);
+    assert_eq!(WindowConfig::default().device_features, None);
 }
 /// Entry point used by the generated, project-specific editor binary.
 pub fn run_project<G: GameProject>(project: Project) -> Result<()> {
@@ -590,33 +635,39 @@ fn launch(start: Launch) -> Result<()> {
                 .step("Orbit, zoom, edit, resize and inspect", smoke::exercise),
         );
     }
-    AppRunner::new(ViewerApp { window })
-        .on_close_requested(|app, _| Ok(app.may_close()))
-        .on_message(|_: title::Close, app, _| {
-            if app.may_close() {
-                app.window.close();
-            }
-            Ok(())
-        })
-        .on_message(|msg: console::Event, app, _| {
-            if let Some(p) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref()) {
-                p.console_event(msg);
-            }
-            Ok(())
-        })
-        .on_message(|msg: iteration::Event, app, _| {
-            if let Some(p) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref())
-                && p.iterate(msg)?
-            {
-                app.window.close();
-            }
-            Ok(())
-        })
-        .on_message(|msg: panel::Message, app, _| {
-            if let Some(panel) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref()) {
-                panel.receive(msg)?;
-            }
-            Ok(())
-        })
-        .run(start)
+    AppRunner::new(ViewerApp {
+        window,
+        tools: std::array::from_fn(|_| Window::new(WindowConfig::default())),
+    })
+    .on_close_requested(|app, id| app.request_close(id))
+    .on_message(|op: dock::Action, app, ctx| {
+        app.tools_action(op, ctx.event_loop(), ctx.async_executor())
+    })
+    .on_message(|_: title::Close, app, _| {
+        if app.may_close() {
+            app.shutdown()?;
+        }
+        Ok(())
+    })
+    .on_message(|msg: console::Event, app, _| {
+        if let Some(p) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref()) {
+            p.console_event(msg);
+        }
+        Ok(())
+    })
+    .on_message(|msg: iteration::Event, app, _| {
+        if let Some(p) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref())
+            && p.iterate(msg)?
+        {
+            app.shutdown()?;
+        }
+        Ok(())
+    })
+    .on_message(|msg: panel::Message, app, _| {
+        if let Some(panel) = app.window.get_widget_mut().and_then(|w| w.panel.as_ref()) {
+            panel.receive(msg)?;
+        }
+        Ok(())
+    })
+    .run(start)
 }

@@ -1,5 +1,8 @@
 //! Authored local transform tracks. State and key data travel with the entity,
 //! while the running clock and in-flight crossfade live only in the game.
+mod blend;
+pub use blend::{AnimationEvent, Branch, Marker};
+pub mod ik;
 use anyhow::{Result, ensure};
 use bevy_app::{App, FixedPostUpdate};
 use bevy_ecs::prelude::*;
@@ -53,6 +56,12 @@ pub struct Track {
     pub duration: f32,
     pub looping: bool,
     pub keys: Vec<Keyframe>,
+    #[serde(default)]
+    #[reflect(default)]
+    pub markers: Vec<Marker>,
+    #[serde(default)]
+    #[reflect(default)]
+    pub blend: Vec<Branch>,
 }
 impl Track {
     pub fn new(name: String) -> Self {
@@ -61,6 +70,8 @@ impl Track {
             duration: 1.,
             looping: true,
             keys: Vec::new(),
+            markers: vec![],
+            blend: vec![],
         }
     }
     /// Sorted insertion and exact replacement keep two edits at a timecode
@@ -117,6 +128,7 @@ pub fn path() -> &'static str {
 }
 impl Animator {
     pub fn validate(&self) -> Result<()> {
+        self.validate_tree()?;
         let mut names = std::collections::HashSet::new();
         ensure!(self.entry < self.tracks.len(), "missing initial state");
         for t in &self.tracks {
@@ -190,6 +202,12 @@ impl Animator {
             return false;
         }
         self.tracks.remove(index);
+        for track in &mut self.tracks {
+            track.blend.retain(|b| b.track != index);
+            for b in &mut track.blend {
+                b.track -= usize::from(b.track > index);
+            }
+        }
         self.edges.retain(|e| e.from != index && e.to != index);
         for e in &mut self.edges {
             e.from -= usize::from(e.from > index);
@@ -214,6 +232,8 @@ pub struct Player {
     rest: Option<Transform>,
     fade: Option<(Transform, f32, f32)>,
     valid: bool,
+    blend: f32,
+    entered: bool,
 }
 impl Player {
     pub fn trigger(&mut self, signal: impl Into<String>) {
@@ -225,76 +245,133 @@ impl Player {
     pub fn time(&self) -> f32 {
         self.seconds
     }
-    fn advance(&mut self, a: &Animator, dt: f32, pose: &mut Transform) {
+    pub fn set_blend(&mut self, t: f32) {
+        if t.is_finite() {
+            self.blend = t.clamp(0., 1.);
+        }
+    }
+    fn transition(&mut self, e: &Edge, from: Transform) {
+        self.state = e.to;
+        self.seconds = 0.;
+        self.entered = false;
+        self.fade = (e.fade > 0.).then_some((from, e.fade, 0.));
+    }
+    fn advance(
+        &mut self,
+        a: &Animator,
+        mut dt: f32,
+        pose: &mut Transform,
+        mut emit: impl FnMut(usize, &Marker),
+    ) {
         let rest = *self.rest.get_or_insert(*pose);
-        let track = &a.tracks[self.state];
-        let signal = self.pending.take();
-        let end = self.seconds + dt >= track.duration;
-        let outgoing = |s: &str| {
-            a.edges
+        if let Some(s) = self.pending.take()
+            && !s.is_empty()
+            && let Some(e) = a
+                .edges
                 .iter()
                 .find(|e| e.from == self.state && e.trigger == s)
-        };
-        let requested = signal
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .and_then(outgoing);
-        let automatic = if end { outgoing("") } else { None };
-        if let Some(e) = requested.or(automatic) {
-            let from = if requested.is_none() && self.fade.is_none() {
-                track.sample(track.duration).unwrap_or(*pose)
+        {
+            self.transition(e, *pose);
+        }
+        // Consume the exact portion of this fixed step in each state. Emit
+        // (previous, next] and include zero only on entry and each wrap.
+        loop {
+            let t = &a.tracks[self.state];
+            let end = dt >= t.duration - self.seconds;
+            let passed = dt.min(t.duration - self.seconds);
+            let next = if end {
+                t.duration
             } else {
-                *pose
+                self.seconds + passed
             };
-            self.seconds = if requested.is_some() {
-                dt
+            for m in &t.markers {
+                if m.time <= next && (!self.entered || m.time > self.seconds) {
+                    emit(self.state, m);
+                }
+            }
+            self.entered = true;
+            self.seconds = next;
+            dt -= passed;
+            let target = a.sample(self.state, next, self.blend, rest);
+            *pose = if let Some((from, duration, elapsed)) = self.fade {
+                let f = ((elapsed + passed) / duration).min(1.);
+                self.fade = (f < 1.).then_some((from, duration, elapsed + passed));
+                mix(from, target, f * f * (3. - 2. * f))
             } else {
-                self.seconds + dt - track.duration
+                target
             };
-            self.state = e.to;
-            // The clip clock loops. Fade time must be monotonic even when the
-            // fade covers the entire clip or a tick crosses its endpoint.
-            self.fade = (e.fade > 0.).then_some((from, e.fade, self.seconds));
-        } else {
-            self.seconds += dt;
-            if let Some((_, _, elapsed)) = &mut self.fade {
-                *elapsed += dt;
+            if !end {
+                break;
+            }
+            if let Some(e) = a
+                .edges
+                .iter()
+                .find(|e| e.from == self.state && e.trigger.is_empty())
+            {
+                self.transition(e, *pose);
+            } else if t.looping {
+                self.seconds = 0.;
+                self.entered = false;
+            } else {
+                break;
             }
         }
-        let clip = &a.tracks[self.state];
-        self.seconds = if clip.looping {
-            self.seconds.rem_euclid(clip.duration)
-        } else {
-            self.seconds.min(clip.duration)
-        };
-        let target = clip.sample(self.seconds).unwrap_or(rest);
-        *pose = if let Some((start, duration, elapsed)) = self.fade {
-            let f = (elapsed / duration).min(1.);
-            if f >= 1. {
-                self.fade = None;
-            }
-            mix(start, target, f * f * (3. - 2. * f))
-        } else {
-            target
-        };
     }
 }
 pub(crate) fn install(app: &mut App) {
-    app.add_systems(
+    ik::install(app);
+    app.add_message::<AnimationEvent>().add_systems(
         FixedPostUpdate,
         tick.before(avian3d::prelude::PhysicsSystems::First),
     );
 }
-fn tick(time: Res<Time<Fixed>>, mut tracks: Query<(Ref<Animator>, &mut Player, &mut Transform)>) {
-    for (a, mut player, mut pose) in &mut tracks {
+fn tick(
+    time: Res<Time<Fixed>>,
+    mut events: MessageWriter<AnimationEvent>,
+    mut tracks: Query<(Entity, Ref<Animator>, &mut Player, &mut Transform)>,
+) {
+    for (entity, a, mut player, mut pose) in &mut tracks {
         if a.is_changed() {
             player.valid = a.validate().is_ok();
             player.state = a.entry;
             player.fade = None;
             player.seconds = 0.;
+            player.entered = false;
         }
         if player.valid {
-            player.advance(&a, time.delta_secs(), &mut pose);
+            player.advance(&a, time.delta_secs(), &mut pose, |state, m| {
+                events.write(AnimationEvent {
+                    entity,
+                    state,
+                    name: m.name.clone(),
+                    seconds: m.time,
+                });
+            });
         }
     }
+}
+
+#[test]
+fn markers_cross_multiple_loops_and_exact_boundaries_once() {
+    let mut a = Animator::default();
+    a.tracks[0].duration = 0.125;
+    a.tracks[0].markers = vec![
+        Marker {
+            time: 0.,
+            name: "start".into(),
+        },
+        Marker {
+            time: 0.125,
+            name: "end".into(),
+        },
+    ];
+    let mut p = Player::default();
+    let mut marks = vec![];
+    let mut pose = Transform::IDENTITY;
+    for dt in [0.25, 0.01] {
+        p.advance(&a, dt, &mut pose, |_, m| marks.push(m.name.clone()));
+    }
+    assert_eq!(marks, ["start", "end", "start", "end", "start"]);
+    a.tracks[0].markers[1].time = 0.2;
+    assert!(a.validate().is_err());
 }

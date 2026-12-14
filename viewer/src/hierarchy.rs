@@ -86,7 +86,8 @@ impl Panel {
         } else {
             31.
         };
-        self.tree_scroll
+        self.hosted()
+            .tree_scroll
             .scroll_to(0., (pos % PAGE).saturating_sub(5) as f32 * step)?;
         Ok(())
     }

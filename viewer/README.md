@@ -1,5 +1,9 @@
 # Tileink Studio · Bevy scene editor
 
+Studio prewarms referenced material graphs on a device worker on DX12 and Vulkan. You can edit during compilation. The base surface appears until the graph is ready. Game output waits for the actual shader. See the [review and measurements](../docs/native/audits/studio-open-world.md).
+
+Streamed cells keep independent mesh, LOD and texture allocations. Set the Bevy resource `StreamBudget.limit_bytes` to control the estimated streamed payload (default 512 MiB). Nearer cells have priority and `WaitingForBudget` cells retry when space is available. This estimate excludes the persistent scene, render targets, driver overhead and in-flight work.
+
 Try [Cloudstep](../games/cloudstep/README.md), a complete third-person platform course with editable scene components and a standalone game. Studio and the game use the same model cache, 3D passes and Canvas overlays. Floating windows and the File menu use separate soft ambient and contact shadows. Docking removes the shadow.
 
 Open a model directly or edit a scene in the existing `tileink_viewer` application. The native gfx_ui window hosts Shadcn controls and a live Tileink viewport. A Bevy 0.20.1 App stores scene entities, names, visibility, local transforms and parent relationships. Bevy's TransformPlugin propagates world transforms before drawing or picking. Tileink owns GPU resources, 3D rendering, UI composition and presentation on one device.
@@ -70,7 +74,7 @@ Changes across pages form one draft. **Save** is enabled only while values diffe
 
 ## Editing a scene
 
-Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, camera or point light. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag the Hierarchy, Assets or Inspector title to the left, right or bottom edge. Dropping on an occupied edge exchanges the two panels. Drop in the middle to float, drag a corner grip to resize. The layout is saved locally. Expand and collapse tree branches with the arrows. Right-click a row to focus, duplicate, change visibility or delete. **File → Reset layout** restores the default.
+Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, camera or point light. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag a Hierarchy, Assets or Inspector title. The highlighted area previews the result. Drop at any edge of a panel or the viewport to split, in another panel to group tabs, or inside the viewport to float. Click a sibling tab icon to switch. Drag the corner grip to resize. The arrow at the right opens an independent native window. Move it between displays, then close it or choose **Dock panel** to restore the original group. Layout and floating positions persist locally. Windows also restores native window placement when that display is available. For precise scalar edits, type a number beside a slider and press Enter. Expand and collapse tree branches with the arrows. Right-click a row to focus, duplicate, change visibility or delete. **File → Reset layout** restores the default.
 
 **Add → Create prefab** saves a linked subtree. **Insert prefab** creates another instance. **Apply to prefab** publishes values to instances with the same structure. Locally overridden fields survive refresh. Save prefabs in the project asset folder for export.
 
@@ -89,6 +93,8 @@ Search the Hierarchy by part of a name or by `#ID`. Shift selects a range in the
 ## Animation and physics
 
 Add **Animator** to an entity. Set its local pose and choose **Record key** at the desired time. Drag the ruler to preview between keys. Edit a key's position, rotation and scale directly. Select a state, choose **Link here** on its destination, then set an end-of-clip transition or a named trigger and a fade in seconds. Play starts a separate game clock. See [runtime behavior](../tileink_runtime/README.md#local-animation).
+
+Drag between state nodes to create a transition. Choose **Add event at playhead** to name a marker. **Blend with** adds a phase-synchronized child at a positive threshold. Use **Preview** for the blend value. For bone chains, enable **Skeleton** on a skinned model or attach **TwoBoneIk** to the chain root. Middle and tip select child ordinals starting at zero. Target and pole are measured in the root parent's local space. The orange preview is transient. Editing or saving does not overwrite the authored joint transforms.
 
 Add **Physics body** for collision shapes and rigid body modes. The character controller takes direction and jump requests from game code. See [the movement example](../tileink_runtime/README.md#physics).
 
@@ -215,3 +221,15 @@ cargo run --release --manifest-path viewer/Cargo.toml -- --smoke
 The smoke test drives the actual window and saves screenshots to `viewer/target/studio-*.png`. Screenshot readback is limited to automation. The ordinary viewport passes the same-device texture to Canvas. The test checks the File menu, hierarchy and viewport selection, reflected fields, all three gizmos, asset placement, keyboard history, subtree duplication and deletion, undo and redo, camera gestures, resizing and supported AA modes. Native window move loops are excluded from synthetic input by gfx_ui.
 
 The [review report](../docs/native/viewer-review.md) covers the renderer before integration. Native allocation identities now detect duplicate host wrappers and feedback across graph frames, with indexed lookups for large binding lists. Material-count changes retain scratch storage. In a 960 × 640 DX12 workload with 255 and 256 alternating materials on an RTX 4090, four 90-frame measured runs after ten warm-up frames each gave median frame times of 4.36–4.98 ms before these changes and 2.02–2.15 ms after. These numbers include GPU completion and apply to that specific workload.
+
+## Particles and navigation
+
+Add **ParticleEmitter** to an entity. Choose its color and launch velocity, drag the four handles on each curve, set the trail duration and edit Preview (s) to sample another instant. Play advances a fixed-step clock. The underlying `Renderer3D::set_emitters` also accepts plain native emitter data. Each view supports 32 emitters with up to 128 particles per emitter. The GPU evaluates ballistic motion from the clock and seed, bins the footprints into 16 px tiles and depth tests additive light before AA. These local-space effects follow their emitter. Trails connect two points. Smoke scattering, persistent world-space debris and particle collisions are outside this model.
+
+On a terrain at unit scale with translation only, choose **Bake navigation**. Edit slope and clearance, then click the route map twice to set the start and destination. Add **Walker** to a root entity and set the XZ target. Use **Obstacle** on other root entities for circular blockers. During Play the toolbar reports the visited behavior nodes and remaining waypoints. **AI** selects the next agent. The [Windglass](../games/windglass/README.md) wisp demonstrates replanning while following the courier. The [runtime guide](../tileink_runtime/README.md#navigation) describes the surface and route constraints.
+
+## Terrain
+
+Use **Add → Terrain**, then choose Raise, Lower or Smooth under Transform. A click applies a dab. Drag to preview a path and release to commit one undoable stroke. Radius uses local metres. Strength controls vertical displacement or paint opacity. Paint Meadow, Sand and Stone to blend the base color and roughness, then scatter or erase trees. Finish returns to normal selection. **Load heightmap** resamples a grayscale PNG or JPEG to the active grid, mapping white to one quarter of its span. The scene embeds centimetre heights and layer masks. Duplicate placements share the terrain asset, including brush edits.
+
+The default is 65 × 65 samples over 32 m. The runtime accepts 16–256 cells per side in powers of two. Each 16-cell patch uses the renderer's screen-error LOD with locked boundaries and full-resolution border normals. Render → LOD error controls the threshold. A stroke rebuilds the terrain recipe on the CPU and refreshes changed mesh buffers. Painted textures use the scene atlas. Scatter is seeded, static geometry. Use `Terrain::elevation` for gameplay height queries in local coordinates.

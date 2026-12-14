@@ -41,8 +41,14 @@ impl Default for PointEmitter {
     }
 }
 
+/// Select an independently resident model. Mesh and material references
+/// on the entity remain local to that model for its entire life.
+#[derive(Component, Clone, Copy)]
+pub struct ModelSegment(pub usize);
+
 #[derive(Debug, Clone, Copy)]
 pub struct Instance {
+    pub segment: Option<usize>,
     pub motion_key: u32,
     pub material: Option<usize>,
     pub id: u32,
@@ -52,6 +58,9 @@ pub struct Instance {
 }
 #[derive(Resource, Default)]
 pub struct RenderFrame {
+    /// Virtual time shared by all views. Pausing freezes wave phase.
+    pub elapsed: f32,
+    pub segments: std::sync::Arc<[crate::asset::SharedModel]>,
     pub baked: Option<std::sync::Arc<crate::settings::Baked>>,
     /// Shared extraction clock. Additional camera draws must not advance animation LOD.
     pub revision: u64,
@@ -59,6 +68,8 @@ pub struct RenderFrame {
     pub native_model: Option<crate::asset::SharedModel>,
     pub native_camera: Option<tileink::scene3d::View>,
     pub instances: Vec<Instance>,
+    pub particles: Vec<tileink::scene3d::particles::Emitter>,
+    pub curves: Vec<tileink::scene3d::curves::Strand>,
     pub lights: Vec<Light>,
     pub camera: Option<crate::camera::Orbit>,
 }
@@ -70,6 +81,7 @@ pub(crate) struct Tracking {
     current: HashMap<Entity, (usize, u32)>,
     next: u32,
     lights: Vec<((u32, Entity), Light)>,
+    particles: Vec<(Entity, tileink::scene3d::particles::Emitter)>,
 }
 impl Tracking {
     fn key(&mut self, entity: Entity, source: usize) -> u32 {
@@ -93,25 +105,43 @@ type Objects<'w, 's> = Query<
         Option<&'static SceneObject>,
         Option<&'static PointEmitter>,
         Option<&'static MaterialOverride>,
+        Option<&'static ModelSegment>,
+        Option<&'static crate::ParticleEmitter>,
+        Option<&'static crate::CurveSegment>,
     ),
-    Or<(With<SceneObject>, With<PointEmitter>)>,
+    Or<(
+        With<SceneObject>,
+        With<PointEmitter>,
+        With<crate::ParticleEmitter>,
+        With<crate::CurveSegment>,
+    )>,
 >;
+/// Scratch space reused across entities during the current visibility walk.
+#[derive(Default)]
+pub(crate) struct VisibilityWalk {
+    cache: HashMap<Entity, bool>,
+    path: Vec<Entity>,
+}
+
 pub(crate) fn extract(
+    clock: Option<bevy_ecs::prelude::Res<bevy_time::Time>>,
     objects: Objects,
     parents: Query<(Option<&ChildOf>, Option<&SceneObject>)>,
     cameras: Query<&crate::camera::Orbit>,
     mut output: ResMut<RenderFrame>,
-    mut cache: Local<HashMap<Entity, bool>>,
-    mut path: Local<Vec<Entity>>,
+    mut visibility: Local<VisibilityWalk>,
     mut tracking: Local<Tracking>,
 ) {
     output.revision = output.revision.wrapping_add(1);
+    output.elapsed = clock.map_or(0., |t| t.elapsed_secs());
     output.camera = cameras.single().ok().copied();
     output.instances.clear();
     output.lights.clear();
+    let VisibilityWalk { cache, path } = &mut *visibility;
     cache.clear();
     let max_depth = parents.iter().len();
-    for (entity, transform, object, emitter, material) in &objects {
+    output.curves.clear();
+    for (entity, transform, object, emitter, material, segment, particles, curve) in &objects {
         // Resolve parents iteratively. Imported trees may be deep, and a
         // gameplay-only parent need not itself reference geometry.
         let mut cursor = entity;
@@ -133,8 +163,21 @@ pub(crate) fn extract(
             cache.insert(id, visible);
         }
         let world = transform.to_matrix();
+        if visible && let Some(line) = curve {
+            let strand = line.extract(world);
+            if strand.diameter != 0. {
+                output.curves.push(strand);
+            }
+        }
+        if visible
+            && let Some(p) = particles
+            && p.enabled
+        {
+            tracking.particles.push((entity, p.extract(world)));
+        }
         if let Some(object) = object {
             output.instances.push(Instance {
+                segment: segment.map(|s| s.0),
                 motion_key: tracking.key(entity, object.source),
                 material: material.map(|m| m.0),
                 id: object.id,
@@ -158,6 +201,11 @@ pub(crate) fn extract(
         }
     }
     let tracking = &mut *tracking;
+    tracking.particles.sort_unstable_by_key(|p| p.0);
+    output.particles.clear();
+    output
+        .particles
+        .extend(tracking.particles.drain(..).map(|(_, p)| p));
     tracking.previous.clear();
     std::mem::swap(&mut tracking.previous, &mut tracking.current);
     tracking.lights.sort_unstable_by_key(|(id, _)| *id);
