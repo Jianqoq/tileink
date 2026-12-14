@@ -32,9 +32,21 @@ SeaHit sea_crossing(SCENE_ARGS float3 o,float3 d,float limit,bool submerged){
 }
 // Water absorbs along the refracted segment, up to the first actual
 // geometric hit. A constant single-scattering source models deep water.
-float3 sea_source(SCENE_ARGS float3 pos,float3 n){
+float4 sea_source(SCENE_ARGS float3 pos,float3 n){
     float3 fill=path_sky(SCENE_PASS float3(0,1,0));
+    float nl=0.0f;
     if(cfg.sun.y>0.0f && cfg.sun.w>0.0f && optical_hit(SCENE_PASS pos,cfg.sun.xyz,1.e30f,true).material==0u)
-        fill+=cfg.solar.rgb*(saturate(dot(n,cfg.sun.xyz))/PI_PT);
-    return fill;
+        nl=saturate(dot(n,cfg.sun.xyz));
+    return float4(fill+cfg.solar.rgb*(nl/PI_PT),nl);
+}
+// Evaluate the sun at the crossing. A sampled mirror direction hitting
+// the tiny solar disk after a diffuse bounce has extreme variance.
+// Integrate a normalized angular lobe over unresolved wave slopes, as
+// in the viewport, and keep the continuation ray for the rest of the sky.
+float3 sea_glint(SCENE_ARGS float3 reflection,float footprint,float nl,float fresnel){
+    float width=0.045f+0.10f*smoothstep(0.025f,0.6f,footprint);
+    float variance=width*width;
+    float delta=1.0f-saturate(dot(reflection,cfg.sun.xyz));
+    float density=exp(-delta/variance)/(2.0f*PI_PT*variance);
+    return cfg.solar.rgb*(fresnel*nl*density);
 }

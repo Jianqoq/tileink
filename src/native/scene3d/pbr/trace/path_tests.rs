@@ -2,6 +2,48 @@ use super::*;
 use crate::scene3d::View;
 
 #[test]
+fn reflected_sun_uses_filtered_water_lighting_even_at_one_surface_hit() -> Result<(), NativeError> {
+    use crate::scene3d::pbr::{Atmosphere, Ocean};
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let scene = Scene::new(vec![]);
+    let cfg = PathOptions {
+        size: [96, 64],
+        samples: 16,
+        sky: Vec3::ZERO,
+        view: View {
+            camera: Mat4::from_translation(Vec3::new(0., -2., -3.)),
+            light: Vec3::new(0., 0.3, -1.).normalize(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let world = PathWorld {
+        atmosphere: Some((Atmosphere::default(), Vec3::splat(6.))),
+        ocean: Ocean {
+            enabled: true,
+            wind_speed: 0.,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let peak = |bounces| -> Result<f32, NativeError> {
+        let image =
+            scene.path_trace_world(&ctx, &[], PathOptions { bounces, ..cfg }, None, world)?;
+        Ok(image[96 * 32..].iter().map(|v| v[0]).fold(0., f32::max))
+    };
+    // Direct illumination from a finite solar source must not depend on a
+    // rare secondary ray falling inside its disk and saturating a pixel.
+    let continued = peak(3)?;
+    assert!((0.1..128.).contains(&continued), "peak {continued}");
+    let direct = peak(1)?;
+    assert!(
+        direct > 0.1 && (continued - direct).abs() < 0.2,
+        "direct {direct}, continued {continued}"
+    );
+    ctx.check_validation()
+}
+
+#[test]
 fn camera_paths_see_the_snapshot_sky_and_moving_sea() -> Result<(), NativeError> {
     use crate::scene3d::pbr::{Atmosphere, EnvironmentMap, Ocean};
     let ctx = crate::native::scene3d::lifetime_tests::context()?;

@@ -35,8 +35,9 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
     float3 absorption=float3(0,0,0);
     float escape=1.0f;
     bool submerged=cfg.sea.w>0.0f && o.y<cfg.sea.x;
+    bool solar_disk=true;
     float3 water_source=float3(0,0,0);
-    if(submerged)water_source=sea_source(SCENE_PASS o,float3(0,1,0));
+    if(submerged)water_source=sea_source(SCENE_PASS o,float3(0,1,0)).rgb;
     uint limit=uint(cfg.info.y);
     for(uint step_id=0u;step_id<limit;step_id++){
         uint seed=permute_bits(key+step_id);
@@ -54,15 +55,18 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
             float3 up=float3(0,submerged?-1.0f:1.0f,0);
             float3 n=dot(sea.n,-d)>0.0f?sea.n:up;
             throughput*=exp(-absorption*sea.t);
-            if(!submerged){
-                water_source=sea_source(SCENE_PASS pos+up*eps,n);
-                total+=throughput*water_source*(0.8f*sea.foam);
-                throughput*=1.0f-sea.foam;
-            }
-            // Sample the delta lobes and keep following geometry, including
-            // objects outside the camera frustum and below the waterline.
             float eta=submerged?1.333f:(1.0f/1.333f);
             float f=dielectric_fresnel(saturate(dot(n,-d)),eta);
+            if(!submerged){
+                float4 source=sea_source(SCENE_PASS pos+up*eps,n);
+                water_source=source.rgb;
+                total+=throughput*water_source*(0.8f*sea.foam);
+                throughput*=1.0f-sea.foam;
+                total+=throughput*sea_glint(SCENE_PASS reflect(d,n),sea.footprint,source.a,f);
+            }
+            solar_disk=false;
+            // Sample the delta lobes and keep following geometry, including
+            // objects outside the camera frustum and below the waterline.
             if(random_dimension(seed,9u)<f){
                 d=reflect(d,n);
                 if(dot(d,up)<0.0f)d.y=-d.y;
@@ -82,7 +86,7 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
             float3 light=path_sky(SCENE_PASS d);
             // Only delta chains and primary rays see the solar disk directly.
             // Non-delta surfaces already sample the directional source.
-            if(cfg.sun.w>0.0f && cfg.sun.y>0.0f && escape==1.0f){
+            if(cfg.sun.w>0.0f && cfg.sun.y>0.0f && solar_disk){
                 float radius=0.00465f;
                 if(length(d-cfg.sun.xyz)<radius)light+=cfg.solar.rgb/(PI_PT*radius*radius);
             }
@@ -161,6 +165,7 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
                 float4 bsdf=evaluate_lobes(m,v,l);
                 if(bsdf.w<=0.0f)break;
                 escape=mis_weight(bsdf.w,l.z/PI_PT);
+                solar_disk=false;
                 throughput*=bsdf.xyz/bsdf.w;
                 d=normalize(to_ws(axis,l));
             }
