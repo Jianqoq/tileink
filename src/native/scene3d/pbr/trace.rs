@@ -12,7 +12,7 @@ pub(in crate::native::scene3d) mod gpu;
 mod volume;
 pub use gpu::GpuVolume;
 pub use gpu::Traversal;
-pub use gpu::hybrid::{RayEffects, RayPreset, ReconstructionMode};
+pub use gpu::hybrid::{RayBudget, RayEffects, RayPreset, ReconstructionMode};
 pub use gpu::path::{PathOptions, PathWorld};
 #[cfg(test)]
 mod path_tests;

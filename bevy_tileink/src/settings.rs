@@ -94,6 +94,8 @@ pub struct SavedShadows {
     transition: f32,
     angular_radius: f32,
     contact_length: f32,
+    #[serde(default)]
+    virtual_pages: bool,
     #[serde(skip)]
     show_splits: bool,
 }

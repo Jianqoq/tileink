@@ -11,7 +11,9 @@ type Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
 pub(crate) struct Storage {
     pub(super) top: ID3D12Resource,
     bottom: Vec<ID3D12Resource>,
-    _vertices: ID3D12Resource,
+    _vertices: Option<ID3D12Resource>,
+    // A clone holds only the previous TLAS allocation, avoiding a chain of old frames.
+    source: Option<ID3D12Resource>,
     instances: ID3D12Resource,
     geometry: Vec<Geometry>,
     count: u32,
@@ -31,7 +33,8 @@ fn tlas(buf: &ID3D12Resource, n: u32) -> Inputs {
     let addr = unsafe { buf.GetGPUVirtualAddress() };
     Inputs {
         Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+            | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
         NumDescs: n,
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
@@ -93,37 +96,45 @@ impl Dx12 {
             let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
             // SAFETY: input refers to one live geometry or the packed instances below.
             unsafe { dxr.GetRaytracingAccelerationStructurePrebuildInfo(input, &raw mut info) };
-            max_scratch = max_scratch.max(info.ScratchDataSizeInBytes);
+            max_scratch = max_scratch
+                .max(info.ScratchDataSizeInBytes)
+                .max(info.UpdateScratchDataSizeInBytes);
             allocate(
                 info.ResultDataMaxSizeInBytes,
                 D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
             )
         };
-        let vertices = upload(bytemuck::cast_slice(&data.vertices))?;
+        let prior = data.reuse.as_ref().map(|a| &*a.native);
         let mut geometry = Vec::new();
-        let mut bottom = Vec::new();
-        // SAFETY: one immutable position triplet per vertex. All ranges
-        // are checked against data.vertices before allocating the structure.
-        let base = unsafe { vertices.GetGPUVirtualAddress() };
-        for range in &data.meshes {
-            let g = Geometry {
-                Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-                Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
-                    Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
-                        VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
-                        VertexCount: range.end - range.start,
-                        VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
-                            StartAddress: base + 12 * u64::from(range.start),
-                            StrideInBytes: 12,
+        let (vertices, bottom) = if let Some(old) = prior {
+            (None, old.bottom.clone())
+        } else {
+            let vertices = upload(bytemuck::cast_slice(&data.vertices))?;
+            let mut bottom = Vec::new();
+            // SAFETY: one immutable position triplet per vertex. All ranges
+            // are checked against data.vertices before allocating the structure.
+            let base = unsafe { vertices.GetGPUVirtualAddress() };
+            for range in &data.meshes {
+                let g = Geometry {
+                    Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                    Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+                    Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                        Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                            VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                            VertexCount: range.end - range.start,
+                            VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
+                                StartAddress: base + 12 * u64::from(range.start),
+                                StrideInBytes: 12,
+                            },
+                            ..Default::default()
                         },
-                        ..Default::default()
                     },
-                },
-            };
-            bottom.push(target(&blas(&g))?);
-            geometry.push(g);
-        }
+                };
+                bottom.push(target(&blas(&g))?);
+                geometry.push(g);
+            }
+            (Some(vertices), bottom)
+        };
         let packed = data
             .instances
             .iter()
@@ -142,6 +153,7 @@ impl Dx12 {
             top,
             bottom,
             _vertices: vertices,
+            source: prior.filter(|s| s.count == count).map(|s| s.top.clone()),
             instances,
             geometry,
             count,
@@ -160,7 +172,10 @@ impl Storage {
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         );
-        let build = |inputs: Inputs, out: &ID3D12Resource| {
+        let build = |mut inputs: Inputs, out: &ID3D12Resource, source: Option<&ID3D12Resource>| {
+            if source.is_some() {
+                inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+            }
             // SAFETY: every address is owned by the retained Storage object.
             // Geometry references point into its immutable geometry vector.
             unsafe {
@@ -168,7 +183,8 @@ impl Storage {
                     &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
                         DestAccelerationStructureData: out.GetGPUVirtualAddress(),
                         Inputs: inputs,
-                        SourceAccelerationStructureData: 0,
+                        SourceAccelerationStructureData: source
+                            .map_or(0, |s| s.GetGPUVirtualAddress()),
                         ScratchAccelerationStructureData: self.scratch.GetGPUVirtualAddress(),
                     },
                     None,
@@ -177,10 +193,14 @@ impl Storage {
             buffer::uav_barrier(list, out);
         };
         for (g, out) in self.geometry.iter().zip(&self.bottom) {
-            build(blas(g), out);
+            build(blas(g), out, None);
             buffer::uav_barrier(list, &self.scratch);
         }
-        build(tlas(&self.instances, self.count), &self.top);
+        build(
+            tlas(&self.instances, self.count),
+            &self.top,
+            self.source.as_ref(),
+        );
         Ok(())
     }
 }

@@ -21,6 +21,10 @@ pub(crate) enum Program {
     Resolve,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     ResolveBlocks,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    ResolveFixed,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    ResolveFixedBlocks,
 }
 impl Program {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -40,7 +44,10 @@ impl Program {
         }
         let vertex = if matches!(self, Self::Basic) {
             shader!("vertex_main")
-        } else if matches!(self, Self::Resolve | Self::ResolveBlocks) {
+        } else if matches!(
+            self,
+            Self::Resolve | Self::ResolveBlocks | Self::ResolveFixed | Self::ResolveFixedBlocks
+        ) {
             shader!("resolve_vertex_main")
         } else {
             shader!("surface_vertex_main")
@@ -54,6 +61,8 @@ impl Program {
                 Self::GraphBlocks => shader!("graph_blocks_guides_fragment_main"),
                 Self::Resolve => shader!("resolve_guides_fragment_main"),
                 Self::ResolveBlocks => shader!("resolve_blocks_guides_fragment_main"),
+                Self::ResolveFixed => shader!("resolve_fixed_guides_fragment_main"),
+                Self::ResolveFixedBlocks => shader!("resolve_fixed_blocks_guides_fragment_main"),
             }
         } else {
             match self {
@@ -64,6 +73,8 @@ impl Program {
                 Self::GraphBlocks => shader!("graph_blocks_fragment_main"),
                 Self::Resolve => shader!("resolve_fragment_main"),
                 Self::ResolveBlocks => shader!("resolve_blocks_fragment_main"),
+                Self::ResolveFixed => shader!("resolve_fixed_fragment_main"),
+                Self::ResolveFixedBlocks => shader!("resolve_fixed_blocks_fragment_main"),
             }
         };
         (vertex, fragment)
@@ -72,9 +83,9 @@ impl Program {
         match self {
             Self::Basic => 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::Resolve => 9,
+            Self::Resolve | Self::ResolveFixed => 9,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::ResolveBlocks => PBR_SLOTS,
+            Self::ResolveBlocks | Self::ResolveFixedBlocks => PBR_SLOTS,
             Self::Surface | Self::Graph => 9,
             Self::Blocks | Self::GraphBlocks => PBR_SLOTS,
         }
@@ -295,6 +306,15 @@ pub(crate) struct TextureRun<'a> {
     draws: &'a [Draw],
 }
 impl<'a> TextureRun<'a> {
+    /// Projection planes start on aligned windows even when the previous
+    /// plane ended early. Never infer that gap from the live draw count.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn first_slot(&self, linear: u32) -> u32 {
+        self.draws[0]
+            .candidates
+            .as_ref()
+            .map_or(linear, |span| span.start)
+    }
     // A change of LOD only replaces the mesh, not its image descriptor.
     pub fn meshes(&self) -> impl Iterator<Item = &'a [Draw]> {
         self.draws.chunk_by(|a, b| {

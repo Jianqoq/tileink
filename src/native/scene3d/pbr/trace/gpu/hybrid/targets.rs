@@ -13,7 +13,7 @@ pub(super) struct Maps {
     requested: Option<RayPreset>,
     pub guides: [NativeTexture; 6],
     pub outputs: Option<[NativeTexture; 3]>,
-    pub combined: NativeTexture,
+    pub combined: Option<NativeTexture>,
 }
 pub(super) struct Reconstruction {
     session: Rc<Session>,
@@ -38,10 +38,10 @@ impl Hybrid {
         {
             let mut nrd = Session::new(ctx, size, mask, requested, plan.output, plan.mode as u32);
             let h = size[1]
-                .checked_mul(3)
+                .checked_mul(mask.count_ones())
                 .ok_or_else(|| invalid("ray image overflow"))?;
             let image = || ctx.create_texture_format(size, 1, false, F::Rgba16Float);
-            let rr = if let Some(session) = nrd.take_if(|s| s.rr()) {
+            let rr = if let Some(session) = nrd.take_if(|s| s.uses_ngx()) {
                 Some(Reconstruction {
                     session,
                     frame: None,
@@ -73,7 +73,11 @@ impl Hybrid {
                     .map_err(|e| invalid(&e.to_string()))?,
                 nrd,
                 rr,
-                combined: ctx.create_texture_format([size[0], h], 1, false, F::Rgba16Float)?,
+                combined: if mask.is_power_of_two() {
+                    None
+                } else {
+                    Some(ctx.create_texture_format([size[0], h], 1, false, F::Rgba16Float)?)
+                },
             });
             self.reset();
         }
@@ -85,7 +89,8 @@ impl Hybrid {
     }
     pub(in crate::native::scene3d) fn bytes(&self) -> u64 {
         self.maps.as_ref().map_or(0, |m| {
-            let bytes = 72
+            let bytes = 48
+                + 8 * u64::from(m.mask.count_ones()) * u64::from(m.combined.is_some())
                 + 20 * u64::from(m.nrd.is_some())
                 + 32 * u64::from(m.rr.is_some())
                 + 4 * u64::from(m.normals.is_some());

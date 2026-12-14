@@ -91,7 +91,14 @@ void compact(uint i:SV_DispatchThreadID){
 }
 #else
 [numthreads(WINDOW,1,1)]
-void compact(uint i:SV_DispatchThreadID,uint lane:SV_GroupIndex){
+void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
+    uint i=tid.x;
+    uint bytes;
+    candidates.GetDimensions(bytes);
+    uint capacity=bytes/CANDIDATE;
+    uint planes=uint(asfloat(params.Load(152)));
+    uint index=tid.y*capacity+i;
+    uint view=160+tid.y*128;
     uint base=CANDIDATE*i;
     uint4 low=candidates.Load4(base+STRIDE);
     uint4 high=candidates.Load4(base+STRIDE+16);
@@ -100,10 +107,18 @@ void compact(uint i:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     float3 a=asfloat(low.xyz),b=asfloat(high.xyz);
     float4 cfg=asfloat(params.Load4(128));
     bool shadow=params.Load(144)!=0;
-    float4x4 clip=mul(projection(shadow?64:0),model);
+    // Cull against the actual face, then transform to its atlas slot.
+    // The packed projection has a much wider clip region than one page.
+    float4x4 clip=mul(projection(planes!=0?view:(shadow?64:0)),model);
     float4 attr=asfloat(candidates.Load4(base+112));
     bool posed=abs(attr.z)>1.5f;
-    bool keep=high.w!=0&&(posed||!outside(clip,a,b));
+    uint flags=candidates.Load(base+STRIDE+40);
+    bool blend=(flags&1u)!=0;
+    bool participate=true;
+    if(shadow||cfg.w==2)participate=flags==0;
+    else if(cfg.w==1||cfg.w==3||cfg.w==8)participate=!blend;
+    else if(cfg.w==4||cfg.w==5)participate=blend;
+    bool keep=high.w!=0&&participate&&(posed||!outside(clip,a,b));
     float2 error=asfloat(candidates.Load2(base+STRIDE+32));
     if(keep&&any(error>0)){
         float scale=projected_scale(clip,a,b,cfg.xy);
@@ -125,18 +140,17 @@ void compact(uint i:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     uint first=low.w&255u,last=low.w>>8;
     uint prior=first==0?0:prefix[max(first,1u)-1];
     if(keep){
-        uint dst=(i-lane+first+sum-prior-1)*STRIDE;
+        uint dst=(index-lane+first+sum-prior-1)*STRIDE;
+        if(planes!=0)clip=mul(projection(view+64),model);
         float4x4 cols=transpose(clip);
         [unroll]for(uint col=0;col<4;col++)visible.Store4(dst+16*col,asuint(cols[col]));
         [unroll]for(uint k=4;k<7;k++)visible.Store4(dst+16*k,candidates.Load4(base+16*k));
         attr.y=cfg.w;
-        if(cfg.w!=6)attr.w=0;
+        if(cfg.w!=6)attr.w=planes!=0?float(tid.y+1):asfloat(params.Load(156));
         visible.Store4(dst+112,asuint(attr));
     }
     if(high.w!=0&&lane==first){
-        uint bytes;
-        candidates.GetDimensions(bytes);
-        uint args=(bytes/CANDIDATE)*STRIDE+i*ARG_BYTES;
+        uint args=capacity*max(1u,planes)*STRIDE+index*ARG_BYTES;
         visible.Store4(args,uint4(high.w,prefix[last]-prior,0,0));
         visible.Store(args+16,0);
     }

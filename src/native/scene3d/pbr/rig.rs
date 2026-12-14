@@ -180,6 +180,7 @@ impl Illumination<'_> {
                 }
             }
         }
+        layout.refine(&mut clip, header, view, size);
         if clip.len() == 1 {
             return Ok(None);
         }

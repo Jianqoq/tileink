@@ -364,6 +364,28 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.screenshot_full().await?.save(frame("physics"))?;
         return Ok(());
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if std::env::args_os().any(|a| a == "--gpu-views-test") {
+        for (control, check, name) in [
+            ("Render", "GPU diagnostics…", ""),
+            ("GPU diagnostics…", "Meshlets", ""),
+            ("Meshlets", "LOD", "clusters"),
+            ("LOD", "Pages", "lod"),
+            ("Pages", "Overdraw", "residency"),
+            ("Overdraw", "Material cost", "overdraw"),
+            ("Material cost", "Lit", "cost"),
+            ("Lit", "Normals", "restored"),
+        ] {
+            ui.find_by_id(control).await?.click().await?;
+            // A cold diagnostic pipeline can compile on the first view.
+            ui.wait_until_idle(Duration::from_secs(45)).await?;
+            ui.wait_for_id(check).visible().await?;
+            if !name.is_empty() {
+                ui.screenshot_full().await?.save(frame(name))?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--sampling-test") {
         for (button, check, capture) in [
             ("Render", "AA   TAA", ""),

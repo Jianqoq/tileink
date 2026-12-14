@@ -1,0 +1,117 @@
+use super::*;
+
+#[test]
+fn ray_budget_rejects_invalid_values_without_resetting() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let budget = RayBudget {
+        max_distance: 20.,
+        max_reflection_roughness: 0.6,
+        secondary_sun: false,
+    };
+    renderer.set_ray_budget(budget)?;
+    for (max_distance, max_reflection_roughness) in
+        [(0., 1.), (f32::INFINITY, 0.), (1., f32::NAN), (1., 1.1)]
+    {
+        assert!(
+            renderer
+                .set_ray_budget(RayBudget {
+                    max_distance,
+                    max_reflection_roughness,
+                    ..budget
+                })
+                .is_err()
+        );
+        assert_eq!(renderer.ray_budget(), budget);
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals()
+-> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    if !ctx.supports_ray_queries() {
+        return Ok(());
+    }
+    let mesh = super::super::super::tests::quad();
+    let mat = Material::default();
+    let scene = |n, dx: f32| {
+        Scene::new(
+            (0..n)
+                .map(|i| {
+                    Instance::new(
+                        &mesh,
+                        Mat4::from_translation(Vec3::X * (dx + i as f32)),
+                        &mat,
+                    )
+                    .unwrap()
+                })
+                .collect(),
+        )
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let one = scene(1, 0.);
+    let effects = RayEffects {
+        shadows: true,
+        traversal: Traversal::Hardware,
+        ..Default::default()
+    };
+    renderer.set_ray_effects(&one, effects)?;
+    let Index::Native(prior) = &renderer.rays.as_ref().unwrap().pool.nodes else {
+        unreachable!()
+    };
+    assert!(acceleration::build_with(&ctx, &[&mesh], &one, Some(prior.clone())).is_err());
+    let faces = Rc::clone(&renderer.rays.as_ref().unwrap().pool.faces.state);
+    let foreign = crate::native::scene3d::lifetime_tests::context()?;
+    let depth = ctx.create_texture(32, 32)?;
+    depth.upload_rgba8(vec![0; 4096])?.wait()?;
+    let mut frames = Vec::new();
+    for (i, mask) in [1u32, 1, 2, 3, 4, 5, 6, 7].into_iter().enumerate() {
+        let moved = scene(if i < 3 { 1 } else { 2 }, i as f32 * 0.01);
+        renderer.set_ray_effects(
+            &moved,
+            RayEffects {
+                shadows: mask & 1 != 0,
+                reflections: mask & 2 != 0,
+                indirect: mask & 4 != 0,
+                ..effects
+            },
+        )?;
+        let trace = renderer.rays.as_mut().unwrap();
+        assert!(Rc::ptr_eq(&faces, &trace.pool.faces.state));
+        trace.configure(
+            &ctx,
+            crate::native::scene3d::resolution::Plan::native([32; 2]),
+        )?;
+        let normal = trace.prepare(&ctx, true)?.unwrap();
+        normal
+            .upload_rgba8([128, 128, 255, 255].repeat(1024))?
+            .wait()?;
+        let (result, ticket) = trace.trace(
+            &ctx,
+            &mut [[0.; 4]; 102],
+            &depth,
+            &normal,
+            Camera::default(),
+            0.,
+        )?;
+        assert_eq!(result.size, [32, 32 * mask.count_ones()]);
+        let maps = trace.maps.as_ref().unwrap();
+        assert_eq!(maps.combined.is_none(), mask.is_power_of_two());
+        let Index::Native(current) = &trace.pool.nodes else {
+            unreachable!()
+        };
+        assert!(current.built.get());
+        assert!(
+            acceleration::build_with(&foreign, &[&mesh], &moved, Some(current.clone())).is_err()
+        );
+        frames.push(ticket);
+    }
+    for ticket in frames {
+        ticket.wait()?;
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

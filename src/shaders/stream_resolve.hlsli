@@ -1,6 +1,7 @@
 // Only the winning primitive fetches attributes. A hardware quad may
 // straddle unrelated meshlets, so compute UV derivatives analytically.
 static bool paged=false;
+static uint page_debug,fragment_count;
 static float4 dx01,dy01,dx23,dy23;
 static float3 dxWorld,dyWorld;
 float4 attribute_at(uint3 ids,uint field,float3 weights){
@@ -14,7 +15,10 @@ void resolve_visibility(inout Varying v,inout bool front,out float z){
     float4 hit=READ(before_pose,int2(v.position.xy));
     uint addr=uint(hit.x)+(uint(hit.y)<<16)-uint(abs(v.data.z)-3)*1024;
     if(addr>=dimensions(posed).y*1024)discard;
-    uint3 ids=addr+uint3(READ(posed,page_xy(addr)).xyz);
+    float4 triangle_data=READ(posed,page_xy(addr));
+    uint3 ids=addr+uint3(triangle_data.xyz);
+    page_debug=uint(triangle_data.w);
+    fragment_count=uint(hit.w);
     float4x4 m=COLUMNS(v.ma,v.mb,v.mc,v.md);
     float3 p0=READ(posed,page_xy(ids.x)).xyz;
     float3 p1=READ(posed,page_xy(ids.y)).xyz;

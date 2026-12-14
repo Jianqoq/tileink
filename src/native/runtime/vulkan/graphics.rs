@@ -392,6 +392,7 @@ pub(super) fn record<'a>(
         // Consecutive virtual pages typically share one vertex stream.
         let mut bound_vertex = None;
         for (run, &set) in pass.runs().zip(sets) {
+            first = run.first_slot(first);
             let mut descriptors = [vk::DescriptorImageInfo::default(); PBR_SLOTS as usize];
             for (slot, id) in pass.textures(&run).enumerate() {
                 descriptors[slot] = vk::DescriptorImageInfo::default()

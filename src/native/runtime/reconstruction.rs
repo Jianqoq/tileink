@@ -266,7 +266,8 @@ impl Session {
             mask,
         }))
     }
-    pub const fn rr(&self) -> bool {
+    /// Both standalone DLSS SR and Ray Reconstruction use the NGX image layout.
+    pub const fn uses_ngx(&self) -> bool {
         self.runtime.is_some()
     }
 }
@@ -283,12 +284,12 @@ pub(crate) struct Pass {
 }
 impl Pass {
     pub fn outputs(&self) -> &[ResourceId] {
-        &self.images[if self.session.rr() { 8 } else { 6 }..]
+        &self.images[if self.session.uses_ngx() { 8 } else { 6 }..]
     }
     pub fn record(&self, command: usize, images: &[u64]) -> Result<()> {
         let s = &self.session;
         // One viewport, one recording, and at most eight in-flight leases.
-        let count = if s.rr() && cfg!(feature = "vulkan") {
+        let count = if s.uses_ngx() && cfg!(feature = "vulkan") {
             18
         } else {
             9

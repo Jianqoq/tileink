@@ -3,7 +3,11 @@
 mod metal;
 use super::{Result, submissions::Ticket};
 use crate::native::NativeBackend;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
 
 #[derive(Debug)]
 pub(crate) enum SubmitError {
@@ -15,14 +19,33 @@ pub(crate) enum SubmitError {
 }
 
 #[derive(Clone)]
-pub struct Adapter(Rc<RefCell<Device>>);
+pub struct Adapter(Rc<Queue>);
 
-#[derive(Clone)]
+struct Queue {
+    device: RefCell<Device>,
+    // Separate from the device borrow so dropping a receipt never enters a
+    // backend, including while unwinding an unsuccessful frame recording.
+    abandoned: RefCell<VecDeque<Ticket>>,
+}
+
 pub struct Receipt {
+    claimed: Cell<bool>,
     pub(crate) timer: Option<Rc<super::Timer>>,
     owner: Adapter,
     ticket: Ticket,
 }
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if !self.claimed.get() {
+            self.owner
+                .0
+                .abandoned
+                .borrow_mut()
+                .push_back(self.ticket.clone());
+        }
+    }
+}
+
 impl std::fmt::Debug for Receipt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.ticket.fmt(f)
@@ -33,14 +56,7 @@ impl Receipt {
         self.owner.same_device(adapter)
     }
     pub fn is_complete(&self) -> Result<bool> {
-        match &mut *self.owner.0.borrow_mut() {
-            #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.is_complete(&self.ticket),
-            #[cfg(feature = "metal")]
-            Device::Metal(device) => device.is_complete(&self.ticket),
-            #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.is_complete(&self.ticket),
-        }
+        self.owner.0.device.borrow_mut().is_complete(&self.ticket)
     }
     pub fn readback(&self) -> Result<Vec<Vec<u8>>> {
         self.owner.readback(self)
@@ -59,7 +75,51 @@ enum Device {
     Vulkan(Box<super::vulkan::Vulkan>),
 }
 
+impl Device {
+    fn is_complete(&mut self, ticket: &Ticket) -> Result<bool> {
+        match self {
+            #[cfg(feature = "dx12")]
+            Self::Dx12(device) => device.is_complete(ticket),
+            #[cfg(feature = "metal")]
+            Self::Metal(device) => device.is_complete(ticket),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(device) => device.is_complete(ticket),
+        }
+    }
+
+    fn retire(&mut self, ticket: &Ticket, copy: bool) -> Result<Vec<Vec<u8>>> {
+        match self {
+            #[cfg(feature = "dx12")]
+            Self::Dx12(d) => d.retire_batch(ticket, copy),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(d) => d.retire_batch(ticket, copy),
+            #[cfg(feature = "metal")]
+            Self::Metal(d) => d.retire_batch(ticket, copy),
+        }
+    }
+}
+
 impl Adapter {
+    fn new_queue(device: Device) -> Self {
+        Self(Rc::new(Queue {
+            device: RefCell::new(device),
+            abandoned: RefCell::default(),
+        }))
+    }
+
+    // A dropped receipt surrenders only its output. Recycle its leases after
+    // observing its own fence. Work still owned by a caller is never touched.
+    fn reclaim(&self, device: &mut Device) -> Result<()> {
+        let mut abandoned = self.0.abandoned.borrow_mut();
+        while let Some(ticket) = abandoned.front() {
+            if !device.is_complete(ticket)? {
+                break;
+            }
+            device.retire(ticket, false)?;
+            abandoned.pop_front();
+        }
+        Ok(())
+    }
     #[cfg_attr(
         feature = "metal",
         allow(
@@ -68,7 +128,7 @@ impl Adapter {
         )
     )]
     pub(crate) fn memory_usage(&self) -> Option<crate::NativeMemory> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => d.memory_usage(),
             #[cfg(feature = "vulkan")]
@@ -85,7 +145,7 @@ impl Adapter {
     }
 
     pub(crate) fn features(&self) -> (bool, bool) {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => (true, d.timestamps_supported()),
             #[cfg(feature = "vulkan")]
@@ -102,7 +162,7 @@ impl Adapter {
         )
     )]
     pub(crate) fn timer(&self) -> Result<super::Timer> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => d.timer(),
             #[cfg(feature = "vulkan")]
@@ -116,7 +176,7 @@ impl Adapter {
         vertices: &[u8],
         indices: &[u8],
     ) -> Result<super::graphics::Geometry> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.upload_geometry(vertices, indices),
             #[cfg(feature = "vulkan")]
@@ -133,7 +193,7 @@ impl Adapter {
         source: &super::graphics::Geometry,
         indices: &[u8],
     ) -> Result<super::graphics::Geometry> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.upload_indices(source, indices),
             #[cfg(feature = "vulkan")]
@@ -141,7 +201,7 @@ impl Adapter {
         }
     }
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => d.supports_samples(samples),
             #[cfg(feature = "vulkan")]
@@ -155,7 +215,7 @@ impl Adapter {
         &self,
     ) -> impl Fn(super::graphics::SurfaceKey) -> Result<super::graphics::Pipeline> + Send + use<>
     {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.graphics_compiler(),
             #[cfg(feature = "vulkan")]
@@ -167,7 +227,7 @@ impl Adapter {
         key: super::graphics::SurfaceKey,
         cache: &super::graphics::Pipelines,
     ) -> Result<super::graphics::Surface> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.graphics_surface(key, cache),
             #[cfg(feature = "vulkan")]
@@ -181,7 +241,7 @@ impl Adapter {
         &self,
         descriptor: crate::native::interop::dx12::TextureDescriptor,
     ) -> Result<(super::texture::Allocation, [u32; 2])> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             Device::Dx12(device) => device.import_texture(descriptor),
             #[cfg(feature = "vulkan")]
             _ => Err("DX12 image requires a DX12 context".into()),
@@ -193,29 +253,29 @@ impl Adapter {
         descriptor: crate::native::interop::vulkan::ContextDescriptor,
         enabled: super::vulkan::device::Enabled,
     ) -> Result<Self> {
-        Ok(Self(Rc::new(RefCell::new(Device::Vulkan(Box::new(
+        Ok(Self::new_queue(Device::Vulkan(Box::new(
             super::vulkan::Vulkan::from_imported(descriptor, enabled)?,
-        ))))))
+        ))))
     }
 
     #[cfg(feature = "vulkan")]
     pub(in crate::native) fn ngx_extensions(&self) -> bool {
-        let Device::Vulkan(device) = &*self.0.borrow();
+        let Device::Vulkan(device) = &*self.0.device.borrow();
         device.enabled.lighting.ngx
     }
 
     #[cfg(feature = "dx12")]
     pub fn from_dx12(descriptor: crate::native::interop::dx12::ContextDescriptor) -> Result<Self> {
-        Ok(Self(Rc::new(RefCell::new(Device::Dx12(Box::new(
+        Ok(Self::new_queue(Device::Dx12(Box::new(
             super::dx12::Dx12::from_imported(descriptor)?,
-        ))))))
+        ))))
     }
 
     pub fn same_device(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
     pub fn allocate_buffer(&self, size: usize) -> Result<super::buffer::Allocation> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.allocate_buffer(size),
             #[cfg(feature = "metal")]
@@ -229,7 +289,7 @@ impl Adapter {
         reason = "Metal has no native reconstruction bridge"
     )]
     pub(in crate::native) fn reconstruction_device(&self) -> Option<super::reconstruction::Device> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => Some(d.reconstruction_device()),
             #[cfg(feature = "vulkan")]
@@ -239,7 +299,7 @@ impl Adapter {
         }
     }
     pub(in crate::native) fn ray_queries(&self) -> bool {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => d.ray_queries(),
             #[cfg(feature = "vulkan")]
@@ -252,19 +312,33 @@ impl Adapter {
         &self,
         data: &super::ray::Build,
     ) -> Result<super::ray::Acceleration> {
+        let meshes = if let Some(old) = &data.reuse {
+            if cfg!(feature = "metal")
+                || !old.adapter.same_device(self)
+                || !old.built.get()
+                || !data.vertices.is_empty()
+                || !data.meshes.is_empty()
+            {
+                return Err("invalid ray geometry reuse".into());
+            }
+            old.meshes
+        } else {
+            data.meshes.len()
+        };
         if !self.ray_queries()
             || data.instances.is_empty()
             || data.instances.len() > 0x100_0000
             || data.meshes.iter().any(|r| {
                 r.is_empty() || !r.len().is_multiple_of(3) || r.end as usize > data.vertices.len()
             })
-            || data.instances.iter().any(|p| {
-                p.mesh >= data.meshes.len() || p.transform.iter().flatten().any(|x| !x.is_finite())
-            })
+            || data
+                .instances
+                .iter()
+                .any(|p| p.mesh >= meshes || p.transform.iter().flatten().any(|x| !x.is_finite()))
         {
             return Err("unsupported device or invalid ray geometry".into());
         }
-        let native = match &*self.0.borrow() {
+        let native = match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(d) => d.acceleration(data)?,
             #[cfg(feature = "vulkan")]
@@ -274,6 +348,7 @@ impl Adapter {
         };
         Ok(super::ray::Acceleration {
             native: Rc::new(native),
+            meshes,
             built: Rc::default(),
             adapter: self.clone(),
         })
@@ -283,14 +358,14 @@ impl Adapter {
         &self,
         descriptor: crate::native::interop::vulkan::TextureDescriptor,
     ) -> Result<super::texture::Allocation> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             Device::Vulkan(device) => device.import_texture(descriptor),
             #[cfg(feature = "dx12")]
             _ => Err("Vulkan image requires a Vulkan context".into()),
         }
     }
     pub fn supports_blocks(&self, format: crate::scene3d::pbr::BlockFormat) -> bool {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.supports_blocks(format),
             #[cfg(feature = "vulkan")]
@@ -307,7 +382,7 @@ impl Adapter {
         format: crate::ShaderTextureFormat,
         blocks: Option<crate::scene3d::pbr::BlockFormat>,
     ) -> Result<super::texture::Allocation> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.allocate_texture(size, layers, array, format, blocks),
             #[cfg(feature = "metal")]
@@ -336,10 +411,10 @@ impl Adapter {
             #[cfg(not(all(feature = "dx12", feature = "vulkan")))]
             _ => return Err("native API feature is disabled".into()),
         };
-        Ok(Self(Rc::new(RefCell::new(device))))
+        Ok(Self::new_queue(device))
     }
     pub fn limits(&self) -> super::renderer::recording::Limits {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.limits(),
             #[cfg(feature = "metal")]
@@ -376,7 +451,9 @@ impl Adapter {
                 ));
             }
         }
-        let mut device = self.0.borrow_mut();
+        let mut device = self.0.device.borrow_mut();
+        self.reclaim(&mut device)
+            .map_err(SubmitError::Unconfirmed)?;
         let (result, unconfirmed) = match &mut *device {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => (device.submit_compute(batch), device.unconfirmed()),
@@ -389,6 +466,7 @@ impl Adapter {
             .map(|ticket| {
                 batch.confirm_submission();
                 Receipt {
+                    claimed: Cell::new(false),
                     timer: batch.timer.get().cloned(),
                     owner: self.clone(),
                     ticket,
@@ -406,18 +484,14 @@ impl Adapter {
         if !Rc::ptr_eq(&self.0, &receipt.owner.0) {
             return Err("receipt belongs to another device generation".into());
         }
-        let ticket = &receipt.ticket;
-        match &mut *self.0.borrow_mut() {
-            #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.readback_batch(ticket),
-            #[cfg(feature = "metal")]
-            Device::Metal(device) => device.readback_batch(ticket),
-            #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.readback_batch(ticket),
-        }
+        let mut device = self.0.device.borrow_mut();
+        receipt.claimed.set(true);
+        let outputs = device.retire(&receipt.ticket, true)?;
+        self.reclaim(&mut device)?;
+        Ok(outputs)
     }
     pub fn pending_count(&self) -> usize {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
             Device::Dx12(device) => device.pending_count(),
             #[cfg(feature = "metal")]
@@ -427,7 +501,7 @@ impl Adapter {
         }
     }
     pub fn assert_valid(&self) -> Result<()> {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             #[cfg(feature = "metal")]
             Device::Metal(device) => device.assert_valid(),
             #[cfg(feature = "dx12")]
@@ -457,7 +531,7 @@ impl Adapter {
     ) -> Result<crate::NativeContext> {
         // SAFETY: The test retains the host adapter and imports clones of its live native device/queue handles.
         unsafe {
-            match &*host.adapter.0.borrow() {
+            match &*host.adapter.0.device.borrow() {
                 #[cfg(feature = "dx12")]
                 Device::Dx12(device) => {
                     Ok(crate::NativeContext::from_dx12(device.import_descriptor())?)
@@ -476,7 +550,7 @@ impl Adapter {
     pub(crate) fn dx12_device_for_test(
         &self,
     ) -> windows::Win32::Graphics::Direct3D12::ID3D12Device {
-        match &*self.0.borrow() {
+        match &*self.0.device.borrow() {
             Device::Dx12(device) => device.import_descriptor().device,
         }
     }
@@ -487,7 +561,7 @@ impl Adapter {
     pub(crate) fn vulkan_descriptor_for_test(
         host: &crate::NativeContext,
     ) -> crate::native::interop::vulkan::ContextDescriptor {
-        match &*host.adapter.0.borrow() {
+        match &*host.adapter.0.device.borrow() {
             Device::Vulkan(device) => device.import_descriptor(Rc::new(host.clone())),
         }
     }
@@ -496,7 +570,7 @@ impl Adapter {
 #[cfg(all(test, feature = "dx12"))]
 impl Adapter {
     pub(crate) fn inject_dx12_signal_failure_for_test(&self) {
-        match &mut *self.0.borrow_mut() {
+        match &mut *self.0.device.borrow_mut() {
             Device::Dx12(device) => device.inject_signal_failure_for_test(),
         }
     }

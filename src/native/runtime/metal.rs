@@ -159,7 +159,12 @@ impl Metal {
         }
         Ok(command.status() == MTLCommandBufferStatus::Completed)
     }
+    #[cfg(test)]
     pub fn readback_batch(&mut self, ticket: &Ticket) -> Result<Vec<Vec<u8>>> {
+        self.retire_batch(ticket, true)
+    }
+
+    pub fn retire_batch(&mut self, ticket: &Ticket, copy: bool) -> Result<Vec<Vec<u8>>> {
         if let Err(error) = self.pending.get(ticket)?.wait() {
             self.failed = true;
             return Err(error);
@@ -167,10 +172,8 @@ impl Metal {
         if !self.is_complete(ticket)? {
             return Err("Metal command did not complete".into());
         }
-        Ok(self
-            .pending
-            .take_completed(ticket, ticket.serial())?
-            .readback())
+        let work = self.pending.take_completed(ticket, ticket.serial())?;
+        Ok(if copy { work.readback() } else { Vec::new() })
     }
     pub const fn unconfirmed(&self) -> bool {
         self.failed

@@ -147,7 +147,7 @@ impl Frame {
                         let handles = pass.images.map(|id| {
                             let i = id.index();
                             let tex = gpu.get(i);
-                            let state = if pass.session.rr() && id != pass.images[8] {
+                            let state = if pass.session.uses_ngx() && id != pass.images[8] {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                             } else {
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS

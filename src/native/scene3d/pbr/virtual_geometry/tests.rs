@@ -133,7 +133,7 @@ fn gpu_page_cut_selects_exactly_one_level_and_respects_depth_holes()
         ([385, 321], 1., 1., false, [0, 3]),
     ] {
         let [w, h] = size;
-        let graph = super::super::indirect::pipeline::build(1, true, size, true, true)?;
+        let graph = super::super::indirect::pipeline::build(1, true, size, true, true, 1)?;
         let low = [-radius, -radius, 0.6, 0.02];
         let high = [radius, radius, 0.7, 0.];
         let mut params = vec![[w as f32, h as f32, threshold, f32::from_bits(2)]];

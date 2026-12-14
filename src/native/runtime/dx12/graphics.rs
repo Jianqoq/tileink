@@ -411,6 +411,7 @@ pub(super) fn record(
         // Consecutive virtual pages typically share one vertex stream.
         let mut bound_vertex = None;
         for run in pass.runs() {
+            first = run.first_slot(first);
             list.SetGraphicsRootDescriptorTable(0, handle);
             list.SetGraphicsRootConstantBufferView(
                 1,

@@ -186,3 +186,70 @@ fn pipeline([w, h]: [u32; 2], warp: bool) -> Result<ShaderPipeline, crate::Shade
         }],
     )
 }
+
+#[cfg(test)]
+#[test]
+fn reactive_transparency_does_not_borrow_object_255_motion()
+-> Result<(), Box<dyn std::error::Error>> {
+    // No NGX dependency. Test the actual compute output consumed by both SR and RR.
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let size = [4, 1];
+    let mut setup = [[0.0_f32; 4]; 6];
+    setup[0] = [4., 1., 0., 0.];
+    let camera = Mat4::from_translation(Vec3::X * 0.25);
+    setup[1..5].copy_from_slice(&camera.to_cols_array_2d());
+    let mut table = vec![[0_u32; 20]; 256];
+    table[255][..16].copy_from_slice(
+        &Mat4::from_translation(Vec3::X * 0.5)
+            .to_cols_array()
+            .map(f32::to_bits),
+    );
+    table[255][16] = 1;
+
+    for count in [256, 2] {
+        let mut batch = NativeShaderBatch::new(&ctx);
+        let depth = batch.texture_rgba8(size, vec![255; 16])?;
+        let ids = batch.texture_rgba8(
+            size,
+            vec![
+                255,
+                0,
+                0,
+                0, // BLEND marker over an opaque depth sample
+                if count == 256 { 255 } else { 1 },
+                0,
+                0,
+                255, // real covered draw
+                0,
+                0,
+                0,
+                0, // background
+                1,
+                0,
+                0,
+                255, // newly visible object without history
+            ],
+        )?;
+        let target = || ctx.create_texture_format(size, 1, false, F::Rgba16Float);
+        let motion = batch.overwrite_texture(&target()?)?;
+        let linear = batch.overwrite_texture(&target()?)?;
+        let args = [
+            batch.buffer(bytemuck::cast_slice(&setup).to_vec())?,
+            depth,
+            ids,
+            batch.buffer(bytemuck::cast_slice(&table[..count]).to_vec())?,
+            depth,
+            motion,
+            linear,
+        ];
+        batch.record(&pipeline(size, false)?, &args)?;
+        batch.batch.readback(motion.0)?;
+        let data = batch.submit()?.readback()?;
+        // Binary16 encodes 0.125 (camera) and 0.25 (moving object) exactly.
+        let x = |i: usize| u16::from_le_bytes([data[0][i * 8], data[0][i * 8 + 1]]);
+        let covered = if count == 256 { 0x3400 } else { 0x3000 };
+        assert_eq!([x(0), x(1), x(2), x(3)], [0x3000, covered, 0x3000, 0x3000]);
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

@@ -272,6 +272,27 @@ impl Material {
                 f32::from(u + 3 * v + 9 * u8::from(m.nearest) + 18 * (m.minification as u8)),
             ];
         }
+        // Work units for a heat map, not milliseconds. Account for a lit
+        // base, enabled texture slots, graph instructions and extra lobes.
+        let maps = self.maps.iter().flatten().count();
+        let lobes = [
+            self.clearcoat,
+            self.sheen_roughness,
+            self.anisotropy,
+            self.iridescence,
+            self.transmission,
+            self.diffuse_transmission,
+            self.retroreflection,
+        ]
+        .iter()
+        .filter(|v| **v > 0.)
+        .count();
+        let base = if self.workflow == Workflow::Unlit {
+            1.
+        } else {
+            4.
+        };
+        row[12][1] = ((base + 2. * maps as f32 + lobes as f32 + row[12][0]) / 32.).min(1.);
         Ok(row)
     }
 }

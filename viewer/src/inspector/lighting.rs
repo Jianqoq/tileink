@@ -275,6 +275,13 @@ impl Panel {
             return Ok(());
         }
         let q = cfg.shadow_quality;
+        self.flag("Virtual shadow maps".into(), q.virtual_pages, |p, on| {
+            p.edit(|s| {
+                s.settings.shadow_quality.virtual_pages = on;
+                s.reset_history();
+            });
+            p.inspect()
+        })?;
         self.group("Resolution per tile")?;
         self.action_row(move |p, row| {
             for (side, label) in [(512, "512"), (1024, "1K"), (2048, "2K"), (4096, "4K")] {

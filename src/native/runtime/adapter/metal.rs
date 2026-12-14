@@ -8,14 +8,14 @@ use objc2_metal::*;
 impl Adapter {
     pub fn from_metal(descriptor: ContextDescriptor) -> Result<Self> {
         let device = super::super::metal::Metal::from_objects(descriptor.device, descriptor.queue)?;
-        Ok(Self(Rc::new(RefCell::new(Device::Metal(Box::new(device))))))
+        Ok(Self::new_queue(Device::Metal(Box::new(device))))
     }
     pub fn import_metal_texture(
         &self,
         context: &NativeContext,
         descriptor: TextureDescriptor,
     ) -> Result<NativeTexture> {
-        let Device::Metal(device) = &*self.0.borrow();
+        let Device::Metal(device) = &*self.0.device.borrow();
         let texture = descriptor.texture;
         if !std::ptr::eq(&raw const *texture.device(), &raw const *device.device)
             || texture.pixelFormat() != MTLPixelFormat::RGBA8Unorm

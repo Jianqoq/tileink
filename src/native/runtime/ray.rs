@@ -20,6 +20,9 @@ impl Placement {
     }
 }
 pub(in crate::native) struct Build {
+    // Only accepted immutable geometry with identical ordered mesh IDs may
+    // supply BLAS references. Native storage retains no adapter or receipt.
+    pub reuse: Option<Acceleration>,
     pub vertices: Vec<[f32; 3]>,
     pub meshes: Vec<std::ops::Range<u32>>,
     pub instances: Vec<Placement>,
@@ -33,6 +36,7 @@ pub(in crate::native) type Native = super::metal::ray::Storage;
 #[derive(Clone)]
 pub(crate) struct Acceleration {
     pub native: Rc<Native>,
+    pub meshes: usize,
     pub built: Rc<Cell<bool>>,
     pub adapter: Adapter,
 }

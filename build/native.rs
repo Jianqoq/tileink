@@ -146,6 +146,26 @@ pub fn generate() -> io::Result<()> {
             ),
             ("resolve_", format!("#define VISIBILITY_RESOLVE 1\n{pbr}")),
             (
+                "resolve_fixed_",
+                format!("#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{pbr}"),
+            ),
+            (
+                "resolve_fixed_blocks_",
+                format!("#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{blocks}"),
+            ),
+            (
+                "resolve_fixed_guides_",
+                format!(
+                    "#define RECONSTRUCTION_GUIDES 1\n#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{pbr}"
+                ),
+            ),
+            (
+                "resolve_fixed_blocks_guides_",
+                format!(
+                    "#define RECONSTRUCTION_GUIDES 1\n#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{blocks}"
+                ),
+            ),
+            (
                 "resolve_blocks_",
                 format!("#define VISIBILITY_RESOLVE 1\n{blocks}"),
             ),

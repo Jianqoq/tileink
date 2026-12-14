@@ -41,6 +41,10 @@ mod lod;
 mod skin;
 pub use skin::snapshot_mesh;
 struct Geometry {
+    // The indexed default keeps its regular representation. Inspect a real
+    // streamed cut lazily without changing other viewports' draw paths.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    diagnostic: std::cell::OnceCell<Mesh>,
     rays: std::cell::OnceCell<pbr::trace::Mesh>,
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
@@ -89,11 +93,27 @@ impl Geometry {
             })?;
         }
         Ok(Self {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            diagnostic: Default::default(),
             rays: Default::default(),
             full,
             simplified,
             deformer: skin::upload(ctx, p, attributes)?,
         })
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn inspect_geometry(&self, ctx: &NativeContext, p: &Primitive) -> Result<LodChain<'_>> {
+        if p.bind.is_some() || (cfg!(feature = "streamed-geometry") && p.indices.len() >= 3 * 8192)
+        {
+            return self.chain();
+        }
+        if self.diagnostic.get().is_none() {
+            let mesh = Mesh::streamed(ctx, &p.vertices, &p.indices, &p.attributes, 160 << 20)?;
+            let _ = self.diagnostic.set(mesh);
+        }
+        Ok(LodChain::new(
+            self.diagnostic.get().expect("stream prepared"),
+        ))
     }
     fn chain(&self) -> Result<LodChain<'_>> {
         let mut chain = LodChain::new(&self.full);
@@ -357,6 +377,19 @@ impl Gpu {
         }
         let [w, h] = size;
         let mut cfg = s.settings;
+        // A debug frame is always a native sample, never a blend of
+        // unrelated meshlet colors from multiple frames or MSAA samples.
+        if cfg.debug.geometry() || cfg.debug == DebugView::MaterialCost {
+            cfg.filter = Filter::Off;
+            cfg.dlss_sr = SuperResolution::Off;
+            cfg.dynamic_gi = false;
+            cfg.ray_shadows = false;
+            cfg.ray_reflections = false;
+            cfg.ray_gi = false;
+            if cfg.debug.geometry() && cfg.lod == 0. {
+                cfg.lod = 1.;
+            }
+        }
         if cfg.filter == Filter::Auto {
             cfg.filter = self.adaptive.select(
                 camera.unwrap_or_else(|| s.camera.view(Vec3::Y)).camera,
@@ -416,6 +449,13 @@ impl Gpu {
             })?;
             for j in n.primitives.clone() {
                 let id = (u64::from(object.motion_key) << 32) | j as u64;
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                let mut chain = if cfg.debug.geometry() {
+                    source.meshes[j].inspect_geometry(&self.ctx, &source.model.primitives[j])?
+                } else {
+                    source.meshes[j].chain()?
+                };
+                #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
                 let mut chain = source.meshes[j].chain()?;
                 if let Some(stream) = streams.get(id) {
                     let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));

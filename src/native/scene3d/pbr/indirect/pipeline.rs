@@ -23,6 +23,7 @@ pub(in crate::native::scene3d::pbr) fn build(
     [w, h]: [u32; 2],
     meshlets: bool,
     feedback: bool,
+    planes: u32,
 ) -> Result<ShaderPipeline> {
     let mut resources = vec![R::Buffer; 3];
     let mut passes = vec![];
@@ -101,7 +102,7 @@ pub(in crate::native::scene3d::pbr) fn build(
     passes.push(ShaderPass {
         kernel,
         bindings,
-        dispatch: ShaderDispatch::Groups([groups, 1, 1]),
+        dispatch: ShaderDispatch::Groups([groups, planes, 1]),
     });
     Ok(ShaderPipeline::new(
         resources

@@ -2,6 +2,9 @@
 //! from the camera. Resizing a viewport must not change texel density.
 use super::{Illumination, Light, Mat4, NativeError, Row, View, invalid};
 use glam::Vec3;
+mod cache;
+mod pages;
+pub(super) use cache::Snapshot;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct ShadowSettings {
@@ -15,6 +18,9 @@ pub struct ShadowSettings {
     pub angular_radius: f32,
     /// World-space length of the optional contact visibility ray.
     pub contact_length: f32,
+    /// Add sparse high-resolution directional pages over full-coverage
+    /// parent projections. Pages share the atlas limit with local faces.
+    pub virtual_pages: bool,
     /// Show the selected split and transition band on receiving surfaces.
     pub show_splits: bool,
 }
@@ -27,6 +33,7 @@ impl Default for ShadowSettings {
             transition: 0.12,
             angular_radius: 0.00465,
             contact_length: 0.,
+            virtual_pages: false,
             show_splits: false,
         }
     }
@@ -62,6 +69,7 @@ pub(super) struct Layout {
     pub edge: u32,
     pub grid: u32,
     interval: Option<(f32, f32)>,
+    paged: bool,
 }
 
 impl Illumination<'_> {
@@ -86,9 +94,29 @@ impl Illumination<'_> {
         let faces = if interval.is_some() { 4 } else { 1 } + local * 6;
         let grid = (faces as f32).sqrt().ceil() as u32;
         let tile = self.quality.tile(grid, limit)?;
+        // Reserve one coarse tile per projection. The remaining slots are
+        // shared across all directional splits, even with punctual lights.
+        let (grid, tile, paged) = if self.quality.virtual_pages && self.primary.shadow.is_some() {
+            let target = ((faces + if interval.is_some() { 12 } else { 8 }) as f32)
+                .sqrt()
+                .ceil() as u32;
+            let physical = self
+                .quality
+                .resolution
+                .min(self.quality.atlas_limit.min(limit) / target)
+                & !7;
+            if physical >= 128 && physical * (if physical >= 208 { 3 } else { 2 }) > tile {
+                (target, physical, true)
+            } else {
+                (grid, tile, false)
+            }
+        } else {
+            (grid, tile, false)
+        };
         Ok(Layout {
             tile,
             edge: tile * grid,
+            paged,
             grid,
             interval,
         })
@@ -185,6 +213,7 @@ mod tests {
             edge: 2048,
             grid: 2,
             interval: Some((1., 40.)),
+            paged: false,
         };
         let mut h = [[0.; 4]; super::super::WIDTH];
         let mut v = View {
@@ -212,4 +241,41 @@ mod tests {
                 .unwrap()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn page_budget_preserves_parents_and_has_a_small_atlas_fallback() -> Result<(), NativeError> {
+    use crate::scene3d::{Lighting, ShadowMap};
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let sky = ctx.create_texture(1, 1)?;
+    let mut lighting = Lighting::new(&sky);
+    lighting.shadow = Some(ShadowMap {
+        center: Vec3::ZERO,
+        radius: 12.,
+        bias: 0.001,
+    });
+    let mut rig = Illumination::from(lighting);
+    rig.cascades = true;
+    rig.quality.resolution = 2048;
+    let v = View::default();
+    let base = rig.layout(v, 4096)?;
+    assert!(!base.paged);
+    rig.quality.virtual_pages = true;
+    let sparse = rig.layout(v, 4096)?;
+    assert!(sparse.paged);
+    assert_eq!(sparse.edge, base.edge);
+    assert!(sparse.inner() * 4 > base.tile);
+    let mut header = [[0.; 4]; super::WIDTH];
+    let matrix = Mat4::from_scale(Vec3::splat(0.083));
+    let projection = rig
+        .encode(&mut header, v, [640, 480], matrix, sparse)?
+        .unwrap();
+    assert!(projection.clip.len() > 4);
+    assert!(projection.clip.len() <= 16);
+    for (i, p) in projection.clip[..4].iter().enumerate() {
+        assert_eq!(p.to_cols_array_2d(), header[17 + i * 4..21 + i * 4]);
+    }
+    assert!(!rig.layout(v, 512)?.paged);
+    Ok(())
 }

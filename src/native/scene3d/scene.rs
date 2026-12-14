@@ -25,12 +25,18 @@ pub struct RenderSettings {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent observations of enabled GPU passes and cache usage"
+)]
 pub struct SceneStats {
     pub revision: u64,
     /// Large PBR passes use GPU-generated instance lists and draw arguments.
     pub gpu_visibility: bool,
     /// Rigid instances using GPU traversal, compute raster and deferred attributes.
     pub streamed_instances: usize,
+    /// Groups sharing a single graph traversal and a pair of raster launches.
+    pub streamed_batches: usize,
     /// Bytes of model-space candidates transferred, excluding per-pass uniforms.
     pub candidate_bytes: u64,
     /// Resident candidate and virtual page payload bytes, excluding source meshes and allocator padding.
@@ -61,6 +67,8 @@ pub struct SceneStats {
     pub triangles: u64,
     pub surface_bytes: u64,
     pub shadows: bool,
+    /// A matching immutable caster set reused the previously submitted atlas.
+    pub shadow_reused: bool,
 }
 
 pub struct SceneFrame {

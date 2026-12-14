@@ -101,6 +101,45 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
         frames.push(pixels);
     }
     assert_eq!(pages, stream.store.demands.len());
+    let fixed = renderer.pbr.as_ref().unwrap().program;
+    // Adding a single program must switch the whole mixed table. Its mirror
+    // overrides green with blue while the rigid red instance stays unchanged.
+    let custom = pbr::graph::Graph {
+        nodes: vec![pbr::graph::Node {
+            op: pbr::graph::Op::Constant,
+            inputs: Vec::new(),
+            value: [0., 0., 1.],
+        }],
+        outputs: [Some(0), None, None, None],
+    };
+    let override_materials = [
+        material([1., 0., 0., 1.]),
+        pbr::Material {
+            shader: Some(custom.into()),
+            ..material([0., 1., 0., 1.])
+        },
+    ];
+    let original = scene.materials;
+    scene.materials = &override_materials;
+    scene
+        .render(
+            &mut renderer,
+            &dst,
+            [95, 95],
+            View::default(),
+            Lighting::new(&env),
+        )?
+        .wait()?;
+    let graph = renderer.pbr.as_ref().unwrap().program;
+    let pixels = dst.readback()?.readback()?.pixels;
+    let reference = frames.last().unwrap();
+    assert_eq!(pixels[47 * 95 + 25], reference[47 * 95 + 25]);
+    assert_eq!(pixels[47 * 95 + 47].to_le_bytes(), [0, 0, 255, 255]);
+    assert!(
+        fixed != graph,
+        "a fixed visibility pass still runs the graph interpreter"
+    );
+    scene.materials = original;
     scene.max_error_pixels = 0.;
     let stats = scene
         .render(
@@ -222,6 +261,127 @@ fn mixed_page_receipt_updates_both_mesh_kinds() -> Recording<()> {
             .iter()
             .any(|d| d.answered.get() > 0)
     );
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn abandoned_first_upload_retries_every_root_before_reusing_atlas() -> Recording<()> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let (v, i) = grid(64);
+    let mesh = Mesh::streamed(&ctx, &v, &i, &vec![Attributes::default(); v.len()], 0)?;
+    let stream = mesh.stream().unwrap();
+    ctx.geometry_pool.prepare(&ctx, [stream])?;
+    let programs = Programs::default();
+    let record = || -> Recording<_> {
+        let mut batch = ComputeBatch::new();
+        let mut stats = SceneStats::default();
+        let (image, _) =
+            stream
+                .store
+                .upload(&programs, &mut batch, &*stream.atlas()?, &mut stats)?;
+        batch.readback(image)?;
+        Ok((batch, stats.page_upload_bytes))
+    };
+    let (abandoned, bytes) = record()?;
+    assert!(bytes > 0);
+    drop(abandoned);
+    let (retry, resent) = record()?;
+    assert_eq!(resent, bytes);
+    let pixels = ctx.submit_compute(&retry)?.readback()?;
+    assert!(pixels[0].iter().any(|b| *b != 0));
+    let (cached, sent) = record()?;
+    assert_eq!(sent, 0);
+    assert_eq!(ctx.submit_compute(&cached)?.readback()?, pixels);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn debug_views_count_fragments_once_and_release_the_counter() -> Recording<()> {
+    use crate::scene3d::{DebugView, Lighting, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let env = ctx.create_texture(1, 1)?;
+    env.upload_rgba8(vec![255; 4])?.wait()?;
+    let dst = ctx.create_texture(65, 65)?;
+    let (atlas, work) = pbr::Atlas::upload(&ctx, [])?;
+    work.wait()?;
+    let (v, i) = grid(96);
+    ctx.set_geometry_page_budget(0);
+    let mesh = Mesh::streamed(
+        &ctx,
+        &v,
+        &i,
+        &vec![Attributes::default(); v.len()],
+        16 << 20,
+    )?;
+    let geo = LodChain::new(&mesh);
+    let instances = (1..=66)
+        .map(|motion_id| pbr::Instance {
+            geometry: &geo,
+            motion_id,
+            model: Mat4::IDENTITY,
+            material: 0,
+        })
+        .collect::<Vec<_>>();
+    let materials = [pbr::Material {
+        double_sided: true,
+        ..Default::default()
+    }];
+    let mut renderer = Renderer3D::new(&ctx);
+    let mut render = |view, n| -> Recording<_> {
+        renderer.set_debug_view(view);
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            instances: &instances[..n],
+            materials: &materials,
+            msaa: Msaa::Off,
+            max_error_pixels: 1e-9,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let stats = scene
+            .render(
+                &mut renderer,
+                &dst,
+                [65; 2],
+                View::default(),
+                Lighting::new(&env),
+            )?
+            .wait()?;
+        assert_eq!(stats.streamed_batches, 1, "{n} shared instances must batch");
+        let pixels = dst.readback()?.readback()?.pixels;
+        Ok((
+            pixels[32 * 65 + 32].to_le_bytes(),
+            stats.surface_bytes,
+            pixels,
+        ))
+    };
+    let (cold, bytes, _) = render(DebugView::Overdraw, 1)?;
+    let (hot, _, _) = render(DebugView::Overdraw, 66)?;
+    assert!(cold[2] > cold[0] && hot[0] > hot[2]);
+    let (root, smaller, _) = render(DebugView::Residency, 1)?;
+    assert!(root[0] > 245 && root[1] > 120 && root[2] < 50);
+    assert_eq!(bytes - smaller, 65 * 65 * 4);
+    // A pinned root alone can simplify a plane into one cluster. Read
+    // back the finest cut, after every child demand has had time to retire.
+    ctx.set_geometry_page_budget(16 << 20);
+    for _ in 0..mesh.stream().unwrap().store.levels.len() + 2 {
+        render(DebugView::Meshlets, 1)?;
+    }
+    let (_, _, clusters) = render(DebugView::Meshlets, 1)?;
+    assert!(
+        clusters
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            > 4
+    );
+    let (fine, _, _) = render(DebugView::GeometryLod, 1)?;
+    assert!(fine[2] > fine[0]);
+    let (work, _, _) = render(DebugView::MaterialCost, 1)?;
+    assert_ne!(work, fine);
+    assert_eq!(render(DebugView::Overdraw, 1)?.0, cold);
     ctx.check_validation()?;
     Ok(())
 }

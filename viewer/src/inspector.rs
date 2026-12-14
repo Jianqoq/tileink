@@ -4,6 +4,7 @@ use gfx_ui::var::State;
 
 use tileink::scene3d::DebugView;
 
+mod gpu_views;
 mod lighting;
 mod rays;
 mod sampling;
@@ -112,8 +113,19 @@ impl Panel {
                     3 => return self.ocean_fields(cfg),
                     4 => return self.sampling_details(&s),
                     5 => return self.ray_fields(&s),
+                    6 => return self.gpu_views(cfg.debug),
                     _ => {}
                 }
+                self.button(
+                    side,
+                    "GPU diagnostics…",
+                    cfg.debug != DebugView::Lit,
+                    |p| {
+                        p.render_page.set(6);
+                        p.scroll.scroll_to(0., 0.)?;
+                        p.inspect()
+                    },
+                )?;
                 self.section("Viewport")?;
                 let game = self.game_effects.get();
                 self.action_row(move |p, row| {
@@ -156,21 +168,6 @@ impl Panel {
                 })?;
                 self.slider("Contact radius", cfg.contact, [0., 0.25], |s, v| {
                     s.settings.contact = v
-                })?;
-                self.button(side, format!("View   {:?}", cfg.debug), true, |p| {
-                    use DebugView::*;
-                    p.navigate(|s| {
-                        s.reset_history();
-                        s.settings.debug = match s.settings.debug {
-                            Lit => Albedo,
-                            Albedo => Normals,
-                            Normals => Roughness,
-                            Roughness => Metallic,
-                            Metallic => Depth,
-                            Depth | Irradiance => Lit,
-                        }
-                    });
-                    p.inspect()
                 })?;
             }
         }

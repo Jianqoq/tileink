@@ -193,7 +193,12 @@ impl Dx12 {
         self.submit_batch(&[command.clone().into()])
     }
 
+    #[cfg(test)]
     pub fn readback_batch(&mut self, ticket: &Ticket) -> Result<Vec<Vec<u8>>> {
+        self.retire_batch(ticket, true)
+    }
+
+    pub fn retire_batch(&mut self, ticket: &Ticket, copy: bool) -> Result<Vec<Vec<u8>>> {
         self.gpu.pending.get(ticket)?; // Validate device identity before touching its fence.
         let latest = self.retirement.wait_value()?;
         let completed = match self.wait_until(ticket.serial()) {
@@ -207,7 +212,11 @@ impl Dx12 {
             self.retirement = Retirement::Idle;
         }
         let mut work = self.gpu.pending.take_completed(ticket, completed)?;
-        let result = work.readback();
+        let result = if copy {
+            work.readback()
+        } else {
+            Ok(Vec::new())
+        };
         // Never recycle on Drop or uncertain submission: only a confirmed fence
         // permits overwriting upload memory that belonged to an earlier frame.
         self.gpu.staging.retire(std::mem::take(&mut work.uploads));

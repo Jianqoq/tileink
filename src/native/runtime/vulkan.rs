@@ -282,7 +282,12 @@ impl Vulkan {
         self.submit_batch(&[command.clone().into()])
     }
 
+    #[cfg(test)]
     pub fn readback_batch(&mut self, ticket: &Ticket) -> Result<Vec<Vec<u8>>> {
+        self.retire_batch(ticket, true)
+    }
+
+    pub fn retire_batch(&mut self, ticket: &Ticket, copy: bool) -> Result<Vec<Vec<u8>>> {
         let fence = self.pending.get(ticket)?.commands.fence;
         if self.failed {
             return Err("Vulkan context failed".into());
@@ -295,7 +300,11 @@ impl Vulkan {
             }
         }
         let work = self.pending.take_completed(ticket, ticket.serial())?;
-        let result = work.readback();
+        let result = if copy {
+            work.readback()
+        } else {
+            Ok(Vec::new())
+        };
         // Only a successfully waited fence permits reuse. Never recycle on Drop,
         // rejection, timeout or unknown completion (device-loss quarantine).
         if let Some(staging) = work.upload {

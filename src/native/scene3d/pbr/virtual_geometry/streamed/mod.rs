@@ -18,6 +18,8 @@ use std::{
     rc::{Rc, Weak},
 };
 mod pipeline;
+mod pool;
+pub(in crate::native) use pool::Pool;
 mod store;
 pub(in crate::native::scene3d::pbr) use pipeline::Programs;
 #[cfg(test)]
@@ -27,7 +29,7 @@ const WIDTH: u32 = 1024;
 type Result<T> = std::result::Result<T, NativeError>;
 type Recording<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(in crate::native::scene3d) struct Stream {
-    pub(in crate::native::scene3d::pbr) atlas: NativeTexture,
+    atlas: RefCell<Option<NativeTexture>>,
     pub(in crate::native::scene3d::pbr) proxy: Rc<graphics::Geometry>,
     store: store::Pages,
     graph: crate::native::runtime::buffer::Buffer,
@@ -46,7 +48,7 @@ fn encode<T>(values: &[T]) -> Result<Vec<u8>> {
 }
 impl Stream {
     pub(in crate::native::scene3d::pbr) const fn texels(&self) -> u32 {
-        self.store.texels()
+        self.store.max_texels()
     }
     pub(in crate::native::scene3d) fn exact(
         &self,
@@ -98,12 +100,6 @@ impl Mesh {
         let clusters =
             crate::native::runtime::buffer::Buffer::new(&ctx.adapter, store.clusters.len() * 16)
                 .map_err(NativeError::Recording)?;
-        let atlas = ctx.create_texture_format(
-            [WIDTH, store.texels() / WIDTH],
-            1,
-            false,
-            crate::ShaderTextureFormat::Rgba32Float,
-        )?;
         let proxy = Rc::new(
             ctx.adapter
                 .upload_geometry(&[0; 3 * 88], bytemuck::cast_slice(&[0_u32, 1, 2]))
@@ -111,8 +107,8 @@ impl Mesh {
         );
         Ok(Self {
             pages: None,
-            geometry: Geometry::Streamed(Box::new(Stream {
-                atlas,
+            geometry: Geometry::Streamed(Rc::new(Stream {
+                atlas: RefCell::default(),
                 proxy,
                 store,
                 graph,

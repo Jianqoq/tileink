@@ -81,6 +81,7 @@ pub(super) struct Targets {
     warp: Option<(Rc<graphics::Surface>, NativeTexture)>,
     multisample: Option<(u32, Rc<graphics::Surface>)>,
     shadow: Option<(Rc<graphics::Surface>, NativeTexture)>,
+    shadow_key: Option<shadows::Snapshot>,
     background: Option<NativeTexture>,
     planar: Option<NativeTexture>,
     depth: Option<NativeTexture>,
@@ -134,6 +135,7 @@ impl Targets {
             background: None,
             planar: None,
             shadow: None,
+            shadow_key: None,
             transparent: None,
             effects: None,
         })
@@ -147,11 +149,13 @@ impl Targets {
     ) -> Result<(), NativeError> {
         if !needs[0] {
             self.shadow = None;
+            self.shadow_key = None;
         } else if self
             .shadow
             .as_ref()
             .is_none_or(|(_, t)| t.size != [edge; 2])
         {
+            self.shadow_key = None;
             self.shadow = Some((
                 surface(ctx, [edge; 2], 1, self.program)?,
                 ctx.create_texture(edge, edge)?,
@@ -401,18 +405,16 @@ impl Scene<'_> {
             probes.append(&mut table)?;
         }
         let limits = ctx.adapter.limits();
-        let capacity =
-            indirect::capacity(self, limits.storage_buffer_bytes, limits.dispatch_dimension);
-        // Layer peeling and cascades may require different command ordering and
-        // projections. Retain exact ordered CPU selection for those passes.
-        let capacity = capacity.filter(|_| {
-            mirror.is_none()
-                && cascades.is_none()
-                && self
-                    .materials
-                    .iter()
-                    .all(|m| !m.blend && m.transmission == 0.)
-        });
+        // One input table feeds every projection. A large atlas can require
+        // more output windows than this device can address in one buffer.
+        let projections = cascades.as_ref().map_or(1, |map| map.clip.len());
+        let capacity = indirect::capacity(
+            self,
+            limits.storage_buffer_bytes,
+            limits.dispatch_dimension,
+            renderer.indirect_threshold,
+            projections,
+        );
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let capacity = capacity.filter(|_| {
             self.max_error_pixels == 0.
@@ -541,13 +543,18 @@ impl Scene<'_> {
             || renderer.post.mode() == AntiAliasing::Taa
             || (lit && renderer.effects.shutter > 0.))
             && draws.iter().any(|d| d.previous.is_some());
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let visibility = stream_end != 0;
+        #[cfg(feature = "metal")]
+        let visibility = false;
         let pending = renderer.progressive
             && graph
-            && !self.atlas.prepare_graph(
+            && !self.atlas.prepare_graph_for(
                 ctx,
                 self.msaa,
                 temporal || transparent || sky_visible || (lit && renderer.effects.enabled()),
                 warp,
+                visibility,
             )?;
         if renderer.material_pending && !pending {
             renderer.post.reset_history();
@@ -558,15 +565,7 @@ impl Scene<'_> {
             blocks: self.atlas.has_blocks(),
             ..Default::default()
         }
-        .program();
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        let program = if stream_end == 0 {
-            program
-        } else if self.atlas.has_blocks() {
-            graphics::Program::ResolveBlocks
-        } else {
-            graphics::Program::Resolve
-        };
+        .program(visibility);
         if renderer
             .pbr
             .as_ref()
@@ -793,8 +792,29 @@ impl Scene<'_> {
                     crate::ShaderTextureFormat::Rgba32Float,
                 )?);
             }
-            stats.surface_bytes += u64::from(size[0]) * u64::from(size[1]) * 24;
+            let pixel_bytes = if renderer.debug == super::DebugView::Overdraw {
+                28
+            } else {
+                24
+            };
+            stats.surface_bytes += u64::from(size[0]) * u64::from(size[1]) * pixel_bytes;
         }
+        // Only commit a new key once every recording succeeded. A partial
+        // submission may already have modified the previous atlas.
+        let key = if targets.shadow.is_some() && stats.lod_candidates == 0 {
+            shadows::Snapshot::capture(
+                self,
+                &draws,
+                &table,
+                cascades.as_ref(),
+                shadow,
+                plan.is_some(),
+            )
+        } else {
+            None
+        };
+        let old = targets.shadow_key.take();
+        stats.shadow_reused = key.is_some() && key == old;
         let mut frame = Frame {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             visibility: std::cell::Cell::new(None),
@@ -822,7 +842,9 @@ impl Scene<'_> {
             {
                 submissions.push(upload);
             }
-            if let Some((_, texture)) = &targets.shadow {
+            if !stats.shadow_reused
+                && let Some((_, texture)) = &targets.shadow
+            {
                 submissions.push(self.pass(&frame, Stage::Shadow, texture)?);
             }
             if let (Some(camera), Some(out)) = (mirror, &targets.planar) {
@@ -984,6 +1006,7 @@ impl Scene<'_> {
             }
             Ok(())
         })?;
+        targets.shadow_key = key;
         if let Some(fx) = &mut targets.effects
             && fx.objects.is_some()
         {
@@ -1229,7 +1252,7 @@ impl Scene<'_> {
                             texture: textures[d.atlas],
                             stream: Some(
                                 batch
-                                    .import_texture(&s.atlas)
+                                    .import_texture(&*s.atlas()?)
                                     .map_err(NativeError::Recording)?,
                             ),
                             prior: Some(
@@ -1241,14 +1264,16 @@ impl Scene<'_> {
                         });
                         continue;
                     }
-                    // Depth and shading must select the same cut. Only the
-                    // camera's own fully covered depth can reject a cluster.
+                    // Use the same camera cut for depth, shading and motion.
+                    // Exact triangles here could hide a moving surface in Warp
+                    // while Object records it as visible, or vice versa.
                     #[cfg(any(feature = "dx12", feature = "vulkan"))]
                     if let Some(pages) = &d.pages
                         && matches!(
                             stage,
                             Stage::Depth
                                 | Stage::Object
+                                | Stage::Warp
                                 | Stage::Normals
                                 | Stage::Color
                                 | Stage::Opaque

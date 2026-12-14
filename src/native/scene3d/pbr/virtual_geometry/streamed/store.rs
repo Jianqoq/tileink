@@ -15,7 +15,7 @@ struct Block {
     len: usize,
     pinned: bool,
 }
-fn block(node: &Node, v: &[Vertex], a: &[Attributes]) -> Result<Block> {
+fn block(id: usize, level: usize, node: &Node, v: &[Vertex], a: &[Attributes]) -> Result<Block> {
     // Relative triangle links stay valid at every slot address. Attribute
     // values are numeric floats, including UV sets and tangent handedness.
     let n = node.indices.len() / 3;
@@ -48,6 +48,17 @@ fn block(node: &Node, v: &[Vertex], a: &[Attributes]) -> Result<Block> {
             out[k][j] = (offset - k) as f32;
         }
     }
+    // The fourth triangle lane was padding. Use an exactly representable
+    // numeric tag, independent of the physical slot chosen after eviction.
+    // Bits 0..15 identify a color, 16..22 give the cut level, 23 pins roots.
+    for (k, c) in node.clusters.iter().enumerate() {
+        let color = (id.wrapping_mul(257) + k) & 65535;
+        let meta = color | (level.min(127) << 16) | (usize::from(node.parents == 0) << 23);
+        let first = c.first as usize / 3;
+        for entry in &mut out[first..first + c.count as usize / 3] {
+            entry[3] = meta as f32;
+        }
+    }
     Ok(Block {
         data: encode(&out)?,
         len: out.len(),
@@ -69,7 +80,9 @@ struct Residency {
 }
 pub(super) struct Pages {
     blocks: Vec<Block>,
-    slots: usize,
+    slots: Cell<usize>,
+    max_slots: usize,
+    compressed: u64,
     roots: usize,
     stride: u32,
     current: RefCell<Residency>,
@@ -120,7 +133,8 @@ impl Pages {
         }
         let blocks = nodes
             .par_iter()
-            .map(|n| block(n, v, a).map_err(|e| e.to_string()))
+            .enumerate()
+            .map(|(id, n)| block(id, depth[id], n, v, a).map_err(|e| e.to_string()))
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| invalid(&e))?;
         let rows = blocks
@@ -140,8 +154,10 @@ impl Pages {
             return Err(invalid("geometry roots exceed atlas capacity"));
         }
         Ok(Self {
+            compressed: blocks.iter().map(|b| b.data.len() as u64).sum(),
             blocks,
-            slots,
+            slots: Cell::new(slots),
+            max_slots: slots,
             roots,
             stride,
             current: RefCell::default(),
@@ -153,20 +169,43 @@ impl Pages {
                 .collect(),
         })
     }
+    pub const fn max_texels(&self) -> u32 {
+        // Reserve a stable virtual range. The physical atlas may shrink.
+        self.stride * self.max_slots as u32
+    }
     pub const fn texels(&self) -> u32 {
-        self.stride * self.slots as u32
+        self.stride * self.slots.get() as u32
+    }
+    pub(super) const fn page_bytes(&self) -> usize {
+        self.stride as usize * 16
+    }
+    pub(super) const fn capacity(&self) -> usize {
+        self.max_slots - self.roots
+    }
+    pub(super) const fn child_slots(&self) -> usize {
+        self.slots.get() - self.roots
+    }
+    pub(super) fn reset(&self, children: usize) {
+        debug_assert!(children <= self.capacity());
+        self.slots.set(children + self.roots);
+        *self.current.borrow_mut() = Residency::default();
     }
 
     // With only pinned slots, or after the entire source fits, no possible
     // camera can change residency. Keep requesting every frame otherwise.
     pub(super) fn needs_feedback(&self) -> bool {
         let state = self.current.borrow();
-        self.slots > self.roots
+        self.child_slots() > 0
             && (state.occupied.len() < self.blocks.len()
                 || state.occupied.iter().any(Option::is_none))
     }
 
     fn select(&self, state: &mut Residency) -> Vec<(usize, usize)> {
+        let slots = self.slots.get();
+        // Once every page is resident there are no requests to prioritize.
+        if state.occupied.len() == self.blocks.len() && state.occupied.iter().all(Option::is_some) {
+            return Vec::new();
+        }
         let mut wanted: Vec<_> = self
             .blocks
             .iter()
@@ -174,14 +213,18 @@ impl Pages {
             .filter(|(i, b)| b.pinned || self.demands[*i].visible.get() != 0)
             .map(|(i, b)| (b.pinned, self.demands[i].visible.get(), i))
             .collect();
-        wanted.sort_unstable_by(|a, b| b.cmp(a));
-        wanted.truncate(self.slots);
+        // Partition around the most recent GPU requests in linear time.
+        // Only sort newly uploaded pages when the per-frame limit can bind.
+        if wanted.len() > slots {
+            wanted.select_nth_unstable_by(slots, |a, b| b.cmp(a));
+            wanted.truncate(slots);
+        }
         let mut keep = vec![false; self.blocks.len()];
         for &(_, _, id) in &wanted {
             keep[id] = true;
         }
         state.addresses.resize(self.blocks.len(), MISSING);
-        state.occupied.resize(self.slots, None);
+        state.occupied.resize(slots, None);
         let mut free = Vec::new();
         for (slot, cell) in state.occupied.iter_mut().enumerate().rev() {
             if let Some(id) = *cell {
@@ -193,11 +236,10 @@ impl Pages {
             }
             free.push(slot);
         }
+        wanted.retain(|&(_, _, id)| state.addresses[id] == MISSING);
+        wanted.sort_unstable_by(|a, b| b.cmp(a));
         let mut updates = Vec::new();
         for (pinned, _, id) in wanted {
-            if state.addresses[id] != MISSING {
-                continue;
-            }
             if !pinned && updates.len() >= 64 {
                 break;
             }
@@ -243,7 +285,7 @@ impl Pages {
         }
         stats.resident_bytes += u64::from(self.texels()) * 16;
         stats.virtual_pages += state.occupied.iter().flatten().count();
-        stats.compressed_page_bytes += self.blocks.iter().map(|b| b.data.len() as u64).sum::<u64>();
+        stats.compressed_page_bytes += self.compressed;
         Ok((
             image,
             batch.buffer(bytemuck::cast_slice(&state.addresses).to_vec())?,
@@ -275,9 +317,9 @@ fn pressure_pins_all_roots_and_replaces_only_selected_children() {
     let (v, i) = super::super::tests::grid(128);
     let a = vec![Attributes::default(); v.len()];
     let nodes = super::build::hierarchy(&v, &i, &a).unwrap();
-    let mut pages = Pages::pack(&nodes, &v, &a, 0).unwrap();
+    let pages = Pages::pack(&nodes, &v, &a, 0).unwrap();
     let roots = nodes.iter().filter(|n| n.parents == 0).count();
-    assert_eq!(pages.slots, roots);
+    assert_eq!(pages.slots.get(), roots);
     assert!(!pages.needs_feedback());
     assert!(roots + 2 <= nodes.len());
     let mut state = Residency::default();
@@ -295,7 +337,7 @@ fn pressure_pins_all_roots_and_replaces_only_selected_children() {
         .map(|(id, _)| id);
     let a = ids.next().unwrap();
     let b = ids.next().unwrap();
-    pages.slots += 1;
+    pages.slots.set(roots + 1);
     assert!(pages.needs_feedback());
     pages.demands[a].accept(2, true);
     assert_eq!(pages.select(&mut state), [(roots, a)]);

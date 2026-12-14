@@ -57,14 +57,25 @@ pub(super) fn build(
     meshes: &[&Mesh],
     scene: &Scene<'_>,
 ) -> Result<Acceleration, NativeError> {
+    build_with(ctx, meshes, scene, None)
+}
+
+pub(super) fn build_with(
+    ctx: &NativeContext,
+    meshes: &[&Mesh],
+    scene: &Scene<'_>,
+    reuse: Option<Acceleration>,
+) -> Result<Acceleration, NativeError> {
     let mut vertices = Vec::new();
     let mut ranges = Vec::new();
-    for mesh in meshes {
-        let begin = vertices.len() as u32;
-        for t in &mesh.0.items {
-            vertices.extend([t.p, t.p + t.u, t.p + t.v].map(|v| v.to_array()));
+    if reuse.is_none() {
+        for mesh in meshes {
+            let begin = vertices.len() as u32;
+            for t in &mesh.0.items {
+                vertices.extend([t.p, t.p + t.u, t.p + t.v].map(|v| v.to_array()));
+            }
+            ranges.push(begin..vertices.len() as u32);
         }
-        ranges.push(begin..vertices.len() as u32);
     }
     let mut instances = Vec::with_capacity(scene.0.items.len());
     for item in &scene.0.items {
@@ -79,6 +90,7 @@ pub(super) fn build(
     }
     ctx.adapter
         .acceleration(&Build {
+            reuse,
             vertices,
             meshes: ranges,
             instances,

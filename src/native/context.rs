@@ -71,6 +71,8 @@ pub struct NativeContext {
     >,
     #[cfg(tileink_native_runtime)]
     pub(super) adapter: super::runtime::adapter::Adapter,
+    #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+    pub(super) geometry_pool: std::rc::Rc<super::scene3d::pbr::virtual_geometry::streamed::Pool>,
 }
 
 /// A driver sample for the process on the current adapter.
@@ -159,6 +161,8 @@ impl NativeContext {
             adapter,
             pipelines: std::rc::Rc::default(),
             ngx: std::rc::Rc::default(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            geometry_pool: std::rc::Rc::default(),
             timing: false,
         }
     }

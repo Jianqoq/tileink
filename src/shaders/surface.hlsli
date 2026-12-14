@@ -536,6 +536,28 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     if(debug==3)return float4(rough,rough,rough,1);
     if(debug==4)return float4(metal,metal,metal,1);
     if(debug==5)return float4(v.position.zzz,1);
+    if(debug>=7u){
+        if(debug==11u){
+            // A deterministic proxy for source-level work. This is not
+            // occupancy or timing; the latter comes from the pass profiler.
+            float work=MAT(12).y;
+            return float4(saturate(work*2.0f),1.0f-abs(work*2.0f-1.0f),saturate(1.0f-work*2.0f),1);
+        }
+#ifdef VISIBILITY_RESOLVE
+        if(paged){
+            if(debug==7u){
+                uint hash=(page_debug&65535u)*2654435769u+191620547u;
+                return float4(0.2f+0.8f*float3(hash&255u,(hash>>8)&255u,(hash>>16)&255u)/255.0f,1);
+            }
+            if(debug==9u)return (page_debug&8388608u)!=0u?float4(1,0.58f,0.13f,1):float4(0.08f,0.83f,0.75f,1);
+            float t=debug==8u?float((page_debug>>16)&127u)/6.0f:float(fragment_count-1u)/5.0f;
+            t=saturate(t);
+            return float4(BLEND(float3(0.11f,0.56f,0.97f),float3(1,0.22f,0.05f),t)+
+                float3(0,0.45f,0)*4.0f*t*(1.0f-t),1);
+        }
+#endif
+        return float4(0.22f,0.24f,0.28f,1);
+    }
     if((flags&2)!=0 && debug!=6) {
         if(info.y>=3.0f)return float4(base.rgb*alpha,alpha);
         if(info.y==2.0f)return float4(log2(1.0f+base.rgb)/16.0f,1);
@@ -615,7 +637,8 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     int2 row_step=int2(0,int(frame.extent.y));
     uint ray_mask=traced?uint(HEADER(97).z):0u;
     if((ray_mask&1u)!=0u && HEADER(92).w==0.0f){
-        shadowing=READ(previous_z,pixel+row_step*2).x;
+        int row_count=int((ray_mask>>2)&1u)+int((ray_mask>>1)&1u);
+        shadowing=READ(previous_z,pixel+row_step*row_count).x;
         if(HEADER(97).w>0.0f)shadowing*=shadowing;
     }else if(frame.direction_bias.w>=0.0f){
         bool cascaded=HEADER(16).w>0.0f;
@@ -650,7 +673,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         // Replace only the fraction of the environment intercepted by
         // geometry. Residual misses keep the existing IBL or probe sample.
         float4 diffuse_ray=float4(0,0,0,0),spec_ray=diffuse_ray;
-        if((ray_mask&2u)!=0u)spec_ray=READ(previous_z,pixel+row_step);
+        if((ray_mask&2u)!=0u)spec_ray=READ(previous_z,pixel+row_step*int((ray_mask>>2)&1u));
         if((ray_mask&4u)!=0u)diffuse_ray=READ(previous_z,pixel);
         if(HEADER(97).w>0.0f){
             // REBLUR returns YCoCg and normalized distance. Allow distant

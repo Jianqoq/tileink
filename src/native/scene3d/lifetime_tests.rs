@@ -291,3 +291,23 @@ fn material_warmup_is_nonblocking_shared_and_joins_before_teardown() -> Result<(
     drop(retiring);
     Ok(())
 }
+
+#[test]
+fn abandoned_submissions_retire_without_stealing_live_readbacks() -> Result<(), NativeError> {
+    let ctx = context()?;
+    let texture = ctx.create_texture(1, 1)?;
+    texture.upload_rgba8(vec![7, 11, 13, 255])?.wait()?;
+    let live = texture.readback()?;
+    for _ in 0..8 {
+        drop(texture.readback()?);
+    }
+    texture.upload_rgba8(vec![0; 4])?.wait()?;
+    assert_eq!(ctx.adapter.pending_count(), 1);
+    assert_eq!(
+        live.readback()?.pixels,
+        vec![u32::from_le_bytes([7, 11, 13, 255])]
+    );
+    assert_eq!(ctx.adapter.pending_count(), 0);
+    ctx.check_validation()?;
+    Ok(())
+}

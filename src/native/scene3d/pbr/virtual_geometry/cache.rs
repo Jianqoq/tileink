@@ -72,6 +72,15 @@ impl Cache {
         let data = if root {
             store.root(id).map_err(|e| invalid(&e))?
         } else {
+            // Expire idle requests, not slow reads. A frame can still
+            // need this page after using all its upload slots on other
+            // pages. Refresh at most once per generation across instances.
+            if let Some((last, _)) = &mut self.pending[id]
+                && *last != self.tick
+            {
+                *last = self.tick;
+                self.deadlines.push_back((self.tick, id));
+            }
             if self.remaining == 0 {
                 return Ok(false);
             }
@@ -171,4 +180,62 @@ impl Cache {
         }
         true
     }
+}
+
+#[test]
+fn late_reads_survive_continuous_demand_and_expire_when_hidden() -> Result<(), NativeError> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let (v, i) = super::tests::grid(64);
+    let mesh =
+        super::Mesh::virtualized(&ctx, &v, &i, &vec![super::Attributes::default(); v.len()])?;
+    let tree = mesh.pages.as_ref().unwrap();
+    let store = &tree.store;
+    let mut cache = tree.cache.borrow_mut();
+    let mut stats = SceneStats::default();
+    let mut children = tree
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.parents != 0)
+        .map(|(id, _)| id);
+    let visible = children.next().unwrap();
+    let hidden = children.next().unwrap();
+
+    // Model a decoder still working after the old eight-frame timeout.
+    // Feeding it explicitly avoids depending on disk or thread scheduling.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (_idle, abandoned) = std::sync::mpsc::channel();
+    cache.begin(1, store, &mut stats);
+    for (id, receiver) in [(visible, rx), (hidden, abandoned)] {
+        let tick = cache.tick;
+        cache.pending[id] = Some((tick, receiver));
+        cache.deadlines.push_back((tick, id));
+        cache.used += store.bytes(id);
+    }
+    for frame in 2..=9 {
+        cache.begin(frame, store, &mut stats);
+        if frame == 9 {
+            cache.remaining = 0;
+        }
+        for _ in 0..2 {
+            assert!(!cache.fetch(visible, store, false, &ctx, &mut stats)?);
+        }
+    }
+    assert_eq!(cache.deadlines.len(), 10);
+    tx.send(store.root(visible)).unwrap();
+    cache.begin(10, store, &mut stats);
+    assert!(!cache.pending(hidden));
+    assert!(
+        cache.pending(visible),
+        "discarded a completed read despite demand"
+    );
+    assert_eq!(cache.used, store.bytes(visible));
+    assert!(cache.fetch(visible, store, false, &ctx, &mut stats)?);
+    assert_eq!(stats.page_upload_bytes, store.bytes(visible) as u64);
+    for frame in 11..=21 {
+        cache.begin(frame, store, &mut stats);
+    }
+    assert!(cache.deadlines.is_empty());
+    assert_eq!(cache.used, store.bytes(visible));
+    ctx.check_validation()
 }

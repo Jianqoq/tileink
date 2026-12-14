@@ -13,11 +13,15 @@ mod attributes;
 mod build;
 mod cache;
 mod commands;
+#[cfg(test)]
+mod motion_tests;
 mod partition;
+#[cfg(test)]
+mod projection_tests;
 mod repair;
 mod select;
 mod store;
-pub(in crate::native::scene3d) mod streamed;
+pub(in crate::native) mod streamed;
 #[cfg(test)]
 mod tests;
 

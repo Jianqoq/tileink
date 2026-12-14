@@ -22,6 +22,25 @@ pub enum DebugView {
     Depth,
     /// PBR probe irradiance, excluding sky, direct light and surface albedo.
     Irradiance,
+    /// Stable pseudocolor of the winning resident triangle cluster.
+    Meshlets,
+    /// Distance in refinement levels from the finest streamed geometry.
+    GeometryLod,
+    /// Pinned coarse pages versus replaceable streamed pages.
+    Residency,
+    /// Rasterized triangle samples before the streamed depth test.
+    Overdraw,
+    /// Relative material work estimate, not a GPU clock counter.
+    MaterialCost,
+}
+impl DebugView {
+    #[must_use]
+    pub const fn geometry(self) -> bool {
+        matches!(
+            self,
+            Self::Meshlets | Self::GeometryLod | Self::Residency | Self::Overdraw
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

@@ -3,7 +3,11 @@ use crate::Image;
 #[cfg(tileink_native_runtime)]
 use std::rc::Rc;
 
-/// Owns the context generation through GPU completion. Dropping it never cancels work.
+/// Owns the context generation through GPU completion. Dropping it surrenders
+/// unread results without cancelling work.
+///
+/// Later submissions and waits reclaim
+/// completed leases. Wait explicitly to observe errors or reuse external memory.
 #[must_use = "wait explicitly to observe completion and retire this submission"]
 #[derive(Debug)]
 pub struct NativeSubmission {

@@ -24,7 +24,10 @@ void prepare_dlss(uint2 p:SV_DispatchThreadID){
     float depth=z.a>0.0f?decode_depth(z):1.0f;
     float2 here=float2(p)+0.5f-params.extent.zw;
     float2 uv=here/size;
-    uint slot=object_slot(ids[p]);
+    // BLEND stores a reactive red marker, even over valid opaque depth.
+    // Decode only covered IDs. Slot zero is the camera-only fallback.
+    float4 key=ids[p];
+    uint slot=key.a>0.0f ? object_slot(key) : 0u;
     float4 h=mul(params.background,float4(uv*float2(2,-2)+float2(-1,1),depth,1));
     if(slot!=0 && z.a>0.0f && transforms.Load(slot*80+64)!=0){
         float4 delta=params.flags.x>0.0f?pose[p]:float4(0,0,0,0);

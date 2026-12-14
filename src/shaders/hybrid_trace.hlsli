@@ -38,7 +38,7 @@ if(any(id>=uint2(cfg.size.xy)))return;
             if(shadow.material!=0u)pen=nrd?min(32768.0f,0.5f*shadow.t*tan(cfg.sun.w)):0.0f;
         }
         Axes basis=axes_for(n);
-        if((mask&2u)!=0u && dot(v,n)>0.0f){
+        if((mask&2u)!=0u && nr.w<=cfg.cy.w && dot(v,n)>0.0f){
             float3 h=visible_ggx(to_ts(basis,v),max(nr.w*nr.w,0.001f),pair_at(key,3u));
             float3 reflected=reflect(-v,to_ws(basis,h));
             if(dot(reflected,n)>0.0f)spec=incoming(SCENE_PASS o,reflected,eps);

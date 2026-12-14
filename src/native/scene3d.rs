@@ -38,7 +38,7 @@ pub struct Vertex {
 enum Geometry {
     Fixed(Rc<graphics::Geometry>),
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    Streamed(Box<pbr::virtual_geometry::streamed::Stream>),
+    Streamed(Rc<pbr::virtual_geometry::streamed::Stream>),
 }
 
 /// Immutable geometry shared by instances. Streamed meshes only pin coarse pages.
@@ -64,7 +64,7 @@ impl Mesh {
         }
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    fn stream(&self) -> Option<&pbr::virtual_geometry::streamed::Stream> {
+    const fn stream(&self) -> Option<&Rc<pbr::virtual_geometry::streamed::Stream>> {
         match &self.geometry {
             Geometry::Fixed(_) => None,
             Geometry::Streamed(s) => Some(s),
@@ -187,7 +187,9 @@ pub struct Renderer3D {
     ocean: Option<pbr::ocean::Field>,
     irradiance: Option<pbr::trace::gpu::Binding>,
     rays: Option<pbr::trace::gpu::hybrid::Hybrid>,
+    ray_budget: pbr::trace::RayBudget,
     visibility: pbr::indirect::Cache,
+    indirect_threshold: usize,
     // Raw Vulkan attachments must be destroyed before the last device owner.
     context: NativeContext,
 }
@@ -210,6 +212,13 @@ fn record_passes(
 }
 
 impl Renderer3D {
+    /// Minimum number of PBR instances for GPU visibility. The default
+    /// amortizes dispatch overhead over 1024 instances. One enables small
+    /// scenes, and `usize::MAX` selects host culling for comparison. Device
+    /// limits and separate virtual meshlet traversal still take precedence.
+    pub fn set_gpu_visibility_threshold(&mut self, minimum: usize) {
+        self.indirect_threshold = minimum.max(1);
+    }
     /// Opt into temporary fixed-material rendering while the graph shader
     /// compiles. Offline captures and games default to exact first frames.
     pub const fn set_progressive_materials(&mut self, enable: bool) {
@@ -241,7 +250,9 @@ impl Renderer3D {
             ocean: None,
             irradiance: None,
             rays: None,
+            ray_budget: pbr::trace::RayBudget::default(),
             visibility: pbr::indirect::Cache::default(),
+            indirect_threshold: 1024,
         }
     }
 

@@ -14,13 +14,13 @@ float4 pack_radiance(float4 light,float z,float r){
     return float4(y,0.5f*(light.r-light.b),light.g-y,distance01);
 }
 float4 incoming(SCENE_ARGS float3 o,float3 d,float eps){
-    RayHit h=closest_hit(SCENE_PASS o,d,1.e30f,false);
+    RayHit h=closest_hit(SCENE_PASS o,d,cfg.cx.w,false);
     if(h.material==0u)return float4(0,0,0,0);
     float3 point_ws=o+d*h.t;
     float3 light=cfg.sun.xyz;
     float3 color=DATA(objects,h.material+1u).rgb;
     float nl=dot(h.n,light);
-    if(nl>0.0f && closest_hit(SCENE_PASS point_ws+h.n*max(eps,h.t*2.e-6f),light,1.e30f,true).material==0u)
+    if(cfg.cz.w>0.0f && nl>0.0f && closest_hit(SCENE_PASS point_ws+h.n*max(eps,h.t*2.e-6f),light,1.e30f,true).material==0u)
         color+=DATA(objects,h.material).rgb*cfg.power.rgb*(nl/PI_PT);
     return float4(min(color,65504.0f),min(h.t,65504.0f));
 }

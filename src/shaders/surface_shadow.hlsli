@@ -21,7 +21,21 @@ float directional_visibility(SAMPLE_IMAGE depth,SAMPLE_IMAGE params,LightingPara
     int grid=max(1,int(HEADER(83).x));
     int2 origin=int2(split%grid,split/grid)*side;
     float2 center=(q.xy*float2(0.5f,-0.5f)+0.5f)*options.x-0.5f;
-    float dz=HEADER(91)[split]/options.x;
+    float density=options.x;
+    // A zero directory entry uses the complete parent. Each child includes
+    // the entire PCSS footprint, so a filter never samples the next slot.
+    float4 directory=HEADER(102);
+    if(directory.x>0.0f){
+        float2 cells=(q.xy*float2(0.5f,-0.5f)+0.5f)*4.0f;
+        int2 cell=min(int2(cells),int2(3,3));
+        int page=int(HEADER(103+4*split+cell.y)[cell.x]);
+        if(page>0){
+            density=directory.x;
+            origin=int2(page%grid,page/grid)*side;
+            center=(cells-float2(cell))*(density*0.25f)+directory.y-0.5f;
+        }
+    }
+    float dz=HEADER(91)[split]/density;
     float3 l=frame.direction_bias.xyz;
     float3 right=normalize(cross(abs(l.y)>0.99f?float3(1,0,0):float3(0,1,0),l));
     float3 up=cross(l,right);

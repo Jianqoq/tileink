@@ -120,6 +120,7 @@ impl Commands {
             [w, h],
             true,
             requests.is_some(),
+            1,
         )?;
         record_bindings(batch, &graph, &ids)?;
         pass.meshlet_args = Some(output);
@@ -168,7 +169,7 @@ fn gpu_pairs_preserve_order_and_independent_visibility() -> Result<(), Box<dyn s
     let args = batch.scratch(inputs.len() * graphics::INDEXED_ARGS_BYTES)?;
     let config = batch.buffer(bytemuck::cast_slice(&params).to_vec())?;
     let flags = batch.buffer(vec![0; inputs.len() * 4])?;
-    let graph = pipeline::build(1, false, [64; 2], true, true)?;
+    let graph = pipeline::build(1, false, [64; 2], true, true, 1)?;
     record_bindings(&mut batch, &graph, &[input, args, config, flags])?;
     batch.readback(args)?;
     batch.readback(flags)?;

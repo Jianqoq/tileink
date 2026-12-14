@@ -46,7 +46,10 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     float4 resolved=float4(0,0,0,0);
     float2 across=float2(0,0);
     int2 q=p;
-    int covered=0;
+    // A thin foreground can lie over a *covered* background. Classify
+    // coverage by ownership, not just by whether the depth buffer is clear.
+    int same=0;
+    bool sky=false;
     // On a silhouette the foreground determines how the coverage moves.
     // Track the other layer too, so a change of sample ownership does not
     // look like a disocclusion when the same edge is present in both frames.
@@ -59,7 +62,8 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
         float2 w=0.5f-0.25f*abs(float2(x,y))+0.5f*float2(x,y)*cfg.jitter.xy;
         resolved+=v*(w.x*w.y);
         float4 neighbor=FETCH(ids,r);
-        if(cfg.extent.z!=0u)covered+=int(neighbor.a>0.0f);
+        if(cfg.extent.z!=0u)same+=int(all(neighbor==tag));
+        sky=sky||(neighbor.a==0.0f && neighbor.r==0.0f);
         if(any(neighbor!=tag)){
             across+=float2(x,y);
             if(any(other!=tag)&&any(other!=neighbor))junction=true;
@@ -69,7 +73,8 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
         }
     }
     float4 key=FETCH(ids,q);
-    if(any(key!=tag)){
+    bool borrowed=any(key!=tag);
+    if(borrowed){
         if(tag.a>0.0f&&PREVIOUS_SLOT(table,object_slot(tag))==0u)return c;
         other=tag;
     }
@@ -91,10 +96,14 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     float2 center=float2(p)+velocity;
     if(any(center<0.0f)||any(center>size-1.0f))return c;
     float speed=length(velocity);
-    bool thin=cfg.extent.z!=0u && covered>0 && covered<=5 && speed<2.0f;
+    int foreground=borrowed?9-same:same;
+    bool thin=cfg.extent.z!=0u && !junction && foreground>0 && foreground<=5 && speed<2.0f;
     if(thin)c=line_sample(p,q,dims,img,depth,decode_depth(z),cfg.jitter.xy,c);
     float4 prior_tag=FETCH(old_ids,int2(floor(center+0.5f)));
-    if(prior_tag.a==0.0f && prior_tag.r>0.0f)return c;
+    // A clear history tap is valid fractional coverage only at a current
+    // silhouette. In the interior it is newly exposed sky and must not
+    // brighten a dark texel just because its neighbours are bright.
+    if(prior_tag.a==0.0f && (prior_tag.r>0.0f || !sky))return c;
     // Fast motion or a junction breaks the two-layer assumption. A
     // background pixel must then show its newly revealed color immediately.
     if(tag.a>0.0f&&any(key!=tag)&&(junction||speed>=1.5f))return c;
@@ -114,8 +123,8 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
         if(w<=0.0f)continue;
         float4 id=FETCH(old_ids,at);
         if(id.a==0.0f){
-            if(id.r>0.0f)continue;
-        }else if(object_slot(id)!=alternate){
+            if(id.r>0.0f || !sky)continue;
+        }else if(object_slot(id)!=alternate||alternate==prior){
             if(object_slot(id)!=prior)continue;
             float d=decode_depth(FETCH(old_z,at));
             if(abs(d-prev.z)>max(0.00002f,(1.0f-prev.z)*0.05f))continue;
@@ -129,7 +138,15 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     float4 range=sigma*(thin?2.5f:MIX(1.5f,0.85f,saturate(speed*0.25f)));
     low=max(low,min(c,mean-range));
     high=min(high,max(c,mean+range));
-    history=clamp(history/total,low,high);
+    // Clip along the color vector. Channel-wise clipping can turn a
+    // saturated moving highlight into a differently colored fringe.
+    history/=total;
+    float3 pivot=0.5f*(low.rgb+high.rgb);
+    float3 radius=max(0.5f*(high.rgb-low.rgb),float3(1.e-5f,1.e-5f,1.e-5f));
+    float3 ray=history.rgb-pivot;
+    float3 t=abs(ray)/radius;
+    history.rgb=pivot+ray/max(1.0f,max(t.x,max(t.y,t.z)));
+    history=clamp(history,low,high);
     history.rgb=min(history.rgb,float3(history.a,history.a,history.a));
     float response=1.0f/(1.0f+float(cfg.extent.w));
     // A pixel straddling two surfaces carries just one velocity. Limit
@@ -142,6 +159,9 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     }
     float change=abs(luma(history)-luma(c));
     response=max(response,saturate(speed*0.08f)*(0.32f+0.6f*change));
-    if(thin)response=max(response,0.4f);
+    // Invalid depth / ownership taps reduce confidence instead of letting
+    // one tiny bilinear contribution dominate a full history frame.
+    response=max(response,1.0f-total);
+    if(thin)response=max(response,MIX(0.24f,0.5f,smoothstep(0.4f,1.5f,speed)));
     return MIX(history,c,response);
 }

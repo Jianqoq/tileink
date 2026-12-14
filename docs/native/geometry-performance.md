@@ -291,3 +291,95 @@ The graphics descriptor step alone lost about 1–1.5% on the first three tracks
 | Reuse descriptor pages, FPS | 348.2 | 1378.5 | 628.5 | 306.9 |
 
 With external SVG resources in place, 1,708 of 1,712 Vulkan SVG captures matched the DX12 controls byte-for-byte. One hue rotation and three convolution cases differed by at most 2/255. The mesh gradient example had 14 pixels differing by 1/255. These are cross-backend comparisons. The DX12 captures reproduced all 1,712 local controls.
+
+## Streamed material specialization and shared page budgets
+
+The December 14 replay uses the same RTX 4090, cliff asset, camera tracks, frame counts and 1080p TAA settings as the matched replay above. The [lifetime review](audits/renderer-residency.md) preceded these measurements. For each backend the isolated run order was review, specialization, budget, budget, specialization, review. Each cell shows combined wall FPS and the average of the two median per-frame GPU interval sums in milliseconds.
+
+| Backend and view | After review | Fixed-material resolve | Shared budget |
+| --- | ---: | ---: | ---: |
+| DX12 near | 390.2 / 2.342 | 399.2 / 2.297 | 409.8 / 2.303 |
+| DX12 far | 1324.6 / 0.648 | 1311.9 / 0.643 | 1345.4 / 0.645 |
+| DX12 orbit | 653.5 / 1.442 | 661.8 / 1.426 | 666.5 / 1.434 |
+| DX12 overlap | 342.8 / 2.746 | 343.8 / 2.748 | 346.0 / 2.735 |
+| Vulkan near | 352.4 / 2.704 | 372.3 / 2.559 | 370.2 / 2.567 |
+| Vulkan far | 1378.7 / 0.665 | 1366.6 / 0.660 | 1374.4 / 0.662 |
+| Vulkan orbit | 615.9 / 1.589 | 648.2 / 1.497 | 640.0 / 1.507 |
+| Vulkan overlap | 305.6 / 3.151 | 317.1 / 2.997 | 316.9 / 3.004 |
+
+A streamed draw used to force the entire table through the graph interpreter. Fixed tables now use specialized kernels, including block-compressed textures and reconstruction guides. Adding even one graph selects the interpreter for the table. Pipeline warmup uses the same key. In the uncompressed Vulkan resolve, specialization removes the single function-local array from the SPIR-V. The instruction count changes from 55,409 to 55,067 and static image fetch instructions from 804 to 801. These counts describe compiled code. Hardware register occupancy and memory traffic were not measured.
+
+All 16 paired endpoint images for specialization matched exactly. After the budget change the only difference was in one DX12 near view, where 380 pixels changed by at most 2/255. A preliminary run overlapping other workloads had a different feedback schedule on the second cliff. Comparisons use the isolated trials above. Small far-view differences reversed with run order. The budget change is for bounded residency and has no consistent speed advantage in this single-asset test.
+
+### Memory contract
+
+`NativeContext::set_geometry_page_budget(bytes)` sets a shared child-page payload limit for streamed meshes. The default is 512 MiB. Each mesh's construction limit still applies. On first use, a camera shares a single allocation across instances and apportions bytes by active mesh, satisfying small meshes first. A new physical size invalidates the old addresses. The virtual address range stays fixed. A weak least-recently-used queue evicts invisible allocations under pressure. Queue receipts protect resources already in use. Page selection partitions positive GPU requests by recency before sorting only missing uploads. The CPU continues to decode selected blocks and submit transfers.
+
+A zero budget retains the coarsest renderable cut. Root slots, driver allocation padding, outstanding queue leases, traversal metadata and exact geometry for separate passes are outside this limit. The limit applies at the next streamed camera recording. Rapid changes to the active set can incur re-uploads. The two-asset pressure test covers starvation, sharing across cloned contexts and readmission after eviction.
+
+## Sparse shadows and scene visibility
+
+`ShadowSettings::virtual_pages` enables two-level directional shadows. The atlas reserves whole parent projections and local cube faces first. The renderer ranks cells in each split's 4 × 4 grid using the camera receiver frustum and snaps projections to stable texel positions. Local faces and missing children remain usable when space is tight. Child pages preserve the caster depth range and include filter borders. A matching set of immutable casters and projections reuses the whole submitted atlas. A changed transform, mask, light projection or tile layout invalidates the atlas. Deformation and GPU-selected model LOD force a redraw. Allocation is CPU-driven and this version redraws all selected tiles together. The feature defaults off.
+
+At 1080p with the Sunlit and Stern study presets, the following numbers are GPU medians in milliseconds over the last 16 of 24 static frames. These runs include shader compilation in other processes. The important comparison is the disappearance of the shadow pass on identical frames. Every cached image matched its redrawn counterpart. The fine-page and conventional images differ by an average of 0.312 and 0.443 levels on an 8-bit channel for Sunlit and Stern respectively. Moving lights and moving casters still pay the redraw cost.
+
+| Backend and pose | Conventional redraw | Fine-page redraw | Fine pages reused |
+| --- | ---: | ---: | ---: |
+| DX12 Sunlit | 23.96 | 33.75 | 21.65 |
+| DX12 Stern | 28.51 | 28.84 | 21.01 |
+| Vulkan Sunlit | 22.64 | 34.92 | 22.62 |
+| Vulkan Stern | 24.30 | 32.09 | 17.23 |
+
+The ordinary PBR path now dispatches independent instance windows for each light projection. Reflection, refraction, motion, deformation and transparent layers retain the matching pass filters and transform tables. The GPU tests rigid bounds, treats posed bounds conservatively and selects model LOD. Binding order and command encoding stay on the host. The default threshold is 1,024 instances. Use `Renderer3D::set_gpu_visibility_threshold(1)` to request this path for small scenes, or `usize::MAX` to obtain a host reference. Buffer limits and the dedicated virtual-geometry path take precedence.
+
+## Rigid ray updates and reconstruction
+
+DX12 and Vulkan retain immutable bottom levels and the material face table across rigid moves when the ordered set of mesh identities matches. Equal instance counts use an out-of-place update of the top level. A changed instance count rebuilds only the top level. A changed mesh set, rejected upload or unsubmitted source requires a full build. The previous allocation stays live for an update without retaining an entire chain of previous frames. Metal keeps its full build path pending hardware verification.
+
+`Renderer3D::set_ray_budget` controls secondary travel distance in world units, maximum reflection roughness and whether a bounce evaluates direct sunlight. The default preserves unrestricted range, every roughness and direct sunlight. The primary shadow range and offline path integrator are independent. A single signal goes straight from reconstruction to shading. Two signals use two packed rows, three use three, in diffuse, specular, shadow order. A single effect saves a 24-byte-per-pixel intermediate and one full-resolution copy, about 47.5 MiB at 1080p. NRD and DLSS RR remain separate reconstruction options.
+
+The following focused end-to-end measurements render 1920 × 1080 and wait for each submitted frame. They use 12 warmup and 48 measured frames. The first scene has 16,384 instances with one moving caster and four shadow projections. The second has two instances of a 73,728-triangle grid with hardware ray shadows. Its reference alternates identical mesh data with distinct identities to force rebuilding while retaining the same rendering targets. All four before/after pairs were pixel-identical.
+
+| Backend | Host visibility FPS | GPU visibility FPS | Full rebuild FPS | Rigid update FPS | Median CPU scene setup, rebuild → update |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DX12 | 231.4 | 376.8 | 162.1 | 608.0 | 4.44 → 0.88 ms |
+| Vulkan | 235.1 | 408.2 | 171.2 | 580.0 | 4.06 → 0.86 ms |
+
+TAA now accepts uncovered history only when the current footprint contains sky. It clips history along a color vector and reduces trust as depth and object tests reject taps. Thin foreground detection uses object coverage even over another opaque object. The interior regression previously returned 180 for a current sample of 16 after the previous sky disappeared. The new output is 16. The moving Tidewatch camera advances by 0.004 radians per frame. After 24 frames, mean absolute change was 0.162/255 with a peak of 122/255. A last-frame comparison cannot establish temporal stability. Features smaller than a pixel can still disappear when no sample covers them.
+
+## Instance scaling and diagnostic views
+
+The stress scene uses a single 1,537,926-triangle Coastal Cliff 04 mesh in Studio's runtime. Seven instances represent 10,765,482 input triangles and 66 represent 101,503,116. All instances reuse the same geometry and material. This tests repeated detailed objects, visibility, and dispatch overhead. It does not measure memory demand for 100 million unique triangles. For zero-based instance `i`, translation is `((i % 3 - 1) * 82, (floor(i / 3) % 4 - 1) * 9, -floor(i / 12) * 23)`.
+
+Use native 1920 × 1080 TAA, sky, 1 px LOD error, no shadows or ray tracing, pitch 0.14 radians and yaw `(frame - 72) * speed`. Near, far and orbit distances are 0.56, 3.0 and 1.2 times the scene radius. The respective speeds are 0.001, 0.001 and 0.047 radians per frame. Reset history for each track, warm up frames −48 through −1 and measure 0 through 143 with a final queue drain.
+
+Previously each visible instance issued its own sequence of traversal and raster dispatches. Now instances of the same mesh share a dispatch sequence. Each Z slice evaluates its own LOD and transform, with an independent cut and a shared page request bitmap. Ties still use the original instance order. Groups split at the device storage and dispatch limits. In the 66-instance orbit, the number of traversal batches fell from 66 to one. In the last near frame, frustum culling removed eight instances before the remaining 58 entered the batch.
+
+| Backend | Instances | View | FPS before → after | GPU median ms before → after | GPU p95 ms before → after |
+| --- | ---: | --- | ---: | ---: | ---: |
+| DX12 | 7 | near | 277.53 → 298.69 | 3.41 → 3.08 | 4.04 → 3.75 |
+| DX12 | 7 | far | 604.31 → 689.65 | 1.52 → 1.30 | 1.89 → 1.69 |
+| DX12 | 7 | orbit | 366.59 → 412.62 | 2.66 → 2.30 | 3.29 → 2.94 |
+| DX12 | 66 | near | 2.74 → 120.10 | 23.60 → 8.27 | 55.11 → 8.90 |
+| DX12 | 66 | far | 2.56 → 160.98 | 18.67 → 6.17 | 42.34 → 6.45 |
+| DX12 | 66 | orbit | 3.49 → 93.35 | 47.60 → 10.33 | 69.51 → 13.31 |
+| Vulkan | 7 | near | 279.48 → 300.97 | 3.40 → 3.15 | 3.93 → 3.64 |
+| Vulkan | 7 | far | 639.40 → 710.54 | 1.48 → 1.32 | 1.76 → 1.67 |
+| Vulkan | 7 | orbit | 370.60 → 407.53 | 2.63 → 2.37 | 3.61 → 3.10 |
+| Vulkan | 66 | near | 81.98 → 107.77 | 12.12 → 9.23 | 13.09 → 9.80 |
+| Vulkan | 66 | far | 112.71 → 140.26 | 8.85 → 7.13 | 9.05 → 7.51 |
+| Vulkan | 66 | orbit | 74.41 → 87.59 | 13.21 → 11.32 | 16.10 → 13.84 |
+
+The first DX12 66-instance baseline overlapped other jobs. A second replay ran the 66-instance track alone in each executable, before then after. The old build again stalled. Its wall time far exceeded the measured GPU intervals. The experiment demonstrates that batching removed the collapse on this workload. It cannot partition that gap between CPU submission, driver work and stalls, or predict a general speedup factor. Both builds used the same camera poses. The three batched endpoints matched the reviewed images pixel for pixel. Repeating the old build changed only 45 near pixels by at most 2/255.
+
+| DX12 repeat | FPS before → after | GPU median ms before → after | GPU p95 ms before → after |
+| --- | ---: | ---: | ---: |
+| Near | 4.31 → 121.35 | 55.13 → 8.21 | 61.35 → 8.72 |
+| Far | 3.49 → 164.35 | 36.96 → 5.91 | 48.38 → 6.26 |
+| Orbit | 3.77 → 94.48 | 52.61 → 10.34 | 74.56 → 13.26 |
+
+At both scales, the end-of-orbit counters show 169,594,264 bytes of resident geometry (161.7 MiB) and 163,885,056 bytes of surfaces (156.3 MiB). These counters exclude other allocations such as transient scratch, driver overhead and the compressed source. They are not a peak VRAM measurement. The 66-instance orbit uploaded 69,304,320 bytes of pages over 144 measured frames after batching on both backends.
+
+Across the six stress endpoints, the largest DX12 change occurred during the 66-instance orbit. There were 263 pixels with at least one channel changing by 3/255 or more, with a peak of 48/255. The page upload schedule changed in this view. The near and far 66-instance endpoints differed by at most 2/255. Vulkan changed just 12 pixels by 1/255 in the near view and matched exactly in the other five. Comparing the two backends after batching, the largest peak was 138/255 in the 66-instance orbit, with mean absolute RGB error 0.049/255.
+
+Studio's **Render → GPU diagnostics…** shows meshlet identity, LOD, pinned versus streamed pages, triangle coverage before depth testing and a material work estimate. Only Overdraw enables the extra coverage counter. The geometry views use single-sample streamed visibility. Gray surfaces fall outside that path. Material cost is based on shader inputs and graph operations. Use the Profiler to measure actual queue time. The smoke test cycles through the five views and back to Lit. Across DX12 and Vulkan, excluding the status bar, the Meshlets captures differed at 198 pixels, 69 of them by at least 3/255. A change of cluster ID can change the entire display color.

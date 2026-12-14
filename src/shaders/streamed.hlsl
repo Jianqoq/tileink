@@ -16,12 +16,16 @@ void clear_pages(uint3 tid:SV_DispatchThreadID){
     visibility.GetDimensions(w,h);
     if(tid.y<h)visibility[tid.xy]=0;
 }
-float4x4 camera(){
-    return transpose(float4x4(asfloat(config.Load4(0)),asfloat(config.Load4(16)),
-        asfloat(config.Load4(32)),asfloat(config.Load4(48))));
+// One 112-byte config and one disjoint DAG cut per z slice. Page
+// requests deliberately share the same atomic bitset across all slices.
+float4x4 camera(uint offset){
+    return transpose(float4x4(asfloat(config.Load4(offset+0)),asfloat(config.Load4(offset+16)),
+        asfloat(config.Load4(offset+32)),asfloat(config.Load4(offset+48))));
 }
 [numthreads(64,1,1)]
 void traverse(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
+    uint instance=112*gid.z;
+    uint cut_base=gid.z*config.Load(instance+100);
     uint tid=(gid.y*65535+gid.x)*64+lane;
     uint2 level=phase.Load2(0);
     if(tid>=level.y)return;
@@ -29,32 +33,37 @@ void traverse(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
     uint offset=id*48;
     uint4 lo=graph.Load4(offset),hi=graph.Load4(offset+16);
     uint count=graph.Load(offset+32);
-    uint4 view=config.Load4(64);
-    float scale=projected_scale(camera(),asfloat(lo.xyz),asfloat(hi.xyz),float2(view.xy));
+    uint4 view=config.Load4(instance+64);
+    float scale=projected_scale(camera(instance),asfloat(lo.xyz),asfloat(hi.xyz),float2(view.xy));
     bool wanted=scale>0 && (count==0 || scale*asfloat(lo.w)>asfloat(view.z));
     for(uint j=0;j<count && wanted;j++){
         uint parent=graph.Load((hi.w+j)*4);
-        wanted=cuts.Load(parent*4)!=0;
+        wanted=cuts.Load((cut_base+parent)*4)!=0;
     }
-    uint start=config.Load(80);
+    uint start=config.Load(instance+80);
     if(wanted && start!=0xffffffffu){
         uint bit=start+id;
         requests.InterlockedOr((bit>>5)*4,1u<<(bit&31));
     }
-    cuts.Store(id*4,uint(wanted && pages.Load(id*4)!=0xffffffffu));
+    cuts.Store((cut_base+id)*4,uint(wanted && pages.Load(id*4)!=0xffffffffu));
 }
 
 [numthreads(8,8,1)]
 void reset_hits(uint3 tid:SV_DispatchThreadID){
     uint2 size=config.Load2(0);
-    if(all(tid.xy<size))winners.Store2(8*(tid.y*size.x+tid.x),uint2(asuint(1.0f),0xffffffffu));
+    if(any(tid.xy>=size))return;
+    uint pixel=tid.y*size.x+tid.x;
+    winners.Store2(8*pixel,uint2(asuint(1.0f),0xffffffffu));
+    if(config.Load(8)!=0u)winners.Store(8*size.x*size.y+4*pixel,0u);
 }
 [numthreads(8,8,1)]
 void publish(uint3 tid:SV_DispatchThreadID){
     uint2 size=config.Load2(0);
     if(any(tid.xy>=size))return;
     uint2 hit=winners.Load2(8*(tid.y*size.x+tid.x));
-    visibility[tid.xy]=float4(hit.y&65535,hit.y>>16,asfloat(hit.x),0);
+    uint count=0;
+    if(config.Load(8)!=0u)count=winners.Load(8*size.x*size.y+4*(tid.y*size.x+tid.x));
+    visibility[tid.xy]=float4(hit.y&65535,hit.y>>16,asfloat(hit.x),float(count));
 }
 float4 vertex_at(uint addr,float4x4 m){
     return mul(m,float4(geometry.Load(int3(page_xy(addr),0)).xyz,1));
@@ -66,16 +75,16 @@ float2 screen(float4 p,float2 size){return (p.xy/p.w*float2(0.5f,-0.5f)+0.5f)*si
 // generating new primitive IDs or a second vertex stream.
 groupshared uint largeCount;
 groupshared uint largeIds[128];
-void triangle_at(uint addr,uint lane,bool wide){
+void triangle_at(uint addr,uint lane,bool wide,uint instance){
     uint3 tri=addr+uint3(geometry.Load(int3(page_xy(addr),0)).xyz);
-    float4x4 m=camera();
+    float4x4 m=camera(instance);
     float4 a=vertex_at(tri.x,m),b=vertex_at(tri.y,m),c=vertex_at(tri.z,m);
     if(max(a.w,max(b.w,c.w))<=0 || max(a.z,max(b.z,c.z))<0 ||
        max(a.w-a.z,max(b.w-b.z,c.w-c.z))<0)return;
     Edges e=edges_for(a,b,c);
-    uint4 cfg=config.Load4(80);
+    uint4 cfg=config.Load4(instance+80);
     if(e.det==0 || !isfinite(e.det) || (cfg.z==0 && (e.det>0)==(cfg.y!=0)))return;
-    uint4 view=config.Load4(64);
+    uint4 view=config.Load4(instance+64);
     uint2 size=view.xy;
     int2 lo=0,hi=int2(size)-1;
     bool projected=min(a.w,min(b.w,c.w))>0;
@@ -117,21 +126,27 @@ void triangle_at(uint addr,uint lane,bool wide){
         if(!(z>=0 && z<=1))continue;
         uint at=8*(pixel.y*size.x+pixel.x);
         uint code=asuint(abs(z));
-        if(!ids)winners.InterlockedMin(at,code);
+        if(!ids){
+            // Count before depth rejection, never again during the ID pass.
+            if(config.Load(instance+96)!=0u)winners.InterlockedAdd(8*size.x*size.y+(at>>1),1u);
+            winners.InterlockedMin(at,code);
+        }
         else if(winners.Load(at)==code)winners.InterlockedMin(at+4,view.w+addr);
     }
 }
 [numthreads(64,1,1)]
 void raster(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
     uint id=gid.y*65535+gid.x;
-    if(id>=config.Load(92))return;
+    uint instance=112*gid.z;
+    if(id>=config.Load(instance+92))return;
+    uint cut_base=gid.z*config.Load(instance+100);
     uint4 c=clusters.Load4(id*16);
-    if(cuts.Load(c.x*4)==0)return;
-    if(c.y!=0xffffffffu){if(cuts.Load(c.y*4)!=0)return;}
+    if(cuts.Load((cut_base+c.x)*4)==0)return;
+    if(c.y!=0xffffffffu){if(cuts.Load((cut_base+c.y)*4)!=0)return;}
     uint first=pages.Load(c.x*4)+c.z;
     if(lane==0)largeCount=0;
     GroupMemoryBarrierWithGroupSync();
-    for(uint j=lane;j<c.w;j+=64)triangle_at(first+j,lane,false);
+    for(uint j=lane;j<c.w;j+=64)triangle_at(first+j,lane,false,instance);
     GroupMemoryBarrierWithGroupSync();
-    for(uint k=0;k<largeCount;k++)triangle_at(largeIds[k],lane,true);
+    for(uint k=0;k<largeCount;k++)triangle_at(largeIds[k],lane,true,instance);
 }

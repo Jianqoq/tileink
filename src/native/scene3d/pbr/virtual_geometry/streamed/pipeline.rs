@@ -112,8 +112,26 @@ impl Programs {
         Ok(())
     }
 }
-fn grid(count: u32) -> [u32; 3] {
-    [count.min(65535), count.div_ceil(65535), 1]
+const fn instance_limit(storage: u32, dispatch: u32, cut_bytes: usize) -> usize {
+    let width = size_of::<[u32; 28]>();
+    let row = if cut_bytes > width { cut_bytes } else { width };
+    let limit = if dispatch < 65535 {
+        dispatch as usize
+    } else {
+        65535
+    };
+    let storage = storage as usize / row;
+    if storage < limit { storage } else { limit }
+}
+#[test]
+fn split_instance_tables_at_both_device_limits() {
+    assert_eq!(instance_limit(111, 16, 4), 0);
+    assert_eq!(instance_limit(224, 16, 4), 2);
+    assert_eq!(instance_limit(1024, 16, 512), 2);
+    assert_eq!(instance_limit(1024, 3, 4), 3);
+}
+fn grid(count: u32, instances: u32) -> [u32; 3] {
+    [count.min(65535), count.div_ceil(65535), instances]
 }
 pub(super) fn record(
     batch: &mut ComputeBatch,
@@ -126,12 +144,14 @@ pub(super) fn record(
     let [w, h] = frame.targets.size;
     let programs = &frame.targets.stream_programs;
     let pixels = w as usize * h as usize;
-    if pixels > u32::MAX as usize / 8 {
+    let count_samples = frame.table[0][15][3] == crate::scene3d::DebugView::Overdraw as u32 as f32;
+    let stride = if count_samples { 12 } else { 8 };
+    if pixels > u32::MAX as usize / stride {
         return Err("visibility buffer exceeds 32-bit byte addressing".into());
     }
     let groups = [w.div_ceil(8), h.div_ceil(8), 1];
-    let sizes = batch.buffer(bytemuck::bytes_of(&[w, h]).to_vec())?;
-    let hits = batch.scratch(pixels * 8)?;
+    let sizes = batch.buffer(bytemuck::bytes_of(&[w, h, u32::from(count_samples)]).to_vec())?;
+    let hits = batch.scratch(pixels * stride)?;
     programs.dispatch(
         batch,
         "reset_hits",
@@ -141,20 +161,30 @@ pub(super) fn record(
     )?;
     // Every instance still computes its own cut. A shared page table only
     // needs one bit per node, ORed across instances and cleared each frame.
+    frame.ctx.geometry_pool.prepare(
+        frame.ctx,
+        frame
+            .draws
+            .iter()
+            .filter(|d| d.stream_base.is_some())
+            .filter_map(|d| d.mesh.stream()),
+    )?;
     let mut meshes = FxHashMap::default();
     let mut requests = Vec::new();
     let mut bits = 0_u32;
-    let mut instances = Vec::new();
+    // One instance table per shared mesh. The virtual base remains the
+    // original draw's address, so grouping cannot change equal-depth ties.
+    let mut instances = Vec::<Vec<[u32; 28]>>::new();
     for d in &frame.draws {
         let (Some((base, double)), Some(s)) = (d.stream_base, d.mesh.stream()) else {
             continue;
         };
         let pages = &s.store;
-        let key = std::ptr::from_ref(s);
+        let key = std::rc::Rc::as_ptr(s);
         let ids = if let Some(&ids) = meshes.get(&key) {
             ids
         } else {
-            let (image, addresses) = pages.upload(programs, batch, &s.atlas, stats)?;
+            let (image, addresses) = pages.upload(programs, batch, &*s.atlas()?, stats)?;
             let mut bind = |buffer: &crate::native::runtime::buffer::Buffer, data: &[u8]| {
                 stats.resident_bytes += data.len() as u64;
                 if buffer.state.initialized.get() {
@@ -175,6 +205,8 @@ pub(super) fn record(
                 u32::MAX
             };
             let ids = (
+                instances.len(),
+                pages,
                 start,
                 image,
                 addresses,
@@ -183,9 +215,25 @@ pub(super) fn record(
             );
             stats.candidate_bytes += (pages.demands.len() * 4) as u64;
             meshes.insert(key, ids);
+            instances.push(Vec::new());
             ids
         };
-        instances.push((d, pages, base, double, ids));
+        let (index, _, start, ..) = ids;
+        let mut row = [0u32; 28];
+        row[..16].copy_from_slice(&(frame.camera * d.model).to_cols_array().map(f32::to_bits));
+        row[16..26].copy_from_slice(&[
+            w,
+            h,
+            tolerance.to_bits(),
+            base,
+            start,
+            u32::from(d.sign < 0.),
+            u32::from(double),
+            pages.clusters.len() as u32,
+            u32::from(count_samples),
+            pages.demands.len() as u32,
+        ]);
+        instances[index].push(row);
     }
     stats.page_feedback += bits as usize;
     let flags = if bits == 0 {
@@ -194,51 +242,51 @@ pub(super) fn record(
         batch.buffer(vec![0; bits.div_ceil(32) as usize * 4])?
     };
     let mut draws = Vec::with_capacity(instances.len());
-    for (d, pages, base, double, (start, image, addresses, graph, clusters)) in instances {
+    let limits = frame.ctx.adapter.limits();
+    for (index, pages, _, image, addresses, graph, clusters) in meshes.into_values() {
         let count = pages.clusters.len() as u32;
-        let mut config = (frame.camera * d.model)
-            .to_cols_array()
-            .map(f32::to_bits)
-            .to_vec();
-        config.extend([
-            w,
-            h,
-            tolerance.to_bits(),
-            base,
-            start,
-            u32::from(d.sign < 0.),
-            u32::from(double),
-            count,
-        ]);
-        let params = batch.buffer(bytemuck::cast_slice(&config).to_vec())?;
-        let cuts = batch.scratch(pages.demands.len() * 4)?;
-        for level in pages.levels.iter().rev() {
-            let phase = batch.buffer(bytemuck::bytes_of(level).to_vec())?;
-            programs.dispatch(
-                batch,
-                "traverse",
-                grid(level[1].div_ceil(64)),
-                [64, 1, 1],
-                &[
-                    (0, params),
-                    (1, graph),
-                    (2, addresses),
-                    (3, cuts),
-                    (4, flags),
-                    (8, phase),
-                ],
-            )?;
+        let cut_bytes = pages.demands.len() * 4;
+        let group_size = instance_limit(
+            limits.storage_buffer_bytes,
+            limits.dispatch_dimension,
+            cut_bytes,
+        );
+        if group_size == 0 {
+            return Err("streamed instance exceeds device limits".into());
         }
-        stats.meshlets += count as usize;
-        draws.push((count, params, addresses, cuts, clusters, image));
+        for rows in instances[index].chunks(group_size) {
+            let n = rows.len() as u32;
+            let params = batch.buffer(bytemuck::cast_slice(rows).to_vec())?;
+            let cuts = batch.scratch(cut_bytes * rows.len())?;
+            for level in pages.levels.iter().rev() {
+                let phase = batch.buffer(bytemuck::bytes_of(level).to_vec())?;
+                programs.dispatch(
+                    batch,
+                    "traverse",
+                    grid(level[1].div_ceil(64), n),
+                    [64, 1, 1],
+                    &[
+                        (0, params),
+                        (1, graph),
+                        (2, addresses),
+                        (3, cuts),
+                        (4, flags),
+                        (8, phase),
+                    ],
+                )?;
+            }
+            stats.streamed_batches += 1;
+            stats.meshlets += count as usize * rows.len();
+            draws.push((count, n, params, addresses, cuts, clusters, image));
+        }
     }
     for mode in 0..2_u32 {
         let phase = batch.buffer(mode.to_le_bytes().to_vec())?;
-        for &(count, params, addresses, cuts, clusters, image) in &draws {
+        for &(count, n, params, addresses, cuts, clusters, image) in &draws {
             programs.dispatch(
                 batch,
                 "raster",
-                grid(count),
+                grid(count, n),
                 [64, 1, 1],
                 &[
                     (0, params),

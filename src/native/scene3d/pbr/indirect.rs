@@ -14,15 +14,24 @@ const CANDIDATE: usize = size_of::<Candidate>();
 const OUTPUT: usize = INSTANCE_BYTES + INDEXED_ARGS_BYTES;
 pub(super) mod pipeline;
 
-fn enabled(count: usize, storage: u32, dispatch: u32) -> bool {
+const fn enabled(count: usize, storage: u32, dispatch: u32, projections: usize) -> bool {
     let groups = count.div_ceil(WINDOW);
     cfg!(any(feature = "dx12", feature = "vulkan"))
-        && count >= 1024
+        && count > 0
+        && projections > 0
+        && projections <= dispatch as usize
         && groups <= dispatch as usize
-        && groups <= storage as usize / (WINDOW * CANDIDATE.max(OUTPUT))
+        && groups <= storage as usize / (WINDOW * CANDIDATE)
+        && groups <= storage as usize / (WINDOW * OUTPUT) / projections
 }
-pub(super) fn capacity(scene: &Scene<'_>, storage: u32, dispatch: u32) -> Option<usize> {
-    if scene.instances.len() < 1024 {
+pub(super) fn capacity(
+    scene: &Scene<'_>,
+    storage: u32,
+    dispatch: u32,
+    minimum: usize,
+    projections: usize,
+) -> Option<usize> {
+    if scene.instances.len() < minimum {
         return None;
     }
     let mut count = scene.instances.len();
@@ -33,7 +42,7 @@ pub(super) fn capacity(scene: &Scene<'_>, storage: u32, dispatch: u32) -> Option
             }
         }
     }
-    enabled(count, storage, dispatch).then(|| count.next_multiple_of(WINDOW))
+    enabled(count, storage, dispatch, projections).then(|| count.next_multiple_of(WINDOW))
 }
 
 #[derive(Default)]
@@ -112,7 +121,11 @@ impl Cache {
                     hi[2].to_bits(),
                     mesh.count,
                 ];
-                row[10] = [error.to_bits(), next.to_bits(), 0, 0];
+                let m = &scene.materials[d.index];
+                // Share a compact material class with the layered passes.
+                // Keep original slots intact for the motion table.
+                let flags = u32::from(m.blend) | (u32::from(m.transmission > 0.) << 1);
+                row[10] = [error.to_bits(), next.to_bits(), flags, 0];
                 if !n.is_multiple_of(WINDOW)
                     && let Some(s) = segments.last_mut()
                     && std::ptr::eq(s.mesh, mesh)
@@ -217,27 +230,34 @@ impl Plan<'_> {
         };
         let input = batch.import_buffer(device, &patches)?;
         self.cache.accepted.set(Some(batch.acceptance()));
-        for s in &self.segments {
-            let d = &f.draws[s.source];
-            let stream = d.stream.map(|t| batch.import_texture(t)).transpose()?;
-            let prior = d
-                .previous
-                .filter(|_| stage == Stage::Warp)
-                .map(|t| batch.import_texture(t))
-                .transpose()?;
-            pass.draws.push(graphics::Draw {
-                geometry: s.mesh.exact()?,
-                count: s.mesh.count,
-                texture: textures[d.atlas],
-                stream,
-                prior,
-                constants: [[0.; 4]; 8],
-                meshlets: None,
-                candidates: Some(s.span.clone()),
-            });
-        }
+        let atlas = f.cascades.as_ref().filter(|_| stage == Stage::Shadow);
+        let planes = atlas.map_or(1, |a| a.clip.len());
         let capacity = self.cache.prior.len();
-        let output = batch.scratch(capacity * OUTPUT)?;
+        // Plane-major output keeps each constant window aligned. A segment
+        // never crosses a window or aliases another projection's arguments.
+        for plane in 0..planes {
+            let base = (plane * capacity) as u32;
+            for s in &self.segments {
+                let d = &f.draws[s.source];
+                let stream = d.stream.map(|t| batch.import_texture(t)).transpose()?;
+                let prior = d
+                    .previous
+                    .filter(|_| stage == Stage::Warp)
+                    .map(|t| batch.import_texture(t))
+                    .transpose()?;
+                pass.draws.push(graphics::Draw {
+                    geometry: s.mesh.exact()?,
+                    count: s.mesh.count,
+                    texture: textures[d.atlas],
+                    stream,
+                    prior,
+                    constants: [[0.; 4]; 8],
+                    meshlets: None,
+                    candidates: Some(base + s.span.start..base + s.span.end),
+                });
+            }
+        }
+        let output = batch.scratch(capacity * OUTPUT * planes)?;
         let [w, h] = f.targets.size;
         let mode = match stage {
             Stage::Shadow | Stage::Depth => 1.,
@@ -246,7 +266,9 @@ impl Plan<'_> {
             Stage::Object => 6.,
             Stage::Warp => 7.,
             Stage::Normals => 8.,
-            _ => return Err("unexpected ordered surface in visibility plan".into()),
+            Stage::Background => 2.,
+            Stage::Layer(_) => 4.,
+            Stage::LayerDepth(_) => 5.,
         };
         let mut uniforms = f.camera.to_cols_array_2d().to_vec();
         uniforms.extend(f.shadow.to_cols_array_2d());
@@ -254,9 +276,18 @@ impl Plan<'_> {
         uniforms.push([
             f32::from(u8::from(stage == Stage::Shadow)),
             f32::from(u8::from(self.shadows)),
-            0.,
-            0.,
+            atlas.map_or(0., |a| a.clip.len() as f32),
+            match stage {
+                Stage::Layer(k) | Stage::LayerDepth(k) => f32::from(k),
+                _ => 0.,
+            },
         ]);
+        if let Some(map) = atlas {
+            for (clip, packed) in map.clip.iter().zip(&map.atlas) {
+                uniforms.extend(clip.to_cols_array_2d());
+                uniforms.extend(packed.to_cols_array_2d());
+            }
+        }
         let config = batch.buffer(bytemuck::cast_slice(&uniforms).to_vec())?;
         let hierarchy = self.hierarchical_z && matches!(stage, Stage::Color | Stage::Opaque);
         let mut ids = vec![input, output, config];
@@ -264,7 +295,14 @@ impl Plan<'_> {
             let bytes = pipeline::hierarchy_bytes([w, h]);
             ids.extend([z, batch.scratch(bytes)?]);
         }
-        let graph = pipeline::build((capacity / WINDOW) as u32, hierarchy, [w, h], false, false)?;
+        let graph = pipeline::build(
+            (capacity / WINDOW) as u32,
+            hierarchy,
+            [w, h],
+            false,
+            false,
+            planes as u32,
+        )?;
         record_bindings(batch, &graph, &ids)?;
         pass.indirect = Some(output);
         Ok(())
@@ -278,7 +316,7 @@ mod tests {
     #[test]
     fn visibility_rejects_only_fully_covered_candidates_on_device() -> Result {
         let ctx = crate::scene3d::lifetime_tests::context()?;
-        let graph = pipeline::build(1, true, [64, 64], false, false)?;
+        let graph = pipeline::build(1, true, [64, 64], false, false, 1)?;
         let mut data = vec![[[0u32; 4]; 11]; WINDOW];
         let matrix = glam::Mat4::IDENTITY.to_cols_array_2d();
         data[0][..4].copy_from_slice(&matrix.map(|c| c.map(f32::to_bits)));
@@ -331,14 +369,20 @@ mod tests {
     #[test]
     fn visibility_respects_padded_storage_and_dispatch_limits() {
         let bytes = (9 * WINDOW * CANDIDATE) as u32;
-        assert!(!enabled(1023, bytes, 9));
-        assert!(!enabled(1025, bytes - 1, 9));
-        assert!(!enabled(1025, bytes, 8));
+        assert!(!enabled(0, bytes, 9, 1));
+        assert!(!enabled(1025, bytes, 9, 2));
+        assert!(!enabled(1, bytes, 9, 10));
         assert_eq!(
-            enabled(1025, bytes, 9),
+            enabled(1, bytes, 9, 2),
             cfg!(any(feature = "dx12", feature = "vulkan"))
         );
-        assert!(!enabled(usize::MAX, u32::MAX, u32::MAX));
+        assert!(!enabled(1025, bytes - 1, 9, 1));
+        assert!(!enabled(1025, bytes, 8, 1));
+        assert_eq!(
+            enabled(1025, bytes, 9, 1),
+            cfg!(any(feature = "dx12", feature = "vulkan"))
+        );
+        assert!(!enabled(usize::MAX, u32::MAX, u32::MAX, 1));
     }
 
     #[test]

@@ -6,6 +6,8 @@ use crate::{NativeShaderBatch, NativeShaderResource, ShaderPipeline};
 mod motion;
 pub(super) use motion::Motion;
 mod pipeline;
+#[cfg(test)]
+mod temporal_tests;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]

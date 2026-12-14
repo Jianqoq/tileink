@@ -4,6 +4,8 @@
 use super::*;
 use crate::scene3d::Renderer3D;
 mod pipeline;
+#[cfg(test)]
+mod reuse_tests;
 use crate::native::runtime::{
     compute::TextureCopy,
     reconstruction::{Camera, Frame, Pass, Session},
@@ -43,6 +45,25 @@ impl RayEffects {
 }
 mod targets;
 use targets::Maps;
+/// Limits for secondary lighting, in world units and perceptual roughness.
+///
+/// Misses retain the environment contribution. The defaults preserve full
+/// traversal, including a direct-light visibility query on every lit bounce.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RayBudget {
+    pub max_distance: f32,
+    pub max_reflection_roughness: f32,
+    pub secondary_sun: bool,
+}
+impl Default for RayBudget {
+    fn default() -> Self {
+        Self {
+            max_distance: 1.0e30,
+            max_reflection_roughness: 1.,
+            secondary_sun: true,
+        }
+    }
+}
 enum Upload {
     Pending(Box<(NativeShaderBatch, [NativeShaderResource; 2])>),
     Submitted,
@@ -50,6 +71,7 @@ enum Upload {
 }
 pub(in crate::native::scene3d) struct Hybrid {
     hardware: bool,
+    budget: RayBudget,
     effects: RayEffects,
     placements: Vec<(u64, Mat4)>,
     pool: Geometry,
@@ -62,6 +84,32 @@ pub(in crate::native::scene3d) struct Hybrid {
     iteration: u32,
 }
 impl Renderer3D {
+    /// Set a per-view hybrid trace budget. Leave primary sun shadows and
+    /// offline exports independent of the bounce range.
+    /// # Errors
+    /// Rejects nonpositive or nonfinite distances and roughness outside 0..=1.
+    pub fn set_ray_budget(&mut self, budget: RayBudget) -> Result<(), NativeError> {
+        if !budget.max_distance.is_finite()
+            || budget.max_distance <= 0.
+            || !(0.0..=1.0).contains(&budget.max_reflection_roughness)
+        {
+            return Err(invalid("invalid secondary ray budget"));
+        }
+        if self.ray_budget != budget {
+            self.ray_budget = budget;
+            if let Some(trace) = &mut self.rays {
+                trace.budget = budget;
+                trace.reset();
+                self.post.reset_history();
+            }
+        }
+        Ok(())
+    }
+    #[must_use]
+    pub const fn ray_budget(&self) -> RayBudget {
+        self.ray_budget
+    }
+
     /// Reports the last configured reconstruction pass. A DLSS preset is a hint.
     #[must_use]
     pub fn ray_reconstruction(&self) -> Option<ReconstructionMode> {
@@ -105,7 +153,10 @@ impl Renderer3D {
         if let Some(trace) = &mut self.rays
             && trace.hardware == hardware
             && !matches!(trace.upload, Upload::Failed)
-            && (!hardware || trace.placements == placements)
+            && (!hardware
+                || trace.placements == placements
+                || (cfg!(any(feature = "vulkan", feature = "dx12"))
+                    && matches!(&trace.pool.nodes,Index::Native(old) if old.built.get())))
             && trace
                 .pool
                 .ids
@@ -114,7 +165,21 @@ impl Renderer3D {
                 .eq(meshes.iter().map(|m| m.1))
         {
             let data = trace.pool.descriptors(scene, &[], Transport::Diffuse)?;
+            if trace.placements != placements
+                && let Index::Native(previous) = &trace.pool.nodes
+            {
+                // A new top level can be recorded while an older view is in
+                // flight. Reuse the bottom levels and the resident face table.
+                let next = acceleration::build_with(
+                    &self.context,
+                    &meshes,
+                    scene,
+                    Some(previous.clone()),
+                )?;
+                trace.pool.nodes = Index::Native(next);
+            }
             if bytemuck::cast_slice::<_, u8>(&data) != bytemuck::cast_slice::<_, u8>(&trace.data)
+                || trace.placements != placements
                 || effects != trace.effects
             {
                 trace.data = data;
@@ -142,6 +207,7 @@ impl Renderer3D {
             .filter(|r| r.hardware == hardware)
             .and_then(|r| r.maps.take());
         self.rays = Some(Hybrid {
+            budget: self.ray_budget,
             hardware,
             effects,
             placements,
@@ -221,6 +287,11 @@ impl Hybrid {
         cfg[3] = sunlight[1];
         cfg[3][3] = proxy_error;
         cfg[4..8].copy_from_slice(&header[98..102]);
+        // Camera basis vectors occupy xyz. Keep the fourth lanes in the
+        // shared compute / inline ray-query ABI for secondary budgets.
+        cfg[4][3] = self.budget.max_distance;
+        cfg[5][3] = self.budget.max_reflection_roughness;
+        cfg[6][3] = f32::from(self.budget.secondary_sun);
         cfg[7][2..].copy_from_slice(&current.jitter);
         let previous = if self.iteration == 0 {
             current
@@ -277,24 +348,40 @@ impl Hybrid {
                 })
                 .map_err(NativeError::Recording)?;
         }
-        // Keep the material pass's single sampled binding, using ordered GPU
-        // copies. Unselected effects never read an uninitialized SDK output.
-        let destination = batch.overwrite_texture(&maps.combined)?.0;
-        let [w, h] = maps.size;
-        for (effect, row, source) in [(1, 2, sources[0]), (4, 0, sources[1]), (2, 1, sources[2])] {
-            if maps.mask & effect != 0 {
+        // Sample a single reconstructed signal directly. Otherwise pack
+        // only enabled rows, in diffuse, specular, shadow order.
+        let lighting = if let Some(combined) = &maps.combined {
+            let destination = batch.overwrite_texture(combined)?.0;
+            let [w, h] = maps.size;
+            let mut y = 0;
+            for (effect, source) in [(4, sources[1]), (2, sources[2]), (1, sources[0])] {
+                if maps.mask & effect == 0 {
+                    continue;
+                }
                 batch
                     .batch
                     .copy_texture(TextureCopy {
                         source: source.0,
                         destination,
                         source_origin: [0; 3],
-                        destination_origin: [0, h * row, 0],
+                        destination_origin: [0, y, 0],
                         extent: [w, h, 1],
                     })
                     .map_err(NativeError::Recording)?;
+                y += h;
             }
-        }
+            combined
+        } else {
+            let slot = match maps.mask {
+                1 => 0,
+                4 => 1,
+                2 => 2,
+                _ => return Err(invalid("invalid ray signal layout")),
+            };
+            maps.outputs
+                .as_ref()
+                .map_or(&maps.guides[slot + 3], |outputs| &outputs[slot])
+        };
         let label = if maps.nrd.is_some() {
             "Ray queries + NRD"
         } else if self.hardware {
@@ -317,7 +404,7 @@ impl Hybrid {
         self.sunlight = sunlight;
         header[97][2] = self.effects.mask() as f32;
         header[97][3] = u32::from(maps.nrd.is_some()) as f32;
-        Ok((maps.combined.clone(), ticket))
+        Ok((lighting.clone(), ticket))
     }
 }
 
