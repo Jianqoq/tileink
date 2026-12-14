@@ -110,6 +110,7 @@ pub(super) fn texture_format(
     } else {
         match format {
             crate::ShaderTextureFormat::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+            crate::ShaderTextureFormat::Rgb10a2Unorm => MTLPixelFormat::RGB10A2Unorm,
             crate::ShaderTextureFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
             crate::ShaderTextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
         }

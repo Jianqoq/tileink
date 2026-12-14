@@ -11,6 +11,8 @@ pub enum ShaderBindingKind {
     /// Sampled 2D texture descriptor table, with the exact declared count.
     TextureTable(u32),
     ReadBuffer,
+    /// Read-only native instance acceleration structure for inline ray queries.
+    Acceleration,
     ReadWriteBuffer,
     Texture,
     WriteTexture(ShaderTextureFormat),

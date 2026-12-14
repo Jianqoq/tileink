@@ -118,7 +118,9 @@ pub fn generate() -> io::Result<()> {
         let pbr = read("surface.hlsl")?
             .replace("/* LIGHTING */", &read("lighting.hlsli")?)
             .replace("/* BRDF */", &read("surface_brdf.hlsli")?)
-            .replace("/* SURFACE */", &read("surface.hlsli")?);
+            .replace("/* SURFACE */", &read("surface.hlsli")?)
+            .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?)
+            .replace("/* SHADOWS */", &read("surface_shadow.hlsli")?);
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
         for (prefix, source) in [
             ("", read("viewport.hlsl")?),

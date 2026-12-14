@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub enum ShaderTextureFormat {
     #[default]
     Rgba8Unorm,
+    /// Packed 10-bit RGB and 2-bit alpha, e.g. NRD octahedral normals.
+    Rgb10a2Unorm,
     Rgba16Float,
     Rgba32Float,
 }
@@ -20,7 +22,7 @@ impl ShaderTextureFormat {
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Rgba8Unorm => 4,
+            Self::Rgba8Unorm | Self::Rgb10a2Unorm => 4,
             Self::Rgba16Float => 8,
             Self::Rgba32Float => 16,
         }

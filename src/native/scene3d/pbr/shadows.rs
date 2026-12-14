@@ -1,0 +1,215 @@
+//! World-space light projections and atlas storage have a separate budget
+//! from the camera. Resizing a viewport must not change texel density.
+use super::{Illumination, Light, Mat4, NativeError, Row, View, invalid};
+use glam::Vec3;
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct ShadowSettings {
+    /// Requested edge in texels of one directional split or local cube face.
+    pub resolution: u32,
+    /// Hard upper bound per atlas axis, also clamped to the device limit.
+    pub atlas_limit: u32,
+    /// Fraction of each split reserved for interpolation with its neighbour.
+    pub transition: f32,
+    /// Angular radius in radians. Zero selects fixed tent PCF.
+    pub angular_radius: f32,
+    /// World-space length of the optional contact visibility ray.
+    pub contact_length: f32,
+    /// Show the selected split and transition band on receiving surfaces.
+    pub show_splits: bool,
+}
+
+impl Default for ShadowSettings {
+    fn default() -> Self {
+        Self {
+            resolution: 1024,
+            atlas_limit: 4096,
+            transition: 0.12,
+            angular_radius: 0.00465,
+            contact_length: 0.,
+            show_splits: false,
+        }
+    }
+}
+
+impl ShadowSettings {
+    #[must_use]
+    pub fn valid(self) -> bool {
+        (128..=8192).contains(&self.resolution)
+            && self.resolution.is_power_of_two()
+            && (512..=16384).contains(&self.atlas_limit)
+            && self.atlas_limit.is_power_of_two()
+            && (0.0..=0.4).contains(&self.transition)
+            && (0.0..=0.15).contains(&self.angular_radius)
+            && self.contact_length.is_finite()
+            && self.contact_length >= 0.
+    }
+    fn tile(self, grid: u32, limit: u32) -> Result<u32, NativeError> {
+        if !self.valid() {
+            return Err(invalid("invalid shadow quality settings"));
+        }
+        let edge = self.resolution.min(self.atlas_limit.min(limit) / grid);
+        if edge < 32 {
+            return Err(invalid("shadow atlas too small"));
+        }
+        Ok(edge)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub tile: u32,
+    pub edge: u32,
+    pub grid: u32,
+    interval: Option<(f32, f32)>,
+}
+
+impl Illumination<'_> {
+    pub(super) fn layout(&self, view: View, limit: u32) -> Result<Layout, NativeError> {
+        if self.lights.len() > 16 {
+            return Err(invalid("at most sixteen additional lights"));
+        }
+        let interval = self.primary.shadow.filter(|_| self.cascades).and_then(|s| {
+            let center = -view.camera.transform_point3(s.center).z;
+            let near = view.near.max(center - s.radius);
+            let far = view.far.min(center + s.radius);
+            (far > near).then_some((near, far))
+        });
+        let local = if self.local_shadows && self.primary.shadow.is_some() {
+            self.lights
+                .iter()
+                .filter(|l| !matches!(l, Light::Directional { .. }))
+                .count()
+        } else {
+            0
+        };
+        let faces = if interval.is_some() { 4 } else { 1 } + local * 6;
+        let grid = (faces as f32).sqrt().ceil() as u32;
+        let tile = self.quality.tile(grid, limit)?;
+        Ok(Layout {
+            tile,
+            edge: tile * grid,
+            grid,
+            interval,
+        })
+    }
+}
+
+impl Layout {
+    pub(super) fn splits(
+        self,
+        header: &mut Row,
+        view: View,
+        viewport: [u32; 2],
+        shadow: Mat4,
+        options: ShadowSettings,
+    ) -> Result<Vec<Mat4>, NativeError> {
+        header[91] = [1.; 4];
+        header[92] = [
+            self.tile as f32,
+            options.angular_radius.tan(),
+            options.contact_length,
+            f32::from(options.show_splits),
+        ];
+        let Some((near, far)) = self.interval else {
+            return Ok(vec![shadow]);
+        };
+        header[16][3] = 1.;
+        header[34] = (-view.camera.row(2)).to_array();
+        let camera = view.camera.inverse();
+        let sy = (view.vertical_fov * 0.5).tan();
+        let sx = sy * viewport[0] as f32 / viewport[1] as f32;
+        let slope2 = sx * sx + sy * sy;
+        let mut splits = Vec::with_capacity(4);
+        let mut start = near;
+        let mut previous = near;
+        for i in 0..4 {
+            let t = (i + 1) as f32 / 4.;
+            let end = if i == 3 {
+                far
+            } else {
+                0.65 * near * (far / near).powf(t) + 0.35 * (near + (far - near) * t)
+            };
+            let blend = (end - previous) * options.transition;
+            header[33][i] = end;
+            header[93][i] = blend;
+            // Enclose the frustum slice in an orientation-independent sphere.
+            // Both ends are equidistant unless the far plane alone dominates.
+            let z = (start.midpoint(end) * (1. + slope2)).min(end);
+            let radius = ((end - z).powi(2) + end * end * slope2).sqrt();
+            let center = shadow.transform_point3(camera.transform_point3(Vec3::NEG_Z * z));
+            let fraction =
+                (shadow.row(0).truncate().length() * radius / (1. - 6. / self.tile as f32)).min(1.);
+            if !(fraction > 0. && center.is_finite()) {
+                return Err(invalid("shadow cascade overflow"));
+            }
+            // Snap in light space, using the actual tile, including when
+            // additional cube faces force a smaller tile within the budget.
+            let texel = 2. * fraction / self.tile as f32;
+            let snap = |v: f32| (v.clamp(fraction - 1., 1. - fraction) / texel).round() * texel;
+            let matrix = Mat4::from_scale(Vec3::new(fraction.recip(), fraction.recip(), 1.))
+                * Mat4::from_translation(Vec3::new(-snap(center.x), -snap(center.y), 0.))
+                * shadow;
+            if !matrix.is_finite() {
+                return Err(invalid("shadow cascade overflow"));
+            }
+            header[91][i] = fraction;
+            let offset = 17 + 4 * i;
+            header[offset..offset + 4].copy_from_slice(&matrix.to_cols_array_2d());
+            splits.push(matrix);
+            start = end - blend;
+            previous = end;
+        }
+        Ok(splits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn budget_limits_faces_independently_of_the_camera() {
+        let mut q = ShadowSettings::default();
+        assert_eq!(q.tile(2, 8192).unwrap(), 1024);
+        q.resolution = 2048;
+        assert_eq!(q.tile(2, 8192).unwrap(), 2048);
+        assert_eq!(q.tile(4, 4096).unwrap(), 1024);
+        assert_eq!(q.tile(4, 2048).unwrap(), 512);
+        q.transition = f32::NAN;
+        assert!(q.tile(2, 4096).is_err());
+    }
+    #[test]
+    fn overlap_is_covered_by_both_projections_and_subtexel_motion_is_stable() {
+        let layout = Layout {
+            tile: 1024,
+            edge: 2048,
+            grid: 2,
+            interval: Some((1., 40.)),
+        };
+        let mut h = [[0.; 4]; super::super::WIDTH];
+        let mut v = View {
+            camera: Mat4::IDENTITY,
+            ..Default::default()
+        };
+        let light = Mat4::from_scale(Vec3::splat(0.01));
+        let a = layout
+            .splits(&mut h, v, [1600, 900], light, ShadowSettings::default())
+            .unwrap();
+        for i in 0..3 {
+            for z in [h[33][i] - h[93][i], h[33][i]] {
+                let y = (0.5 * v.vertical_fov).tan() * z;
+                for m in &a[i..=i + 1] {
+                    let p = m.transform_point3(Vec3::new(y * 16. / 9., y, -z));
+                    assert!(p.x.abs() <= 1. && p.y.abs() <= 1.);
+                }
+            }
+        }
+        v.camera = Mat4::from_translation(Vec3::X * 0.00001);
+        assert_eq!(
+            a,
+            layout
+                .splits(&mut h, v, [800, 450], light, ShadowSettings::default())
+                .unwrap()
+        );
+    }
+}

@@ -104,7 +104,11 @@ impl Vulkan {
                 Vec::new()
             };
             let mut debug_info = validation::info(&messages);
-            let info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
+            let api = entry
+                .try_enumerate_instance_version()?
+                .unwrap_or(vk::API_VERSION_1_0)
+                .min(vk::API_VERSION_1_3);
+            let info = vk::ApplicationInfo::default().api_version(api);
             let mut instance_info = vk::InstanceCreateInfo::default()
                 .application_info(&info)
                 .enabled_layer_names(&layers)
@@ -144,45 +148,15 @@ impl Vulkan {
                     return Err(e);
                 }
             };
-            let priorities = [1.0];
-            let queues = [vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(family)
-                .queue_priorities(&priorities)];
-            let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
-            let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut indexing);
-            instance.get_physical_device_features2(physical, &mut features);
-            let extensions = match instance.enumerate_device_extension_properties(physical) {
-                Ok(extensions) => extensions,
-                Err(error) => {
-                    instance.destroy_instance(None);
-                    return Err(error.into());
-                }
-            };
-            let texture_tables = indexing.shader_sampled_image_array_non_uniform_indexing != 0
-                && extensions.iter().any(|ext| {
-                    std::ffi::CStr::from_ptr(ext.extension_name.as_ptr())
-                        == ash::ext::descriptor_indexing::NAME
-                });
-            let table_extensions = if texture_tables {
-                vec![ash::ext::descriptor_indexing::NAME.as_ptr()]
-            } else {
-                Vec::new()
-            };
-            let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
-                .shader_sampled_image_array_non_uniform_indexing(texture_tables);
-            let mut device_info = vk::DeviceCreateInfo::default()
-                .queue_create_infos(&queues)
-                .enabled_extension_names(&table_extensions);
-            if texture_tables {
-                device_info = device_info.push_next(&mut indexing);
-            }
-            let device = match instance.create_device(physical, &device_info, None) {
-                Ok(v) => v,
-                Err(e) => {
-                    instance.destroy_instance(None);
-                    return Err(e.into());
-                }
-            };
+            // SAFETY: The physical device and family were selected from this instance.
+            let (device, texture_tables, lighting) =
+                match super::device::create(&instance, physical, family, api, None) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        instance.destroy_instance(None);
+                        return Err(e);
+                    }
+                };
             let queue = device.get_device_queue(family, 0);
             Self::from_parts(ContextParts {
                 entry,
@@ -193,6 +167,7 @@ impl Vulkan {
                 family,
                 texture_tables,
                 timeline_semaphores: false,
+                lighting,
                 validation: options.validation,
                 messages,
                 host_owner: None,
@@ -202,6 +177,7 @@ impl Vulkan {
 
     pub fn from_imported(
         descriptor: crate::native::interop::vulkan::ContextDescriptor,
+        lighting: super::device::Lighting,
     ) -> Result<Self> {
         let crate::native::interop::vulkan::ContextDescriptor {
             entry,
@@ -245,6 +221,7 @@ impl Vulkan {
             validation,
             messages: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             host_owner: Some(owner),
+            lighting,
         })
     }
 
@@ -261,6 +238,7 @@ impl Vulkan {
             validation,
             messages,
             host_owner,
+            lighting,
         } = parts;
         // SAFETY: The supplied instance, physical device and logical device are live and related; queried properties and created command resources are retained.
         unsafe {
@@ -311,6 +289,7 @@ impl Vulkan {
                 failed: false,
                 texture_tables,
                 timeline_semaphores,
+                lighting,
                 families,
                 #[cfg(test)]
                 injected_submit_error: None,
@@ -349,6 +328,7 @@ struct ContextParts {
     family: u32,
     texture_tables: bool,
     timeline_semaphores: bool,
+    lighting: super::device::Lighting,
     validation: bool,
     messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,

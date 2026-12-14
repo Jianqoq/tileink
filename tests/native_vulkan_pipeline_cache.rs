@@ -61,8 +61,15 @@ fn invoke(key: &str, properties: &vk::PhysicalDeviceProperties) -> Result<bool> 
         &device,
         properties,
         key,
-        vk::PipelineShaderStageCreateInfo::default(),
-        vk::PipelineLayout::null(),
+        b"native-compute-buffer-table-v1",
+        // SAFETY: The controlled driver consumes the descriptor synchronously.
+        |cache| unsafe {
+            device.create_compute_pipelines(
+                cache,
+                &[vk::ComputePipelineCreateInfo::default()],
+                None,
+            )
+        },
     )?;
     // SAFETY: This pipeline is owned by the fake device and was never submitted; destroy releases its test handle.
     unsafe {

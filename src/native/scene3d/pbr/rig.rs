@@ -33,9 +33,15 @@ pub enum Light {
 pub struct Illumination<'a> {
     pub primary: Lighting<'a>,
     pub environment: Option<&'a Environment>,
+    /// Generate a sky and its IBL using the primary light. Exclusive with an HDRI.
+    pub atmosphere: Option<super::Atmosphere>,
+    /// Composite the prepared environment behind geometry in linear HDR.
+    pub background: bool,
+    pub ocean: super::Ocean,
     pub lights: &'a [Light],
     /// Fit four stabilized frustum splits inside the primary shadow volume.
     pub cascades: bool,
+    pub quality: super::ShadowSettings,
     pub probes: Option<super::ProbeGrid<'a>>,
     /// Share the directional atlas with six perspective faces per punctual light.
     pub local_shadows: bool,
@@ -45,8 +51,12 @@ impl<'a> From<Lighting<'a>> for Illumination<'a> {
         Self {
             primary,
             environment: None,
+            atmosphere: None,
+            background: false,
+            ocean: super::Ocean::default(),
             lights: &[],
             cascades: false,
+            quality: super::ShadowSettings::default(),
             probes: None,
             local_shadows: false,
         }
@@ -57,7 +67,7 @@ fn axis(v: Vec3) -> Result<Vec3, NativeError> {
         .ok_or_else(|| invalid("invalid light direction"))
 }
 impl Light {
-    fn encode(self) -> Result<[[f32; 4]; 3], NativeError> {
+    pub(super) fn encode(self) -> Result<[[f32; 4]; 3], NativeError> {
         let (pos, color, cone) = match self {
             Self::Directional { toward, irradiance } => (
                 axis(toward)?.extend(-1.),
@@ -122,9 +132,10 @@ impl Illumination<'_> {
         view: View,
         size: [u32; 2],
         shadow: Mat4,
+        layout: super::shadows::Layout,
     ) -> Result<Option<ShadowAtlas>, NativeError> {
-        let mut clip = self.directional(header, view, size, shadow)?;
-        let directional = clip.len();
+        self.encode_lights(header)?;
+        let mut clip = layout.splits(header, view, size, shadow, self.quality)?;
         if self.primary.shadow.is_some() && self.local_shadows {
             for (i, light) in self.lights.iter().enumerate() {
                 let (Light::Point {
@@ -172,99 +183,22 @@ impl Illumination<'_> {
         if clip.len() == 1 {
             return Ok(None);
         }
-        let mut grid = (clip.len() as f32).sqrt().ceil() as u32;
-        if grid > size[0].min(size[1]) {
-            clip.truncate(directional);
-            header[84..88].fill([0.; 4]);
-            if directional == 1 {
-                return Ok(None);
-            }
-            grid = 2;
-        }
+        let grid = layout.grid;
         header[83][0] = grid as f32;
         let atlas = clip
             .iter()
             .enumerate()
-            .map(|(i, p)| tile_transform(size, i, grid) * *p)
+            .map(|(i, p)| tile_transform([layout.edge; 2], i, grid) * *p)
             .collect();
         Ok(Some(ShadowAtlas { clip, atlas }))
     }
-    fn directional(
-        &self,
-        header: &mut Row,
-        view: View,
-        size: [u32; 2],
-        shadow: Mat4,
-    ) -> Result<Vec<Mat4>, NativeError> {
-        if self.lights.len() > 16 {
-            return Err(invalid("at most sixteen additional lights"));
-        }
-        header[16][1] = f32::from(self.environment.is_some());
+    fn encode_lights(&self, header: &mut Row) -> Result<(), NativeError> {
         header[16][2] = self.lights.len() as f32;
         for (index, light) in self.lights.iter().enumerate() {
             let start = 35 + 3 * index;
             header[start..start + 3].copy_from_slice(&light.encode()?);
         }
-        let Some(volume) = self
-            .primary
-            .shadow
-            .filter(|_| self.cascades && size[0] >= 4 && size[1] >= 4)
-        else {
-            return Ok(vec![shadow]);
-        };
-        let center = -view.camera.transform_point3(volume.center).z;
-        let far = view.far.min(center + volume.radius);
-        let near = view.near.max(center - volume.radius);
-        if far <= near {
-            return Ok(vec![shadow]);
-        }
-        let camera = view.camera.inverse();
-        let sy = (view.vertical_fov * 0.5).tan();
-        let sx = sy * size[0] as f32 / size[1] as f32;
-        header[16][3] = 1.;
-        header[34] = (-view.camera.row(2)).to_array();
-        let mut clip = vec![Mat4::IDENTITY; 4];
-        let mut previous = near;
-        for (i, projection) in clip.iter_mut().enumerate() {
-            let t = (i + 1) as f32 / 4.;
-            let end = 0.65 * near * (far / near).powf(t) + 0.35 * (near + (far - near) * t);
-            header[33][i] = end;
-            let mut lo = Vec3::ONE;
-            let mut hi = -lo;
-            for z in [previous, end] {
-                for x in [-sx, sx] {
-                    for y in [-sy, sy] {
-                        let p = shadow
-                            .transform_point3(camera.transform_point3(Vec3::new(x, y, -1.) * z));
-                        lo = lo.min(p);
-                        hi = hi.max(p);
-                    }
-                }
-            }
-            let fit = |a: f32, b: f32, n: u32| {
-                let (a, b) = (a.max(-1.), b.min(1.));
-                if b <= a {
-                    return (1., 0.);
-                }
-                let half = ((b - a) * 0.5 + 4. / n as f32).min(1.);
-                let texel = 4. * half / n as f32;
-                let midpoint = a.midpoint(b).clamp(half - 1., 1. - half);
-                (1. / half, -(midpoint / texel).round() * texel / half)
-            };
-            let (x, dx) = fit(lo.x, hi.x, size[0]);
-            let (y, dy) = fit(lo.y, hi.y, size[1]);
-            let matrix = Mat4::from_translation(Vec3::new(dx, dy, 0.))
-                * Mat4::from_scale(Vec3::new(x, y, 1.))
-                * shadow;
-            if !matrix.is_finite() {
-                return Err(invalid("shadow cascade overflow"));
-            }
-            let start = 17 + 4 * i;
-            header[start..start + 4].copy_from_slice(&matrix.to_cols_array_2d());
-            *projection = matrix;
-            previous = end;
-        }
-        Ok(clip)
+        Ok(())
     }
 }
 

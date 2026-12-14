@@ -14,11 +14,35 @@ pub struct TextureCopy {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
+    Reconstruct,
     Dispatch(usize),
     CopyTexture(TextureCopy),
 }
 
 impl ComputeBatch {
+    pub(crate) fn reconstruct(&mut self, pass: super::super::reconstruction::Pass) -> Result<()> {
+        if self.reconstruction.is_some() {
+            return Err("only one external reconstruction per command buffer".into());
+        }
+        for (i, id) in pass.images.iter().enumerate() {
+            self.size(*id)?;
+            let Resource::Texture(texture) = &self.resources[id.index()] else {
+                return Err("reconstruction requires images".into());
+            };
+            let format = if i == 1 && !pass.session.rr() {
+                crate::ShaderTextureFormat::Rgb10a2Unorm
+            } else {
+                crate::ShaderTextureFormat::Rgba16Float
+            };
+            if texture.size != pass.session.size || texture.layers != 1 || texture.format != format
+            {
+                return Err("invalid reconstruction guide format or extent".into());
+            }
+        }
+        self.reconstruction = Some(pass);
+        self.commands.push(Command::Reconstruct);
+        Ok(())
+    }
     /// Snapshot the overlapping source before writing any destination pixels.
     /// The scratch image is fully overwritten and both transfers stay on GPU.
     pub(crate) fn move_pixels(

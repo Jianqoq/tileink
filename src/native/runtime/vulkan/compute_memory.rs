@@ -55,12 +55,15 @@ impl Arena {
                             .contains(flags)
                 })
                 .ok_or("native Vulkan memory type unavailable")?;
-            this.memory = device.allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(total)
-                    .memory_type_index(index),
-                None,
-            )?;
+            let mut address = vk::MemoryAllocateFlagsInfo::default()
+                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+            let mut allocation = vk::MemoryAllocateInfo::default()
+                .allocation_size(total)
+                .memory_type_index(index);
+            if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
+                allocation = allocation.push_next(&mut address);
+            }
+            this.memory = device.allocate_memory(&allocation, None)?;
             for (&buffer, &offset) in this.buffers.iter().zip(&offsets) {
                 device.bind_buffer_memory(buffer, this.memory, offset)?;
             }

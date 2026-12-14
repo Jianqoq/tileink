@@ -42,6 +42,7 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
                 K::TextureArray => (BindingKind::TextureArray, 4),
                 K::TextureTable(_) => (BindingKind::TextureTable, 4),
                 K::ReadBuffer => (BindingKind::Read, 4),
+                K::Acceleration => (BindingKind::Acceleration, 0),
                 K::ReadWriteBuffer => (BindingKind::Write, 4),
                 K::Texture => (BindingKind::Texture, 4),
                 K::WriteTexture(f) => (BindingKind::TextureWrite, f.bytes_per_pixel() as u32),

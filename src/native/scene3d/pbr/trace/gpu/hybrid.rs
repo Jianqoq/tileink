@@ -1,0 +1,361 @@
+//! The primary depth and normals come from rasterization. Secondary
+//! visibility, reflection and irradiance share one traced field, with
+//! per-view reconstruction performed by the installed native SDK.
+use super::*;
+use crate::scene3d::Renderer3D;
+mod pipeline;
+use crate::native::runtime::{
+    compute::TextureCopy,
+    reconstruction::{Camera, Frame, Pass, Session},
+};
+use std::rc::Rc;
+
+/// DLSS Ray Reconstruction model hints. Drivers may override a hint.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum RayPreset {
+    #[default]
+    Auto = 0,
+    D = 4,
+    E = 5,
+    F = 6,
+}
+/// Actual active renderer path after configuration, independent of preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReconstructionMode {
+    Raw,
+    Nrd,
+    Dlss(RayPreset),
+}
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RayEffects {
+    pub shadows: bool,
+    pub reflections: bool,
+    pub indirect: bool,
+    pub traversal: Traversal,
+    /// Prefer native resolution DLSS RR when available. Falls back to NRD.
+    pub dlss_rr: Option<RayPreset>,
+}
+impl RayEffects {
+    fn mask(self) -> u32 {
+        u32::from(self.shadows) + 2 * u32::from(self.reflections) + 4 * u32::from(self.indirect)
+    }
+}
+mod targets;
+use targets::Maps;
+enum Upload {
+    Pending(Box<(NativeShaderBatch, [NativeShaderResource; 2])>),
+    Submitted,
+    Failed,
+}
+pub(in crate::native::scene3d) struct Hybrid {
+    hardware: bool,
+    effects: RayEffects,
+    placements: Vec<(u64, Mat4)>,
+    pool: Geometry,
+    upload: Upload,
+    data: Vec<Word>,
+    offset: usize,
+    maps: Option<Maps>,
+    previous: Camera,
+    sunlight: [Word; 2],
+    iteration: u32,
+}
+impl Renderer3D {
+    /// Reports the last configured reconstruction pass. A DLSS preset is a hint.
+    #[must_use]
+    pub fn ray_reconstruction(&self) -> Option<ReconstructionMode> {
+        let trace = self.rays.as_ref()?;
+        let maps = trace.maps.as_ref()?;
+        Some(if maps.rr.is_some() {
+            ReconstructionMode::Dlss(trace.effects.dlss_rr?)
+        } else if maps.nrd.is_some() {
+            ReconstructionMode::Nrd
+        } else {
+            ReconstructionMode::Raw
+        })
+    }
+    /// Refresh the visible rigid scene before drawing. The accelerator is
+    /// retained across camera and light changes. Disabling every effect
+    /// releases the scene and all history images.
+    /// # Errors
+    /// Returns allocation errors or an unsupported forced hardware mode.
+    pub fn set_ray_effects(
+        &mut self,
+        scene: &Scene<'_>,
+        effects: RayEffects,
+    ) -> Result<(), NativeError> {
+        if effects.mask() == 0 || scene.0.items.is_empty() {
+            if self.rays.take().is_some() {
+                self.reset_history();
+            }
+            return Ok(());
+        }
+        let hardware = effects.traversal.resolve(&self.context)?;
+        let placements = scene
+            .0
+            .items
+            .iter()
+            .map(|i| (i.mesh.1, i.inverse))
+            .collect::<Vec<_>>();
+        let mut meshes = scene.0.items.iter().map(|s| s.mesh).collect::<Vec<_>>();
+        meshes.sort_unstable_by_key(|m| m.1);
+        meshes.dedup_by_key(|m| m.1);
+        let offset = scene.0.nodes.len() * 2;
+        if let Some(trace) = &mut self.rays
+            && trace.hardware == hardware
+            && !matches!(trace.upload, Upload::Failed)
+            && (!hardware || trace.placements == placements)
+            && trace
+                .pool
+                .ids
+                .iter()
+                .copied()
+                .eq(meshes.iter().map(|m| m.1))
+        {
+            let data = trace.pool.descriptors(scene, &[], Transport::Diffuse)?;
+            if bytemuck::cast_slice::<_, u8>(&data) != bytemuck::cast_slice::<_, u8>(&trace.data)
+                || effects != trace.effects
+            {
+                trace.data = data;
+                trace.placements = placements;
+                trace.effects = effects;
+                trace.offset = offset;
+                trace.reset();
+                self.post.reset_history();
+            }
+            return Ok(());
+        }
+        let mut batch = NativeShaderBatch::new(&self.context);
+        let (pool, bindings) = Geometry::upload(
+            &self.context,
+            &mut batch,
+            &meshes,
+            hardware.then_some(scene),
+        )?;
+        let data = pool.descriptors(scene, &[], Transport::Diffuse)?;
+        // Moving a rigid instance changes the native hierarchy. Render
+        // targets and kernels depend only on resolution and traversal.
+        let maps = self
+            .rays
+            .as_mut()
+            .filter(|r| r.hardware == hardware)
+            .and_then(|r| r.maps.take());
+        self.rays = Some(Hybrid {
+            hardware,
+            effects,
+            placements,
+            pool,
+            upload: Upload::Pending(Box::new((batch, bindings))),
+            data,
+            offset,
+            maps,
+            previous: Camera::default(),
+            sunlight: [[0.; 4]; 2],
+            iteration: 0,
+        });
+        self.post.reset_history();
+        Ok(())
+    }
+}
+impl Hybrid {
+    pub(in crate::native::scene3d) const fn reset(&mut self) {
+        self.iteration = 0;
+    }
+    pub(in crate::native::scene3d) fn prepare(
+        &mut self,
+        ctx: &NativeContext,
+        size: [u32; 2],
+        own: bool,
+    ) -> Result<Option<NativeTexture>, NativeError> {
+        self.configure(ctx, size)?;
+        let maps = self
+            .maps
+            .as_mut()
+            .ok_or_else(|| invalid("missing ray targets"))?;
+        if !own {
+            maps.normals = None;
+        } else if maps.normals.is_none() {
+            maps.normals = Some(ctx.create_texture(size[0], size[1])?);
+        }
+        Ok(maps.normals.clone())
+    }
+    pub(in crate::native::scene3d) fn trace(
+        &mut self,
+        ctx: &NativeContext,
+        header: &mut [Word],
+        depth: &NativeTexture,
+        normals: &NativeTexture,
+        current: Camera,
+    ) -> Result<(NativeTexture, NativeSubmission), NativeError> {
+        let start = std::time::Instant::now();
+        let sunlight = [header[13], header[14]];
+        if sunlight != self.sunlight {
+            self.reset();
+        }
+        let maps = self
+            .maps
+            .as_mut()
+            .ok_or_else(|| invalid("missing ray targets"))?;
+        // A failed first submission must never leave an uninitialized
+        // triangle buffer eligible for reuse. The next scene refresh retries.
+        let (mut batch, geo) = match std::mem::replace(&mut self.upload, Upload::Failed) {
+            Upload::Pending(upload) => *upload,
+            Upload::Submitted => {
+                let mut b = NativeShaderBatch::new(ctx);
+                let g = self.pool.bind(&mut b)?;
+                (b, g)
+            }
+            Upload::Failed => return Err(invalid("refresh the ray scene after a failed upload")),
+        };
+        let mut cfg = [[0.; 4]; 12];
+        cfg[0] = header[12];
+        cfg[0][3] = self.offset as f32;
+        cfg[1] = [
+            maps.size[0] as f32,
+            maps.size[1] as f32,
+            self.iteration as f32,
+            (maps.mask | (u32::from(maps.nrd.is_some()) << 3)) as f32,
+        ];
+        cfg[2] = sunlight[0];
+        cfg[2][3] = header[94][3];
+        cfg[3] = sunlight[1];
+        cfg[4..8].copy_from_slice(&header[98..102]);
+        cfg[7][2..].copy_from_slice(&current.jitter);
+        let previous = if self.iteration == 0 {
+            current
+        } else {
+            self.previous
+        };
+        let prev =
+            Mat4::from_cols_array(&previous.projection) * Mat4::from_cols_array(&previous.view);
+        cfg[8..].copy_from_slice(&prev.to_cols_array_2d());
+        let mut args = vec![
+            batch.buffer(bytemuck::cast_slice(&cfg).to_vec())?,
+            batch.buffer(bytemuck::cast_slice(&self.data).to_vec())?,
+            geo[0],
+            geo[1],
+            batch.import_texture(depth)?,
+            batch.import_texture(normals)?,
+        ];
+        for g in &maps.guides {
+            args.push(batch.overwrite_texture(g)?);
+        }
+        if let Some(rr) = &maps.rr {
+            for tex in &rr.hits {
+                args.push(batch.overwrite_texture(tex)?);
+            }
+        }
+        batch.record(&maps.kernel, &args)?;
+        let mut sources = [args[9], args[10], args[11]];
+        if let (Some(session), Some(outputs)) = (&maps.nrd, &maps.outputs) {
+            for (dst, texture) in sources.iter_mut().zip(outputs) {
+                *dst = if self.iteration == 0 {
+                    batch.overwrite_texture(texture)?
+                } else {
+                    batch.import_texture(texture)?
+                };
+            }
+            let frame = Frame {
+                current,
+                previous,
+                sun: [cfg[2][0], cfg[2][1], cfg[2][2]],
+                index: self.iteration,
+            };
+            batch
+                .batch
+                .reconstruct(Pass {
+                    session: Rc::clone(session),
+                    frame,
+                    images: std::array::from_fn(|i| {
+                        if i < 6 {
+                            args[6 + i].0
+                        } else {
+                            sources[i - 6].0
+                        }
+                    }),
+                })
+                .map_err(NativeError::Recording)?;
+        }
+        // Keep the material pass's single sampled binding, using ordered GPU
+        // copies. Unselected effects never read an uninitialized SDK output.
+        let destination = batch.overwrite_texture(&maps.combined)?.0;
+        let [w, h] = maps.size;
+        for (effect, row, source) in [(1, 2, sources[0]), (4, 0, sources[1]), (2, 1, sources[2])] {
+            if maps.mask & effect != 0 {
+                batch
+                    .batch
+                    .copy_texture(TextureCopy {
+                        source: source.0,
+                        destination,
+                        source_origin: [0; 3],
+                        destination_origin: [0, h * row, 0],
+                        extent: [w, h, 1],
+                    })
+                    .map_err(NativeError::Recording)?;
+            }
+        }
+        let label = if maps.nrd.is_some() {
+            "Ray queries + NRD"
+        } else if self.hardware {
+            "Hardware ray queries"
+        } else {
+            "Compute ray queries"
+        };
+        let ticket = batch.submit()?.measured(label, start, 0);
+        self.upload = Upload::Submitted;
+        self.iteration = (self.iteration + 1).min(16_777_215);
+        if let Some(rr) = &mut maps.rr {
+            rr.frame = Some(Frame {
+                current,
+                previous,
+                index: self.iteration - 1,
+                sun: [0.; 3],
+            });
+        }
+        self.previous = current;
+        self.sunlight = sunlight;
+        header[97][2] = self.effects.mask() as f32;
+        header[97][3] = u32::from(maps.nrd.is_some()) as f32;
+        Ok((maps.combined.clone(), ticket))
+    }
+}
+
+#[test]
+fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let mesh = super::super::tests::quad();
+    let mat = Material::default();
+    let scene = Scene::new(vec![Instance::new(&mesh, Mat4::IDENTITY, &mat).unwrap()]);
+    let effects = RayEffects {
+        shadows: true,
+        ..Default::default()
+    };
+    renderer.set_ray_effects(&scene, effects)?;
+    let hybrid = renderer.rays.as_mut().unwrap();
+    let normals = hybrid.prepare(&ctx, [8, 8], true)?.unwrap();
+    if std::env::var_os("TILEINK_REQUIRE_NRD").is_some() {
+        assert_eq!(hybrid.maps.as_ref().unwrap().nrd.as_ref().unwrap().mask, 1);
+    }
+    let foreign = crate::native::scene3d::lifetime_tests::context()?;
+    let depth = foreign.create_texture(8, 8)?;
+    assert!(
+        hybrid
+            .trace(
+                &ctx,
+                &mut [[0.; 4]; 102],
+                &depth,
+                &normals,
+                Camera::default()
+            )
+            .is_err()
+    );
+    assert!(matches!(hybrid.upload, Upload::Failed));
+    renderer.set_ray_effects(&scene, effects)?;
+    let retry = renderer.rays.as_mut().unwrap();
+    assert!(matches!(retry.upload, Upload::Pending(_)));
+    let reused = retry.prepare(&ctx, [8, 8], true)?.unwrap();
+    assert!(std::rc::Rc::ptr_eq(&normals.state, &reused.state));
+    Ok(())
+}

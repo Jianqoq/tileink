@@ -20,6 +20,8 @@ pub enum DebugView {
     Roughness,
     Metallic,
     Depth,
+    /// PBR probe irradiance, excluding sky, direct light and surface albedo.
+    Irradiance,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -92,8 +94,10 @@ pub struct LitInstance<'a> {
     pub material: Material<'a>,
 }
 
-/// Stable orthographic light volume, independent of camera motion. Bias is
-/// expressed in normalized shadow depth. Outside the volume there is no shadow.
+/// Stable orthographic light volume, independent of camera motion.
+///
+/// Bias uses normalized shadow depth for the full volume. PBR cascades scale
+/// it with the split's texel footprint. Outside the volume there is no shadow.
 #[derive(Clone, Copy, Debug)]
 pub struct ShadowMap {
     pub center: Vec3,

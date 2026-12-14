@@ -30,6 +30,23 @@ impl Frame {
                             .1,
                     )
                 };
+                if binding.kind == BindingKind::Acceleration {
+                    let id = id.ok_or("missing acceleration structure")?;
+                    let GpuResource::Acceleration(map) = &gpu[id.index()] else {
+                        return Err("invalid acceleration structure".into());
+                    };
+                    let handles = [map.top()];
+                    let mut descriptor = vk::WriteDescriptorSetAccelerationStructureKHR::default()
+                        .acceleration_structures(&handles);
+                    let write = vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(binding.slot)
+                        .descriptor_count(1)
+                        .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
+                        .push_next(&mut descriptor);
+                    device.update_descriptor_sets(&[write], &[]);
+                    continue;
+                }
                 if binding.kind == BindingKind::TextureTable {
                     let id = id.expect(
                         "Validated bindings and upload planning provide this reflected resource",

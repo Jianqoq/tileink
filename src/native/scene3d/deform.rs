@@ -43,6 +43,37 @@ pub struct Stream {
     pub(super) image: NativeTexture,
     pub(super) count: usize,
 }
+impl Stream {
+    /// Freeze one evaluated GPU pose for offline acceleration structure
+    /// construction. The interactive renderer never reads this stream back.
+    /// # Errors
+    /// Fails on mismatched source streams or a device readback error.
+    pub fn snapshot(
+        &self,
+        vertices: &mut [Vertex],
+        attributes: &mut [Attributes],
+    ) -> Result<(), NativeError> {
+        if vertices.len() != self.count || attributes.len() != self.count {
+            return Err(invalid("pose snapshot vertex count mismatch"));
+        }
+        let mut read = ComputeBatch::new();
+        let id = read
+            .import_texture(&self.image)
+            .map_err(NativeError::Recording)?;
+        read.readback(id).map_err(NativeError::Recording)?;
+        let data = self.image.context.submit_compute(&read)?.readback()?;
+        for ((v, a), row) in vertices
+            .iter_mut()
+            .zip(attributes)
+            .zip(data[0].as_chunks::<48>().0)
+        {
+            v.position = bytemuck::pod_read_unaligned(&row[..12]);
+            v.normal = bytemuck::pod_read_unaligned(&row[16..28]);
+            a.tangent = bytemuck::pod_read_unaligned(&row[32..48]);
+        }
+        Ok(())
+    }
+}
 fn pipeline(rows: u32) -> Result<ShaderPipeline, crate::ShaderError> {
     let common = include_str!("../../shaders/deform.hlsli");
     let kernel = ShaderKernel::new(

@@ -7,8 +7,24 @@ use crate::{
     ShaderTextureFormat as F,
 };
 
-pub(super) fn build(size: [u32; 2], k: Key) -> Result<ShaderPipeline, crate::ShaderError> {
+pub(super) fn build(
+    size: [u32; 2],
+    k: Key,
+    light_only: bool,
+) -> Result<ShaderPipeline, crate::ShaderError> {
     let common = include_str!("../../../../shaders/effects.hlsli")
+        .replace(
+            "/* ENVIRONMENT */",
+            include_str!("../../../../shaders/environment_lookup.hlsli"),
+        )
+        .replace(
+            "/* OCEAN */",
+            concat!(
+                include_str!("../../../../shaders/wave_sampling.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/ocean.hlsli")
+            ),
+        )
         .replace(
             "/* DISPLAY */",
             include_str!("../../../../shaders/layers.hlsli"),
@@ -31,12 +47,22 @@ pub(super) fn build(size: [u32; 2], k: Key) -> Result<ShaderPipeline, crate::Sha
     };
     let color = R::Texture(F::Rgba8Unorm);
     let hdr = R::Texture(F::Rgba16Float);
-    let mut kinds = vec![R::Buffer, hdr, color, color];
-    if k.lighting() {
-        kinds.push(color);
+    let illuminate = k.lighting() && (!k.rr || light_only);
+    let coverage = k.rr && !light_only;
+    let mut kinds = vec![R::Buffer, hdr, color, if light_only { hdr } else { color }];
+    if coverage {
+        kinds.push(hdr);
+    }
+    if illuminate {
+        let env = if k.sky {
+            R::Texture(F::Rgba32Float)
+        } else {
+            color
+        };
+        kinds.extend([color, env, color, env, color]);
     }
     let motion = kinds.len();
-    if k.velocity() {
+    if k.velocity() && !light_only {
         kinds.extend([color, R::Buffer, if k.warp { hdr } else { color }]);
     }
     let mut textures: Vec<_> = kinds
@@ -78,13 +104,31 @@ pub(super) fn build(size: [u32; 2], k: Key) -> Result<ShaderPipeline, crate::Sha
     let t = B::Texture;
     let write = B::WriteTexture(F::Rgba16Float);
     let mut scene = 1;
-    if k.lighting() {
-        scene = temp();
+    if illuminate {
+        scene = if light_only { 3 } else { temp() };
         pass(
             "illuminate",
             &[
                 (1, "scene_map", t, 1),
                 (2, "depth_map", t, 2),
+                (3, "normal_map", t, 4),
+                (10, "sky_map", t, 5),
+                (11, "shadow_map", t, 6),
+                (12, "waves_map", t, 7),
+                (13, "mirror_map", t, 8),
+                (4, "hdr_out", write, scene),
+            ],
+        )?;
+    }
+    if light_only {
+        return ShaderPipeline::new(textures, passes);
+    }
+    if coverage {
+        scene = temp();
+        pass(
+            "restore_coverage",
+            &[
+                (1, "scene_map", t, 1),
                 (3, "normal_map", t, 4),
                 (4, "hdr_out", write, scene),
             ],
@@ -104,7 +148,7 @@ pub(super) fn build(size: [u32; 2], k: Key) -> Result<ShaderPipeline, crate::Sha
         (5, "glow_map", t, glow),
         (6, "final_out", B::WriteTexture(F::Rgba8Unorm), 3),
     ];
-    let entry = if k.velocity() {
+    let entry = if k.velocity() && !light_only {
         last.extend([
             (7, "id_map", t, motion),
             (8, "transforms", B::ReadBuffer, motion + 1),

@@ -1,0 +1,63 @@
+{
+  "camera": {
+    "center": [
+      1.9,
+      6.8,
+      -8.8
+    ],
+    "radius": 48,
+    "yaw": 2.37,
+    "pitch": 0.052,
+    "distance": 25.5
+  },
+  "lighting": {
+    "sky": true,
+    "direction": 2,
+    "elevation": 0.28,
+    "intensity": 7.6,
+    "exposure": 1.03,
+    "environment": 1.45,
+    "filter": "Taa",
+    "shadows": true,
+    "cascades": true,
+    "contact": 0,
+    "shadow_quality": {
+      "resolution": 2048,
+      "atlas_limit": 4096,
+      "transition": 0.15,
+      "angular_radius": 0.009,
+      "contact_length": 0.22
+    },
+    "atmosphere": {
+      "haze": 1.65,
+      "ground": [
+        0.045,
+        0.09,
+        0.12
+      ]
+    },
+    "ocean": {
+      "enabled": true,
+      "level": 0,
+      "time": 3.4,
+      "wind_speed": 7.4,
+      "direction": 0.7,
+      "fetch": 9300,
+      "choppiness": 1.2,
+      "absorption": [
+        0.45,
+        0.125,
+        0.085
+      ]
+    },
+    "effects": {
+      "gtao": 0.62,
+      "reflections": 0.95,
+      "bloom": 0.07,
+      "aperture": 0,
+      "focus": 45,
+      "shutter": 0,
+      "fog": 0.001
+    }
+  }
+}

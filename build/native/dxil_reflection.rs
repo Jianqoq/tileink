@@ -64,7 +64,12 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
         require(
             abi.resources_for(entry)?
                 .iter()
-                .filter(|(_, r)| matches!(r.kind, Kind::Write | Kind::TextureWrite))
+                .filter(|(_, r)| {
+                    matches!(
+                        r.kind,
+                        Kind::Write | Kind::TextureWrite | Kind::TextureWritePacked
+                    )
+                })
                 .all(|(name, _)| expected.iter().any(|(active, _)| active == name)),
             "DXIL user shader output missing",
         )?;
@@ -115,9 +120,10 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
         let (prefix, kind) = match resource.kind {
             Kind::Uniform => ("cb", ["cbuffer", "NA", "NA"]),
             Kind::Read => ("t", ["texture", "byte", "r/o"]),
+            Kind::Acceleration => ("t", ["texture", "i32", "ras"]),
             Kind::Write => ("u", ["UAV", "byte", "r/w"]),
             Kind::Texture | Kind::TextureTable => ("t", ["texture", "f32", "2d"]),
-            Kind::TextureWrite => ("u", ["UAV", "f32", "2d"]),
+            Kind::TextureWrite | Kind::TextureWritePacked => ("u", ["UAV", "f32", "2d"]),
             Kind::TextureArray => ("t", ["texture", "f32", "2darray"]),
             Kind::Sampler => ("s", ["sampler", "NA", "NA"]),
         };

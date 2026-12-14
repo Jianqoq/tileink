@@ -1,6 +1,6 @@
 //! Buffer compute layouts and lazily cached native SPIR-V pipelines.
 use super::super::{Result, pipeline_cache};
-mod cache;
+pub(super) mod cache;
 use crate::native::shaders::BindingKind;
 use ash::vk;
 use std::{collections::BTreeMap, ffi::CString};
@@ -18,6 +18,7 @@ pub struct Pipeline {
 pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
     match kind {
         BindingKind::Sampler => vk::DescriptorType::SAMPLER,
+        BindingKind::Acceleration => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         BindingKind::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
         BindingKind::Texture | BindingKind::TextureArray | BindingKind::TextureTable => {
             vk::DescriptorType::SAMPLED_IMAGE
@@ -103,7 +104,21 @@ pub fn ensure(
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(shader)
             .name(&name);
-        let cached = cache::create(device, properties, key, stage, result.layout);
+        let cached = cache::create(
+            device,
+            properties,
+            key,
+            b"native-compute-buffer-table-v1",
+            |cache| {
+                device.create_compute_pipelines(
+                    cache,
+                    &[vk::ComputePipelineCreateInfo::default()
+                        .stage(stage)
+                        .layout(result.layout)],
+                    None,
+                )
+            },
+        );
         device.destroy_shader_module(shader, None);
         result.pipeline = cached?.0;
         pipelines.insert(pass.key().to_owned(), result);

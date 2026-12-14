@@ -55,6 +55,10 @@ fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> 
     for value in [0.5, -0.25, 1.] {
         pose.weights[0] = value;
         let submission = d.evaluate(&pose, &stream)?;
+        let mut vertices = [v; 257];
+        let mut attrs = [pbr::Attributes::default(); 257];
+        assert!(stream.snapshot(&mut vertices[..255], &mut attrs).is_err());
+        stream.snapshot(&mut vertices, &mut attrs)?;
         let mut read = ComputeBatch::new();
         let id = read
             .import_texture(&stream.image)
@@ -69,10 +73,14 @@ fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> 
                 &data[0][at..at + 12],
             ));
             assert!(reference.abs_diff_eq(p, 1e-5), "{reference:?} vs {p:?}");
+            assert_eq!(vertices[i].position, p.to_array());
+            assert_eq!(vertices[i].uv, v.uv);
+            assert_eq!(attrs[i].color, [1.; 4]);
             let n = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(
                 &data[0][at + 16..at + 28],
             ));
             assert!(Vec3::new(-0.75, 0.25, 0.).normalize().abs_diff_eq(n, 1e-5));
+            assert_eq!(vertices[i].normal, n.to_array());
         }
     }
     ctx.check_validation()
@@ -244,5 +252,41 @@ fn renderer_releases_pbr_attachments_before_its_last_device_owner() -> Result<()
     ctx.check_validation()?;
     drop((atlas, dst, env, ctx));
     drop(renderer);
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn material_warmup_is_nonblocking_shared_and_joins_before_teardown() -> Result<(), NativeError> {
+    let ctx = context()?;
+    let key = pbr::MaterialPipeline::default();
+    assert!(!key.prepare(&ctx)?);
+    let other = ctx.clone();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !key.prepare(&other)? {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(key.prepare(&ctx)?);
+    assert_eq!(ctx.pipelines.len(), 1);
+    let hdr = pbr::MaterialPipeline { hdr: true, ..key };
+    assert!(!hdr.prepare(&ctx)?);
+    let spec = graphics::SurfaceKey {
+        size: [32, 32],
+        blend: false,
+        hdr: true,
+        samples: 1,
+        program: graphics::Program::Surface,
+    };
+    let _surface = ctx
+        .adapter
+        .graphics_surface(spec, &ctx.pipelines)
+        .map_err(NativeError::Recording)?;
+    assert!(hdr.prepare(&ctx)?);
+    assert_eq!(ctx.pipelines.len(), 2);
+    ctx.check_validation()?;
+    let retiring = context()?;
+    assert!(!key.prepare(&retiring)?);
+    drop(retiring);
     Ok(())
 }

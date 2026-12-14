@@ -8,6 +8,7 @@ pub(super) mod graphics;
 mod lifecycle_tests;
 mod memory;
 mod pipeline;
+pub(super) mod ray;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]

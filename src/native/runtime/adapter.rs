@@ -135,6 +135,18 @@ impl Adapter {
             Device::Metal(d) => d.supports_samples(samples),
         }
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn graphics_compiler(
+        &self,
+    ) -> impl Fn(super::graphics::SurfaceKey) -> Result<super::graphics::Pipeline> + Send + use<>
+    {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.graphics_compiler(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.graphics_compiler(),
+        }
+    }
     pub(crate) fn graphics_surface(
         &self,
         key: super::graphics::SurfaceKey,
@@ -162,12 +174,19 @@ impl Adapter {
     }
 
     #[cfg(feature = "vulkan")]
-    pub fn from_vulkan(
+    pub(in crate::native) fn from_vulkan(
         descriptor: crate::native::interop::vulkan::ContextDescriptor,
+        lighting: super::vulkan::device::Lighting,
     ) -> Result<Self> {
         Ok(Self(Rc::new(RefCell::new(Device::Vulkan(Box::new(
-            super::vulkan::Vulkan::from_imported(descriptor)?,
+            super::vulkan::Vulkan::from_imported(descriptor, lighting)?,
         ))))))
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(in crate::native) fn ngx_extensions(&self) -> bool {
+        let Device::Vulkan(device) = &*self.0.borrow();
+        device.lighting.ngx
     }
 
     #[cfg(feature = "dx12")]
@@ -189,6 +208,60 @@ impl Adapter {
             #[cfg(feature = "vulkan")]
             Device::Vulkan(device) => device.allocate_buffer(size),
         }
+    }
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Metal has no native reconstruction bridge"
+    )]
+    pub(in crate::native) fn reconstruction_device(&self) -> Option<super::reconstruction::Device> {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => Some(d.reconstruction_device()),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => Some(d.reconstruction_device()),
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => None,
+        }
+    }
+    pub(in crate::native) fn ray_queries(&self) -> bool {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.ray_queries(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.ray_queries(),
+            #[cfg(feature = "metal")]
+            Device::Metal(d) => d.ray_queries(),
+        }
+    }
+    pub(in crate::native) fn acceleration(
+        &self,
+        data: &super::ray::Build,
+    ) -> Result<super::ray::Acceleration> {
+        if !self.ray_queries()
+            || data.instances.is_empty()
+            || data.instances.len() > 0x100_0000
+            || data.meshes.iter().any(|r| {
+                r.is_empty() || !r.len().is_multiple_of(3) || r.end as usize > data.vertices.len()
+            })
+            || data.instances.iter().any(|p| {
+                p.mesh >= data.meshes.len() || p.transform.iter().flatten().any(|x| !x.is_finite())
+            })
+        {
+            return Err("unsupported device or invalid ray geometry".into());
+        }
+        let native = match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.acceleration(data)?,
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.acceleration(data)?,
+            #[cfg(feature = "metal")]
+            Device::Metal(d) => d.acceleration(data)?,
+        };
+        Ok(super::ray::Acceleration {
+            native: Rc::new(native),
+            built: Rc::default(),
+            adapter: self.clone(),
+        })
     }
     #[cfg(feature = "vulkan")]
     pub fn import_vulkan_texture(
@@ -265,6 +338,13 @@ impl Adapter {
         batch: &super::compute::ComputeBatch,
     ) -> std::result::Result<Receipt, SubmitError> {
         for resource in batch.resources() {
+            if let super::compute::Resource::Acceleration(map) = resource
+                && !self.same_device(&map.adapter)
+            {
+                return Err(SubmitError::Rejected(
+                    "foreign acceleration structure".into(),
+                ));
+            }
             if let super::compute::Resource::PersistentBuffer(upload) = resource
                 && !self.same_device(&upload.buffer.adapter)
             {

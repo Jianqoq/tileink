@@ -62,10 +62,6 @@ pub fn ensure(
     );
     Ok(())
 }
-#[allow(
-    clippy::expect_used,
-    reason = "Successful cache lookup or compilation installs the pipeline before returning"
-)]
 fn create(
     device: &ID3D12Device,
     identity: &[u8],
@@ -89,6 +85,7 @@ fn create(
                         BindingKind::Sampler => D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
                         BindingKind::Uniform => D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
                         BindingKind::Read
+                        | BindingKind::Acceleration
                         | BindingKind::Texture
                         | BindingKind::TextureArray
                         | BindingKind::TextureTable => D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -161,8 +158,7 @@ fn create(
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let signature: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
-        let pipeline = std::cell::RefCell::new(None);
-        let build = |data: &[u8]| -> windows::core::Result<(ID3D12PipelineState, Vec<u8>)> {
+        let build = |data: &[u8]| {
             let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: ManuallyDrop::new(Some(signature.clone())),
                 CS: D3D12_SHADER_BYTECODE {
@@ -181,52 +177,68 @@ fn create(
             };
             let result = device.CreateComputePipelineState::<ID3D12PipelineState>(&raw const desc);
             ManuallyDrop::drop(&mut desc.pRootSignature);
-            let state = result?;
-            let blob = state.GetCachedBlob()?;
-            Ok((
-                state,
-                std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
-                    .to_vec(),
-            ))
+            result
         };
-        super::super::pipeline_cache::load_or_create_for_layout(
-            identity,
-            shader_key,
-            if samplers.is_some() {
-                b"native-compute-sampler-table-v1"
-            } else {
-                b"native-compute-buffer-table-v1"
-            },
-            |bytes| {
-                let start = messages.count();
-                match build(bytes) {
-                    Ok((state, _)) => {
-                        *pipeline.borrow_mut() = Some(state);
-                        Ok(true)
-                    }
-                    Err(e) if cache_retryable(e.code()) => {
-                        messages
-                            .record_cache_rejection(start)
-                            .map_err(|e| std::io::Error::other(e.to_string()))?;
-                        Ok(false)
-                    }
-                    Err(e) => Err(std::io::Error::other(e)),
-                }
-            },
-            || {
-                let (state, bytes) = build(&[]).map_err(std::io::Error::other)?;
-                *pipeline.borrow_mut() = Some(state);
-                Ok(bytes)
-            },
-        )?;
+        let layout: &[u8] = if samplers.is_some() {
+            b"native-compute-sampler-table-v1"
+        } else {
+            b"native-compute-buffer-table-v1"
+        };
+        let state = cached(identity, messages, shader_key, layout, build)?;
         Ok(Pipeline {
             signature,
-            state: pipeline
-                .into_inner()
-                .expect("Successful cache lookup or compilation installs the pipeline"),
+            state,
             resources,
             samplers,
             grid,
         })
     }
+}
+
+/// Both pipeline kinds share driver identity, integrity checks, cache rejection
+/// diagnostics and retry policy. Never classify a lost device as a cache miss.
+pub(super) fn cached(
+    identity: &[u8],
+    messages: &Validation,
+    shader_key: &str,
+    layout: &[u8],
+    build: impl Fn(&[u8]) -> windows::core::Result<ID3D12PipelineState>,
+) -> Result<ID3D12PipelineState> {
+    let pipeline = std::cell::RefCell::new(None);
+    super::super::pipeline_cache::load_or_create_for_layout(
+        identity,
+        shader_key,
+        layout,
+        |bytes| {
+            let start = messages.count();
+            match build(bytes) {
+                Ok(state) => {
+                    *pipeline.borrow_mut() = Some(state);
+                    Ok(true)
+                }
+                Err(e) if cache_retryable(e.code()) => {
+                    messages
+                        .record_cache_rejection(start)
+                        .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    Ok(false)
+                }
+                Err(e) => Err(std::io::Error::other(e)),
+            }
+        },
+        || {
+            let state = build(&[]).map_err(std::io::Error::other)?;
+            // SAFETY: The compiled state owns its blob through this copy.
+            let bytes = unsafe {
+                let blob = state.GetCachedBlob().map_err(std::io::Error::other)?;
+                std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
+                    .to_vec()
+            };
+            *pipeline.borrow_mut() = Some(state);
+            Ok(bytes)
+        },
+    )?;
+
+    pipeline
+        .into_inner()
+        .ok_or_else(|| "missing cached pipeline".into())
 }

@@ -34,7 +34,7 @@ pub(super) fn descriptors(
     limits: &ash::vk::PhysicalDeviceLimits,
 ) -> Result<()> {
     use crate::native::shaders::BindingKind;
-    let mut counts = [0u64; 5];
+    let mut counts = [0u64; 6];
     for binding in bindings {
         let index = match binding.kind {
             BindingKind::Uniform => 0,
@@ -42,6 +42,7 @@ pub(super) fn descriptors(
             BindingKind::Texture | BindingKind::TextureArray | BindingKind::TextureTable => 2,
             BindingKind::TextureWrite | BindingKind::TextureReadWrite => 3,
             BindingKind::Sampler => 4,
+            BindingKind::Acceleration => 5,
         };
         counts[index] += u64::from(binding.count);
     }
@@ -61,12 +62,14 @@ pub(super) fn descriptors(
         limits
             .max_per_stage_descriptor_samplers
             .min(limits.max_descriptor_set_samplers),
+        // The ray pipeline binds one TLAS. Device selection checks query support.
+        1,
     ];
     if counts
         .into_iter()
         .zip(maxima)
         .any(|(count, maximum)| count > u64::from(maximum))
-        || counts[..4].iter().sum::<u64>() > u64::from(limits.max_per_stage_resources)
+        || counts[..4].iter().sum::<u64>() + counts[5] > u64::from(limits.max_per_stage_resources)
     {
         return Err("native Vulkan descriptors exceed physical device limits".into());
     }

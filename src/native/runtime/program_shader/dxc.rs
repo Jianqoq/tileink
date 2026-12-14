@@ -36,6 +36,26 @@ pub(crate) struct Compiled {
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,
 }
+// Compiler features and reflection must agree on the declared interface,
+// including on hosts without a native DX12 or Vulkan binding layout.
+pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> {
+    let mut flags = compiler::Dxc::flags(target, &source.entry)?;
+    if source
+        .interface_bindings
+        .iter()
+        .any(|b| b.kind == crate::ShaderBindingKind::Acceleration)
+    {
+        flags[1] = "cs_6_5".into();
+        if target == "spirv" {
+            flags.push("-fspv-extension=SPV_KHR_ray_query".into());
+        }
+    }
+    if target == "dxil" {
+        flags.push("-Gis".into());
+    }
+    Ok(flags)
+}
+
 pub(crate) fn compile(source: &NativeSource, target: &str) -> Result<Compiled> {
     let text = source.text(false)?;
     let entry = source.entry.as_ref();
@@ -51,10 +71,7 @@ pub(crate) fn compile(source: &NativeSource, target: &str) -> Result<Compiled> {
     );
     let explicit = env::var_os("TILEINK_NATIVE_DXC_PATH").map(PathBuf::from);
     let compiler = compiler::Dxc::discover(&toolchain::resolve(explicit, &roots)?)?;
-    let mut flags = compiler::Dxc::flags(target, entry)?;
-    if target == "dxil" {
-        flags.push("-Gis".into());
-    }
+    let flags = flags(source, target)?;
     let recipe = serde_json::to_vec(
         &serde_json::json!({"compiler":compiler.identity,"flags":flags,"target":target,"entry":entry}),
     )?;
@@ -157,8 +174,13 @@ pub(crate) fn interface(source: &NativeSource) -> abi::Interface {
                 K::TextureArray => (Kind::TextureArray, 4),
                 K::TextureTable(_) => (Kind::TextureTable, 4),
                 K::ReadBuffer => (Kind::Read, 4),
+                K::Acceleration => (Kind::Acceleration, 0),
                 K::ReadWriteBuffer => (Kind::Write, 4),
                 K::Texture => (Kind::Texture, 4),
+                K::WriteTexture(crate::ShaderTextureFormat::Rgb10a2Unorm)
+                | K::ReadWriteTexture(crate::ShaderTextureFormat::Rgb10a2Unorm) => {
+                    (Kind::TextureWritePacked, 4)
+                }
                 K::WriteTexture(f) | K::ReadWriteTexture(f) => {
                     (Kind::TextureWrite, f.bytes_per_pixel() as u32)
                 }

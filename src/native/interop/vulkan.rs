@@ -30,9 +30,139 @@ impl NativeContext {
     /// # Errors
     /// Returns an error for incompatible queue capabilities, invalid feature declarations, unavailable validation, or failed native initialization.
     pub unsafe fn from_vulkan(descriptor: ContextDescriptor) -> Result<Self, NativeError> {
-        let adapter = crate::native::runtime::adapter::Adapter::from_vulkan(descriptor)
+        Self::import_vulkan(
+            descriptor,
+            crate::native::runtime::vulkan::device::Lighting::default(),
+        )
+    }
+
+    fn import_vulkan(
+        descriptor: ContextDescriptor,
+        lighting: crate::native::runtime::vulkan::device::Lighting,
+    ) -> Result<Self, NativeError> {
+        let adapter = crate::native::runtime::adapter::Adapter::from_vulkan(descriptor, lighting)
             .map_err(NativeError::Initialization)?;
         Ok(Self::from_adapter(NativeBackend::Vulkan, adapter))
+    }
+}
+
+/// Device features selected at creation. Ordinary imported devices have no
+/// such proof and use the portable ray traversal path.
+pub struct PresentationFeatures {
+    device: ash::vk::Device,
+    tables: bool,
+    lighting: crate::native::runtime::vulkan::device::Lighting,
+}
+
+/// Device creation contract for a window. Queue count and swapchain maintenance
+/// are requirements. Lighting requests are negotiated against driver support.
+#[derive(Clone, Copy, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Each flag requests an independently negotiated Vulkan device capability"
+)]
+pub struct PresentationOptions {
+    /// One queue, or two queues in the same family for separate presentation.
+    pub queue_count: u32,
+    /// Require `EXT_swapchain_maintenance1` for explicit presentation retirement.
+    pub swapchain_maintenance: bool,
+    pub ray_queries: bool,
+    pub denoising: bool,
+    pub ray_reconstruction: bool,
+}
+
+impl Default for PresentationOptions {
+    fn default() -> Self {
+        Self {
+            queue_count: 1,
+            swapchain_maintenance: false,
+            ray_queries: false,
+            denoising: false,
+            ray_reconstruction: false,
+        }
+    }
+}
+
+impl PresentationOptions {
+    pub(in crate::native) const fn priorities(self, available: u32) -> Option<&'static [f32]> {
+        match self.queue_count {
+            1 if available >= 1 => Some(&[1.0]),
+            2 if available >= 2 => Some(&[1.0, 1.0]),
+            _ => None,
+        }
+    }
+
+    pub(in crate::native) const fn requested(
+        self,
+    ) -> crate::native::runtime::vulkan::device::Lighting {
+        // The reconstruction path also uses ray queries and the storage /
+        // synchronization features used by the standalone denoiser.
+        crate::native::runtime::vulkan::device::Lighting {
+            queries: self.ray_queries || self.ray_reconstruction,
+            nrd: self.denoising || self.ray_reconstruction,
+            ngx: self.ray_reconstruction,
+        }
+    }
+}
+
+/// Create a swapchain device. The caller owns and must destroy the returned device.
+///
+/// # Safety
+/// The physical device must belong to this instance, `api` must be the instance
+/// version and the queue family must support graphics, compute and presentation.
+/// The instance must have enabled `KHR_surface` and its platform extension.
+/// Maintenance requires `EXT_surface_maintenance1` on the instance.
+///
+/// # Errors
+/// Returns the Vulkan creation error if the device cannot be initialized.
+pub unsafe fn create_presentation_device(
+    instance: &ash::Instance,
+    physical: ash::vk::PhysicalDevice,
+    family: u32,
+    api: u32,
+    options: PresentationOptions,
+) -> Result<(ash::Device, PresentationFeatures), NativeError> {
+    // SAFETY: The caller provides the instance, physical device and queue contract.
+    let (device, tables, lighting) = unsafe {
+        crate::native::runtime::vulkan::device::create(
+            instance,
+            physical,
+            family,
+            api,
+            Some(options),
+        )
+    }
+    .map_err(NativeError::Initialization)?;
+    let features = PresentationFeatures {
+        device: device.handle(),
+        tables,
+        lighting,
+    };
+    Ok((device, features))
+}
+
+impl PresentationFeatures {
+    /// Import the device associated with this negotiation. The actual descriptor
+    /// indexing and semaphore flags replace the values in `descriptor`.
+    ///
+    /// # Safety
+    /// The `NativeContext::from_vulkan` lifetime and synchronization contract
+    /// applies. Supply the original, still-live device returned with this token.
+    ///
+    /// # Errors
+    /// Fails on device mismatch or invalid context configuration.
+    pub unsafe fn import(
+        self,
+        mut descriptor: ContextDescriptor,
+    ) -> Result<NativeContext, NativeError> {
+        if descriptor.device.handle() != self.device {
+            return Err(NativeError::Initialization(
+                "Vulkan presentation device mismatch".into(),
+            ));
+        }
+        descriptor.texture_tables = self.tables;
+        descriptor.timeline_semaphores = false;
+        NativeContext::import_vulkan(descriptor, self.lighting)
     }
 }
 

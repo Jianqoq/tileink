@@ -83,6 +83,14 @@ impl Metal {
                             .replace(
                                 "/* SURFACE */",
                                 include_str!("../../../shaders/surface.hlsli"),
+                            )
+                            .replace(
+                                "/* CAMERA DEPTH */",
+                                include_str!("../../../shaders/camera_depth.hlsli"),
+                            )
+                            .replace(
+                                "/* SHADOWS */",
+                                include_str!("../../../shaders/surface_shadow.hlsli"),
                             ),
                     )
                 } else {

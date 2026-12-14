@@ -1,5 +1,8 @@
 use super::Result;
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 use windows::{
     Win32::{
         Foundation::{
@@ -13,14 +16,14 @@ use windows::{
 #[derive(Clone)]
 pub struct Validation {
     pub queue: Option<ID3D12InfoQueue>,
-    rejected_cache_messages: RefCell<BTreeSet<u64>>,
+    rejected_cache_messages: Arc<Mutex<BTreeSet<u64>>>,
 }
 
 impl Validation {
-    pub const fn new(queue: Option<ID3D12InfoQueue>) -> Self {
+    pub fn new(queue: Option<ID3D12InfoQueue>) -> Self {
         Self {
             queue,
-            rejected_cache_messages: RefCell::new(BTreeSet::new()),
+            rejected_cache_messages: Arc::default(),
         }
     }
 
@@ -44,7 +47,10 @@ impl Validation {
                     // Keep the original queue intact and exempt only known cache
                     // diagnostics from this failed creation attempt. All unrelated
                     // errors, including earlier errors, still fail validation.
-                    self.rejected_cache_messages.borrow_mut().insert(index);
+                    self.rejected_cache_messages
+                        .lock()
+                        .map_err(|_| "validation log poisoned")?
+                        .insert(index);
                     eprintln!("native DX12 rejected pipeline cache: {description}");
                 }
             }
@@ -103,7 +109,11 @@ pub fn assert_valid(validation: &Validation) -> Result<()> {
         for index in 0..queue.GetNumStoredMessages() {
             let (_, severity, description) = message(queue, index)?;
             if severity.0 <= D3D12_MESSAGE_SEVERITY_WARNING.0
-                && !validation.rejected_cache_messages.borrow().contains(&index)
+                && !validation
+                    .rejected_cache_messages
+                    .lock()
+                    .map_err(|_| "validation log poisoned")?
+                    .contains(&index)
             {
                 return Err(format!("DX12 validation: {description}").into());
             }

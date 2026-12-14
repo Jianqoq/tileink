@@ -57,16 +57,16 @@ float3 environment(SAMPLE_IMAGE sky, float3 d) {
     return BLEND(BLEND(a,b,f.x),BLEND(c,e,f.x),f.y);
 }
 
-float visibility_region(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl, int2 origin) {
+float visibility_region(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl, int2 origin, float footprint) {
     float bias = frame.direction_bias.w;
     if (bias<0.0f) return 1.0f;
     float3 q=TRANSFORM(frame.shadow,float4(world,1)).xyz;
     if (any(abs(q.xy)>1.0f) || q.z<0.0f || q.z>1.0f) return 1.0f;
     int2 size=int2(frame.extent.xy);
     int2 center=int2((q.xy*float2(0.5f,-0.5f)+0.5f)*float2(size));
-    float receiver=q.z-bias;
+    float receiver=q.z-bias*footprint;
     // Bound the receiver-plane depth change across the 3x3 PCF footprint.
-    receiver -= 1.5f * sqrt(saturate(1.0f-nl*nl)) / (max(nl,0.1f)*float(min(size.x,size.y)));
+    receiver -= footprint * 1.5f * sqrt(saturate(1.0f-nl*nl)) / (max(nl,0.1f)*float(min(size.x,size.y)));
     float lit=0.0f;
     for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
         int2 p=center+int2(x,y);
@@ -78,7 +78,7 @@ float visibility_region(SAMPLE_IMAGE depth, LightingParams frame, float3 world, 
 }
 
 float visibility(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl) {
-    return visibility_region(depth,frame,world,nl,int2(0,0));
+    return visibility_region(depth,frame,world,nl,int2(0,0),1.0f);
 }
 
 float3 fresnel(float3 f0,float vh) {

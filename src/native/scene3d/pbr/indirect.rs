@@ -116,6 +116,7 @@ impl Cache {
                 if !n.is_multiple_of(WINDOW)
                     && let Some(s) = segments.last_mut()
                     && std::ptr::eq(s.mesh, mesh)
+                    && draws[s.source].atlas == d.atlas
                     && same(draws[s.source].stream, d.stream)
                     && same(draws[s.source].previous, d.previous)
                 {
@@ -192,7 +193,7 @@ impl Plan<'_> {
         pass: &mut graphics::Pass,
         f: &Frame<'_>,
         stage: Stage,
-        texture: ResourceId,
+        textures: &[ResourceId],
         z: ResourceId,
     ) -> Result {
         let device = self
@@ -227,7 +228,7 @@ impl Plan<'_> {
             pass.draws.push(graphics::Draw {
                 geometry: Rc::clone(&s.mesh.geometry),
                 count: s.mesh.count,
-                texture,
+                texture: textures[d.atlas],
                 stream,
                 prior,
                 constants: [[0.; 4]; 8],
@@ -244,6 +245,8 @@ impl Plan<'_> {
             Stage::Object => 6.,
             Stage::Warp => 7.,
             Stage::Normals => 8.,
+            Stage::DiffuseAlbedo => 9.,
+            Stage::SpecularAlbedo => 10.,
             _ => return Err("unexpected ordered surface in visibility plan".into()),
         };
         let mut uniforms = f.camera.to_cols_array_2d().to_vec();

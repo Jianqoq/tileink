@@ -134,6 +134,147 @@ fn smaa_diagonal_coverage_handles_both_slopes_and_clean_interiors() -> Result<()
     Ok(())
 }
 #[test]
+fn spatial_supersampling_preserves_fractional_alpha_and_releases_the_large_surface() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let radius = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
+    let materials = [Material {
+        workflow: Workflow::Unlit,
+        color: [1.; 4],
+        ..Default::default()
+    }];
+    let draws = [pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::from_scale(Vec3::new(0.24 / radius, 1., 1.)),
+        material: 0,
+    }];
+    for (mode, expected) in [
+        (Supersampling::Four, 128),
+        (Supersampling::Two, 0),
+        (Supersampling::Off, 255),
+    ] {
+        r.renderer.set_supersampling(mode);
+        let actual = rgba(&r.render(&materials, &draws, 0.)?, 32);
+        assert!(
+            actual.iter().all(|x| x.abs_diff(expected) <= 1),
+            "{mode:?}: {actual:?}"
+        );
+    }
+    assert_eq!(Supersampling::Four.extent([u32::MAX, 1], 16384), None);
+    assert_eq!(Supersampling::Two.extent([64, 16], 128), Some([128, 32]));
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn thin_filter_distinguishes_a_moving_wire_from_an_uncovered_background() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let mat = [Material {
+        workflow: Workflow::Unlit,
+        color: [1.; 4],
+        ..Material::default()
+    }];
+    let radius = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    let mut errors = [0f32; 2];
+    for (k, enabled) in [false, true].into_iter().enumerate() {
+        r.renderer.set_thin_geometry(enabled);
+        r.renderer.reset_history();
+        for frame in 0..36 {
+            let x = (frame as f32 - 18.) * 0.26;
+            let draw = pbr::Instance {
+                motion_id: 3,
+                material: 0,
+                geometry: &chain,
+                model: Mat4::from_translation(Vec3::X * (x / radius))
+                    * Mat4::from_scale(Vec3::new(0.21 / radius, 1., 1.)),
+            };
+            let pixels = r.render(&mat, &[draw], 0.)?;
+            if frame < 4 {
+                continue;
+            }
+            for col in 24..41 {
+                let delta = (col as f32 - 32. - x).abs();
+                let expected = (0.71 - delta).clamp(0., 0.42);
+                let measured = f32::from(rgba(&pixels, col)[3]) / 255.;
+                errors[k] += (measured - expected).powi(2);
+                if delta > 2. {
+                    assert_eq!(measured, 0.);
+                }
+            }
+        }
+    }
+    assert!(
+        errors[1] < errors[0],
+        "unfiltered / filtered error {errors:?}"
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn stationary_subpixel_wires_survive_missed_samples_over_empty_and_opaque_pixels() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let mat = |color| Material {
+        workflow: Workflow::Unlit,
+        color,
+        ..Default::default()
+    };
+    let materials = [mat([1., 1., 1., 1.]), mat([0., 0., 0., 1.])];
+    let radius = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
+    let wire = |x| pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::X * x)
+            * Mat4::from_scale(Vec3::new(0.1875 / radius, 1., 1.)),
+        material: 0,
+    };
+    let wall = || pbr::Instance {
+        motion_id: 2,
+        geometry: &chain,
+        model: Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(2.)),
+        material: 1,
+    };
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    for background in [false, true] {
+        r.renderer.reset_history();
+        let mut converged = None;
+        for i in 0..32 {
+            let mut draws = vec![wire(0.)];
+            if background {
+                draws.push(wall());
+            }
+            let pixels = r.render(&materials, &draws, 0.)?;
+            if i >= 15 {
+                let coverage = rgba(&pixels, 32)[0];
+                assert_eq!(
+                    coverage,
+                    *converged.get_or_insert(coverage),
+                    "repeating the static jitter cycle changed the wire"
+                );
+                assert!(
+                    (58..=133).contains(&coverage),
+                    "background {background}, sample {i}, coverage {coverage}"
+                );
+            }
+        }
+        let mut moved = vec![wire(0.8)];
+        if background {
+            moved.push(wall());
+        }
+        assert_eq!(rgba(&r.render(&materials, &moved, 0.)?, 32)[0], 0);
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn subpixel_motion_accumulates_silhouette_coverage_instead_of_flickering() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
@@ -170,6 +311,237 @@ fn subpixel_motion_accumulates_silhouette_coverage_instead_of_flickering() -> Re
         filtered < binary,
         "filtered edge error {filtered}, unfiltered {binary}"
     );
+    Ok(())
+}
+// A rigid slanted edge translating over another object has the same
+// displacement on every scanline. Even when history is rejected, the sample
+// pattern should not make it jump forward and back by a fraction of a pixel.
+#[test]
+fn taa_tracks_a_sloped_silhouette_in_front_of_an_opaque_background() -> Result<()> {
+    check_edge_motion(0.49, 0.375, 0.2)
+}
+
+// Distant straight edges can move less than the distance between adjacent
+// jitter samples. Changing coverage must not reset their history each frame.
+#[test]
+fn taa_stabilizes_nearly_vertical_silhouettes_at_different_speeds() -> Result<()> {
+    check_edge_motion(0.027, -0.0625, 0.09)?;
+    check_edge_motion(0.027, -0.625, 0.2)
+}
+
+fn check_edge_motion(angle: f32, speed: f32, limit: f32) -> Result<()> {
+    let mut r = Rig::new()?;
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    let mesh = r.quad()?;
+    let geometry = LodChain::new(&mesh);
+    let materials = [1., 0.].map(|v| Material {
+        workflow: Workflow::Unlit,
+        color: [v, v, v, 1.],
+        ..Default::default()
+    });
+    let pixels_per_unit = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
+    let mut previous = [0.; 16];
+    let mut error = 0.;
+    let mut samples = 0;
+    for i in 0..40 {
+        let foreground = pbr::Instance {
+            motion_id: 1,
+            geometry: &geometry,
+            model: Mat4::from_translation(Vec3::X * ((i as f32 - 24.) * speed / pixels_per_unit))
+                * Mat4::from_rotation_z(angle),
+            material: 0,
+        };
+        let wall = pbr::Instance {
+            motion_id: 2,
+            geometry: &geometry,
+            model: Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(3.)),
+            material: 1,
+        };
+        let image = r.render(&materials, &[foreground, wall], 0.)?;
+        for (row, last) in previous.iter_mut().enumerate() {
+            let line = &image[(24 + row) * SIZE as usize..][..SIZE as usize];
+            let white = f32::from(line[32].to_le_bytes()[0]);
+            assert!(white > 0.);
+            let area = line[32..]
+                .iter()
+                .map(|v| f32::from(v.to_le_bytes()[0]) / white)
+                .sum::<f32>();
+            if i >= 8 {
+                error += (area - *last - speed).abs();
+                samples += 1;
+            }
+            *last = area;
+        }
+    }
+    let deviation = error / samples as f32;
+    assert!(
+        deviation < limit,
+        "edge displacement error {deviation} px/frame"
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn moving_sun_updates_the_background_and_diffuse_ibl_without_stale_views() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let mut render = |light: Vec3, background: bool| -> Result<Vec<u32>> {
+        let materials = [Material {
+            metallic: 0.,
+            ..Default::default()
+        }];
+        let instances = [pbr::Instance {
+            motion_id: 1,
+            geometry: &chain,
+            model: Mat4::from_scale(Vec3::splat(0.4)),
+            material: 0,
+        }];
+        let scene = pbr::Scene {
+            atlas: &r.atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let primary = Lighting::new(&r.sky);
+        let sky = pbr::Illumination {
+            atmosphere: Some(pbr::Atmosphere::default()),
+            background,
+            ..primary.into()
+        };
+        scene
+            .render(
+                &mut r.renderer,
+                &r.target,
+                [SIZE; 2],
+                View {
+                    light,
+                    ..Default::default()
+                },
+                sky,
+            )?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let sun = Vec3::new(-0.2, 0.2, -1.);
+    let a = render(sun, true)?;
+    let b = render(Vec3::new(0.2, 0.95, -1.), true)?;
+    assert_eq!(a[0] >> 24, 255);
+    assert_ne!(a[0], b[0]);
+    // Both lights are behind the receiver. This change must come from IBL.
+    assert_ne!(a[a.len() / 2], b[b.len() / 2]);
+    assert_eq!(render(sun, true)?, a);
+    assert_eq!(render(sun, false)?[0], 0);
+    r.ctx.check_validation()?;
+    Ok(())
+}
+#[test]
+fn planar_water_reflects_above_water_geometry_only_and_turns_off_cleanly() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let geometry = LodChain::new(&mesh);
+    let material = Material {
+        workflow: Workflow::Unlit,
+        color: [1., 0., 0., 1.],
+        ..Default::default()
+    };
+    let mut render = |height, enabled| -> Result<Vec<u32>> {
+        r.renderer.set_planar_reflections(enabled);
+        let scene = pbr::Scene {
+            atlas: &r.atlas,
+            materials: std::slice::from_ref(&material),
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                geometry: &geometry,
+                model: Mat4::from_translation(Vec3::new(0., height, -5.))
+                    * Mat4::from_scale(Vec3::splat(0.48)),
+                material: 0,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let rig = pbr::Illumination {
+            ocean: pbr::Ocean {
+                enabled: true,
+                wind_speed: 0.,
+                ..Default::default()
+            },
+            ..Lighting::new(&r.sky).into()
+        };
+        let view = View {
+            camera: Mat4::from_translation(Vec3::NEG_Y),
+            ..Default::default()
+        };
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let off = render(1., false)?;
+    let on = render(1., true)?;
+    let mid = (SIZE * SIZE / 2) as usize;
+    assert_eq!(off[..mid], on[..mid]);
+    let reflected = (SIZE * 55 + SIZE / 2) as usize;
+    assert!(on[reflected].to_le_bytes()[0] > off[reflected].to_le_bytes()[0]);
+    assert_eq!(off, render(1., false)?);
+    assert_eq!(render(-0.7, false)?, render(-0.7, true)?);
+    r.ctx.check_validation()?;
+    Ok(())
+}
+#[test]
+fn spectral_water_animates_below_the_horizon_and_seeks_back_exactly() -> Result<()> {
+    let mut r = Rig::new()?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[],
+        instances: &[],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut render = |time, wind_speed| -> Result<Vec<u32>> {
+        let primary = Lighting::new(&r.sky);
+        let rig = pbr::Illumination {
+            ocean: pbr::Ocean {
+                enabled: true,
+                time,
+                wind_speed,
+                ..Default::default()
+            },
+            ..primary.into()
+        };
+        let view = View {
+            camera: Mat4::from_translation(Vec3::NEG_Y * 3.),
+            ..Default::default()
+        };
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let mid = (SIZE * SIZE / 2) as usize;
+    let a = render(0., 9.)?;
+    let b = render(1., 9.)?;
+    assert_eq!(a[..mid], b[..mid]);
+    assert!(
+        a[mid..]
+            .iter()
+            .zip(&b[mid..])
+            .filter(|(x, y)| x != y)
+            .count()
+            > 100
+    );
+    assert_eq!(a, render(0., 9.)?);
+    assert_eq!(render(0., 0.)?, render(2., 0.)?);
+    assert!(render(1., f32::NAN).is_err());
+    r.ctx.check_validation()?;
     Ok(())
 }
 impl Rig {
@@ -452,6 +824,44 @@ fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_ene
 }
 
 #[test]
+fn hdr_depth_rejection_keeps_alpha_holes_and_is_order_independent() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    r.renderer.set_effects(pbr::Effects {
+        reflections: 0.5,
+        bloom: 0.05,
+        ..Default::default()
+    })?;
+    let draw = |index, z| pbr::Instance {
+        motion_id: index as u64 + 1,
+        geometry: &chain,
+        material: index,
+        model: Mat4::from_translation(Vec3::new(0., 0., z)),
+    };
+    let mat = |color| Material {
+        workflow: Workflow::Unlit,
+        color,
+        ..Default::default()
+    };
+    let mut materials = [mat([0., 1., 0., 1.]), mat([1., 0., 0., 1.])];
+    let front = r.render(&materials, &[draw(0, 0.)], 0.)?;
+    let back = r.render(&materials, &[draw(1, -0.5)], 0.)?;
+    assert_ne!(front, back);
+    for reversed in [true, false] {
+        let mut instances = [draw(1, -0.5), draw(0, 0.)];
+        if reversed {
+            instances.reverse();
+        }
+        materials[0].color[3] = 1.;
+        assert_eq!(front, r.render(&materials, &instances, 0.)?);
+        materials[0].color[3] = 0.;
+        materials[0].cutoff = Some(0.5);
+        assert_eq!(back, r.render(&materials, &instances, 0.)?);
+    }
+    Ok(())
+}
+#[test]
 fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
@@ -716,6 +1126,72 @@ fn custom_fragment_program_computes_both_checker_values_with_fanout() -> Result<
     Ok(())
 }
 #[test]
+fn occlusion_preserves_a_distant_plane_during_camera_translation() -> Result<()> {
+    let mut r = Rig::new()?;
+    let plane = r.quad()?;
+    let size = [384, 256];
+    let target = r.ctx.create_texture(size[0], size[1])?;
+    let geometry = LodChain::new(&plane);
+    let instances = [pbr::Instance {
+        motion_id: 1,
+        geometry: &geometry,
+        material: 0,
+        model: Mat4::from_translation(Vec3::new(9., 16., -35.))
+            * Mat4::from_rotation_y(0.36)
+            * Mat4::from_scale(Vec3::splat(40.)),
+    }];
+    let mut scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[Material::default()],
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    // On a tilted surface, neighboring texels have different camera Z but
+    // never occlude each other. Compare to the same pose under ambient light.
+    for z in [14., 14.052, 14.104] {
+        let view = View {
+            camera: Mat4::from_translation(Vec3::new(-9., -16., -z)),
+            near: 0.0005,
+            far: 300.,
+            ..View::default()
+        };
+        let mut draw = |gtao, contact| -> Result<_> {
+            scene.contact_radius = contact;
+            r.renderer.set_effects(pbr::Effects {
+                gtao,
+                ..Default::default()
+            })?;
+            let mut light = Lighting::new(&r.sky);
+            light.irradiance = Vec3::ZERO;
+            let frame = scene.render(&mut r.renderer, &target, size, view, light)?;
+            for work in frame.submissions {
+                work.wait()?;
+            }
+            Ok(target.readback()?.readback()?.pixels)
+        };
+        let baseline = draw(0., 0.)?;
+        assert!(baseline[128 * 384 + 192].to_le_bytes()[0] > 64);
+        for (gtao, contact) in [(0.45, 0.), (0., 0.65)] {
+            let result = draw(gtao, contact)?;
+            let peak = baseline
+                .iter()
+                .zip(result)
+                .map(|(a, b)| a.to_le_bytes()[0].abs_diff(b.to_le_bytes()[0]))
+                .max()
+                .unwrap();
+            assert!(
+                peak <= 2,
+                "false occlusion {peak} at eye Z={z}, GTAO={gtao}, contact={contact}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn horizon_occlusion_cannot_dim_an_emissive_receiver() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
@@ -747,5 +1223,497 @@ fn horizon_occlusion_cannot_dim_an_emissive_receiver() -> Result<()> {
         .max()
         .unwrap();
     assert!(difference <= 1, "GTAO modulated emission by {difference}");
+    Ok(())
+}
+
+#[test]
+fn independent_residents_keep_local_image_slots_and_shared_depth() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let upload = |pixel: [u8; 4]| -> Result<_> {
+        let (a, receipt) = pbr::Atlas::upload(&r.ctx, [([1, 1], pixel.as_slice())])?;
+        receipt.wait()?;
+        Ok(std::rc::Rc::new(a))
+    };
+    let red = upload([255, 0, 0, 255])?;
+    let blue = upload([0, 0, 255, 255])?;
+    assert!(
+        red.with_segments(vec![
+            (0..2, std::rc::Rc::clone(&blue)),
+            (1..3, std::rc::Rc::clone(&blue))
+        ])
+        .is_err()
+    );
+    r.atlas = red.with_segments(vec![(1..2, blue)])?;
+    let mut m = Material {
+        workflow: Workflow::Unlit,
+        ..Default::default()
+    };
+    m.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [AddressMode::Repeat; 2],
+        nearest: true,
+        minification: pbr::Minification::Nearest,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    });
+    let materials = [m.clone(), m];
+    let pair = |index| pbr::Instance {
+        motion_id: index as u64 + 1,
+        geometry: &chain,
+        model: Mat4::from_translation(if index == 1 {
+            Vec3::new(0.5, 0., 0.2)
+        } else {
+            Vec3::new(-0.5, 0., 0.)
+        }),
+        material: index,
+    };
+    let frame = r.render(&materials, &[pair(1), pair(0)], 0.)?;
+    assert_eq!(rgba(&frame, 32), [0, 0, 255, 255]);
+    assert_eq!(rgba(&frame, 17), [255, 0, 0, 255]);
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn curve_filter_conserves_projected_width_and_respects_opaque_depth() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let m = [Material {
+        color: [0., 0., 0., 1.],
+        workflow: Workflow::Unlit,
+        ..Default::default()
+    }];
+    let inst = [pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::IDENTITY,
+        material: 0,
+    }];
+    let before = r.render(&m, &inst, 0.)?;
+    let mut strand = curves::Strand {
+        start: Vec3::new(0., -1., -0.5),
+        end: Vec3::new(0., 1., -0.5),
+        diameter: 0.4 * 5. * std::f32::consts::FRAC_PI_6.tan() / SIZE as f32,
+        color: [1., 0., 0., 1.],
+    };
+    r.renderer.set_curves(&[strand], 1.)?;
+    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    strand.start.z = 0.5;
+    strand.end.z = 0.5;
+    for min in [0., 0.75, 1., 2.] {
+        r.renderer.set_curves(&[strand], min)?;
+        let image = r.render(&m, &inst, 0.)?;
+        let sum: u32 = (29..=35).map(|x| u32::from(rgba(&image, x)[0])).sum();
+        assert!(
+            sum.abs_diff(102) <= 2,
+            "projected 0.4 px, min {min}, got {sum}/255"
+        );
+        if min > 1. {
+            assert!(rgba(&image, 31)[0] > 0);
+        }
+    }
+    strand.start.z = 4.;
+    strand.end.z = 5.;
+    r.renderer.set_curves(&[strand], 1.)?;
+    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    strand.diameter = f32::NAN;
+    assert!(r.renderer.set_curves(&[strand], 1.).is_err());
+    assert!(r.renderer.set_curves(&[], -1.).is_err());
+    r.renderer.set_curves(&[], 0.)?;
+    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn gpu_particles_are_seekable_depth_tested_and_leave_no_surface_on_disable() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let m = [Material {
+        color: [0., 0., 0., 1.],
+        workflow: Workflow::Unlit,
+        ..Default::default()
+    }];
+    let inst = [pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::IDENTITY,
+        material: 0,
+    }];
+    let before = r.render(&m, &inst, 0.)?;
+    let mut e = particles::Emitter {
+        count: 1,
+        seconds: 0.,
+        radius: [0.21; 4],
+        opacity: [1.; 4],
+        spread: 0.,
+        gravity: 0.,
+        velocity: Vec3::X,
+        position: -Vec3::Z * 0.4,
+        trail: 0.,
+        ..Default::default()
+    };
+    r.renderer.set_emitters(&[e])?;
+    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    e.position.z = 0.4;
+    r.renderer.set_emitters(&[e])?;
+    let front = r.render(&m, &inst, 0.)?;
+    assert!(rgba(&front, 32)[0] > 180);
+    assert_eq!(front, r.render(&m, &inst, 0.)?);
+    e.seconds = 0.5;
+    r.renderer.set_emitters(&[e])?;
+    let later = r.render(&m, &inst, 0.)?;
+    assert_ne!(rgba(&later, 32), rgba(&front, 32));
+    e.trail = 0.49;
+    r.renderer.set_emitters(&[e])?;
+    let trail = r.render(&m, &inst, 0.)?;
+    assert!(trail.iter().zip(later).any(|(a, b)| *a > b));
+    e.radius[0] = f32::NAN;
+    assert!(r.renderer.set_emitters(&[e]).is_err());
+    r.renderer.set_emitters(&[])?;
+    assert_eq!(r.render(&m, &inst, 0.)?, before);
+    Ok(())
+}
+
+#[test]
+fn rr_keeps_diagonal_edges_in_focus_after_a_full_jitter_cycle() -> Result<()> {
+    use pbr::trace;
+    let mut r = Rig::new()?;
+    if !r.ctx.supports_dlss_ray_reconstruction() {
+        assert!(std::env::var_os("TILEINK_REQUIRE_RR").is_none());
+        return Ok(());
+    }
+    let plane = r.quad()?;
+    let chain = LodChain::new(&plane);
+    let mesh = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
+    let dark = Material {
+        workflow: Workflow::Unlit,
+        color: [0., 0., 0., 1.],
+        ..Default::default()
+    };
+    let materials = [Material::default(), dark];
+    let size = [640, 360];
+    let target = r.ctx.create_texture(size[0], size[1])?;
+    // Slant both dark wires so the visible portion changes at every
+    // jitter phase. Measure the edge on both axes over several periods.
+    let half = 3. * std::f32::consts::FRAC_PI_6.tan() / size[1] as f32;
+    let rotation = Mat4::from_rotation_z((1.0f32 / 8.0).atan());
+    let models = [
+        Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(3.)),
+        rotation * Mat4::from_scale(Vec3::new(half, 1., 1.)),
+        rotation * Mat4::from_scale(Vec3::new(1., half, 1.)),
+    ];
+    let instances = [0, 1, 2].map(|i| pbr::Instance {
+        motion_id: i as u64 + 1,
+        geometry: &chain,
+        model: models[i],
+        material: i.min(1),
+    });
+    let traced = trace::Scene::new(
+        instances
+            .iter()
+            .map(|i| trace::Instance::new(&mesh, i.model, &materials[i.material]).unwrap())
+            .collect(),
+    );
+    r.renderer.set_ray_effects(
+        &traced,
+        trace::RayEffects {
+            shadows: true,
+            dlss_rr: Some(trace::RayPreset::F),
+            ..Default::default()
+        },
+    )?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    for _ in 0..32 {
+        let frame = scene.render(
+            &mut r.renderer,
+            &target,
+            size,
+            View::default(),
+            Lighting::new(&r.sky),
+        )?;
+        for work in frame.submissions {
+            work.wait()?;
+        }
+    }
+    let data = target.readback()?.readback()?;
+    for horizontal in [true, false] {
+        let mut contrast = 0;
+        let mut reference = 0;
+        for i in 32..112 {
+            let value = |j| {
+                let (x, y) = if horizontal {
+                    (320 + i, 180 - j)
+                } else {
+                    (320 + j, 180 + i)
+                };
+                u32::from(data.pixels[(y * 640 + x) as usize].to_le_bytes()[0])
+            };
+            let peak = (i / 8 - 3..=i / 8 + 3).map(value).min().unwrap();
+            let background = value(i / 8 + 5);
+            reference += background;
+            contrast += background.saturating_sub(peak);
+        }
+        // A one-pixel wire needs visible contrast after tone mapping.
+        // Reversed jitter mixes it into the bright wall on both axes.
+        assert!(
+            contrast * 6 > reference,
+            "lost diagonal on axis {horizontal}: {contrast} / {reference}"
+        );
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> {
+    use pbr::trace::{self, RayPreset as P, ReconstructionMode as Mode};
+    let mut r = Rig::new()?;
+    let supported = r.ctx.supports_dlss_ray_reconstruction();
+    if std::env::var_os("TILEINK_REQUIRE_RR").is_some() {
+        assert!(supported, "NGX availability failed");
+    }
+    let plane = r.quad()?;
+    let mesh = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
+    let mat = Material::default();
+    let traced = trace::Scene::new(vec![
+        trace::Instance::new(&mesh, Mat4::IDENTITY, &mat).unwrap(),
+    ]);
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: std::slice::from_ref(&mat),
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            geometry: &LodChain::new(&plane),
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    let size = [640, 360];
+    let target = r.ctx.create_texture(size[0], size[1])?;
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    for preset in [Some(P::Auto), Some(P::D), Some(P::E), Some(P::F), None] {
+        r.renderer.set_ray_effects(
+            &traced,
+            trace::RayEffects {
+                dlss_rr: preset,
+                shadows: true,
+                indirect: true,
+                reflections: true,
+                ..Default::default()
+            },
+        )?;
+        let expected = if supported && let Some(model) = preset {
+            Mode::Dlss(model)
+        } else if r.ctx.supports_nrd() {
+            Mode::Nrd
+        } else {
+            Mode::Raw
+        };
+        for _ in 0..2 {
+            let frame = scene.render(
+                &mut r.renderer,
+                &target,
+                size,
+                View::default(),
+                Lighting::new(&r.sky),
+            )?;
+            for work in frame.submissions {
+                work.wait()?;
+            }
+            assert_eq!(r.renderer.ray_reconstruction(), Some(expected));
+        }
+        let image = target.readback()?.readback()?;
+        assert_eq!(
+            image.pixels[0], 0,
+            "reconstruction replaced transparent background with black for {preset:?}"
+        );
+        assert!(
+            image.pixels[180 * 640 + 320].to_le_bytes()[0] > 10,
+            "blank output for {preset:?}"
+        );
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
+    use pbr::trace;
+    let mut r = Rig::new()?;
+    const EDGE: u32 = 512;
+    let target = r.ctx.create_texture(EDGE, EDGE)?;
+    let plane = r.quad()?;
+    let mirror = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
+    // Reconstructing a world position by inverting the quantized depth
+    // loses precision on translated, oblique surfaces with small near planes.
+    let model = Mat4::from_translation(Vec3::new(3., 2., 17.))
+        * Mat4::from_rotation_y(0.37)
+        * Mat4::from_scale(Vec3::splat(3.));
+    let material = Material::default();
+    let instances = [pbr::Instance {
+        motion_id: 1,
+        geometry: &LodChain::new(&plane),
+        model,
+        material: 0,
+    }];
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: std::slice::from_ref(&material),
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    let traced = trace::Scene::new(vec![
+        trace::Instance::new(&mirror, model, &material).unwrap(),
+    ]);
+    for near in [0.1, 0.001, 0.0005, 0.0001] {
+        let mut draw = |shadows, cascades: bool| -> Result<_> {
+            r.renderer.set_ray_effects(
+                &traced,
+                trace::RayEffects {
+                    shadows,
+                    ..Default::default()
+                },
+            )?;
+            let mut light = Lighting::new(&r.sky);
+            light.environment_scale = 0.;
+            light.shadow = cascades.then_some(ShadowMap {
+                center: model.w_axis.truncate(),
+                radius: 60.,
+                bias: 0.002,
+            });
+            let mut rig = pbr::Illumination::from(light);
+            rig.cascades = cascades;
+            rig.quality.resolution = 2048;
+            rig.quality.contact_length = 0.25;
+            let frame = scene.render(
+                &mut r.renderer,
+                &target,
+                [EDGE; 2],
+                View {
+                    near,
+                    camera: Mat4::from_rotation_x(0.16)
+                        * Mat4::from_translation(Vec3::new(-3., -3.5, -27.)),
+                    light: Vec3::new(-0.78, 0.32, 0.55).normalize(),
+                    ..Default::default()
+                },
+                rig,
+            )?;
+            for sub in frame.submissions {
+                sub.wait()?;
+            }
+            Ok(target.readback()?.readback()?.pixels)
+        };
+        let baseline = draw(false, false)?;
+        assert!(baseline[((EDGE + 1) * EDGE / 2) as usize].to_le_bytes()[0] > 32);
+        for rays in [true, false] {
+            let lit = draw(rays, !rays)?;
+            let loss = lit
+                .iter()
+                .zip(&baseline)
+                .map(|(a, b)| b.to_le_bytes()[0].saturating_sub(a.to_le_bytes()[0]))
+                .max()
+                .unwrap();
+            assert!(
+                loss <= 1,
+                "shadow darkened an isolated plane by {loss} at near = {near} rays = {rays}"
+            );
+        }
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn cascades_keep_contact_shadows_in_a_large_world() -> Result<()> {
+    // The blocker and light are aligned with the center of the receiver.
+    // Distant scenery expands the caster volume but does not change this
+    // local relationship or the viewing frustum.
+    let r = Rig::new()?;
+    let quad = r.quad()?;
+    let geometry = LodChain::new(&quad);
+    let instances = [
+        pbr::Instance {
+            motion_id: 1,
+            geometry: &geometry,
+            model: Mat4::IDENTITY,
+            material: 0,
+        },
+        pbr::Instance {
+            motion_id: 2,
+            geometry: &geometry,
+            model: Mat4::from_translation(Vec3::new(0.5, 0., 0.5))
+                * Mat4::from_scale(Vec3::splat(0.235)),
+            material: 0,
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[Material::default()],
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    const N: u32 = 384;
+    let target = r.ctx.create_texture(N, N)?;
+    let view = View {
+        light: Vec3::new(1., 0., 1.).normalize(),
+        near: 0.1,
+        far: 10.,
+        ..Default::default()
+    };
+    let mut renderer = r.renderer;
+    for radius in [3., 100.] {
+        let mut light = Lighting::new(&r.sky);
+        light.environment_scale = 0.;
+        light.shadow = Some(ShadowMap {
+            center: Vec3::ZERO,
+            radius,
+            bias: 0.002,
+        });
+        let mut rig = pbr::Illumination::from(light);
+        rig.cascades = true;
+        let frame = scene.render(&mut renderer, &target, [N, N], view, rig)?;
+        // Four independent 1024² tiles and the viewport's RGBA16F target.
+        assert_eq!(
+            frame.stats.surface_bytes,
+            u64::from(N * N) * 8 + 2048 * 2048 * 4
+        );
+        for sub in frame.submissions {
+            sub.wait()?;
+        }
+        let image = target.readback()?.readback()?;
+        let red = |x: usize| image.pixels[192 * 384 + x].to_le_bytes()[0];
+        assert!(
+            red(117) > 95 && red(192) < red(117) / 3,
+            "radius {radius}, lit {}, blocked {}",
+            red(117),
+            red(192)
+        );
+    }
+    r.ctx.check_validation()?;
     Ok(())
 }

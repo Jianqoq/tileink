@@ -115,6 +115,9 @@ impl ComputeBatch {
     pub fn confirm_submission(&self) {
         self.accepted.set(true);
         for resource in &self.resources {
+            if let Resource::Acceleration(map) = resource {
+                map.built.set(true);
+            }
             if let Resource::PersistentBuffer(upload) = resource {
                 upload.buffer.state.initialized.set(true);
                 upload.accepted.set(true);
@@ -129,6 +132,13 @@ impl ComputeBatch {
         for command in &self.commands {
             match command {
                 super::Command::CopyTexture(copy) => written[copy.destination.index()] = true,
+                super::Command::Reconstruct => {
+                    if let Some(pass) = &self.reconstruction {
+                        for id in pass.outputs() {
+                            written[id.index()] = true;
+                        }
+                    }
+                }
                 super::Command::Dispatch(index) => {
                     let pass = &self.passes[*index];
                     if !self.skip_initialization(pass) {

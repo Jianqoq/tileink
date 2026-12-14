@@ -77,7 +77,7 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                 r.member_decorations
                     .insert((*id, *member, *decoration), value.to_vec());
             }
-            (21 | 22 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 32, [id, value @ ..]) => {
+            (21 | 22 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 32 | 5341, [id, value @ ..]) => {
                 r.types.insert(*id, (opcode, value.to_vec()));
             }
             (43, [_ty, id, value]) => {
@@ -112,7 +112,12 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
         require(
             abi.resources_for(entry)?
                 .iter()
-                .filter(|(_, r)| matches!(r.kind, Kind::Write | Kind::TextureWrite))
+                .filter(|(_, r)| {
+                    matches!(
+                        r.kind,
+                        Kind::Write | Kind::TextureWrite | Kind::TextureWritePacked
+                    )
+                })
                 .all(|(name, _)| expected.iter().any(|(active, _)| active == name)),
             "SPIR-V user shader output missing",
         )?;
@@ -143,6 +148,18 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             .types
             .get(&pointer)
             .ok_or_else(|| invalid("SPIR-V pointer type"))?;
+        if resource.kind == Kind::Acceleration {
+            require(
+                *op == 32
+                    && args.len() == 2
+                    && args[0] == 0
+                    && r.types
+                        .get(&args[1])
+                        .is_some_and(|ty| ty.0 == 5341 && ty.1.is_empty()),
+                "SPIR-V acceleration structure",
+            )?;
+            continue;
+        }
         if resource.kind == Kind::Sampler {
             require(
                 *op == 32 && args.len() == 2 && args[0] == 0,
@@ -158,7 +175,11 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
         }
         if matches!(
             resource.kind,
-            Kind::Texture | Kind::TextureWrite | Kind::TextureArray | Kind::TextureTable
+            Kind::Texture
+                | Kind::TextureWrite
+                | Kind::TextureWritePacked
+                | Kind::TextureArray
+                | Kind::TextureTable
         ) {
             require(
                 *op == 32 && args.len() == 2 && args[0] == 0,
@@ -189,7 +210,9 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                 image.0 == 25
                     && image.1.len() == 7
                     && image.1[1..]
-                        == if resource.kind == Kind::TextureWrite {
+                        == if resource.kind == Kind::TextureWritePacked {
+                            [1, 2, 0, 0, 2, 11] // SpvImageFormatRgb10A2
+                        } else if resource.kind == Kind::TextureWrite {
                             [
                                 1,
                                 2,

@@ -64,11 +64,13 @@ fn root_signature(device: &ID3D12Device, program: Program) -> Result<ID3D12RootS
 
 pub(super) fn create(
     device: &ID3D12Device,
-    blend: bool,
-    samples: u32,
-    program: Program,
+    key: crate::native::runtime::graphics::SurfaceKey,
+    identity: &[u8],
+    messages: &super::super::validation::Validation,
     format: DXGI_FORMAT,
 ) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+    let (vs, ps, hash) = key.stages();
+    let (program, blend, samples) = (key.program, key.blend, key.samples);
     let pbr = program != Program::Basic;
     let root = root_signature(device, program)?;
     let attribute = |name: &'static std::ffi::CStr, offset, format| D3D12_INPUT_ELEMENT_DESC {
@@ -92,25 +94,8 @@ pub(super) fn create(
         BytecodeLength: bytes.len(),
     };
     let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
-        pRootSignature: ManuallyDrop::new(Some(root.clone())),
-        VS: shader(if pbr {
-            include_bytes!(concat!(env!("OUT_DIR"), "/surface_vertex_main.dxil"))
-        } else {
-            include_bytes!(concat!(env!("OUT_DIR"), "/vertex_main.dxil"))
-        }),
-        PS: shader(match program {
-            Program::Basic => include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.dxil")),
-            Program::Surface => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.dxil"))
-            }
-            Program::Blocks => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.dxil"))
-            }
-            Program::Graph => include_bytes!(concat!(env!("OUT_DIR"), "/graph_fragment_main.dxil")),
-            Program::GraphBlocks => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/graph_blocks_fragment_main.dxil"))
-            }
-        }),
+        VS: shader(vs),
+        PS: shader(ps),
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: attributes.as_ptr(),
             NumElements: attributes.len() as u32,
@@ -153,8 +138,26 @@ pub(super) fn create(
     // SAFETY: Native bytecode and vertex attributes live through creation.
     // Release the explicit COM clone exactly once on either return path.
     unsafe {
-        let result = device.CreateGraphicsPipelineState(&raw const desc);
-        ManuallyDrop::drop(&mut desc.pRootSignature);
+        let result = super::super::compute_pipeline::cached(
+            identity,
+            messages,
+            &hash,
+            b"native-forward-v1",
+            |data| {
+                let mut attempt = desc.clone();
+                attempt.pRootSignature = ManuallyDrop::new(Some(root.clone()));
+                if !data.is_empty() {
+                    attempt.CachedPSO = D3D12_CACHED_PIPELINE_STATE {
+                        pCachedBlob: data.as_ptr().cast(),
+                        CachedBlobSizeInBytes: data.len(),
+                    };
+                }
+                let state = device.CreateGraphicsPipelineState(&raw const attempt);
+                ManuallyDrop::drop(&mut attempt.pRootSignature);
+                state
+            },
+        );
+
         Ok((root, result?))
     }
 }

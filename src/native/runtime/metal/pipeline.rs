@@ -150,6 +150,9 @@ fn ensure_inner(
                             | BindingKind::TextureReadWrite
                             | BindingKind::TextureArray => MTLArgumentType::Texture,
                             BindingKind::Sampler => MTLArgumentType::Sampler,
+                            BindingKind::Acceleration => {
+                                MTLArgumentType::InstanceAccelerationStructure
+                            }
                             _ => MTLArgumentType::Buffer,
                         }
             })
@@ -165,6 +168,7 @@ fn ensure_inner(
             | BindingKind::TextureReadWrite
             | BindingKind::TextureArray => MTLArgumentType::Texture,
             BindingKind::Sampler => MTLArgumentType::Sampler,
+            BindingKind::Acceleration => MTLArgumentType::InstanceAccelerationStructure,
             _ => MTLArgumentType::Buffer,
         };
         let argument = active

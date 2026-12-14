@@ -1,0 +1,285 @@
+use super::*;
+use crate::scene3d::View;
+
+#[test]
+fn camera_paths_see_the_snapshot_sky_and_moving_sea() -> Result<(), NativeError> {
+    use crate::scene3d::pbr::{Atmosphere, EnvironmentMap, Ocean};
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let empty = Scene::new(vec![]);
+    let cfg = PathOptions {
+        size: [24, 16],
+        view: View {
+            camera: Mat4::from_translation(Vec3::new(0., -2., -3.)),
+            light: Vec3::Y,
+            ..Default::default()
+        },
+        samples: 4,
+        bounces: 4,
+        sky: Vec3::ONE,
+        ..Default::default()
+    };
+    let panorama = EnvironmentMap::integrate([2, 1], &[[0.25, 0.5, 2.]; 2])?;
+    let image = empty.path_trace_world(
+        &ctx,
+        &[],
+        cfg,
+        None,
+        PathWorld {
+            panorama: Some(&panorama),
+            ..Default::default()
+        },
+    )?;
+    assert!(
+        image
+            .iter()
+            .all(|p| Vec3::from_slice(p).abs_diff_eq(Vec3::new(0.25, 0.5, 2.), 1e-5))
+    );
+    let sky = PathWorld {
+        atmosphere: Some((Atmosphere::default(), Vec3::splat(6.))),
+        ..Default::default()
+    };
+    let dry = empty.path_trace_world(&ctx, &[], cfg, None, sky)?;
+    assert_ne!(dry[0], dry[12 * 24]);
+    let wet = |time| {
+        empty.path_trace_world(
+            &ctx,
+            &[],
+            cfg,
+            None,
+            PathWorld {
+                ocean: Ocean {
+                    enabled: true,
+                    time,
+                    ..Default::default()
+                },
+                ..sky
+            },
+        )
+    };
+    let a = wet(0.)?;
+    assert_eq!(&a[..144], &dry[..144]);
+    assert_ne!(&a[240..], &dry[240..]);
+    assert!(a.iter().flatten().all(|x| x.is_finite() && *x >= 0.));
+    assert_eq!(a, wet(0.)?);
+    assert_ne!(a, wet(1.)?);
+    assert!(wet(f32::NAN).is_err());
+    ctx.check_validation()
+}
+
+#[test]
+fn camera_path_filters_srgb_texels_in_linear_space_and_checks_uv_sets() -> Result<(), NativeError> {
+    use crate::scene3d::{
+        AddressMode,
+        pbr::{Atlas, Map, Minification, Slot},
+    };
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let pixels = [255u8, 0, 0, 255, 0, 0, 0, 255];
+    let (atlas, upload) = Atlas::upload(&ctx, [([2, 1], pixels.as_slice())])?;
+    upload.wait()?;
+    let mut lamp = Material {
+        workflow: Workflow::Unlit,
+        ..Default::default()
+    };
+    lamp.maps[Slot::Base as usize] = Some(Map {
+        image: 0,
+        uv: 0,
+        address: [AddressMode::Clamp; 2],
+        nearest: false,
+        minification: Minification::Nearest,
+        offset: [0.5, 0.5],
+        scale: [1., 1.],
+        rotation: 0.,
+    });
+    let mesh = super::tests::quad();
+    let render = |mat: &Material| {
+        let scene = Scene::new(vec![Instance::optical(&mesh, Mat4::IDENTITY, mat).unwrap()]);
+        scene.path_trace_with_atlas(
+            &ctx,
+            &[],
+            PathOptions {
+                size: [7, 7],
+                samples: 1,
+                ..Default::default()
+            },
+            Some(&atlas),
+        )
+    };
+    let image = render(&lamp)?;
+    assert!((image[24][0] - 0.5).abs() < 1e-4 && image[24][1] == 0.);
+    lamp.maps[Slot::Base as usize].as_mut().unwrap().uv = 1;
+    assert!(render(&lamp).is_err());
+    let vertices = [[-2., -2., 0.], [2., -2., 0.], [0., 2., 0.]].map(|position| Vertex {
+        position,
+        normal: [0., 0., 1.],
+        uv: [0.; 2],
+    });
+    let attrs = crate::scene3d::pbr::Attributes {
+        color: [0.25, 1., 1., 1.],
+        extra_uv: [[-0.25, 0.]; 3],
+        ..Default::default()
+    };
+    assert!(Mesh::build_with_attributes(&vertices, &[0, 1, 2], &[attrs; 2]).is_err());
+    let detailed = Mesh::build_with_attributes(&vertices, &[0, 1, 2], &[attrs; 3])?;
+    let scene = Scene::new(vec![
+        Instance::optical(&detailed, Mat4::IDENTITY, &lamp).unwrap(),
+    ]);
+    let image = scene.path_trace_with_atlas(
+        &ctx,
+        &[],
+        PathOptions {
+            size: [7, 7],
+            samples: 1,
+            ..Default::default()
+        },
+        Some(&atlas),
+    )?;
+    assert!((image[24][0] - 0.25).abs() < 1e-4, "{:?}", image[24]);
+    ctx.check_validation()
+}
+
+#[test]
+fn inline_queries_match_compute_on_transformed_instances() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    if !ctx.supports_ray_queries() {
+        assert!(Traversal::Hardware.resolve(&ctx).is_err());
+        return Ok(());
+    }
+    eprintln!("testing hardware ray queries on {}", ctx.backend());
+    let mesh = super::tests::quad();
+    let second = super::tests::quad();
+    let red = Material {
+        color: [0.8, 0.05, 0.02, 1.],
+        metallic: 0.,
+        ..Default::default()
+    };
+    let green = Material {
+        color: [0.1, 0.9, 0.04, 1.],
+        metallic: 0.,
+        ..Default::default()
+    };
+    let scene = Scene::new(vec![
+        Instance::new(
+            &mesh,
+            Mat4::from_translation(Vec3::X * -0.58) * Mat4::from_scale(Vec3::new(-0.48, 0.85, 1.)),
+            &red,
+        )
+        .unwrap(),
+        Instance::new(
+            &second,
+            Mat4::from_translation(Vec3::X * 0.65)
+                * Mat4::from_rotation_y(0.7)
+                * Mat4::from_scale(Vec3::splat(0.65)),
+            &green,
+        )
+        .unwrap(),
+    ]);
+    let lights = [Light::Directional {
+        toward: Vec3::Z,
+        irradiance: Vec3::splat(2.),
+    }];
+    let render = |traversal| {
+        scene.path_trace(
+            &ctx,
+            &lights,
+            PathOptions {
+                size: [27, 19],
+                samples: 9,
+                bounces: 3,
+                traversal,
+                ..Default::default()
+            },
+        )
+    };
+    let actual = render(Traversal::Hardware)?;
+    let reference = render(Traversal::Compute)?;
+    for (a, b) in actual.into_iter().zip(reference) {
+        assert!(
+            Vec4::from(a).abs_diff_eq(Vec4::from(b), 0.001),
+            "{a:?} {b:?}"
+        );
+    }
+    ctx.check_validation()
+}
+
+#[test]
+fn camera_transport_obeys_emission_visibility_mirrors_and_glass() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let mesh = super::tests::quad();
+    let neon = Material {
+        emissive: [2., 0.5, 0.25],
+        color: [0., 0., 0., 1.],
+        ..Default::default()
+    };
+    let mirror = Material {
+        roughness: 0.,
+        ..Default::default()
+    };
+    let glass = Material {
+        transmission: 1.,
+        metallic: 0.,
+        ior: 1.,
+        roughness: 0.,
+        ..Default::default()
+    };
+    let render = |mat: &Material, z, bounces, samples| {
+        let scene = Scene::new(vec![
+            Instance::optical(&mesh, Mat4::IDENTITY, mat).unwrap(),
+            Instance::optical(
+                &mesh,
+                Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::splat(3.)),
+                &neon,
+            )
+            .unwrap(),
+        ]);
+        let settings = PathOptions {
+            size: [9, 7],
+            view: View::default(),
+            sky: Vec3::ZERO,
+            bounces,
+            samples,
+            ..Default::default()
+        };
+        scene
+            .path_trace(&ctx, &[], settings)
+            .map(|p| Vec3::from_slice(&p[31]))
+    };
+    let e = Vec3::from(neon.emissive);
+    assert!(render(&mirror, 4., 1, 2)?.abs_diff_eq(Vec3::ZERO, 1e-5));
+    assert!(render(&mirror, 4., 2, 9)?.abs_diff_eq(e, 1e-4));
+    assert!(render(&glass, -1., 2, 5)?.abs_diff_eq(e, 1e-4));
+    assert!(render(&glass, -1., 0, 1).is_err());
+    assert!(render(&glass, -1., 3, 0).is_err());
+    ctx.check_validation()
+}
+
+#[test]
+fn lambert_under_uniform_sky_conserves_energy_across_samples() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let mesh = super::tests::quad();
+    let wall = Material {
+        metallic: 0.,
+        specular: 0.,
+        color: [0.7, 0.25, 0.9, 1.],
+        ..Default::default()
+    };
+    let scene = Scene::new(vec![
+        Instance::optical(&mesh, Mat4::IDENTITY, &wall).unwrap(),
+    ]);
+    let settings = PathOptions {
+        size: [5, 5],
+        sky: Vec3::new(0.5, 1., 3.),
+        samples: 16,
+        bounces: 3,
+        ..Default::default()
+    };
+    let hdr = scene.path_trace(&ctx, &[], settings)?;
+    assert_eq!(hdr.len(), 25);
+    assert!(
+        Vec3::from_slice(&hdr[12]).abs_diff_eq(Vec3::new(0.35, 0.25, 2.7), 1e-5),
+        "{:?}",
+        hdr[12]
+    );
+    let miss = Scene::new(vec![]).path_trace(&ctx, &[], settings)?;
+    assert!(miss.iter().all(|p| *p == [0.5, 1., 3., 1.]));
+    ctx.check_validation()
+}

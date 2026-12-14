@@ -27,6 +27,9 @@ fn bindings(
                     batch.texture_table(&vec![image; b.count as usize])?
                 }
                 BindingKind::Sampler => batch.sampler(SamplerFilter::Linear),
+                BindingKind::Acceleration => {
+                    return Err("canvas filters cannot use a scene acceleration structure".into());
+                }
             };
             Ok((b.slot, id))
         })

@@ -156,8 +156,8 @@ pub(super) fn submit(
         pipeline,
         &[frame, base, surface, depth, shadow, sky, hdr, color],
     )?;
-    post.record(&mut batch, color, depth, output)?;
+    post.record(&mut batch, color, depth, output, None)?;
     let receipt = batch.submit()?;
-    post.accepted();
+    post.accepted(None);
     Ok(receipt)
 }

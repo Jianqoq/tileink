@@ -64,7 +64,13 @@ pub(super) fn render_pass(
 }
 
 use crate::native::runtime::graphics::Program;
-pub(super) fn create(surface: &Pipeline, blend: bool, program: Program) -> Result<vk::Pipeline> {
+pub(super) fn create(
+    surface: &Pipeline,
+    properties: &vk::PhysicalDeviceProperties,
+    key: crate::native::runtime::graphics::SurfaceKey,
+) -> Result<vk::Pipeline> {
+    let (vs, ps, hash) = key.stages();
+    let (program, blend) = (key.program, key.blend);
     let pbr = program != Program::Basic;
     let device = &surface.device;
     let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
@@ -120,35 +126,10 @@ pub(super) fn create(surface: &Pipeline, blend: bool, program: Program) -> Resul
         .src_alpha_blend_factor(vk::BlendFactor::ONE)
         .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)];
     let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&targets);
-    let vert = module(if pbr {
-        include_bytes!(concat!(env!("OUT_DIR"), "/surface_vertex_main.spirv"))
-    } else {
-        include_bytes!(concat!(env!("OUT_DIR"), "/vertex_main.spirv"))
-    })?;
-    // SAFETY: The module pair and all descriptors stay live through pipeline creation.
-    // The pipeline retains the compiled programs independently of these modules.
+    let vert = module(vs)?;
+    // SAFETY: The modules and descriptors live through cache lookup and compilation.
     unsafe {
-        #[allow(
-            clippy::large_include_file,
-            reason = "Offline SPIR-V for all material slots avoids a runtime shader compiler. Only block materials create this pipeline."
-        )]
-        let frag = module(match program {
-            Program::Basic => include_bytes!(concat!(env!("OUT_DIR"), "/fragment_main.spirv")),
-            Program::Surface => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/surface_fragment_main.spirv"))
-            }
-            Program::Blocks => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/blocks_fragment_main.spirv"))
-            }
-            Program::Graph => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/graph_fragment_main.spirv"))
-            }
-            Program::GraphBlocks => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/graph_blocks_fragment_main.spirv"
-            )),
-        })
-        .inspect_err(|_| device.destroy_shader_module(vert, None))?;
+        let frag = module(ps).inspect_err(|_| device.destroy_shader_module(vert, None))?;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
@@ -171,14 +152,15 @@ pub(super) fn create(surface: &Pipeline, blend: bool, program: Program) -> Resul
             .color_blend_state(&blend)
             .layout(surface.layout)
             .render_pass(surface.render_pass);
-        let result = device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None);
+        let result = super::super::compute_pipeline::cache::create(
+            device,
+            properties,
+            &hash,
+            b"native-forward-v1",
+            |cache| device.create_graphics_pipelines(cache, &[info], None),
+        );
         device.destroy_shader_module(vert, None);
         device.destroy_shader_module(frag, None);
-        Ok(result.map_err(|(partial, e)| {
-            for p in partial {
-                device.destroy_pipeline(p, None);
-            }
-            e
-        })?[0])
+        Ok(result?.0)
     }
 }

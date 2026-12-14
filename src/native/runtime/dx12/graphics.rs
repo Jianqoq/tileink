@@ -1,6 +1,7 @@
 //! The attachment pair stays private to this viewport. Copying its resolved
 //! color keeps imported UAV-only destinations legal and leaves 2D allocations unchanged.
 mod pipeline;
+use super::super::graphics::resident::{Copies, Pending};
 use super::super::graphics::{Pass, WINDOW, WINDOW_BYTES};
 use super::{Dx12, Result, buffer, compute_resources::Resources};
 use std::rc::Rc;
@@ -9,6 +10,7 @@ use windows::Win32::Graphics::{
 };
 
 pub(crate) struct Geometry {
+    staging: Pending<[ID3D12Resource; 2]>,
     vertex: ID3D12Resource,
     index: ID3D12Resource,
     vertex_bytes: u32,
@@ -30,6 +32,7 @@ pub(crate) struct Pipeline {
     indexed: ID3D12CommandSignature,
 }
 pub(super) struct Lease {
+    _uploads: Copies<[ID3D12Resource; 2]>,
     pass: Rc<Pass>,
     views: ID3D12DescriptorHeap,
     capacity: u32,
@@ -131,6 +134,42 @@ fn attachment(
     }
     resource.ok_or_else(|| "missing DX12 attachment".into())
 }
+fn compile(
+    device: &ID3D12Device,
+    identity: &[u8],
+    messages: &super::validation::Validation,
+    key: super::super::graphics::SurfaceKey,
+) -> Result<Pipeline> {
+    let format = if key.hdr {
+        DXGI_FORMAT_R16G16B16A16_FLOAT
+    } else {
+        DXGI_FORMAT_R8G8B8A8_UNORM
+    };
+
+    let (root, pipeline) = pipeline::create(device, key, identity, messages, format)?;
+    let argument = D3D12_INDIRECT_ARGUMENT_DESC {
+        Type: D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
+        ..Default::default()
+    };
+    let desc = D3D12_COMMAND_SIGNATURE_DESC {
+        ByteStride: 20,
+        NumArgumentDescs: 1,
+        pArgumentDescs: &raw const argument,
+        NodeMask: 0,
+    };
+    let mut signature = None;
+    // SAFETY: The single argument consumes the five words written by
+    // visibility.hlsl, with no root arguments or embedded pointers.
+    unsafe {
+        device.CreateCommandSignature(&raw const desc, None, &raw mut signature)?;
+    }
+    Ok(Pipeline {
+        indexed: signature.ok_or("missing indexed command signature")?,
+        root,
+        pso: pipeline,
+        idle: std::cell::RefCell::default(),
+    })
+}
 impl Dx12 {
     pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
         let upload = |bytes: &[u8]| {
@@ -143,9 +182,22 @@ impl Dx12 {
                 Some(bytes),
             )
         };
+        let local = |size| {
+            buffer::create(
+                &self.gpu.device,
+                size,
+                D3D12_HEAP_TYPE_DEFAULT,
+                // CopyResource implicitly promotes a fresh default buffer.
+                // The debug layer rejects specifying COPY_DEST at creation.
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_FLAG_NONE,
+                None,
+            )
+        };
         Ok(Geometry {
-            vertex: upload(vertices)?,
-            index: upload(indices)?,
+            staging: Pending::new([upload(vertices)?, upload(indices)?]),
+            vertex: local(vertices.len())?,
+            index: local(indices.len())?,
             vertex_bytes: vertices.len() as u32,
         })
     }
@@ -176,17 +228,21 @@ impl Dx12 {
             ok && query.NumQualityLevels > 0
         })
     }
+    pub(in crate::native::runtime) fn graphics_compiler(
+        &self,
+    ) -> impl Fn(super::super::graphics::SurfaceKey) -> Result<Pipeline> + Send + use<> {
+        let device = self.gpu.device.clone();
+        let identity = self.gpu.cache_identity.clone();
+        let messages = self.gpu.messages.clone();
+        move |key| compile(&device, &identity, &messages, key)
+    }
     pub(crate) fn graphics_surface(
         &self,
         key: super::super::graphics::SurfaceKey,
         cache: &super::super::graphics::Pipelines,
     ) -> Result<Surface> {
         let super::super::graphics::SurfaceKey {
-            size,
-            blend,
-            samples,
-            program,
-            hdr,
+            size, samples, hdr, ..
         } = key;
         let format = if hdr {
             DXGI_FORMAT_R16G16B16A16_FLOAT
@@ -198,29 +254,7 @@ impl Dx12 {
             return Err(format!("unsupported {samples}x viewport MSAA").into());
         }
         let state = cache.get(key, || {
-            let (root, pipeline) = pipeline::create(device, blend, samples, program, format)?;
-            let argument = D3D12_INDIRECT_ARGUMENT_DESC {
-                Type: D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
-                ..Default::default()
-            };
-            let desc = D3D12_COMMAND_SIGNATURE_DESC {
-                ByteStride: 20,
-                NumArgumentDescs: 1,
-                pArgumentDescs: &raw const argument,
-                NodeMask: 0,
-            };
-            let mut signature = None;
-            // SAFETY: The single argument consumes the five words written by
-            // visibility.hlsl, with no root arguments or embedded pointers.
-            unsafe {
-                device.CreateCommandSignature(&raw const desc, None, &raw mut signature)?;
-            }
-            Ok(Pipeline {
-                indexed: signature.ok_or("missing indexed command signature")?,
-                root,
-                pso: pipeline,
-                idle: std::cell::RefCell::default(),
-            })
+            compile(device, &self.gpu.cache_identity, &self.gpu.messages, key)
         })?;
         let color = attachment(device, size, false, samples, format)?;
         let depth = attachment(device, size, true, samples, format)?;
@@ -250,7 +284,29 @@ pub(super) fn record(
     gpu: &Resources,
     states: &mut [D3D12_RESOURCE_STATES],
     pass: &Rc<Pass>,
+    accepted: Rc<std::cell::Cell<bool>>,
 ) -> Result<Rc<Lease>> {
+    let mut uploads = Copies::new(accepted);
+    for draw in &pass.draws {
+        let mesh = &draw.geometry;
+        if let Some([vertices, indices]) = uploads.stage(&mesh.staging) {
+            for (dst, src, state) in [
+                (
+                    &mesh.vertex,
+                    vertices,
+                    D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                ),
+                (&mesh.index, indices, D3D12_RESOURCE_STATE_INDEX_BUFFER),
+            ] {
+                // SAFETY: Each copy has identical buffer descriptors. The lease
+                // keeps both resources alive until this direct list retires.
+                unsafe {
+                    list.CopyResource(dst, src);
+                }
+                buffer::transition(list, dst, D3D12_RESOURCE_STATE_COPY_DEST, state);
+            }
+        }
+    }
     let surface = &pass.surface;
     let [width, height] = surface.size;
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -398,6 +454,7 @@ pub(super) fn record(
         );
     }
     Ok(Rc::new(Lease {
+        _uploads: uploads,
         pass: Rc::clone(pass),
         views,
         capacity,

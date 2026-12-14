@@ -14,8 +14,11 @@ const LOOKUP: usize = 64;
 
 /// Linear RGB, world +Y up. A single float atlas holds a latitude-longitude
 /// panorama, five GGX convolutions, diffuse irradiance / pi and the BRDF LUT.
+#[derive(Clone)]
 pub struct EnvironmentMap {
-    atlas: Vec<[f32; 4]>,
+    // A camera export retains the immutable panorama after the editor
+    // has switched environments, without copying its filtered levels.
+    atlas: std::sync::Arc<[[f32; 4]]>,
 }
 /// A prepared environment can be shared across views on the same device.
 pub struct Environment(pub(super) NativeTexture);
@@ -143,7 +146,9 @@ impl EnvironmentMap {
                 atlas[(HEIGHT + y) * WIDTH + 320 + x] = integrate_brdf(nv, r, &half);
             }
         }
-        Ok(Self { atlas })
+        Ok(Self {
+            atlas: atlas.into(),
+        })
     }
     /// Upload the float atlas once. Retire the returned receipt after submission.
     /// # Errors

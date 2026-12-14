@@ -1,3 +1,26 @@
+// A ribbon has two ends on the same depth layer with open space to both
+// sides. A step edge or a newly revealed wall fails the second condition.
+// Use this test only near discontinuities; a flat interior needs no extra taps.
+bool line_tap(int2 at,int2 dims,IMAGE depth,float center){
+    float4 z=FETCH(depth,clamp(at,int2(0,0),dims-1));
+    return z.a>0.0f && abs(decode_depth(z)-center)<=max(0.00002f,(1.0f-center)*0.035f);
+}
+float4 line_sample(int2 p,int2 q,int2 dims,IMAGE img,IMAGE depth,float center,float2 jitter,float4 fallback){
+    for(int i=0;i<4;i++){
+        int2 u=i==0?int2(1,0):(i==1?int2(0,1):(i==2?int2(1,1):int2(1,-1)));
+        int2 v=int2(-u.y,u.x);
+        if(!line_tap(q+u,dims,depth,center)||!line_tap(q-u,dims,depth,center))continue;
+        if(line_tap(q+v,dims,depth,center)||line_tap(q-v,dims,depth,center))continue;
+        float2 normal=normalize(float2(v));
+        float d=dot(float2(p-q)+jitter,normal);
+        if(abs(d)>1.0f)return fallback;
+        // Reconstruct the narrow strip at the unjittered pixel center.
+        // Selecting the background on the same side avoids cross-edge bleed.
+        int2 b=clamp(q+(d>0.0f?v:-v),int2(0,0),dims-1);
+        return MIX(FETCH(img,b),FETCH(img,q),1.0f-abs(d));
+    }
+    return fallback;
+}
 float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE old_z,
                        IMAGE ids,IMAGE old_ids,MOTION_TABLE table,IMAGE pose_delta){
     int2 dims=int2(cfg.extent.xy);
@@ -5,25 +28,59 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     if(cfg.extent.w==0) return c;
     float4 tag=FETCH(ids,p);
     if(tag.a==0.0f && tag.r>0.0f) return c;
-    float4 low=c,high=c,mean=float4(0,0,0,0),square=mean;
+    // Stationary subpixel wires can vanish from the whole 3x3 footprint
+    // during jitter. Neighbourhood clipping and object rejection would erase
+    // valid fractional coverage. Every sample here addresses the same pixel.
+    float2 ndc=(float2(p)+0.5f)/float2(dims)*float2(2,-2)+float2(-1,1);
     float4 z=FETCH(depth,p);
+    if(cfg.jitter.w>=0.0f && dot(cfg.stable,float4(ndc,z.a>0.0f?decode_depth(z):1.0f,1.0f))>=0.0f){
+        float4 last=FETCH(old_ids,p);
+        if(last.a==0.0f && last.r>0.0f)return c;
+        return MIX(FETCH(old,p),c,cfg.jitter.w);
+    }
+    float4 low=c,high=c,mean=float4(0,0,0,0),square=mean;
+    // A history rejection must not display the displaced raster sample.
+    // Integrate the current footprint at p + jitter, where the unjittered
+    // pixel center lands in this frame. The three box-overlap weights on
+    // each axis sum to one and have first moment equal to the jitter.
+    float4 resolved=float4(0,0,0,0);
+    float2 across=float2(0,0);
     int2 q=p;
-    // Only dilate into the uncovered side of a silhouette. Never borrow
-    // another visible object's velocity for an already covered center.
+    int covered=0;
+    // On a silhouette the foreground determines how the coverage moves.
+    // Track the other layer too, so a change of sample ownership does not
+    // look like a disocclusion when the same edge is present in both frames.
+    float4 other=tag;
+    bool junction=false;
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
         int2 r=clamp(p+int2(x,y),int2(0,0),dims-1);
         float4 v=FETCH(img,r);
         low=min(low,v);high=max(high,v);mean+=v;square+=v*v;
-        if(tag.a==0.0f) {
+        float2 w=0.5f-0.25f*abs(float2(x,y))+0.5f*float2(x,y)*cfg.jitter.xy;
+        resolved+=v*(w.x*w.y);
+        float4 neighbor=FETCH(ids,r);
+        if(cfg.extent.z!=0u)covered+=int(neighbor.a>0.0f);
+        if(any(neighbor!=tag)){
+            across+=float2(x,y);
+            if(any(other!=tag)&&any(other!=neighbor))junction=true;
+            other=neighbor;
             float4 d=FETCH(depth,r);
-            if(d.a>0.0f&&(z.a==0.0f||decode_depth(d)<decode_depth(z))){q=r;z=d;}
+            if(neighbor.a>0.0f&&d.a>0.0f&&(z.a==0.0f||decode_depth(d)<decode_depth(z))){q=r;z=d;}
         }
     }
     float4 key=FETCH(ids,q);
+    if(any(key!=tag)){
+        if(tag.a>0.0f&&PREVIOUS_SLOT(table,object_slot(tag))==0u)return c;
+        other=tag;
+    }
     if(z.a==0.0f||key.a==0.0f) return c;
     uint slot=object_slot(key);
     uint prior=PREVIOUS_SLOT(table,slot);
     if(prior==0) return c;
+    // Along an axis-aligned step, bilinear reconstruction already has the
+    // required support. A wider kernel would bleed into the revealed wall.
+    bool boundary=any(across!=float2(0,0));
+    if(boundary)c=all(across!=float2(0,0))?resolved:linear_sample(img,float2(p)+cfg.jitter.xy,dims);
     float2 size=float2(dims);
     float2 here=float2(q)+0.5f-cfg.jitter.xy;
     float4 delta=cfg.jitter.z>0.0f?FETCH(pose_delta,q):float4(0,0,0,0);
@@ -34,9 +91,16 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     float2 center=float2(p)+velocity;
     if(any(center<0.0f)||any(center>size-1.0f))return c;
     float speed=length(velocity);
+    bool thin=cfg.extent.z!=0u && covered>0 && covered<=5 && speed<2.0f;
+    if(thin)c=line_sample(p,q,dims,img,depth,decode_depth(z),cfg.jitter.xy,c);
     float4 prior_tag=FETCH(old_ids,int2(floor(center+0.5f)));
     if(prior_tag.a==0.0f && prior_tag.r>0.0f)return c;
-    if(prior_tag.a>0.0f && object_slot(prior_tag)!=prior) return c;
+    // Fast motion or a junction breaks the two-layer assumption. A
+    // background pixel must then show its newly revealed color immediately.
+    if(tag.a>0.0f&&any(key!=tag)&&(junction||speed>=1.5f))return c;
+    uint alternate=0u;
+    if(boundary&&!junction&&speed<1.5f&&other.a>0.0f)alternate=PREVIOUS_SLOT(table,object_slot(other));
+    if(prior_tag.a>0.0f && object_slot(prior_tag)!=prior && object_slot(prior_tag)!=alternate) return c;
     // Reproject coverage as well as color. A subpixel silhouette can have
     // an empty tap on either frame. Renormalizing only the covered taps
     // turns that fractional coverage back into a binary edge.
@@ -51,7 +115,7 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
         float4 id=FETCH(old_ids,at);
         if(id.a==0.0f){
             if(id.r>0.0f)continue;
-        }else{
+        }else if(object_slot(id)!=alternate){
             if(object_slot(id)!=prior)continue;
             float d=decode_depth(FETCH(old_z,at));
             if(abs(d-prev.z)>max(0.00002f,(1.0f-prev.z)*0.05f))continue;
@@ -62,13 +126,22 @@ float4 temporal_sample(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE old,IMAGE o
     if(total<0.01f)return c;
     mean/=9.0f;
     float4 sigma=sqrt(max(square/9.0f-mean*mean,float4(0,0,0,0)));
-    float4 range=sigma*MIX(1.5f,0.85f,saturate(speed*0.25f));
+    float4 range=sigma*(thin?2.5f:MIX(1.5f,0.85f,saturate(speed*0.25f)));
     low=max(low,min(c,mean-range));
     high=min(high,max(c,mean+range));
     history=clamp(history/total,low,high);
     history.rgb=min(history.rgb,float3(history.a,history.a,history.a));
     float response=1.0f/(1.0f+float(cfg.extent.w));
+    // A pixel straddling two surfaces carries just one velocity. Limit
+    // persistence there so stale fractional coverage cannot trail the edge.
+    if(boundary){
+        // A near-axis edge produces long runs of identical coverage.
+        // Hold valid subpixel history longer there than on a diagonal.
+        float rate=all(across!=float2(0,0))?speed:0.5f*speed;
+        response=max(response,0.5f*smoothstep(0.1f,0.75f,rate));
+    }
     float change=abs(luma(history)-luma(c));
     response=max(response,saturate(speed*0.08f)*(0.32f+0.6f*change));
+    if(thin)response=max(response,0.4f);
     return MIX(history,c,response);
 }

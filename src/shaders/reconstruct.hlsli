@@ -1,6 +1,7 @@
 struct Params {
     float4 jitter;
-    uint4 extent; // width, height, reconstruction method, valid history length
+    uint4 extent; // width, height, thin geometry detection, valid history length
+    float4 stable; // clip-space plane above the moving water
 };
 float4 texel(IMAGE img,int2 p,int2 dims) {
     return FETCH(img,clamp(p,int2(0,0),dims-1));

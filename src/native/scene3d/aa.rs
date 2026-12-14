@@ -47,10 +47,22 @@ impl NativeContext {
 struct Params {
     jitter: [f32; 4],
     extent: [u32; 4],
+    stable: [f32; 4],
+}
+
+/// A static projection may accumulate *all* jitter samples, including
+/// uncovered ones. Clip-space depth separates moving water from the rigging
+/// above it, even when they project below the same horizon.
+#[derive(Clone, Copy)]
+pub(super) struct Coverage {
+    pub signature: u64,
+    pub plane: [f32; 4],
+    pub time: f32,
 }
 
 #[derive(Default)]
 pub(super) struct Post {
+    pub(super) thin_geometry: bool,
     mode: AntiAliasing,
     storage: Option<Storage>,
     camera: Mat4,
@@ -115,15 +127,33 @@ struct History {
     prior_objects: NativeTexture,
     motion: motion::Motion,
     frame: u32,
+    coverage: Option<Coverage>,
+    consecutive: u32,
+    same_time: u32,
 }
 
 impl Renderer3D {
+    /// Preserve partial coverage of rigid wires and narrow silhouettes.
+    pub fn set_thin_geometry(&mut self, enabled: bool) {
+        if self.post.thin_geometry != enabled {
+            self.post.thin_geometry = enabled;
+            self.reset_history();
+        }
+    }
+    /// Filter the projected specular lobe at high normal variation.
+    pub fn set_specular_filter(&mut self, enabled: bool) {
+        if self.specular_filter != enabled {
+            self.specular_filter = enabled;
+            self.reset_history();
+        }
+    }
     /// Select a reconstruction filter for deferred lighting. Switching modes
     /// releases old attachments and invalidates history. Defaults to off.
     pub fn set_anti_aliasing(&mut self, mode: AntiAliasing) {
         if self.post.mode != mode {
             self.post = Post {
                 mode,
+                thin_geometry: self.post.thin_geometry,
                 ..Post::default()
             };
         }
@@ -132,17 +162,37 @@ impl Renderer3D {
     /// Reset temporal sampling after cuts or discontinuous changes to assets and
     /// lighting. Ordinary camera motion is reprojected from world positions.
     pub fn reset_history(&mut self) {
+        if let Some(trace) = &mut self.rays {
+            trace.reset();
+        }
         if let Some(t) = &mut self.pbr {
             t.reset_motion();
         }
-        if let Some(h) = self.post.storage.as_mut().and_then(|s| s.history.as_mut()) {
+        self.post.reset_history();
+    }
+}
+impl Post {
+    pub(super) fn new() -> Self {
+        Self {
+            thin_geometry: true,
+            ..Self::default()
+        }
+    }
+    pub(super) fn reset_history(&mut self) {
+        if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
             h.frame = 0;
+            h.coverage = None;
+            h.consecutive = 0;
+            h.same_time = 0;
             h.motion = Motion::default();
         }
     }
 }
 
 impl AntiAliasing {
+    /// One complete, stratified coverage cycle. Hosts that sleep when idle
+    /// should schedule this many presentations after changing a TAA view.
+    pub const TAA_SAMPLES: u8 = 16;
     /// Lookup storage which does not scale with the output resolution.
     #[must_use]
     pub const fn lookup_bytes(self) -> u64 {
@@ -207,6 +257,9 @@ impl Post {
                         prior_objects: new()?,
                         motion: motion::Motion::default(),
                         frame: 0,
+                        coverage: None,
+                        consecutive: 0,
+                        same_time: 0,
                     })
                 } else {
                     None
@@ -216,29 +269,46 @@ impl Post {
         let Some(h) = self.storage.as_ref().and_then(|s| s.history.as_ref()) else {
             return Ok(camera);
         };
-        // Centered eight-point Halton(2,3) cycle in pixel space.
-        let i = h.frame as usize % 8;
-        let x = [0., -0.25, 0.25, -0.375, 0.125, -0.125, 0.375, -0.4375][i] + 0.054_687_5;
-        let y = [
-            -1.,
-            1.,
-            -7. / 3.,
-            -1. / 3.,
-            5. / 3.,
-            -5. / 3.,
-            1. / 3.,
-            7. / 3.,
-        ][i] / 6.;
+        Ok(self.jittered(camera, size, h.frame))
+    }
+    /// An external temporal resolver owns accumulation and the final image.
+    pub(super) fn external(&mut self, camera: Mat4, size: [u32; 2], index: u32) -> Mat4 {
+        self.storage = None;
+        self.jittered(camera, size, index)
+    }
+    fn jittered(&mut self, camera: Mat4, size: [u32; 2], index: u32) -> Mat4 {
+        // Stratify both axes: no vertical or horizontal wire wider than
+        // 1/16 pixel can fall between every sample in the entire cycle.
+        let pattern: [[i8; 2]; AntiAliasing::TAA_SAMPLES as usize] = [
+            [1, 1],
+            [-5, -2],
+            [5, 3],
+            [-3, 2],
+            [2, 5],
+            [-4, -6],
+            [3, -5],
+            [-6, 4],
+            [4, -1],
+            [-2, 6],
+            [0, -7],
+            [7, -4],
+            [-8, 0],
+            [-1, -3],
+            [6, 7],
+            [-7, -8],
+        ];
+        let [x, y] = pattern[index as usize % pattern.len()]
+            .map(|n| (f32::from(n) + 0.5) / pattern.len() as f32);
         if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
             h.warp = None;
         }
         self.camera = camera;
         self.jitter = [x, -y, 0., 0.];
-        Ok(Mat4::from_translation(Vec3::new(
+        Mat4::from_translation(Vec3::new(
             2. * x / size[0] as f32,
             2. * y / size[1] as f32,
             0.,
-        )) * camera)
+        )) * camera
     }
     pub(super) fn set_warp(&mut self, map: Option<NativeTexture>) -> Result<(), NativeError> {
         if let Some(s) = self.storage.as_mut()
@@ -273,12 +343,31 @@ impl Post {
         color: NativeShaderResource,
         depth: NativeShaderResource,
         output: &NativeTexture,
+        coverage: Option<Coverage>,
     ) -> Result<(), NativeError> {
         let Some(s) = &self.storage else {
             return Ok(());
         };
         let [w, h] = s.size;
+        let mut stable = [0., 0., 0., 1.];
+        let mut response = -1.;
+        if let (Some(h), Some(current)) = (&s.history, coverage)
+            && let Some(previous) = h.coverage
+            && current.signature == previous.signature
+        {
+            // After a full stationary cycle every phase has exactly one
+            // vote. Continuing exponential blending would pulse thin wires.
+            response = if h.consecutive >= u32::from(AntiAliasing::TAA_SAMPLES) {
+                0.
+            } else {
+                1. / (1 + h.consecutive) as f32
+            };
+            if previous.time != current.time || h.same_time < h.consecutive {
+                stable = current.plane;
+            }
+        }
         let params = Params {
+            stable,
             jitter: [
                 self.jitter[0],
                 self.jitter[1],
@@ -287,12 +376,12 @@ impl Post {
                 } else {
                     0.
                 },
-                0.,
+                response,
             ],
             extent: [
                 w,
                 h,
-                self.mode as u32,
+                u32::from(self.thin_geometry),
                 s.history.as_ref().map_or(0, |h| h.frame.min(8)),
             ],
         };
@@ -342,9 +431,25 @@ impl Post {
         }
         Ok(())
     }
-    pub(super) fn accepted(&mut self) {
+    pub(super) fn accepted(&mut self, coverage: Option<Coverage>) {
         if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
-            h.frame = if h.frame == u32::MAX { 8 } else { h.frame + 1 };
+            let cycle = u32::from(AntiAliasing::TAA_SAMPLES);
+            h.consecutive = if coverage.map(|c| c.signature) == h.coverage.map(|c| c.signature) {
+                (h.consecutive + 1).min(cycle)
+            } else {
+                1
+            };
+            h.same_time = if coverage.map(|c| c.time) == h.coverage.map(|c| c.time) {
+                (h.same_time + 1).min(h.consecutive)
+            } else {
+                1
+            };
+            h.coverage = coverage;
+            h.frame = if h.frame == u32::MAX {
+                cycle
+            } else {
+                h.frame + 1
+            };
             h.motion.commit();
         }
     }

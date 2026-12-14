@@ -1,6 +1,7 @@
 //! Fixed-format forward pass. A private color attachment makes imported
 //! storage/transfer targets usable without requiring color attachment usage.
 mod attachment;
+use super::super::graphics::resident::{Copies, Pending};
 mod pipeline;
 use super::super::graphics::{PBR_SLOTS, Pass, WINDOW, WINDOW_BYTES};
 use super::{Result, Vulkan, compute_memory::Arena, compute_texture::Image, upload::Upload};
@@ -11,6 +12,7 @@ const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 
 pub(crate) struct Geometry {
+    staging: Pending<Arena>,
     arena: Arena,
     offset: u64,
 }
@@ -33,6 +35,63 @@ pub(crate) struct Pipeline {
     handle: vk::Pipeline,
 }
 
+fn compile(
+    device: &ash::Device,
+    properties: &vk::PhysicalDeviceProperties,
+    key: super::super::graphics::SurfaceKey,
+) -> Result<Pipeline> {
+    let format = if key.hdr {
+        vk::Format::R16G16B16A16_SFLOAT
+    } else {
+        COLOR
+    };
+    let program = key.program;
+    let pbr = program != super::super::graphics::Program::Basic;
+    let samples = vk::SampleCountFlags::from_raw(key.samples);
+
+    let mut s = Pipeline {
+        samples,
+        device: device.clone(),
+        render_pass: pipeline::render_pass(device, samples, format)?,
+        descriptors: vk::DescriptorSetLayout::null(),
+        layout: vk::PipelineLayout::null(),
+        handle: vk::Pipeline::null(),
+    };
+    let mut bindings = (0..program.slots())
+        .map(|index| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(index)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT | vk::ShaderStageFlags::VERTEX)
+        })
+        .collect::<Vec<_>>();
+    bindings.push(
+        vk::DescriptorSetLayoutBinding::default()
+            .binding(if pbr { PBR_SLOTS } else { 7 })
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::VERTEX),
+    );
+    // SAFETY: The viewport owns the attachments and all partial handles.
+    // Layout and constant size correspond to the two embedded shader stages.
+    unsafe {
+        s.descriptors = device.create_descriptor_set_layout(
+            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+            None,
+        )?;
+        s.layout = device.create_pipeline_layout(
+            &vk::PipelineLayoutCreateInfo::default()
+                .set_layouts(&[s.descriptors])
+                .push_constant_ranges(&[vk::PushConstantRange::default()
+                    .size(4)
+                    .stage_flags(vk::ShaderStageFlags::VERTEX)]),
+            None,
+        )?;
+    }
+    s.handle = pipeline::create(&s, properties, key)?;
+    Ok(s)
+}
 impl Vulkan {
     pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
         let mut upload = Upload::new();
@@ -42,11 +101,24 @@ impl Vulkan {
             &self.device,
             &self.memory,
             &[upload.len() as u64],
-            vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::VERTEX_BUFFER,
+            vk::BufferUsageFlags::INDEX_BUFFER
+                | vk::BufferUsageFlags::VERTEX_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_DST,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+        let staging = Arena::new(
+            &self.device,
+            &self.memory,
+            &[upload.len() as u64],
+            vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
-        arena.write(&upload)?;
-        Ok(Geometry { arena, offset })
+        staging.write(&upload)?;
+        Ok(Geometry {
+            arena,
+            offset,
+            staging: Pending::new(staging),
+        })
     }
 
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
@@ -76,19 +148,27 @@ impl Vulkan {
                 })
             })
     }
+    pub(in crate::native::runtime) fn graphics_compiler(
+        &self,
+    ) -> impl Fn(super::super::graphics::SurfaceKey) -> Result<Pipeline> + Send + use<> {
+        let supported = self.graphics_supported();
+        let device = self.device.clone();
+        let properties = self.properties;
+        move |key| {
+            if !supported {
+                return Err("Vulkan graphics unavailable".into());
+            }
+            compile(&device, &properties, key)
+        }
+    }
     pub(crate) fn graphics_surface(
         &self,
         key: super::super::graphics::SurfaceKey,
         cache: &super::super::graphics::Pipelines,
     ) -> Result<Surface> {
         let super::super::graphics::SurfaceKey {
-            size,
-            blend,
-            samples,
-            program,
-            hdr,
+            size, samples, hdr, ..
         } = key;
-        let pbr = program != super::super::graphics::Program::Basic;
         let format = if hdr {
             vk::Format::R16G16B16A16_SFLOAT
         } else {
@@ -105,50 +185,7 @@ impl Vulkan {
         }
         let device = &self.device;
         let [width, height] = size;
-        let state = cache.get(key, || {
-            let mut s = Pipeline {
-                samples,
-                device: device.clone(),
-                render_pass: pipeline::render_pass(device, samples, format)?,
-                descriptors: vk::DescriptorSetLayout::null(),
-                layout: vk::PipelineLayout::null(),
-                handle: vk::Pipeline::null(),
-            };
-            let mut bindings = (0..program.slots())
-                .map(|index| {
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(index)
-                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT | vk::ShaderStageFlags::VERTEX)
-                })
-                .collect::<Vec<_>>();
-            bindings.push(
-                vk::DescriptorSetLayoutBinding::default()
-                    .binding(if pbr { PBR_SLOTS } else { 7 })
-                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(1)
-                    .stage_flags(vk::ShaderStageFlags::VERTEX),
-            );
-            // SAFETY: The viewport owns the attachments and all partial handles.
-            // Layout and constant size correspond to the two embedded shader stages.
-            unsafe {
-                s.descriptors = device.create_descriptor_set_layout(
-                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-                    None,
-                )?;
-                s.layout = device.create_pipeline_layout(
-                    &vk::PipelineLayoutCreateInfo::default()
-                        .set_layouts(&[s.descriptors])
-                        .push_constant_ranges(&[vk::PushConstantRange::default()
-                            .size(4)
-                            .stage_flags(vk::ShaderStageFlags::VERTEX)]),
-                    None,
-                )?;
-            }
-            s.handle = pipeline::create(&s, blend, program)?;
-            Ok(s)
-        })?;
+        let state = cache.get(key, || compile(device, &self.properties, key))?;
         let color = Attachment::new(self, size, format, false, samples)?;
         let depth = Attachment::new(self, size, DEPTH, true, samples)?;
         // SAFETY: Both views were created for this extent and sample count.
@@ -200,6 +237,7 @@ impl Drop for Pipeline {
 }
 
 pub(super) struct Lease {
+    _uploads: Copies<Arena>,
     pass: Rc<Pass>,
     pool: vk::DescriptorPool,
 }
@@ -220,6 +258,7 @@ pub(super) fn record<'a>(
     device: &ash::Device,
     cmd: vk::CommandBuffer,
     pass: &Rc<Pass>,
+    accepted: Rc<std::cell::Cell<bool>>,
     instances: Option<(vk::Buffer, u64)>,
     image: impl Fn(usize) -> &'a Image,
 ) -> Result<Lease> {
@@ -254,7 +293,37 @@ pub(super) fn record<'a>(
     // SAFETY: Images are in GENERAL at entry. The frame holds all images,
     // geometry, pipeline and descriptor handles. Draw ranges are checked at upload.
     unsafe {
+        let mut uploads = Copies::new(accepted);
+        let mut copied = false;
+        for draw in &pass.draws {
+            let mesh = &draw.geometry;
+            if let Some(staging) = uploads.stage(&mesh.staging) {
+                device.cmd_copy_buffer(
+                    cmd,
+                    staging.buffers[0],
+                    mesh.arena.buffers[0],
+                    &[vk::BufferCopy::default().size(staging.capacities[0])],
+                );
+                copied = true;
+            }
+        }
+        if copied {
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::VERTEX_INPUT,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(
+                        vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDEX_READ,
+                    )],
+                &[],
+                &[],
+            );
+        }
         let lease = Lease {
+            _uploads: uploads,
             pass: Rc::clone(pass),
             pool: device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()

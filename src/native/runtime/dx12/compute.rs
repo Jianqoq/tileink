@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
 pub struct Frame {
+    _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
     graphics: Option<std::rc::Rc<super::graphics::Lease>>,
     pub synchronization: Option<crate::native::interop::dx12::TargetSynchronization>,
     pub list: ID3D12GraphicsCommandList,
     allocator: ID3D12CommandAllocator,
     buffers: Vec<ID3D12Resource>,
+    rays: Vec<std::rc::Rc<super::ray::Storage>>,
     pub(super) uploads: Vec<super::buffer_cache::Buffer>,
     pub(super) storage: Vec<super::buffer_cache::Buffer>,
     pub(super) tables: Option<super::compute_tables::Tables>,
@@ -67,11 +69,16 @@ impl Frame {
                 super::command_cache::Commands::acquire(device, commands)?;
             let mut frame = Self {
                 timer: batch.timer.get().cloned(),
+                _reconstruction: batch
+                    .reconstruction
+                    .as_ref()
+                    .map(|p| std::rc::Rc::clone(&p.session)),
                 graphics: None,
                 synchronization: synchronization.map(|(_, sync)| sync.clone()),
                 list,
                 allocator,
                 buffers: Vec::new(),
+                rays: Vec::new(),
                 uploads: Vec::new(),
                 storage: Vec::new(),
                 tables: None,
@@ -80,6 +87,14 @@ impl Frame {
             };
             if let Some(timer) = &frame.timer {
                 timer.begin(&frame.list);
+            }
+            for resource in batch.resources() {
+                if let Resource::Acceleration(map) = resource {
+                    if !map.built.get() {
+                        map.native.record(&frame.list)?;
+                    }
+                    frame.rays.push(std::rc::Rc::clone(&map.native));
+                }
             }
             let gpu = super::compute_resources::Resources::record(
                 device,
@@ -125,6 +140,31 @@ impl Frame {
                 let (pass_index, pass) = match command {
                     crate::native::runtime::compute::Command::Dispatch(index) => {
                         (*index, &batch.passes()[*index])
+                    }
+                    crate::native::runtime::compute::Command::Reconstruct => {
+                        use windows::core::Interface;
+                        let pass = batch
+                            .reconstruction
+                            .as_ref()
+                            .ok_or("missing reconstruction")?;
+                        let handles = pass.images.map(|id| {
+                            let i = id.index();
+                            let tex = gpu.get(i);
+                            let state = if pass.session.rr() && id != pass.images[8] {
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                            } else {
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                            };
+                            if states[i] != state {
+                                buffer::transition(&frame.list, tex, states[i], state);
+                                states[i] = state;
+                            } else if state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+                                buffer::uav_barrier(&frame.list, tex);
+                            }
+                            tex.as_raw() as u64
+                        });
+                        pass.record(frame.list.as_raw() as usize, &handles)?;
+                        continue;
                     }
                     crate::native::runtime::compute::Command::CopyTexture(copy) => {
                         for (id, state) in [
@@ -192,6 +232,7 @@ impl Frame {
                     &gpu,
                     &mut states,
                     pass,
+                    batch.acceptance(),
                 )?);
             }
             for id in batch.outputs() {

@@ -39,7 +39,8 @@ impl Default for Effects {
     }
 }
 impl Effects {
-    pub(super) const fn enabled(self) -> bool {
+    #[must_use]
+    pub const fn enabled(self) -> bool {
         self.geometry()
             || self.bloom > 0.
             || self.aperture > 0.
@@ -95,6 +96,10 @@ enum Velocity {
     Standalone,
 }
 #[derive(Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent render passes are selected when compiling the graph"
+)]
 pub(super) struct Key {
     samples: u32,
     light: Lighting,
@@ -102,12 +107,26 @@ pub(super) struct Key {
     bloom: bool,
     warp: bool,
     opaque: bool,
+    sky: bool,
+    rr: bool,
 }
 impl Key {
-    pub(super) fn new(e: Effects, samples: u32, taa: bool, warp: bool, transparent: bool) -> Self {
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "Independent optional attachments and active passes"
+    )]
+    pub(super) fn new(
+        e: Effects,
+        samples: u32,
+        taa: bool,
+        warp: bool,
+        transparent: bool,
+        sky: bool,
+        rr: bool,
+    ) -> Self {
         let light = if e.geometry() {
             Lighting::Geometry
-        } else if e.fog > 0. {
+        } else if e.fog > 0. || sky {
             Lighting::Fog
         } else {
             Lighting::None
@@ -126,6 +145,8 @@ impl Key {
             bloom: e.bloom > 0.,
             warp: warp && e.shutter > 0.,
             opaque: !transparent,
+            sky,
+            rr,
         }
     }
     fn geometry(self) -> bool {
@@ -151,6 +172,7 @@ pub(super) struct Filters {
     pub motion: Motion,
     intermediate: Vec<NativeTexture>,
     pipeline: ShaderPipeline,
+    before_rr: Option<ShaderPipeline>,
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -164,6 +186,14 @@ struct Params {
     extent: [f32; 4],
     lens: [f32; 4],
     strength: [f32; 4],
+    sky: [f32; 4],
+    shadow: [[f32; 4]; 4],
+    tiles: [f32; 4],
+    splits: [f32; 4],
+    forward: [f32; 4],
+    projections: [[[f32; 4]; 4]; 4],
+    sea: [f32; 4],
+    absorption: [f32; 4],
 }
 
 impl Filters {
@@ -197,12 +227,16 @@ impl Filters {
             normals: key.geometry().then(rgba).transpose()?,
             objects: key.own_motion().then(rgba).transpose()?,
             motion: Motion::default(),
-            intermediate: [key.lighting(), key.bloom]
+            intermediate: [key.lighting(), key.rr, key.bloom]
                 .into_iter()
                 .filter(|needed| *needed)
                 .map(|_| ctx.create_texture_format(size, 1, false, F::Rgba16Float))
                 .collect::<Result<_, _>>()?,
-            pipeline: pipeline::build(size, key).map_err(|e| invalid(&e.to_string()))?,
+            before_rr: (key.lighting() && key.rr)
+                .then(|| pipeline::build(size, key, true))
+                .transpose()
+                .map_err(|e| invalid(&e.to_string()))?,
+            pipeline: pipeline::build(size, key, false).map_err(|e| invalid(&e.to_string()))?,
         })
     }
     pub fn bytes(&self) -> u64 {
@@ -211,6 +245,7 @@ impl Filters {
             + 4 * u64::from(k.own_motion())
             + 8 * u64::from(k.lighting())
             + 8 * u64::from(k.bloom)
+            + 8 * u64::from(k.rr)
             + if k.opaque {
                 if k.samples > 1 {
                     12 * u64::from(k.samples)
@@ -225,6 +260,7 @@ impl Filters {
         &self,
         batch: &mut NativeShaderBatch,
         f: &Frame<'_>,
+        submissions: &mut Vec<crate::NativeSubmission>,
         settings: Settings<'_>,
         out: &NativeTexture,
     ) -> Result<(), NativeError> {
@@ -233,6 +269,7 @@ impl Filters {
             all_unlit,
             ids,
             post,
+            rays,
         } = settings;
         let [w, h] = f.targets.size;
         let header = &f.table[0];
@@ -253,23 +290,85 @@ impl Filters {
                 e.aperture,
                 e.focus,
                 e.shutter,
-                if all_unlit { 1. } else { 0. },
+                if all_unlit && !self.key.sky { 1. } else { 0. },
             ],
-            strength: [0., e.reflections, e.bloom, e.fog],
+            strength: [
+                f32::from(f.targets.planar.is_some()),
+                e.reflections,
+                e.bloom,
+                e.fog,
+            ],
+            sky: header[94],
+            shadow: f.shadow.to_cols_array_2d(),
+            tiles: [
+                header[92][0],
+                header[83][0].max(1.),
+                header[16][3],
+                f32::from(f.targets.shadow.is_some()),
+            ],
+            splits: header[33],
+            forward: header[34],
+            projections: std::array::from_fn(|i| std::array::from_fn(|j| header[17 + i * 4 + j])),
+            sea: header[95],
+            absorption: header[96],
         };
         let depth = f
             .targets
             .depth
             .as_ref()
             .ok_or_else(|| invalid("missing view depth"))?;
+        let add_lighting = |batch: &mut NativeShaderBatch,
+                            args: &mut Vec<crate::NativeShaderResource>|
+         -> Result<(), NativeError> {
+            args.push(batch.import_texture(self.normals.as_ref().unwrap_or(depth))?);
+            args.push(batch.import_texture(if self.key.sky { f.sky } else { depth })?);
+            args.push(batch.import_texture(f.targets.shadow.as_ref().map_or(depth, |(_, s)| s))?);
+            args.push(batch.import_texture(f.sea.unwrap_or(if self.key.sky {
+                f.sky
+            } else {
+                depth
+            }))?);
+            args.push(batch.import_texture(f.targets.planar.as_ref().unwrap_or(depth))?);
+            Ok(())
+        };
+        // RR needs the whole lit frame, including procedural sky and water,
+        // before exposure, lens effects, bloom, particles or UI. Keep coverage
+        // separately because NGX only reconstructs RGB.
+        let mut images = self.intermediate.iter();
+        let mut lit = &self.hdr;
+        if let Some(pipeline) = &self.before_rr {
+            let start = std::time::Instant::now();
+            lit = images.next().ok_or_else(|| invalid("missing lit image"))?;
+            let mut b = NativeShaderBatch::new(f.ctx);
+            let mut args = vec![
+                b.buffer(bytemuck::bytes_of(&params).to_vec())?,
+                b.import_texture(&self.hdr)?,
+                b.import_texture(depth)?,
+                b.overwrite_texture(lit)?,
+            ];
+            add_lighting(&mut b, &mut args)?;
+            b.record(pipeline, &args)?;
+            submissions.push(b.submit()?.measured("Environment and atmosphere", start, 0));
+        }
+        let resolved = if self.key.rr {
+            let (result, work) = rays
+                .ok_or_else(|| invalid("missing ray scene"))?
+                .resolve(f.ctx, lit)?;
+            submissions.push(work);
+            Some(result)
+        } else {
+            None
+        };
         let mut args = vec![
             batch.buffer(bytemuck::bytes_of(&params).to_vec())?,
-            batch.import_texture(&self.hdr)?,
+            batch.import_texture(resolved.as_ref().unwrap_or(lit))?,
             batch.import_texture(depth)?,
             batch.import_texture(out)?,
         ];
-        if self.key.lighting() {
-            args.push(batch.import_texture(self.normals.as_ref().unwrap_or(depth))?);
+        if self.key.rr {
+            args.push(batch.import_texture(lit)?);
+        } else if self.key.lighting() {
+            add_lighting(batch, &mut args)?;
         }
         if self.key.velocity() {
             let motion = if self.key.own_motion() {
@@ -287,7 +386,7 @@ impl Filters {
                 .map_or(depth, |(_, t)| t);
             args.push(batch.import_texture(delta)?);
         }
-        for image in &self.intermediate {
+        for image in images {
             args.push(batch.overwrite_texture(image)?);
         }
         batch.record(&self.pipeline, &args)
@@ -299,4 +398,5 @@ pub(super) struct Settings<'a> {
     pub all_unlit: bool,
     pub ids: Option<&'a NativeTexture>,
     pub post: &'a Post,
+    pub rays: Option<&'a super::trace::gpu::hybrid::Hybrid>,
 }

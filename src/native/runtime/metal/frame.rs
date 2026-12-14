@@ -66,6 +66,7 @@ impl Frame {
                     }
                     drop(encoding);
                 }
+                Command::Reconstruct => return Err("no Metal reconstruction SDK".into()),
                 Command::Dispatch(index) => {
                     let pass = &batch.passes()[*index];
                     if batch.skip_initialization(pass) {
@@ -114,6 +115,18 @@ impl Frame {
                         // every resource's kind, size, slot and write ownership.
                         unsafe {
                             match binding.kind {
+                                BindingKind::Acceleration => {
+                                    let (
+                                        pass::PassEncoder::Compute(e),
+                                        Resource::Acceleration(map),
+                                    ) = (&encoder, resource)
+                                    else {
+                                        return Err(
+                                            "ray queries require a Metal compute encoder".into()
+                                        );
+                                    };
+                                    map.bind(e, slot);
+                                }
                                 BindingKind::Uniform
                                     if matches!(resource, Resource::InlineUniform) =>
                                 {

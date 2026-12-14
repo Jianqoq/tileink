@@ -2,8 +2,10 @@ mod compute;
 pub(super) mod compute_memory;
 mod compute_pipeline;
 mod context;
+pub(in crate::native) mod device;
 pub(super) mod graphics;
 mod limits;
+pub(super) mod ray;
 mod staging;
 pub(super) mod timing;
 mod upload;
@@ -35,6 +37,7 @@ pub struct Vulkan {
     failed: bool,
     texture_tables: bool,
     timeline_semaphores: bool,
+    pub(super) lighting: device::Lighting,
     families: Vec<vk::QueueFamilyProperties>,
     #[cfg(test)]
     injected_submit_error: Option<vk::Result>,
@@ -46,6 +49,17 @@ enum GraphicsSupport {
 }
 
 impl Vulkan {
+    pub(super) fn reconstruction_device(&self) -> super::reconstruction::Device {
+        use ash::vk::Handle;
+        super::reconstruction::Device {
+            logical: self.device.handle().as_raw() as usize,
+            queue: self.queue.as_raw() as usize,
+            instance: self.instance.handle().as_raw() as usize,
+            physical: self.physical.as_raw() as usize,
+            family: self.family,
+            minor: if self.lighting.nrd { 3 } else { 1 },
+        }
+    }
     pub fn allocate_buffer(&self, size: usize) -> Result<super::buffer::Allocation> {
         Ok(super::buffer::Allocation::Vulkan(std::rc::Rc::new(
             compute_memory::Arena::new(

@@ -13,10 +13,14 @@ kernel void illuminate(constant Params& params [[buffer(0)]],
     IMAGE scene_map [[texture(1)]],
     IMAGE depth_map [[texture(2)]],
     IMAGE normal_map [[texture(3)]],
+    IMAGE sky_map [[texture(10)]],
+    IMAGE shadow_map [[texture(11)]],
+    IMAGE waves_map [[texture(12)]],
+    IMAGE mirror_map [[texture(13)]],
     OUTPUT hdr_out [[texture(4)]],
     uint2 p [[thread_position_in_grid]]){
     if(any(p>=uint2(params.extent.xy)))return;
-    hdr_out.write(scatter(int2(p),params,scene_map,depth_map,normal_map),p);
+    hdr_out.write(scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map),p);
 }
 kernel void bright_rows(constant Params& params [[buffer(0)]],
     IMAGE scene_map [[texture(1)]],

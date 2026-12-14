@@ -19,6 +19,35 @@ pub(crate) enum Program {
     GraphBlocks,
 }
 impl Program {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[allow(
+        clippy::large_include_file,
+        reason = "Build-validated program pairs are also the authoritative disk cache identity."
+    )]
+    const fn stages(self) -> (&'static [u8], &'static [u8]) {
+        macro_rules! shader {
+            ($file:literal) => {{
+                #[cfg(feature = "dx12")]
+                let code = include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".dxil"));
+                #[cfg(feature = "vulkan")]
+                let code = include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".spirv"));
+                code as &[u8]
+            }};
+        }
+        let vertex = if matches!(self, Self::Basic) {
+            shader!("vertex_main")
+        } else {
+            shader!("surface_vertex_main")
+        };
+        let fragment = match self {
+            Self::Basic => shader!("fragment_main"),
+            Self::Surface => shader!("surface_fragment_main"),
+            Self::Blocks => shader!("blocks_fragment_main"),
+            Self::Graph => shader!("graph_fragment_main"),
+            Self::GraphBlocks => shader!("graph_blocks_fragment_main"),
+        };
+        (vertex, fragment)
+    }
     pub const fn slots(self) -> u32 {
         match self {
             Self::Basic => 1,
@@ -38,6 +67,20 @@ pub(crate) struct SurfaceKey {
     pub hdr: bool,
 }
 
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl SurfaceKey {
+    pub(super) fn stages(self) -> (&'static [u8], &'static [u8], String) {
+        let (vs, ps) = self.program.stages();
+        let state = [
+            u8::from(self.hdr),
+            u8::from(self.blend),
+            self.samples as u8,
+            self.program.slots() as u8,
+        ];
+        let code = super::shader_cache::CacheKey::new(&[&state, vs, ps]).hex();
+        (vs, ps, code)
+    }
+}
 // Only immutable graphics state belongs here. Attachment dimensions change
 // on resize and are deliberately absent from the bounded set of variants.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,8 +91,25 @@ struct PipelineKey {
     hdr: bool,
 }
 
+impl From<SurfaceKey> for PipelineKey {
+    fn from(key: SurfaceKey) -> Self {
+        Self {
+            blend: key.blend,
+            samples: key.samples,
+            program: key.program,
+            hdr: key.hdr,
+        }
+    }
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod compiler;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(crate) mod resident;
+
 #[derive(Default)]
 pub(crate) struct Pipelines {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    compiler: compiler::Compiler,
     states: std::cell::RefCell<std::collections::HashMap<PipelineKey, Rc<Pipeline>>>,
     #[cfg(feature = "metal")]
     pub(crate) libraries:
@@ -61,17 +121,16 @@ impl Pipelines {
         key: SurfaceKey,
         build: impl FnOnce() -> super::Result<Pipeline>,
     ) -> super::Result<Rc<Pipeline>> {
-        let key = PipelineKey {
-            blend: key.blend,
-            samples: key.samples,
-            program: key.program,
-            hdr: key.hdr,
-        };
+        let key = PipelineKey::from(key);
         let mut states = self.states.borrow_mut();
         match states.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => Ok(Rc::clone(e.get())),
             std::collections::hash_map::Entry::Vacant(e) => {
-                Ok(Rc::clone(e.insert(Rc::new(build()?))))
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                let built = self.compiler.take(key).unwrap_or_else(build)?;
+                #[cfg(feature = "metal")]
+                let built = build()?;
+                Ok(Rc::clone(e.insert(Rc::new(built))))
             }
         }
     }
@@ -102,10 +161,9 @@ pub(crate) struct Draw {
 // 16 sampled images meet the Vulkan minimum. Slots 7 and 8 are vertex poses.
 pub(crate) const BLOCK_SLOTS: usize = 7;
 pub(crate) const PBR_SLOTS: u32 = 9 + BLOCK_SLOTS as u32;
-#[derive(Clone, Copy)]
 pub(crate) struct Lighting {
     pub inputs: [ResourceId; 6],
-    pub pages: Option<[ResourceId; BLOCK_SLOTS]>,
+    pub pages: Option<std::collections::HashMap<ResourceId, [ResourceId; BLOCK_SLOTS]>>,
 }
 pub(crate) struct Pass {
     pub surface: Rc<Surface>,
@@ -140,22 +198,30 @@ impl Pass {
     }
     pub(crate) fn textures(&self, run: &TextureRun<'_>) -> impl Iterator<Item = ResourceId> {
         std::iter::once(run.texture)
-            .chain(self.lighting.into_iter().flat_map(|l| l.inputs))
+            .chain(self.lighting.iter().flat_map(|l| l.inputs))
             .chain(
                 self.lighting
+                    .as_ref()
                     .map(|_| run.draws[0].stream.unwrap_or(run.texture)),
             )
-            .chain(self.lighting.map(|_| {
+            .chain(self.lighting.as_ref().map(|_| {
                 run.draws[0]
                     .prior
                     .or(run.draws[0].stream)
                     .unwrap_or(run.texture)
             }))
-            .chain(self.lighting.and_then(|l| l.pages).into_iter().flatten())
+            .chain(
+                self.lighting
+                    .as_ref()
+                    .and_then(|l| l.pages.as_ref())
+                    .map(|pages| pages[&run.texture])
+                    .into_iter()
+                    .flatten(),
+            )
     }
 
     pub(crate) const fn slots(&self) -> u32 {
-        match self.lighting {
+        match &self.lighting {
             None => Program::Basic,
             Some(Lighting { pages: Some(_), .. }) => Program::Blocks,
             Some(_) => Program::Surface,

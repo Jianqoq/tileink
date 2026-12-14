@@ -38,6 +38,7 @@ pub(crate) fn record(
                     B::TextureArray => K::TextureArray,
                     B::TextureTable(n) => K::TextureTable(n),
                     B::Sampler => K::Sampler,
+                    B::Acceleration => K::Acceleration,
                 },
             })
             .collect();

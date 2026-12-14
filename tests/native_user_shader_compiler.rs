@@ -21,7 +21,7 @@ mod gpu_constants;
 #[path = "../build/hex.rs"]
 mod hex;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-use tileink::ShaderBindingKind;
+use tileink::{ShaderBindingKind, ShaderTextureFormat};
 #[allow(
     dead_code,
     reason = "Shared compiler helpers expose different entry points in standalone tests and backend builds."
@@ -47,6 +47,32 @@ impl NativeSource {
 )]
 #[path = "../src/native/runtime/program_shader/dxc.rs"]
 mod runtime_dxc;
+
+#[test]
+fn ray_query_flags_follow_the_declared_shader_interface() -> Result<()> {
+    let mut source = NativeSource {
+        entry: "trace".into(),
+        workgroup: [8, 8, 1],
+        hlsl: None,
+        interface_bindings: std::rc::Rc::from([]),
+    };
+    let extension = "-fspv-extension=SPV_KHR_ray_query";
+    let plain = runtime_dxc::flags(&source, "spirv")?;
+    assert!(!plain.iter().any(|s| s == extension));
+    source.interface_bindings = std::rc::Rc::from([tileink::ShaderBinding {
+        slot: 0,
+        name: "geometry".into(),
+        kind: ShaderBindingKind::Acceleration,
+    }]);
+    for target in ["spirv", "dxil"] {
+        let flags = runtime_dxc::flags(&source, target)?;
+        assert!(flags.iter().any(|s| s == "cs_6_5"));
+        assert_eq!(flags.iter().any(|s| s == extension), target == "spirv");
+        assert!(flags.iter().any(|s| s == "-Gis"));
+    }
+    Ok(())
+}
+
 #[test]
 fn missing_hlsl_source_is_reported_before_toolchain_discovery() {
     let source = NativeSource {

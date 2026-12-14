@@ -5,11 +5,18 @@ use super::{
     BlockFormat, ComputeBatch, NativeContext, NativeError, NativeSubmission, NativeTexture, energy,
     invalid, page::Page,
 };
+mod paging;
+#[derive(Clone)]
 pub(super) struct Image {
     pub(super) base: [u32; 4],
     pub(super) mips: [u32; 4],
 }
+type Segment = (std::ops::Range<usize>, std::rc::Rc<Atlas>);
 pub struct Atlas {
+    pub(super) segments: Vec<Segment>,
+    // Sorted source image IDs for sparse material pages. Dense uploads
+    // address rects directly and need no auxiliary table.
+    indices: Option<Vec<usize>>,
     pub(super) image: NativeTexture,
     pub(super) rects: Vec<Image>,
     pub(super) pages: Vec<NativeTexture>,
@@ -137,6 +144,72 @@ impl AtlasImage<'_> {
     }
 }
 impl Atlas {
+    /// Route material ranges to independently uploaded atlases. A streamed
+    /// model keeps local image indices and shares the root depth and light passes.
+    /// # Errors
+    /// Rejects overlapping, out-of-order, out-of-range or cross-device bindings.
+    pub fn with_segments(&self, segments: Vec<Segment>) -> Result<Self, NativeError> {
+        let mut flat = self.segments.clone();
+        let mut end = flat.last().map_or(0, |(r, _)| r.end);
+        for (span, page) in segments {
+            if span.is_empty()
+                || span.start < end
+                || span.end > super::MAX_MATERIALS
+                || !self.image.context.shares_device(&page.image.context)
+            {
+                return Err(invalid("invalid atlas segment"));
+            }
+            end = span.end;
+            // A streamed asset may itself contain several texture pages.
+            // Shift its local material spans once when mounting it.
+            let mut cursor = span.start;
+            for (r, child) in &page.segments {
+                if r.end > span.len() {
+                    return Err(invalid("material page outside segment"));
+                }
+                let start = span.start + r.start;
+                if cursor < start {
+                    flat.push((cursor..start, std::rc::Rc::clone(&page)));
+                }
+                cursor = span.start + r.end;
+                flat.push((start..cursor, std::rc::Rc::clone(child)));
+            }
+            if cursor < end {
+                flat.push((cursor..end, page));
+            }
+        }
+        Ok(Self {
+            image: self.image.clone(),
+            rects: self.rects.clone(),
+            pages: self.pages.clone(),
+            indices: self.indices.clone(),
+            segments: flat,
+        })
+    }
+    pub(super) fn slot(&self, index: usize) -> usize {
+        let slot = self
+            .segments
+            .partition_point(|(range, _)| range.end <= index);
+        if self
+            .segments
+            .get(slot)
+            .is_some_and(|(r, _)| r.contains(&index))
+        {
+            slot + 1
+        } else {
+            0
+        }
+    }
+    pub(super) fn at(&self, slot: usize) -> &Self {
+        if slot == 0 {
+            self
+        } else {
+            &self.segments[slot - 1].1
+        }
+    }
+    pub(super) fn has_blocks(&self) -> bool {
+        !self.pages.is_empty() || self.segments.iter().any(|(_, a)| !a.pages.is_empty())
+    }
     /// Upload straight RGBA8 pixels and filtered mipmaps, once per asset.
     /// # Errors
     /// Rejects invalid dimensions, incorrect byte counts or an oversized atlas.
@@ -247,6 +320,8 @@ impl Atlas {
         let receipt = ctx.submit_compute(&batch)?;
         Ok((
             Self {
+                segments: Vec::new(),
+                indices: None,
                 image,
                 rects,
                 pages,

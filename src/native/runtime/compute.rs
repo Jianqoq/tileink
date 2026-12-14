@@ -71,6 +71,7 @@ impl Pass {
     }
 }
 pub struct ComputeBatch {
+    pub(crate) reconstruction: Option<super::reconstruction::Pass>,
     pub(crate) timer: std::cell::OnceCell<std::rc::Rc<super::Timer>>,
     pub(crate) graphics: Option<std::rc::Rc<super::graphics::Pass>>,
     pub(crate) synchronization: Option<(ResourceId, crate::native::interop::Synchronization)>,
@@ -99,6 +100,7 @@ impl ComputeBatch {
             .expect("native batch identity exhausted");
         Self {
             synchronization: None,
+            reconstruction: None,
             timer: std::cell::OnceCell::new(),
             graphics: None,
             accepted: std::rc::Rc::new(std::cell::Cell::new(false)),
@@ -111,6 +113,14 @@ impl ComputeBatch {
             outputs: Vec::new(),
             filter_tile_cache: HashMap::default(),
         }
+    }
+    pub(in crate::native) fn acceleration(&mut self, map: &super::ray::Acceleration) -> ResourceId {
+        let id = ResourceId {
+            owner: self.owner,
+            index: self.resources.len(),
+        };
+        self.resources.push(Resource::Acceleration(map.clone()));
+        id
     }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {
         self.push_buffer(Resource::Buffer(bytes))
@@ -275,6 +285,11 @@ impl ComputeBatch {
                 if matches!(&self.resources[id.index], Resource::TextureTable(_)) {
                     return Err("unexpected native texture table".into());
                 }
+                if (binding.kind == BindingKind::Acceleration)
+                    != matches!(self.resources[id.index], Resource::Acceleration(_))
+                {
+                    return Err("native acceleration structure kind mismatch".into());
+                }
                 if (binding.kind == BindingKind::Sampler)
                     != matches!(self.resources[id.index], Resource::Sampler(_))
                 {
@@ -341,7 +356,7 @@ impl ComputeBatch {
         self.size(id)?;
         if matches!(
             self.resources[id.index],
-            Resource::Sampler(_) | Resource::TextureTable(_)
+            Resource::Sampler(_) | Resource::TextureTable(_) | Resource::Acceleration(_)
         ) {
             return Err("descriptor-only resources have no byte readback".into());
         }

@@ -237,6 +237,7 @@ pub(super) fn allocate(
             } else {
                 match format {
                     crate::ShaderTextureFormat::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
+                    crate::ShaderTextureFormat::Rgb10a2Unorm => DXGI_FORMAT_R10G10B10A2_UNORM,
                     crate::ShaderTextureFormat::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
                     crate::ShaderTextureFormat::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
                 }

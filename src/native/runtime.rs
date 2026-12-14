@@ -1,5 +1,6 @@
 //! Native API adapters execute shared Canvas/retained compute batches.
 pub(super) mod adapter;
+pub(super) mod ray;
 #[cfg(feature = "dx12")]
 pub(crate) use dx12::timing::Timer;
 #[cfg(feature = "vulkan")]
@@ -31,7 +32,7 @@ mod shader_cache;
 mod submissions;
 pub(super) mod texture;
 #[cfg(feature = "vulkan")]
-mod vulkan;
+pub(super) mod vulkan;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[cfg(feature = "dx12")]
@@ -42,6 +43,7 @@ pub(super) unsafe fn enable_dx12_validation() -> Result<()> {
 
 #[path = "runtime/compute.rs"]
 pub(super) mod compute;
+pub(super) mod reconstruction;
 pub(super) mod renderer;
 
 pub(super) mod buffer;

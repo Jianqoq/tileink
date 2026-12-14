@@ -8,10 +8,14 @@ pub use glam::{Mat4, Vec3};
 use std::rc::Rc;
 
 mod aa;
+pub mod curves;
+mod supersample;
+pub use supersample::Supersampling;
 pub mod deform;
 #[cfg(test)]
 mod lifetime_tests;
 mod lighting;
+pub mod particles;
 pub mod pbr;
 pub use aa::{AntiAliasing, Msaa};
 pub use lighting::{AddressMode, DebugView, Lighting, LitInstance, Material, ShadowMap};
@@ -129,13 +133,28 @@ impl Default for View {
 
 /// One independently resizable view. A zero dimension suspends submission.
 /// Resources are allocated lazily and reused until the extent changes.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent view features and asynchronous material compilation"
+)]
 pub struct Renderer3D {
     surface: Option<(graphics::SurfaceKey, Rc<graphics::Surface>)>,
     lighting: Option<lighting::Plan>,
+    progressive: bool,
+    material_pending: bool,
     debug: DebugView,
     effects: pbr::Effects,
+    particles: particles::System,
+    curves: curves::System,
     post: aa::Post,
+    specular_filter: bool,
+    planar_reflections: bool,
+    spatial: supersample::Spatial,
     pbr: Option<pbr::Targets>,
+    sky: Option<pbr::sky::Cache>,
+    ocean: Option<pbr::ocean::Field>,
+    irradiance: Option<pbr::trace::gpu::Binding>,
+    rays: Option<pbr::trace::gpu::hybrid::Hybrid>,
     visibility: pbr::indirect::Cache,
     // Raw Vulkan attachments must be destroyed before the last device owner.
     context: NativeContext,
@@ -159,16 +178,36 @@ fn record_passes(
 }
 
 impl Renderer3D {
+    /// Opt into temporary fixed-material rendering while the graph shader
+    /// compiles. Offline captures and games default to exact first frames.
+    pub const fn set_progressive_materials(&mut self, enable: bool) {
+        self.progressive = enable;
+    }
+    #[must_use]
+    pub const fn material_pending(&self) -> bool {
+        self.material_pending
+    }
     #[must_use]
     pub fn new(context: &NativeContext) -> Self {
         Self {
             surface: None,
             context: context.clone(),
             lighting: None,
+            progressive: false,
+            material_pending: false,
             debug: DebugView::Lit,
             effects: pbr::Effects::default(),
-            post: aa::Post::default(),
+            particles: particles::System::default(),
+            curves: curves::System::default(),
+            post: aa::Post::new(),
+            specular_filter: true,
+            planar_reflections: false,
+            spatial: supersample::Spatial::default(),
             pbr: None,
+            sky: None,
+            ocean: None,
+            irradiance: None,
+            rays: None,
             visibility: pbr::indirect::Cache::default(),
         }
     }

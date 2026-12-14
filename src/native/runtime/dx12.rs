@@ -3,6 +3,7 @@ mod context;
 mod creation;
 mod debug;
 pub(super) mod graphics;
+pub(super) mod ray;
 mod retirement;
 mod staging;
 mod storage;
@@ -52,6 +53,14 @@ pub struct Dx12 {
 }
 
 impl Dx12 {
+    pub(super) fn reconstruction_device(&self) -> super::reconstruction::Device {
+        use windows::core::Interface;
+        super::reconstruction::Device {
+            logical: self.gpu.device.as_raw() as usize,
+            queue: self.gpu.queue.as_raw() as usize,
+            ..Default::default()
+        }
+    }
     pub fn allocate_buffer(&self, size: usize) -> Result<super::buffer::Allocation> {
         Ok(super::buffer::Allocation::Dx12(buffer::create(
             &self.gpu.device,

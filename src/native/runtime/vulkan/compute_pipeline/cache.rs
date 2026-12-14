@@ -1,28 +1,29 @@
 //! Vulkan owns opaque cache compatibility; driver failures propagate unchanged.
 use super::{Result, pipeline_cache};
 use ash::vk;
+type Built = std::result::Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)>;
 use std::{cell::RefCell, io};
 
 #[allow(
     clippy::expect_used,
     reason = "Successful cache lookup or compilation installs the pipeline before ownership transfer"
 )]
-pub(super) fn create(
+pub(crate) fn create(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
     key: &str,
-    stage: vk::PipelineShaderStageCreateInfo<'_>,
-    layout: vk::PipelineLayout,
+    layout: &[u8],
+    compile: impl Fn(vk::PipelineCache) -> Built,
 ) -> Result<(vk::Pipeline, bool)> {
     let identity = serde_json::to_vec(
         &serde_json::json!({"api":"vulkan","version":properties.api_version,"vendor":properties.vendor_id,"device":properties.device_id,"driver":properties.driver_version,"uuid":properties.pipeline_cache_uuid}),
     )?;
     let owned = RefCell::new(None);
-    let build = |data: &[u8]| Owned::new(device, stage, layout, data).map_err(io::Error::other);
+    let build = |data: &[u8]| Owned::new(device, &compile, data).map_err(io::Error::other);
     let hit = pipeline_cache::load_or_create_for_layout(
         &identity,
         key,
-        b"native-compute-buffer-table-v1",
+        layout,
         |data| {
             // Vulkan ignores incompatible initial data. An API error is not a
             // cache miss, and a hit does not need to export the cache again.
@@ -57,8 +58,7 @@ struct Owned<'a> {
 impl<'a> Owned<'a> {
     fn new(
         device: &'a ash::Device,
-        stage: vk::PipelineShaderStageCreateInfo<'_>,
-        layout: vk::PipelineLayout,
+        compile: impl Fn(vk::PipelineCache) -> Built,
         data: &[u8],
     ) -> std::result::Result<Self, vk::Result> {
         let mut owned = Self {
@@ -74,13 +74,7 @@ impl<'a> Owned<'a> {
         };
         // SAFETY: Stage, layout, and cache belong to this device and remain live until synchronous pipeline creation returns.
         unsafe {
-            match device.create_compute_pipelines(
-                owned.cache,
-                &[vk::ComputePipelineCreateInfo::default()
-                    .stage(stage)
-                    .layout(layout)],
-                None,
-            ) {
+            match compile(owned.cache) {
                 Ok(pipelines) => owned.pipeline = pipelines[0],
                 Err((partial, error)) => {
                     for pipeline in partial {

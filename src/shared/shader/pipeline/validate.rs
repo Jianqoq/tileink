@@ -190,6 +190,9 @@ pub(super) fn pipeline(
                     r.kind() == ShaderResourceKind::Buffer
                         && !matches!(r, ShaderResource::Config(_) | ShaderResource::Uniform(_))
                 }
+                (ShaderBindingKind::Acceleration, r) => {
+                    r.kind() == ShaderResourceKind::Acceleration
+                }
                 (ShaderBindingKind::Sampler, r) => r.kind() == ShaderResourceKind::Sampler,
                 (ShaderBindingKind::TextureArray, r) => {
                     r.kind() == ShaderResourceKind::TextureArray

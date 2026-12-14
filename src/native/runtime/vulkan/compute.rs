@@ -4,6 +4,7 @@ mod bindings;
 use super::super::compute::Resource;
 use super::compute_texture::Image;
 enum GpuResource {
+    Acceleration(std::rc::Rc<super::ray::Storage>),
     TextureTable,
     Buffer(vk::Buffer),
     Sampler(std::rc::Rc<super::compute_sampler::Sampler>),
@@ -13,7 +14,7 @@ impl GpuResource {
     fn buffer(&self) -> vk::Buffer {
         match self {
             Self::Buffer(buffer) => *buffer,
-            Self::Image(_) | Self::Sampler(_) | Self::TextureTable => {
+            Self::Image(_) | Self::Sampler(_) | Self::TextureTable | Self::Acceleration(_) => {
                 unreachable!("validated buffer binding")
             }
         }
@@ -29,6 +30,7 @@ use ash::vk;
 use std::collections::BTreeMap;
 
 pub struct Frame {
+    _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
     graphics: Option<super::graphics::Lease>,
     pub synchronization: Option<crate::native::interop::vulkan::TargetSynchronization>,
@@ -88,6 +90,10 @@ impl Frame {
         };
         let mut this = Self {
             timer: batch.timer.get().cloned(),
+            _reconstruction: batch
+                .reconstruction
+                .as_ref()
+                .map(|p| std::rc::Rc::clone(&p.session)),
             synchronization: synchronization.map(|(_, sync)| sync.clone()),
             device: device.clone(),
             commands: frame_cache.acquire_commands(device, family, batch.passes())?,
@@ -199,6 +205,7 @@ impl Frame {
         for (index, resource) in batch.resources().iter().enumerate() {
             this.resources.push(match resource {
                 Resource::TextureTable(_) => GpuResource::TextureTable,
+                Resource::Acceleration(map) => GpuResource::Acceleration(std::rc::Rc::clone(&map.native)),
                 Resource::PersistentBuffer(upload) => {
                     let crate::native::runtime::buffer::Allocation::Vulkan(allocation) =
                         &upload.buffer.state.allocation;
@@ -267,6 +274,12 @@ impl Frame {
             );
 
             for (i, buffer) in batch.resources().iter().enumerate() {
+                if let Resource::Acceleration(map) = buffer {
+                    if !map.built.get() {
+                        map.native.record(device, command);
+                    }
+                    continue;
+                }
                 if this.uniform_offsets[i].is_some()
                     || matches!(
                         buffer,
@@ -350,6 +363,35 @@ impl Frame {
             for operation in batch.commands() {
                 let index = match operation {
                     crate::native::runtime::compute::Command::Dispatch(index) => *index,
+                    crate::native::runtime::compute::Command::Reconstruct => {
+                        use ash::vk::Handle;
+                        let pass = batch
+                            .reconstruction
+                            .as_ref()
+                            .ok_or("missing reconstruction")?;
+                        let mut handles = [0; 18];
+                        for (i, id) in pass.images.iter().enumerate() {
+                            let GpuResource::Image(image) = &gpu[id.index()] else {
+                                unreachable!("validated reconstruction image")
+                            };
+                            handles[i] = image.image.as_raw();
+                            handles[i + 9] = image.view.as_raw();
+                        }
+                        let synchronize = || {
+                            barrier(
+                                device,
+                                command,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::AccessFlags::MEMORY_WRITE,
+                                vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+                            );
+                        };
+                        synchronize();
+                        pass.record(command.as_raw() as usize, &handles)?;
+                        synchronize();
+                        continue;
+                    }
                     crate::native::runtime::compute::Command::CopyTexture(copy) => {
                         let GpuResource::Image(source) = &gpu[copy.source.index()] else {
                             unreachable!("validated copy image")
@@ -416,6 +458,7 @@ impl Frame {
                     device,
                     command,
                     pass,
+                    batch.acceptance(),
                     storage.or_else(|| {
                         instances.map(|offset| {
                             (

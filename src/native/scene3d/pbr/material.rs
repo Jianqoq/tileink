@@ -257,8 +257,7 @@ impl Material {
         for (slot, map) in self.maps.iter().enumerate() {
             let Some(m) = map else { continue };
             let image = atlas
-                .rects
-                .get(m.image)
+                .lookup(m.image)
                 .ok_or_else(|| invalid("surface image outside atlas"))?;
             let at = 16 + slot * 4;
             row[at] = image.base.map(|v| v as f32);
