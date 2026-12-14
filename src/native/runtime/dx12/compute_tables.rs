@@ -101,7 +101,7 @@ impl Tables {
         device: &ID3D12Device,
         list: &ID3D12GraphicsCommandList,
         passes: &[Pass],
-        cached: Option<Self>,
+        pool: &mut Vec<Self>,
     ) -> Result<Self> {
         let counts = passes.iter().map(|pass| {
             let mut counts = [0usize; 2];
@@ -120,7 +120,16 @@ impl Tables {
                 D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE as usize,
             ],
         )?;
-        let mut cached = cached
+        // Graphics-only and copy-only lists do not bind compute heaps.
+        // Popping a table for an empty layout used to discard every idle page.
+        if layout.is_empty() {
+            return Ok(Self {
+                pages: Vec::new(),
+                current: 0,
+            });
+        }
+        let mut cached = pool
+            .pop()
             .map(|tables| tables.pages)
             .unwrap_or_default()
             .into_iter();

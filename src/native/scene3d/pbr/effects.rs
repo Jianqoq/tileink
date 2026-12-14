@@ -1,7 +1,9 @@
 //! Optional linear HDR processing per PBR viewport. All strengths default to
 //! zero. Processing happens before reconstruction and the Canvas overlay.
 mod pipeline;
+mod upscale;
 use super::super::aa::{Motion, Post};
+use super::super::resolution::Plan;
 use super::{
     Frame, NativeContext, NativeError, NativeShaderBatch, NativeTexture, Rc, Renderer3D, graphics,
     invalid,
@@ -109,6 +111,7 @@ pub(super) struct Key {
     opaque: bool,
     sky: bool,
     rr: bool,
+    plan: Plan,
 }
 impl Key {
     #[allow(
@@ -122,8 +125,9 @@ impl Key {
         warp: bool,
         transparent: bool,
         sky: bool,
-        rr: bool,
+        reconstruction: (bool, Plan),
     ) -> Self {
+        let (rr, plan) = reconstruction;
         let light = if e.geometry() {
             Lighting::Geometry
         } else if e.fog > 0. || sky {
@@ -131,7 +135,9 @@ impl Key {
         } else {
             Lighting::None
         };
-        let motion = if e.shutter == 0. {
+        let motion = if plan.scaled() {
+            Velocity::Standalone
+        } else if e.shutter == 0. {
             Velocity::None
         } else if taa {
             Velocity::Temporal
@@ -143,11 +149,15 @@ impl Key {
             light,
             motion,
             bloom: e.bloom > 0.,
-            warp: warp && e.shutter > 0.,
+            warp: warp && (plan.scaled() || e.shutter > 0.),
             opaque: !transparent,
             sky,
             rr,
+            plan,
         }
+    }
+    fn reconstruct(self) -> bool {
+        self.rr || self.plan.scaled()
     }
     fn geometry(self) -> bool {
         self.light == Lighting::Geometry
@@ -173,6 +183,7 @@ pub(super) struct Filters {
     intermediate: Vec<NativeTexture>,
     pipeline: ShaderPipeline,
     before_rr: Option<ShaderPipeline>,
+    scale: Option<upscale::Scale>,
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -205,6 +216,7 @@ impl Filters {
     ) -> Result<Self, NativeError> {
         let surface = if key.opaque {
             let spec = graphics::SurfaceKey {
+                guides: false,
                 size,
                 program,
                 blend: false,
@@ -220,6 +232,16 @@ impl Filters {
             None
         };
         let rgba = || ctx.create_texture(size[0], size[1]);
+        let mut intermediate = Vec::new();
+        for (active, extent) in [
+            (key.lighting(), size),
+            (key.reconstruct(), key.plan.output),
+            (key.bloom, key.plan.output),
+        ] {
+            if active {
+                intermediate.push(ctx.create_texture_format(extent, 1, false, F::Rgba16Float)?);
+            }
+        }
         Ok(Self {
             key,
             surface,
@@ -227,25 +249,45 @@ impl Filters {
             normals: key.geometry().then(rgba).transpose()?,
             objects: key.own_motion().then(rgba).transpose()?,
             motion: Motion::default(),
-            intermediate: [key.lighting(), key.rr, key.bloom]
-                .into_iter()
-                .filter(|needed| *needed)
-                .map(|_| ctx.create_texture_format(size, 1, false, F::Rgba16Float))
-                .collect::<Result<_, _>>()?,
-            before_rr: (key.lighting() && key.rr)
+            intermediate,
+            scale: key
+                .plan
+                .scaled()
+                .then(|| upscale::Scale::new(ctx, key))
+                .transpose()?,
+            before_rr: (key.lighting() && key.reconstruct())
                 .then(|| pipeline::build(size, key, true))
                 .transpose()
                 .map_err(|e| invalid(&e.to_string()))?,
-            pipeline: pipeline::build(size, key, false).map_err(|e| invalid(&e.to_string()))?,
+            pipeline: pipeline::build(key.plan.output, key, false)
+                .map_err(|e| invalid(&e.to_string()))?,
         })
+    }
+    pub fn display_depth(&self) -> Option<&NativeTexture> {
+        self.scale.as_ref().map(|s| &s.depth)
+    }
+    pub fn reset_motion(&mut self) {
+        self.motion = Motion::default();
+        if let Some(s) = &self.scale {
+            s.reset();
+        }
+    }
+    pub fn display_bytes(&self) -> u64 {
+        let key = self.key;
+        key.plan.output_pixels()
+            * (8 * u64::from(key.bloom)
+                + 8 * u64::from(key.reconstruct())
+                + self
+                    .scale
+                    .as_ref()
+                    .map_or(0, upscale::Scale::bytes_per_output))
     }
     pub fn bytes(&self) -> u64 {
         let k = self.key;
         8 + 4 * u64::from(k.geometry())
             + 4 * u64::from(k.own_motion())
             + 8 * u64::from(k.lighting())
-            + 8 * u64::from(k.bloom)
-            + 8 * u64::from(k.rr)
+            + 16 * u64::from(k.plan.scaled())
             + if k.opaque {
                 if k.samples > 1 {
                     12 * u64::from(k.samples)
@@ -270,11 +312,12 @@ impl Filters {
             ids,
             post,
             rays,
+            index,
         } = settings;
         let [w, h] = f.targets.size;
         let header = &f.table[0];
         let jitter = post.jitter();
-        let params = Params {
+        let mut params = Params {
             camera: f.camera.to_cols_array_2d(),
             inverse: f.camera.inverse().to_cols_array_2d(),
             eye: header[12],
@@ -350,27 +393,39 @@ impl Filters {
             b.record(pipeline, &args)?;
             submissions.push(b.submit()?.measured("Environment and atmosphere", start, 0));
         }
-        let resolved = if self.key.rr {
-            let (result, work) = rays
-                .ok_or_else(|| invalid("missing ray scene"))?
-                .resolve(f.ctx, lit)?;
+        // Generate native input-resolution guides before either NGX pass.
+        // RR consumes the same moving-object vectors and performs its own scaling.
+        let mut resolved = None;
+        if let Some(scale) = &self.scale {
+            resolved = scale.prepare(f, self, lit, &params, index, submissions)?;
+            let [ow, oh] = self.key.plan.output;
+            params.extent = [ow as f32, oh as f32, jitter[0], jitter[1]];
+        }
+        if self.key.rr {
+            let (result, work) = rays.ok_or_else(|| invalid("missing ray scene"))?.resolve(
+                f.ctx,
+                lit,
+                self.scale.as_ref().map(|s| &s.motion),
+            )?;
             submissions.push(work);
-            Some(result)
-        } else {
-            None
-        };
+            resolved = Some(result);
+        }
         let mut args = vec![
             batch.buffer(bytemuck::bytes_of(&params).to_vec())?,
             batch.import_texture(resolved.as_ref().unwrap_or(lit))?,
             batch.import_texture(depth)?,
             batch.import_texture(out)?,
         ];
-        if self.key.rr {
+        if self.key.reconstruct() {
             args.push(batch.import_texture(lit)?);
+            if let Some(s) = &self.scale {
+                args.push(batch.overwrite_texture(&s.depth)?);
+                args.push(batch.import_texture(&s.motion)?);
+            }
         } else if self.key.lighting() {
             add_lighting(batch, &mut args)?;
         }
-        if self.key.velocity() {
+        if self.key.velocity() && self.scale.is_none() {
             let motion = if self.key.own_motion() {
                 &self.motion
             } else {
@@ -399,4 +454,5 @@ pub(super) struct Settings<'a> {
     pub ids: Option<&'a NativeTexture>,
     pub post: &'a Post,
     pub rays: Option<&'a super::trace::gpu::hybrid::Hybrid>,
+    pub index: u32,
 }

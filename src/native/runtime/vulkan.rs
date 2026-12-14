@@ -37,7 +37,7 @@ pub struct Vulkan {
     failed: bool,
     texture_tables: bool,
     timeline_semaphores: bool,
-    pub(super) lighting: device::Lighting,
+    pub(super) enabled: device::Enabled,
     families: Vec<vk::QueueFamilyProperties>,
     #[cfg(test)]
     injected_submit_error: Option<vk::Result>,
@@ -57,7 +57,7 @@ impl Vulkan {
             instance: self.instance.handle().as_raw() as usize,
             physical: self.physical.as_raw() as usize,
             family: self.family,
-            minor: if self.lighting.nrd { 3 } else { 1 },
+            minor: if self.enabled.lighting.nrd { 3 } else { 1 },
         }
     }
     pub fn allocate_buffer(&self, size: usize) -> Result<super::buffer::Allocation> {
@@ -304,6 +304,13 @@ impl Vulkan {
         if let Some(arena) = work.gpu {
             self.frame_cache.retire_storage(arena);
         }
+        if let Some(readback) = work.readback {
+            self.frame_cache.readbacks.retire(readback);
+        }
+        if let Some(graphics) = work.graphics {
+            graphics.retire();
+        }
+        self.frame_cache.images.retire(work.images);
         self.frame_cache.commands.push(work.commands);
         result
     }
@@ -367,6 +374,8 @@ impl Drop for Vulkan {
                             .into(),
                     );
                 self.pending.quarantine();
+                // Query pages can contain live slots from quarantined frames.
+                std::mem::forget(std::mem::take(&mut self.frame_cache.queries));
                 std::mem::forget(std::mem::take(&mut self.compute_pipelines));
                 std::mem::forget((
                     self.entry.clone(),

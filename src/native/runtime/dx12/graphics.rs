@@ -10,16 +10,19 @@ use windows::Win32::Graphics::{
 };
 
 pub(crate) struct Geometry {
-    staging: Pending<[ID3D12Resource; 2]>,
-    vertex: ID3D12Resource,
-    index: ID3D12Resource,
-    vertex_bytes: u32,
+    vertex: Rc<Stream>,
+    index: Stream,
+}
+struct Stream {
+    staging: Pending<ID3D12Resource>,
+    buffer: ID3D12Resource,
+    bytes: u32,
 }
 pub(crate) struct Surface {
     format: DXGI_FORMAT,
     multisampled: bool,
     size: [u32; 2],
-    color: ID3D12Resource,
+    colors: Vec<ID3D12Resource>,
     _depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
@@ -32,7 +35,7 @@ pub(crate) struct Pipeline {
     indexed: ID3D12CommandSignature,
 }
 pub(super) struct Lease {
-    _uploads: Copies<[ID3D12Resource; 2]>,
+    _uploads: Copies<ID3D12Resource>,
     pass: Rc<Pass>,
     views: ID3D12DescriptorHeap,
     capacity: u32,
@@ -171,34 +174,41 @@ fn compile(
     })
 }
 impl Dx12 {
+    fn stream(&self, bytes: &[u8]) -> Result<Stream> {
+        let device = &self.gpu.device;
+        let staging = buffer::create(
+            device,
+            bytes.len(),
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            D3D12_RESOURCE_FLAG_NONE,
+            Some(bytes),
+        )?;
+        // CopyResource implicitly promotes a fresh default buffer.
+        let buffer = buffer::create(
+            device,
+            bytes.len(),
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_NONE,
+            None,
+        )?;
+        Ok(Stream {
+            staging: Pending::new(staging),
+            buffer,
+            bytes: u32::try_from(bytes.len())?,
+        })
+    }
     pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
-        let upload = |bytes: &[u8]| {
-            buffer::create(
-                &self.gpu.device,
-                bytes.len(),
-                D3D12_HEAP_TYPE_UPLOAD,
-                D3D12_RESOURCE_STATE_GENERIC_READ,
-                D3D12_RESOURCE_FLAG_NONE,
-                Some(bytes),
-            )
-        };
-        let local = |size| {
-            buffer::create(
-                &self.gpu.device,
-                size,
-                D3D12_HEAP_TYPE_DEFAULT,
-                // CopyResource implicitly promotes a fresh default buffer.
-                // The debug layer rejects specifying COPY_DEST at creation.
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_FLAG_NONE,
-                None,
-            )
-        };
         Ok(Geometry {
-            staging: Pending::new([upload(vertices)?, upload(indices)?]),
-            vertex: local(vertices.len())?,
-            index: local(indices.len())?,
-            vertex_bytes: vertices.len() as u32,
+            vertex: Rc::new(self.stream(vertices)?),
+            index: self.stream(indices)?,
+        })
+    }
+    pub(crate) fn upload_indices(&self, source: &Geometry, indices: &[u8]) -> Result<Geometry> {
+        Ok(Geometry {
+            vertex: Rc::clone(&source.vertex),
+            index: self.stream(indices)?,
         })
     }
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
@@ -256,20 +266,35 @@ impl Dx12 {
         let state = cache.get(key, || {
             compile(device, &self.gpu.cache_identity, &self.gpu.messages, key)
         })?;
-        let color = attachment(device, size, false, samples, format)?;
+        let mut colors = vec![attachment(device, size, false, samples, format)?];
+        for _ in 1..key.colors() {
+            colors.push(attachment(
+                device,
+                size,
+                false,
+                samples,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            )?);
+        }
         let depth = attachment(device, size, true, samples, format)?;
-        let rtv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)?;
+        let rtv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, key.colors())?;
         let dsv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1)?;
         // SAFETY: The view formats are implicit in the two compatible resources.
         unsafe {
-            device.CreateRenderTargetView(&color, None, rtv.GetCPUDescriptorHandleForHeapStart());
+            let mut slot = rtv.GetCPUDescriptorHandleForHeapStart();
+            let step =
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+            for color in &colors {
+                device.CreateRenderTargetView(color, None, slot);
+                slot.ptr += step;
+            }
             device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
         }
         Ok(Surface {
             format,
             multisampled: samples > 1,
             size,
-            color,
+            colors,
             _depth: depth,
             rtv,
             dsv,
@@ -289,21 +314,21 @@ pub(super) fn record(
     let mut uploads = Copies::new(accepted);
     for draw in &pass.draws {
         let mesh = &draw.geometry;
-        if let Some([vertices, indices]) = uploads.stage(&mesh.staging) {
-            for (dst, src, state) in [
-                (
-                    &mesh.vertex,
-                    vertices,
-                    D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-                ),
-                (&mesh.index, indices, D3D12_RESOURCE_STATE_INDEX_BUFFER),
-            ] {
-                // SAFETY: Each copy has identical buffer descriptors. The lease
-                // keeps both resources alive until this direct list retires.
+        // Whichever pass first references a shared stream records its copy.
+        // Copies rolls both streams back if command recording is abandoned.
+        for (stream, state) in [
+            (
+                mesh.vertex.as_ref(),
+                D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+            ),
+            (&mesh.index, D3D12_RESOURCE_STATE_INDEX_BUFFER),
+        ] {
+            if let Some(src) = uploads.stage(&stream.staging) {
+                // SAFETY: Matching byte sizes. The pass and upload lease retain both buffers.
                 unsafe {
-                    list.CopyResource(dst, src);
+                    list.CopyResource(&stream.buffer, src);
                 }
-                buffer::transition(list, dst, D3D12_RESOURCE_STATE_COPY_DEST, state);
+                buffer::transition(list, &stream.buffer, D3D12_RESOURCE_STATE_COPY_DEST, state);
             }
         }
     }
@@ -336,8 +361,22 @@ pub(super) fn record(
         list.SetDescriptorHeaps(&[Some(views.clone())]);
         let rtv = surface.rtv.GetCPUDescriptorHandleForHeapStart();
         let dsv = surface.dsv.GetCPUDescriptorHandleForHeapStart();
-        list.OMSetRenderTargets(1, Some(&raw const rtv), false, Some(&raw const dsv));
-        list.ClearRenderTargetView(rtv, &[0.; 4], None);
+        list.OMSetRenderTargets(
+            surface.colors.len() as u32,
+            Some(&raw const rtv),
+            true,
+            Some(&raw const dsv),
+        );
+        let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+        for i in 0..surface.colors.len() {
+            list.ClearRenderTargetView(
+                D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: rtv.ptr + i * step,
+                },
+                &[0.; 4],
+                None,
+            );
+        }
         list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
             Width: width as f32,
@@ -363,8 +402,14 @@ pub(super) fn record(
             );
             gpu.get(id.index())
         });
+        let clusters = pass.meshlet_args.map(|id| {
+            transition(id.index(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+            gpu.get(id.index())
+        });
         let instances = indirect.map_or(gpu.instances, |b| b.GetGPUVirtualAddress());
         let mut first = 0u32;
+        // Consecutive virtual pages typically share one vertex stream.
+        let mut bound_vertex = None;
         for run in pass.runs() {
             list.SetGraphicsRootDescriptorTable(0, handle);
             list.SetGraphicsRootConstantBufferView(
@@ -389,17 +434,21 @@ pub(super) fn record(
             for draws in run.meshes() {
                 let draw = &draws[0];
                 let mesh = &draw.geometry;
-                list.IASetVertexBuffers(
-                    0,
-                    Some(&[D3D12_VERTEX_BUFFER_VIEW {
-                        BufferLocation: mesh.vertex.GetGPUVirtualAddress(),
-                        SizeInBytes: mesh.vertex_bytes,
-                        StrideInBytes: if pass.lighting.is_some() { 88 } else { 32 },
-                    }]),
-                );
+                let vertex = Rc::as_ptr(&mesh.vertex);
+                if bound_vertex != Some(vertex) {
+                    list.IASetVertexBuffers(
+                        0,
+                        Some(&[D3D12_VERTEX_BUFFER_VIEW {
+                            BufferLocation: mesh.vertex.buffer.GetGPUVirtualAddress(),
+                            SizeInBytes: mesh.vertex.bytes,
+                            StrideInBytes: if pass.lighting.is_some() { 88 } else { 32 },
+                        }]),
+                    );
+                    bound_vertex = Some(vertex);
+                }
                 list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
-                    BufferLocation: mesh.index.GetGPUVirtualAddress(),
-                    SizeInBytes: draw.count * 4,
+                    BufferLocation: mesh.index.buffer.GetGPUVirtualAddress(),
+                    SizeInBytes: mesh.index.bytes,
                     Format: DXGI_FORMAT_R32_UINT,
                 }));
                 let count = draw
@@ -407,7 +456,16 @@ pub(super) fn record(
                     .as_ref()
                     .map_or(draws.len() as u32, |s| s.end - s.start);
                 list.SetGraphicsRoot32BitConstant(2, first % WINDOW as u32, 0);
-                if let Some(args) = indirect {
+                if let Some(range) = &draw.meshlets {
+                    list.ExecuteIndirect(
+                        &surface.state.indexed,
+                        range.end - range.start,
+                        clusters.ok_or("missing meshlet arguments")?,
+                        u64::from(range.start) * 20,
+                        None,
+                        0,
+                    );
+                } else if let Some(args) = indirect {
                     list.ExecuteIndirect(
                         &surface.state.indexed,
                         1,
@@ -422,36 +480,28 @@ pub(super) fn record(
                 first += count;
             }
         }
-        let target = pass.target.index();
-        let (source, destination) = if surface.multisampled {
-            (
-                D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
-                D3D12_RESOURCE_STATE_RESOLVE_DEST,
-            )
-        } else {
-            (
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            )
-        };
-        transition(target, destination);
-        buffer::transition(
-            list,
-            &surface.color,
-            D3D12_RESOURCE_STATE_RENDER_TARGET,
-            source,
-        );
-        if surface.multisampled {
-            list.ResolveSubresource(gpu.get(target), 0, &surface.color, 0, surface.format);
-        } else {
-            list.CopyResource(gpu.get(target), &surface.color);
+        for (color, id) in surface.colors.iter().zip(pass.targets()) {
+            let target = id.index();
+            let (source, destination) = if surface.multisampled {
+                (
+                    D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                    D3D12_RESOURCE_STATE_RESOLVE_DEST,
+                )
+            } else {
+                (
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )
+            };
+            transition(target, destination);
+            buffer::transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, source);
+            if surface.multisampled {
+                list.ResolveSubresource(gpu.get(target), 0, color, 0, surface.format);
+            } else {
+                list.CopyResource(gpu.get(target), color);
+            }
+            buffer::transition(list, color, source, D3D12_RESOURCE_STATE_RENDER_TARGET);
         }
-        buffer::transition(
-            list,
-            &surface.color,
-            source,
-            D3D12_RESOURCE_STATE_RENDER_TARGET,
-        );
     }
     Ok(Rc::new(Lease {
         _uploads: uploads,

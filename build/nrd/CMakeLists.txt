@@ -30,6 +30,7 @@ if(WIN32)
         target_include_directories(tileink_rr PRIVATE "${DLSS_SDK}/include" "${CMAKE_BINARY_DIR}/_deps/vulkan_headers-src/include")
         target_link_libraries(tileink_rr PRIVATE "${DLSS_SDK}/lib/Windows_x86_64/khr/x64/nvsdk_ngx_khr_d.lib" d3d12 dxgi dxguid)
         add_custom_command(TARGET tileink_rr POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlss.dll"
             "${DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlssd.dll" "$<TARGET_FILE_DIR:tileink_rr>")
     endif()
 endif()

@@ -85,18 +85,9 @@ impl Arena {
         }
         Ok(())
     }
-    pub fn read(&self, size: usize) -> Result<Vec<u8>> {
-        // SAFETY: GPU completion precedes readback; the allocation contains size bytes and the copied slice is owned before unmapping.
-        unsafe {
-            let p =
-                self.device
-                    .map_memory(self.memory, 0, size as u64, vk::MemoryMapFlags::empty())?;
-            let bytes = std::slice::from_raw_parts(p.cast::<u8>(), size).to_vec();
-            self.device.unmap_memory(self.memory);
-            Ok(bytes)
-        }
-    }
 }
+
+pub(super) mod readback;
 impl Drop for Arena {
     fn drop(&mut self) {
         // SAFETY: No pending frame references this owner; buffers are destroyed before their exclusively owned bound memory is freed.

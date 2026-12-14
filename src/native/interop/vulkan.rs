@@ -32,15 +32,15 @@ impl NativeContext {
     pub unsafe fn from_vulkan(descriptor: ContextDescriptor) -> Result<Self, NativeError> {
         Self::import_vulkan(
             descriptor,
-            crate::native::runtime::vulkan::device::Lighting::default(),
+            crate::native::runtime::vulkan::device::Enabled::default(),
         )
     }
 
     fn import_vulkan(
         descriptor: ContextDescriptor,
-        lighting: crate::native::runtime::vulkan::device::Lighting,
+        enabled: crate::native::runtime::vulkan::device::Enabled,
     ) -> Result<Self, NativeError> {
-        let adapter = crate::native::runtime::adapter::Adapter::from_vulkan(descriptor, lighting)
+        let adapter = crate::native::runtime::adapter::Adapter::from_vulkan(descriptor, enabled)
             .map_err(NativeError::Initialization)?;
         Ok(Self::from_adapter(NativeBackend::Vulkan, adapter))
     }
@@ -51,7 +51,7 @@ impl NativeContext {
 pub struct PresentationFeatures {
     device: ash::vk::Device,
     tables: bool,
-    lighting: crate::native::runtime::vulkan::device::Lighting,
+    enabled: crate::native::runtime::vulkan::device::Enabled,
 }
 
 /// Device creation contract for a window. Queue count and swapchain maintenance
@@ -123,7 +123,7 @@ pub unsafe fn create_presentation_device(
     options: PresentationOptions,
 ) -> Result<(ash::Device, PresentationFeatures), NativeError> {
     // SAFETY: The caller provides the instance, physical device and queue contract.
-    let (device, tables, lighting) = unsafe {
+    let (device, tables, enabled) = unsafe {
         crate::native::runtime::vulkan::device::create(
             instance,
             physical,
@@ -136,7 +136,7 @@ pub unsafe fn create_presentation_device(
     let features = PresentationFeatures {
         device: device.handle(),
         tables,
-        lighting,
+        enabled,
     };
     Ok((device, features))
 }
@@ -162,7 +162,7 @@ impl PresentationFeatures {
         }
         descriptor.texture_tables = self.tables;
         descriptor.timeline_semaphores = false;
-        NativeContext::import_vulkan(descriptor, self.lighting)
+        NativeContext::import_vulkan(descriptor, self.enabled)
     }
 }
 

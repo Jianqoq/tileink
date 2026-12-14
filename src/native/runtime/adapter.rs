@@ -125,6 +125,21 @@ impl Adapter {
             Device::Metal(device) => device.upload_geometry(vertices, indices),
         }
     }
+    /// The exact mesh already owns all vertices referenced by the simplifier.
+    /// A page only needs its own immutable, independently retired index stream.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) fn upload_indices(
+        &self,
+        source: &super::graphics::Geometry,
+        indices: &[u8],
+    ) -> Result<super::graphics::Geometry> {
+        match &*self.0.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.upload_indices(source, indices),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.upload_indices(source, indices),
+        }
+    }
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
         match &*self.0.borrow() {
             #[cfg(feature = "dx12")]
@@ -176,17 +191,17 @@ impl Adapter {
     #[cfg(feature = "vulkan")]
     pub(in crate::native) fn from_vulkan(
         descriptor: crate::native::interop::vulkan::ContextDescriptor,
-        lighting: super::vulkan::device::Lighting,
+        enabled: super::vulkan::device::Enabled,
     ) -> Result<Self> {
         Ok(Self(Rc::new(RefCell::new(Device::Vulkan(Box::new(
-            super::vulkan::Vulkan::from_imported(descriptor, lighting)?,
+            super::vulkan::Vulkan::from_imported(descriptor, enabled)?,
         ))))))
     }
 
     #[cfg(feature = "vulkan")]
     pub(in crate::native) fn ngx_extensions(&self) -> bool {
         let Device::Vulkan(device) = &*self.0.borrow();
-        device.lighting.ngx
+        device.enabled.lighting.ngx
     }
 
     #[cfg(feature = "dx12")]

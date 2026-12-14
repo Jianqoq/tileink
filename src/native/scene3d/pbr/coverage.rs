@@ -60,7 +60,11 @@ impl Frame<'_> {
             d.motion_id.hash(&mut key);
             d.index.hash(&mut key);
             d.atlas.hash(&mut key);
-            Rc::as_ptr(&d.mesh.geometry).hash(&mut key);
+            match &d.mesh.geometry {
+                super::super::Geometry::Fixed(g) => Rc::as_ptr(g).hash(&mut key),
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                super::super::Geometry::Streamed(_) => return None,
+            }
             key.write(bytemuck::bytes_of(&d.model.to_cols_array()));
         }
         let plane = if self.sea.is_some() && header[12][1] > ocean.level {

@@ -127,7 +127,9 @@ impl ComputeBatch {
             matches!(resource, Resource::Texture(texture) if !texture.bytes.is_empty())
         }).collect();
         if let Some(pass) = &self.graphics {
-            written[pass.target.index()] = true;
+            for target in pass.targets() {
+                written[target.index()] = true;
+            }
         }
         for command in &self.commands {
             match command {

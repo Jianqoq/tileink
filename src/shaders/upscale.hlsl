@@ -1,0 +1,36 @@
+// Current-to-previous unjittered UVs. The NGX bridge converts to input pixels.
+#define MOTION_TABLE ByteAddressBuffer
+#define COL(t,i,k) asfloat(t.Load4((i)*80+(k)*16))
+/* MOTION */
+struct Setup {float4 extent;float4x4 background;float4 flags;};
+ConstantBuffer<Setup> params:register(b0);
+Texture2D<float4> depth_map:register(t1);
+Texture2D<float4> ids:register(t2);
+ByteAddressBuffer transforms:register(t3);
+Texture2D<float4> pose:register(t4);
+#ifdef __spirv__
+[[vk::image_format("rgba16f")]]
+#endif
+RWTexture2D<float4> motion_out:register(u5);
+#ifdef __spirv__
+[[vk::image_format("rgba16f")]]
+#endif
+RWTexture2D<float4> depth_out:register(u6);
+[numthreads(8,8,1)]
+void prepare_dlss(uint2 p:SV_DispatchThreadID){
+    float2 size=params.extent.xy;
+    if(any(p>=uint2(size)))return;
+    float4 z=depth_map[p];
+    float depth=z.a>0.0f?decode_depth(z):1.0f;
+    float2 here=float2(p)+0.5f-params.extent.zw;
+    float2 uv=here/size;
+    uint slot=object_slot(ids[p]);
+    float4 h=mul(params.background,float4(uv*float2(2,-2)+float2(-1,1),depth,1));
+    if(slot!=0 && z.a>0.0f && transforms.Load(slot*80+64)!=0){
+        float4 delta=params.flags.x>0.0f?pose[p]:float4(0,0,0,0);
+        h=previous_clip(here,size,depth,params.extent.zw,delta,transforms,slot);
+    }
+    float2 v=h.w>0.0f?h.xy/h.w*float2(0.5f,-0.5f)+0.5f-uv:float2(0,0);
+    motion_out[p]=float4(clamp(v,-2.0f,2.0f),0,0);
+    depth_out[p]=float4(saturate(1.0f-depth),0,0,0);
+}

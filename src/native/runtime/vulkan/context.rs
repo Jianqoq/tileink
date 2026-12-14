@@ -149,7 +149,7 @@ impl Vulkan {
                 }
             };
             // SAFETY: The physical device and family were selected from this instance.
-            let (device, texture_tables, lighting) =
+            let (device, texture_tables, enabled) =
                 match super::device::create(&instance, physical, family, api, None) {
                     Ok(result) => result,
                     Err(e) => {
@@ -167,7 +167,7 @@ impl Vulkan {
                 family,
                 texture_tables,
                 timeline_semaphores: false,
-                lighting,
+                enabled,
                 validation: options.validation,
                 messages,
                 host_owner: None,
@@ -177,7 +177,7 @@ impl Vulkan {
 
     pub fn from_imported(
         descriptor: crate::native::interop::vulkan::ContextDescriptor,
-        lighting: super::device::Lighting,
+        enabled: super::device::Enabled,
     ) -> Result<Self> {
         let crate::native::interop::vulkan::ContextDescriptor {
             entry,
@@ -221,7 +221,7 @@ impl Vulkan {
             validation,
             messages: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             host_owner: Some(owner),
-            lighting,
+            enabled,
         })
     }
 
@@ -238,7 +238,7 @@ impl Vulkan {
             validation,
             messages,
             host_owner,
-            lighting,
+            enabled,
         } = parts;
         // SAFETY: The supplied instance, physical device and logical device are live and related; queried properties and created command resources are retained.
         unsafe {
@@ -289,7 +289,7 @@ impl Vulkan {
                 failed: false,
                 texture_tables,
                 timeline_semaphores,
-                lighting,
+                enabled,
                 families,
                 #[cfg(test)]
                 injected_submit_error: None,
@@ -328,7 +328,7 @@ struct ContextParts {
     family: u32,
     texture_tables: bool,
     timeline_semaphores: bool,
-    lighting: super::device::Lighting,
+    enabled: super::device::Enabled,
     validation: bool,
     messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,

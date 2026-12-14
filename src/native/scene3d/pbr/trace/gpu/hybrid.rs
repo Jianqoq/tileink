@@ -165,10 +165,8 @@ impl Hybrid {
     pub(in crate::native::scene3d) fn prepare(
         &mut self,
         ctx: &NativeContext,
-        size: [u32; 2],
         own: bool,
     ) -> Result<Option<NativeTexture>, NativeError> {
-        self.configure(ctx, size)?;
         let maps = self
             .maps
             .as_mut()
@@ -176,7 +174,7 @@ impl Hybrid {
         if !own {
             maps.normals = None;
         } else if maps.normals.is_none() {
-            maps.normals = Some(ctx.create_texture(size[0], size[1])?);
+            maps.normals = Some(ctx.create_texture(maps.size[0], maps.size[1])?);
         }
         Ok(maps.normals.clone())
     }
@@ -187,6 +185,7 @@ impl Hybrid {
         depth: &NativeTexture,
         normals: &NativeTexture,
         current: Camera,
+        proxy_error: f32,
     ) -> Result<(NativeTexture, NativeSubmission), NativeError> {
         let start = std::time::Instant::now();
         let sunlight = [header[13], header[14]];
@@ -220,6 +219,7 @@ impl Hybrid {
         cfg[2] = sunlight[0];
         cfg[2][3] = header[94][3];
         cfg[3] = sunlight[1];
+        cfg[3][3] = proxy_error;
         cfg[4..8].copy_from_slice(&header[98..102]);
         cfg[7][2..].copy_from_slice(&current.jitter);
         let previous = if self.iteration == 0 {
@@ -334,7 +334,11 @@ fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<
     };
     renderer.set_ray_effects(&scene, effects)?;
     let hybrid = renderer.rays.as_mut().unwrap();
-    let normals = hybrid.prepare(&ctx, [8, 8], true)?.unwrap();
+    hybrid.configure(
+        &ctx,
+        crate::native::scene3d::resolution::Plan::native([8, 8]),
+    )?;
+    let normals = hybrid.prepare(&ctx, true)?.unwrap();
     if std::env::var_os("TILEINK_REQUIRE_NRD").is_some() {
         assert_eq!(hybrid.maps.as_ref().unwrap().nrd.as_ref().unwrap().mask, 1);
     }
@@ -347,7 +351,8 @@ fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<
                 &mut [[0.; 4]; 102],
                 &depth,
                 &normals,
-                Camera::default()
+                Camera::default(),
+                0.
             )
             .is_err()
     );
@@ -355,7 +360,11 @@ fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<
     renderer.set_ray_effects(&scene, effects)?;
     let retry = renderer.rays.as_mut().unwrap();
     assert!(matches!(retry.upload, Upload::Pending(_)));
-    let reused = retry.prepare(&ctx, [8, 8], true)?.unwrap();
+    retry.configure(
+        &ctx,
+        crate::native::scene3d::resolution::Plan::native([8, 8]),
+    )?;
+    let reused = retry.prepare(&ctx, true)?.unwrap();
     assert!(std::rc::Rc::ptr_eq(&normals.state, &reused.state));
     Ok(())
 }

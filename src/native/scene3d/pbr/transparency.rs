@@ -36,6 +36,7 @@ impl Layers {
         let hdr = || ctx.create_texture_format(size, 1, false, F::Rgba16Float);
         let z = || ctx.create_texture(size[0], size[1]);
         let key = graphics::SurfaceKey {
+            guides: false,
             size,
             samples,
             blend: false,

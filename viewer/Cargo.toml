@@ -9,6 +9,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [features]
+streamed-geometry = ["tileink_runtime/streamed-geometry"]
 default = ["dx12"]
 dx12 = ["tileink_runtime/dx12", "tileink/dx12", "gfx_ui/dx12", "gfx_ui_shadcn/dx12"]
 vulkan = ["tileink_runtime/vulkan", "tileink/vulkan", "gfx_ui/vulkan", "gfx_ui_shadcn/vulkan"]

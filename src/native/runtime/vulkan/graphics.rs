@@ -1,6 +1,7 @@
 //! Fixed-format forward pass. A private color attachment makes imported
 //! storage/transfer targets usable without requiring color attachment usage.
 mod attachment;
+mod descriptors;
 use super::super::graphics::resident::{Copies, Pending};
 mod pipeline;
 use super::super::graphics::{PBR_SLOTS, Pass, WINDOW, WINDOW_BYTES};
@@ -12,9 +13,13 @@ const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 
 pub(crate) struct Geometry {
+    vertex: Rc<Storage>,
+    index: Rc<Storage>,
+    offset: u64,
+}
+struct Storage {
     staging: Pending<Arena>,
     arena: Arena,
-    offset: u64,
 }
 
 pub(crate) struct Surface {
@@ -22,8 +27,10 @@ pub(crate) struct Surface {
     device: ash::Device,
     extent: vk::Extent2D,
     framebuffer: vk::Framebuffer,
+    descriptors: descriptors::Cache,
     state: Rc<Pipeline>,
-    color: Attachment,
+    colors: Vec<Attachment>,
+    max_draws: u32,
     _depth: Attachment,
 }
 pub(crate) struct Pipeline {
@@ -52,7 +59,7 @@ fn compile(
     let mut s = Pipeline {
         samples,
         device: device.clone(),
-        render_pass: pipeline::render_pass(device, samples, format)?,
+        render_pass: pipeline::render_pass(device, samples, format, key.colors())?,
         descriptors: vk::DescriptorSetLayout::null(),
         layout: vk::PipelineLayout::null(),
         handle: vk::Pipeline::null(),
@@ -97,6 +104,23 @@ impl Vulkan {
         let mut upload = Upload::new();
         upload.push(vertices, 4)?;
         let offset = upload.push(indices, 4)? as u64;
+        let vertex = self.geometry_storage(&upload)?;
+        Ok(Geometry {
+            index: Rc::clone(&vertex),
+            vertex,
+            offset,
+        })
+    }
+    pub(crate) fn upload_indices(&self, source: &Geometry, indices: &[u8]) -> Result<Geometry> {
+        let mut upload = Upload::new();
+        let offset = upload.push(indices, 4)? as u64;
+        Ok(Geometry {
+            vertex: Rc::clone(&source.vertex),
+            index: self.geometry_storage(&upload)?,
+            offset,
+        })
+    }
+    fn geometry_storage(&self, upload: &Upload<'_>) -> Result<Rc<Storage>> {
         let arena = Arena::new(
             &self.device,
             &self.memory,
@@ -113,12 +137,11 @@ impl Vulkan {
             vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
-        staging.write(&upload)?;
-        Ok(Geometry {
+        staging.write(upload)?;
+        Ok(Rc::new(Storage {
             arena,
-            offset,
             staging: Pending::new(staging),
-        })
+        }))
     }
 
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
@@ -186,15 +209,25 @@ impl Vulkan {
         let device = &self.device;
         let [width, height] = size;
         let state = cache.get(key, || compile(device, &self.properties, key))?;
-        let color = Attachment::new(self, size, format, false, samples)?;
+        let mut colors = vec![Attachment::new(self, size, format, false, samples)?];
+        for _ in 1..key.colors() {
+            colors.push(Attachment::new(
+                self,
+                size,
+                vk::Format::R16G16B16A16_SFLOAT,
+                false,
+                samples,
+            )?);
+        }
         let depth = Attachment::new(self, size, DEPTH, true, samples)?;
-        // SAFETY: Both views were created for this extent and sample count.
+        let views: Vec<_> = colors.iter().map(|c| c.view).chain([depth.view]).collect();
+        // SAFETY: All views were created for this extent and sample count.
         // All owners survive until the framebuffer is released.
         let framebuffer = unsafe {
             device.create_framebuffer(
                 &vk::FramebufferCreateInfo::default()
                     .render_pass(state.render_pass)
-                    .attachments(&[color.view, depth.view])
+                    .attachments(&views)
                     .width(width)
                     .height(height)
                     .layers(1),
@@ -205,9 +238,15 @@ impl Vulkan {
             samples,
             device: device.clone(),
             extent: vk::Extent2D { width, height },
+            descriptors: descriptors::Cache::default(),
             state,
             framebuffer,
-            color,
+            colors,
+            max_draws: if self.enabled.multi_draw {
+                self.properties.limits.max_draw_indirect_count.max(1)
+            } else {
+                1
+            },
             _depth: depth,
         })
     }
@@ -239,17 +278,13 @@ impl Drop for Pipeline {
 pub(super) struct Lease {
     _uploads: Copies<Arena>,
     pass: Rc<Pass>,
-    pool: vk::DescriptorPool,
+    page: Option<descriptors::Page>,
 }
 
-impl Drop for Lease {
-    fn drop(&mut self) {
-        // SAFETY: Only the retired frame references sets allocated from this pool.
-        unsafe {
-            self.pass
-                .surface
-                .device
-                .destroy_descriptor_pool(self.pool, None);
+impl Lease {
+    pub(super) fn retire(self) {
+        if let Some(page) = self.page {
+            self.pass.surface.descriptors.retire(page);
         }
     }
 }
@@ -258,38 +293,26 @@ pub(super) fn record<'a>(
     device: &ash::Device,
     cmd: vk::CommandBuffer,
     pass: &Rc<Pass>,
+    clusters: Option<vk::Buffer>,
     accepted: Rc<std::cell::Cell<bool>>,
     instances: Option<(vk::Buffer, u64)>,
     image: impl Fn(usize) -> &'a Image,
 ) -> Result<Lease> {
     let s = &pass.surface;
-    let count = u32::try_from(pass.runs().count().max(1))?;
-    let sizes = [
-        vk::DescriptorPoolSize {
-            ty: vk::DescriptorType::SAMPLED_IMAGE,
-            descriptor_count: count * pass.slots(),
+    let mut clear = [vk::ClearValue {
+        color: vk::ClearColorValue { float32: [0.; 4] },
+    }; 4];
+    clear[s.colors.len()] = vk::ClearValue {
+        depth_stencil: vk::ClearDepthStencilValue {
+            depth: 1.,
+            stencil: 0,
         },
-        vk::DescriptorPoolSize {
-            ty: vk::DescriptorType::UNIFORM_BUFFER,
-            descriptor_count: count,
-        },
-    ];
-    let clear = [
-        vk::ClearValue {
-            color: vk::ClearColorValue { float32: [0.; 4] },
-        },
-        vk::ClearValue {
-            depth_stencil: vk::ClearDepthStencilValue {
-                depth: 1.,
-                stencil: 0,
-            },
-        },
-    ];
+    };
     let begin = vk::RenderPassBeginInfo::default()
         .framebuffer(s.framebuffer)
         .render_pass(s.state.render_pass)
         .render_area(vk::Rect2D::default().extent(s.extent))
-        .clear_values(&clear);
+        .clear_values(&clear[..=s.colors.len()]);
     // SAFETY: Images are in GENERAL at entry. The frame holds all images,
     // geometry, pipeline and descriptor handles. Draw ranges are checked at upload.
     unsafe {
@@ -297,14 +320,18 @@ pub(super) fn record<'a>(
         let mut copied = false;
         for draw in &pass.draws {
             let mesh = &draw.geometry;
-            if let Some(staging) = uploads.stage(&mesh.staging) {
-                device.cmd_copy_buffer(
-                    cmd,
-                    staging.buffers[0],
-                    mesh.arena.buffers[0],
-                    &[vk::BufferCopy::default().size(staging.capacities[0])],
-                );
-                copied = true;
+            // A normal mesh aliases both streams. Pending consumes the upload once,
+            // even when a page draws before the source mesh has ever been bound.
+            for storage in [&mesh.vertex, &mesh.index] {
+                if let Some(staging) = uploads.stage(&storage.staging) {
+                    device.cmd_copy_buffer(
+                        cmd,
+                        staging.buffers[0],
+                        storage.arena.buffers[0],
+                        &[vk::BufferCopy::default().size(staging.capacities[0])],
+                    );
+                    copied = true;
+                }
             }
         }
         if copied {
@@ -325,26 +352,28 @@ pub(super) fn record<'a>(
         let lease = Lease {
             _uploads: uploads,
             pass: Rc::clone(pass),
-            pool: device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(count)
-                    .pool_sizes(&sizes),
-                None,
-            )?,
+            page: s
+                .descriptors
+                .acquire(s, pass.runs().count(), pass.slots())?,
         };
-        let sets = device.allocate_descriptor_sets(
-            &vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(lease.pool)
-                .set_layouts(&vec![s.state.descriptors; count as usize]),
-        )?;
+        let sets = lease.page.as_ref().map_or(&[][..], descriptors::Page::sets);
+        // One draw dependency covers the shader inputs and GPU-produced
+        // instance and meshlet commands, including writes in prior submissions.
+        let mut stages =
+            vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::VERTEX_SHADER;
+        let mut access = vk::AccessFlags::SHADER_READ | vk::AccessFlags::UNIFORM_READ;
+        if pass.indirect.is_some() || clusters.is_some() {
+            stages |= vk::PipelineStageFlags::DRAW_INDIRECT;
+            access |= vk::AccessFlags::INDIRECT_COMMAND_READ;
+        }
         device.cmd_pipeline_barrier(
             cmd,
             vk::PipelineStageFlags::ALL_COMMANDS,
-            vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::VERTEX_SHADER,
+            stages,
             vk::DependencyFlags::empty(),
             &[vk::MemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ)],
+                .dst_access_mask(access)],
             &[],
             &[],
         );
@@ -360,7 +389,9 @@ pub(super) fn record<'a>(
         device.cmd_set_scissor(cmd, 0, &[vk::Rect2D::default().extent(s.extent)]);
         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, s.state.handle);
         let mut first = 0u32;
-        for (run, set) in pass.runs().zip(sets) {
+        // Consecutive virtual pages typically share one vertex stream.
+        let mut bound_vertex = None;
+        for (run, &set) in pass.runs().zip(sets) {
             let mut descriptors = [vk::DescriptorImageInfo::default(); PBR_SLOTS as usize];
             for (slot, id) in pass.textures(&run).enumerate() {
                 descriptors[slot] = vk::DescriptorImageInfo::default()
@@ -401,10 +432,14 @@ pub(super) fn record<'a>(
             );
             for draws in run.meshes() {
                 let mesh = &draws[0].geometry;
-                device.cmd_bind_vertex_buffers(cmd, 0, &mesh.arena.buffers, &[0]);
+                let vertex = Rc::as_ptr(&mesh.vertex);
+                if bound_vertex != Some(vertex) {
+                    device.cmd_bind_vertex_buffers(cmd, 0, &mesh.vertex.arena.buffers, &[0]);
+                    bound_vertex = Some(vertex);
+                }
                 device.cmd_bind_index_buffer(
                     cmd,
-                    mesh.arena.buffers[0],
+                    mesh.index.arena.buffers[0],
                     mesh.offset,
                     vk::IndexType::UINT32,
                 );
@@ -419,7 +454,15 @@ pub(super) fn record<'a>(
                     0,
                     bytemuck::bytes_of(&(first % WINDOW as u32)),
                 );
-                if pass.indirect.is_some() {
+                if let Some(range) = &draws[0].meshlets {
+                    let args = clusters.ok_or("missing meshlet arguments")?;
+                    let mut cursor = range.start;
+                    while cursor < range.end {
+                        let n = (range.end - cursor).min(s.max_draws);
+                        device.cmd_draw_indexed_indirect(cmd, args, 20 * u64::from(cursor), n, 20);
+                        cursor += n;
+                    }
+                } else if pass.indirect.is_some() {
                     device.cmd_draw_indexed_indirect(cmd, buffer, pass.args_offset(first), 1, 20);
                 } else {
                     device.cmd_draw_indexed(cmd, draws[0].count, count, 0, 0, 0);
@@ -428,51 +471,139 @@ pub(super) fn record<'a>(
             }
         }
         device.cmd_end_render_pass(cmd);
-        let dst = image(pass.target.index());
-        dst.transition(
-            cmd,
-            vk::ImageLayout::GENERAL,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-        );
-        let layers = vk::ImageSubresourceLayers::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .layer_count(1);
-        let area = vk::ImageCopy::default()
-            .src_subresource(layers)
-            .dst_subresource(layers)
-            .extent(vk::Extent3D {
-                width: s.extent.width,
-                height: s.extent.height,
-                depth: 1,
-            });
-        if s.samples == vk::SampleCountFlags::TYPE_1 {
-            device.cmd_copy_image(
+        for (color, id) in s.colors.iter().zip(pass.targets()) {
+            let dst = image(id.index());
+            dst.transition(
                 cmd,
-                s.color.image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst.image,
+                vk::ImageLayout::GENERAL,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[area],
             );
-        } else {
-            let resolve = vk::ImageResolve::default()
+            let layers = vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1);
+            let area = vk::ImageCopy::default()
                 .src_subresource(layers)
                 .dst_subresource(layers)
-                .extent(area.extent);
-            device.cmd_resolve_image(
+                .extent(vk::Extent3D {
+                    width: s.extent.width,
+                    height: s.extent.height,
+                    depth: 1,
+                });
+            if s.samples == vk::SampleCountFlags::TYPE_1 {
+                device.cmd_copy_image(
+                    cmd,
+                    color.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst.image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[area],
+                );
+            } else {
+                let resolve = vk::ImageResolve::default()
+                    .src_subresource(layers)
+                    .dst_subresource(layers)
+                    .extent(area.extent);
+                device.cmd_resolve_image(
+                    cmd,
+                    color.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst.image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[resolve],
+                );
+            }
+            dst.transition(
                 cmd,
-                s.color.image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst.image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[resolve],
+                vk::ImageLayout::GENERAL,
             );
         }
-        dst.transition(
-            cmd,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            vk::ImageLayout::GENERAL,
-        );
         Ok(lease)
     }
+}
+
+// Two in-flight passes cannot share writable sets. Reuse the larger completed
+// window for a different texture, and allocate nothing for a clear-only pass.
+#[test]
+#[ignore = "requires explicitly pinned physical GPU; run with --ignored"]
+fn graphics_sets_follow_surface_and_fence_lifetimes() -> Result<()> {
+    use crate::native::runtime::{
+        compute::ComputeBatch,
+        graphics::{Draw, Pipelines, Program, SurfaceKey},
+        submissions::Ticket,
+    };
+    if crate::native::runtime::isolation::run(
+        "native::runtime::vulkan::graphics::graphics_sets_follow_surface_and_fence_lifetimes",
+    )? {
+        return Ok(());
+    }
+    let mut device = Vulkan::new(&std::env::var("TILEINK_NATIVE_GPU")?)?;
+    let messages = device.validation_messages();
+    {
+        let surface = Rc::new(device.graphics_surface(
+            SurfaceKey {
+                size: [8, 8],
+                blend: false,
+                samples: 1,
+                program: Program::Basic,
+                hdr: false,
+                guides: false,
+            },
+            &Pipelines::default(),
+        )?);
+        let geometry =
+            Rc::new(device.upload_geometry(&[0; 96], bytemuck::cast_slice(&[0u32, 1, 2]))?);
+        let batch = |n, value| -> Result<_> {
+            let mut batch = ComputeBatch::new();
+            let texture = batch.texture_rgba8([1; 2], vec![value; 4])?;
+            let target = batch.texture_rgba8([8; 2], vec![0; 256])?;
+            batch.graphics = Some(Rc::new(Pass {
+                surface: Rc::clone(&surface),
+                lighting: None,
+                indirect: None,
+                meshlet_args: None,
+                draws: std::iter::repeat_with(|| Draw {
+                    geometry: Rc::clone(&geometry),
+                    count: 3,
+                    stream: None,
+                    prior: None,
+                    texture,
+                    candidates: None,
+                    meshlets: None,
+                    constants: [[0.; 4]; 8],
+                })
+                .take(n)
+                .collect(),
+                target,
+                guides: None,
+            }));
+            Ok(batch)
+        };
+        let pool = |d: &Vulkan, t: &Ticket| {
+            d.pending
+                .get(t)
+                .unwrap()
+                .graphics
+                .as_ref()
+                .unwrap()
+                .page
+                .as_ref()
+                .map_or(vk::DescriptorPool::null(), descriptors::Page::pool)
+        };
+        let a = device.submit_compute(&batch(1, 14)?)?;
+        let b = device.submit_compute(&batch(WINDOW + 1, 27)?)?;
+        let second = pool(&device, &b);
+        assert_ne!(pool(&device, &a), second);
+        device.readback_batch(&b)?;
+        let c = device.submit_compute(&batch(1, 37)?)?;
+        assert_eq!(pool(&device, &c), second);
+        let clear = device.submit_compute(&batch(0, 0)?)?;
+        assert_eq!(pool(&device, &clear), vk::DescriptorPool::null());
+        for ticket in [a, c, clear] {
+            device.readback_batch(&ticket)?;
+        }
+    }
+    drop(device);
+    assert!(messages.lock().unwrap().is_empty());
+    Ok(())
 }

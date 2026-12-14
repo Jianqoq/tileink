@@ -12,16 +12,28 @@ pub enum SavedPreset {
     F,
 }
 
+pub use tileink::scene3d::SuperResolution;
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "SuperResolution")]
+pub enum SavedResolution {
+    Off,
+    Quality,
+    Balanced,
+    Performance,
+}
+
 /// Available to a game's graphics settings menu after its first presentation.
 #[derive(bevy_ecs::prelude::Resource, Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ReconstructionSupport {
     pub nrd: bool,
+    pub dlss_sr: bool,
     pub dlss_rr: bool,
 }
 impl ReconstructionSupport {
     pub fn query(ctx: &tileink::NativeContext) -> Self {
         Self {
             nrd: ctx.supports_nrd(),
+            dlss_sr: ctx.supports_dlss_super_resolution(),
             dlss_rr: ctx.supports_dlss_ray_reconstruction(),
         }
     }
@@ -269,6 +281,8 @@ pub struct Settings {
     pub dlss_rr: bool,
     #[serde(default, with = "SavedPreset")]
     pub rr_model: RayPreset,
+    #[serde(default, with = "SavedResolution")]
+    pub dlss_sr: SuperResolution,
     #[serde(default = "unity")]
     pub baked_diffuse: f32,
     #[serde(default = "unity")]
@@ -346,6 +360,7 @@ impl Default for Settings {
             ray_gi: false,
             dlss_rr: false,
             rr_model: RayPreset::Auto,
+            dlss_sr: SuperResolution::Off,
             baked_diffuse: 1.,
             probe_reflections: 1.,
             fill: 0.,

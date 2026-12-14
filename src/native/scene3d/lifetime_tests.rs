@@ -272,6 +272,7 @@ fn material_warmup_is_nonblocking_shared_and_joins_before_teardown() -> Result<(
     let hdr = pbr::MaterialPipeline { hdr: true, ..key };
     assert!(!hdr.prepare(&ctx)?);
     let spec = graphics::SurfaceKey {
+        guides: false,
         size: [32, 32],
         blend: false,
         hdr: true,

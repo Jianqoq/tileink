@@ -47,11 +47,15 @@ pub(super) fn build(
     };
     let color = R::Texture(F::Rgba8Unorm);
     let hdr = R::Texture(F::Rgba16Float);
-    let illuminate = k.lighting() && (!k.rr || light_only);
-    let coverage = k.rr && !light_only;
+    let illuminate = k.lighting() && (!k.reconstruct() || light_only);
+    let coverage = k.reconstruct() && !light_only;
+    let scaled = coverage && k.plan.scaled();
     let mut kinds = vec![R::Buffer, hdr, color, if light_only { hdr } else { color }];
     if coverage {
         kinds.push(hdr);
+        if scaled {
+            kinds.extend([color, hdr]);
+        }
     }
     if illuminate {
         let env = if k.sky {
@@ -62,7 +66,7 @@ pub(super) fn build(
         kinds.extend([color, env, color, env, color]);
     }
     let motion = kinds.len();
-    if k.velocity() && !light_only {
+    if k.velocity() && !light_only && !scaled {
         kinds.extend([color, R::Buffer, if k.warp { hdr } else { color }]);
     }
     let mut textures: Vec<_> = kinds
@@ -125,14 +129,21 @@ pub(super) fn build(
     }
     if coverage {
         scene = temp();
-        pass(
-            "restore_coverage",
-            &[
-                (1, "scene_map", t, 1),
-                (3, "normal_map", t, 4),
-                (4, "hdr_out", write, scene),
-            ],
-        )?;
+        let mut guides = vec![
+            (1, "scene_map", t, 1),
+            (3, "normal_map", t, 4),
+            (4, "hdr_out", write, scene),
+        ];
+        let restore = if scaled {
+            guides.extend([
+                (2, "depth_map", t, 2),
+                (6, "final_out", B::WriteTexture(F::Rgba8Unorm), 5),
+            ]);
+            "restore_scaled"
+        } else {
+            "restore_coverage"
+        };
+        pass(restore, &guides)?;
     }
     let mut glow = scene;
     if k.bloom {
@@ -144,17 +155,20 @@ pub(super) fn build(
     }
     let mut last = vec![
         (1, "scene_map", t, scene),
-        (2, "depth_map", t, 2),
+        (2, "depth_map", t, if scaled { 5 } else { 2 }),
         (5, "glow_map", t, glow),
         (6, "final_out", B::WriteTexture(F::Rgba8Unorm), 3),
     ];
-    let entry = if k.velocity() && !light_only {
+    let entry = if k.velocity() && !light_only && !scaled {
         last.extend([
             (7, "id_map", t, motion),
             (8, "transforms", B::ReadBuffer, motion + 1),
             (9, "pose_delta", t, motion + 2),
         ]);
         "expose_motion"
+    } else if scaled {
+        last.push((9, "pose_delta", t, 6));
+        "expose_scaled"
     } else {
         "expose"
     };

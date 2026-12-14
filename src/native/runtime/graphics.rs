@@ -17,6 +17,10 @@ pub(crate) enum Program {
     Blocks,
     Graph,
     GraphBlocks,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Resolve,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    ResolveBlocks,
 }
 impl Program {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -24,7 +28,7 @@ impl Program {
         clippy::large_include_file,
         reason = "Build-validated program pairs are also the authoritative disk cache identity."
     )]
-    const fn stages(self) -> (&'static [u8], &'static [u8]) {
+    const fn stages(self, guides: bool) -> (&'static [u8], &'static [u8]) {
         macro_rules! shader {
             ($file:literal) => {{
                 #[cfg(feature = "dx12")]
@@ -36,21 +40,41 @@ impl Program {
         }
         let vertex = if matches!(self, Self::Basic) {
             shader!("vertex_main")
+        } else if matches!(self, Self::Resolve | Self::ResolveBlocks) {
+            shader!("resolve_vertex_main")
         } else {
             shader!("surface_vertex_main")
         };
-        let fragment = match self {
-            Self::Basic => shader!("fragment_main"),
-            Self::Surface => shader!("surface_fragment_main"),
-            Self::Blocks => shader!("blocks_fragment_main"),
-            Self::Graph => shader!("graph_fragment_main"),
-            Self::GraphBlocks => shader!("graph_blocks_fragment_main"),
+        let fragment = if guides {
+            match self {
+                Self::Basic => unreachable!(),
+                Self::Surface => shader!("surface_guides_fragment_main"),
+                Self::Blocks => shader!("blocks_guides_fragment_main"),
+                Self::Graph => shader!("graph_guides_fragment_main"),
+                Self::GraphBlocks => shader!("graph_blocks_guides_fragment_main"),
+                Self::Resolve => shader!("resolve_guides_fragment_main"),
+                Self::ResolveBlocks => shader!("resolve_blocks_guides_fragment_main"),
+            }
+        } else {
+            match self {
+                Self::Basic => shader!("fragment_main"),
+                Self::Surface => shader!("surface_fragment_main"),
+                Self::Blocks => shader!("blocks_fragment_main"),
+                Self::Graph => shader!("graph_fragment_main"),
+                Self::GraphBlocks => shader!("graph_blocks_fragment_main"),
+                Self::Resolve => shader!("resolve_fragment_main"),
+                Self::ResolveBlocks => shader!("resolve_blocks_fragment_main"),
+            }
         };
         (vertex, fragment)
     }
     pub const fn slots(self) -> u32 {
         match self {
             Self::Basic => 1,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Self::Resolve => 9,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Self::ResolveBlocks => PBR_SLOTS,
             Self::Surface | Self::Graph => 9,
             Self::Blocks | Self::GraphBlocks => PBR_SLOTS,
         }
@@ -65,12 +89,17 @@ pub(crate) struct SurfaceKey {
     pub samples: u32,
     pub program: Program,
     pub hdr: bool,
+    /// A single-sample normal buffer and two independent FP16 reflectances.
+    pub guides: bool,
 }
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 impl SurfaceKey {
+    pub(super) const fn colors(self) -> u32 {
+        if self.guides { 3 } else { 1 }
+    }
     pub(super) fn stages(self) -> (&'static [u8], &'static [u8], String) {
-        let (vs, ps) = self.program.stages();
+        let (vs, ps) = self.program.stages(self.guides);
         let state = [
             u8::from(self.hdr),
             u8::from(self.blend),
@@ -89,6 +118,7 @@ struct PipelineKey {
     samples: u32,
     program: Program,
     hdr: bool,
+    guides: bool,
 }
 
 impl From<SurfaceKey> for PipelineKey {
@@ -98,6 +128,7 @@ impl From<SurfaceKey> for PipelineKey {
             samples: key.samples,
             program: key.program,
             hdr: key.hdr,
+            guides: key.guides,
         }
     }
 }
@@ -156,6 +187,8 @@ pub(crate) struct Draw {
     /// For GPU-driven commands a single descriptor covers a contiguous
     /// range of candidates within one uniform window.
     pub candidates: Option<std::ops::Range<u32>>,
+    /// Indirect indexed draws sharing one instance record and a page.
+    pub meshlets: Option<std::ops::Range<u32>>,
     pub constants: InstanceData,
 }
 // 16 sampled images meet the Vulkan minimum. Slots 7 and 8 are vertex poses.
@@ -171,11 +204,16 @@ pub(crate) struct Pass {
     /// opaque camera depth and the previous transparent layer.
     pub lighting: Option<Lighting>,
     pub indirect: Option<ResourceId>,
+    pub meshlet_args: Option<ResourceId>,
     pub draws: Vec<Draw>,
     pub target: ResourceId,
+    pub guides: Option<[ResourceId; 2]>,
 }
 
 impl Pass {
+    pub fn targets(&self) -> impl Iterator<Item = ResourceId> {
+        std::iter::once(self.target).chain(self.guides.into_iter().flatten())
+    }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub fn args_offset(&self, first: u32) -> u64 {
         self.draws
@@ -260,7 +298,11 @@ impl<'a> TextureRun<'a> {
     // A change of LOD only replaces the mesh, not its image descriptor.
     pub fn meshes(&self) -> impl Iterator<Item = &'a [Draw]> {
         self.draws.chunk_by(|a, b| {
-            a.candidates.is_none() && a.count == b.count && Rc::ptr_eq(&a.geometry, &b.geometry)
+            a.meshlets.is_none()
+                && b.meshlets.is_none()
+                && a.candidates.is_none()
+                && a.count == b.count
+                && Rc::ptr_eq(&a.geometry, &b.geometry)
         })
     }
 }

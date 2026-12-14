@@ -125,6 +125,9 @@ impl Dx12 {
                 gpu: GpuOwners {
                     memory_adapter: adapter.cast().ok(),
                     frequency: queue.GetTimestampFrequency().unwrap_or_default(),
+                    timers: super::timing::Pool::default(),
+                    readbacks: super::buffer_cache::Readbacks::default(),
+                    textures: super::texture_cache::Pool::default(),
                     device,
                     messages,
                     queue,

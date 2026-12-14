@@ -26,6 +26,51 @@ RWTexture2D<float4> hdr_out : register(u4);
 [[vk::image_format("rgba8")]]
 #endif
 RWTexture2D<float4> final_out : register(u6);
+// Reconstruct alpha from the same sample position as the input. At a
+// silhouette the network sees premultiplied black outside the object. Bound
+// straight RGB by covered taps to avoid dark or glowing fringes when its edge
+// differs from the coverage edge. Fully opaque neighborhoods bypass the clamp.
+void color_bounds(float4 c,inout float3 lo,inout float3 hi){
+    if(c.a>0.0f){
+        float3 straight=c.rgb/c.a;
+        lo=min(lo,straight);
+        hi=max(hi,straight);
+    }
+}
+// The lit input owns optical coverage. Interpolate only alpha. Packed
+// 24-bit depth cannot be linearly sampled across silhouette discontinuities.
+[numthreads(8,8,1)]
+void restore_scaled(uint2 p:SV_DispatchThreadID){
+    if(any(p>=uint2(params.extent.xy)))return;
+    uint2 size;
+    depth_map.GetDimensions(size.x,size.y);
+    float2 uv=clamp((float2(p)+0.5f)*float2(size)/params.extent.xy+params.extent.zw,0.5f,float2(size)-0.5f);
+    float2 f=frac(uv-0.5f);
+    int2 q=int2(floor(uv-0.5f));
+    int2 a=max(q,0),b=min(q+1,int2(size)-1);
+    float4 aa=normal_map[a],ab=normal_map[int2(b.x,a.y)];
+    float4 ba=normal_map[int2(a.x,b.y)],bb=normal_map[b];
+    float alpha=lerp(lerp(aa.a,ab.a,f.x),lerp(ba.a,bb.a,f.x),f.y);
+    float3 rgb=scene_map[p].rgb;
+    if(alpha>0.0f && min(min(aa.a,ab.a),min(ba.a,bb.a))<1.0f){
+        float3 lo=65504.0f,hi=0.0f;
+        color_bounds(aa,lo,hi);color_bounds(ab,lo,hi);
+        color_bounds(ba,lo,hi);color_bounds(bb,lo,hi);
+        rgb=clamp(rgb,alpha*lo,alpha*hi);
+    }
+    hdr_out[p]=alpha>0.0f?float4(rgb,alpha):float4(0,0,0,0);
+    final_out[p]=depth_map[uint2(uv)];
+}
+[numthreads(8,8,1)]
+void expose_scaled(uint2 p:SV_DispatchThreadID){
+    if(any(p>=uint2(params.extent.xy)))return;
+    uint2 size;
+    pose_delta.GetDimensions(size.x,size.y);
+    uint2 q=uint2(clamp((float2(p)+0.5f)*float2(size)/params.extent.xy+params.extent.zw,0.5f,float2(size)-0.5f));
+    float2 v=pose_delta[q].xy*params.extent.xy*params.lens.z;
+    v*=min(1.0f,32.0f/max(0.001f,length(v)));
+    final_out[p]=lens(int2(p),params,scene_map,depth_map,glow_map,v);
+}
 [numthreads(8,8,1)]
 void restore_coverage(uint2 p:SV_DispatchThreadID){
     if(any(p>=uint2(params.extent.xy)))return;

@@ -25,6 +25,8 @@ impl Resources {
         batch: &ComputeBatch,
         staging: &mut super::buffer_cache::Pool,
         storage: &mut super::buffer_cache::Pool,
+        pool: &mut super::texture_cache::Pool,
+        textures: &mut Vec<super::texture_cache::Image>,
     ) -> Result<Self> {
         let uniforms = Uniforms::new(
             batch,
@@ -129,7 +131,7 @@ impl Resources {
                         continue;
                     }
                     let (texture, upload) =
-                        compute_texture::upload(device, list, input, &mut cached)?;
+                        compute_texture::upload(device, list, input, &mut cached, pool, textures)?;
                     this.handles.push(Some(texture));
                     this.staging.push(upload);
                     continue;

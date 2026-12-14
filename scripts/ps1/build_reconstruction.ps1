@@ -30,7 +30,7 @@ $dlssPath = ''
 if ($AcceptDlssLicense) {
     $rev = '9981c6350dc58c0ce21f024fd65e31e851c31689'
     $tree = (Invoke-RestMethod "https://api.github.com/repos/NVIDIA/DLSS/git/trees/$($rev)?recursive=1").tree
-    $sdk = $tree | Where-Object { $_.path -match '^(include/[a-zA-Z0-9_]+\.h|LICENSE.txt|lib/Windows_x86_64/(rel/nvngx_dlssd.dll|khr/x64/nvsdk_ngx_khr_d.lib))$' }
+    $sdk = $tree | Where-Object { $_.path -match '^(include/[a-zA-Z0-9_]+\.h|LICENSE.txt|lib/Windows_x86_64/(rel/nvngx_dlssd?\.dll|khr/x64/nvsdk_ngx_khr_d.lib))$' }
     if (!$sdk) { throw 'Missing DLSS SDK file list.' }
     foreach ($entry in $sdk) {
         $path = Join-Path $dlss $entry.path
@@ -40,13 +40,15 @@ if ($AcceptDlssLicense) {
             if ((git hash-object --no-filters $path) -ne $entry.sha) { throw "Invalid SDK file $path" }
         }
     }
-    $signature = Get-AuthenticodeSignature (Join-Path $dlss 'lib/Windows_x86_64/rel/nvngx_dlssd.dll')
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'NVIDIA Corporation') {
-        throw 'DLSS driver runtime signature failed.'
+    foreach ($dll in 'nvngx_dlssd.dll','nvngx_dlss.dll') {
+        $signature = Get-AuthenticodeSignature (Join-Path $dlss "lib/Windows_x86_64/rel/$dll")
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'NVIDIA Corporation') {
+            throw "DLSS runtime signature failed for $dll"
+        }
     }
     $dlssPath = $dlss
     $targets += 'tileink_rr'
-    $files += @('tileink_rr.dll','nvngx_dlssd.dll')
+    $files += @('tileink_rr.dll','nvngx_dlssd.dll','nvngx_dlss.dll')
 }
 & $cmake -S (Join-Path $root 'build/nrd') -B $build -G 'Visual Studio 17 2022' -A x64 "-DNRD_SDK=$nrd" "-DDLSS_SDK=$dlssPath"
 if ($LASTEXITCODE) { throw 'CMake configuration failed.' }

@@ -1,10 +1,35 @@
+//! Pairs of timestamps share a device query pool. A command resets only
+//! its leased slots. The frame and the profiler each hold a reference until
+//! their work is done, including when either one finishes much earlier.
 use super::{Result, Vulkan};
 use ash::vk;
-use std::time::Duration;
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+struct Page {
+    device: ash::Device,
+    handle: vk::QueryPool,
+    free: Cell<u64>,
+}
+impl Drop for Page {
+    fn drop(&mut self) {
+        // SAFETY: The device cache owns the page through confirmed GPU
+        // completion. Unknown submissions quarantine the cache with the device.
+        unsafe {
+            self.device.destroy_query_pool(self.handle, None);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Queries(RefCell<Vec<Rc<Page>>>);
 
 pub(crate) struct Timer {
-    device: ash::Device,
-    pool: vk::QueryPool,
+    page: Weak<Page>,
+    first: u32,
     mask: u64,
     period: f32,
 }
@@ -20,46 +45,83 @@ impl Vulkan {
         if bits == 0 {
             return Err("Vulkan queue does not support timestamps".into());
         }
-        let info = vk::QueryPoolCreateInfo::default()
-            .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(2);
-        // SAFETY: The selected queue exposes timestamp bits. One pool per measured submission.
-        let pool = unsafe { self.device.create_query_pool(&info, None)? };
+        let mut pages = self.frame_cache.queries.0.borrow_mut();
+        if pages.len() > 1 {
+            // Release idle overflow after a long capture. The first page
+            // alone covers 64 simultaneous submissions.
+            let mut keep_one = true;
+            pages.retain(|p| std::mem::take(&mut keep_one) || p.free.get() != u64::MAX);
+        }
+        let page = if let Some(page) = pages.iter().find(|p| p.free.get() != 0) {
+            page
+        } else {
+            let info = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(2 * u64::BITS);
+            // SAFETY: This queue supports timestamp queries and the page
+            // holds two slots per bit in its availability mask.
+            let handle = unsafe { self.device.create_query_pool(&info, None)? };
+            pages.push(Rc::new(Page {
+                device: self.device.clone(),
+                handle,
+                free: Cell::new(u64::MAX),
+            }));
+            pages.last().ok_or("missing Vulkan timestamp page")?
+        };
+        let pair = page.free.get().trailing_zeros();
+        page.free.set(page.free.get() & !(1u64 << pair));
         Ok(Timer {
-            device: self.device.clone(),
-            pool,
+            page: Rc::downgrade(page),
+            first: pair * 2,
             mask: u64::MAX >> (64 - bits),
             period: self.properties.limits.timestamp_period,
         })
     }
 }
 impl Timer {
-    pub(super) fn begin(&self, cmd: vk::CommandBuffer) {
-        // SAFETY: The pool belongs exclusively to this frame.
-        unsafe {
-            self.device.cmd_reset_query_pool(cmd, self.pool, 0, 2);
-            self.device
-                .cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, self.pool, 0);
-        }
+    fn page(&self) -> Result<Rc<Page>> {
+        self.page
+            .upgrade()
+            .ok_or_else(|| "Vulkan timestamp context released".into())
     }
-    pub(super) fn end(&self, cmd: vk::CommandBuffer) {
-        // SAFETY: Slot one was reset before recording.
+    pub(super) fn begin(&self, cmd: vk::CommandBuffer) -> Result<()> {
+        let page = self.page()?;
+        // SAFETY: Only this timer owns the pair. Other commands using
+        // the same page address disjoint query indices.
         unsafe {
-            self.device.cmd_write_timestamp(
+            page.device
+                .cmd_reset_query_pool(cmd, page.handle, self.first, 2);
+            page.device.cmd_write_timestamp(
                 cmd,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                self.pool,
-                1,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                page.handle,
+                self.first,
             );
         }
+        Ok(())
+    }
+    pub(super) fn end(&self, cmd: vk::CommandBuffer) -> Result<()> {
+        let page = self.page()?;
+        // SAFETY: begin reset both slots before the measured commands.
+        unsafe {
+            page.device.cmd_write_timestamp(
+                cmd,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                page.handle,
+                self.first + 1,
+            );
+        }
+        Ok(())
     }
     pub(crate) fn elapsed(&self) -> Result<Duration> {
+        let page = self.page()?;
         let mut data = [0u64; 2];
-        // SAFETY: The caller has completed the submission fence. Only timestamps are copied.
+        // SAFETY: The submission fence completed, and the reader still
+        // retains this pair. Never read neighboring in-flight slots.
         unsafe {
-            self.device.get_query_pool_results(
-                self.pool,
-                0,
+            page.device.get_query_pool_results(
+                page.handle,
+                self.first,
                 &mut data,
                 vk::QueryResultFlags::TYPE_64,
             )?;
@@ -72,9 +134,53 @@ impl Timer {
 }
 impl Drop for Timer {
     fn drop(&mut self) {
-        // SAFETY: The frame and receipt retain the pool through submission.
-        unsafe {
-            self.device.destroy_query_pool(self.pool, None);
+        if let Some(page) = self.page.upgrade() {
+            page.free.set(page.free.get() | (1u64 << (self.first / 2)));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires explicitly pinned physical GPU; run with --ignored"]
+fn query_slots_follow_reader_and_queue_lifetimes() -> Result<()> {
+    use std::rc::Rc;
+    if super::super::isolation::run(
+        "native::runtime::vulkan::timing::query_slots_follow_reader_and_queue_lifetimes",
+    )? {
+        return Ok(());
+    }
+    let mut device = Vulkan::new(&std::env::var("TILEINK_NATIVE_GPU")?)?;
+    let messages = device.validation_messages();
+    let timer = Rc::new(device.timer()?);
+    let first = timer.first;
+    let pool = timer.page()?.handle;
+    let batch = super::super::compute::ComputeBatch::new();
+    assert!(batch.timer.set(Rc::clone(&timer)).is_ok());
+    let ticket = device.submit_compute(&batch)?;
+    drop(batch);
+    let during = device.timer()?;
+    assert_eq!(pool, during.page()?.handle);
+    assert_ne!(first, during.first);
+    device.readback_batch(&ticket)?;
+    assert_ne!(first, device.timer()?.first);
+    timer.elapsed()?;
+    drop(timer);
+    let next = device.timer()?;
+    assert_eq!(next.first, first);
+    let batch = super::super::compute::ComputeBatch::new();
+    assert!(batch.timer.set(Rc::new(next)).is_ok());
+    let ticket = device.submit_compute(&batch)?;
+    drop(batch);
+    assert_ne!(first, device.timer()?.first);
+    device.readback_batch(&ticket)?;
+    assert_eq!(first, device.timer()?.first);
+    let many = std::iter::repeat_with(|| device.timer())
+        .take(65)
+        .collect::<Result<Vec<_>>>()?;
+    assert_ne!(many[64].page()?.handle, pool);
+    drop(device);
+    assert!(during.elapsed().is_err());
+    assert!(messages.lock().unwrap().is_empty());
+    Ok(())
 }

@@ -162,6 +162,7 @@ impl Renderer3D {
     /// Reset temporal sampling after cuts or discontinuous changes to assets and
     /// lighting. Ordinary camera motion is reprojected from world positions.
     pub fn reset_history(&mut self) {
+        self.resolution.index = 0;
         if let Some(trace) = &mut self.rays {
             trace.reset();
         }

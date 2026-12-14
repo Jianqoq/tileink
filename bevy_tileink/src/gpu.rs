@@ -58,9 +58,31 @@ impl Geometry {
         } else {
             &p.attributes
         };
-        let full = Mesh::with_attributes(ctx, &p.vertices, &p.indices, attributes)?;
+        // Large rigid meshes use the native cluster hierarchy when the
+        // viewport opts into a positive screen-space error. Deformed meshes
+        // retain joint-space bounds and exact topology.
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let paged = p.bind.is_none() && p.indices.len() >= 3 * 8192;
+        #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
+        let paged = false;
+        let full = if paged {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            {
+                if cfg!(feature = "streamed-geometry") {
+                    Mesh::streamed(ctx, &p.vertices, &p.indices, attributes, 160 << 20)?
+                } else {
+                    Mesh::virtualized(ctx, &p.vertices, &p.indices, attributes)?
+                }
+            }
+            #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
+            {
+                unreachable!()
+            }
+        } else {
+            Mesh::with_attributes(ctx, &p.vertices, &p.indices, attributes)?
+        };
         let mut simplified = Vec::new();
-        if p.bind.is_none() {
+        if !paged && p.bind.is_none() {
             lod::simplify(&p.vertices, attributes, &p.indices, |v, a, i, error| {
                 simplified.push((Mesh::with_attributes(ctx, v, i, a)?, error));
                 Ok(())
@@ -452,6 +474,7 @@ impl Gpu {
         });
         let light = cfg.sunlight();
         self.renderer.set_debug_view(cfg.debug);
+        self.renderer.set_super_resolution(cfg.dlss_sr);
         self.renderer.set_thin_geometry(cfg.sampling.thin_geometry);
         self.renderer.set_specular_filter(cfg.sampling.specular);
         self.renderer.set_planar_reflections(cfg.planar_reflections);

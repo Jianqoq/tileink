@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 mod aa;
 pub mod curves;
+mod resolution;
 mod supersample;
+pub use resolution::SuperResolution;
 pub use supersample::Supersampling;
 pub mod deform;
 #[cfg(test)]
@@ -33,9 +35,17 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
-/// Immutable native vertex and index buffers shared by instances.
+enum Geometry {
+    Fixed(Rc<graphics::Geometry>),
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Streamed(Box<pbr::virtual_geometry::streamed::Stream>),
+}
+
+/// Immutable geometry shared by instances. Streamed meshes only pin coarse pages.
 pub struct Mesh {
-    geometry: Rc<graphics::Geometry>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pages: Option<pbr::virtual_geometry::Tree>,
+    geometry: Geometry,
     context: NativeContext,
     count: u32,
     bounds: visibility::Bounds,
@@ -46,6 +56,39 @@ fn invalid(reason: &str) -> NativeError {
     NativeError::Recording(reason.into())
 }
 impl Mesh {
+    fn exact(&self) -> Result<Rc<graphics::Geometry>, NativeError> {
+        match &self.geometry {
+            Geometry::Fixed(g) => Ok(Rc::clone(g)),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Geometry::Streamed(s) => s.exact(&self.context),
+        }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn stream(&self) -> Option<&pbr::virtual_geometry::streamed::Stream> {
+        match &self.geometry {
+            Geometry::Fixed(_) => None,
+            Geometry::Streamed(s) => Some(s),
+        }
+    }
+    fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), NativeError> {
+        if indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || std::mem::size_of_val(vertices) > u32::MAX as usize
+            || std::mem::size_of_val(indices) > u32::MAX as usize
+            || indices.iter().any(|&i| i as usize >= vertices.len())
+            || vertices.iter().any(|v| {
+                !Vec3::from(v.position).is_finite()
+                    || Vec3::from(v.normal).try_normalize().is_none()
+                    || !v.uv.iter().all(|v| v.is_finite())
+            })
+        {
+            return Err(invalid(
+                "mesh requires finite vertices, normals and valid triangle indices",
+            ));
+        }
+        Ok(())
+    }
+
     /// Upload an indexed triangle list once.
     /// # Errors
     /// Rejects malformed geometry, out-of-bounds indices and allocation failures.
@@ -62,21 +105,7 @@ impl Mesh {
         indices: &[u32],
         attributes: Option<&[pbr::Attributes]>,
     ) -> Result<Self, NativeError> {
-        if indices.is_empty()
-            || !indices.len().is_multiple_of(3)
-            || std::mem::size_of_val(vertices) > u32::MAX as usize
-            || std::mem::size_of_val(indices) > u32::MAX as usize
-            || indices.iter().any(|&i| i as usize >= vertices.len())
-            || vertices.iter().any(|v| {
-                !Vec3::from(v.position).is_finite()
-                    || Vec3::from(v.normal).try_normalize().is_none()
-                    || !v.uv.iter().all(|v| v.is_finite())
-            })
-        {
-            return Err(invalid(
-                "mesh requires finite vertices, normals and valid triangle indices",
-            ));
-        }
+        Self::validate(vertices, indices)?;
         let packed;
         let bytes = if let Some(extra) = attributes {
             packed = pbr::pack_vertices(vertices, extra)?;
@@ -89,7 +118,9 @@ impl Mesh {
             .upload_geometry(bytes, bytemuck::cast_slice(indices))
             .map_err(NativeError::Recording)?;
         Ok(Self {
-            geometry: Rc::new(geometry),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            pages: None,
+            geometry: Geometry::Fixed(Rc::new(geometry)),
             context: context.clone(),
             count: indices.len() as u32,
             bounds: visibility::Bounds::from_indexed(vertices, indices),
@@ -150,6 +181,7 @@ pub struct Renderer3D {
     specular_filter: bool,
     planar_reflections: bool,
     spatial: supersample::Spatial,
+    resolution: resolution::Resolution,
     pbr: Option<pbr::Targets>,
     sky: Option<pbr::sky::Cache>,
     ocean: Option<pbr::ocean::Field>,
@@ -203,6 +235,7 @@ impl Renderer3D {
             specular_filter: true,
             planar_reflections: false,
             spatial: supersample::Spatial::default(),
+            resolution: resolution::Resolution::default(),
             pbr: None,
             sky: None,
             ocean: None,
@@ -255,6 +288,7 @@ impl Renderer3D {
         self.rasterize(
             target,
             graphics::SurfaceKey {
+                guides: false,
                 size,
                 blend: true,
                 program: graphics::Program::Basic,
@@ -364,11 +398,12 @@ impl Renderer3D {
                 constants[4 + i][3] = parameters[i];
             }
             draws.push(graphics::Draw {
-                geometry: Rc::clone(&instance.mesh.geometry),
+                geometry: instance.mesh.exact()?,
                 count: instance.mesh.count,
                 texture,
                 stream: None,
                 prior: None,
+                meshlets: None,
                 candidates: None,
                 constants,
             });
@@ -389,9 +424,11 @@ impl Renderer3D {
         batch.graphics = Some(Rc::new(graphics::Pass {
             lighting: None,
             indirect: None,
+            meshlet_args: None,
             surface,
             draws,
             target: output,
+            guides: None,
         }));
         self.context.submit_compute(&batch)
     }

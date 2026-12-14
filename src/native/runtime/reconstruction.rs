@@ -34,7 +34,9 @@ type Create = unsafe extern "C" fn(&Device, u32, u32, u32) -> *mut c_void;
 type Record = unsafe extern "C" fn(*mut c_void, &Frame, u32, u32, usize, *const u64) -> bool;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type Probe = unsafe extern "C" fn(&Device) -> *mut c_void;
-type Feature = unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut c_void;
+type Feature = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32) -> *mut c_void;
+type Features = unsafe extern "C" fn(*mut c_void) -> u32;
+type Optimal = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *mut u32) -> bool;
 
 struct Api {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -45,7 +47,7 @@ struct Api {
 }
 enum Entry {
     Nrd(Create),
-    Ngx(Probe, Feature, Destroy),
+    Ngx(Probe, Feature, Destroy, Features, Optimal),
 }
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -74,7 +76,7 @@ fn load(rr: bool) -> Option<Api> {
         let version = lib
             .get::<unsafe extern "C" fn() -> u32>(format!("{name}_version").as_bytes())
             .ok()?;
-        if version() != (if rr { 2 } else { 1 }) {
+        if version() != (if rr { 3 } else { 1 }) {
             return None;
         }
         Some(Api {
@@ -83,6 +85,8 @@ fn load(rr: bool) -> Option<Api> {
                     *lib.get(b"tileink_rr_probe").ok()?,
                     *lib.get(b"tileink_rr_create").ok()?,
                     *lib.get(b"tileink_rr_shutdown").ok()?,
+                    *lib.get(b"tileink_dlss_features").ok()?,
+                    *lib.get(b"tileink_dlss_size").ok()?,
                 )
             } else {
                 Entry::Nrd(*lib.get(b"tileink_nrd_create").ok()?)
@@ -115,6 +119,8 @@ pub(crate) struct Runtime {
     handle: NonNull<c_void>,
     feature: Feature,
     shutdown: Destroy,
+    capabilities: u32,
+    optimal: Optimal,
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
@@ -126,7 +132,27 @@ impl crate::NativeContext {
     /// True only if NGX reports `SuperSamplingDenoising` on this logical device.
     #[must_use]
     pub fn supports_dlss_ray_reconstruction(&self) -> bool {
-        self.ngx().is_some()
+        self.ngx().is_some_and(|n| n.capabilities & 1 != 0)
+    }
+    /// The installed Super Resolution runtime and the current device must both support SR.
+    #[must_use]
+    pub fn supports_dlss_super_resolution(&self) -> bool {
+        self.ngx().is_some_and(|n| n.capabilities & 2 != 0)
+    }
+    pub(crate) fn dlss_input(&self, output: [u32; 2], mode: u32) -> Option<[u32; 2]> {
+        let n = self.ngx()?;
+        let mut input = [0; 2];
+        // SAFETY: NGX borrows the live runtime and writes exactly two dimensions.
+        unsafe {
+            (n.optimal)(
+                n.handle.as_ptr(),
+                output[0],
+                output[1],
+                mode,
+                input.as_mut_ptr(),
+            )
+        }
+        .then_some(input)
     }
     /// The SDK is loaded separately and requires a compatible logical device.
     #[must_use]
@@ -146,7 +172,7 @@ impl crate::NativeContext {
                 }
                 let device = self.adapter.reconstruction_device()?;
                 let api = api(true)?;
-                let Entry::Ngx(probe, feature, shutdown) = api.new else {
+                let Entry::Ngx(probe, feature, shutdown, features, optimal) = api.new else {
                     return None;
                 };
                 // SAFETY: the native context owns this live API device. The returned
@@ -157,6 +183,9 @@ impl crate::NativeContext {
                     handle,
                     feature,
                     shutdown,
+                    // SAFETY: reads the immutable capabilities of the newly acquired handle.
+                    capabilities: unsafe { features(handle.as_ptr()) },
+                    optimal,
                 }))
             })
             .as_ref()
@@ -169,31 +198,53 @@ pub(crate) struct Session {
     runtime: Option<Rc<Runtime>>,
     pub size: [u32; 2],
     pub mask: u32,
+    pub output: [u32; 2],
 }
 impl Session {
+    pub fn dlss(
+        ctx: &crate::NativeContext,
+        size: [u32; 2],
+        output: [u32; 2],
+        mode: u32,
+        mask: u32,
+        preset: u32,
+    ) -> Option<Rc<Self>> {
+        let ngx = ctx.ngx()?;
+        // SAFETY: each queue submission retains the feature and the parent NGX runtime.
+        let raw = unsafe {
+            (ngx.feature)(
+                ngx.handle.as_ptr(),
+                mask,
+                preset,
+                mode,
+                output[0],
+                output[1],
+            )
+        };
+        Some(Rc::new(Self {
+            api: ngx.api,
+            handle: NonNull::new(raw)?,
+            runtime: Some(Rc::clone(ngx)),
+            size,
+            mask,
+            output,
+        }))
+    }
     pub fn new(
         ctx: &crate::NativeContext,
         size: [u32; 2],
         mask: u32,
         rr: Option<crate::scene3d::pbr::trace::RayPreset>,
+        output: [u32; 2],
+        mode: u32,
     ) -> Option<Rc<Self>> {
         if size.iter().any(|v| *v == 0 || *v > 65535) || !(1..=7).contains(&mask) {
             return None;
         }
         if let Some(preset) = rr
-            && let Some(ngx) = ctx.ngx()
+            && let Some(session) = Self::dlss(ctx, size, output, mode, mask, preset as u32)
         {
-            // SAFETY: the session retains this exact runtime.
-            let raw = unsafe { (ngx.feature)(ngx.handle.as_ptr(), mask, preset as u32) };
-            if let Some(handle) = NonNull::new(raw) {
-                return Some(Rc::new(Self {
-                    api: ngx.api,
-                    handle,
-                    runtime: Some(Rc::clone(ngx)),
-                    size,
-                    mask,
-                }));
-            }
+            return Some(session);
         }
         if !ctx.supports_nrd() {
             return None;
@@ -210,6 +261,7 @@ impl Session {
             api,
             handle,
             runtime: None,
+            output: size,
             size,
             mask,
         }))
@@ -258,7 +310,7 @@ impl Pass {
         } {
             Ok(())
         } else {
-            Err("native ray reconstruction recording failed".into())
+            Err("native reconstruction recording failed".into())
         }
     }
 }

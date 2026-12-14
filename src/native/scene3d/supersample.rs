@@ -89,7 +89,13 @@ impl pbr::Scene<'_> {
             .ok_or_else(|| invalid("missing supersampling source"))?
             .0
             .clone();
-        let mut frame = self.render_at(r, &source, internal, view, light)?;
+        let mut frame = self.render_at(
+            r,
+            &source,
+            super::resolution::Plan::native(internal),
+            view,
+            light,
+        )?;
         frame.stats.surface_bytes += u64::from(internal[0]) * u64::from(internal[1]) * 4;
         let submissions = record_passes(|work| {
             work.append(&mut frame.submissions);

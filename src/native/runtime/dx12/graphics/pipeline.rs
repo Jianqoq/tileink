@@ -119,11 +119,12 @@ pub(super) fn create(
             Count: samples,
             Quality: 0,
         },
-        NumRenderTargets: 1,
+        NumRenderTargets: key.colors(),
         DSVFormat: DXGI_FORMAT_D32_FLOAT,
         ..Default::default()
     };
     desc.RTVFormats[0] = format;
+    desc.RTVFormats[1..key.colors() as usize].fill(DXGI_FORMAT_R16G16B16A16_FLOAT);
     desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
         BlendEnable: blend.into(),
         SrcBlend: D3D12_BLEND_ONE,

@@ -44,9 +44,16 @@ impl Bounds {
             .any(|p| self.maximum(p) < 0.)
     }
 
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
     // None means completely outside one plane. Some(infinity) means
     // potentially visible but too close to the eye to safely simplify.
-    fn projected_scale(self, transform: Mat4, size: [u32; 2]) -> Option<f32> {
+    pub(super) fn projected_scale(self, transform: Mat4, size: [u32; 2]) -> Option<f32> {
         let rows = transform.transpose();
         let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
         if self.outside(transform) {

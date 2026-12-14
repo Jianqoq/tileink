@@ -43,7 +43,11 @@ impl Metal {
             samples,
             program,
             hdr,
+            ..
         } = key;
+        if key.guides {
+            return Err("DLSS guide attachments require a reconstruction device".into());
+        }
         let format = if hdr {
             MTLPixelFormat::RGBA16Float
         } else {

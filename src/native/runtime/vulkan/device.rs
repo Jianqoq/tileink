@@ -49,6 +49,14 @@ pub(in crate::native) struct Lighting {
     pub ngx: bool,
 }
 
+/// Only capabilities actually enabled on the logical device may be used.
+/// A raw import has no proof of support for multiDrawIndirect.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::native) struct Enabled {
+    pub lighting: Lighting,
+    pub multi_draw: bool,
+}
+
 impl Lighting {
     const ALL: Self = Self {
         queries: true,
@@ -63,7 +71,7 @@ pub(in crate::native) unsafe fn create(
     family: u32,
     api: u32,
     present: Option<PresentationOptions>,
-) -> Result<(ash::Device, bool, Lighting)> {
+) -> Result<(ash::Device, bool, Enabled)> {
     // SAFETY: Callers retain the instance and its physical device. Feature
     // chains and queue priority arrays live until create_device returns.
     unsafe {
@@ -128,6 +136,7 @@ pub(in crate::native) unsafe fn create(
             && indexing.descriptor_binding_partially_bound != 0
             && has(ash::khr::push_descriptor::NAME);
         let core = vk::PhysicalDeviceFeatures::default()
+            .multi_draw_indirect(supported.multi_draw_indirect != 0)
             .shader_storage_image_extended_formats(nrd)
             .shader_storage_image_write_without_format(nrd);
         let mut table_extensions = if texture_tables && tables_ext {
@@ -205,10 +214,13 @@ pub(in crate::native) unsafe fn create(
         Ok((
             instance.create_device(physical, &device_info, None)?,
             texture_tables,
-            Lighting {
-                queries: ray_queries,
-                nrd,
-                ngx,
+            Enabled {
+                lighting: Lighting {
+                    queries: ray_queries,
+                    nrd,
+                    ngx,
+                },
+                multi_draw: core.multi_draw_indirect != 0,
             },
         ))
     }

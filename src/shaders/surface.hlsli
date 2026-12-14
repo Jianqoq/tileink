@@ -1,8 +1,13 @@
 // Slots and the float table layout are defined in scene3d/pbr/material.rs.
 int wrap_coord(int i,int n,uint mode) {
+    // Interior taps need no signed division. At a seam fold the negative
+    // remainder just once, including for mirrored repeat.
+    if(i>=0&&i<n)return i;
     if(mode==0)return clamp(i,0,n-1);
     int period=mode==1?n:2*n;
-    int x=((i%period)+period)%period;
+    // Use unsigned remainders on both paths. DXIL and SPIR-V must
+    // agree even for negative tile coordinates and the minimum int.
+    int x=i<0?period-1-int(uint(-(i+1))%uint(period)):int(uint(i)%uint(period));
     return x<n?x:period-1-x;
 }
 #ifdef HAS_BLOCKS
@@ -20,9 +25,8 @@ float4 read_page(PAGES int id,int2 q) {
     }
 }
 #endif
-float4 fetch_map(PAGES SAMPLE_IMAGE pixels,int4 page,int2 p,int4 rect,uint flags,bool srgb) {
-    int x=wrap_coord(p.x,rect.z,flags%3);
-    int y=wrap_coord(p.y,rect.w,(flags/3)%3);
+float4 fetch_map(PAGES SAMPLE_IMAGE pixels,int4 page,int2 p,int4 rect,bool srgb) {
+    int x=p.x, y=p.y;
     float4 value;
 #ifdef HAS_BLOCKS
     if(rect.x>=16384){
@@ -38,7 +42,10 @@ float4 fetch_map(PAGES SAMPLE_IMAGE pixels,int4 page,int2 p,int4 rect,uint flags
     {
         int width=int(dimensions(pixels).x);
         int at=rect.x+rect.y*width+y*rect.z+x;
-        value=READ(pixels,int2(at%width,at/width));
+        // Full atlas pages have power-of-two pitch. All other pages use
+        // the exact quotient and remainder, even when a row straddles pages.
+        int2 address=(width==16384)?int2(at&16383,at>>14):int2(at%width,at/width);
+        value=READ(pixels,address);
     }
     if(srgb)value.rgb=decode_srgb(value.rgb);
     return value;
@@ -50,7 +57,8 @@ float2 uv_for(SAMPLE_IMAGE params,Varying v,int row,int slot) {
     uv*=cfg.xy;
     return shift.xy+float2(shift.z*uv.x-shift.w*uv.y,shift.w*uv.x+shift.z*uv.y);
 }
-float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint level,uint flags,bool srgb,bool nearest) {
+// A footprint has at most two mip rectangles, independent of tap count.
+int4 mip_rect(SAMPLE_IMAGE pixels,int4 rect,int4 meta,uint level,bool srgb) {
 #ifdef HAS_BLOCKS
     if(rect.x>=16384){
         for(uint i=0;i<level;i++){
@@ -70,13 +78,21 @@ float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint l
         }
         rect.xy=int2(start%pitch,start/pitch);
     }
+    return rect;
+}
+float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint flags,bool srgb,bool nearest) {
     float2 pos=uv*float2(rect.zw);
-    if(nearest)return fetch_map(WITH_PAGES pixels,meta,int2(floor(pos)),rect,flags,srgb);
-    float2 lo=floor(pos-0.5f);
-    float2 t=pos-0.5f-lo;
-    int2 q=int2(lo);
-    float4 a=fetch_map(WITH_PAGES pixels,meta,q,rect,flags,srgb), b=fetch_map(WITH_PAGES pixels,meta,q+int2(1,0),rect,flags,srgb);
-    float4 c=fetch_map(WITH_PAGES pixels,meta,q+int2(0,1),rect,flags,srgb), d=fetch_map(WITH_PAGES pixels,meta,q+1,rect,flags,srgb);
+    int2 q=int2(floor(nearest?pos:pos-0.5f));
+    uint u=flags%3, w=(flags/3)%3;
+    int x=wrap_coord(q.x,rect.z,u), y=wrap_coord(q.y,rect.w,w);
+    float4 a=fetch_map(WITH_PAGES pixels,meta,int2(x,y),rect,srgb);
+    if(nearest)return a;
+    // Wrap each axis once per column/row, not once per texel.
+    int right=wrap_coord(q.x+1,rect.z,u), bottom=wrap_coord(q.y+1,rect.w,w);
+    float2 t=pos-0.5f-float2(q);
+    float4 b=fetch_map(WITH_PAGES pixels,meta,int2(right,y),rect,srgb);
+    float4 c=fetch_map(WITH_PAGES pixels,meta,int2(x,bottom),rect,srgb);
+    float4 d=fetch_map(WITH_PAGES pixels,meta,int2(right,bottom),rect,srgb);
     return BLEND(BLEND(a,b,t.x),BLEND(c,d,t.x),t.y);
 }
 float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot,bool srgb) {
@@ -86,6 +102,12 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     float2 uv=uv_for(params,v,row,slot);
     float2 size=float2(rect.zw);
     float2 dx=DX(uv)*size, dy=DY(uv)*size;
+#ifdef VISIBILITY_RESOLVE
+    if(paged){
+        dx=map_derivative(params,row,slot,dx01,dx23)*size;
+        dy=map_derivative(params,row,slot,dy01,dy23)*size;
+    }
+#endif
     // Principal axes of the projected screen pixel in texture space.
     float a=dot(dx,dx), b=dot(dx,dy), c=dot(dy,dy);
     float d=sqrt(max(0.0f,(a-c)*(a-c)+4.0f*b*b));
@@ -94,7 +116,7 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     uint mode=flags/18;
     if(major2<=1.0f||mode<2||max(rect.z,rect.w)==1) {
         bool nearest=major2<=1.0f?(flags/9)%2==1:mode%2==0;
-        return mip_sample(WITH_PAGES pixels,rect,meta,uv,0,flags,srgb,nearest);
+        return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,nearest);
     }
     float major=sqrt(major2);
     float minor=max(max(1.0f,major/8.0f),sqrt(max(0.0f,0.5f*(a+c-d))));
@@ -109,11 +131,15 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     lod=min(lod,last);
     uint lo=uint(mode<4?floor(lod+0.5f):floor(lod));
     float4 sum=float4(0,0,0,0);
+    bool trilinear=mode>=4&&float(lo)<last;
+    int4 first=mip_rect(pixels,rect,meta,lo,srgb);
+    int4 second=first;
+    if(trilinear)second=mip_rect(pixels,rect,meta,lo+1,srgb);
     for(uint tap=0;tap<count;tap++) {
         float2 at=uv+line_step*((float(tap)+0.5f)/float(count)-0.5f);
-        float4 v0=mip_sample(WITH_PAGES pixels,rect,meta,at,lo,flags,srgb,mode%2==0);
-        if(mode>=4&&float(lo)<last){
-            float4 v1=mip_sample(WITH_PAGES pixels,rect,meta,at,lo+1,flags,srgb,mode%2==0);
+        float4 v0=mip_sample(WITH_PAGES pixels,first,meta,at,flags,srgb,mode%2==0);
+        if(trilinear){
+            float4 v1=mip_sample(WITH_PAGES pixels,second,meta,at,flags,srgb,mode%2==0);
             v0=BLEND(v0,v1,lod-float(lo));
         }
         sum+=v0;
@@ -121,9 +147,16 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     return sum/float(count);
 }
 struct Basis {float3 t,b;};
-Basis basis(float3 n,float3 world,float4 tangent,float2 uv) {
+Basis basis(float3 n,float3 world,float4 tangent,float2 uv,SAMPLE_IMAGE params,int row,int slot) {
     float3 dx=DX(world),dy=DY(world);
     float2 x=DX(uv),y=DY(uv);
+#ifdef VISIBILITY_RESOLVE
+    if(paged){
+        dx=dxWorld;dy=dyWorld;
+        x=slot<0?dx01.xy:map_derivative(params,row,slot,dx01,dx23);
+        y=slot<0?dy01.xy:map_derivative(params,row,slot,dy01,dy23);
+    }
+#endif
     float det=x.x*y.y-x.y*y.x;
     float3 normal_axis=abs(n.y)<0.99f?float3(0,1,0):float3(1,0,0);
     float3 t=tangent.w==0.0f?(dx*y.y-dy*x.y)*sign(det):tangent.xyz;
@@ -347,7 +380,15 @@ float4 raster_depth(uint code,float clip_w,float2 range_z) {
     return float4(float3(code&255,(code>>8)&255,code>>16)/255.0f,a);
 }
 float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,
-               SAMPLE_IMAGE sky,SAMPLE_IMAGE shadows,SAMPLE_IMAGE bg,SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z) {
+               SAMPLE_IMAGE sky,SAMPLE_IMAGE shadows,SAMPLE_IMAGE bg,SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z
+#ifdef RECONSTRUCTION_GUIDES
+               ,out float4 diffuse_guide,out float4 specular_guide
+#endif
+               ) {
+#ifdef RECONSTRUCTION_GUIDES
+    diffuse_guide=specular_guide=float4(0,0,0,1);
+    info.y=8.0f;
+#endif
     if(info.y==1.0f && info.w>0.0f){
         int grid=int(HEADER(83).x);
         int2 tile=int2(v.position.xy)/int(HEADER(92).x);
@@ -378,7 +419,13 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         }
         if(info.y==7.0f)return v.delta/v.clip_w;
     }
-    float4 base=MAT(0)*COLOR_MAP(0)*v.color;
+    // Normals for opaque, fixed materials depend only on normal and
+    // roughness maps. MASK, graph instructions and RR still need base color.
+    float4 base=float4(1,1,1,1);
+#if defined(FIXED_MATERIAL) && !defined(RECONSTRUCTION_GUIDES)
+    if(info.y!=8.0f || factors.z>=0.0f || (flags&4)!=0)
+#endif
+        base=MAT(0)*COLOR_MAP(0)*v.color;
     float alpha=(flags&4)!=0?base.a:1.0f;
     if(base.a<factors.z||alpha<=0.0f){REJECT;}
     // Transparent composites have no unique velocity. Mark them reactive.
@@ -419,12 +466,11 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     if(HEADER(97).y>0.0f && world.y<HEADER(95).x){REJECT;}
     float3 eye=normalize(frame.eye_exposure.xyz-world);
     float3 geom=unit_or(v.normal,float3(0,0,1));
-    Basis basis0=basis(geom,world,v.tangent,PRESENT(2)?uv_for(params,v,row,2):v.uv01.xy);
+    Basis basis0=basis(geom,world,v.tangent,PRESENT(2)?uv_for(params,v,row,2):v.uv01.xy,params,row,PRESENT(2)?2:-1);
     float3 n=PRESENT(2)?perturb(geom,basis0,MAP(2).rgb,MAT(3).x):geom;
-    float3 coat_n=PRESENT(9)?perturb(geom,basis(geom,world,v.tangent,uv_for(params,v,row,9)),MAP(9).rgb,MAT(5).z):geom;
-    if(back){n=-n;coat_n=-coat_n;}
+    if(back)n=-n;
     bool sg=(flags&8)!=0;
-    float4 mr=sg?COLOR_MAP(1):MAP(1);
+    float4 mr=mapped(WITH_PAGES pixels,params,v,row,1,sg);
     float metal=sg?0.0f:factors.x*mr.b;
     float rough=sg?1.0f-(1.0f-factors.y)*mr.a:factors.y*mr.g;
     // Instructions are validated on the host. Register zero means that the
@@ -479,6 +525,10 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         }
     }
 #endif
+#ifdef RECONSTRUCTION_GUIDES
+    float4 guide_normal=float4(n*0.5f+0.5f,rough);
+    if((flags&2)!=0)return guide_normal;
+#else
     if(info.y==8.0f)return float4(n*0.5f+0.5f,rough);
     uint debug=frame.extent.w;
     if(debug==1)return float4(encode_color(base.rgb)*alpha,alpha);
@@ -487,12 +537,13 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     if(debug==4)return float4(metal,metal,metal,1);
     if(debug==5)return float4(v.position.zzz,1);
     if((flags&2)!=0 && debug!=6) {
-        if(info.y>=9.0f)return float4(0,0,0,1);
         if(info.y>=3.0f)return float4(base.rgb*alpha,alpha);
         if(info.y==2.0f)return float4(log2(1.0f+base.rgb)/16.0f,1);
         return float4(encode_color(base.rgb)*alpha,alpha);
     }
+#endif
     float nv=max(dot(n,eye),1e-4f);
+#ifndef RECONSTRUCTION_GUIDES
     float3 l=frame.direction_bias.xyz;
     float nl=saturate(dot(n,l));
     float ao=1.0f+MAT(3).y*(MAP(3).r-1.0f);
@@ -500,7 +551,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     // Occlusion attenuates indirect light only. A fullscreen multiply also
     // darkens emission and double-counts shadows on direct lighting.
     float horizon_radius=HEADER(83).y;
-    if(info.y<9.0f && (horizon_radius>0.0f || HEADER(16).x>0.0f)){
+    if(horizon_radius>0.0f || HEADER(16).x>0.0f){
         DepthNeighborhood neighborhood;
         neighborhood.step_x=HEADER(98).xyz*(2.0f/float(frame.extent.x));
         neighborhood.step_y=HEADER(99).xyz*(-2.0f/float(frame.extent.y));
@@ -512,6 +563,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     }
     bool prepared=HEADER(16).y>0.0f;
     float env=frame.intensity.w*ao;
+#endif
     float ior=MAT(3).z;
     float r=(ior-1.0f)/(ior+1.0f);
     float3 spec=sg?mr.rgb*MAT(4).rgb:saturate(r*r*MAT(4).rgb*COLOR_MAP(6).rgb);
@@ -523,8 +575,15 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     s.albedo=base.rgb*(1.0f-metal)*(1.0f-transmission)*(1.0f-diffuse_t);
     float film_nm=BLEND(MAT(7).z,MAT(7).w,MAP(14).g);
     s.coating=float3(film_nm>0.0f?MAT(7).x*MAP(13).r:0.0f,MAT(7).y,film_nm);
-    if(info.y==9.0f)return float4(s.albedo,1);
-    if(info.y==10.0f)return float4(surface_f(s,nv),1);
+#ifdef RECONSTRUCTION_GUIDES
+    diffuse_guide=float4(s.albedo,1);
+    specular_guide=float4(surface_f(s,nv),1);
+    return guide_normal;
+#else
+    float3 coat_n=geom;
+    if(MAT(5).x>0.0f && PRESENT(9))
+        coat_n=perturb(geom,basis(geom,world,v.tangent,uv_for(params,v,row,9),params,row,9),MAP(9).rgb,MAT(5).z);
+    if(back)coat_n=-coat_n;
     float3 aniso=PRESENT(12)?MAP(12).rgb:float3(1,0.5f,1);
     float strength=MAT(8).x*aniso.b;
     float2 dir=aniso.rg*2.0f-1.0f;
@@ -703,4 +762,5 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     if(info.y==2.0f)return float4(log2(1.0f+min(sum,65504.0f))/16.0f,1);
     if(info.y>=3.0f)return float4(min(sum,65504.0f)*alpha,alpha);
     return display_color(float4(sum,alpha),frame.eye_exposure.w);
+#endif
 }

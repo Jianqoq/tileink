@@ -1,8 +1,10 @@
 //! One reconstruction history per viewport and resolution. NRD operates on
 //! secondary signals. DLSS RR consumes the raw shaded HDR image instead.
 use super::*;
+use crate::native::scene3d::resolution::Plan;
 pub(super) struct Maps {
     pub size: [u32; 2],
+    plan: Plan,
     pub kernel: ShaderPipeline,
     pub normals: Option<NativeTexture>,
     pub nrd: Option<Rc<Session>>,
@@ -24,16 +26,17 @@ impl Hybrid {
     pub(in crate::native::scene3d) fn configure(
         &mut self,
         ctx: &NativeContext,
-        size: [u32; 2],
+        plan: Plan,
     ) -> Result<Option<u32>, NativeError> {
+        let size = plan.input;
         let mask = self.effects.mask();
         let requested = self.effects.dlss_rr;
         if self
             .maps
             .as_ref()
-            .is_none_or(|m| m.size != size || m.mask != mask || m.requested != requested)
+            .is_none_or(|m| m.plan != plan || m.mask != mask || m.requested != requested)
         {
-            let mut nrd = Session::new(ctx, size, mask, requested);
+            let mut nrd = Session::new(ctx, size, mask, requested, plan.output, plan.mode as u32);
             let h = size[1]
                 .checked_mul(3)
                 .ok_or_else(|| invalid("ray image overflow"))?;
@@ -44,7 +47,7 @@ impl Hybrid {
                     frame: None,
                     hits: [image()?, image()?],
                     albedo: [image()?, image()?],
-                    result: image()?,
+                    result: ctx.create_texture_format(plan.output, 1, false, F::Rgba16Float)?,
                 })
             } else {
                 None
@@ -55,6 +58,7 @@ impl Hybrid {
                 image()?
             };
             self.maps = Some(Maps {
+                plan,
                 size,
                 mask,
                 requested,
@@ -83,9 +87,10 @@ impl Hybrid {
         self.maps.as_ref().map_or(0, |m| {
             let bytes = 72
                 + 20 * u64::from(m.nrd.is_some())
-                + 40 * u64::from(m.rr.is_some())
+                + 32 * u64::from(m.rr.is_some())
                 + 4 * u64::from(m.normals.is_some());
             u64::from(m.size[0]) * u64::from(m.size[1]) * bytes
+                + m.plan.output_pixels() * 8 * u64::from(m.rr.is_some())
         })
     }
     pub(in crate::native::scene3d) fn albedos(&self) -> Option<&[NativeTexture; 2]> {
@@ -95,6 +100,7 @@ impl Hybrid {
         &self,
         ctx: &NativeContext,
         hdr: &NativeTexture,
+        motion: Option<&NativeTexture>,
     ) -> Result<(NativeTexture, NativeSubmission), NativeError> {
         let start = std::time::Instant::now();
         let m = self
@@ -107,7 +113,7 @@ impl Hybrid {
         let mut b = NativeShaderBatch::new(ctx);
         let [vel, normal, z, ..] = &m.guides;
         let images = [
-            b.import_texture(vel)?,
+            b.import_texture(motion.unwrap_or(vel))?,
             b.import_texture(normal)?,
             b.import_texture(z)?,
             b.import_texture(&rr.albedo[0])?,

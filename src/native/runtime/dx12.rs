@@ -7,6 +7,7 @@ pub(super) mod ray;
 mod retirement;
 mod staging;
 mod storage;
+mod texture_cache;
 pub(super) mod timing;
 mod validation;
 use super::submissions::{Pending, Ticket};
@@ -31,6 +32,9 @@ use windows::{
 struct GpuOwners {
     memory_adapter: Option<IDXGIAdapter3>,
     frequency: u64,
+    timers: timing::Pool,
+    readbacks: buffer_cache::Readbacks,
+    textures: texture_cache::Pool,
     device: ID3D12Device,
     messages: Validation,
     queue: ID3D12CommandQueue,
@@ -147,15 +151,7 @@ impl Dx12 {
                 pass,
             )?;
         }
-        let frame = compute::Frame::record(
-            &self.gpu.device,
-            batch,
-            &self.gpu.compute_pipelines,
-            &mut self.gpu.staging,
-            &mut self.gpu.storage,
-            &mut self.gpu.tables,
-            &mut self.gpu.commands,
-        )?;
+        let frame = compute::Frame::record(&mut self.gpu, batch)?;
         self.submit_work(frame)
     }
     fn submit_work(&mut self, work: compute::Frame) -> Result<Ticket> {
@@ -217,6 +213,12 @@ impl Dx12 {
         self.gpu.staging.retire(std::mem::take(&mut work.uploads));
         self.gpu.storage.retire(std::mem::take(&mut work.storage));
         self.gpu.commands.push(work.command_owners());
+        for image in work.textures {
+            self.gpu.textures.retire(image);
+        }
+        for output in work.readbacks {
+            self.gpu.readbacks.retire(output.resource);
+        }
         // Descriptor writes may overwrite a frame only after confirmed completion.
         if let Some(tables) = work.tables.take()
             && !tables.is_empty()

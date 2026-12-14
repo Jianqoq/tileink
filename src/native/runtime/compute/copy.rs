@@ -34,8 +34,12 @@ impl ComputeBatch {
             } else {
                 crate::ShaderTextureFormat::Rgba16Float
             };
-            if texture.size != pass.session.size || texture.layers != 1 || texture.format != format
-            {
+            let extent = if i == 8 {
+                pass.session.output
+            } else {
+                pass.session.size
+            };
+            if texture.size != extent || texture.layers != 1 || texture.format != format {
                 return Err("invalid reconstruction guide format or extent".into());
             }
         }

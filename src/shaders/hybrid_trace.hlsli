@@ -19,6 +19,16 @@ if(any(id>=uint2(cfg.size.xy)))return;
         float uncertainty=depth_error(z,surface.w,cfg.cw.xy)/surface.w;
         float eps=max(max_rgb(abs(world)),distance_ws)*1.e-5f;
         float3 o=world+n*eps+v*(distance_ws*uncertainty);
+        // Raster LOD may lie inside the full-resolution ray scene. Anchor
+        // secondary rays on the original surface within the projected
+        // error budget. A distant blocker must not become the receiver.
+        if(cfg.power.w>0.0f){
+            float pixel=2.0f*surface.w*max(length(cfg.cx.xyz)/cfg.size.x,length(cfg.cy.xyz)/cfg.size.y);
+            float tolerance=cfg.power.w*pixel;
+            RayHit source=closest_hit(SCENE_PASS cfg.lo.xyz,-v,distance_ws+8.0f*tolerance,false);
+            if(source.material!=0u && abs(source.t-distance_ws)*max(0.125f,dot(source.n,v))<=tolerance)
+                o=cfg.lo.xyz-v*source.t+source.n*eps;
+        }
         uint key=permute_bits(id.x+id.y*uint(cfg.size.x))^permute_bits(uint(cfg.size.z));
         if((mask&1u)!=0u){
             Axes source=axes_for(cfg.sun.xyz);

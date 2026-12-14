@@ -29,14 +29,31 @@ pub struct SceneStats {
     pub revision: u64,
     /// Large PBR passes use GPU-generated instance lists and draw arguments.
     pub gpu_visibility: bool,
+    /// Rigid instances using GPU traversal, compute raster and deferred attributes.
+    pub streamed_instances: usize,
     /// Bytes of model-space candidates transferred, excluding per-pass uniforms.
     pub candidate_bytes: u64,
-    /// Total persistent device allocation for the candidate stream.
+    /// Resident candidate and virtual page payload bytes, excluding source meshes and allocator padding.
     pub resident_bytes: u64,
     /// Extra mesh levels eligible for projected-error selection on the GPU.
     pub lod_candidates: usize,
     /// Camera shading consumed a current-frame conservative hierarchical Z map.
     pub hierarchical_z: bool,
+    /// Camera pages submitted in the conservative LOD overlap band.
+    pub virtual_pages: usize,
+    /// Meshlets offered to the GPU before frustum and depth rejection.
+    pub meshlets: usize,
+    /// Indexed arguments per virtual camera pass, including zero-count draws.
+    pub meshlet_commands: usize,
+    /// Index bytes newly uploaded by this view, excluding the shared source mesh.
+    pub page_upload_bytes: u64,
+    /// Per-mesh compressed source, counted once across shared instances.
+    pub compressed_page_bytes: u64,
+    /// Pending refinements still covered by their resident parent.
+    pub page_fallbacks: usize,
+    /// Indexed visibility results consumed plus streamed request bits issued.
+    /// Shared streamed instances contribute only once per mesh.
+    pub page_feedback: usize,
     pub culled: usize,
     pub simplified: usize,
     /// Selected triangles before multiplying by pass count. On a GPU-driven

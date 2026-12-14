@@ -774,6 +774,67 @@ fn material_sampling_uses_the_authored_base_and_tail_on_mixed_pages() -> Result<
 }
 
 #[test]
+fn mip_footprints_repeat_across_negative_uvs_and_odd_sized_tails() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let objects = [pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::IDENTITY,
+        material: 0,
+    }];
+    let data: Vec<u8> = (0..67 * 29)
+        .flat_map(|i| {
+            [
+                (i % 67 * 3) as u8,
+                (i / 67 * 8) as u8,
+                (i % 11 * 19) as u8,
+                255,
+            ]
+        })
+        .collect();
+    let (atlas, work) = pbr::Atlas::upload(&r.ctx, [([67, 29], data.as_slice())])?;
+    work.wait()?;
+    r.atlas = atlas;
+    for method in [
+        pbr::Minification::NearestMipLinear,
+        pbr::Minification::LinearMipLinear,
+    ] {
+        let mut draw = |offset| {
+            let mut m = Material {
+                workflow: Workflow::Unlit,
+                ..Default::default()
+            };
+            m.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+                image: 0,
+                uv: 0,
+                address: [AddressMode::Repeat, AddressMode::Mirror],
+                nearest: false,
+                minification: method,
+                offset,
+                scale: [5.2, 2.7],
+                rotation: 0.149,
+            });
+            r.render(&[m], &objects, 0.)
+        };
+        let negative = draw([-8.375, -6.25])?;
+        let positive = draw([1.625, 1.75])?;
+        let mut compared = 0;
+        for x in 17..48 {
+            let a = rgba(&negative, x);
+            let b = rgba(&positive, x);
+            for (l, r) in a.into_iter().zip(b) {
+                assert!(l.abs_diff(r) <= 1, "{method:?} at {x}: {a:?} {b:?}");
+            }
+            compared += usize::from(a[3] != 0);
+        }
+        assert!(compared > 24);
+    }
+    Ok(())
+}
+
+#[test]
 fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_energy() -> Result<()>
 {
     let mut r = Rig::new()?;
@@ -1480,6 +1541,89 @@ fn rr_keeps_diagonal_edges_in_focus_after_a_full_jitter_cycle() -> Result<()> {
 }
 
 #[test]
+fn dlss_super_resolution_uses_native_output_and_one_temporal_pass() -> Result<()> {
+    use tileink::scene3d::SuperResolution as Sr;
+    let mut r = Rig::new()?;
+    let supported = r.ctx.supports_dlss_super_resolution();
+    if std::env::var_os("TILEINK_REQUIRE_SR").is_some() {
+        assert!(supported);
+    }
+    let plane = r.quad()?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[Material {
+            color: [1.; 4],
+            workflow: Workflow::Unlit,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            geometry: &LodChain::new(&plane),
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    for (size, mode) in [
+        ([960, 540], Sr::Quality),
+        ([961, 541], Sr::Balanced),
+        ([960, 540], Sr::Performance),
+        ([960, 540], Sr::Off),
+    ] {
+        r.renderer.set_super_resolution(mode);
+        let input = r.renderer.render_resolution(size);
+        let active = supported && mode != Sr::Off;
+        assert_eq!(
+            input[0] < size[0] && input[1] < size[1],
+            active,
+            "{input:?}"
+        );
+        let target = r.ctx.create_texture(size[0], size[1])?;
+        for _ in 0..2 {
+            let work = scene.render(
+                &mut r.renderer,
+                &target,
+                size,
+                View::default(),
+                Lighting::new(&r.sky),
+            )?;
+            let has = |name| {
+                work.submissions
+                    .iter()
+                    .any(|s| s.pass_info().is_some_and(|i| i.0 == name))
+            };
+            assert_eq!(has("DLSS Super Resolution"), active);
+            assert_ne!(has("Anti-aliasing"), active);
+            work.wait()?;
+        }
+        let img = target.readback()?.readback()?;
+        assert_eq!(img.pixels.len(), (size[0] * size[1]) as usize);
+        assert_eq!(img.pixels[0], 0);
+        assert!(img.pixels[(size[1] / 2 * size[0] + size[0] / 2) as usize].to_le_bytes()[0] > 10);
+        // A uniform white surface against transparent black must retain
+        // white straight RGB at the silhouette, even with 2x upscaling.
+        if active {
+            let dark = img
+                .pixels
+                .iter()
+                .filter(|&&p| {
+                    let [r, _, _, a] = p.to_le_bytes();
+                    a >= 32 && u16::from(r) * 2 < u16::from(a)
+                })
+                .count();
+            assert!(dark < 4, "{mode:?}: {dark} dark edge pixels");
+        }
+        r.renderer.reset_history();
+    }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> {
     use pbr::trace::{self, RayPreset as P, ReconstructionMode as Mode};
     let mut r = Rig::new()?;
@@ -1521,6 +1665,12 @@ fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> 
                 ..Default::default()
             },
         )?;
+        let upscale = matches!(preset, Some(P::F) | None);
+        r.renderer.set_super_resolution(if upscale {
+            tileink::scene3d::SuperResolution::Quality
+        } else {
+            tileink::scene3d::SuperResolution::Off
+        });
         let expected = if supported && let Some(model) = preset {
             Mode::Dlss(model)
         } else if r.ctx.supports_nrd() {
@@ -1536,6 +1686,30 @@ fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> 
                 View::default(),
                 Lighting::new(&r.sky),
             )?;
+            let names: Vec<_> = frame
+                .submissions
+                .iter()
+                .filter_map(|work| work.pass_info().map(|v| v.0))
+                .collect();
+            assert_eq!(
+                names.contains(&"DLSS Super Resolution"),
+                upscale
+                    && r.ctx.supports_dlss_super_resolution()
+                    && !matches!(expected, Mode::Dlss(_))
+            );
+            assert_eq!(
+                names
+                    .iter()
+                    .filter(|&&name| name == "Reconstruction guides")
+                    .count(),
+                usize::from(matches!(expected, Mode::Dlss(_))),
+                "{names:?}"
+            );
+            assert!(
+                !names
+                    .iter()
+                    .any(|&name| matches!(name, "Diffuse albedo" | "Specular albedo"))
+            );
             for work in frame.submissions {
                 work.wait()?;
             }
@@ -1551,6 +1725,74 @@ fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> 
             "blank output for {preset:?}"
         );
     }
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn virtual_surface_ray_origin_matches_the_original_without_skipping_a_blocker() -> Result<()> {
+    use pbr::trace;
+    let mut r = Rig::new()?;
+    let indices = [0, 1, 2, 0, 2, 3];
+    let plane = Mesh::virtualized(
+        &r.ctx,
+        &Rig::vertices(),
+        &indices,
+        &[Attributes::default(); 4],
+    )?;
+    let source = trace::Mesh::build(&Rig::vertices(), &indices)?;
+    let mat = Material::default();
+    let chain = LodChain::new(&plane);
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: std::slice::from_ref(&mat),
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            geometry: &chain,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 1.,
+        contact_radius: 0.,
+        max_transparent_layers: 8,
+    };
+    let mut light = Lighting::new(&r.sky);
+    light.environment_scale = 0.;
+    let mut check = |gap: f32| -> Result<u8> {
+        let model = Mat4::from_translation(Vec3::Z * gap);
+        let traced = trace::Scene::new(vec![trace::Instance::new(&source, model, &mat).unwrap()]);
+        r.renderer.set_ray_effects(
+            &traced,
+            trace::RayEffects {
+                shadows: true,
+                ..Default::default()
+            },
+        )?;
+        let stats = scene
+            .render(
+                &mut r.renderer,
+                &r.target,
+                [SIZE; 2],
+                View {
+                    light: Vec3::Z,
+                    ..Default::default()
+                },
+                light,
+            )?
+            .wait()?;
+        assert!(stats.meshlets > 0 && stats.gpu_visibility);
+        let pixels = r.target.readback()?.readback()?.pixels;
+        Ok(rgba(&pixels, 32)[0])
+    };
+    let reference = check(0.)?;
+    assert!(reference > 50);
+    assert!(
+        check(0.002)?.abs_diff(reference) < 3,
+        "a subpixel proxy offset caused self-shadowing"
+    );
+    assert!(check(0.3)? < reference / 2, "distant blocker lost");
     r.ctx.check_validation()?;
     Ok(())
 }

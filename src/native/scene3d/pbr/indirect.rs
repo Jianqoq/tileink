@@ -12,7 +12,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Candidate = [[u32; 4]; 11];
 const CANDIDATE: usize = size_of::<Candidate>();
 const OUTPUT: usize = INSTANCE_BYTES + INDEXED_ARGS_BYTES;
-mod pipeline;
+pub(super) mod pipeline;
 
 fn enabled(count: usize, storage: u32, dispatch: u32) -> bool {
     let groups = count.div_ceil(WINDOW);
@@ -226,12 +226,13 @@ impl Plan<'_> {
                 .map(|t| batch.import_texture(t))
                 .transpose()?;
             pass.draws.push(graphics::Draw {
-                geometry: Rc::clone(&s.mesh.geometry),
+                geometry: s.mesh.exact()?,
                 count: s.mesh.count,
                 texture: textures[d.atlas],
                 stream,
                 prior,
                 constants: [[0.; 4]; 8],
+                meshlets: None,
                 candidates: Some(s.span.clone()),
             });
         }
@@ -245,8 +246,6 @@ impl Plan<'_> {
             Stage::Object => 6.,
             Stage::Warp => 7.,
             Stage::Normals => 8.,
-            Stage::DiffuseAlbedo => 9.,
-            Stage::SpecularAlbedo => 10.,
             _ => return Err("unexpected ordered surface in visibility plan".into()),
         };
         let mut uniforms = f.camera.to_cols_array_2d().to_vec();
@@ -262,10 +261,10 @@ impl Plan<'_> {
         let hierarchy = self.hierarchical_z && matches!(stage, Stage::Color | Stage::Opaque);
         let mut ids = vec![input, output, config];
         if hierarchy {
-            let words = w.div_ceil(16) as usize * h.div_ceil(16) as usize * 17;
-            ids.extend([z, batch.scratch(words * 4)?]);
+            let bytes = pipeline::hierarchy_bytes([w, h]);
+            ids.extend([z, batch.scratch(bytes)?]);
         }
-        let graph = pipeline::build((capacity / WINDOW) as u32, hierarchy, [w, h])?;
+        let graph = pipeline::build((capacity / WINDOW) as u32, hierarchy, [w, h], false, false)?;
         record_bindings(batch, &graph, &ids)?;
         pass.indirect = Some(output);
         Ok(())
@@ -279,7 +278,7 @@ mod tests {
     #[test]
     fn visibility_rejects_only_fully_covered_candidates_on_device() -> Result {
         let ctx = crate::scene3d::lifetime_tests::context()?;
-        let graph = pipeline::build(1, true, [64, 64])?;
+        let graph = pipeline::build(1, true, [64, 64], false, false)?;
         let mut data = vec![[[0u32; 4]; 11]; WINDOW];
         let matrix = glam::Mat4::IDENTITY.to_cols_array_2d();
         data[0][..4].copy_from_slice(&matrix.map(|c| c.map(f32::to_bits)));

@@ -1,10 +1,14 @@
 use super::{compute_memory::Arena, staging::Staging, *};
 
 mod commands;
+pub(super) mod images;
 pub(super) use commands::Commands;
 
 #[derive(Default)]
 pub(super) struct Cache {
+    pub(super) images: images::Images,
+    pub(super) queries: super::timing::Queries,
+    pub(super) readbacks: super::compute_memory::readback::Pool,
     pub(super) samplers: super::compute_sampler::Cache,
     pub staging: Vec<Staging>,
     storage: Vec<Arena>,

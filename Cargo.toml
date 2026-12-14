@@ -36,6 +36,8 @@ include = [
 ]
 
 [dependencies]
+meshopt = { version = "0.6.2", optional = true }
+tempfile = { version = "3.23", optional = true }
 libloading = { version = "0.8.9", optional = true }
 glam = { version = "0.33", optional = true }
 serde_json = { version = "1", optional = true }
@@ -74,6 +76,8 @@ sha2 = "0.11.0"
 [features]
 default = ["dx12"]
 dx12 = [
+    "dep:meshopt",
+    "dep:tempfile",
     "dep:libloading",
     "dep:glam",
     "dep:serde_json",
@@ -85,7 +89,7 @@ dx12 = [
     "windows/Win32_System_Threading",
     "windows/Win32_Security",
 ]
-vulkan = ["dep:serde_json", "dep:sha2", "dep:ash", "dep:glam", "dep:libloading"]
+vulkan = ["dep:meshopt", "dep:tempfile", "dep:serde_json", "dep:sha2", "dep:ash", "dep:glam", "dep:libloading"]
 metal = ["dep:glam", "dep:serde_json", "dep:sha2", "dep:objc2", "dep:objc2-metal", "dep:objc2-foundation", "dep:dispatch2", "dep:block2"]
 
 [lints.clippy]

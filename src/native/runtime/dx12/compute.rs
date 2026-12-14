@@ -2,7 +2,6 @@ use super::super::compute::Resource;
 use super::compute_texture::{self, Readback};
 use super::{Result, buffer, compute_pipeline::Pipeline};
 use crate::native::runtime::compute::ComputeBatch;
-use std::collections::BTreeMap;
 use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
 pub struct Frame {
@@ -13,12 +12,13 @@ pub struct Frame {
     pub list: ID3D12GraphicsCommandList,
     allocator: ID3D12CommandAllocator,
     buffers: Vec<ID3D12Resource>,
+    pub(super) textures: Vec<super::texture_cache::Image>,
     rays: Vec<std::rc::Rc<super::ray::Storage>>,
     pub(super) uploads: Vec<super::buffer_cache::Buffer>,
     pub(super) storage: Vec<super::buffer_cache::Buffer>,
     pub(super) tables: Option<super::compute_tables::Tables>,
     pipelines: Vec<Pipeline>,
-    readbacks: Vec<Readback>,
+    pub(super) readbacks: Vec<Readback>,
 }
 impl Frame {
     pub(super) fn command_owners(&self) -> super::command_cache::Commands {
@@ -35,15 +35,9 @@ impl Frame {
         clippy::expect_used,
         reason = "Batch validation establishes persistent synchronized targets before command recording"
     )]
-    pub fn record(
-        device: &ID3D12Device,
-        batch: &ComputeBatch,
-        pipelines: &BTreeMap<String, Pipeline>,
-        staging: &mut super::buffer_cache::Pool,
-        storage: &mut super::buffer_cache::Pool,
-        tables: &mut Vec<super::compute_tables::Tables>,
-        commands: &mut Vec<super::command_cache::Commands>,
-    ) -> Result<Self> {
+    pub(super) fn record(owners: &mut super::GpuOwners, batch: &ComputeBatch) -> Result<Self> {
+        let device = &owners.device;
+        let pipelines = &owners.compute_pipelines;
         let synchronization = match &batch.synchronization {
             Some((id, crate::native::interop::Synchronization::Dx12(sync))) => Some((*id, sync)),
             None => None,
@@ -66,7 +60,7 @@ impl Frame {
         // SAFETY: The batch has validated resources and bindings; recording owns same-device allocators, lists and resources until retirement.
         unsafe {
             let super::command_cache::Commands { allocator, list } =
-                super::command_cache::Commands::acquire(device, commands)?;
+                super::command_cache::Commands::acquire(device, &mut owners.commands)?;
             let mut frame = Self {
                 timer: batch.timer.get().cloned(),
                 _reconstruction: batch
@@ -78,6 +72,7 @@ impl Frame {
                 list,
                 allocator,
                 buffers: Vec::new(),
+                textures: Vec::new(),
                 rays: Vec::new(),
                 uploads: Vec::new(),
                 storage: Vec::new(),
@@ -100,8 +95,10 @@ impl Frame {
                 device,
                 &frame.list,
                 batch,
-                staging,
-                storage,
+                &mut owners.staging,
+                &mut owners.storage,
+                &mut owners.textures,
+                &mut frame.textures,
             )?;
             let mut states = vec![D3D12_RESOURCE_STATE_COPY_DEST; batch.resources().len()];
             for (index, resource) in batch.resources().iter().enumerate() {
@@ -132,7 +129,7 @@ impl Frame {
                 device,
                 &frame.list,
                 batch.passes(),
-                tables.pop(),
+                &mut owners.tables,
             )?;
             let mut required_states =
                 super::compute_bindings::RequiredStates::new(batch.resources().len());
@@ -238,31 +235,6 @@ impl Frame {
             for id in batch.outputs() {
                 let id = id.index();
                 let size = batch.resources()[id].byte_len();
-                if matches!(batch.resources()[id], Resource::Texture(_)) {
-                    if states[id] != D3D12_RESOURCE_STATE_COPY_SOURCE {
-                        buffer::transition(
-                            &frame.list,
-                            gpu.get(id),
-                            states[id],
-                            D3D12_RESOURCE_STATE_COPY_SOURCE,
-                        );
-                        states[id] = D3D12_RESOURCE_STATE_COPY_SOURCE;
-                    }
-                    frame.readbacks.push(compute_texture::readback(
-                        device,
-                        &frame.list,
-                        gpu.get(id),
-                    )?);
-                    continue;
-                }
-                let readback = buffer::create(
-                    device,
-                    size,
-                    D3D12_HEAP_TYPE_READBACK,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    D3D12_RESOURCE_FLAG_NONE,
-                    None,
-                )?;
                 if states[id] != D3D12_RESOURCE_STATE_COPY_SOURCE {
                     buffer::transition(
                         &frame.list,
@@ -272,6 +244,16 @@ impl Frame {
                     );
                     states[id] = D3D12_RESOURCE_STATE_COPY_SOURCE;
                 }
+                if matches!(batch.resources()[id], Resource::Texture(_)) {
+                    frame.readbacks.push(compute_texture::readback(
+                        device,
+                        &frame.list,
+                        gpu.get(id),
+                        &mut owners.readbacks,
+                    )?);
+                    continue;
+                }
+                let readback = owners.readbacks.acquire(device, size)?;
                 frame
                     .list
                     .CopyBufferRegion(&readback, 0, gpu.get(id), 0, size as u64);
@@ -296,6 +278,8 @@ impl Frame {
                             _ => unreachable!("validated DX12 allocation"),
                         }
                     }
+                    // The next lease starts with an unconditional full upload.
+                    Resource::Texture(_) => Some(D3D12_RESOURCE_STATE_COPY_DEST),
                     Resource::PersistentBuffer(_) => Some(D3D12_RESOURCE_STATE_COMMON),
                     _ => None,
                 };

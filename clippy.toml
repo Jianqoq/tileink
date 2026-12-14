@@ -3,7 +3,9 @@
 avoid-breaking-exported-api = false
 # usvg and cosmic-text currently require distinct font-stack versions. Keep the
 # exception limited to these upstream overlaps so new duplicate crates are caught.
-allowed-duplicate-crates = ["font-types", "fontdb", "harfrust", "read-fonts", "roxmltree", "skrifa"]
+# meshopt and strict-num require different float-cmp versions. The thiserror
+# derive dependency of meshopt uses syn 3 while bytemuck still uses syn 2.
+allowed-duplicate-crates = ["float-cmp", "syn", "font-types", "fontdb", "harfrust", "read-fonts", "roxmltree", "skrifa"]
 
 # Tests deliberately abort on failed setup and assertions. Production code is
 # checked for unwrap, expect and explicit panic.

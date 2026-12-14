@@ -116,6 +116,8 @@ pub fn generate() -> io::Result<()> {
             std::fs::read_to_string(root.join("src/shaders").join(name))
         };
         let pbr = read("surface.hlsl")?
+            .replace("/* STREAM MATH */", &read("stream_math.hlsli")?)
+            .replace("/* STREAM RESOLVE */", &read("stream_resolve.hlsli")?)
             .replace("/* LIGHTING */", &read("lighting.hlsli")?)
             .replace("/* BRDF */", &read("surface_brdf.hlsli")?)
             .replace("/* SURFACE */", &read("surface.hlsli")?)
@@ -126,12 +128,41 @@ pub fn generate() -> io::Result<()> {
             ("", read("viewport.hlsl")?),
             ("surface_", format!("#define FIXED_MATERIAL 1\n{pbr}")),
             ("blocks_", format!("#define FIXED_MATERIAL 1\n{blocks}")),
+            (
+                "surface_guides_",
+                format!("#define RECONSTRUCTION_GUIDES 1\n#define FIXED_MATERIAL 1\n{pbr}"),
+            ),
+            (
+                "blocks_guides_",
+                format!("#define RECONSTRUCTION_GUIDES 1\n#define FIXED_MATERIAL 1\n{blocks}"),
+            ),
+            (
+                "graph_guides_",
+                format!("#define RECONSTRUCTION_GUIDES 1\n{pbr}"),
+            ),
+            (
+                "graph_blocks_guides_",
+                format!("#define RECONSTRUCTION_GUIDES 1\n{blocks}"),
+            ),
+            ("resolve_", format!("#define VISIBILITY_RESOLVE 1\n{pbr}")),
+            (
+                "resolve_blocks_",
+                format!("#define VISIBILITY_RESOLVE 1\n{blocks}"),
+            ),
+            (
+                "resolve_guides_",
+                format!("#define VISIBILITY_RESOLVE 1\n#define RECONSTRUCTION_GUIDES 1\n{pbr}"),
+            ),
+            (
+                "resolve_blocks_guides_",
+                format!("#define VISIBILITY_RESOLVE 1\n#define RECONSTRUCTION_GUIDES 1\n{blocks}"),
+            ),
             ("graph_", pbr),
             ("graph_blocks_", blocks),
         ] {
             for &target in &targets {
                 for (entry, profile) in [("vertex_main", "vs_6_0"), ("fragment_main", "ps_6_0")] {
-                    if !matches!(prefix, "" | "surface_") && entry == "vertex_main" {
+                    if !matches!(prefix, "" | "surface_" | "resolve_") && entry == "vertex_main" {
                         continue;
                     }
                     let mut flags = Dxc::flags(target, entry)?;

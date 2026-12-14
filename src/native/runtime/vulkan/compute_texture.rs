@@ -9,6 +9,7 @@ pub(crate) struct Image {
     device: std::rc::Rc<ash::Device>,
     pub image: vk::Image,
     memory: vk::DeviceMemory,
+    pub(super) allocation_size: u64,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
     pub current_layout: std::cell::Cell<vk::ImageLayout>,
     pub final_layout: vk::ImageLayout,
@@ -45,6 +46,7 @@ impl Image {
             device: std::rc::Rc::clone(device),
             image: descriptor.image,
             memory: vk::DeviceMemory::null(),
+            allocation_size: 0,
             host_owner: Some(descriptor.owner),
             view: vk::ImageView::null(),
             layers: 1,
@@ -100,6 +102,7 @@ impl Image {
             layers: texture.layers,
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
+            allocation_size: 0,
             host_owner: None,
             current_layout: std::cell::Cell::new(vk::ImageLayout::UNDEFINED),
             final_layout: vk::ImageLayout::GENERAL,
@@ -127,6 +130,7 @@ impl Image {
                 None,
             )?;
             let requirements = device.get_image_memory_requirements(this.image);
+            this.allocation_size = requirements.size;
             let index = (0..memory.memory_type_count)
                 .find(|i| {
                     requirements.memory_type_bits & (1 << i) != 0

@@ -9,6 +9,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [features]
+streamed-geometry = ["bevy_tileink/streamed-geometry"]
 default = ["dx12", "desktop"]
 desktop = ["bevy_tileink/desktop","dep:bevy_window"]
 dx12 = ["bevy_tileink/dx12"]

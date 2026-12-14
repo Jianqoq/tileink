@@ -7,19 +7,19 @@ use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
 #[derive(Clone)]
 pub(super) struct Readback {
-    resource: ID3D12Resource,
+    pub(super) resource: ID3D12Resource,
     size: usize,
     layout: Option<TextureLayout>,
 }
 #[derive(Clone)]
-struct TextureLayout {
+pub(super) struct TextureLayout {
     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
     size: usize,
     rows: usize,
     row_bytes: usize,
 }
 impl TextureLayout {
-    fn new(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Result<Self> {
+    pub(super) fn new(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Result<Self> {
         let mut footprints =
             vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); desc.DepthOrArraySize as usize];
         let mut total = 0;
@@ -126,10 +126,14 @@ pub(super) fn upload(
     list: &ID3D12GraphicsCommandList,
     input: &Texture,
     cached: &mut super::buffer_cache::Available,
+    pool: &mut super::texture_cache::Pool,
+    textures: &mut Vec<super::texture_cache::Image>,
 ) -> Result<(ID3D12Resource, super::buffer_cache::Buffer)> {
     // SAFETY: Validated texture extents and upload layout bound every copy; frame ownership retains resources until completion.
     unsafe {
-        let texture = if let Some(texture) = &input.persistent {
+        let mut lease = None;
+        let persistent_layout;
+        let (texture, layout) = if let Some(texture) = &input.persistent {
             let crate::native::runtime::texture::Allocation::Dx12(allocation) =
                 &texture.state.allocation;
             buffer::transition(
@@ -138,19 +142,12 @@ pub(super) fn upload(
                 allocation.state.get(),
                 D3D12_RESOURCE_STATE_COPY_DEST,
             );
-            allocation.resource.clone()
+            persistent_layout = TextureLayout::new(device, &allocation.resource.GetDesc())?;
+            (allocation.resource.clone(), &persistent_layout)
         } else {
-            allocate(
-                device,
-                input.size,
-                input.layers,
-                input.format,
-                None,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            )?
+            let image = lease.insert(pool.acquire(device, input)?);
+            (image.resource.clone(), &image.layout)
         };
-        let desc = texture.GetDesc();
-        let layout = TextureLayout::new(device, &desc)?;
         let upload = super::staging::prepare_with(device, layout.size, cached, |mapped| {
             for (destination, source) in layout.rows() {
                 mapped.write(destination, &input.bytes[source..source + layout.row_bytes]);
@@ -166,6 +163,9 @@ pub(super) fn upload(
                 true,
             );
         }
+        if let Some(image) = lease {
+            textures.push(image);
+        }
         Ok((texture, upload))
     }
 }
@@ -174,20 +174,14 @@ pub(super) fn readback(
     device: &ID3D12Device,
     list: &ID3D12GraphicsCommandList,
     texture: &ID3D12Resource,
+    pool: &mut super::buffer_cache::Readbacks,
 ) -> Result<Readback> {
     // SAFETY: The retained texture descriptor determines a bounded readback allocation and matching copy footprints.
     unsafe {
         let desc = texture.GetDesc();
         let layout = TextureLayout::new(device, &desc)?;
         let size = layout.size;
-        let resource = buffer::create(
-            device,
-            size,
-            D3D12_HEAP_TYPE_READBACK,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            D3D12_RESOURCE_FLAG_NONE,
-            None,
-        )?;
+        let resource = pool.acquire(device, size)?;
         for (layer, footprint) in layout.footprints.iter().enumerate() {
             copy(list, texture, &resource, *footprint, layer as u32, false);
         }

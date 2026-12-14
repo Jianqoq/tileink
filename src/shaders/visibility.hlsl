@@ -8,26 +8,7 @@ float4x4 projection(uint addr){
     return transpose(float4x4(asfloat(params.Load4(addr)),asfloat(params.Load4(addr+16)),
         asfloat(params.Load4(addr+32)),asfloat(params.Load4(addr+48))));
 }
-float support(float4 p,float3 lo,float3 hi){
-    float3 top=max(p.xyz*lo,p.xyz*hi);
-    return dot(top,float3(1,1,1))+p.w+0.000002f*(dot(abs(top),float3(1,1,1))+abs(p.w)+1.0f);
-}
-bool outside(float4x4 m,float3 a,float3 b){
-    float4 x=m[0],y=m[1],z=m[2],w=m[3];
-    return support(w+x,a,b)<0||support(w-x,a,b)<0||support(w+y,a,b)<0||
-        support(w-y,a,b)<0||support(z,a,b)<0||support(w-z,a,b)<0;
-}
-// Same conservative perspective derivative as the CPU path, including
-// off-axis bounds, non-uniform scales and intersection with the near plane.
-float projected_scale(float4x4 m,float3 a,float3 b,float2 size){
-    if(outside(m,a,b))return 0;
-    float4 x=m[0],y=m[1],w=m[3];
-    float nearest=-support(-w,a,b);
-    if(nearest<=0||support(-m[2],a,b)>=0)return asfloat(0x7f800000u);
-    float2 ndc=float2(max(support(x,a,b),support(-x,a,b)),max(support(y,a,b),support(-y,a,b)))/nearest;
-    float2 slope=(float2(length(x.xyz),length(y.xyz))+ndc*length(w.xyz))*size*(0.5f/nearest);
-    return length(slope);
-}
+/* PROJECTED */
 #if HIZ
 ByteAddressBuffer hierarchy : register(t3);
 bool hidden(float4x4 m,float3 a,float3 b,float2 size){
@@ -42,19 +23,73 @@ bool hidden(float4x4 m,float3 a,float3 b,float2 size){
     }
     // Expand by a full pixel. Large or ambiguous regions remain visible.
     uint2 l=uint2(clamp(lo-1,0,size-1)),r=uint2(clamp(hi+1,0,size-1));
-    uint shift=all(r-l<12)?2:4;
+    // Choose the finest grid covering the box in at most 4x4 cells.
+    // Larger bounds remain visible when even the coarsest grid is too fine.
+    uint shift=2;
+    if(any((r>>2)-(l>>2)>3))shift=4;
+    if(any((r>>4)-(l>>4)>3))shift=6;
+    if(any((r>>6)-(l>>6)>3))shift=8;
     l>>=shift;r>>=shift;
     if(any(r-l>3))return false;
     uint stride=(uint(size.x)+15)/16;
+    uint base=0;
+    if(shift>=6){
+        base=17*stride*((uint(size.y)+15)/16);
+        stride=(stride+15)/16;
+        shift-=4;
+    }
     for(uint y=l.y;y<=r.y;y++)for(uint x=l.x;x<=r.x;x++){
         uint2 tile=shift==2?uint2(x,y)/4:uint2(x,y);
         uint j=shift==2?(y%4)*4+x%4:16;
-        float z=asfloat(hierarchy.Load(4*((tile.y*stride+tile.x)*17+j)));
+        float z=asfloat(hierarchy.Load(4*(base+(tile.y*stride+tile.x)*17+j)));
         if(nearest<=z+0.00002f)return false;
     }
     return true;
 }
 #endif
+#if MESHLETS
+#if FEEDBACK
+RWByteAddressBuffer requests : register(u4);
+#endif
+// Both sides of a parent/child cut use the same bounds and accumulated
+// error. No stochastic choice or cross-page synchronization is needed.
+bool refine_page(float4x4 clip,uint offset,float3 screen){
+    float4 lo=asfloat(params.Load4(offset));
+    if(lo.w<=0.0f)return false;
+    float3 hi=asfloat(params.Load3(offset+16));
+    return projected_scale(clip,lo.xyz,hi,screen.xy)*lo.w>screen.z;
+}
+bool visible_cluster(float4x4 clip,float3 a,float3 b,float2 size){
+    if(outside(clip,a,b))return false;
+#if HIZ
+    if(hidden(clip,a,b,size))return false;
+#endif
+    return true;
+}
+// Adjacent triangles in one refinement span need just one argument:
+// neither, left only, right only, or their ordered concatenation.
+[numthreads(WINDOW,1,1)]
+void compact(uint i:SV_DispatchThreadID){
+    if(i>=params.Load(12))return;
+    float3 cfg=asfloat(params.Load3(0));
+    uint4 lo=candidates.Load4(i*64),hi=candidates.Load4(i*64+16);
+    uint4 lo2=candidates.Load4(i*64+32),hi2=candidates.Load4(i*64+48);
+    uint offset=16+lo2.w*128;
+    float4x4 clip=projection(offset);
+    uint n=hi.w&65535u, m=hi.w>>16;
+    bool keep=!refine_page(clip,offset+64,cfg);
+    if(params.Load(offset+108)!=0)keep=keep&&refine_page(clip,offset+96,cfg);
+    bool left=keep&&visible_cluster(clip,asfloat(lo.xyz),asfloat(hi.xyz),cfg.xy);
+    bool right=keep&&m!=0&&visible_cluster(clip,asfloat(lo2.xyz),asfloat(hi2.xyz),cfg.xy);
+    uint count=(left?n:0)+(right?m:0);
+    uint first=lo.w+(!left&&right?n:0);
+#if FEEDBACK
+    if(count!=0&&hi2.w!=0)requests.InterlockedOr(4*(hi2.w-1),1);
+#endif
+    visible.Store4(i*ARG_BYTES,uint4(count,1u,first,0u));
+    visible.Store(i*ARG_BYTES+16,0);
+}
+#else
 [numthreads(WINDOW,1,1)]
 void compact(uint i:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     uint base=CANDIDATE*i;
@@ -106,3 +141,4 @@ void compact(uint i:SV_DispatchThreadID,uint lane:SV_GroupIndex){
         visible.Store(args+16,0);
     }
 }
+#endif

@@ -80,7 +80,7 @@ fn info(kind: Kind, g: &Geometry) -> vk::AccelerationStructureBuildGeometryInfoK
 }
 impl Vulkan {
     pub(in crate::native::runtime) const fn ray_queries(&self) -> bool {
-        self.lighting.queries
+        self.enabled.lighting.queries
     }
     pub(in crate::native::runtime) fn acceleration(&self, data: &Build) -> Result<Storage> {
         let api = Api::new(&self.instance, &self.device);

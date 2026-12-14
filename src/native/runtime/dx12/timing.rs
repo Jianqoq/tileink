@@ -1,11 +1,25 @@
 //! Explicit GPU timestamp queries. Only the 16-byte counter pair is mapped.
 use super::{Dx12, Result, buffer};
-use std::time::Duration;
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 use windows::Win32::Graphics::Direct3D12::*;
 
-pub(crate) struct Timer {
+// Keep a resolved pair intact until *both* the receipt and queue frame
+// release it. A fence can retire before the profiler reads its timestamps.
+#[derive(Clone, Default)]
+pub(super) struct Pool(Rc<RefCell<Vec<Pair>>>);
+
+#[derive(Clone)]
+struct Pair {
     heap: ID3D12QueryHeap,
     output: ID3D12Resource,
+}
+pub(crate) struct Timer {
+    pair: Pair,
+    pool: Weak<RefCell<Vec<Pair>>>,
     frequency: u64,
 }
 impl Dx12 {
@@ -16,6 +30,18 @@ impl Dx12 {
         if !self.timestamps_supported() {
             return Err("DX12 timestamps unavailable".into());
         }
+        let pool = &self.gpu.timers.0;
+        let pair = match pool.borrow_mut().pop() {
+            Some(pair) => pair,
+            None => self.allocate_timestamp_pair()?,
+        };
+        Ok(Timer {
+            pair,
+            pool: Rc::downgrade(pool),
+            frequency: self.gpu.frequency,
+        })
+    }
+    fn allocate_timestamp_pair(&self) -> Result<Pair> {
         let desc = D3D12_QUERY_HEAP_DESC {
             Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
             Count: 2,
@@ -28,7 +54,7 @@ impl Dx12 {
                 .device
                 .CreateQueryHeap(&raw const desc, &raw mut heap)?;
         }
-        Ok(Timer {
+        Ok(Pair {
             heap: heap.ok_or("timestamp heap unavailable")?,
             output: buffer::create(
                 &self.gpu.device,
@@ -38,37 +64,90 @@ impl Dx12 {
                 D3D12_RESOURCE_FLAG_NONE,
                 None,
             )?,
-            frequency: self.gpu.frequency,
         })
+    }
+}
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.upgrade() {
+            let mut idle = pool.borrow_mut();
+            // Bound idle COM allocations after profiling a long capture.
+            if idle.len() < 64 {
+                idle.push(self.pair.clone());
+            }
+        }
     }
 }
 impl Timer {
     pub(super) fn begin(&self, list: &ID3D12GraphicsCommandList) {
         // SAFETY: The frame retains both slots until queue completion.
         unsafe {
-            list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            list.EndQuery(&self.pair.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
         }
     }
     pub(super) fn end(&self, list: &ID3D12GraphicsCommandList) {
         // SAFETY: Both timestamp slots have been written before resolving into the dedicated buffer.
         unsafe {
-            list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            list.EndQuery(&self.pair.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
             list.ResolveQueryData(
-                &self.heap,
+                &self.pair.heap,
                 D3D12_QUERY_TYPE_TIMESTAMP,
                 0,
                 2,
-                &self.output,
+                &self.pair.output,
                 0,
             );
         }
     }
     pub(crate) fn elapsed(&self) -> Result<Duration> {
-        let bytes = buffer::read(&self.output, 16)?;
+        let bytes = buffer::read(&self.pair.output, 16)?;
         let start = u64::from_le_bytes(bytes[..8].try_into()?);
         let end = u64::from_le_bytes(bytes[8..].try_into()?);
         Ok(Duration::from_secs_f64(
             end.wrapping_sub(start) as f64 / self.frequency as f64,
         ))
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires explicitly pinned physical GPU; run with --ignored"]
+fn timer_reuse_waits_for_both_frame_and_reader() -> Result<()> {
+    use std::rc::Rc;
+    if super::super::isolation::run(
+        "native::runtime::dx12::timing::timer_reuse_waits_for_both_frame_and_reader",
+    )? {
+        return Ok(());
+    }
+    let mut device = Dx12::new(&std::env::var("TILEINK_NATIVE_GPU")?)?;
+    let timer = Rc::new(device.timer()?);
+    let heap = timer.pair.heap.clone();
+    let output = timer.pair.output.clone();
+    let batch = super::super::compute::ComputeBatch::new();
+    assert!(batch.timer.set(Rc::clone(&timer)).is_ok());
+    let ticket = device.submit_compute(&batch)?;
+    drop(batch);
+    let other = device.timer()?;
+    assert_ne!(heap, other.pair.heap);
+    assert_ne!(output, other.pair.output);
+    device.readback_batch(&ticket)?;
+    let late = device.timer()?;
+    assert_ne!(heap, late.pair.heap);
+    assert_ne!(output, late.pair.output);
+    timer.elapsed()?;
+    drop(timer);
+    let reused = device.timer()?;
+    assert_eq!(heap, reused.pair.heap);
+    assert_eq!(output, reused.pair.output);
+
+    // An abandoned reader still leaves a live queue owner.
+    let batch = super::super::compute::ComputeBatch::new();
+    assert!(batch.timer.set(Rc::new(reused)).is_ok());
+    let ticket = device.submit_compute(&batch)?;
+    drop(batch);
+    let during = device.timer()?;
+    assert_ne!(during.pair.heap, heap);
+    device.readback_batch(&ticket)?;
+    assert_eq!(device.timer()?.pair.heap, heap);
+    super::assert_valid(&device.validation_queue())
 }

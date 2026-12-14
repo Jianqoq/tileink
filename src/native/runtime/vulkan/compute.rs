@@ -32,20 +32,28 @@ use std::collections::BTreeMap;
 pub struct Frame {
     _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
-    graphics: Option<super::graphics::Lease>,
+    pub(super) graphics: Option<super::graphics::Lease>,
     pub synchronization: Option<crate::native::interop::vulkan::TargetSynchronization>,
     device: ash::Device,
     pub(super) commands: super::frame_cache::Commands,
     pub(super) gpu: Option<Arena>,
     persistent_buffers: Vec<std::rc::Rc<Arena>>,
     resources: Vec<GpuResource>,
+    pub(super) images: Vec<super::frame_cache::images::Lease>,
     pub(super) upload: Option<super::staging::Staging>,
-    readback: Option<Arena>,
+    pub(super) readback: Option<super::compute_memory::readback::Readback>,
     outputs: Vec<(usize, usize)>,
     readback_size: usize,
     uniform_offsets: Vec<Option<u64>>,
 }
 impl Frame {
+    #[cfg(test)]
+    pub(super) fn image_identity(&self, index: usize) -> std::rc::Weak<Image> {
+        let GpuResource::Image(image) = &self.resources[index] else {
+            panic!("expected an image")
+        };
+        std::rc::Rc::downgrade(image)
+    }
     #[cfg(test)]
     pub(super) fn sampler_identities(&self) -> Vec<usize> {
         self.resources
@@ -101,6 +109,7 @@ impl Frame {
             gpu: None,
             persistent_buffers: Vec::new(),
             resources: Vec::new(),
+            images: Vec::new(),
             upload: None,
             readback: None,
             outputs: Vec::new(),
@@ -153,7 +162,6 @@ impl Frame {
                 .checked_add(size)
                 .ok_or("native readback size overflow")?;
         }
-        let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
         // Append once to the existing frame staging allocation. It cannot
         // re-enter the cache until the fence for this frame has retired.
         let data;
@@ -201,7 +209,6 @@ impl Frame {
             .expect("Resource planning allocates each buffer and nonempty upload before recording")
             .buffers
             .iter();
-        let mut resource_device = None;
         for (index, resource) in batch.resources().iter().enumerate() {
             this.resources.push(match resource {
                 Resource::TextureTable(_) => GpuResource::TextureTable,
@@ -230,19 +237,18 @@ impl Frame {
                             .push(GpuResource::Image(std::rc::Rc::clone(image)));
                         continue;
                     }
-                    let shared =
-                        resource_device.get_or_insert_with(|| std::rc::Rc::new(device.clone()));
-                    GpuResource::Image(std::rc::Rc::new(Image::new(shared, memory, texture)?))
+                    let lease = frame_cache.images.acquire(device, memory, texture)?;
+                    let image = std::rc::Rc::clone(&lease.image);
+                    this.images.push(lease);
+                    GpuResource::Image(image)
                 }
             });
         }
         if this.readback_size != 0 {
-            this.readback = Some(Arena::new(
+            this.readback = Some(frame_cache.readbacks.acquire(
                 device,
                 memory,
-                &[this.readback_size as u64],
-                vk::BufferUsageFlags::TRANSFER_DST,
-                host,
+                this.readback_size,
             )?);
         }
         // SAFETY: The acquired command slot is retired and exclusively owned; validated resources and descriptors remain frame-owned through submission.
@@ -257,7 +263,7 @@ impl Frame {
             )?;
             let gpu = &this.resources;
             if let Some(timer) = &this.timer {
-                timer.begin(command);
+                timer.begin(command)?;
             }
             // Queue order alone does not make previous shader writes/reads visible
             // to range transfers in the next batch. Cover both write and reuse hazards.
@@ -324,11 +330,14 @@ impl Frame {
                                         .into(),
                                 );
                             }
-                            image.transition(
-                                command,
-                                image.current_layout.get(),
-                                vk::ImageLayout::GENERAL,
-                            );
+                            // The batch dependency above already covers GENERAL
+                            // reads and writes by transfers and compute. Draws
+                            // and reconstruction have their own dependencies.
+                            // Keep real layout changes and external ownership.
+                            let layout = image.current_layout.get();
+                            if layout != vk::ImageLayout::GENERAL {
+                                image.transition(command, layout, vk::ImageLayout::GENERAL);
+                            }
                         }
                         continue;
                     }
@@ -360,6 +369,7 @@ impl Frame {
                     | vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::UNIFORM_READ,
             );
+            let mut dispatched = false;
             for operation in batch.commands() {
                 let index = match operation {
                     crate::native::runtime::compute::Command::Dispatch(index) => *index,
@@ -407,6 +417,22 @@ impl Frame {
                 if batch.skip_initialization(pass) {
                     continue;
                 }
+                // Only a following dispatch needs a compute-to-compute
+                // dependency. Keep it across copies, which synchronize just
+                // their own images. Other consumers have explicit barriers.
+                if dispatched {
+                    barrier(
+                        device,
+                        command,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::AccessFlags::SHADER_WRITE,
+                        vk::AccessFlags::SHADER_READ
+                            | vk::AccessFlags::SHADER_WRITE
+                            | vk::AccessFlags::UNIFORM_READ,
+                    );
+                }
+                dispatched = true;
                 let pipeline = &pipelines[pass.key()];
                 let set = device.allocate_descriptor_sets(
                     &vk::DescriptorSetAllocateInfo::default()
@@ -428,36 +454,15 @@ impl Frame {
                     &[],
                 );
                 device.cmd_dispatch(command, pass.grid[0], pass.grid[1], pass.grid[2]);
-                barrier(
-                    device,
-                    command,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::AccessFlags::SHADER_WRITE,
-                    vk::AccessFlags::SHADER_READ
-                        | vk::AccessFlags::SHADER_WRITE
-                        | vk::AccessFlags::UNIFORM_READ,
-                );
             }
             if let Some(pass) = &batch.graphics {
-                let storage = pass.indirect.map(|id| {
-                    // Both the vertex uniform reads and the indirect command
-                    // fetches consume the compute shader's output.
-                    barrier(
-                        device,
-                        command,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
-                        vk::PipelineStageFlags::DRAW_INDIRECT
-                            | vk::PipelineStageFlags::VERTEX_SHADER,
-                        vk::AccessFlags::SHADER_WRITE,
-                        vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::UNIFORM_READ,
-                    );
-                    (gpu[id.index()].buffer(), 0)
-                });
+                let storage = pass.indirect.map(|id| (gpu[id.index()].buffer(), 0));
+                let clusters = pass.meshlet_args.map(|id| gpu[id.index()].buffer());
                 this.graphics = Some(super::graphics::record(
                     device,
                     command,
                     pass,
+                    clusters,
                     batch.acceptance(),
                     storage.or_else(|| {
                         instances.map(|offset| {
@@ -488,7 +493,7 @@ impl Frame {
                 );
                 for (id, (offset, size)) in batch.outputs().iter().zip(&this.outputs) {
                     if let GpuResource::Image(image) = &gpu[id.index()] {
-                        image.readback(command, readback.buffers[0], *offset as u64);
+                        image.readback(command, readback.buffer(), *offset as u64);
                         if matches!(&batch.resources()[id.index()], Resource::Texture(texture) if texture.persistent.is_some())
                         {
                             image.transition(
@@ -502,7 +507,7 @@ impl Frame {
                     device.cmd_copy_buffer(
                         command,
                         gpu[id.index()].buffer(),
-                        readback.buffers[0],
+                        readback.buffer(),
                         &[vk::BufferCopy {
                             src_offset: 0,
                             dst_offset: *offset as u64,
@@ -532,7 +537,7 @@ impl Frame {
                 }
             }
             if let Some(timer) = &this.timer {
-                timer.end(command);
+                timer.end(command)?;
             }
             device.end_command_buffer(command)?;
         }
@@ -542,12 +547,10 @@ impl Frame {
         let Some(buffer) = &self.readback else {
             return Ok(Vec::new());
         };
-        let bytes = buffer.read(self.readback_size)?;
-        Ok(self
-            .outputs
+        self.outputs
             .iter()
-            .map(|(offset, size)| bytes[*offset..offset + size].to_vec())
-            .collect())
+            .map(|&(offset, size)| buffer.copy(offset, size))
+            .collect()
     }
 }
 unsafe fn barrier(

@@ -1,5 +1,5 @@
 //! Available buffers from a fence-confirmed frame, kept separate by heap type.
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::*;
 
 #[derive(Clone)]
 pub(super) struct Buffer {
@@ -86,5 +86,52 @@ impl Available {
             .0
             .partition_point(|buffer| buffer.capacity < size as u64);
         (index < self.0.len()).then(|| self.0.remove(index))
+    }
+}
+
+/// Readbacks stay in `COPY_DEST`. Only the fence-confirmed and unmapped
+/// allocation is cached. Each output retains its own length and footprints.
+#[derive(Clone, Default)]
+pub(super) struct Readbacks {
+    idle: Vec<Buffer>,
+    bytes: u64,
+}
+impl Readbacks {
+    pub(super) fn acquire(
+        &mut self,
+        device: &ID3D12Device,
+        size: usize,
+    ) -> super::Result<ID3D12Resource> {
+        if let Some((i, _)) = self
+            .idle
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.capacity >= size as u64)
+            .min_by_key(|(_, b)| b.capacity)
+        {
+            let b = self.idle.swap_remove(i);
+            self.bytes -= b.capacity;
+            return Ok(b.resource);
+        }
+        super::buffer::create(
+            device,
+            size,
+            D3D12_HEAP_TYPE_READBACK,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_FLAG_NONE,
+            None,
+        )
+    }
+    pub(super) fn retire(&mut self, resource: ID3D12Resource) {
+        const LIMIT: u64 = 32 * 1024 * 1024;
+        let b = Buffer::from(resource);
+        if b.capacity > LIMIT {
+            return;
+        }
+        while self.idle.len() >= 64 || self.bytes + b.capacity > LIMIT {
+            self.bytes -= self.idle.remove(0).capacity;
+        }
+        self.bytes += b.capacity;
+        self.idle.push(b);
     }
 }

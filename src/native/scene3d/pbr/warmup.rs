@@ -72,6 +72,7 @@ impl MaterialPipeline {
             .prepare(
                 &ctx.adapter,
                 graphics::SurfaceKey {
+                    guides: false,
                     size: [1, 1],
                     blend: false,
                     hdr: self.hdr,

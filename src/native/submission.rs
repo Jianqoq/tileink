@@ -8,6 +8,8 @@ use std::rc::Rc;
 #[derive(Debug)]
 pub struct NativeSubmission {
     backend: NativeBackend,
+    #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+    feedback: Vec<super::scene3d::pbr::virtual_geometry::Feedback>,
     #[cfg(tileink_native_runtime)]
     pass: Option<(&'static str, std::time::Instant, std::time::Duration, usize)>,
     #[cfg(tileink_native_runtime)]
@@ -24,6 +26,18 @@ pub struct NativeSubmission {
     )
 )]
 impl NativeSubmission {
+    #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+    pub(super) fn with_page_feedback(
+        mut self,
+        feedback: Option<super::scene3d::pbr::virtual_geometry::Feedback>,
+    ) -> Self {
+        // A merged visibility/graphics list can produce both streamed and
+        // indexed geometry requests. Their output indices share this receipt.
+        if let Some(feedback) = feedback {
+            self.feedback.push(feedback);
+        }
+        self
+    }
     #[must_use]
     pub const fn backend(&self) -> NativeBackend {
         self.backend
@@ -79,6 +93,8 @@ impl NativeSubmission {
         Self {
             backend,
             pass: None,
+            #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+            feedback: Vec::new(),
             receipt: Some(receipt),
             completed: Rc::default(),
         }
@@ -98,6 +114,8 @@ impl NativeSubmission {
         Self {
             backend,
             pass: None,
+            #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+            feedback: Vec::new(),
             receipt: None,
             completed,
         }
@@ -131,6 +149,10 @@ impl NativeSubmission {
                 || Ok(Vec::new()),
                 |receipt| receipt.readback().map_err(NativeError::Readback),
             )?;
+            #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+            for feedback in &self.feedback {
+                feedback.apply(&pixels);
+            }
             self.completed.set(true);
             Ok(pixels)
         }

@@ -442,8 +442,14 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
                 ("D", "rr-d"),
                 ("E", "rr-e"),
                 ("F", "rr-f"),
+                ("Quality", "sr-quality"),
+                ("Balanced", "sr-balanced"),
+                ("Perf.", "sr-performance"),
                 ("DLSS Ray Reconstruction    On", "rr-back"),
             ] {
+                if capture.starts_with("sr-") && !std::env::args_os().any(|a| a == "--sr-test") {
+                    continue;
+                }
                 ui.find_by_id(id).await?.click().await?;
                 ui.wait_until_idle(delay).await?;
                 ui.screenshot_full().await?.save(frame(capture))?;

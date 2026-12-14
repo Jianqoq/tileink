@@ -314,6 +314,7 @@ impl Renderer3D {
         // Use the identical clip and coverage test as the depth pass. Object
         // slots remain independent of texture indices and material sharing.
         let key = super::graphics::SurfaceKey {
+            guides: false,
             size,
             blend: false,
             program: super::graphics::Program::Basic,

@@ -24,6 +24,24 @@ impl Panel {
 
         use tileink_runtime::studio::RayPreset;
         if let Some(support) = s.reconstruction_support() {
+            use tileink::scene3d::SuperResolution as Sr;
+            if support.dlss_sr {
+                self.caption(side, State::new("DLSS Super Resolution".into()))?;
+                self.action_row(move |p, row| {
+                    for (label, mode) in [
+                        ("Off", Sr::Off),
+                        ("Quality", Sr::Quality),
+                        ("Balanced", Sr::Balanced),
+                        ("Perf.", Sr::Performance),
+                    ] {
+                        p.button(row, label, cfg.dlss_sr == mode, move |p| {
+                            p.edit(|s| s.settings.dlss_sr = mode);
+                            p.inspect()
+                        })?;
+                    }
+                    Ok(())
+                })?;
+            }
             if support.dlss_rr {
                 self.flag("DLSS Ray Reconstruction".into(), cfg.dlss_rr, |p, on| {
                     p.edit(|s| s.settings.dlss_rr = on);
@@ -50,7 +68,11 @@ impl Panel {
             let filter = if !cfg.ray_gi && !cfg.ray_shadows && !cfg.ray_reflections {
                 "Rays off"
             } else if cfg.dlss_rr && support.dlss_rr {
-                "DLSS RR · Native"
+                if support.dlss_sr && cfg.dlss_sr != Sr::Off {
+                    "DLSS RR + SR"
+                } else {
+                    "DLSS RR · Native"
+                }
             } else if support.nrd {
                 "NRD"
             } else {
