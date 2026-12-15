@@ -64,7 +64,7 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 - **Add component** 列出已注册的自定义 Bevy 组件。可编辑文本、数值、布尔值和嵌套字段。集合按 JSON 输入。详见[注册示例](https://github.com/Jianqoq/tileink/blob/main/viewer/README.md#component-inspector)。
 - **File → Import model** 把模型追加到当前场景。左下角的工程资源列表可定位已有实例，用加号再次放置同一模型。
 - **Save** 和 **Save as** 写入编辑器的 `.tkscene` 文件，保留层级、变换、材质修改、光照与渲染设置。工程可引用多个源模型和 HDR 环境。移动工程时请一起移动模型、贴图和全景图。
-- 打开 HDR 或 EXR 全景图会替换环境光。**Render** 页控制整个视口。**Fill and rim** 调节补光和轮廓光，**Shadows** 可切换单张阴影图、四级阴影和关闭。
+- 在 **Render → Lighting → Ray tracing…** 选择混合光追或实时路径追踪。太阳、环境光与局部灯光由场景控制。
 
 ## 动画
 
@@ -77,13 +77,13 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 ```rust
 let mut left = Renderer3D::new(&context);
 let mut right = Renderer3D::new(&context);
-left.set_anti_aliasing(AntiAliasing::Fxaa);
-right.set_anti_aliasing(AntiAliasing::Off);
+left.set_super_resolution(SuperResolution::FsrNative);
+right.set_super_resolution(SuperResolution::Off);
 ```
 
-在 **Render** 面板点击 **AA** 切换 FXAA、SMAA 1x High、硬件支持的 MSAA 2×、4×、8×、TAA 和关闭。编辑器默认使用 FXAA，渲染库默认关闭。SMAA 使用正交和对角线搜索、查找表及拐角处理。通过 `context.supports_msaa(Msaa::X4)` 查询设备能力，`pbr::Scene::msaa` 设置采样数。
+进入 **Render → Output → Sampling…**，选择 Scene 或 Game。**Custom** 提供原生 FSR、DLAA、MSAA、SSAA 和关闭。可用选项由设备和本地运行库决定。原生 FSR 和 DLAA 在输出分辨率下重建画面。
 
-TAA 通过稳定的 `motion_id` 跟踪物体和相机运动，对重新露出的表面拒绝错误历史，并按邻域颜色范围抑制拖影。物体平移、旋转、缩放时保留历史。镜头跳切、替换模型或突变材质和灯光后调用 `reset_history()`。蒙皮和 Morph 使用各视口的上一帧顶点进行重投影，混合透明像素只使用当前帧。查看[画质、运动误差和性能实测](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md)。
+需要降低渲染分辨率时，选择 FSR 或 DLSS 的 Quality、Balanced 或 Perf.。超分辨率优先于原生抗锯齿。DLSS RR 在混合光追下可以同时重建光照和分辨率。切换后当前视口会重建历史，UI 始终按原生尺寸合成。
 
 ## 材质与变体
 

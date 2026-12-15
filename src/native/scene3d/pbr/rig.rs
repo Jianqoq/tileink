@@ -1,6 +1,5 @@
-//! Punctual lighting and a four-split directional shadow atlas. The camera
-//! fit reduces XY coverage per split while retaining the full caster Z range.
-use super::{Environment, Lighting, Mat4, NativeError, Row, View, invalid};
+//! Punctual light descriptors shared by surface shading and ray transport.
+use super::{Environment, Lighting, NativeError, Row, invalid};
 use glam::{Vec3, Vec4};
 
 /// Additional lights use linear RGB. A directional source specifies incoming
@@ -39,12 +38,11 @@ pub struct Illumination<'a> {
     pub background: bool,
     pub ocean: super::Ocean,
     pub lights: &'a [Light],
-    /// Fit four stabilized frustum splits inside the primary shadow volume.
-    pub cascades: bool,
-    pub quality: super::ShadowSettings,
-    pub probes: Option<super::ProbeGrid<'a>>,
-    /// Share the directional atlas with six perspective faces per punctual light.
-    pub local_shadows: bool,
+    /// Apparent radius of the sun in radians for shadow rays.
+    pub angular_radius: f32,
+    /// Camera paths replace forward shading. The raster prepass still supplies
+    /// visibility and motion to reconstruction and editor picking.
+    pub paths: Option<&'a super::trace::Scene<'a>>,
 }
 impl<'a> From<Lighting<'a>> for Illumination<'a> {
     fn from(primary: Lighting<'a>) -> Self {
@@ -55,10 +53,8 @@ impl<'a> From<Lighting<'a>> for Illumination<'a> {
             background: false,
             ocean: super::Ocean::default(),
             lights: &[],
-            cascades: false,
-            quality: super::ShadowSettings::default(),
-            probes: None,
-            local_shadows: false,
+            angular_radius: 0.00465,
+            paths: None,
         }
     }
 }
@@ -119,100 +115,14 @@ impl Light {
     }
 }
 
-pub(super) struct ShadowAtlas {
-    pub clip: Vec<Mat4>,
-    pub local_faces: std::ops::Range<usize>,
-    pub redraw: Vec<bool>,
-    pub atlas: Vec<Mat4>,
-}
 impl Illumination<'_> {
-    /// Pack all requested shadows into the existing depth atlas. Local
-    /// lights use six perspective faces with the same basis as `local_pcf`.
-    pub(super) fn encode(
-        &self,
-        header: &mut Row,
-        view: View,
-        size: [u32; 2],
-        shadow: Mat4,
-        layout: super::shadows::Layout,
-        pages: (&[u32; 256], &mut super::shadows::Residency),
-    ) -> Result<Option<ShadowAtlas>, NativeError> {
-        self.encode_lights(header)?;
-        let mut clip = layout.splits(header, view, size, shadow, self.quality)?;
-        let local_start = clip.len();
-        if self.primary.shadow.is_some() && self.local_shadows {
-            for (i, light) in self.lights.iter().enumerate() {
-                let (Light::Point {
-                    position, range, ..
-                }
-                | Light::Spot {
-                    position, range, ..
-                }) = *light
-                else {
-                    continue;
-                };
-                let perspective = glam::camera::rh::proj::directx::perspective(
-                    std::f32::consts::FRAC_PI_2,
-                    1.,
-                    range * 0.001,
-                    range,
-                );
-                header[84 + i / 4][i % 4] = clip.len() as f32;
-                for forward in [
-                    Vec3::X,
-                    Vec3::NEG_X,
-                    Vec3::Y,
-                    Vec3::NEG_Y,
-                    Vec3::Z,
-                    Vec3::NEG_Z,
-                ] {
-                    let up = if forward.y == 0. { Vec3::Y } else { Vec3::Z };
-                    let right = forward.cross(up);
-                    let view = Mat4::from_cols(
-                        right.extend(0.),
-                        up.extend(0.),
-                        (-forward).extend(0.),
-                        Vec4::W,
-                    )
-                    .transpose()
-                        * Mat4::from_translation(-position);
-                    let projection = perspective * view;
-                    if !projection.is_finite() {
-                        return Err(invalid("local light projection overflow"));
-                    }
-                    clip.push(projection);
-                }
-            }
+    pub(super) fn encode_lights(&self, header: &mut Row) -> Result<(), NativeError> {
+        if !self.angular_radius.is_finite() || !(0.0..=1.0).contains(&self.angular_radius) {
+            return Err(invalid("invalid sun angular radius"));
         }
-        let local_faces = local_start..clip.len();
-        layout.refine(
-            &mut clip,
-            header,
-            view,
-            size,
-            pages,
-            self.quality.fine_pages,
-        );
-        header[102][2] = f32::from(self.quality.smrt_rays);
-        header[102][3] = header[92][1];
-        if clip.len() == 1 {
-            return Ok(None);
+        if self.lights.len() > 16 {
+            return Err(invalid("at most 16 additional lights are supported"));
         }
-        let grid = layout.grid;
-        header[83][0] = grid as f32;
-        let atlas = clip
-            .iter()
-            .enumerate()
-            .map(|(i, p)| tile_transform([layout.edge; 2], i, grid) * *p)
-            .collect();
-        Ok(Some(ShadowAtlas {
-            redraw: vec![true; clip.len()],
-            clip,
-            atlas,
-            local_faces,
-        }))
-    }
-    fn encode_lights(&self, header: &mut Row) -> Result<(), NativeError> {
         header[16][2] = self.lights.len() as f32;
         for (index, light) in self.lights.iter().enumerate() {
             let start = 35 + 3 * index;
@@ -222,18 +132,6 @@ impl Illumination<'_> {
     }
 }
 
-// Match the integer PCF origin even with an odd viewport. The last
-// unused row or column cannot contribute to any neighbouring cascade.
-fn tile_transform([w, h]: [u32; 2], i: usize, grid: u32) -> Mat4 {
-    let x = (w / grid) as f32 / w as f32;
-    let y = (h / grid) as f32 / h as f32;
-    let offset = Vec3::new(
-        x * (1 + 2 * (i % grid as usize)) as f32 - 1.,
-        1. - y * (1 + 2 * (i / grid as usize)) as f32,
-        0.,
-    );
-    Mat4::from_translation(offset) * Mat4::from_scale(Vec3::new(x, y, 1.))
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,15 +148,6 @@ mod tests {
         assert_eq!(encode(90_000.).unwrap()[1][0], 90_000.);
         for bad in [f32::INFINITY, f32::NAN, -1.] {
             assert!(encode(bad).is_err());
-        }
-    }
-    #[test]
-    fn odd_shadow_extent_uses_four_whole_non_overlapping_tiles() {
-        for i in 0..4 {
-            let matrix = tile_transform([65, 37], i, 2);
-            let corner = matrix.transform_point3(Vec3::new(-1., 1., 0.));
-            assert!(((corner.x + 1.) * 32.5 - (i % 2 * 32) as f32).abs() < 0.0001);
-            assert!(((1. - corner.y) * 18.5 - (i / 2 * 18) as f32).abs() < 0.0001);
         }
     }
 }

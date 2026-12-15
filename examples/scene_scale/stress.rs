@@ -32,11 +32,9 @@ impl Pane {
             self.size = size;
         }
         let camera = view((step as f32 * 0.1).sin() * 2.);
-        let shadows = (step / 7).is_multiple_of(2);
         let settings = RenderSettings {
             max_error_pixels: 1.,
-            surface_budget: Some(attachment_bytes(size, shadows)?),
-            allow_shadow_fallback: true,
+            surface_budget: Some(attachment_bytes(size)?),
         };
         if step.is_multiple_of(29) {
             let paused = scene.render(
@@ -60,9 +58,7 @@ impl Pane {
             light,
             settings,
         )?;
-        if frame.stats.shadows != shadows
-            || Some(frame.stats.surface_bytes) != settings.surface_budget
-        {
+        if Some(frame.stats.surface_bytes) != settings.surface_budget {
             return Err("unexpected quality or storage for this budget".into());
         }
         Ok(frame)
@@ -91,20 +87,14 @@ impl Pane {
 pub fn run(
     ctx: &NativeContext,
     scene: &Scene3D<'_>,
-    mut light: Lighting<'_>,
+    light: Lighting<'_>,
     cycles: usize,
 ) -> DemoResult {
     let mut a = Pane::new(ctx, SIZES[0])?;
     let mut b = Pane::new(ctx, SIZES[1])?;
-    light.shadow = Some(ShadowMap {
-        center: Vec3::new(0., 0., -7.),
-        radius: 18.,
-        bias: 0.001,
-    });
     let mut peak = None;
     let mut snapshots = Vec::new();
     let mut suspended = 0;
-    let mut fallback = 0;
     for cycle in 0..cycles {
         let left = a.submit(ctx, scene, light, cycle)?;
         let right = b.submit(ctx, scene, light, cycle + 19)?;
@@ -116,8 +106,6 @@ pub fn run(
         for frame in [left, right] {
             if frame.submissions.is_empty() {
                 suspended += 1;
-            } else if !frame.stats.shadows {
-                fallback += 1;
             }
             frame.wait()?;
         }
@@ -129,7 +117,7 @@ pub fn run(
         "{}",
         serde_json::json!({
             "backend": format!("{:?}", ctx.backend()), "cycles": cycles,
-            "views": 2, "paused": suspended, "fallback": fallback,
+            "views": 2, "paused": suspended,
             "sampled_peak_bytes": peak, "quarter_samples_bytes": snapshots,
             "budget_bytes": ctx.memory_usage().map(|m| m.budget_bytes),
             "matches_fresh": true,

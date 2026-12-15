@@ -234,6 +234,9 @@ fn mixed_page_receipt_updates_both_mesh_kinds() -> Recording<()> {
     let a = vec![Attributes::default(); v.len()];
     let stream = Mesh::streamed(&ctx, &v, &i, &a, 16 << 20)?;
     assert_eq!(stream.stream().unwrap().store.levels.len(), 2);
+    let s = stream.stream().unwrap();
+    assert!(s.prefer_indexed(stream.bounds, Mat4::IDENTITY, [1024; 2]));
+    assert!(!s.prefer_indexed(stream.bounds, Mat4::IDENTITY, [64; 2]));
     let indexed = Mesh::virtualized(&ctx, &v, &i, &a)?;
     let left = LodChain::new(&stream);
     let right = LodChain::new(&indexed);

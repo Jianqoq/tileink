@@ -360,5 +360,43 @@ fn distant_instances_share_one_proxy_segment() -> anyhow::Result<()> {
             .count(),
         8
     );
+    // Fill the table exactly. A texture change that splits one proxy
+    // would publish a second table despite keeping its local size.
+    let proxy = frame.segments[0].clone();
+    let w = app.world_mut();
+    let base = w.resource::<WindowScene>().model.clone();
+    {
+        let mut assets = w.resource_mut::<Assets<tileink_runtime::asset::SharedModel>>();
+        let materials = &mut assets.get_mut(&base).unwrap().materials;
+        materials.resize(
+            tileink::scene3d::pbr::MAX_MATERIALS - proxy.materials.len(),
+            proxy.materials[0].clone(),
+        );
+    }
+    let id = w
+        .query_filtered::<Entity, With<CellLod>>()
+        .iter(w)
+        .next()
+        .unwrap();
+    w.get_mut::<CellLod>(id).unwrap().texture_limit = 128;
+    let members = |w: &mut World| {
+        w.query_filtered::<Entity, With<CellMember>>()
+            .iter(w)
+            .collect::<Vec<_>>()
+    };
+    let before = members(w);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        app.update();
+        let w = app.world_mut();
+        assert_eq!(w.resource::<RenderFrame>().segments.len(), 1);
+        assert_eq!(members(w), before);
+        if let Some(CellState::Failed(err)) = w.get::<CellState>(id) {
+            assert!(err.contains("capacity"));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(4));
+    }
     Ok(())
 }

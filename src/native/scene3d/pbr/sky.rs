@@ -139,7 +139,7 @@ pub(super) struct Key {
 }
 /// Camera-facing radiance is sampled on a separate grid. At a 45 degree
 /// field of view only 64 rows of the lighting panorama cover the screen.
-/// Exclude translation and subpixel TAA jitter from the cache key.
+/// Exclude translation and subpixel reconstruction jitter from the cache key.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Window([Vec3; 3]);
 impl Window {

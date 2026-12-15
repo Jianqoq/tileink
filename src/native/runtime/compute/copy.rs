@@ -29,7 +29,7 @@ impl ComputeBatch {
             let Resource::Texture(texture) = &self.resources[id.index()] else {
                 return Err("reconstruction requires images".into());
             };
-            let format = if i == 1 && !pass.session.uses_ngx() {
+            let format = if i == 1 && !pass.session.single_output() {
                 crate::ShaderTextureFormat::Rgb10a2Unorm
             } else {
                 crate::ShaderTextureFormat::Rgba16Float

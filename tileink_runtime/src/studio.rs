@@ -4,7 +4,7 @@ use crate::{
     editor::{History, Origin, Scene},
     gpu::Gpu,
 };
-pub use bevy_tileink::{Filter, RayPreset, ReconstructionSupport, Settings};
+pub use bevy_tileink::{Filter, LightingMode, RayPreset, ReconstructionSupport, Settings};
 use glam::{Mat4, Vec3};
 use tileink::scene3d::Msaa;
 use tileink::{NativeContext, NativeError, NativeTexture};
@@ -66,7 +66,7 @@ impl Studio {
     }
     pub fn successor(&self, current: Filter) -> Filter {
         let Some(start) = Filter::ALL.iter().position(|&m| m == current) else {
-            return Filter::Taa;
+            return Filter::Off;
         };
         Filter::ALL
             .iter()
@@ -74,6 +74,9 @@ impl Studio {
             .cycle()
             .skip(start + 1)
             .find(|m| {
+                if !m.available(self.reconstruction_support().unwrap_or_default()) {
+                    return false;
+                }
                 m.coverage() == Msaa::Off
                     || self
                         .gpu

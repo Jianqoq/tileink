@@ -6,7 +6,7 @@ A working Tileink Studio scene for checking narrow rigging, soft shadows, sky ir
 
 Extract the archive and keep the three asset folders next to `Tidewatch.gltf`. Open `Tidewatch.tkscene` in Studio. Select Game to use the saved camera, or orbit the Scene view. Open `Stern.tkscene` to inspect deck fittings and shadows up close. `Evening.tkscene` uses the lighting of the thin geometry performance test.
 
-Open `Live.tkscene` to see the dynamic probe grid or `Baked.tkscene` for the saved four-bounce solution. `Hybrid.tkscene` enables main-light shadow rays, reflections and indirect light. The ocean has independent reflection controls in **Water**.
+`Hybrid.tkscene` enables main-light shadow rays, reflections and indirect light. The ocean has independent reflection controls in **Water**.
 
 ## Rebuild from source
 
@@ -22,9 +22,9 @@ foreach ($p in @(@('sunlit','Tidewatch'),@('stern','Stern'),@('evening','Evening
 }
 ```
 
-Use `--no-default-features --features vulkan` for Vulkan. To bake a copy set `TILEINK_BAKE` to 4 and choose a separate `TILEINK_SCENE` path. Baking traces four bounces on the GPU and reads back the completed probe grid. For live GI, enable **Render → Lighting → Dynamic GI**. Both modes use material factors and undeformed meshes for indirect transport. They retain the rasterized textures for the final surfaces.
+Use `--no-default-features --features vulkan` for Vulkan. For indirect lighting choose **Render → Lighting → Ray tracing… → Ray GI** in Hybrid RT.
 
-The vessel is a static prop. The water shader supplies the ocean. Buoyancy, wakes and cloth simulation are outside this scene. At rest TAA resolves coverage across 16 jitter positions. Extremely thin ropes may still drop out in motion. See [the timing report](../../docs/native/thin-geometry.md) in the source tree.
+The vessel is a static prop. The water shader supplies the ocean. Buoyancy, wakes and cloth simulation are outside this scene. Extremely thin ropes may still drop out in motion. See [the timing report](../../docs/native/thin-geometry.md) in the source tree.
 
 ## Trace a still
 
@@ -48,6 +48,6 @@ Choose a filename ending in `.exr` to save untonemapped linear HDR. To recreate 
 
 For a moving-camera comparison set `$env:TILEINK_ORBIT_STEP = "0.001"` and `$env:TILEINK_STEP = "0.0166667"` before running the study. It captures the 24th frame, advancing yaw in radians and the ocean in seconds per frame. Clear both variables to repeat the static view.
 
-The Hybrid scene enables three ray effects. See [the reconstruction setup](../../docs/native/ray-lighting.md) to install NRD and optionally DLSS RR. Without the native SDKs you see the raw traced samples. In Studio open **Render → Lighting → Ray tracing…**. On compatible hardware select **DLSS Ray Reconstruction** and use **Auto**, **D**, **E** or **F**. The model selection is a driver hint. The renderer skips ordinary TAA in this mode. To request it in a study preset, add `"dlss_rr": true, "rr_model": "Auto"` inside `lighting` along with the ray effects. The archive contains no SDK or runtime binaries.
+The Hybrid scene enables three ray effects. See [the reconstruction setup](../../docs/native/ray-lighting.md) to install NRD and optionally DLSS RR. Without the native SDKs you see the raw traced samples. In Studio open **Render → Lighting → Ray tracing…**. On compatible hardware select **DLSS Ray Reconstruction** and use **Auto**, **D**, **E** or **F**. The model selection is a driver hint. RR also controls temporal reconstruction. The archive contains no SDK or runtime binaries.
 
 For virtual geometry set `"lod": 1.0` in `lighting` to request a one-pixel error threshold on eligible rigid surfaces. Zero keeps the original mesh. To try the same scene with DLSS Super Resolution, add `"dlss_sr": "Quality"` or select **Balanced** or **Performance** in Studio. SR also works with the ray switches off. The final canvas stays at the chosen display size. See [the profile and limitations](../../docs/native/geometry-performance.md).

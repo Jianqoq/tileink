@@ -59,8 +59,6 @@ Use child transforms to animate visual parts independently of a physics root. Im
 
 Use `PreparedLayer::start` with the project component catalog, then commit its result on the editor thread with `Studio::add_layer`. This materializes editable data with fresh identities. Use `editor::partition::WorldCell` for temporary gameplay content instead. The runtime publishes `CellState` on the anchor and a `CellMember` component on each streamed entity. A failed read leaves the base intact. Move outside the preload range and back in to retry. Cell scenes must be leaves. Place them and all referenced assets under the project asset directory for export. See the [streaming tests](tests/partition.rs).
 
-`Studio::prepare_bake` extracts a shared model, instances and lights. Call `integrate(side)` on a worker and `commit_bake` on the owner thread. Saving stores the probe grid with the scene. Preview and the standalone host share the field. See [capture limits](../viewer/README.md#baked-lighting).
-
 ## Navigation
 
 A `WalkSurface` on an unrotated, unscaled terrain bakes at game startup. The mesh retains pairs of triangles whose two slopes pass the limit. Clearance conservatively erodes the edges. There is one ground height per XZ position. Changing the terrain requires another bake. Bridges above walkable ground, arbitrary imported triangle soups and navigation links are unsupported.

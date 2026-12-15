@@ -44,7 +44,7 @@ float3 planar_at(Params cfg,IMAGE mirror,float3 aim,float3 fallback){
     }
     return result;
 }
-float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,IMAGE shadows,IMAGE waves,IMAGE mirror,IMAGE rays){
+float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,IMAGE shadows,IMAGE waves,IMAGE mirror,IMAGE rays,IMAGE volume_map){
     float3 eye=cfg.eye.xyz;
     float cosine=-ray.y;
     float opaque=z.a>0.0f?length(point_at(p,cfg,z)-eye):1e12f;
@@ -91,7 +91,7 @@ float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IM
     if((mask&1u)!=0u){
         shadow=FETCH(rays,p+stride*(int((mask>>2)&1u)+int((mask>>1)&1u))).x;
         if(cfg.rays.w>0.0f)shadow*=shadow;
-    }else shadow=sun_visibility(cfg,world,shadows,true);
+    }else shadow=1.0f;
     float3 direct=cfg.energy.xyz*shadow;
     float3 sky_fill=sky_at(cfg,sky,float3(0,1,0));
     float3 illumination=sky_fill+direct*(nl/3.14159265f);
@@ -150,7 +150,7 @@ float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IM
     // horizon over fogged water used to cut a bright band out of the mist.
     float3 horizon=sky_at(cfg,sky,normalize(float3(ray.x,0.0001f,ray.z)));
     color=MIX(horizon,color,smoothstep(0.0f,0.022f,cosine));
-    if(cfg.strength.w>0.0f)color=height_fog(cfg,ray,hit,color,sky,shadows,0.5f);
+    if(cfg.strength.w>0.0f||cfg.volume.z>0.0f)color=height_fog(cfg,volume_map,p,ray,hit,color,sky,shadows,0.5f);
     return float4(min(color,65504.0f),1);
 }
 

@@ -26,6 +26,7 @@ pub struct Ranger;
 #[reflect(Component)]
 pub struct Stride {
     pub side: f32,
+    pub flex: f32,
 }
 
 #[derive(Component, Reflect, Default)]
@@ -216,11 +217,37 @@ fn walk(
     coast.origin.0 = hero.translation;
     coast.origin.0.y = 3.;
     for (mut pose, limb) in &mut limbs {
-        pose.rotation = Quat::from_rotation_x(swing * limb.side * 0.58);
+        pose.rotation = Quat::from_rotation_x(limb.rotation(swing));
     }
     for mut view in &mut views {
         *view = camera(coast.origin.0, trek.yaw);
     }
+}
+
+impl Stride {
+    // The elbow and knee are parented to the swinging limb. Bend only on
+    // the recovery half of the gait so the planted boot remains extended.
+    fn rotation(&self, swing: f32) -> f32 {
+        let phase = swing * self.side;
+        if self.flex == 0. {
+            phase * 0.58
+        } else {
+            self.flex * phase.max(0.)
+        }
+    }
+}
+
+#[test]
+fn recovery_bends_only_one_knee_and_rest_releases_it() {
+    let knee = Stride {
+        side: 1.,
+        flex: -0.55,
+    };
+    let other = Stride { side: -1., ..knee };
+    assert!(knee.rotation(0.8) < 0.);
+    assert_eq!(other.rotation(0.8), 0.);
+    assert_eq!(knee.rotation(0.), 0.);
+    assert_eq!(knee.rotation(0.8), other.rotation(-0.8));
 }
 
 fn forecast(

@@ -89,6 +89,7 @@ fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals
         trace.configure(
             &ctx,
             crate::native::scene3d::resolution::Plan::native([32; 2]),
+            ReconstructionMode::Nrd,
         )?;
         let normal = trace.prepare(&ctx, true)?.unwrap();
         normal
@@ -123,7 +124,6 @@ fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals
 
 #[test]
 fn rigid_motion_keeps_camera_jitter_but_resets_ray_history() -> Result<(), NativeError> {
-    use crate::scene3d::AntiAliasing;
     let ctx = crate::scene3d::lifetime_tests::context()?;
     let mesh = super::super::super::tests::quad();
     let mat = Material::default();
@@ -133,19 +133,18 @@ fn rigid_motion_keeps_camera_jitter_but_resets_ray_history() -> Result<(), Nativ
         ])
     };
     let mut renderer = Renderer3D::new(&ctx);
-    renderer.set_anti_aliasing(AntiAliasing::Taa);
     let effects = RayEffects {
         shadows: true,
         traversal: Traversal::Compute,
         ..Default::default()
     };
     renderer.set_ray_effects(&scene(0.), effects)?;
-    let first = renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?;
-    renderer.post.accepted(None);
+    let first = renderer.resolution.index;
+    renderer.resolution.index += 1;
     renderer.rays.as_mut().unwrap().iteration = 4;
     renderer.set_ray_effects(&scene(0.25), effects)?;
     assert_eq!(renderer.rays.as_ref().unwrap().iteration, 0);
-    assert_ne!(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?, first);
+    assert_ne!(renderer.resolution.index, first);
     renderer.set_ray_effects(
         &scene(0.25),
         RayEffects {
@@ -153,7 +152,7 @@ fn rigid_motion_keeps_camera_jitter_but_resets_ray_history() -> Result<(), Nativ
             ..effects
         },
     )?;
-    assert_eq!(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?, first);
+    assert_eq!(renderer.resolution.index, first);
     Ok(())
 }
 
@@ -180,7 +179,6 @@ fn staggered_pose_ids_preserve_jitter_until_material_changes() -> Result<(), Nat
         ..Default::default()
     };
     let mut renderer = Renderer3D::new(&ctx);
-    renderer.set_anti_aliasing(crate::scene3d::AntiAliasing::Taa);
     let effects = RayEffects {
         shadows: true,
         traversal: Traversal::Compute,
@@ -193,8 +191,8 @@ fn staggered_pose_ids_preserve_jitter_until_material_changes() -> Result<(), Nat
             Instance::new(&keep, Mat4::IDENTITY, &glow).unwrap(),
         ]);
         renderer.set_ray_effects(&scene, effects)?;
-        samples.push(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?);
-        renderer.post.accepted(None);
+        samples.push(renderer.resolution.index);
+        renderer.resolution.index += 1;
     }
     assert_ne!(samples[0], samples[1]);
     assert_eq!(samples[0], samples[2]);

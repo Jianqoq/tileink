@@ -409,7 +409,11 @@ fn gpu_pose_opens_collapsed_faces_and_owns_prior_vertices() -> Result<(), Native
                 },
             )?;
             let trace = renderer.rays.as_mut().unwrap();
-            trace.configure(&ctx, crate::scene3d::resolution::Plan::native([32; 2]))?;
+            trace.configure(
+                &ctx,
+                crate::scene3d::resolution::Plan::native([32; 2]),
+                ReconstructionMode::Nrd,
+            )?;
             let normal = trace.prepare(&ctx, true)?.unwrap();
             normal
                 .upload_rgba8([128, 128, 255, 255].repeat(1024))?

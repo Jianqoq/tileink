@@ -6,48 +6,60 @@ impl Panel {
     pub(super) fn ray_fields(&self, s: &Studio) -> Result<()> {
         let cfg = s.settings;
         let side = &self.inspector;
-        self.group("Ray tracing")?;
-        for (index, label, value) in [
-            (0, "Ray shadows", cfg.ray_shadows),
-            (1, "Ray reflections", cfg.ray_reflections),
-            (2, "Ray GI", cfg.ray_gi),
-        ] {
-            self.flag(label.into(), value, move |p, on| {
-                p.edit(|s| match index {
-                    0 => s.settings.ray_shadows = on,
-                    1 => s.settings.ray_reflections = on,
-                    _ => s.settings.ray_gi = on,
-                });
-                p.inspect()
-            })?;
+        use tileink_runtime::studio::LightingMode;
+        self.group("Real-time lighting")?;
+        self.action_row(move |p, row| {
+            for (label, mode) in [
+                ("Hybrid RT", LightingMode::Hybrid),
+                ("Path tracing", LightingMode::Path),
+            ] {
+                p.button(row, label, cfg.lighting == mode, move |p| {
+                    p.edit(|s| s.settings.lighting = mode);
+                    p.inspect()
+                })?;
+            }
+            Ok(())
+        })?;
+        if cfg.lighting == LightingMode::Hybrid {
+            for (index, label, value) in [
+                (0, "Ray shadows", cfg.ray_shadows),
+                (1, "Ray reflections", cfg.ray_reflections),
+                (2, "Ray GI", cfg.ray_gi),
+            ] {
+                self.flag(label.into(), value, move |p, on| {
+                    p.edit(|s| match index {
+                        0 => s.settings.ray_shadows = on,
+                        1 => s.settings.ray_reflections = on,
+                        _ => s.settings.ray_gi = on,
+                    });
+                    p.inspect()
+                })?;
+            }
+        } else {
+            self.caption(
+                side,
+                State::new("3 surface hits · 1 sample per frame".to_string()),
+            )?;
         }
-
-        use tileink_runtime::studio::RayPreset;
+        use tileink_runtime::bevy_tileink::{Denoiser, RayPreset};
         if let Some(support) = s.reconstruction_support() {
-            use tileink::scene3d::SuperResolution as Sr;
-            if support.dlss_sr {
-                self.caption(side, State::new("DLSS Super Resolution".into()))?;
+            let enabled = cfg.lighting == LightingMode::Path
+                || cfg.ray_shadows
+                || cfg.ray_gi
+                || cfg.ray_reflections;
+            let active = cfg.active_denoiser(support);
+            if enabled && (support.nrd || support.dlss_rr) {
+                self.group("Denoiser")?;
                 self.action_row(move |p, row| {
-                    for (label, mode) in [
-                        ("Off", Sr::Off),
-                        ("Quality", Sr::Quality),
-                        ("Balanced", Sr::Balanced),
-                        ("Perf.", Sr::Performance),
-                    ] {
-                        p.button(row, label, cfg.dlss_sr == mode, move |p| {
-                            p.edit(|s| s.settings.dlss_sr = mode);
+                    for mode in Denoiser::choices(support) {
+                        p.button(row, mode.label(), active == mode, move |p| {
+                            p.edit(|s| s.settings.denoiser = mode);
                             p.inspect()
                         })?;
                     }
                     Ok(())
                 })?;
-            }
-            if support.dlss_rr {
-                self.flag("DLSS Ray Reconstruction".into(), cfg.dlss_rr, |p, on| {
-                    p.edit(|s| s.settings.dlss_rr = on);
-                    p.inspect()
-                })?;
-                if cfg.dlss_rr {
+                if active == Denoiser::Reconstruction {
                     self.caption(side, State::new("Model preference".into()))?;
                     self.action_row(move |p, row| {
                         for model in [RayPreset::Auto, RayPreset::D, RayPreset::E, RayPreset::F] {
@@ -65,22 +77,16 @@ impl Panel {
             } else {
                 "GPU compute"
             };
-            let filter = if !cfg.ray_gi && !cfg.ray_shadows && !cfg.ray_reflections {
+            let filter = if !enabled {
                 "Rays off"
-            } else if cfg.dlss_rr && support.dlss_rr {
-                if support.dlss_sr && cfg.dlss_sr != Sr::Off {
-                    "DLSS RR + SR"
-                } else {
-                    "DLSS RR · Native"
-                }
-            } else if support.nrd {
-                "NRD"
-            } else {
+            } else if active == Denoiser::Off {
                 "Raw rays"
+            } else {
+                active.label()
             };
             self.caption(side, State::new(format!("{traversal}   ·   {filter}")))?;
         }
-        self.group("Path tracing")?;
+        self.group("Export still image")?;
         self.caption(
             side,
             State::new(format!("Scene camera   ·   {} × {}", s.size[0], s.size[1])),
@@ -158,7 +164,7 @@ impl Panel {
         let mut s = self.studio.borrow_mut();
         let size = s.size;
         let exposure = s.settings.exposure;
-        let job = s.prepare_bake();
+        let job = s.prepare_export();
         drop(s);
         let samples = self.path_samples.get();
         let bounces = self.path_bounces.get();

@@ -90,13 +90,7 @@ fn main() -> Result<()> {
     s.settings.elevation = 0.62;
     s.settings.environment = 1.5;
     s.settings.intensity = 5.5;
-    s.settings.cascades = true;
-    let quality = &mut s.settings.shadow_quality;
-    quality.resolution = 2048;
-    quality.atlas_limit = 4096;
-    quality.angular_radius = 0.014;
-    quality.transition = 0.13;
-    quality.contact_length = 0.12;
+    s.settings.sun_radius = 0.014;
     s.settings.effects.gtao = 0.45;
     s.settings.effects.fog = 0.001;
     s.game_view.effects = s.settings.effects;

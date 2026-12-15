@@ -15,7 +15,7 @@ fn independent_cameras_and_outputs_survive_save_play_and_stop() -> anyhow::Resul
         s.game_view.camera = Some(s.camera);
         s.game_view.scale = 0.75;
         s.game_view.effects.fog = 0.25;
-        s.game_view.filter = Filter::Taa;
+        s.game_view.filter = Filter::Fsr;
     });
     let source = s.game_view;
     s.camera.yaw += 2.;
@@ -31,7 +31,7 @@ fn independent_cameras_and_outputs_survive_save_play_and_stop() -> anyhow::Resul
     let mut play = Playback::default();
     play.play(&s);
     assert_eq!(play.settings().unwrap().scale, 0.75);
-    assert_eq!(play.settings().unwrap().filter, Filter::Taa);
+    assert_eq!(play.settings().unwrap().filter, Filter::Fsr);
     assert_eq!(play.settings().unwrap().effects.fog, 0.25);
     play.configure_view(Filter::Off, 0.5);
     assert_eq!(s.settings.scale, 1.);

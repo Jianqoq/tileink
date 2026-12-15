@@ -110,14 +110,8 @@ impl Snapshot {
         }
         let s = self.settings;
         ensure!(
-            (0. ..=1.).contains(&s.baked_diffuse)
-                && (0. ..=1.).contains(&s.probe_reflections)
-                && self
-                    .baked
-                    .as_ref()
-                    .is_none_or(|b| b.view(s).valid()
-                        && model.materials.len() <= b.view(s).material_capacity()),
-            "invalid baked lighting"
+            model.materials.len() <= tileink::scene3d::pbr::MAX_MATERIALS,
+            "too many materials"
         );
         ensure!(
             (0.5..=1.5).contains(&s.scale)
@@ -128,7 +122,7 @@ impl Snapshot {
                 && s.direction.is_finite()
                 && s.elevation.is_finite()
                 && s.elevation.abs() <= std::f32::consts::FRAC_PI_2
-                && s.shadow_quality.valid()
+                && (0.0..=1.0).contains(&s.sun_radius)
                 && s.atmosphere.valid()
                 && s.ocean.valid()
                 && s.sampling.valid()

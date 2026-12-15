@@ -339,6 +339,16 @@ impl Grid {
                 w.entity_mut(id).insert(CellState::WaitingForBudget);
                 continue;
             }
+            if let Err(e) = Resident::check_capacity(
+                &data,
+                &base,
+                self.live
+                    .iter()
+                    .filter_map(|(other, r)| (*other != id).then_some(r)),
+            ) {
+                self.fail(w, id, job.request, e.to_string());
+                continue;
+            }
             if let Some(old) = self.live.get_mut(&id)
                 && old.request.texture_change(&job.request)
             {
@@ -353,16 +363,7 @@ impl Grid {
                 w.entity_mut(id).insert(CellState::Resident);
                 continue;
             }
-            let result = Resident::prepare(
-                w,
-                id,
-                job.request.clone(),
-                data,
-                &base,
-                self.live
-                    .iter()
-                    .filter_map(|(other, r)| (*other != id).then_some(r)),
-            );
+            let result = Resident::prepare(w, id, job.request.clone(), data);
             match result {
                 Ok(r) => {
                     used = used - old_bytes + r.bytes;

@@ -20,8 +20,6 @@ pub struct RenderSettings {
     /// Logical attachment bytes for this view. Excludes external resources,
     /// allocation padding, retired frames and driver-private allocations.
     pub surface_budget: Option<u64>,
-    /// Permit dropping shadows when they exceed the attachment budget.
-    pub allow_shadow_fallback: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -67,11 +65,6 @@ pub struct SceneStats {
     pub triangles: u64,
     pub surface_bytes: u64,
     pub shadows: bool,
-    /// A matching immutable caster set reused the previously submitted atlas.
-    pub shadow_reused: bool,
-    /// Actual atlas tiles rendered or retained, including punctual faces.
-    pub shadow_redrawn: usize,
-    pub shadow_cached: usize,
 }
 
 pub struct SceneFrame {
@@ -155,7 +148,7 @@ impl<'a> Scene3D<'a> {
         target: &NativeTexture,
         size: [u32; 2],
         view: View,
-        mut lighting: Lighting<'_>,
+        lighting: Lighting<'_>,
         settings: RenderSettings,
     ) -> Result<SceneFrame, NativeError> {
         let mut stats = SceneStats {
@@ -174,31 +167,12 @@ impl<'a> Scene3D<'a> {
         {
             return Err(invalid("invalid scene device or pixel error"));
         }
-        let (camera, light) = view.matrices(size)?;
-        let mut shadow = lighting
-            .shadow
-            .map(|map| map.projection(light, size))
-            .transpose()?;
+        let (camera, _) = view.matrices(size)?;
         let budget = settings.surface_budget.unwrap_or(u64::MAX);
-        let bytes = |shadows| {
-            let post = u64::from(size[0]) * u64::from(size[1]);
-            renderer
-                .post
-                .attachment_bytes(renderer.post.mode(), post)
-                .and_then(|aa| aa.checked_add(renderer.post.mode().lookup_bytes()))
-                .and_then(|aa| attachment_bytes(size, shadows).ok()?.checked_add(aa))
-                .ok_or_else(|| invalid("view attachment byte count overflow"))
-        };
-        stats.surface_bytes = bytes(shadow.is_some())?;
-        if stats.surface_bytes > budget && shadow.is_some() && settings.allow_shadow_fallback {
-            lighting.shadow = None;
-            shadow = None;
-            stats.surface_bytes = bytes(false)?;
-        }
+        stats.surface_bytes = attachment_bytes(size)?;
         if stats.surface_bytes > budget {
             return Err(invalid("view exceeds active surface budget"));
         }
-        stats.shadows = shadow.is_some();
         let mut draws = Vec::with_capacity(self.entries.len());
         for (
             &motion_id,
@@ -209,8 +183,7 @@ impl<'a> Scene3D<'a> {
             },
         ) in &self.entries
         {
-            let Some(mesh) =
-                geometry.select(model, camera, shadow, size, settings.max_error_pixels)
+            let Some(mesh) = geometry.select(model, camera, None, size, settings.max_error_pixels)
             else {
                 stats.culled += 1;
                 continue;
@@ -233,10 +206,10 @@ impl<'a> Scene3D<'a> {
 /// intermediate textures, using the same accounting as `RenderSettings`.
 /// # Errors
 /// Returns an error when the byte count cannot fit in a `u64`.
-pub fn attachment_bytes([w, h]: [u32; 2], shadows: bool) -> Result<u64, NativeError> {
-    // D32, base, normal/material, camera depth, RGBA16F, optional shadow
+pub fn attachment_bytes([w, h]: [u32; 2]) -> Result<u64, NativeError> {
+    // D32, base, normal/material, camera depth, RGBA16F
     // and a private color attachment where host targets cannot attach.
-    let bytes = 4 + 3 * 4 + 8 + u64::from(shadows) * 4 + u64::from(!cfg!(feature = "metal")) * 4;
+    let bytes = 4 + 3 * 4 + 8 + u64::from(!cfg!(feature = "metal")) * 4;
     (u64::from(w) * u64::from(h))
         .checked_mul(bytes)
         .ok_or_else(|| invalid("attachment byte count overflow"))

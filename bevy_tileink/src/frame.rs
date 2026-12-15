@@ -61,7 +61,6 @@ pub struct RenderFrame {
     /// Virtual time shared by all views. Pausing freezes wave phase.
     pub elapsed: f32,
     pub segments: std::sync::Arc<[crate::asset::SharedModel]>,
-    pub baked: Option<std::sync::Arc<crate::settings::Baked>>,
     /// Shared extraction clock. Additional camera draws must not advance animation LOD.
     pub revision: u64,
     pub poses: HashMap<u32, tileink::scene3d::deform::Pose>,

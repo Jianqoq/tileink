@@ -1,3 +1,10 @@
+// A camera-only frame keeps each surface ID but shares one matrix.
+// Clamp the index before the load, including on branch-flattening drivers.
+uint PREVIOUS_SLOT(MOTION_TABLE table,uint slot){
+    bool shared_pose=SLOT_WORD(table,0u)==0xffffffffu;
+    uint mapped=SLOT_WORD(table,shared_pose?min(slot,1u):slot);
+    return shared_pose?slot:mapped;
+}
 // Transform each covered sample back through the same object's previous pose.
 // Motion is in pixels, from the current unjittered image to the previous one.
 // Compute it at consumption time, avoiding velocity quantization and a write pass.
@@ -15,5 +22,6 @@ float4 previous_clip(float2 here,float2 size,float depth,float2 jitter,float4 de
     float4 pos=float4(here/size*float2(2,-2)+float2(-1,1),depth,1);
     delta.xy-=jitter*float2(2,-2)/size*delta.w;
     pos+=delta;
+    if(SLOT_WORD(table,0u)==0xffffffffu)slot=min(slot,1u);
     return COL(table,slot,0)*pos.x+COL(table,slot,1)*pos.y+COL(table,slot,2)*pos.z+COL(table,slot,3)*pos.w;
 }

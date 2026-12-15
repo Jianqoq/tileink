@@ -55,6 +55,7 @@ pub(in crate::native) struct Lighting {
 pub(in crate::native) struct Enabled {
     pub lighting: Lighting,
     pub multi_draw: bool,
+    pub fsr: bool,
 }
 
 impl Lighting {
@@ -138,10 +139,33 @@ pub(in crate::native) unsafe fn create(
         let nrd = nrd
             && indexing.descriptor_binding_partially_bound != 0
             && has(ash::khr::push_descriptor::NAME);
+        // FidelityFX SDK 1.1.4 resolves the KHR spelling even when
+        // memory requirements 2 is core. Never call it on an imported
+        // device without proof that the extension was enabled.
+        let fsr = cfg!(windows)
+            && api >= vk::API_VERSION_1_2
+            && instance
+                .get_physical_device_properties(physical)
+                .api_version
+                >= vk::API_VERSION_1_2
+            && has(ash::khr::get_memory_requirements2::NAME)
+            && has(ash::khr::dedicated_allocation::NAME)
+            && supported.shader_int16 != 0
+            && supported.shader_storage_image_extended_formats != 0
+            && supported.shader_storage_image_write_without_format != 0;
+        let mut float16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+        if fsr {
+            instance.get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut float16),
+            );
+            float16.shader_int8 = 0;
+        }
         let core = vk::PhysicalDeviceFeatures::default()
+            .shader_int16(fsr)
             .multi_draw_indirect(supported.multi_draw_indirect != 0)
-            .shader_storage_image_extended_formats(nrd)
-            .shader_storage_image_write_without_format(nrd);
+            .shader_storage_image_extended_formats(nrd || fsr)
+            .shader_storage_image_write_without_format(nrd || fsr);
         let mut table_extensions = if texture_tables && tables_ext {
             vec![ash::ext::descriptor_indexing::NAME.as_ptr()]
         } else {
@@ -171,6 +195,14 @@ pub(in crate::native) unsafe fn create(
         if nrd {
             table_extensions.push(ash::khr::push_descriptor::NAME.as_ptr());
         }
+        if fsr {
+            for extension in [
+                ash::khr::get_memory_requirements2::NAME,
+                ash::khr::dedicated_allocation::NAME,
+            ] {
+                table_extensions.push(extension.as_ptr());
+            }
+        }
         if present.is_some() {
             table_extensions.push(ash::khr::swapchain::NAME.as_ptr());
         }
@@ -198,6 +230,9 @@ pub(in crate::native) unsafe fn create(
             .enabled_features(&core)
             .queue_create_infos(&queues)
             .enabled_extension_names(&table_extensions);
+        if fsr {
+            device_info = device_info.push_next(&mut float16);
+        }
         if maintenance_required {
             device_info = device_info.push_next(&mut maintenance);
         }
@@ -223,6 +258,7 @@ pub(in crate::native) unsafe fn create(
                     nrd,
                     ngx,
                 },
+                fsr,
                 multi_draw: core.multi_draw_indirect != 0,
             },
         ))

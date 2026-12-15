@@ -1,11 +1,11 @@
 //! One output per visible primitive and motion identity. Both viewports sample
-//! it, but keep independent TAA history and submission retirement.
+//! it, but keep independent reconstruction history and submission retirement.
 use super::*;
 use bevy_mesh::{Mesh as BevyMesh, VertexAttributeValues as V};
 use std::{collections::HashMap, rc::Weak};
 use tileink::scene3d::deform::{Deformer, Influence, MorphDelta, Pose, Stream};
 
-/// Freeze the same vertex streams as a live draw for a one-shot bake.
+/// Freeze the same vertex streams as a live draw for a still image export.
 /// A GPU readback is needed only for posed meshes because the CPU builds
 /// the immutable triangle hierarchy before GPU traversal.
 pub fn snapshot_mesh(
@@ -13,7 +13,6 @@ pub fn snapshot_mesh(
     p: &Primitive,
     pose: Option<&Pose>,
     set: usize,
-    shaded: bool,
 ) -> Result<pbr::trace::Mesh> {
     let mut vertices = std::borrow::Cow::Borrowed(p.vertices.as_slice());
     let mut attrs = std::borrow::Cow::Borrowed(p.attributes.as_slice());
@@ -29,11 +28,7 @@ pub fn snapshot_mesh(
         deformer.evaluate(pose, &stream)?.wait()?;
         stream.snapshot(vertices.to_mut(), attrs.to_mut())?;
     }
-    if shaded {
-        pbr::trace::Mesh::build_with_attributes(&vertices, &p.indices, &attrs)
-    } else {
-        pbr::trace::Mesh::build(&vertices, &p.indices)
-    }
+    pbr::trace::Mesh::build_with_attributes(&vertices, &p.indices, &attrs)
 }
 
 pub(super) fn upload(

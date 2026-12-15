@@ -74,7 +74,7 @@ fn slider_coalescing_stops_at_save_and_branch() -> Result<()> {
     assert_eq!(s.settings.exposure, 1.6);
     s.duplicate()?;
     s.edit(None, |s| {
-        s.settings.filter = Filter::Taa;
+        s.settings.filter = Filter::Fsr;
         s.model.materials[0].metallic = 0.75;
     });
     assert!(s.dirty() && !s.redo());

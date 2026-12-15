@@ -59,9 +59,9 @@ impl Panel {
                 ("Auto", Filter::Auto),
                 ("Performance", Filter::Performance),
                 ("Quality", Filter::Quality),
-                ("Custom", Filter::Taa),
+                ("Custom", Filter::Off),
             ] {
-                let active = if filter == Filter::Taa {
+                let active = if filter == Filter::Off {
                     manual
                 } else {
                     filter == cfg.filter
@@ -80,7 +80,7 @@ impl Panel {
             Filter::Auto => {
                 self.caption(
                     &self.inspector,
-                    State::new("TAA at rest  ·  FXAA under sustained load".into()),
+                    State::new("Native AA at rest  ·  Off under sustained load".into()),
                 )?;
                 self.slider(
                     "Target fps",
@@ -98,27 +98,26 @@ impl Panel {
             }
             Filter::Performance => self.caption(
                 &self.inspector,
-                State::new("FXAA  ·  Single-frame edge smoothing".into()),
+                State::new("Full resolution  ·  AA off".into()),
             )?,
             Filter::Quality => self.caption(
                 &self.inspector,
-                State::new("TAA + 4× MSAA  ·  TAA on unsupported GPUs".into()),
+                State::new("FSR Native AA  ·  DLAA or MSAA fallback".into()),
             )?,
             _ => {
                 self.group("Reconstruction")?;
+                let support = s.reconstruction_support().unwrap_or_default();
                 for row in [
-                    &[Filter::Off, Filter::Fxaa, Filter::Smaa, Filter::Taa][..],
+                    &[Filter::Off, Filter::Fsr, Filter::Dlaa][..],
                     &[Filter::Msaa2, Filter::Msaa4, Filter::Msaa8],
-                    &[Filter::Ssaa2, Filter::Ssaa4, Filter::Tsr, Filter::Tsr2],
-                    &[Filter::Hybrid, Filter::TaaSsaa2],
+                    &[Filter::Ssaa2, Filter::Ssaa4],
                 ] {
                     self.action_row(move |p, line| {
                         for &filter in row {
-                            let label = if filter == Filter::Smaa {
-                                "SMAA"
-                            } else {
-                                filter.label()
-                            };
+                            if !filter.available(support) {
+                                continue;
+                            }
+                            let label = filter.label();
                             p.button(line, label, cfg.filter == filter, move |p| {
                                 p.set_filter(game, filter)
                             })?;
@@ -128,27 +127,56 @@ impl Panel {
                 }
             }
         }
-        self.group("Detail filtering")?;
-        for (label, value, thin) in [
-            ("Thin geometry", cfg.sampling.thin_geometry, true),
-            ("Specular AA", cfg.sampling.specular, false),
+        use tileink::scene3d::SuperResolution as Sr;
+        let support = s.reconstruction_support().unwrap_or_default();
+        let rr =
+            cfg.active_denoiser(support) == tileink_runtime::bevy_tileink::Denoiser::Reconstruction;
+        for (name, modes) in [
+            ("FSR", [Sr::FsrQuality, Sr::FsrBalanced, Sr::FsrPerformance]),
+            ("DLSS", [Sr::Quality, Sr::Balanced, Sr::Performance]),
         ] {
-            self.flag(label.into(), value, move |p, on| {
-                p.edit(|s| {
-                    let q = if game {
-                        &mut s.game_view.sampling
-                    } else {
-                        &mut s.settings.sampling
-                    };
-                    if thin {
-                        q.thin_geometry = on
-                    } else {
-                        q.specular = on
-                    }
-                });
-                p.inspect()
+            if !support.supports(modes[0], rr) {
+                continue;
+            }
+            self.group(name)?;
+            self.action_row(move |p, row| {
+                for (label, mode) in ["Off", "Quality", "Balanced", "Perf."].into_iter().zip([
+                    Sr::Off,
+                    modes[0],
+                    modes[1],
+                    modes[2],
+                ]) {
+                    p.button(row, label, cfg.upscale == mode, move |p| {
+                        p.edit(|s| {
+                            if game {
+                                s.game_view.upscale = mode
+                            } else {
+                                s.settings.upscale = mode
+                            }
+                        });
+                        p.inspect()
+                    })?;
+                }
+                Ok(())
             })?;
         }
+        if rr || cfg.upscale != Sr::Off {
+            self.caption(
+                &self.inspector,
+                State::new("Reconstruction overrides native AA".into()),
+            )?;
+        }
+        self.group("Detail filtering")?;
+        self.flag("Specular AA".into(), cfg.sampling.specular, move |p, on| {
+            p.edit(|s| {
+                if game {
+                    s.game_view.sampling.specular = on
+                } else {
+                    s.settings.sampling.specular = on
+                }
+            });
+            p.inspect()
+        })?;
         self.slider(
             "Curve min px",
             cfg.sampling.curve_width,
@@ -164,7 +192,7 @@ impl Panel {
         )?;
         self.caption(
             &self.inspector,
-            State::new("Thin geometry uses TAA. Width applies to curves.".into()),
+            State::new("Minimum screen width for curves.".into()),
         )?;
         Ok(())
     }

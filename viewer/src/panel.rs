@@ -14,17 +14,19 @@ use tileink::PatternSampling;
 #[test]
 fn settling_includes_a_complete_cycle_for_either_visible_camera() {
     use tileink_runtime::studio::Filter;
-    let n = tileink::scene3d::AntiAliasing::TAA_SAMPLES;
+    // Isolate the native reconstruction cycle from the longer ray history.
+    let n = 8u8;
     let settle_frames = |scene: Option<Filter>, game: Option<Filter>, profiling| {
         let settings = |filter| tileink_runtime::studio::Settings {
             filter,
+            ray_shadows: false,
             ..Default::default()
         };
         settling([scene.map(settings), game.map(settings)], profiling)
     };
-    assert_eq!(settle_frames(Some(Filter::Taa), None, false) + 1, n);
+    assert_eq!(settle_frames(Some(Filter::Fsr), None, false) + 1, n);
     assert_eq!(
-        settle_frames(Some(Filter::Fxaa), Some(Filter::Taa), true) + 1,
+        settle_frames(Some(Filter::Off), Some(Filter::Fsr), true) + 1,
         n
     );
     assert_eq!(settle_frames(None, Some(Filter::Off), false), 0);
@@ -34,15 +36,19 @@ fn settling_includes_a_complete_cycle_for_either_visible_camera() {
 fn ray_history_needs_samples_even_with_no_aa() {
     use tileink_runtime::studio::Filter;
     let mut s = tileink_runtime::studio::Settings {
+        ray_shadows: false,
         filter: Filter::Off,
         ..Default::default()
     };
     assert_eq!(lighting_frames(s), 0);
+    s.ray_shadows = true;
+    assert_eq!(lighting_frames(s) + 1, 16);
+    s.ray_shadows = false;
     s.ray_reflections = true;
     assert!(lighting_frames(s) >= 7);
     s.ray_reflections = false;
-    s.dynamic_gi = true;
-    assert_eq!(lighting_frames(s), 2);
+    s.lighting = tileink_runtime::studio::LightingMode::Path;
+    assert_eq!(lighting_frames(s), 31);
 }
 use tileink_runtime::{editor::Loaded, studio::Studio};
 
@@ -50,16 +56,21 @@ type TreeRows = Vec<(gfx_ui::ids::ElementId, Option<usize>)>;
 fn lighting_frames(s: tileink_runtime::studio::Settings) -> u8 {
     // Spatial AA and disabled AA still need the secondary-ray denoiser
     // to gather independent samples before an idle viewport stops drawing.
+    if s.lighting == tileink_runtime::studio::LightingMode::Path {
+        return 31;
+    }
     let history = if s.ray_shadows || s.ray_reflections || s.ray_gi {
         15
     } else {
         0
     };
-    history.max(if s.filter.temporal() {
-        tileink::scene3d::AntiAliasing::TAA_SAMPLES - 1
+    history.max(if s.upscale != tileink::scene3d::SuperResolution::Off {
+        31
+    } else if s.filter.temporal() {
+        8u8 - 1
     } else {
         0
-    }) + if s.dynamic_gi { 2 } else { 0 }
+    })
 }
 fn settling(views: [Option<tileink_runtime::studio::Settings>; 2], profiling: bool) -> u8 {
     views
@@ -78,7 +89,6 @@ pub enum Imported {
 }
 pub enum Message {
     Traced(Result<std::path::PathBuf, String>),
-    Baked(Result<tileink_runtime::editor::bake::Capture, String>),
     RefreshInspector,
     MaterialsReady(u64),
     Library(u64, tileink_runtime::library::Change),
@@ -101,7 +111,6 @@ pub struct Panel {
     pub bones: Rc<Cell<bool>>,
     pub land: Rc<crate::terrain::Tools>,
     pub graph: Rc<crate::material::Editor>,
-    pub baking: Rc<Cell<bool>>,
     pub tracing: Rc<Cell<bool>>,
     pub path_samples: Rc<Cell<u32>>,
     pub path_bounces: Rc<Cell<u32>>,
@@ -157,22 +166,6 @@ impl Panel {
                 Ok((project, loaded)) => (Message::Loaded(id, Box::new(Ok(loaded))), Some(project)),
                 Err(e) => (Message::Loaded(id, Box::new(Err(e))), None),
             },
-            Message::Baked(result) => {
-                self.baking.set(false);
-                let result = result.and_then(|capture| {
-                    self.studio
-                        .borrow_mut()
-                        .commit_bake(capture)
-                        .map_err(|e| e.to_string())
-                });
-                if let Err(e) = result {
-                    self.status.set(format!("Bake skipped · {e}"));
-                } else {
-                    self.update_title();
-                    self.navigate(|_| {});
-                }
-                return self.inspect();
-            }
             Message::Traced(result) => {
                 self.tracing.set(false);
                 self.status.set(match result {
@@ -307,7 +300,7 @@ impl Panel {
                 .settings()
                 .unwrap_or_else(|| state.game_settings())
         });
-        // Allow three irradiance sweeps before the stable TAA cycle starts.
+        // Keep rendering while lighting and reconstruction histories converge.
         self.samples
             .set(settling([scene, game], self.profiler.sampling()));
         drop(state);

@@ -1,6 +1,5 @@
 use tileink::scene3d::pbr::Atmosphere;
 use tileink::scene3d::pbr::Ocean;
-use tileink::scene3d::pbr::ShadowSettings;
 pub use tileink::scene3d::pbr::trace::RayPreset;
 use tileink::scene3d::{
     DebugView, Msaa,
@@ -23,29 +22,46 @@ pub enum SavedResolution {
     Quality,
     Balanced,
     Performance,
+    Dlaa,
+    FsrNative,
+    FsrQuality,
+    FsrBalanced,
+    FsrPerformance,
 }
 
 /// Available to a game's graphics settings menu after its first presentation.
 #[derive(bevy_ecs::prelude::Resource, Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ReconstructionSupport {
     pub nrd: bool,
+    pub fsr: bool,
+    pub dlaa: bool,
     pub dlss_sr: bool,
     pub dlss_rr: bool,
 }
 impl ReconstructionSupport {
+    pub fn supports(self, mode: SuperResolution, rr: bool) -> bool {
+        if mode.fsr() {
+            self.fsr && !rr
+        } else if mode == SuperResolution::Dlaa {
+            self.dlaa && !rr
+        } else {
+            mode == SuperResolution::Off || self.dlss_sr
+        }
+    }
     pub fn query(ctx: &tileink::NativeContext) -> Self {
         Self {
             nrd: ctx.supports_nrd(),
+            fsr: ctx.supports_fsr(),
+            dlaa: ctx.supports_dlaa(),
             dlss_sr: ctx.supports_dlss_super_resolution(),
             dlss_rr: ctx.supports_dlss_ray_reconstruction(),
         }
     }
 }
-/// View-local reconstruction controls. Manual TAA is independent of MSAA.
+/// View-local reconstruction controls.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Sampling {
-    pub thin_geometry: bool,
     pub specular: bool,
     pub curve_width: f32,
     pub target_fps: u32,
@@ -53,7 +69,6 @@ pub struct Sampling {
 impl Default for Sampling {
     fn default() -> Self {
         Self {
-            thin_geometry: true,
             specular: true,
             curve_width: 0.75,
             target_fps: 60,
@@ -91,26 +106,86 @@ fn default_elevation() -> f32 {
     0.88_f32.atan()
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(remote = "ShadowSettings")]
-pub struct SavedShadows {
-    resolution: u32,
-    atlas_limit: u32,
-    transition: f32,
-    #[serde(default)]
-    focus_distance: f32,
-    #[serde(default)]
-    clipmap_radius: f32,
-    angular_radius: f32,
-    #[serde(default)]
-    smrt_rays: u8,
-    contact_length: f32,
-    #[serde(default)]
-    virtual_pages: bool,
-    #[serde(default)]
-    fine_pages: bool,
-    #[serde(skip)]
-    show_splits: bool,
+/// Denoising is independent of shadow visibility and viewport scaling.
+/// Preserve the preference when opening the same scene on a different GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Denoiser {
+    Off,
+    #[default]
+    Nrd,
+    Reconstruction,
+}
+impl Denoiser {
+    pub fn available(self, s: ReconstructionSupport) -> bool {
+        match self {
+            Self::Off => true,
+            Self::Nrd => s.nrd,
+            Self::Reconstruction => s.dlss_rr,
+        }
+    }
+    pub fn resolve(self, s: ReconstructionSupport) -> Self {
+        if self.available(s) {
+            self
+        } else if s.nrd {
+            Self::Nrd
+        } else if s.dlss_rr {
+            Self::Reconstruction
+        } else {
+            Self::Off
+        }
+    }
+    pub fn choices(s: ReconstructionSupport) -> impl Iterator<Item = Self> {
+        [Self::Off, Self::Nrd, Self::Reconstruction]
+            .into_iter()
+            .filter(move |m| m.available(s))
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Nrd => "NRD",
+            Self::Reconstruction => "DLSS RR",
+        }
+    }
+}
+fn read_denoiser<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Denoiser, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Choice(Denoiser),
+        Legacy(bool),
+    }
+    Ok(match <Saved as serde::Deserialize>::deserialize(d)? {
+        Saved::Choice(m) => m,
+        Saved::Legacy(true) => Denoiser::Reconstruction,
+        Saved::Legacy(false) => Denoiser::Nrd,
+    })
+}
+impl Settings {
+    pub fn active_denoiser(&self, s: ReconstructionSupport) -> Denoiser {
+        if self.lighting == LightingMode::Path
+            || self.ray_shadows
+            || self.ray_reflections
+            || self.ray_gi
+        {
+            self.denoiser.resolve(s)
+        } else {
+            Denoiser::Off
+        }
+    }
+}
+/// Real-time lighting paths. Reconstruction and hardware traversal are
+/// independent capabilities, neither enables a shadow-map fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LightingMode {
+    #[default]
+    Hybrid,
+    Path,
+}
+const fn sun_radius() -> f32 {
+    0.00465
+}
+const fn enabled() -> bool {
+    true
 }
 
 // Keep the native renderer independent of Bevy document serialization.
@@ -134,6 +209,12 @@ pub struct SavedEffects {
     fog: f32,
     #[serde(default, with = "SavedFogQuality")]
     fog_quality: FogQuality,
+    #[serde(default)]
+    volume_range: f32,
+    #[serde(default)]
+    fog_spheres: [[f32; 4]; 4],
+    #[serde(default)]
+    fog_density: [f32; 4],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Filter {
@@ -141,20 +222,23 @@ pub enum Filter {
     Performance,
     Quality,
     Off,
-    Fxaa,
-    Smaa,
+    // Read old projects once. Saving always writes the current selection.
+    #[serde(
+        alias = "Taa",
+        alias = "Tsr",
+        alias = "Tsr2",
+        alias = "Smaa",
+        alias = "Fxaa"
+    )]
+    Fsr,
+    Dlaa,
     Msaa2,
+    #[serde(alias = "Hybrid")]
     Msaa4,
     Msaa8,
-    Taa,
-    Tsr,
-    Tsr2,
-    Hybrid,
+    #[serde(alias = "TaaSsaa2")]
     Ssaa2,
     Ssaa4,
-    /// Accumulate four times as many pixels before the linear-light resolve.
-    /// A one-pixel stem can then retain distinct samples from its background.
-    TaaSsaa2,
 }
 #[cfg(test)]
 mod tests {
@@ -174,6 +258,9 @@ mod tests {
             shutter: 0.25,
             fog: 0.03,
             fog_quality: FogQuality::Ultra,
+            volume_range: 180.,
+            fog_spheres: [[0., 1., 2., 12.]; 4],
+            fog_density: [0.03, 0., 0., 0.],
         };
         let encoded = serde_json::to_value(s).unwrap();
         let mut legacy = encoded.clone();
@@ -187,75 +274,86 @@ mod tests {
         assert_eq!(serde_json::from_value::<Settings>(encoded).unwrap(), s);
     }
     #[test]
-    fn portable_settings_preserve_requested_aa_and_render_supported_frames() {
-        assert_eq!(Filter::Quality.on_device(|_| true).coverage(), Msaa::X4);
-        assert_eq!(Filter::Quality.on_device(|_| false), Filter::Taa);
-        assert_eq!(Filter::Performance.on_device(|_| false), Filter::Fxaa);
+    fn portable_settings_preserve_requested_aa_and_render_support() {
+        let mut support = ReconstructionSupport::default();
+        assert_eq!(Filter::Quality.on_device(support, |_| true), Filter::Msaa4);
+        assert_eq!(Filter::Fsr.on_device(support, |_| false), Filter::Off);
+        support.fsr = true;
+        assert_eq!(Filter::Dlaa.on_device(support, |_| true), Filter::Fsr);
+        assert!(!support.supports(SuperResolution::FsrQuality, true));
+        assert_eq!(
+            serde_json::from_str::<Filter>(r#""Taa""#).unwrap(),
+            Filter::Fsr
+        );
         for f in Filter::ALL {
-            assert_eq!(f.on_device(|_| true), f);
-            let fallback = f.on_device(|_| false);
             assert_eq!(
-                fallback,
-                if f == Filter::Hybrid {
-                    Filter::Taa
-                } else if f.coverage() == Msaa::Off {
-                    f
-                } else {
-                    Filter::Fxaa
-                }
+                serde_json::from_value::<Filter>(serde_json::to_value(f).unwrap()).unwrap(),
+                f
             );
         }
     }
 }
 impl Filter {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 8] = [
         Self::Off,
-        Self::Fxaa,
-        Self::Smaa,
+        Self::Fsr,
+        Self::Dlaa,
         Self::Msaa2,
         Self::Msaa4,
         Self::Msaa8,
-        Self::Taa,
-        Self::Tsr,
-        Self::Tsr2,
-        Self::Hybrid,
-        Self::TaaSsaa2,
         Self::Ssaa2,
         Self::Ssaa4,
     ];
     pub fn temporal(self) -> bool {
-        matches!(
-            self,
-            Self::Auto
-                | Self::Quality
-                | Self::Taa
-                | Self::Tsr
-                | Self::Tsr2
-                | Self::Hybrid
-                | Self::TaaSsaa2
-        )
+        matches!(self, Self::Auto | Self::Quality | Self::Fsr | Self::Dlaa)
+    }
+    pub fn available(self, s: ReconstructionSupport) -> bool {
+        match self {
+            Self::Fsr => s.fsr,
+            Self::Dlaa => s.dlaa,
+            _ => true,
+        }
+    }
+    pub fn native(self) -> SuperResolution {
+        match self {
+            Self::Fsr => SuperResolution::FsrNative,
+            Self::Dlaa => SuperResolution::Dlaa,
+            _ => SuperResolution::Off,
+        }
     }
     pub fn supersampling(self) -> tileink::scene3d::Supersampling {
         use tileink::scene3d::Supersampling;
         match self {
-            Self::Ssaa2 | Self::TaaSsaa2 => Supersampling::Two,
+            Self::Ssaa2 => Supersampling::Two,
             Self::Ssaa4 => Supersampling::Four,
             _ => Supersampling::Off,
         }
     }
     /// Resolve per device without silently changing the saved preference.
-    pub(crate) fn on_device(self, supports: impl FnOnce(Msaa) -> bool) -> Self {
+    pub(crate) fn on_device(
+        self,
+        s: ReconstructionSupport,
+        supports: impl Fn(Msaa) -> bool,
+    ) -> Self {
         let mode = match self {
-            Self::Quality => Self::Hybrid,
-            Self::Performance => Self::Fxaa,
+            Self::Quality | Self::Auto => Self::Fsr,
+            Self::Performance => Self::Off,
             _ => self,
         };
-        if mode.coverage() != Msaa::Off && !supports(mode.coverage()) {
-            if mode == Self::Hybrid {
-                Self::Taa
+        if !mode.available(s) {
+            if s.fsr {
+                Self::Fsr
+            } else if s.dlaa {
+                Self::Dlaa
+            } else if supports(Msaa::X4) {
+                Self::Msaa4
+            } else if supports(Msaa::X2) {
+                Self::Msaa2
             } else {
-                Self::Fxaa
+                Self::Off
             }
+        } else if mode.coverage() != Msaa::Off && !supports(mode.coverage()) {
+            Self::Off
         } else {
             mode
         }
@@ -263,7 +361,7 @@ impl Filter {
     pub fn coverage(self) -> Msaa {
         match self {
             Self::Msaa2 => Msaa::X2,
-            Self::Msaa4 | Self::Hybrid => Msaa::X4,
+            Self::Msaa4 => Msaa::X4,
             Self::Msaa8 => Msaa::X8,
             _ => Msaa::Off,
         }
@@ -271,19 +369,14 @@ impl Filter {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
-            Self::Fxaa => "FXAA",
-            Self::Smaa => "SMAA 1x · High",
+            Self::Fsr => "FSR Native AA",
+            Self::Dlaa => "DLSS DLAA",
             Self::Msaa2 => "MSAA 2x",
             Self::Msaa4 => "MSAA 4x",
             Self::Msaa8 => "MSAA 8x",
-            Self::Taa => "TAA",
-            Self::Tsr => "TSR",
-            Self::Tsr2 => "TSR 2×",
             Self::Auto => "Auto",
             Self::Performance => "Performance",
             Self::Quality => "Quality",
-            Self::Hybrid => "TAA + MSAA 4x",
-            Self::TaaSsaa2 => "TAA + SSAA 2×2",
             Self::Ssaa2 => "SSAA 2×2",
             Self::Ssaa4 => "SSAA 4×4",
         }
@@ -314,33 +407,22 @@ pub struct Settings {
     #[serde(default)]
     pub planar_reflections: bool,
     pub intensity: f32,
-    pub shadows: bool,
-    pub cascades: bool,
-    #[serde(default, with = "SavedShadows")]
-    pub shadow_quality: ShadowSettings,
     #[serde(default)]
-    pub local_shadows: bool,
-    #[serde(default)]
-    pub dynamic_gi: bool,
-    /// Probe count per axis, convergence limit, bounces per moving frame.
-    #[serde(default = "default_probe_quality")]
-    pub probe_quality: [u32; 3],
-    #[serde(default)]
+    pub lighting: LightingMode,
+    #[serde(default = "sun_radius")]
+    pub sun_radius: f32,
+    #[serde(default = "enabled")]
     pub ray_shadows: bool,
     #[serde(default)]
     pub ray_reflections: bool,
     #[serde(default)]
     pub ray_gi: bool,
-    #[serde(default)]
-    pub dlss_rr: bool,
+    #[serde(default, alias = "dlss_rr", deserialize_with = "read_denoiser")]
+    pub denoiser: Denoiser,
     #[serde(default, with = "SavedPreset")]
     pub rr_model: RayPreset,
-    #[serde(default, with = "SavedResolution")]
-    pub dlss_sr: SuperResolution,
-    #[serde(default = "unity")]
-    pub baked_diffuse: f32,
-    #[serde(default = "unity")]
-    pub probe_reflections: f32,
+    #[serde(default, alias = "dlss_sr", with = "SavedResolution")]
+    pub upscale: SuperResolution,
     pub fill: f32,
     pub scale: f32,
     #[serde(skip)]
@@ -405,7 +487,7 @@ impl Settings {
         ))
     }
 
-    /// Incoming solar direction, shared by the rasterizer and probe captures.
+    /// Incoming solar direction shared by surface lighting and ray traversal.
     pub fn sunlight(&self) -> glam::Vec3 {
         let (s, c) = self.direction.sin_cos();
         let (y, r) = self.elevation.sin_cos();
@@ -444,13 +526,10 @@ impl Settings {
         lights
     }
 }
-const fn default_probe_quality() -> [u32; 3] {
-    [3, 3, 1]
-}
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            filter: Filter::Taa,
+            filter: Filter::Fsr,
             sampling: Sampling::default(),
             exposure: 1.0,
             environment: 0.75,
@@ -463,20 +542,14 @@ impl Default for Settings {
             ocean: Ocean::default(),
             planar_reflections: false,
             intensity: 4.,
-            shadows: true,
-            cascades: false,
-            shadow_quality: ShadowSettings::default(),
-            local_shadows: false,
-            dynamic_gi: false,
-            probe_quality: default_probe_quality(),
-            ray_shadows: false,
+            lighting: LightingMode::Hybrid,
+            sun_radius: sun_radius(),
+            ray_shadows: true,
             ray_reflections: false,
             ray_gi: false,
-            dlss_rr: false,
+            denoiser: Denoiser::Nrd,
             rr_model: RayPreset::Auto,
-            dlss_sr: SuperResolution::Off,
-            baked_diffuse: 1.,
-            probe_reflections: 1.,
+            upscale: SuperResolution::Off,
             fill: 0.,
             scale: 1.,
             debug: DebugView::Lit,
@@ -486,29 +559,6 @@ impl Default for Settings {
         }
     }
 }
-fn unity() -> f32 {
-    1.
-}
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct Baked {
-    pub min: [f32; 3],
-    pub max: [f32; 3],
-    pub side: u32,
-    pub texels: Vec<[f32; 4]>,
-}
-impl Baked {
-    pub fn view(&self, settings: Settings) -> tileink::scene3d::pbr::ProbeGrid<'_> {
-        tileink::scene3d::pbr::ProbeGrid {
-            min: self.min.into(),
-            max: self.max.into(),
-            side: self.side,
-            texels: &self.texels,
-            diffuse: settings.baked_diffuse,
-            reflections: settings.probe_reflections,
-        }
-    }
-}
-
 /// Weather is opt-in. Zero day length preserves the manually authored sun.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -559,4 +609,38 @@ fn simulated_weather_wraps_without_changing_authored_lighting() {
     assert!(cfg.weather_at(f32::NAN).is_err());
     cfg.weather.coverage = 2.;
     assert!(cfg.weather_at(0.).is_err());
+}
+
+#[test]
+fn legacy_preferences_migrate_and_explicit_off_survives_device_changes() {
+    let both = ReconstructionSupport {
+        nrd: true,
+        dlss_rr: true,
+        ..Default::default()
+    };
+    let mut cfg = Settings {
+        lighting: LightingMode::Path,
+        ray_shadows: false,
+        ray_reflections: false,
+        ray_gi: false,
+        ..Default::default()
+    };
+    for value in Denoiser::choices(both) {
+        cfg.denoiser = value;
+        let mut json = serde_json::to_value(cfg).unwrap();
+        let restored: Settings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.active_denoiser(both), value);
+        assert_eq!(
+            restored.active_denoiser(ReconstructionSupport::default()),
+            Denoiser::Off
+        );
+        json.as_object_mut().unwrap().remove("denoiser");
+        json["dlss_rr"] = serde_json::json!(true);
+        assert_eq!(
+            serde_json::from_value::<Settings>(json).unwrap().denoiser,
+            Denoiser::Reconstruction
+        );
+    }
+    cfg.lighting = LightingMode::Hybrid;
+    assert_eq!(cfg.active_denoiser(both), Denoiser::Off);
 }

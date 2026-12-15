@@ -17,17 +17,10 @@
     "intensity": 7.6,
     "exposure": 1.03,
     "environment": 1.45,
-    "filter": "Taa",
-    "shadows": true,
-    "cascades": true,
+    "filter": "Fsr",
+    "ray_shadows": true,
     "contact": 0,
-    "shadow_quality": {
-      "resolution": 2048,
-      "atlas_limit": 4096,
-      "transition": 0.15,
-      "angular_radius": 0.009,
-      "contact_length": 0.22
-    },
+    "sun_radius": 0.00465,
     "atmosphere": {
       "haze": 1.65,
       "ground": [

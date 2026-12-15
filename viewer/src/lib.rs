@@ -221,7 +221,6 @@ impl WidgetInit for Viewer {
             bones: Default::default(),
             land: Default::default(),
             graph: Default::default(),
-            baking: Default::default(),
             tracing: Default::default(),
             path_samples: Rc::new(Cell::new(32)),
             path_bounces: Rc::new(Cell::new(6)),

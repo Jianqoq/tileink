@@ -42,15 +42,39 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
     let mut studio = proj.load::<G>()?.activate();
     use tileink_runtime::bevy_tileink::Filter;
     let filter = match mode.as_str() {
-        "taa" => Some(Filter::Taa),
-        "tsr" => Some(Filter::Tsr),
-        "tsr2" => Some(Filter::Tsr2),
-        "ssaa" => Some(Filter::TaaSsaa2),
+        "paths" | "paths_raw" | "paths_rr" => {
+            use tileink_runtime::bevy_tileink::Denoiser;
+            studio.settings.denoiser = match mode.as_str() {
+                "paths_raw" => Denoiser::Off,
+                "paths_rr" => Denoiser::Reconstruction,
+                _ => Denoiser::Nrd,
+            };
+            studio.settings.lighting = tileink_runtime::bevy_tileink::LightingMode::Path;
+            Some(Filter::Fsr)
+        }
+        "hybrid" => {
+            studio.settings.ray_shadows = true;
+            studio.settings.ray_reflections = true;
+            studio.settings.ray_gi = true;
+            Some(Filter::Fsr)
+        }
+        "fsr" => Some(Filter::Fsr),
+        "dlaa" => Some(Filter::Dlaa),
+        "off" => Some(Filter::Off),
+        "fsr2" | "dlss" => Some(Filter::Off),
+        "ssaa" => Some(Filter::Ssaa2),
         _ => None,
     };
     if let Some(filter) = filter {
+        use tileink_runtime::bevy_tileink::SuperResolution;
+        studio.settings.upscale = match mode.as_str() {
+            "fsr2" => SuperResolution::FsrPerformance,
+            "dlss" => SuperResolution::Quality,
+            _ => SuperResolution::Off,
+        };
         studio.settings.filter = filter;
         studio.game_view.filter = filter;
+        studio.game_view.upscale = studio.settings.upscale;
     }
     let mut p = Playback::default();
     assert!(p.play(&studio));
@@ -79,7 +103,7 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
             p.advance(dt);
         }
     } else if !mode.is_empty() && !live && filter.is_none() {
-        return Err("expected taa, tsr, tsr2, ssaa, live, sprint, storm or no mode".into());
+        return Err("expected hybrid, paths, paths_raw, paths_rr, fsr, fsr2, dlaa, dlss, off, ssaa, live, sprint, storm or no mode".into());
     }
     // Wait for the streaming workers, without advancing the day or animation.
     // This also makes missing or over-budget layers a hard capture failure.

@@ -66,6 +66,7 @@ pub struct NativeContext {
     // retain any in-flight pipeline independently through their pass leases.
     pub(super) pipelines: std::rc::Rc<super::runtime::graphics::Pipelines>,
     #[cfg(tileink_native_runtime)]
+    pub(super) fsr: std::rc::Rc<std::cell::OnceCell<bool>>,
     pub(super) ngx: std::rc::Rc<
         std::cell::OnceCell<Option<std::rc::Rc<super::runtime::reconstruction::Runtime>>>,
     >,
@@ -160,6 +161,7 @@ impl NativeContext {
             backend,
             adapter,
             pipelines: std::rc::Rc::default(),
+            fsr: std::rc::Rc::default(),
             ngx: std::rc::Rc::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             geometry_pool: std::rc::Rc::default(),

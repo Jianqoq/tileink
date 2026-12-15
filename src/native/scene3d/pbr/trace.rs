@@ -2,22 +2,17 @@
 //!
 //! Build immutable triangles once per model
 //! primitive. Only the instance hierarchy changes when rigid objects move.
-//! The CPU intersection and integration routines are test oracles only.
-use super::{Light, Mat4, Material, NativeError, ProbeGrid, Vertex, Workflow, invalid};
+//! The CPU intersection routines are test oracles only.
+use super::{Light, Mat4, Material, NativeError, Vertex, Workflow, invalid};
 use glam::Vec3;
 #[cfg(test)]
 use glam::Vec4;
 pub(in crate::native::scene3d) mod gpu;
-#[cfg(test)]
-mod volume;
-pub use gpu::GpuVolume;
 pub use gpu::Traversal;
 pub use gpu::hybrid::{RayBudget, RayEffects, RayPreset, ReconstructionMode};
 pub use gpu::path::{PathOptions, PathWorld};
 #[cfg(test)]
 mod path_tests;
-#[cfg(test)]
-use volume::Volume;
 #[cfg(test)]
 mod tests;
 #[derive(Clone, Copy)]
@@ -254,6 +249,7 @@ impl Mesh {
     }
 }
 pub struct Instance<'a> {
+    motion_id: u64,
     mesh: &'a Mesh,
     pose: Option<&'a GpuPose>,
     inverse: Mat4,
@@ -270,6 +266,13 @@ impl<'a> Instance<'a> {
         }
         Self::optical(mesh, world, mat)
     }
+    /// Stable, unique identity of a moving rigid primitive across camera frames.
+    /// Zero keeps the conservative reset when an untracked transform changes.
+    #[must_use]
+    pub const fn with_motion_id(mut self, id: u64) -> Self {
+        self.motion_id = id;
+        self
+    }
     /// Keep transmissive surfaces when the integrator can follow them.
     /// Cutouts use the constant alpha factor. Blended layers are excluded.
     #[must_use]
@@ -280,6 +283,7 @@ impl<'a> Instance<'a> {
         let bounds = mesh.0.nodes.first()?.bounds.transform(world);
         let inverse = world.inverse();
         (inverse.is_finite() && bounds.0.is_finite() && bounds.1.is_finite()).then_some(Self {
+            motion_id: 0,
             mesh,
             pose: None,
             inverse,

@@ -1,6 +1,8 @@
 //! Narrow, versioned interface to the separately installed reconstruction SDKs.
 //! Only absolute, application-owned library paths are searched. No SDK symbols
 //! are linked into an ordinary Tileink executable.
+#[path = "fsr.rs"]
+mod fsr;
 use super::{Result, compute::ResourceId};
 use std::{ffi::c_void, ptr::NonNull, rc::Rc};
 
@@ -13,6 +15,7 @@ pub(crate) struct Device {
     pub physical: usize,
     pub family: u32,
     pub minor: u32,
+    pub get_proc: usize,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -129,6 +132,16 @@ impl Drop for Runtime {
     }
 }
 impl crate::NativeContext {
+    /// Availability is probed once on this logical device. Each viewport
+    /// gets an independent upscaler and history at its actual resolution.
+    #[must_use]
+    pub fn supports_fsr(&self) -> bool {
+        *self.fsr.get_or_init(|| {
+            self.adapter
+                .reconstruction_device()
+                .is_some_and(|d| fsr::Upscaler::new(&d, [128, 128], [128, 128]).is_some())
+        })
+    }
     /// True only if NGX reports `SuperSamplingDenoising` on this logical device.
     #[must_use]
     pub fn supports_dlss_ray_reconstruction(&self) -> bool {
@@ -138,6 +151,10 @@ impl crate::NativeContext {
     #[must_use]
     pub fn supports_dlss_super_resolution(&self) -> bool {
         self.ngx().is_some_and(|n| n.capabilities & 2 != 0)
+    }
+    #[must_use]
+    pub fn supports_dlaa(&self) -> bool {
+        self.ngx().is_some_and(|n| n.capabilities & 4 != 0)
     }
     pub(crate) fn dlss_input(&self, output: [u32; 2], mode: u32) -> Option<[u32; 2]> {
         let n = self.ngx()?;
@@ -193,14 +210,31 @@ impl crate::NativeContext {
 }
 
 pub(crate) struct Session {
-    api: &'static Api,
-    handle: NonNull<c_void>,
-    runtime: Option<Rc<Runtime>>,
+    engine: Engine,
     pub size: [u32; 2],
     pub mask: u32,
     pub output: [u32; 2],
 }
+enum Engine {
+    Fsr(fsr::Upscaler),
+    Native(Native),
+}
+struct Native {
+    api: &'static Api,
+    handle: NonNull<c_void>,
+    runtime: Option<Rc<Runtime>>,
+}
 impl Session {
+    pub fn fsr(ctx: &crate::NativeContext, size: [u32; 2], output: [u32; 2]) -> Option<Rc<Self>> {
+        let device = ctx.adapter.reconstruction_device()?;
+        let engine = Engine::Fsr(fsr::Upscaler::new(&device, size, output)?);
+        Some(Rc::new(Self {
+            engine,
+            size,
+            output,
+            mask: 0,
+        }))
+    }
     pub fn dlss(
         ctx: &crate::NativeContext,
         size: [u32; 2],
@@ -222,9 +256,11 @@ impl Session {
             )
         };
         Some(Rc::new(Self {
-            api: ngx.api,
-            handle: NonNull::new(raw)?,
-            runtime: Some(Rc::clone(ngx)),
+            engine: Engine::Native(Native {
+                api: ngx.api,
+                handle: NonNull::new(raw)?,
+                runtime: Some(Rc::clone(ngx)),
+            }),
             size,
             mask,
             output,
@@ -258,9 +294,11 @@ impl Session {
         // held inside its queue or alongside the owning viewport's textures.
         let handle = NonNull::new(unsafe { create(&device, size[0], size[1], mask) })?;
         Some(Rc::new(Self {
-            api,
-            handle,
-            runtime: None,
+            engine: Engine::Native(Native {
+                api,
+                handle,
+                runtime: None,
+            }),
             output: size,
             size,
             mask,
@@ -268,10 +306,13 @@ impl Session {
     }
     /// Both standalone DLSS SR and Ray Reconstruction use the NGX image layout.
     pub const fn uses_ngx(&self) -> bool {
-        self.runtime.is_some()
+        matches!(&self.engine, Engine::Native(n) if n.runtime.is_some())
+    }
+    pub const fn single_output(&self) -> bool {
+        self.mask == 0 || self.uses_ngx()
     }
 }
-impl Drop for Session {
+impl Drop for Native {
     fn drop(&mut self) {
         // SAFETY: final Rc, after the last submitted command list retires.
         unsafe { (self.api.destroy)(self.handle.as_ptr()) }
@@ -284,7 +325,7 @@ pub(crate) struct Pass {
 }
 impl Pass {
     pub fn outputs(&self) -> &[ResourceId] {
-        &self.images[if self.session.uses_ngx() { 8 } else { 6 }..]
+        &self.images[if self.session.single_output() { 8 } else { 6 }..]
     }
     pub fn record(&self, command: usize, images: &[u64]) -> Result<()> {
         let s = &self.session;
@@ -297,14 +338,18 @@ impl Pass {
         if Rc::strong_count(s) > 10 || images.len() < count {
             return Err("reconstruction frame budget or guide count exceeded".into());
         }
+        let s = match &s.engine {
+            Engine::Fsr(f) => return f.record(command, images, &self.frame),
+            Engine::Native(n) => n,
+        };
         // SAFETY: the batch checked dimensions/format and owns the resources.
         // Backends transition each image before calling, on this same queue.
         if unsafe {
             (s.api.record)(
                 s.handle.as_ptr(),
                 &self.frame,
-                s.size[0],
-                s.size[1],
+                self.session.size[0],
+                self.session.size[1],
                 command,
                 images.as_ptr(),
             )

@@ -9,12 +9,17 @@ ByteAddressBuffer nodes:register(t2);
 ByteAddressBuffer faces:register(t3);
 ByteAddressBuffer attrs:register(t6);
 Texture2D<float4> atlas:register(t7);
+#define DATA(b,i) asfloat(b.Load4(16u*(i)))
+#ifdef FILTER_PATH
+/* PACK */
+/* GUIDES */
+#else
 Texture2D<float4> history:register(t4);
+#endif
 #ifdef __spirv__
 [[vk::image_format("rgba32f")]]
 #endif
 RWTexture2D<float4> results:register(u5);
-#define DATA(b,i) asfloat(b.Load4(16u*(i)))
 #define BITS(x) asuint(x)
 #define FETCH(m,p) m.Load(int3(p,0))
 #define MIX lerp

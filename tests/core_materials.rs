@@ -19,121 +19,6 @@ struct Rig {
 }
 
 #[test]
-fn taa_reprojects_moving_detail_across_draw_reordering_and_rejects_new_surfaces() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let mut patterned = Material {
-        workflow: Workflow::Unlit,
-        ..Default::default()
-    };
-    // Deliberately undersample a checker. Integer object motion must carry
-    // prior samples with it, even when two draws share the same mesh.
-    patterned.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
-        image: 0,
-        uv: 0,
-        address: [AddressMode::Repeat; 2],
-        nearest: true,
-        minification: pbr::Minification::Nearest,
-        offset: [0.031, 0.039],
-        scale: [0.41, 0.33],
-        rotation: 0.13,
-    });
-    let blue = Material {
-        workflow: Workflow::Unlit,
-        color: [0., 0., 1., 1.],
-        ..Default::default()
-    };
-    let mats = [patterned, blue];
-    let subject = |id, x| pbr::Instance {
-        motion_id: id,
-        geometry: &chain,
-        model: Mat4::from_translation(Vec3::X * x),
-        material: 0,
-    };
-    let wall = || pbr::Instance {
-        motion_id: 8,
-        geometry: &chain,
-        model: Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(2.)),
-        material: 1,
-    };
-    let step = 6. * (std::f32::consts::FRAC_PI_6).tan() / SIZE as f32;
-    let id = u64::MAX - 3;
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
-    assert!(
-        r.render(&mats, &[subject(id, 0.), subject(id, step)], 0.)
-            .is_err()
-    );
-    let first = r.render(&mats, &[subject(id, 0.), wall()], 0.)?;
-    let moved = r.render(&mats, &[wall(), subject(id, 3. * step)], 0.)?;
-    r.renderer.reset_history();
-    r.render(&mats, &[subject(id, 0.), wall()], 0.)?;
-    let fresh = r.render(&mats, &[wall(), subject(77, 3. * step)], 0.)?;
-    let mut changed = 0;
-    for y in 20..45 {
-        for x in 24..44 {
-            let i = y * 65 + x;
-            let old = first[i - 3].to_le_bytes()[0];
-            let now = fresh[i].to_le_bytes()[0];
-            let history = moved[i].to_le_bytes()[0];
-            assert!(now == 0 || now == 255, "new object retained stale color");
-            if old == now {
-                assert!(
-                    history.abs_diff(now) <= 1,
-                    "incorrect reprojected checker texel at {x} {y}"
-                );
-            } else {
-                changed += 1;
-                // Variance clipping may reduce the history weight below 1/2.
-                // It must not omit the matching detail or outweigh the new sample.
-                assert!(
-                    (1..=128).contains(&history.abs_diff(now)),
-                    "missed moving history at {x} {y}: {history}"
-                );
-            }
-        }
-    }
-    assert!(changed > 50, "missing temporal signal");
-    // Previously hidden wall appears where the object moved away.
-    assert_eq!(rgba(&moved, 15), [0, 0, 255, 255]);
-    assert_eq!(rgba(&r.render(&mats, &[wall()], 0.)?, 32), [0, 0, 255, 255]);
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn smaa_diagonal_coverage_handles_both_slopes_and_clean_interiors() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let objects = [pbr::Instance {
-        motion_id: 0,
-        geometry: &chain,
-        model: Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4),
-        material: 0,
-    }];
-    let white = [Material {
-        workflow: Workflow::Unlit,
-        color: [1.; 4],
-        ..Default::default()
-    }];
-    r.renderer.set_anti_aliasing(AntiAliasing::Smaa);
-    let frame = r.render(&white, &objects, 0.)?;
-    assert_eq!(rgba(&frame, 32), [255; 4]);
-    assert_eq!(rgba(&frame, 0), [0; 4]);
-    let mut quadrants = [0; 4];
-    for (i, c) in frame.iter().enumerate() {
-        let [red, _, _, a] = c.to_le_bytes();
-        assert_eq!(red, a);
-        if (1..255).contains(&a) {
-            quadrants[usize::from(i % 65 > 32) + 2 * usize::from(i / 65 > 32)] += 1;
-        }
-    }
-    assert!(quadrants.iter().all(|&n| n >= 12), "{quadrants:?}");
-    r.ctx.check_validation()?;
-    Ok(())
-}
-#[test]
 fn spatial_supersampling_preserves_fractional_alpha_and_releases_the_large_surface() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
@@ -164,275 +49,6 @@ fn spatial_supersampling_preserves_fractional_alpha_and_releases_the_large_surfa
     }
     assert_eq!(Supersampling::Four.extent([u32::MAX, 1], 16384), None);
     assert_eq!(Supersampling::Two.extent([64, 16], 128), Some([128, 32]));
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn thin_filter_distinguishes_a_moving_wire_from_an_uncovered_background() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let mat = [Material {
-        workflow: Workflow::Unlit,
-        color: [1.; 4],
-        ..Material::default()
-    }];
-    let radius = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
-    let mut errors = [0f32; 2];
-    for (k, enabled) in [false, true].into_iter().enumerate() {
-        r.renderer.set_thin_geometry(enabled);
-        r.renderer.reset_history();
-        for frame in 0..36 {
-            let x = (frame as f32 - 18.) * 0.26;
-            let draw = pbr::Instance {
-                motion_id: 3,
-                material: 0,
-                geometry: &chain,
-                model: Mat4::from_translation(Vec3::X * (x / radius))
-                    * Mat4::from_scale(Vec3::new(0.21 / radius, 1., 1.)),
-            };
-            let pixels = r.render(&mat, &[draw], 0.)?;
-            if frame < 4 {
-                continue;
-            }
-            for col in 24..41 {
-                let delta = (col as f32 - 32. - x).abs();
-                let expected = (0.71 - delta).clamp(0., 0.42);
-                let measured = f32::from(rgba(&pixels, col)[3]) / 255.;
-                errors[k] += (measured - expected).powi(2);
-                if delta > 2. {
-                    assert_eq!(measured, 0.);
-                }
-            }
-        }
-    }
-    assert!(
-        errors[1] < errors[0],
-        "unfiltered / filtered error {errors:?}"
-    );
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn stationary_subpixel_wires_survive_missed_samples_over_empty_and_opaque_pixels() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let mat = |color| Material {
-        workflow: Workflow::Unlit,
-        color,
-        ..Default::default()
-    };
-    let materials = [mat([1., 1., 1., 1.]), mat([0., 0., 0., 1.])];
-    let radius = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
-    let wire = |x| pbr::Instance {
-        motion_id: 1,
-        geometry: &chain,
-        model: Mat4::from_translation(Vec3::X * x)
-            * Mat4::from_scale(Vec3::new(0.1875 / radius, 1., 1.)),
-        material: 0,
-    };
-    let wall = || pbr::Instance {
-        motion_id: 2,
-        geometry: &chain,
-        model: Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(2.)),
-        material: 1,
-    };
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
-    for background in [false, true] {
-        r.renderer.reset_history();
-        let mut converged = None;
-        for i in 0..32 {
-            let mut draws = vec![wire(0.)];
-            if background {
-                draws.push(wall());
-            }
-            let pixels = r.render(&materials, &draws, 0.)?;
-            if i >= 15 {
-                let coverage = rgba(&pixels, 32)[0];
-                assert_eq!(
-                    coverage,
-                    *converged.get_or_insert(coverage),
-                    "repeating the static jitter cycle changed the wire"
-                );
-                assert!(
-                    (58..=133).contains(&coverage),
-                    "background {background}, sample {i}, coverage {coverage}"
-                );
-            }
-        }
-        let mut moved = vec![wire(0.8)];
-        if background {
-            moved.push(wall());
-        }
-        assert_eq!(rgba(&r.render(&materials, &moved, 0.)?, 32)[0], 0);
-    }
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn subpixel_motion_accumulates_silhouette_coverage_instead_of_flickering() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let white = [Material {
-        workflow: Workflow::Unlit,
-        color: [1.; 4],
-        ..Default::default()
-    }];
-    let radius = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
-    let mut filtered = 0.;
-    let mut binary = 0.;
-    for i in 0..24 {
-        let shift = (i - 7_i32).max(0) as f32 * 0.375;
-        let object = pbr::Instance {
-            motion_id: 42,
-            geometry: &chain,
-            model: Mat4::from_translation(Vec3::X * (shift / radius)),
-            material: 0,
-        };
-        let frame = r.render(&white, &[object], 0.)?;
-        if i < 8 {
-            continue;
-        }
-        for x in 48..62 {
-            let coverage = (SIZE as f32 * 0.5 + radius + shift - x as f32).clamp(0., 1.);
-            let value = f32::from(rgba(&frame, x)[3]) / 255.;
-            filtered += (value - coverage).powi(2);
-            binary += (coverage.round() - coverage).powi(2);
-        }
-    }
-    assert!(
-        filtered < binary,
-        "filtered edge error {filtered}, unfiltered {binary}"
-    );
-    Ok(())
-}
-// A rigid slanted edge translating over another object has the same
-// displacement on every scanline. Even when history is rejected, the sample
-// pattern should not make it jump forward and back by a fraction of a pixel.
-#[test]
-fn taa_tracks_a_sloped_silhouette_in_front_of_an_opaque_background() -> Result<()> {
-    check_edge_motion(0.49, 0.375, 0.2)
-}
-
-// Distant straight edges can move less than the distance between adjacent
-// jitter samples. Changing coverage must not reset their history each frame.
-#[test]
-fn taa_stabilizes_nearly_vertical_silhouettes_at_different_speeds() -> Result<()> {
-    check_edge_motion(0.027, -0.0625, 0.09)?;
-    check_edge_motion(0.027, -0.625, 0.2)
-}
-
-// A flush frame and its panel are separate draws but share camera motion.
-// Track coverage, subtracting the known translation on every scan line.
-#[test]
-fn taa_tracks_a_flush_window_frame_across_one_and_a_half_pixels() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let geometry = LodChain::new(&mesh);
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
-    let materials = [1., 0.].map(|v| Material {
-        workflow: Workflow::Unlit,
-        color: [v, v, v, 1.],
-        ..Default::default()
-    });
-    let scale = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
-    let mut previous = [0.; 20];
-    let mut error = 0.;
-    let speed = 1.68;
-    for i in 0..20 {
-        let shift = (i as f32 - 10.) * speed;
-        let common = Mat4::from_translation(Vec3::X * ((shift - scale) / scale));
-        let frame = pbr::Instance {
-            motion_id: 1,
-            geometry: &geometry,
-            model: common * Mat4::from_rotation_z(0.044),
-            material: 0,
-        };
-        let wall = pbr::Instance {
-            motion_id: 2,
-            geometry: &geometry,
-            model: common
-                * Mat4::from_translation(Vec3::NEG_Z * 0.012)
-                * Mat4::from_scale(Vec3::splat(5.)),
-            material: 1,
-        };
-        let image = r.render(&materials, &[frame, wall], 0.)?;
-        for (row, last) in previous.iter_mut().enumerate() {
-            let area = image[(22 + row) * SIZE as usize..][12..54]
-                .iter()
-                .map(|v| f32::from(v.to_le_bytes()[0]) / 255.)
-                .sum::<f32>();
-            if i >= 4 {
-                error += (area - *last - speed).abs();
-            }
-            *last = area;
-        }
-    }
-    let drift = error / (20. * 16.);
-    assert!(
-        drift < 0.18,
-        "frame edge moved by {drift} pixels beyond camera motion"
-    );
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-fn check_edge_motion(angle: f32, speed: f32, limit: f32) -> Result<()> {
-    let mut r = Rig::new()?;
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
-    let mesh = r.quad()?;
-    let geometry = LodChain::new(&mesh);
-    let materials = [1., 0.].map(|v| Material {
-        workflow: Workflow::Unlit,
-        color: [v, v, v, 1.],
-        ..Default::default()
-    });
-    let pixels_per_unit = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
-    let mut previous = [0.; 16];
-    let mut error = 0.;
-    let mut samples = 0;
-    for i in 0..40 {
-        let foreground = pbr::Instance {
-            motion_id: 1,
-            geometry: &geometry,
-            model: Mat4::from_translation(Vec3::X * ((i as f32 - 24.) * speed / pixels_per_unit))
-                * Mat4::from_rotation_z(angle),
-            material: 0,
-        };
-        let wall = pbr::Instance {
-            motion_id: 2,
-            geometry: &geometry,
-            model: Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(3.)),
-            material: 1,
-        };
-        let image = r.render(&materials, &[foreground, wall], 0.)?;
-        for (row, last) in previous.iter_mut().enumerate() {
-            let line = &image[(24 + row) * SIZE as usize..][..SIZE as usize];
-            let white = f32::from(line[32].to_le_bytes()[0]);
-            assert!(white > 0.);
-            let area = line[32..]
-                .iter()
-                .map(|v| f32::from(v.to_le_bytes()[0]) / white)
-                .sum::<f32>();
-            if i >= 8 {
-                error += (area - *last - speed).abs();
-                samples += 1;
-            }
-            *last = area;
-        }
-    }
-    let deviation = error / samples as f32;
-    assert!(
-        deviation < limit,
-        "edge displacement error {deviation} px/frame"
-    );
     r.ctx.check_validation()?;
     Ok(())
 }
@@ -501,12 +117,7 @@ fn cloud_background_tracks_the_view_and_releases_its_extra_attachment() -> Resul
     let chain = LodChain::new(&mesh);
     let mut render = |coverage, yaw, overlap| {
         r.renderer.set_async_sky(overlap);
-        let mut primary = Lighting::new(&r.sky);
-        primary.shadow = Some(ShadowMap {
-            center: Vec3::ZERO,
-            radius: 6.,
-            bias: 0.002,
-        });
+        let primary = Lighting::new(&r.sky);
         r.renderer.set_clouds(pbr::CloudLayer {
             coverage,
             ..Default::default()
@@ -612,180 +223,6 @@ fn planar_water_reflects_above_water_geometry_only_and_turns_off_cleanly() -> Re
     assert!(on[reflected].to_le_bytes()[0] > off[reflected].to_le_bytes()[0]);
     assert_eq!(off, render(1., false)?);
     assert_eq!(render(-0.7, false)?, render(-0.7, true)?);
-    r.ctx.check_validation()?;
-    Ok(())
-}
-// Isolate the receiver. The occluder sits outside the overhead camera,
-// the ocean is still and AA is off. A magnified shadow texel must give
-// partial visibility at the silhouette without losing its dark interior.
-#[test]
-fn still_water_filters_a_magnified_shadow_without_screen_aa() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &[Material::default()],
-        instances: &[pbr::Instance {
-            motion_id: 1,
-            geometry: &chain,
-            model: Mat4::from_translation(Vec3::new(-3., 1.5, 0.))
-                * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
-                * Mat4::from_scale(Vec3::splat(0.7)),
-            material: 0,
-        }],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 1,
-    };
-    let view = View {
-        camera: glam::camera::rh::view::look_at_mat4(Vec3::Y * 3., Vec3::ZERO, Vec3::NEG_Z),
-        light: Vec3::new(-2., 1., 0.).normalize(),
-        ..View::default()
-    };
-    let mut primary = Lighting::new(&r.sky);
-    primary.irradiance = Vec3::splat(12.);
-    primary.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 12.,
-        bias: 0.,
-    });
-    let mut rig = pbr::Illumination::from(primary);
-    rig.quality.resolution = 128;
-    rig.ocean.enabled = true;
-    rig.ocean.wind_speed = 0.;
-    scene
-        .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
-        .wait()?;
-    let image = r.target.readback()?.readback()?.pixels;
-    let row = &image.as_chunks::<{ SIZE as usize }>().0[(SIZE / 2) as usize];
-    let green = |x: usize| row[x].to_le_bytes()[1];
-    let mid = row.len() / 2;
-    let dark = green(mid);
-    let lit = green(mid + 27);
-    assert!(lit > dark + 10, "{dark} / {lit}");
-    let partial = (mid..mid + 27)
-        .filter(|&x| green(x) > dark + 3 && green(x) < lit - 3)
-        .count();
-    assert!(partial >= 3, "only {partial} intermediate pixels");
-
-    // Ray marching must preserve the umbra and fully lit exterior,
-    // and increase the transition width as the source disk grows.
-    let mut filtered = rig;
-    filtered.quality.resolution = 512;
-    filtered.quality.smrt_rays = 16;
-    let mut widths = Vec::new();
-    for angle in [0., 0.075] {
-        filtered.quality.angular_radius = angle;
-        scene
-            .render(&mut r.renderer, &r.target, [SIZE; 2], view, filtered)?
-            .wait()?;
-        let pixels = r.target.readback()?.readback()?.pixels;
-        let line = &pixels.as_chunks::<{ SIZE as usize }>().0[(SIZE / 2) as usize];
-        let profile = line[mid..=mid + 27]
-            .iter()
-            .map(|p| p.to_le_bytes()[1])
-            .collect::<Vec<_>>();
-        assert!(
-            profile[0].abs_diff(dark) < 4,
-            "angle {angle}, expected {dark} to {lit}, got {profile:?}"
-        );
-        assert!(
-            profile[27].abs_diff(lit) < 4,
-            "angle {angle}, expected {dark} to {lit}, got {profile:?}"
-        );
-        widths.push(
-            line[mid..mid + 27]
-                .iter()
-                .filter(|p| {
-                    let g = p.to_le_bytes()[1];
-                    g > dark + 3 && g < lit - 3
-                })
-                .count(),
-        );
-    }
-    assert!(
-        widths[1] > widths[0],
-        "finite disk should soften the penumbra: {widths:?}"
-    );
-
-    // A child page should resolve a closer silhouette even with no
-    // opaque depth under the receiver. Cold or missing pages keep a parent.
-    let mut paged = rig;
-    paged.quality.virtual_pages = true;
-    paged.quality.atlas_limit = 1024;
-    // One feedback frame plus four frames to retire and four to acquire.
-    for _ in 0..9 {
-        scene
-            .render(&mut r.renderer, &r.target, [SIZE; 2], view, paged)?
-            .wait()?;
-    }
-    let water = r.target.readback()?.readback()?.pixels;
-    let samples = water.as_chunks::<{ SIZE as usize }>().0[(SIZE / 2) as usize][mid..mid + 27]
-        .iter()
-        .filter(|p| {
-            let g = p.to_le_bytes()[1];
-            g > dark + 3 && g < lit - 3
-        })
-        .count();
-    assert!(
-        samples > 0 && samples < partial,
-        "fine water footprint {samples} vs parent {partial}"
-    );
-    assert_eq!(
-        water[(SIZE * SIZE / 2) as usize + mid],
-        image[(SIZE * SIZE / 2) as usize + mid]
-    );
-    // The water still fits the finer light projection when its camera
-    // depth crosses a split. Even zero overlap must not force a blurrier
-    // tile solely because the camera moved a fraction of a millimetre.
-    rig.cascades = true;
-    let mut render = |height, far, transition| {
-        rig.quality.transition = transition;
-        let camera =
-            glam::camera::rh::view::look_at_mat4(Vec3::Y * height, Vec3::ZERO, Vec3::NEG_Z);
-        scene
-            .render(
-                &mut r.renderer,
-                &r.target,
-                [SIZE; 2],
-                View {
-                    camera,
-                    far,
-                    ..view
-                },
-                rig,
-            )?
-            .wait()?;
-        Result::Ok(r.target.readback()?.readback()?.pixels)
-    };
-    let split = 0.65 * (view.near * 13.).sqrt() + 0.35 * (view.near + 13.) * 0.5;
-    let before = render(split - 0.0001, 13., 0.)?;
-    let after = render(split + 0.0001, 13., 0.)?;
-    let peak = before
-        .iter()
-        .zip(&after)
-        .map(|(a, b)| a.to_le_bytes()[1].abs_diff(b.to_le_bytes()[1]))
-        .max()
-        .unwrap();
-    assert!(
-        peak <= 2,
-        "water changed resolution at camera split by {peak}"
-    );
-    // With a smaller light-space margin, the first tile's guard band
-    // crosses the silhouette. The overlap must change only edge coverage.
-    let hard = render(3., 15., 0.)?;
-    let smooth = render(3., 15., 0.4)?;
-    let changes = smooth.iter().zip(&hard).filter(|(a, b)| a != b).count();
-    assert!(
-        changes > 10,
-        "water ignored the cascade transition ({changes})"
-    );
-    let center = (SIZE * SIZE / 2) as usize;
-    assert_eq!(hard[center], smooth[center]);
-    assert_eq!(hard[center + 27], smooth[center + 27]);
-    assert_eq!(hard, render(3., 15., 0.)?);
     r.ctx.check_validation()?;
     Ok(())
 }
@@ -989,7 +426,6 @@ fn moving_water_ignores_the_silhouette_of_hidden_geometry() -> Result<()> {
     }];
     let mut render = |covered: bool| -> Result<Vec<u32>> {
         r.renderer = Renderer3D::new(&r.ctx);
-        r.renderer.set_anti_aliasing(AntiAliasing::Taa);
         let scene = pbr::Scene {
             atlas: &r.atlas,
             materials: &mat,
@@ -1617,7 +1053,6 @@ fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
     assert_ne!(moved, still);
     r.renderer.set_effects(off)?;
     assert_eq!(r.render(&materials, &scene(), 0.)?, original);
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
     r.renderer.set_effects(pbr::Effects {
         shutter: 0.6,
         reflections: 0.6,
@@ -2100,11 +1535,12 @@ fn rr_keeps_diagonal_edges_in_focus_after_a_full_jitter_cycle() -> Result<()> {
             .map(|i| trace::Instance::new(&mesh, i.model, &materials[i.material]).unwrap())
             .collect(),
     );
+    r.renderer
+        .set_ray_denoiser(trace::ReconstructionMode::Dlss(trace::RayPreset::F));
     r.renderer.set_ray_effects(
         &traced,
         trace::RayEffects {
             shadows: true,
-            dlss_rr: Some(trace::RayPreset::F),
             ..Default::default()
         },
     )?;
@@ -2159,7 +1595,7 @@ fn rr_keeps_diagonal_edges_in_focus_after_a_full_jitter_cycle() -> Result<()> {
 }
 
 #[test]
-fn dlss_super_resolution_uses_native_output_and_one_temporal_pass() -> Result<()> {
+fn external_reconstruction_uses_native_output_and_one_temporal_pass() -> Result<()> {
     use tileink::scene3d::SuperResolution as Sr;
     let mut r = Rig::new()?;
     let supported = r.ctx.supports_dlss_super_resolution();
@@ -2185,8 +1621,11 @@ fn dlss_super_resolution_uses_native_output_and_one_temporal_pass() -> Result<()
         contact_radius: 0.,
         max_transparent_layers: 8,
     };
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
     for (size, mode) in [
+        ([960, 540], Sr::FsrNative),
+        ([961, 541], Sr::FsrQuality),
+        ([960, 540], Sr::FsrPerformance),
+        ([960, 540], Sr::Dlaa),
         ([960, 540], Sr::Quality),
         ([961, 541], Sr::Balanced),
         ([960, 540], Sr::Performance),
@@ -2194,10 +1633,19 @@ fn dlss_super_resolution_uses_native_output_and_one_temporal_pass() -> Result<()
     ] {
         r.renderer.set_super_resolution(mode);
         let input = r.renderer.render_resolution(size);
-        let active = supported && mode != Sr::Off;
+        let active = if mode.fsr() {
+            r.ctx.supports_fsr()
+        } else if mode == Sr::Dlaa {
+            r.ctx.supports_dlaa()
+        } else {
+            supported && mode != Sr::Off
+        };
+        if mode.fsr() && std::env::var_os("TILEINK_REQUIRE_FSR").is_some() {
+            assert!(active);
+        }
         assert_eq!(
             input[0] < size[0] && input[1] < size[1],
-            active,
+            active && !matches!(mode, Sr::Dlaa | Sr::FsrNative),
             "{input:?}"
         );
         let target = r.ctx.create_texture(size[0], size[1])?;
@@ -2214,8 +1662,8 @@ fn dlss_super_resolution_uses_native_output_and_one_temporal_pass() -> Result<()
                     .iter()
                     .any(|s| s.pass_info().is_some_and(|i| i.0 == name))
             };
-            assert_eq!(has("DLSS Super Resolution"), active);
-            assert_ne!(has("Anti-aliasing"), active);
+            assert_eq!(has("DLSS Super Resolution"), active && !mode.fsr());
+            assert_eq!(has("FSR"), active && mode.fsr());
             work.wait()?;
         }
         let img = target.readback()?.readback()?;
@@ -2271,12 +1719,12 @@ fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> 
     };
     let size = [640, 360];
     let target = r.ctx.create_texture(size[0], size[1])?;
-    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
     for preset in [Some(P::Auto), Some(P::D), Some(P::E), Some(P::F), None] {
+        r.renderer
+            .set_ray_denoiser(preset.map_or(Mode::Nrd, Mode::Dlss));
         r.renderer.set_ray_effects(
             &traced,
             trace::RayEffects {
-                dlss_rr: preset,
                 shadows: true,
                 indirect: true,
                 reflections: true,
@@ -2416,188 +1864,268 @@ fn virtual_surface_ray_origin_matches_the_original_without_skipping_a_blocker() 
 }
 
 #[test]
-fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
-    check_self_shadow(false, 0.55)
-}
-#[test]
-fn grazing_and_smoothed_faces_do_not_shadow_their_own_plane() -> Result<()> {
-    check_self_shadow(false, 0.37)?;
-    check_self_shadow(true, 0.55)
-}
-fn check_self_shadow(smooth: bool, z: f32) -> Result<()> {
+fn live_camera_paths_are_gpu_resident_and_reset_on_scene_changes() -> Result<()> {
     use pbr::trace;
     let mut r = Rig::new()?;
-    const EDGE: u32 = 512;
-    let target = r.ctx.create_texture(EDGE, EDGE)?;
-    let plane = if smooth {
-        let vertices = Rig::vertices().map(|mut v| {
-            v.normal = Vec3::new(-0.45, 0., 1.).normalize().to_array();
-            v
-        });
-        Mesh::with_attributes(
-            &r.ctx,
-            &vertices,
-            &[0, 1, 2, 0, 2, 3],
-            &[Attributes::default(); 4],
-        )?
-    } else {
-        r.quad()?
-    };
-    let mirror = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
-    // Reconstructing a world position by inverting the quantized depth
-    // loses precision on translated, oblique surfaces with small near planes.
-    let model = Mat4::from_translation(Vec3::new(3., 2., 17.))
-        * Mat4::from_rotation_y(0.37)
-        * Mat4::from_scale(Vec3::splat(3.));
-    let material = Material::default();
-    let instances = [pbr::Instance {
-        motion_id: 1,
-        geometry: &LodChain::new(&plane),
-        model,
-        material: 0,
-    }];
+    let vertices = [[-3., -3.], [3., -3.], [3., 3.], [-3., 3.]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+    });
+    let mesh = trace::Mesh::build_shaded(&vertices, &[0, 1, 2, 0, 2, 3])?;
+    // The raster list is empty. Only primary camera rays can see this emitter.
     let scene = pbr::Scene {
         atlas: &r.atlas,
-        materials: std::slice::from_ref(&material),
-        instances: &instances,
+        materials: &[],
+        instances: &[],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
         contact_radius: 0.,
-        max_transparent_layers: 8,
+        max_transparent_layers: 1,
     };
-    let traced = trace::Scene::new(vec![
-        trace::Instance::new(&mirror, model, &material).ok_or("invalid mirror transform")?,
-    ]);
-    for near in [0.1, 0.001, 0.0005, 0.0001] {
-        let mut draw = |shadows, cascades: bool, smrt_rays| -> Result<_> {
-            r.renderer.set_ray_effects(
-                &traced,
-                trace::RayEffects {
-                    shadows,
-                    ..Default::default()
-                },
-            )?;
-            let mut light = Lighting::new(&r.sky);
-            light.environment_scale = 0.;
-            light.shadow = cascades.then_some(ShadowMap {
-                center: model.w_axis.truncate(),
-                radius: 60.,
-                bias: 0.002,
-            });
-            let mut rig = pbr::Illumination::from(light);
-            rig.cascades = cascades;
-            rig.quality.resolution = 2048;
-            rig.quality.contact_length = 0.25;
-            rig.quality.smrt_rays = smrt_rays;
-            let frame = scene.render(
-                &mut r.renderer,
-                &target,
-                [EDGE; 2],
-                View {
-                    near,
-                    camera: Mat4::from_rotation_x(0.16)
-                        * Mat4::from_translation(Vec3::new(-3., -3.5, -27.)),
-                    light: Vec3::new(-0.78, 0.32, z).normalize(),
-                    ..Default::default()
-                },
-                rig,
-            )?;
-            for sub in frame.submissions {
-                sub.wait()?;
-            }
-            Ok(target.readback()?.readback()?.pixels)
+    for color in [[1., 0., 0., 1.], [1., 0., 0., 1.], [0., 1., 0., 1.]] {
+        let material = Material {
+            workflow: Workflow::Unlit,
+            color,
+            ..Default::default()
         };
-        let baseline = draw(false, false, 0)?;
-        assert!(baseline[((EDGE + 1) * EDGE / 2) as usize].to_le_bytes()[0] > 12);
-        for (rays, samples) in [(false, 0), (false, 4), (true, 0)] {
-            if rays && (smooth || z < 0.55) {
-                continue;
-            }
-            let lit = draw(rays, !rays, samples)?;
-            let loss = lit
-                .iter()
-                .zip(&baseline)
-                .map(|(a, b)| b.to_le_bytes()[0].saturating_sub(a.to_le_bytes()[0]))
-                .max()
-                .ok_or("empty shadow capture")?;
-            assert!(
-                loss <= 1,
-                "shadow darkened an isolated plane by {loss} at near = {near} rays = {rays}, smrt={samples}, z={z} smooth={smooth}"
-            );
-        }
+        let paths = trace::Scene::new(vec![
+            trace::Instance::optical(&mesh, Mat4::IDENTITY, &material).unwrap(),
+        ]);
+        let light = pbr::Illumination {
+            paths: Some(&paths),
+            ..Lighting::new(&r.sky).into()
+        };
+        let frame = scene.render(
+            &mut r.renderer,
+            &r.target,
+            [SIZE; 2],
+            View::default(),
+            light,
+        )?;
+        assert!(frame.stats.shadows);
+        frame.wait()?;
+        let p = rgba(&r.target.readback()?.readback()?.pixels, 32);
+        let channel = usize::from(color[1] > 0.);
+        assert!(p[channel] > 100 && p[1 - channel] < 10, "{p:?}");
     }
     r.ctx.check_validation()?;
     Ok(())
 }
 
 #[test]
-fn cascades_keep_contact_shadows_in_a_large_world() -> Result<()> {
-    // The blocker and light are aligned with the center of the receiver.
-    // Distant scenery expands the caster volume but does not change this
-    // local relationship or the viewing frustum.
-    let r = Rig::new()?;
-    let quad = r.quad()?;
-    let geometry = LodChain::new(&quad);
-    let instances = [
-        pbr::Instance {
-            motion_id: 1,
-            geometry: &geometry,
-            model: Mat4::IDENTITY,
-            material: 0,
-        },
-        pbr::Instance {
-            motion_id: 2,
-            geometry: &geometry,
-            model: Mat4::from_translation(Vec3::new(0.5, 0., 0.5))
-                * Mat4::from_scale(Vec3::splat(0.235)),
-            material: 0,
-        },
-    ];
+fn path_fog_uses_the_camera_hit_instead_of_the_raster_proxy() -> Result<()> {
+    use pbr::trace;
+    let mut r = Rig::new()?;
+    r.renderer.set_effects(pbr::Effects {
+        fog: 0.4,
+        ..Default::default()
+    })?;
+    let vertices = [[-3., -3.], [3., -3.], [3., 3.], [-3., 3.]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+    });
+    let mesh = trace::Mesh::build_shaded(&vertices, &[0, 1, 2, 0, 2, 3])?;
+    let materials = [Material {
+        workflow: Workflow::Unlit,
+        color: [1., 0., 0., 1.],
+        ..Default::default()
+    }];
+    let paths = trace::Scene::new(vec![
+        trace::Instance::optical(&mesh, Mat4::IDENTITY, &materials[0]).unwrap(),
+    ]);
+    let proxy = r.quad()?;
+    let geometry = LodChain::new(&proxy);
+    let instances = [pbr::Instance {
+        motion_id: 1,
+        model: Mat4::from_translation(Vec3::NEG_Z),
+        geometry: &geometry,
+        material: 0,
+    }];
+    let mut render = |count| -> Result<_> {
+        let scene = pbr::Scene {
+            atlas: &r.atlas,
+            materials: &materials,
+            instances: &instances[..count],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let light = pbr::Illumination {
+            paths: Some(&paths),
+            ..Lighting::new(&r.sky).into()
+        };
+        scene
+            .render(
+                &mut r.renderer,
+                &r.target,
+                [SIZE; 2],
+                View::default(),
+                light,
+            )?
+            .wait()?;
+        Ok(rgba(&r.target.readback()?.readback()?.pixels, 32))
+    };
+    let clear = render(0)?;
+    let behind = render(1)?;
+    assert!(
+        clear[0].abs_diff(behind[0]) < 3 && clear[0] < 200,
+        "{clear:?} {behind:?}"
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn point_shadow_stops_at_the_light_and_does_not_depend_on_a_sun_map() -> Result<()> {
+    use pbr::trace;
+    let mut r = Rig::new()?;
+    let receiver = r.quad()?;
+    let geometry = LodChain::new(&receiver);
+    let instances = [pbr::Instance {
+        motion_id: 1,
+        model: Mat4::IDENTITY,
+        geometry: &geometry,
+        material: 0,
+    }];
+    let materials = [Material {
+        metallic: 0.,
+        ..Default::default()
+    }];
     let scene = pbr::Scene {
         atlas: &r.atlas,
-        materials: &[Material::default()],
+        materials: &materials,
         instances: &instances,
         msaa: Msaa::Off,
         max_error_pixels: 0.,
         contact_radius: 0.,
-        max_transparent_layers: 8,
+        max_transparent_layers: 1,
     };
-    const N: u32 = 384;
-    let target = r.ctx.create_texture(N, N)?;
-    let view = View {
-        light: Vec3::new(1., 0., 1.).normalize(),
-        near: 0.1,
-        far: 10.,
+    let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+    });
+    let blocker = trace::Mesh::build(&vertices, &[0, 1, 2, 0, 2, 3])?;
+    let mut primary = Lighting::new(&r.sky);
+    primary.irradiance = Vec3::ZERO;
+    primary.environment_scale = 0.;
+    let lamps = [pbr::Light::Point {
+        position: Vec3::Z,
+        intensity: Vec3::splat(5.),
+        range: 3.,
+    }];
+    let mut sample = |distance| -> Result<u8> {
+        let rays = trace::Scene::new(vec![
+            trace::Instance::new(
+                &blocker,
+                Mat4::from_translation(Vec3::Z * distance),
+                &materials[0],
+            )
+            .unwrap(),
+        ]);
+        r.renderer.set_ray_effects(
+            &rays,
+            trace::RayEffects {
+                shadows: true,
+                ..Default::default()
+            },
+        )?;
+        scene
+            .render(
+                &mut r.renderer,
+                &r.target,
+                [SIZE; 2],
+                View::default(),
+                pbr::Illumination {
+                    lights: &lamps,
+                    ..primary.into()
+                },
+            )?
+            .wait()?;
+        Ok(rgba(&r.target.readback()?.readback()?.pixels, 32)[0])
+    };
+    let blocked = sample(0.5)?;
+    let lit = sample(1.5)?;
+    assert!(blocked < 15 && lit > 100, "{blocked} {lit}");
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn camera_paths_filter_noise_during_camera_motion_and_switch_providers() -> Result<()> {
+    use pbr::trace::{self, ReconstructionMode as Mode};
+    let mut r = Rig::new()?;
+    let size = [640, 360];
+    let target = r.ctx.create_texture(size[0], size[1])?;
+    let vertices = [[-9., -9.], [9., -9.], [9., 9.], [-9., 9.]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+    });
+    let mesh = trace::Mesh::build_shaded(&vertices, &[0, 1, 2, 0, 2, 3])?;
+    let material = Material {
+        roughness: 0.6,
         ..Default::default()
     };
-    let mut renderer = r.renderer;
-    for radius in [3., 100.] {
-        let mut light = Lighting::new(&r.sky);
-        light.environment_scale = 0.;
-        light.shadow = Some(ShadowMap {
-            center: Vec3::ZERO,
-            radius,
-            bias: 0.002,
-        });
-        let mut rig = pbr::Illumination::from(light);
-        rig.cascades = true;
-        let frame = scene.render(&mut renderer, &target, [N, N], view, rig)?;
-        // Four independent 1024² tiles and the viewport's RGBA16F target.
-        assert_eq!(
-            frame.stats.surface_bytes,
-            u64::from(N * N) * 8 + 2048 * 2048 * 4
-        );
-        for sub in frame.submissions {
-            sub.wait()?;
+    let paths = trace::Scene::new(vec![
+        trace::Instance::optical(&mesh, Mat4::IDENTITY, &material).unwrap(),
+    ]);
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[],
+        instances: &[],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut modes = vec![Mode::Raw];
+    if r.ctx.supports_nrd() {
+        modes.push(Mode::Nrd);
+    }
+    if r.ctx.supports_dlss_ray_reconstruction() {
+        modes.push(Mode::Dlss(trace::RayPreset::Auto));
+    }
+    modes.push(Mode::Raw);
+    let mut baseline = None;
+    for mode in modes {
+        r.renderer.set_ray_denoiser(mode);
+        let mut view = View::default();
+        for _ in 0..8 {
+            view.camera.w_axis.x += 0.01;
+            let mut light = Lighting::new(&r.sky);
+            light.irradiance = Vec3::ZERO;
+            let rig = pbr::Illumination {
+                paths: Some(&paths),
+                ..light.into()
+            };
+            scene
+                .render(&mut r.renderer, &target, size, view, rig)?
+                .wait()?;
+            assert_eq!(r.renderer.ray_reconstruction(), Some(mode));
         }
-        let image = target.readback()?.readback()?;
-        let red = |x: usize| image.pixels[192 * 384 + x].to_le_bytes()[0];
+        let pixels = target.readback()?.readback()?.pixels;
+        let mut delta = 0.;
+        let mut sum = 0.;
+        for y in 120..240 {
+            for x in 240..400 {
+                let i = y * 640 + x;
+                let value = |j: usize| f64::from(pixels[j].to_le_bytes()[1]);
+                delta += (value(i) - value(i + 1)).abs();
+                sum += value(i);
+            }
+        }
+        let (raw_delta, raw_sum) = *baseline.get_or_insert((delta, sum));
         assert!(
-            red(117) > 95 && red(192) < red(117) / 3,
-            "radius {radius}, lit {}, blocked {}",
-            red(117),
-            red(192)
+            sum > 0. && (sum / raw_sum - 1.).abs() < 0.15,
+            "{mode:?} {sum} vs {raw_sum}"
         );
+        if mode != Mode::Raw {
+            assert!(delta < raw_delta * 0.6, "{mode:?} {delta} vs {raw_delta}");
+        }
     }
     r.ctx.check_validation()?;
     Ok(())

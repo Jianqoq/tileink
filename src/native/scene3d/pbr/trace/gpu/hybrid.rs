@@ -22,7 +22,7 @@ pub enum RayPreset {
     E = 5,
     F = 6,
 }
-/// Actual active renderer path after configuration, independent of preferences.
+/// Per-view ray denoising preference, also returned after resolving device support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconstructionMode {
     Raw,
@@ -35,8 +35,21 @@ pub struct RayEffects {
     pub reflections: bool,
     pub indirect: bool,
     pub traversal: Traversal,
-    /// Prefer native resolution DLSS RR when available. Falls back to NRD.
-    pub dlss_rr: Option<RayPreset>,
+}
+impl ReconstructionMode {
+    pub(in crate::native::scene3d) fn session(
+        self,
+        ctx: &NativeContext,
+        plan: crate::native::scene3d::resolution::Plan,
+        mask: u32,
+    ) -> Option<Rc<Session>> {
+        let preset = match self {
+            Self::Raw => return None,
+            Self::Nrd => None,
+            Self::Dlss(p) => Some(p),
+        };
+        Session::new(ctx, plan.input, mask, preset, plan.output, plan.mode.ngx())
+    }
 }
 impl RayEffects {
     fn mask(self) -> u32 {
@@ -85,8 +98,14 @@ pub(in crate::native::scene3d) struct Hybrid {
     iteration: u32,
 }
 impl Hybrid {
-    pub(in crate::native::scene3d) const fn wants_rr(&self) -> bool {
-        self.effects.dlss_rr.is_some()
+    pub(in crate::native::scene3d) fn visibility(&self) -> Option<NativeTexture> {
+        self.maps
+            .as_ref()
+            .filter(|_| self.effects.shadows)
+            .map(|m| m.guides[3].clone())
+    }
+    pub(in crate::native::scene3d) const fn casts_shadows(&self) -> bool {
+        self.effects.shadows
     }
 }
 impl Renderer3D {
@@ -107,7 +126,7 @@ impl Renderer3D {
             if let Some(trace) = &mut self.rays {
                 trace.budget = budget;
                 trace.reset();
-                self.post.reset_history();
+                self.resolution.index = 0;
             }
         }
         Ok(())
@@ -117,13 +136,25 @@ impl Renderer3D {
         self.ray_budget
     }
 
+    /// Choose one denoiser for both interactive lighting modes. Raw bypasses
+    /// all denoising SDKs. A change cannot reuse another provider's history.
+    pub fn set_ray_denoiser(&mut self, mode: ReconstructionMode) {
+        if self.ray_denoiser != mode {
+            self.ray_denoiser = mode;
+            self.reset_history();
+        }
+    }
+
     /// Reports the last configured reconstruction pass. A DLSS preset is a hint.
     #[must_use]
     pub fn ray_reconstruction(&self) -> Option<ReconstructionMode> {
+        if let Some(paths) = &self.paths {
+            return paths.mode();
+        }
         let trace = self.rays.as_ref()?;
         let maps = trace.maps.as_ref()?;
         Some(if maps.rr.is_some() {
-            ReconstructionMode::Dlss(trace.effects.dlss_rr?)
+            maps.requested
         } else if maps.nrd.is_some() {
             ReconstructionMode::Nrd
         } else {
@@ -191,11 +222,11 @@ impl Renderer3D {
                 || effects != trace.effects
             {
                 // Rigid movement is tracked by the camera's object table.
-                // Resetting that table here repeats the first TAA sample
+                // Resetting that table here repeats the first reconstruction sample
                 // every moving frame. Ray history still requires its own reset.
                 let surfaces = signature(scene, &data, offset);
                 if effects != trace.effects || trace.surfaces != surfaces {
-                    self.post.reset_history();
+                    self.resolution.index = 0;
                 }
                 trace.surfaces = surfaces;
                 trace.data = data;
@@ -248,7 +279,7 @@ impl Renderer3D {
             iteration: 0,
         });
         if !continuous {
-            self.post.reset_history();
+            self.resolution.index = 0;
         }
         Ok(())
     }
@@ -320,7 +351,14 @@ impl Hybrid {
             }
             Upload::Failed => return Err(invalid("refresh the ray scene after a failed upload")),
         };
-        let mut cfg = [[0.; 4]; 13];
+        // Reuse the otherwise empty channels of the raw sun guide. YZ
+        // hold two exact 8-bit local-light masks. W is a compact fog grid.
+        let mut cfg = [[0.; 4]; 31];
+        cfg[13][0] = header[16][2];
+        cfg[14] = header[5];
+        for i in 0..header[16][2] as usize {
+            cfg[15 + i] = header[35 + 3 * i];
+        }
         cfg[0] = header[12];
         cfg[0][3] = self.offset as f32;
         cfg[1] = [
@@ -493,6 +531,7 @@ fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<
     hybrid.configure(
         &ctx,
         crate::native::scene3d::resolution::Plan::native([8, 8]),
+        ReconstructionMode::Nrd,
     )?;
     let normals = hybrid.prepare(&ctx, true)?.unwrap();
     if std::env::var_os("TILEINK_REQUIRE_NRD").is_some() {
@@ -518,6 +557,7 @@ fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<
     retry.configure(
         &ctx,
         crate::native::scene3d::resolution::Plan::native([8, 8]),
+        ReconstructionMode::Nrd,
     )?;
     let reused = retry.prepare(&ctx, true)?.unwrap();
     assert!(std::rc::Rc::ptr_eq(&normals.state, &reused.state));

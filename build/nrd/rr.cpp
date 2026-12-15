@@ -66,7 +66,7 @@ struct Runtime {
             return NVSDK_NGX_SUCCEED(caps->Get(key, &value)) && value != 0;
         };
         if (rr && supports(NVSDK_NGX_Parameter_SuperSamplingDenoising_Available)) features |= 1;
-        if (sr && supports(NVSDK_NGX_Parameter_SuperSampling_Available)) features |= 2;
+        if (sr && supports(NVSDK_NGX_Parameter_SuperSampling_Available)) features |= 2 | 4; // SR and native-resolution DLAA
         return features != 0;
     }
     void release(NVSDK_NGX_Parameter* p) {
@@ -235,7 +235,7 @@ TK_API void* tileink_rr_create(Runtime* device, uint32_t mask, uint32_t preset,
     uint32_t mode, uint32_t w, uint32_t h) noexcept {
     try {
         std::lock_guard guard(lock);
-        if (mode > 3 || (!mask && !mode) || !(device->features & (mask ? 1 : 2))) return nullptr;
+        if (mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
         return new Context(*device, mask, preset, mode, w, h);
     } catch (...) {return nullptr;}
 }

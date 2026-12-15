@@ -107,9 +107,7 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     uint bytes;
     candidates.GetDimensions(bytes);
     uint capacity=bytes/CANDIDATE;
-    uint planes=uint(asfloat(params.Load(152)));
-    uint index=tid.y*capacity+i;
-    uint view=160+tid.y*144;
+    uint index=i;
     uint base=CANDIDATE*i;
     uint4 low=candidates.Load4(base+STRIDE);
     uint4 high=candidates.Load4(base+STRIDE+16);
@@ -117,27 +115,20 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
         asfloat(candidates.Load4(base+16)),asfloat(candidates.Load4(base+32)),asfloat(candidates.Load4(base+48))));
     float3 a=asfloat(low.xyz),b=asfloat(high.xyz);
     float4 cfg=asfloat(params.Load4(128));
-    bool shadow=params.Load(144)!=0;
-    // Cull against the actual face, then transform to its atlas slot.
-    // The packed projection has a much wider clip region than one page.
-    float4x4 clip=mul(projection(planes!=0?view:(shadow?64:0)),model);
+    float4x4 clip=mul(projection(0),model);
     float4 attr=asfloat(candidates.Load4(base+112));
     bool posed=abs(attr.z)>1.5f;
     uint flags=candidates.Load(base+STRIDE+40);
     bool blend=(flags&1u)!=0;
     bool participate=true;
-    if(shadow||cfg.w==2)participate=flags==0;
+    if(cfg.w==2)participate=flags==0;
     else if(cfg.w==1||cfg.w==3||cfg.w==8)participate=!blend;
     else if(cfg.w==4||cfg.w==5)participate=blend;
     bool keep=high.w!=0&&participate&&(posed||!outside(clip,a,b));
     float2 error=asfloat(candidates.Load2(base+STRIDE+32));
     if(keep&&any(error>0)){
         uint axis=candidates.Load(base+STRIDE+44);
-        // Independent indirect windows can select a different mesh per tile.
-        float tile=asfloat(params.Load(148));
-        float scale=projected_error_scale(clip,a,b,shadow?float2(tile,tile):cfg.xy,axis);
-        if(tile>0)scale=max(scale,projected_error_scale(mul(projection(shadow?0:64),model),
-            a,b,shadow?cfg.xy:float2(tile,tile),axis));
+        float scale=projected_error_scale(clip,a,b,cfg.xy,axis);
         keep=(error.x==0||scale*error.x<=cfg.z)&&(error.y==0||!(scale*error.y<=cfg.z));
     }
 #if HIZ
@@ -152,16 +143,15 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     uint sum=rank_inclusive(lane);
     if(keep){
         uint dst=(index-lane+first+sum-prior-1)*STRIDE;
-        if(planes!=0)clip=mul(projection(view+64),model);
         float4x4 cols=transpose(clip);
         [unroll]for(uint col=0;col<4;col++)visible.Store4(dst+16*col,asuint(cols[col]));
         [unroll]for(uint k=4;k<7;k++)visible.Store4(dst+16*k,candidates.Load4(base+16*k));
         attr.y=cfg.w;
-        if(cfg.w!=6)attr.w=planes!=0?asfloat(params.Load(view+128)):asfloat(params.Load(156));
+        if(cfg.w!=6)attr.w=asfloat(params.Load(156));
         visible.Store4(dst+112,asuint(attr));
     }
     if(high.w!=0&&lane==first){
-        uint args=capacity*max(1u,planes)*STRIDE+index*ARG_BYTES;
+        uint args=capacity*STRIDE+index*ARG_BYTES;
         visible.Store4(args,uint4(high.w,rank_inclusive(last)-prior,0,0));
         visible.Store(args+16,0);
     }

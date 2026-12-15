@@ -41,11 +41,7 @@ pub(in crate::native::scene3d) fn uniforms(
     {
         return Err(invalid("invalid HDR lighting, sample count or projection"));
     }
-    let (shadow, bias) = if let Some(s) = lighting.shadow {
-        (s.projection(light, [w, h])?, s.bias)
-    } else {
-        (Mat4::IDENTITY, -1.)
-    };
+    let (shadow, bias) = (Mat4::IDENTITY, -1.);
     Ok(Uniforms {
         inverse: inverse.to_cols_array_2d(),
         shadow: shadow.to_cols_array_2d(),
@@ -130,18 +126,13 @@ pub(super) fn submit(
     hdr: &NativeTexture,
     output: &NativeTexture,
     params: &Uniforms,
-    post: &mut super::super::aa::Post,
 ) -> Result<NativeSubmission, NativeError> {
     let mut batch = NativeShaderBatch::new(ctx);
     let frame = batch.buffer(bytemuck::bytes_of(params).to_vec())?;
     let base = batch.import_texture(inputs[0])?;
     let surface = batch.import_texture(inputs[1])?;
     let depth = batch.import_texture(inputs[2])?;
-    let shadow = if inputs.len() == 5 {
-        batch.import_texture(inputs[3])?
-    } else {
-        depth
-    };
+    let shadow = depth;
     let sky = batch.import_texture(inputs[inputs.len() - 1])?;
     // The first pass fully overwrites the private float attachment, including
     // uncovered pixels. A regular import would require prior initialization.
@@ -151,19 +142,11 @@ pub(super) fn submit(
             .import_texture_inner(hdr, false)
             .map_err(NativeError::Recording)?,
     );
-    let color = batch.import_texture(post.destination(output))?;
+    let color = batch.import_texture(output)?;
     batch.record(
         pipeline,
         &[frame, base, surface, depth, shadow, sky, hdr, color],
     )?;
-    post.record(
-        &mut batch,
-        color,
-        super::super::aa::Depth::External(depth),
-        output,
-        None,
-    )?;
     let receipt = batch.submit()?;
-    post.accepted(None);
     Ok(receipt)
 }

@@ -20,8 +20,8 @@ pub enum DebugView {
     Roughness,
     Metallic,
     Depth,
-    /// PBR probe irradiance, excluding sky, direct light and surface albedo.
-    Irradiance,
+    /// Indirect lighting and environment, excluding direct light.
+    IndirectLight,
     /// Stable pseudocolor of the winning resident triangle cluster.
     Meshlets,
     /// Distance in refinement levels from the finest streamed geometry.
@@ -106,59 +106,11 @@ impl<'a> Material<'a> {
 
 #[derive(Clone, Copy)]
 pub struct LitInstance<'a> {
-    /// Unique and stable within this viewport across frames. Used for rigid TAA motion.
+    /// Unique and stable within this viewport across frames. Used for rigid reconstruction motion.
     pub motion_id: u64,
     pub mesh: &'a Mesh,
     pub model: Mat4,
     pub material: Material<'a>,
-}
-
-/// Stable orthographic light volume, independent of camera motion.
-///
-/// Bias uses normalized shadow depth for the full volume. PBR cascades scale
-/// it with the split's texel footprint. Outside the volume there is no shadow.
-#[derive(Clone, Copy, Debug)]
-pub struct ShadowMap {
-    pub center: Vec3,
-    pub radius: f32,
-    pub bias: f32,
-}
-
-impl ShadowMap {
-    pub(super) fn projection(self, light: Vec3, size: [u32; 2]) -> Result<Mat4, NativeError> {
-        if !(self.center.is_finite()
-            && self.radius.is_finite()
-            && self.radius > 0.
-            && (0.0..1.0).contains(&self.bias))
-        {
-            return Err(invalid("invalid directional shadow volume"));
-        }
-        let up = if light.y.abs() > 0.99 {
-            Vec3::X
-        } else {
-            Vec3::Y
-        };
-        let right = up.cross(light).normalize() / self.radius;
-        let vertical = light.cross(right);
-        let forward = -light / (2. * self.radius);
-        // Snap the projection to whole shadow texels. Sub-texel camera
-        // translations must not slide the entire sampling grid.
-        let snap = |v: f32, n: u32| {
-            let scale = n as f32 * 0.5;
-            (v * scale).round() / scale
-        };
-        let matrix = Mat4::from_cols(
-            right.extend(snap(-self.center.dot(right), size[0])),
-            vertical.extend(snap(-self.center.dot(vertical), size[1])),
-            forward.extend(0.5 - self.center.dot(forward)),
-            Vec3::ZERO.extend(1.),
-        )
-        .transpose();
-        if !matrix.is_finite() {
-            return Err(invalid("shadow projection overflow"));
-        }
-        Ok(matrix)
-    }
 }
 
 /// The environment is an opaque equirectangular sRGB image. Scale converts
@@ -171,7 +123,6 @@ pub struct Lighting<'a> {
     pub exposure: f32,
     /// Deterministic importance samples per lobe, from 1 through 64.
     pub samples: u32,
-    pub shadow: Option<ShadowMap>,
 }
 impl<'a> Lighting<'a> {
     #[must_use]
@@ -182,7 +133,6 @@ impl<'a> Lighting<'a> {
             irradiance: Vec3::splat(3.),
             exposure: 1.,
             samples: 16,
-            shadow: None,
         }
     }
 }
@@ -193,7 +143,6 @@ const BASE_COLOR: f32 = 2.;
 const NORMAL_MATERIAL: f32 = 3.;
 const DEPTH: f32 = 4.;
 const MAPPED_MATERIAL: f32 = 5.;
-const OBJECT: f32 = 6.;
 
 #[cfg(test)]
 #[test]
@@ -208,7 +157,7 @@ fn changing_material_count_keeps_hdr_storage() -> Result<(), NativeError> {
     };
     let ctx = NativeContext::new(backend, &NativeContextOptions::default())?;
     let mut renderer = Renderer3D::new(&ctx);
-    let old = Plan::new(&renderer, [8, 8], 2, false)?;
+    let old = Plan::new(&renderer, [8, 8], 2)?;
     let hdr = old.hdr.clone();
     renderer.lighting = Some(old);
     let target = ctx.create_texture(8, 8)?;
@@ -234,15 +183,14 @@ pub(super) struct Plan {
     hdr: NativeTexture,
     size: [u32; 2],
     textures: usize,
-    shadows: bool,
 }
 impl Plan {
-    fn layout(textures: usize, shadows: bool) -> (Vec<GraphResource>, Vec<GraphPass>) {
+    fn layout(textures: usize) -> (Vec<GraphResource>, Vec<GraphPass>) {
         use GraphResource::{Imported, Temporary};
         let mut resources = vec![Imported; textures];
         let mut passes = Vec::new();
         let mut attachments = Vec::new();
-        for _ in 0..if shadows { 4 } else { 3 } {
+        for _ in 0..3 {
             let output = resources.len();
             resources.push(Temporary);
             attachments.push(output);
@@ -262,13 +210,8 @@ impl Plan {
         (resources, passes)
     }
 
-    fn new(
-        renderer: &Renderer3D,
-        size: [u32; 2],
-        textures: usize,
-        shadows: bool,
-    ) -> Result<Self, NativeError> {
-        let (resources, passes) = Self::layout(textures, shadows);
+    fn new(renderer: &Renderer3D, size: [u32; 2], textures: usize) -> Result<Self, NativeError> {
+        let (resources, passes) = Self::layout(textures);
         Ok(Self {
             graph: RenderGraph::new(&renderer.context, &resources, passes)?,
             pipeline: shading::pipeline(size).map_err(|e| invalid(&e.to_string()))?,
@@ -280,7 +223,6 @@ impl Plan {
             )?,
             size,
             textures,
-            shadows,
         })
     }
 }
@@ -310,7 +252,6 @@ impl Renderer3D {
             return Ok(Vec::new());
         }
         let (camera, light) = view.matrices(size)?;
-        let camera = self.post.begin(&self.context, size, camera)?;
         let mut uniforms = shading::uniforms(camera, view, light, lighting, size)?;
         uniforms.dimensions[3] = self.debug as u32;
         let mut imports = vec![lighting.environment];
@@ -340,52 +281,20 @@ impl Renderer3D {
             hdr: false,
             samples: 1,
         };
-        let motion = self
-            .post
-            .prepare_motion(instances.iter().map(|i| (i.motion_id, i.model)))?;
-        let record_ids = |renderer: &mut Self,
-                          submissions: &mut Vec<NativeSubmission>|
-         -> Result<(), NativeError> {
-            if let Some(target) = motion {
-                let draws = instances.iter().enumerate().map(|(slot, i)| {
-                    let [r, g, b, _] = (slot as u32 + 1).to_le_bytes();
-                    let [u, v] = i.material.address.map(|a| a as u8);
-                    let mode = OBJECT + f32::from((u + 3 * v) * 8);
-                    (
-                        Instance {
-                            mesh: i.mesh,
-                            model: i.model,
-                            albedo: i.material.albedo,
-                            tint: [
-                                f32::from(r) / 255.,
-                                f32::from(g) / 255.,
-                                f32::from(b) / 255.,
-                                i.material.alpha_cutoff,
-                            ],
-                        },
-                        [mode, 0., 0.],
-                    )
-                });
-                submissions.push(renderer.rasterize(&target, key, camera, draws)?);
-            }
-            Ok(())
-        };
-        let shadows = lighting.shadow.is_some();
         let textures = imports.len();
         let mut plan = match self.lighting.take() {
-            Some(mut p) if (p.size, p.shadows) == (size, shadows) => {
+            Some(mut p) if p.size == size => {
                 if p.textures != textures {
-                    let (resources, passes) = Plan::layout(textures, shadows);
+                    let (resources, passes) = Plan::layout(textures);
                     p.graph.rebind_transient_passes(&resources, passes)?;
                     p.textures = textures;
                 }
                 p
             }
-            _ => Plan::new(self, size, textures, shadows)?,
+            _ => Plan::new(self, size, textures)?,
         };
         imports.push(target);
         let result = super::record_passes(|submissions| {
-            record_ids(self, submissions)?;
             let passes = plan.graph.execute(size, &imports, |pass| {
                 if pass.stage == GraphStage::Compute {
                     return shading::submit(
@@ -395,15 +304,10 @@ impl Renderer3D {
                         &plan.hdr,
                         pass.output,
                         &uniforms,
-                        &mut self.post,
                     );
                 }
-                let mode = [BASE_COLOR, NORMAL_MATERIAL, DEPTH, DEPTH][pass.index];
-                let projection = if pass.index == 3 {
-                    Mat4::from_cols_array_2d(&uniforms.shadow)
-                } else {
-                    camera
-                };
+                let mode = [BASE_COLOR, NORMAL_MATERIAL, DEPTH][pass.index];
+                let projection = camera;
                 let instances = draws.iter().map(|&(i, id, surface)| {
                     let material = i.material;
                     let (id, mode) = match (mode, surface) {

@@ -4,11 +4,16 @@
 use super::*;
 use crate::scene3d::View;
 use crate::scene3d::pbr::{Atlas, Slot};
+mod history;
+mod live;
+mod reconstruction;
+use crate::scene3d::pbr::trace::ReconstructionMode as Mode;
 mod world;
 use crate::{
     ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass,
     ShaderResource, ShaderResourceKind as R, ShaderSources,
 };
+pub(in crate::native::scene3d) use live::Live;
 pub use world::PathWorld;
 
 #[derive(Clone, Copy)]
@@ -109,7 +114,14 @@ fn optics(m: &Material) -> Result<[Word; 3], NativeError> {
     Ok(rows)
 }
 
-fn pipeline([w, h]: [u32; 2], hardware: bool) -> Result<ShaderPipeline, crate::ShaderError> {
+fn pipeline(
+    [w, h]: [u32; 2],
+    hardware: bool,
+    live: bool,
+    mode: Mode,
+) -> Result<ShaderPipeline, crate::ShaderError> {
+    let filtered = mode != Mode::Raw;
+    let rr = matches!(mode, Mode::Dlss(_));
     let src = |input: &str| {
         let code=input
         .replace("/* CONFIG */", "#define INSTANCE_ROWS 23u\n#define OPTICAL_PATH 1\nstruct CameraPath{float4 lo,hi,info,sky,extent,cx,cy,cw,sea,absorption,sun,solar;};")
@@ -122,6 +134,27 @@ fn pipeline([w, h]: [u32; 2], hardware: bool) -> Result<ShaderPipeline, crate::S
             include_str!("../../../../../shaders/path_world.hlsli"),"\n",
             include_str!("../../../../../shaders/path_transport.hlsli")))
         .replace("/* CAMERA */", include_str!("../../../../../shaders/path_camera.hlsli"));
+        let code = if filtered {
+            let code = code
+                .replace("sun,solar;", "sun,solar,px,py,pz,pw,forward,offset;")
+                .replace(
+                    "/* GUIDES */",
+                    include_str!("../../../../../shaders/path_guides.hlsli"),
+                )
+                .replace(
+                    "/* PACK */",
+                    include_str!("../../../../../shaders/ray_pack.hlsli"),
+                );
+            let provider = if rr { "#define PATH_RR 1" } else { "" };
+            format!("#define FILTER_PATH 1\n{provider}\n{code}")
+        } else {
+            code
+        };
+        let code = if live {
+            code.replace("rgba32f", "rgba16f")
+        } else {
+            code
+        };
         if hardware {
             format!("#define INLINE_RAYS 1\n{code}")
         } else {
@@ -130,11 +163,12 @@ fn pipeline([w, h]: [u32; 2], hardware: bool) -> Result<ShaderPipeline, crate::S
     };
     let code = ShaderSources {
         hlsl: Some(src(include_str!("../../../../../shaders/path.hlsl"))),
-        metal: Some(src(include_str!("../../../../../shaders/path.metal"))),
+        metal: (!filtered).then(|| src(include_str!("../../../../../shaders/path.metal"))),
     };
     let tex = R::Texture(F::Rgba32Float);
-    let args = [
-        ("cfg", B::Uniform(192)),
+    let color = if live { F::Rgba16Float } else { F::Rgba32Float };
+    let mut args = vec![
+        ("cfg", B::Uniform(if filtered { 288 } else { 192 })),
         ("objects", B::ReadBuffer),
         (
             "nodes",
@@ -145,13 +179,31 @@ fn pipeline([w, h]: [u32; 2], hardware: bool) -> Result<ShaderPipeline, crate::S
             },
         ),
         ("faces", B::ReadBuffer),
-        ("history", B::Texture),
-        ("results", B::WriteTexture(F::Rgba32Float)),
+        if filtered {
+            ("base_color", B::WriteTexture(color))
+        } else {
+            ("history", B::Texture)
+        },
+        ("results", B::WriteTexture(color)),
         ("attrs", B::ReadBuffer),
         ("atlas", B::Texture),
         ("environment_map", B::Texture),
         ("wave_map", B::Texture),
     ];
+    let normal = if rr { color } else { F::Rgb10a2Unorm };
+    if filtered {
+        args.extend([
+            ("motion", B::WriteTexture(color)),
+            ("guide", B::WriteTexture(normal)),
+            ("view_z", B::WriteTexture(color)),
+            ("diffuse", B::WriteTexture(color)),
+            ("specular", B::WriteTexture(color)),
+        ]);
+        if rr {
+            args.push(("diff_hit", B::WriteTexture(color)));
+        }
+    }
+    let slots = args.len();
     let kernel = ShaderKernel::new(
         code,
         "camera_paths",
@@ -165,26 +217,39 @@ fn pipeline([w, h]: [u32; 2], hardware: bool) -> Result<ShaderPipeline, crate::S
             })
             .collect(),
     )?;
+    let mut images = vec![
+        R::Buffer,
+        R::Buffer,
+        if hardware { R::Acceleration } else { R::Buffer },
+        R::Buffer,
+        R::Texture(color),
+        R::Texture(color),
+        R::Buffer,
+        R::Texture(F::Rgba8Unorm),
+        tex,
+        tex,
+    ];
+    if filtered {
+        images.extend([
+            R::Texture(color),
+            R::Texture(normal),
+            R::Texture(color),
+            R::Texture(color),
+            R::Texture(color),
+        ]);
+        if rr {
+            images.push(R::Texture(color));
+        }
+    }
     ShaderPipeline::new(
-        [
-            R::Buffer,
-            R::Buffer,
-            if hardware { R::Acceleration } else { R::Buffer },
-            R::Buffer,
-            tex,
-            tex,
-            R::Buffer,
-            R::Texture(F::Rgba8Unorm),
-            tex,
-            tex,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, kind)| ShaderResource::External { index, kind })
-        .collect(),
+        images
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| ShaderResource::External { index, kind })
+            .collect(),
         vec![ShaderPass {
             kernel,
-            bindings: (0..10).map(|i| (i as u32, i)).collect(),
+            bindings: (0..slots).map(|i| (i as u32, i)).collect(),
             dispatch: ShaderDispatch::Groups([w.div_ceil(8), h.div_ceil(8), 1]),
         }],
     )
@@ -252,7 +317,8 @@ impl Scene<'_> {
         let map = || ctx.create_texture_format(cfg.size, 1, false, F::Rgba32Float);
         let pair = [map()?, map()?];
         let hardware = cfg.traversal.resolve(ctx)? && !self.0.items.is_empty();
-        let kernel = pipeline(cfg.size, hardware).map_err(|e| invalid(&e.to_string()))?;
+        let kernel =
+            pipeline(cfg.size, hardware, false, Mode::Raw).map_err(|e| invalid(&e.to_string()))?;
         let mut meshes: Vec<_> = self.0.items.iter().map(|s| s.mesh).collect();
         meshes.sort_unstable_by_key(|m| m.1);
         meshes.dedup_by_key(|m| m.1);

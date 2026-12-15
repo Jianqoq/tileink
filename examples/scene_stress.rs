@@ -1,4 +1,4 @@
-//! Deterministic, shadowed PBR workload. Times include all frame submissions.
+//! Deterministic, PBR workload. Times include all frame submissions.
 //! Run with: `--example scene_stress -- [instances] [base|layered|crowd] [poses]`
 #[cfg(tileink_native_runtime)]
 #[path = "scene_stress/crowd.rs"]
@@ -83,12 +83,7 @@ fn main() -> TestResult {
     } else {
         vec![pbr::Material::default()]
     };
-    let mut lighting = Lighting::new(&env);
-    lighting.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 4.5,
-        bias: 0.001,
-    });
+    let lighting = Lighting::new(&env);
     let size = [1280, 720];
     let dst = ctx.create_texture(size[0], size[1])?;
     let mut renderer = Renderer3D::new(&ctx);

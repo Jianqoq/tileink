@@ -38,7 +38,7 @@ fn environment_replacement_preserves_the_scene_and_hdr_response() -> Result<(), 
     let lit = render(&mut studio)?;
     assert_ne!(lit, reference);
     studio.settings.environment = 0.5;
-    let snapshot = studio.prepare_bake();
+    let snapshot = studio.prepare_export();
     studio.settings.environment = 0.;
     let frozen = snapshot.trace_on(&ctx, [49, 31], 2, 3)?;
     assert!((frozen[0][0] - 2.).abs() < 1e-5 && frozen[0][2] < 0.2);
@@ -47,12 +47,9 @@ fn environment_replacement_preserves_the_scene_and_hdr_response() -> Result<(), 
     assert_eq!(render(&mut reopened)?, lit);
     studio.environment_map = Some(Rc::new(open_exr));
     assert_eq!(render(&mut studio)?, lit);
-    studio.settings.cascades = true;
-    let cascaded = render(&mut studio)?;
-    assert_ne!(lit, cascaded);
     studio.settings.fill = 2.;
     let filled = render(&mut studio)?;
-    assert_ne!(filled, cascaded);
+    assert_ne!(filled, lit);
     assert_eq!(before, studio.model.name);
     if std::env::var_os("TILEINK_SAVE_LIGHTING").is_some() {
         let backend = if cfg!(feature = "dx12") {
@@ -62,12 +59,7 @@ fn environment_replacement_preserves_the_scene_and_hdr_response() -> Result<(), 
         } else {
             "metal"
         };
-        for (name, pixels) in [
-            ("studio", reference),
-            ("hdr", lit),
-            ("cascades", cascaded),
-            ("fill", filled),
-        ] {
+        for (name, pixels) in [("studio", reference), ("hdr", lit), ("fill", filled)] {
             image::save_buffer(
                 root.join(format!("lighting-{backend}-{name}.png")),
                 bytemuck::cast_slice(&pixels),
@@ -87,9 +79,9 @@ fn offline_camera_freezes_the_scene_and_tracks_light_changes() -> Result<(), Box
     let mut studio = Studio::default();
     studio.settings.environment = 0.;
     studio.settings.intensity = 5.;
-    let lit = studio.prepare_bake();
+    let lit = studio.prepare_export();
     studio.settings.intensity = 0.;
-    let dark = studio.prepare_bake();
+    let dark = studio.prepare_export();
     let size = [87, 61];
     assert!(lit.trace_on(&ctx, size, 0, 4).is_err());
     let frame = lit.trace_on(&ctx, size, 4, 3)?;
@@ -115,6 +107,8 @@ fn hybrid_direct_reflections_and_indirect_are_independent_and_reversible()
         s.finish_frame()?;
         Ok(frame.readback()?.readback()?.pixels)
     };
+    // Each effect must be compared to the same unshadowed reference.
+    studio.settings.ray_shadows = false;
     let original = render(&mut studio)?;
     for mode in 0..3 {
         studio.settings.ray_shadows = mode == 0;
@@ -138,93 +132,24 @@ fn hybrid_direct_reflections_and_indirect_are_independent_and_reversible()
 }
 
 #[test]
-fn dynamic_indirect_responds_to_relighting_and_turns_off_cleanly() -> Result<(), Box<dyn Error>> {
+fn real_time_camera_paths_can_return_to_hybrid() -> Result<(), Box<dyn Error>> {
     let ctx = graphics::context()?;
     let mut studio = Studio::default();
     studio.settings.filter = tileink_runtime::studio::Filter::Off;
-    let render = |s: &mut Studio, count: usize| -> Result<_, Box<dyn Error>> {
-        let mut pixels = Vec::new();
-        for index in 0..count {
-            let frame = s.render(&ctx, [192, 144])?;
-            s.finish_frame()?;
-            if index + 1 == count {
-                pixels = frame.readback()?.readback()?.pixels;
-            }
-        }
-        Ok(pixels)
+    studio.settings.ray_shadows = false;
+    let mut frame = |mode| -> Result<_, Box<dyn Error>> {
+        studio.settings.lighting = mode;
+        let t = studio.render(&ctx, [192, 144])?;
+        studio.finish_frame()?;
+        Ok(t.readback()?.readback()?.pixels)
     };
-    let base = render(&mut studio, 1)?;
-    studio.settings.dynamic_gi = true;
-    let indirect = render(&mut studio, 32)?;
-    assert_ne!(indirect, base);
-    assert_eq!(indirect, render(&mut studio, 1)?);
-    studio.settings.debug = tileink::scene3d::DebugView::Irradiance;
-    let probes = render(&mut studio, 1)?;
-    assert!(probes != indirect);
-    studio.settings.environment = 0.;
-    assert!(
-        render(&mut studio, 1)? == probes,
-        "probe inspection must exclude sky lighting"
-    );
-    studio.settings.environment = Studio::default().settings.environment;
-    studio.settings.debug = tileink::scene3d::DebugView::Lit;
-    studio.settings.intensity = 0.;
-    let dark = render(&mut studio, 32)?;
-    assert_ne!(indirect, dark);
-    studio.settings.dynamic_gi = false;
-    assert_ne!(dark, render(&mut studio, 1)?);
-    studio.settings.intensity = Studio::default().settings.intensity;
-    assert_eq!(base, render(&mut studio, 1)?);
+    use tileink_runtime::studio::LightingMode::*;
+    let before = frame(Hybrid)?;
+    assert!(before != frame(Path)?);
+    assert!(before == frame(Hybrid)?);
     ctx.check_validation()?;
     Ok(())
 }
-
-#[test]
-fn baked_lighting_rejects_stale_jobs_and_survives_play_and_reopen() -> Result<(), Box<dyn Error>> {
-    let ctx = graphics::context()?;
-    let mut s = Studio::default();
-    let render = |s: &mut Studio| -> Result<_, Box<dyn Error>> {
-        let frame = s.render(&ctx, [279, 221])?;
-        s.finish_frame()?;
-        Ok(frame.readback()?.readback()?.pixels)
-    };
-    assert!(s.prepare_bake().integrate(0).is_err());
-    let old = s.prepare_bake().integrate(2)?;
-    s.edit(None, |s| s.settings.direction += 0.4);
-    assert!(s.commit_bake(old).is_err());
-    assert!(s.baked().is_none());
-    let before = render(&mut s)?;
-    let job = s.prepare_bake();
-    let field = std::thread::spawn(move || job.integrate(3))
-        .join()
-        .unwrap()?;
-    s.commit_bake(field)?;
-    let after = render(&mut s)?;
-    assert_ne!(before, after);
-    assert!(s.undo());
-    assert_eq!(before, render(&mut s)?);
-    assert!(s.redo());
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("illumination.tkscene");
-    s.save_scene(&path)?;
-    let mut opened = tileink_runtime::editor::Loaded::open(&path)?.activate();
-    let app = opened.game_app();
-    assert_eq!(
-        app.world()
-            .resource::<tileink_runtime::bevy_tileink::RenderFrame>()
-            .baked
-            .as_ref()
-            .unwrap()
-            .side,
-        3
-    );
-    assert_eq!(render(&mut opened)?, after);
-    opened.clear_bake();
-    assert_eq!(render(&mut opened)?, before);
-    ctx.check_validation()?;
-    Ok(())
-}
-
 #[test]
 fn graph_preview_survives_history_and_serialization_and_rejects_cycles()
 -> Result<(), Box<dyn Error>> {
@@ -249,7 +174,7 @@ fn graph_preview_survives_history_and_serialization_and_rejects_cycles()
     studio.reset_history();
     assert!(
         edited == render(&mut studio)?,
-        "new material inherited the previous TAA history"
+        "new material inherited the previous reconstruction history"
     );
     assert!(studio.undo());
     assert_eq!(render(&mut studio)?, baseline);
@@ -286,11 +211,11 @@ fn temporal_supersampling_resolves_after_history_and_releases_it_on_switch()
     let mut s = Studio::default();
     let game = s.game_view.filter;
     for (filter, size) in [
-        (Filter::TaaSsaa2, [151, 97]),
-        (Filter::TaaSsaa2, [151, 97]),
-        (Filter::TaaSsaa2, [171, 121]),
+        (Filter::Ssaa2, [151, 97]),
+        (Filter::Ssaa2, [151, 97]),
         (Filter::Ssaa2, [171, 121]),
-        (Filter::Taa, [171, 121]),
+        (Filter::Ssaa2, [171, 121]),
+        (Filter::Fsr, [171, 121]),
     ] {
         s.settings.filter = filter;
         let image = s.render(&ctx, size)?;
@@ -299,13 +224,16 @@ fn temporal_supersampling_resolves_after_history_and_releases_it_on_switch()
         assert_eq!(s.game_view.filter, game);
         let frame = s.profile(false).unwrap();
         let passes = frame.passes.iter().map(|p| p.label).collect::<Vec<_>>();
-        assert_eq!(passes.contains(&"Anti-aliasing"), filter.temporal());
+        assert_eq!(
+            passes.contains(&"FSR"),
+            filter == Filter::Fsr && ctx.supports_fsr()
+        );
         assert_eq!(
             passes.last() == Some(&"Spatial resolve"),
-            filter != Filter::Taa
+            filter != Filter::Fsr
         );
-        if filter == Filter::TaaSsaa2 {
-            assert!(passes.ends_with(&["Anti-aliasing", "Spatial resolve"]));
+        if filter == Filter::Ssaa2 {
+            assert!(passes.ends_with(&["Spatial resolve"]));
         }
     }
     ctx.check_validation()?;
@@ -317,7 +245,7 @@ fn profile_pairs_real_passes_with_retired_view_and_ignores_uploads() -> Result<(
     let ctx = graphics::context()?;
     let mut s = Studio::default();
     s.settings.effects.bloom = 0.5;
-    s.settings.filter = tileink_runtime::studio::Filter::Taa;
+    s.settings.filter = tileink_runtime::studio::Filter::Fsr;
     assert!(s.profile(false).is_none());
     for size in [[231, 169], [131, 87]] {
         let _image = s.render(&ctx, size)?;
@@ -338,7 +266,10 @@ fn profile_pairs_real_passes_with_retired_view_and_ignores_uploads() -> Result<(
                 .iter()
                 .any(|p| p.label == "Post effects" && p.draws == 0)
         );
-        assert_eq!(f.passes.last().unwrap().label, "Anti-aliasing");
+        assert_eq!(
+            f.passes.iter().any(|p| p.label == "FSR"),
+            ctx.supports_fsr()
+        );
         assert!(s.profile(true).is_none());
     }
     ctx.check_validation()?;

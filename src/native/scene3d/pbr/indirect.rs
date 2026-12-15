@@ -62,7 +62,6 @@ pub(super) struct Plan<'a> {
     changes: Vec<Range<usize>>,
     tolerance: f32,
     hierarchical_z: bool,
-    shadows: bool,
     pub(super) mixed: bool,
 }
 impl Cache {
@@ -210,7 +209,6 @@ impl Cache {
             changes,
             tolerance: scene.max_error_pixels,
             hierarchical_z: stats.hierarchical_z,
-            shadows: stats.shadows,
             mixed,
         })
     }
@@ -267,11 +265,7 @@ impl Plan<'_> {
         };
         let input = batch.import_buffer(device, &patches)?;
         self.cache.accepted.set(Some(batch.acceptance()));
-        let atlas = f.cascades.as_ref().filter(|_| stage == Stage::Shadow);
-        // Compact complete windows. args_offset and the culling kernel
-        // must agree on the number of active planes even when the last
-        // physical tile is cached. Pass its physical ID separately.
-        let planes = atlas.map_or(1, |a| a.redraw.iter().filter(|b| **b).count());
+        let planes = 1;
         let capacity = self.cache.prior.len();
         // Plane-major output keeps each constant window aligned. A segment
         // never crosses a window or aliases another projection's arguments.
@@ -283,16 +277,10 @@ impl Plan<'_> {
             let base = (plane * capacity) as u32;
             for s in &self.segments {
                 if plane == 0 && !direct.as_slice().is_empty() {
-                    // Only the colour/depth projections need strict ordering.
-                    // Shadow pages are already sorted by binding.
-                    if stage == Stage::Shadow {
-                        pass.draws.extend(direct.by_ref());
-                    } else {
-                        while cuts.next_if(|(slot, _)| *slot < s.source).is_some() {}
-                        let end = cuts.peek().map_or(total, |(_, i)| *i);
-                        let begin = total - direct.len();
-                        pass.draws.extend(direct.by_ref().take(end - begin));
-                    }
+                    while cuts.next_if(|(slot, _)| *slot < s.source).is_some() {}
+                    let end = cuts.peek().map_or(total, |(_, i)| *i);
+                    let begin = total - direct.len();
+                    pass.draws.extend(direct.by_ref().take(end - begin));
                 }
                 let d = &f.draws[s.source];
                 let stream = d.stream.map(|t| batch.import_texture(t)).transpose()?;
@@ -318,28 +306,9 @@ impl Plan<'_> {
         let [w, h] = f.targets.size;
         let mode = stage.mode();
         let mut uniforms = f.camera.to_cols_array_2d().to_vec();
-        uniforms.extend(f.shadow.to_cols_array_2d());
+        uniforms.extend([[0.; 4]; 4]);
         uniforms.push([w as f32, h as f32, self.tolerance, mode]);
-        uniforms.push([
-            f32::from(u8::from(stage == Stage::Shadow)),
-            if self.shadows {
-                f.shadow_tile as f32
-            } else {
-                0.
-            },
-            if atlas.is_some() { planes as f32 } else { 0. },
-            stage.auxiliary(self.hierarchical_z),
-        ]);
-        if let Some(map) = atlas {
-            for (index, (clip, packed)) in map.clip.iter().zip(&map.atlas).enumerate() {
-                if !map.redraw[index] {
-                    continue;
-                }
-                uniforms.extend(clip.to_cols_array_2d());
-                uniforms.extend(packed.to_cols_array_2d());
-                uniforms.push([(index + 1) as f32, 0., 0., 0.]);
-            }
-        }
+        uniforms.push([0., 0., 0., stage.auxiliary(self.hierarchical_z)]);
         let config = batch.buffer(bytemuck::cast_slice(&uniforms).to_vec())?;
         let hierarchy = self.hierarchical_z && matches!(stage, Stage::Color | Stage::Opaque);
         let mut ids = vec![input, output, config];

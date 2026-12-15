@@ -13,6 +13,8 @@ pub struct GameView {
     pub camera: Option<Orbit>,
     pub scale: f32,
     pub filter: Filter,
+    #[serde(default, with = "bevy_tileink::settings::SavedResolution")]
+    pub upscale: bevy_tileink::SuperResolution,
     #[serde(default)]
     pub sampling: bevy_tileink::settings::Sampling,
     #[serde(default, with = "bevy_tileink::settings::SavedEffects")]
@@ -25,6 +27,7 @@ impl Default for GameView {
             camera: None,
             scale: s.scale,
             filter: s.filter,
+            upscale: s.upscale,
             sampling: s.sampling,
             effects: s.effects,
         }
@@ -88,6 +91,7 @@ impl Studio {
     pub fn game_settings(&self) -> Settings {
         Settings {
             filter: self.game_view.filter,
+            upscale: self.game_view.upscale,
             sampling: self.game_view.sampling,
             effects: self.game_view.effects,
             scale: self.game_view.scale,
@@ -136,7 +140,7 @@ impl Studio {
     }
 }
 // A thumbnail is an independent retained viewport. It shares immutable
-// geometry and the compressed atlas, never the editor's target or TAA history.
+// geometry and the compressed atlas, never the editor's target or reconstruction history.
 impl Studio {
     pub fn thumbnail(
         &mut self,
@@ -185,8 +189,7 @@ impl Studio {
         let bounds = gpu.bounds(&frame).unwrap_or(self.bounds);
         let settings = Settings {
             filter: Filter::Off,
-            shadows: false,
-            cascades: false,
+            ray_shadows: false,
             contact: 0.,
             ..Default::default()
         };

@@ -452,7 +452,7 @@
     "milk",
     "iris",
     "canvas",
-    "Grass · sand · granite"
+    "Grass 路 sand 路 granite"
   ],
   "scene": {
     "nodes": [
@@ -2653,25 +2653,16 @@
     ],
     "selected": 0,
     "settings": {
-      "filter": "Fxaa",
+      "filter": "Fsr",
       "exposure": 1.0,
       "environment": 1.5,
       "direction": -0.85,
       "sky": true,
       "elevation": 0.62,
       "intensity": 5.5,
-      "shadow_quality": {
-        "resolution": 2048,
-        "atlas_limit": 4096,
-        "transition": 0.13,
-        "angular_radius": 0.014,
-        "contact_length": 0.12
-      },
-      "shadows": true,
-      "cascades": true,
-      "local_shadows": false,
-      "baked_diffuse": 1.0,
-      "probe_reflections": 1.0,
+      "lighting": "Hybrid",
+      "sun_radius": 0.014,
+      "ray_shadows": true,
       "fill": 0.0,
       "scale": 1.0,
       "lod": 1.0,
@@ -2699,7 +2690,7 @@
         "distance": 7.9
       },
       "scale": 1.0,
-      "filter": "Fxaa",
+      "filter": "Fsr",
       "effects": {
         "gtao": 0.45,
         "reflections": 0.0,

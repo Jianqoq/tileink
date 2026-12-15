@@ -5,8 +5,6 @@
 //! optionally saves it with the model for interactive Game view inspection.
 //! TILEINK_STEP advances the ocean by a fixed number of seconds per frame.
 //! TILEINK_ORBIT_STEP rotates the camera in radians per frame for motion tests.
-//! TILEINK_BAKE selects a 2–8 probe grid for a four-bounce GPU bake before
-//! saving the scene. The saved scene no longer needs a live probe update.
 //! TILEINK_PATH_SAMPLES selects offline camera paths. TILEINK_PATH_DEPTH
 //! controls the surface budget. Use .exr to retain linear radiance.
 use std::{env, error::Error, path::PathBuf};
@@ -51,7 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             studio.camera.pitch = pitch;
             studio.camera.distance = distance;
             studio.settings.direction = azimuth;
-            studio.settings.cascades = true;
+            studio.settings.ray_shadows = true;
         }
         [] => {}
         _ => return Err("expected seven camera and light parameters".into()),
@@ -62,7 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let bounces = env::var("TILEINK_PATH_DEPTH").map_or(Ok(6), |s| s.parse::<u32>())?;
         let start = std::time::Instant::now();
         let image = studio
-            .prepare_bake()
+            .prepare_export()
             .trace_on(&ctx, [width, height], samples, bounces)?;
         ctx.check_validation()?;
         tileink_viewer::offline::save(&png, [width, height], &image, studio.settings.exposure)?;
@@ -73,17 +71,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             start.elapsed()
         );
         return Ok(());
-    }
-    if let Ok(value) = env::var("TILEINK_BAKE") {
-        let side = value.parse::<u32>()?;
-        let start = std::time::Instant::now();
-        studio.settings.dynamic_gi = false;
-        let capture = studio.prepare_bake().integrate_on(&ctx, side, 4)?;
-        studio.commit_bake(capture)?;
-        println!(
-            "GPU bake, {side} probes per axis including preparation and readback · {:?}",
-            start.elapsed()
-        );
     }
     if let Some(scene) = env::var_os("TILEINK_SCENE") {
         studio.game_view.camera = Some(studio.camera);
@@ -102,13 +89,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         studio.camera.yaw = yaw + i as f32 * orbit;
         let frame = studio.render(&ctx, [width, height])?;
         let (ms, bytes) = studio.finish_frame()?;
-        if let Some(profile) = studio.profile(false) {
-            for pass in &profile.passes {
-                if pass.label == "GPU irradiance probes" {
-                    println!("Probe sweep {} · {:?}", i + 1, pass.gpu);
-                }
-            }
-        }
         if i >= 8
             && let Some(t) = ms
         {

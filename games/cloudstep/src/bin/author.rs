@@ -60,7 +60,6 @@ fn main() -> anyhow::Result<()> {
     s.settings.contact = 0.006;
     s.settings.environment = 1.05;
     s.settings.intensity = 5.6;
-    s.settings.cascades = true;
     s.settings.direction = -0.85;
     s.save_scene(&file)
 }

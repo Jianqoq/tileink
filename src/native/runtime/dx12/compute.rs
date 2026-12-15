@@ -169,7 +169,7 @@ impl Frame {
                         let handles = pass.images.map(|id| {
                             let i = id.index();
                             let tex = gpu.get(i);
-                            let state = if pass.session.uses_ngx() && id != pass.images[8] {
+                            let state = if pass.session.single_output() && id != pass.images[8] {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                             } else {
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS
@@ -183,6 +183,7 @@ impl Frame {
                             tex.as_raw() as u64
                         });
                         pass.record(frame.list.as_raw() as usize, &handles)?;
+                        tables.invalidate_binding();
                         continue;
                     }
                     crate::native::runtime::compute::Command::CopyTexture(copy) => {

@@ -2,6 +2,7 @@
 //! this private scratch file. Its offsets are built from the mesh itself.
 //! Every outstanding read owns the file until it completes.
 use super::{Attributes, Mesh, NativeContext, Result, Vertex, invalid};
+use rayon::prelude::*;
 use std::{
     borrow::Cow,
     fs::File,
@@ -155,11 +156,10 @@ pub(super) fn queue(jobs: Vec<(usize, Slice, usize)>) -> Pending {
     let (tx, rx) = std::sync::mpsc::channel();
     rayon::spawn_fifo(move || {
         let result = jobs
-            .into_iter()
+            .into_par_iter()
             .map(|(id, slice, count)| {
                 let data = slice.read().map_err(|e| e.to_string())?;
-                let texels = meshopt::decode_vertex_buffer::<[f32; 4]>(&data, count)
-                    .map_err(|e| e.to_string())?;
+                let texels = super::codec::unpack(&data, count).map_err(|e| e.to_string())?;
                 Ok((id, texels))
             })
             .collect();

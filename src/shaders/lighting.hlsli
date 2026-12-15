@@ -57,30 +57,6 @@ float3 environment(SAMPLE_IMAGE sky, float3 d) {
     return BLEND(BLEND(a,b,f.x),BLEND(c,e,f.x),f.y);
 }
 
-float visibility_region(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl, int2 origin, float footprint) {
-    float bias = frame.direction_bias.w;
-    if (bias<0.0f) return 1.0f;
-    float3 q=TRANSFORM(frame.shadow,float4(world,1)).xyz;
-    if (any(abs(q.xy)>1.0f) || q.z<0.0f || q.z>1.0f) return 1.0f;
-    int2 size=int2(frame.extent.xy);
-    int2 center=int2((q.xy*float2(0.5f,-0.5f)+0.5f)*float2(size));
-    float receiver=q.z-bias*footprint;
-    // Bound the receiver-plane depth change across the 3x3 PCF footprint.
-    receiver -= footprint * 1.5f * sqrt(saturate(1.0f-nl*nl)) / (max(nl,0.1f)*float(min(size.x,size.y)));
-    float lit=0.0f;
-    for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
-        int2 p=center+int2(x,y);
-        if (any(p<0) || any(p>=size)) { lit+=1.0f; continue; }
-        float4 sample_z=READ(depth,origin+p);
-        if (sample_z.a==0.0f || receiver<=unpack_depth(sample_z)) lit+=1.0f;
-    }
-    return lit/9.0f;
-}
-
-float visibility(SAMPLE_IMAGE depth, LightingParams frame, float3 world, float nl) {
-    return visibility_region(depth,frame,world,nl,int2(0,0),1.0f);
-}
-
 float3 fresnel(float3 f0,float vh) {
     float x=1.0f-saturate(vh);
     return f0+(1.0f-f0)*(x*x*x*x*x);
@@ -156,7 +132,7 @@ float4 shade(uint2 p,LightingParams frame,SAMPLE_IMAGE albedo,SAMPLE_IMAGE mater
     float3 radiance_sum=float3(0,0,0);
     if (nl>0) {
         radiance_sum=direct_light(base,f0,n,v,l,nv,nl,a2)*frame.intensity.xyz
-            *visibility(shadow_map,frame,world,nl);
+            ;
     }
     if (frame.intensity.w>0) {
         radiance_sum+=frame.intensity.w*indirect_light(sky,base,f0,n,v,nv,a2,frame.extent.z);

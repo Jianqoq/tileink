@@ -10,7 +10,7 @@ The importer expands Draco and EXT or KHR Meshopt streams before ordinary glTF a
 
 The renderer packs each supported format into a sampled GPU page, with mips addressed in block units. Hardware decodes the selected blocks. Slot-specific transfer, wrapping, anisotropy and trilinear filtering stay shared. Incomplete block chains clamp to the last supplied mip. RGBA chains generate missing tails. The current pipeline supports seven distinct block formats per atlas within the device's image extent. Additional or unsupported formats use RGBA8, which clamps negative and HDR values. A GPU supporting BC6H preserves its range on the direct path. The editor and game use the same upload plan. The [Vulkan feature rules](https://docs.vulkan.org/spec/latest/chapters/features.html) allow a per-format image query for devices created by a host.
 
-The backend can generate up to three simplified levels from the original static mesh. A zero error budget keeps full detail. Posed geometry keeps the original topology. On DX12 and Vulkan, shadowed PBR scenes with at least 1,024 candidate draws and a padded instance stream within the device dispatch and storage limits can compact instance lists and generate indexed draw arguments on the GPU. Mesh binding and LOD selection stay on the CPU. Small scenes, individual shadow atlas splits and Metal use direct draws. See the [original measurements](../docs/native/audits/studio-game.md) and [resource review](../docs/native/audits/studio-resources.md).
+The backend can generate up to three simplified levels from the original static mesh. A zero error budget keeps full detail. Posed geometry keeps the original topology. On DX12 and Vulkan, PBR scenes with at least 1,024 candidate draws and a padded instance stream within the device dispatch and storage limits can compact instance lists and generate indexed draw arguments on the GPU. Mesh binding and LOD selection stay on the CPU. Small scenes and Metal use direct draws. See the [original measurements](../docs/native/audits/studio-game.md) and [resource review](../docs/native/audits/studio-resources.md).
 
 ## Standalone application
 
@@ -34,7 +34,7 @@ For embedding, install only `TileinkPlugin` and use `GameRenderer` with `GameInp
 
 See the [native component tests](tests/native.rs) for a minimal setup. Spawn `Mesh3d` with a Bevy mesh handle, `Transform` and optionally `Surface3d` with a handle to a Tileink `SurfaceMaterial`. Store linear material factors and texture references in `surface` and the corresponding RGBA images in `images`. The renderer also extracts hierarchical visibility, point, spot and directional lights. The active perspective `Camera3d` with the highest order takes precedence over an authored `Lens`. Orthographic projection is outside this path.
 
-The game supplies joint transforms, `SkinnedMesh` and morph weights. The adapter extracts mesh-local joint matrices and weights. Tileink computes morph deltas, then skinning on the GPU. Shadow and surface passes consume the same stream. Each view retains its own previous pose for TAA. The glTF loader supports four joint influences per vertex and up to 256 morph targets.
+The game supplies joint transforms, `SkinnedMesh` and morph weights. The adapter extracts mesh-local joint matrices and weights. Tileink computes morph deltas, then skinning on the GPU. Each view retains its own previous pose for motion vectors. The glTF loader supports four joint influences per vertex and up to 256 morph targets.
 
 ## Game UI
 

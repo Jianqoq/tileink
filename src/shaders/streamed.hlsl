@@ -22,26 +22,21 @@ float4x4 camera(uint offset){
     return transpose(float4x4(asfloat(config.Load4(offset+0)),asfloat(config.Load4(offset+16)),
         asfloat(config.Load4(offset+32)),asfloat(config.Load4(offset+48))));
 }
-[numthreads(64,1,1)]
-void traverse(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
-    uint instance=144*gid.z;
-    uint cut_base=gid.z*config.Load(instance+100);
-    uint tid=(gid.y*65535+gid.x)*64+lane;
-    uint2 level=phase.Load2(0);
-    if(tid>=level.y)return;
-    uint id=tid+level.x;
+groupshared uint selected[256];
+uint select_page(uint instance,uint cut_base,uint id,bool localCut){
     uint offset=id*48;
     // Descendants cannot refine an inactive parent. Avoid the matrix,
     // projection bounds and page-table reads for a rejected subtree.
+    // The atlas is 1024 texels wide. Use the spare low address bits
+    // for an inclusive refinement weight in [0,256].
+    uint coverage=256u;
     uint count=graph.Load(offset+32);
     if(count!=0){
         uint first=graph.Load(offset+28);
         for(uint j=0;j<count;j++){
             uint parent=graph.Load((first+j)*4);
-            if(cuts.Load((cut_base+parent)*4)==0){
-                cuts.Store((cut_base+id)*4,0u);
-                return;
-            }
+            coverage=min(coverage,(localCut?selected[parent]:cuts.Load((cut_base+parent)*4))&1023u);
+            if(coverage==0u)return 0u;
         }
     }
     uint4 lo=graph.Load4(offset),hi=graph.Load4(offset+16);
@@ -54,13 +49,53 @@ void traverse(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
         extent+=2.0f;
     }
     float scale=projected_scale(m,asfloat(lo.xyz),asfloat(hi.xyz),extent);
-    bool wanted=scale>0 && (count==0 || scale*asfloat(lo.w)>asfloat(view.z));
+    // Start the transition below the requested tolerance. All parents
+    // must admit the same pixel before their shared child can replace it.
+    if(count!=0){
+        float tolerance=asfloat(view.z);
+        float blend=smoothstep(0.82f*tolerance,tolerance,scale*asfloat(lo.w));
+        coverage=min(coverage,uint(round(blend*256.0f)));
+    }
+    bool wanted=scale>0 && coverage!=0u;
     uint start=config.Load(instance+80);
     if(wanted && start!=0xffffffffu){
         uint bit=start+id;
         requests.InterlockedOr((bit>>5)*4,1u<<(bit&31));
     }
-    cuts.Store((cut_base+id)*4,uint(wanted && pages.Load(id*4)!=0xffffffffu));
+    // The cut doubles as the GPU raster command: zero skips the page,
+    // nonzero encodes the physical page address and its coverage.
+    uint address=pages.Load(id*4);
+    return wanted && address!=0xffffffffu ? (address|coverage) : 0u;
+}
+
+// For a bounded graph the entire dependency frontier fits in group
+// memory. All lanes join the barrier, even on a partial level.
+[numthreads(64,1,1)]
+void traverse_local(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
+    uint instance=144*gid.z;
+    uint count=config.Load(instance+100);
+    uint cut_base=gid.z*count;
+    for(uint start=0,end=count;end!=0;start+=8){
+        uint2 level=phase.Load2(start);
+        for(uint j=lane;j<level.y;j+=64){
+            uint id=level.x+j;
+            selected[id]=select_page(instance,cut_base,id,true);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        end=level.x;
+    }
+    for(uint node=lane;node<count;node+=64)
+        cuts.Store((cut_base+node)*4,selected[node]);
+}
+[numthreads(64,1,1)]
+void traverse(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
+    uint instance=144*gid.z;
+    uint cut_base=gid.z*config.Load(instance+100);
+    uint tid=(gid.y*65535+gid.x)*64+lane;
+    uint2 level=phase.Load2(0);
+    if(tid>=level.y)return;
+    uint id=tid+level.x;
+    cuts.Store((cut_base+id)*4,select_page(instance,cut_base,id,false));
 }
 
 [numthreads(8,8,1)]
@@ -90,7 +125,7 @@ float2 screen(float4 p,float2 size){return (p.xy/p.w*float2(0.5f,-0.5f)+0.5f)*si
 // generating new primitive IDs or a second vertex stream.
 groupshared uint largeCount;
 groupshared uint largeIds[128];
-void triangle_at(uint addr,uint lane,bool wide,uint instance){
+void triangle_at(uint addr,uint lane,bool wide,uint instance,uint2 interval){
     uint3 tri=addr+uint3(geometry.Load(int3(page_xy(addr),0)).xyz);
     float4x4 m=camera(instance);
     float4 a=vertex_at(tri.x,m),b=vertex_at(tri.y,m),c=vertex_at(tri.z,m);
@@ -140,6 +175,12 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
     for(uint t=wide?lane:0;t<area;t+=wide?64:1){
         uint2 pixel=uint2(lo);
         if(t!=0)pixel+=uint2(t%extent.x,t/extent.x);
+        if(interval.x!=0u || interval.y!=256u){
+            // A shared screen-space threshold partitions coarse and fine
+            // coverage identically for every span and both visibility passes.
+            uint rank=((pixel.x*73u+pixel.y*151u)^(pixel.x*pixel.y*2u))&255u;
+            if(rank<interval.x || rank>=interval.y)continue;
+        }
         float3 q=edge_values(e,float2(pixel)+0.5f,size)*orientation;
         float3 test=q;
         if(projected){
@@ -164,14 +205,17 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
 void raster_cluster(uint id,uint instance,uint lane){
     uint cut_base=(instance/144)*config.Load(instance+100);
     uint4 c=clusters.Load4(id*16);
-    if(cuts.Load((cut_base+c.x)*4)==0)return;
-    if(c.y!=0xffffffffu){if(cuts.Load((cut_base+c.y)*4)!=0)return;}
-    uint first=pages.Load(c.x*4)+c.z;
+    uint command=cuts.Load((cut_base+c.x)*4);
+    if(command==0u)return;
+    uint2 interval=uint2(0u,command&1023u);
+    if(c.y!=0xffffffffu)interval.x=cuts.Load((cut_base+c.y)*4)&1023u;
+    if(interval.x>=interval.y)return;
+    uint first=(command&~1023u)+c.z;
     if(lane==0)largeCount=0;
     GroupMemoryBarrierWithGroupSync();
-    for(uint j=lane;j<c.w;j+=64)triangle_at(first+j,lane,false,instance);
+    for(uint j=lane;j<c.w;j+=64)triangle_at(first+j,lane,false,instance,interval);
     GroupMemoryBarrierWithGroupSync();
-    for(uint k=0;k<largeCount;k++)triangle_at(largeIds[k],lane,true,instance);
+    for(uint k=0;k<largeCount;k++)triangle_at(largeIds[k],lane,true,instance,interval);
 }
 
 [numthreads(64,1,1)]

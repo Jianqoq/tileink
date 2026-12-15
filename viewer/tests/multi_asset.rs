@@ -44,7 +44,7 @@ fn live_device_import_undo_redo_and_reflected_light()
     studio.reset_history();
     assert!(
         ambient == pixels(&mut studio)?,
-        "discrete placement inherited the previous TAA jitter and coverage"
+        "discrete placement inherited the previous subpixel jitter and coverage"
     );
     studio.add_component(PointEmitter::type_path())?;
     assert_ne!(ambient, pixels(&mut studio)?);

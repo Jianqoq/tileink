@@ -53,12 +53,7 @@ fn gpu_visibility_compacts_across_uniform_windows_without_losing_late_instances(
         &[pbr::Attributes::default(); 3],
     )?;
     let shapes = [LodChain::new(&mesh), LodChain::new(&other)];
-    let mut lighting = Lighting::new(&env);
-    lighting.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 12.,
-        bias: 0.001,
-    });
+    let lighting = Lighting::new(&env);
     let dst = ctx.create_texture(129, 97)?;
     let mut renderer = Renderer3D::new(&ctx);
     let mut render = |many: bool| -> TestResult<_> {
@@ -268,7 +263,7 @@ fn adjacent_instances_share_geometry_without_reusing_the_wrong_texture_or_transf
 }
 
 #[test]
-fn active_surface_budget_is_enforced_per_view_and_never_hides_an_offscreen_caster() -> TestResult {
+fn active_surface_budget_is_enforced_per_view_and_culls_offscreen_geometry() -> TestResult {
     let ctx = graphics::context()?;
     let sky = white(&ctx)?;
     let full = mesh(&ctx, true)?;
@@ -296,19 +291,14 @@ fn active_surface_budget_is_enforced_per_view_and_never_hides_an_offscreen_caste
     };
     let light = Lighting {
         environment_scale: 0.,
-        shadow: Some(ShadowMap {
-            center: Vec3::ZERO,
-            radius: 3.,
-            bias: 0.001,
-        }),
         ..Lighting::new(&sky)
     };
     let mut a = Renderer3D::new(&ctx);
     let mut b = Renderer3D::new(&ctx);
     let first = ctx.create_texture(129, 129)?;
     let second = ctx.create_texture(65, 65)?;
-    assert!(attachment_bytes([u32::MAX; 2], true).is_err());
-    assert_eq!(attachment_bytes([0, u32::MAX], true)?, 0);
+    assert!(attachment_bytes([u32::MAX; 2]).is_err());
+    assert_eq!(attachment_bytes([0, u32::MAX])?, 0);
     let normal = RenderSettings::default();
     let mut budget = normal;
     budget.surface_budget = Some(0);
@@ -320,9 +310,9 @@ fn active_surface_budget_is_enforced_per_view_and_never_hides_an_offscreen_caste
     let paused = scene.render(&mut a, &first, [0, 129], view, light, budget)?;
     assert!(paused.submissions.is_empty());
     let frame = scene.render(&mut a, &first, [129, 129], view, light, normal)?;
-    assert_eq!(frame.stats.culled, 0);
-    assert!(frame.stats.shadows);
-    assert_eq!(frame.stats.surface_bytes, attachment_bytes([129; 2], true)?);
+    assert_eq!(frame.stats.culled, 1);
+    assert!(!frame.stats.shadows);
+    assert_eq!(frame.stats.surface_bytes, attachment_bytes([129; 2])?);
     budget.surface_budget = Some(frame.stats.surface_bytes - 1);
     assert!(
         scene
@@ -330,24 +320,11 @@ fn active_surface_budget_is_enforced_per_view_and_never_hides_an_offscreen_caste
             .is_err()
     );
     let other = scene.render(&mut b, &second, [65, 65], view, light, budget)?;
-    assert!(other.stats.shadows);
+    assert!(!other.stats.shadows);
     frame.wait()?;
     other.wait()?;
-    assert_eq!(
-        first.readback()?.readback()?.pixels[64 * 129 + 64].to_le_bytes(),
-        [0, 0, 0, 255]
-    );
-    budget.allow_shadow_fallback = true;
-    let stats = scene
-        .render(&mut a, &first, [129, 129], view, light, budget)?
-        .wait()?;
-    assert!(!stats.shadows);
-    assert_eq!(stats.culled, 1);
     assert!(first.readback()?.readback()?.pixels[64 * 129 + 64].to_le_bytes()[0] > 50);
-    assert_eq!(
-        second.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes(),
-        [0, 0, 0, 255]
-    );
+    assert!(second.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes()[0] > 50);
     ctx.check_validation()?;
     Ok(())
 }

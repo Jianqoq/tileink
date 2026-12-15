@@ -11,7 +11,7 @@ pub(super) struct Maps {
     pub nrd: Option<Rc<Session>>,
     pub rr: Option<Reconstruction>,
     pub mask: u32,
-    requested: Option<RayPreset>,
+    pub(super) requested: ReconstructionMode,
     pub guides: [NativeTexture; 6],
     pub outputs: Option<[NativeTexture; 3]>,
     pub combined: Option<NativeTexture>,
@@ -28,16 +28,16 @@ impl Hybrid {
         &mut self,
         ctx: &NativeContext,
         plan: Plan,
+        requested: ReconstructionMode,
     ) -> Result<Option<u32>, NativeError> {
         let size = plan.input;
         let mask = self.effects.mask();
-        let requested = self.effects.dlss_rr;
         if self
             .maps
             .as_ref()
             .is_none_or(|m| m.plan != plan || m.mask != mask || m.requested != requested)
         {
-            let mut nrd = Session::new(ctx, size, mask, requested, plan.output, plan.mode as u32);
+            let mut nrd = requested.session(ctx, plan, mask);
             let h = size[1]
                 .checked_mul(mask.count_ones())
                 .ok_or_else(|| invalid("ray image overflow"))?;

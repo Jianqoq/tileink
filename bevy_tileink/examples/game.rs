@@ -61,9 +61,13 @@ fn main() -> AppExit {
     );
     if smoke {
         let mut scene = app.world_mut().resource_mut::<WindowScene>();
-        scene.settings.dlss_rr = std::env::var_os("TILEINK_REQUIRE_RR").is_some();
-        scene.settings.ray_shadows =
-            scene.settings.dlss_rr || std::env::var_os("TILEINK_REQUIRE_NRD").is_some();
+        let rr = std::env::var_os("TILEINK_REQUIRE_RR").is_some();
+        scene.settings.denoiser = if rr {
+            bevy_tileink::Denoiser::Reconstruction
+        } else {
+            bevy_tileink::Denoiser::Nrd
+        };
+        scene.settings.ray_shadows = rr || std::env::var_os("TILEINK_REQUIRE_NRD").is_some();
         app.add_systems(Update, verify);
     }
     app.run()

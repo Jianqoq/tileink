@@ -17,7 +17,10 @@ pub mod ui;
 use bevy_asset::Handle;
 pub use frame::{Instance, MaterialOverride, ModelSegment, PointEmitter, RenderFrame, SceneObject};
 pub use sample::sample;
-pub use settings::{Filter, RayPreset, ReconstructionSupport, Settings, SuperResolution, Weather};
+pub use settings::{
+    Denoiser, Filter, LightingMode, RayPreset, ReconstructionSupport, Settings, SuperResolution,
+    Weather,
+};
 use std::rc::Rc;
 use tileink::scene3d::pbr;
 #[derive(Resource, Default)]

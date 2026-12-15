@@ -64,7 +64,7 @@ Use **File → Open** for glTF, GLB, OBJ with MTL or STL files. Drag to orbit an
 - **Add component** lists registered Bevy components. Edit text, numbers, booleans and nested fields. Use JSON for collections. See the [registration example](https://github.com/Jianqoq/tileink/blob/main/viewer/README.md#component-inspector).
 - **File → Import model** adds an asset to the current scene. Find an existing instance in **Project assets** or use **+** to place another copy.
 - **Save** and **Save as** write an editor-specific `.tkscene` file with the hierarchy, transforms, material edits, lighting and output settings. Each document can reference multiple source models and a panorama. Move the model, textures and panorama with the document.
-- Opening an HDR or EXR panorama replaces the environment light. **Render** controls the whole viewport. **Fill and rim** adjusts two additional lights. **Shadows** cycles through one map, four cascades and off.
+- Choose Hybrid RT or live path tracing under **Render → Lighting → Ray tracing…**. The scene supplies sunlight, environment light and punctual lights.
 
 ## Animation
 
@@ -77,13 +77,13 @@ Use a separate `Renderer3D` per view. Both can share a `NativeContext`. Select t
 ```rust
 let mut left = Renderer3D::new(&context);
 let mut right = Renderer3D::new(&context);
-left.set_anti_aliasing(AntiAliasing::Fxaa);
-right.set_anti_aliasing(AntiAliasing::Off);
+left.set_super_resolution(SuperResolution::FsrNative);
+right.set_super_resolution(SuperResolution::Off);
 ```
 
-In **Render**, click **AA** to cycle FXAA, SMAA 1x High, supported MSAA counts (2×, 4×, 8×), TAA and Off. The editor defaults to FXAA. The library defaults to Off. SMAA uses orthogonal and diagonal searches, lookup tables and corner handling. Query `context.supports_msaa(Msaa::X4)` before setting `pbr::Scene::msaa`.
+Open **Render → Output → Sampling…** and choose Scene or Game. **Custom** offers native FSR, DLAA, MSAA, SSAA and Off according to the device and installed providers. Native FSR and DLAA reconstruct at output resolution.
 
-TAA tracks camera and rigid object motion with stable `motion_id` values. Depth and object checks reject disocclusions. Neighborhood bounds limit trails. Keep history during ordinary transforms and call `reset_history()` after cuts, asset replacements or abrupt material and lighting changes. Blended pixels use current color. Each view retains previous vertex positions for skinning and morph reprojection. See [quality and performance measurements](https://github.com/Jianqoq/tileink/blob/main/docs/native/aa-comparison.md).
+To lower shading resolution, select Quality, Balanced or Perf. under FSR or DLSS. Upscaling takes precedence over native AA. DLSS RR can combine ray and resolution reconstruction in Hybrid RT. Switching modes resets the viewport history. UI stays at native resolution.
 
 ## Materials and variants
 

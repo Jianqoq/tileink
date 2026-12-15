@@ -26,7 +26,7 @@ impl Adaptive {
             self.pressure = 0;
             self.constrained = false;
             self.idle = 0;
-            return Filter::Taa;
+            return Filter::Fsr;
         }
         let moving = prior.is_some_and(|(m, t, _)| m != view || t != time);
         self.idle = if moving {
@@ -55,9 +55,9 @@ impl Adaptive {
             }
         }
         if self.constrained && self.idle == 0 {
-            Filter::Fxaa
+            Filter::Off
         } else {
-            Filter::Taa
+            Filter::Fsr
         }
     }
 }
@@ -72,54 +72,54 @@ pub(super) fn resolve(
         return if Supersampling::Two.extent(size, limit).is_some() {
             Filter::Ssaa2
         } else {
-            Filter::Taa
+            Filter::Fsr
         };
     }
-    mode.on_device(supports)
+    if mode.coverage() != Msaa::Off && !supports(mode.coverage()) {
+        Filter::Off
+    } else {
+        mode
+    }
 }
-
 #[test]
-fn temporal_supersampling_keeps_history_and_falls_back_before_exceeding_limits() {
-    assert_eq!(resolve(Filter::Tsr, [64; 2], 128, |_| true), Filter::Tsr);
-    assert_eq!(resolve(Filter::Tsr, [64, 65], 128, |_| true), Filter::Tsr);
-    let mode = Filter::TaaSsaa2;
+fn spatial_supersampling_avoids_history_and_falls_back_before_exceeding_limits() {
+    assert_eq!(resolve(Filter::Fsr, [64; 2], 128, |_| true), Filter::Fsr);
+    assert_eq!(resolve(Filter::Fsr, [64, 65], 128, |_| true), Filter::Fsr);
+    let mode = Filter::Ssaa2;
     assert!(Filter::ALL.contains(&mode));
-    assert!(mode.temporal());
+    assert!(!mode.temporal());
     assert_eq!(mode.coverage(), Msaa::Off);
     assert_eq!(mode.supersampling(), Supersampling::Two);
     assert_eq!(resolve(mode, [64, 39], 128, |_| false), mode);
-    assert_eq!(resolve(mode, [64, 65], 128, |_| true), Filter::Taa);
+    assert_eq!(resolve(mode, [64, 65], 128, |_| true), Filter::Fsr);
     assert_eq!(
         resolve(mode, [u32::MAX, 1], u32::MAX, |_| true),
-        Filter::Taa
+        Filter::Fsr
     );
     let saved = serde_json::to_string(&mode).unwrap();
     assert_eq!(serde_json::from_str::<Filter>(&saved).unwrap(), mode);
 }
 
 #[test]
-fn each_view_uses_hysteresis_and_finishes_paused_frames_with_taa() {
+fn each_view_uses_hysteresis_and_finishes_paused_frames_with_native_aa() {
     let mut game = Adaptive::default();
     let mut scene = Adaptive::default();
     let mode =
         |v: &mut Adaptive, i: u32, ms| v.select(Mat4::IDENTITY, i as f32, [640, 480], 60, Some(ms));
     for i in 0..8 {
-        assert_eq!(mode(&mut game, i, 31.), Filter::Taa);
+        assert_eq!(mode(&mut game, i, 31.), Filter::Fsr);
     }
-    assert_eq!(mode(&mut game, 8, 31.), Filter::Fxaa);
-    assert_eq!(mode(&mut scene, 8, 8.), Filter::Taa);
-    assert_eq!(mode(&mut game, 8, 31.), Filter::Taa);
+    assert_eq!(mode(&mut game, 8, 31.), Filter::Off);
+    assert_eq!(mode(&mut scene, 8, 8.), Filter::Fsr);
+    assert_eq!(mode(&mut game, 8, 31.), Filter::Fsr);
     for i in 9..40 {
-        assert_eq!(mode(&mut game, i, 8.), Filter::Fxaa);
+        assert_eq!(mode(&mut game, i, 8.), Filter::Off);
     }
-    assert_eq!(mode(&mut game, 40, 8.), Filter::Taa);
-    assert_eq!(
-        resolve(Filter::Quality, [40; 2], 128, |_| false),
-        Filter::Taa
-    );
+    assert_eq!(mode(&mut game, 40, 8.), Filter::Fsr);
+    assert_eq!(resolve(Filter::Fsr, [40; 2], 128, |_| false), Filter::Fsr);
     assert_eq!(
         resolve(Filter::Ssaa4, [40; 2], 128, |_| true),
         Filter::Ssaa2
     );
-    assert_eq!(resolve(Filter::Ssaa4, [65; 2], 128, |_| true), Filter::Taa);
+    assert_eq!(resolve(Filter::Ssaa4, [65; 2], 128, |_| true), Filter::Fsr);
 }

@@ -58,6 +58,11 @@ impl Vulkan {
             instance: self.instance.handle().as_raw() as usize,
             physical: self.physical.as_raw() as usize,
             family: self.family,
+            get_proc: if self.enabled.fsr {
+                self.instance.fp_v1_0().get_device_proc_addr as *const () as usize
+            } else {
+                0
+            },
             minor: if self.enabled.lighting.nrd { 3 } else { 1 },
         }
     }

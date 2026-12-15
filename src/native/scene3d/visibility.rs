@@ -9,9 +9,6 @@ pub(super) struct Bounds {
     max: Vec3,
 }
 impl Bounds {
-    pub(super) fn posed([min, max]: [Vec3; 2]) -> Option<Self> {
-        (min.is_finite() && max.is_finite() && min.cmple(max).all()).then_some(Self { min, max })
-    }
     pub(super) const fn extents(self) -> [[f32; 3]; 2] {
         [self.min.to_array(), self.max.to_array()]
     }

@@ -59,9 +59,22 @@ fn main() -> Result<()> {
                 hero = Some(i);
                 s.add_component(Ranger::type_path())?;
             }
+            "Knee" | "Forearm" => {
+                let parent = s
+                    .scene
+                    .parent(i)
+                    .ok_or_else(|| anyhow::anyhow!("limb has no parent"))?;
+                let side = s.scene.pose(parent).translation.x.signum();
+                let flex = if s.scene.name(i) == "Knee" {
+                    -0.64
+                } else {
+                    0.4
+                };
+                s.write_component(Stride::type_path(), Some(json!({"side":side,"flex":flex})))?;
+            }
             "Arm" | "Leg" => {
                 let side = at.x.signum() * if s.scene.name(i) == "Arm" { -1.0 } else { 1.0 };
-                s.write_component(Stride::type_path(), Some(json!({"side":side})))?;
+                s.write_component(Stride::type_path(), Some(json!({"side":side,"flex":0.0})))?;
             }
             "Keeper cottage" | "Boathouse" => s.write_component(
                 Footprint::type_path(),
@@ -98,8 +111,7 @@ fn main() -> Result<()> {
     s.game_view.camera = Some(follow);
     let cfg = &mut s.settings;
     // Protect the follow target even when the farthest island changes.
-    cfg.shadow_quality.focus_distance = follow.distance;
-    cfg.filter = Filter::Taa;
+    cfg.filter = Filter::Fsr;
     cfg.sky = true;
     cfg.intensity = 6.5;
     cfg.environment = 1.3;
@@ -115,13 +127,8 @@ fn main() -> Result<()> {
     cfg.ocean.wind_speed = 4.2;
     cfg.ocean.fetch = 2600.;
     cfg.effects.gtao = 0.4;
-    cfg.effects.reflections = 0.4;
+    cfg.effects.volume_range = 180.;
     cfg.effects.bloom = 0.08;
-    cfg.shadows = true;
-    cfg.cascades = true;
-    cfg.shadow_quality.resolution = 2048;
-    cfg.shadow_quality.atlas_limit = 4096;
-    cfg.shadow_quality.virtual_pages = true;
     // Distances above select authored near and far layers. A second
     // per-mesh cut adds work and can decimate the ranger at grazing angles.
     cfg.lod = 0.;

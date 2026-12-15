@@ -80,7 +80,6 @@ impl Studio {
         crate::animation::install_scrub(&mut scene.app);
         let mut app = scene.app;
         let world = app.world_mut();
-        world.resource_mut::<bevy_tileink::RenderFrame>().baked = self.baked().cloned();
         if let Some(camera) = self.game_view.camera {
             world.spawn(camera);
         }

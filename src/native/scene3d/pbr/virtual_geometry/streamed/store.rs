@@ -2,7 +2,7 @@
 //! or projected-error traversal. Coarse ancestors win ties under pressure.
 use super::{
     Attributes, Cell, ComputeBatch, Demand, NativeTexture, Node, Rc, Recording, RefCell,
-    ResourceId, Result, SceneStats, Vertex, WIDTH, encode, invalid,
+    ResourceId, Result, SceneStats, Vertex, WIDTH, codec, invalid,
 };
 use crate::native::runtime::compute::TextureCopy;
 use rayon::prelude::*;
@@ -61,7 +61,7 @@ fn block(id: usize, level: usize, node: &Node, v: &[Vertex], a: &[Attributes]) -
         }
     }
     Ok(Block {
-        data: encode(&out)?,
+        data: codec::pack(&out, n)?,
         len: out.len(),
         pinned: node.parents == 0,
         clusters: [0, node.clusters.len() as u32],
@@ -69,10 +69,7 @@ fn block(id: usize, level: usize, node: &Node, v: &[Vertex], a: &[Attributes]) -
 }
 impl Block {
     fn decode(&self) -> Recording<Vec<Texel>> {
-        Ok(meshopt::decode_vertex_buffer::<Texel>(
-            &self.data.bytes()?,
-            self.len,
-        )?)
+        Ok(codec::unpack(&self.data.bytes()?, self.len)?)
     }
 }
 #[derive(Default)]

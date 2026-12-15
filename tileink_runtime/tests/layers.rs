@@ -94,24 +94,14 @@ fn placing_a_layer_again_clones_edited_entities_not_the_raw_asset_tree() -> anyh
 }
 
 #[test]
-fn fill_changes_the_baked_radiance() -> anyhow::Result<()> {
+fn fill_changes_the_exported_radiance() -> anyhow::Result<()> {
     let mut scene = Studio::default();
     scene.settings.intensity = 0.;
     scene.settings.fill = 0.;
-    let integrate = |s: &mut Studio| -> anyhow::Result<_> {
-        let pending = s.prepare_bake().integrate(3)?;
-        s.commit_bake(pending)?;
-        Ok(s.baked().unwrap().clone())
-    };
+    let integrate = |s: &mut Studio| s.prepare_export().trace([32, 32], 4, 2);
     let black = integrate(&mut scene)?;
     scene.settings.fill = 3.;
     let filled = integrate(&mut scene)?;
-    assert!(
-        filled
-            .texels
-            .iter()
-            .zip(&black.texels)
-            .any(|(a, b)| a[2] > b[2])
-    );
+    assert!(filled.iter().zip(&black).any(|(a, b)| a[2] > b[2]));
     Ok(())
 }

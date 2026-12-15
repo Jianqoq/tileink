@@ -3106,9 +3106,8 @@
     ],
     "selected": 0,
     "settings": {
-      "filter": "Taa",
+      "filter": "Fsr",
       "sampling": {
-        "thin_geometry": true,
         "specular": true,
         "curve_width": 0.75,
         "target_fps": 60
@@ -3154,32 +3153,14 @@
       },
       "planar_reflections": false,
       "intensity": 6.5,
-      "shadows": true,
-      "cascades": true,
-      "shadow_quality": {
-        "resolution": 2048,
-        "atlas_limit": 4096,
-        "transition": 0.12,
-        "focus_distance": 12.8,
-        "angular_radius": 0.00465,
-        "contact_length": 0.0,
-        "virtual_pages": true
-      },
-      "local_shadows": false,
-      "dynamic_gi": false,
-      "probe_quality": [
-        3,
-        3,
-        1
-      ],
-      "ray_shadows": false,
+      "lighting": "Hybrid",
+      "sun_radius": 0.00465,
+      "ray_shadows": true,
       "ray_reflections": false,
       "ray_gi": false,
-      "dlss_rr": false,
+      "denoiser": "Nrd",
       "rr_model": "Auto",
-      "dlss_sr": "Off",
-      "baked_diffuse": 1.0,
-      "probe_reflections": 1.0,
+      "upscale": "Off",
       "fill": 0.0,
       "scale": 1.0,
       "lod": 1.0,
@@ -3207,9 +3188,8 @@
         "distance": 12.8
       },
       "scale": 1.0,
-      "filter": "Taa",
+      "filter": "Fsr",
       "sampling": {
-        "thin_geometry": true,
         "specular": true,
         "curve_width": 0.75,
         "target_fps": 60

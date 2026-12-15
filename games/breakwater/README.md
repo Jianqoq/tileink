@@ -31,7 +31,7 @@ Open [game.tkproject](game.tkproject) through the project's editor to register P
 
 Home port and the 48 shore anchors live in the root scene. Each anchor owns the persistent pier transform and collision. `WorldCell` streams a village from the assets directory. `CellLod` uses one of four shared skyline meshes beyond the preload distance. Its 2,400 m range covers the long diagonal from the sailing boundary. Each version shares the detailed model's random layout, seven gables, lighthouse, pier and bounds. The distant mesh simplifies trees, window geometry and the dock and omits shoreline pebbles. Matching extents keeps the fitted shadow range steady as islands switch tiers. Changing tiers keeps the old drawable until the next tier is ready. Keep persistent gameplay state on the anchor because the two tiers have different entities. Graphics budgets reserve room per placement, even when immutable proxy data is shared. They do not limit total driver memory.
 
-The scene sets `shadow_quality.focus_distance` to the follow camera's 12.8 m orbit distance. Tileink can extend the first directional cascade through this depth without moving the three outer cuts. This protects the deck from a premature drop in shadow resolution. The request is bounded by the next interval, and parked cameras can leave it at zero.
+The deck and harbour use ray-traced shadows. The same [lighting and reconstruction controls](../../docs/native/ray-lighting.md) work in Studio and gameplay.
 
 ## Rebuild assets
 
@@ -46,4 +46,4 @@ cargo test --locked --release --manifest-path games/breakwater/Cargo.toml -- --t
 
 The [voyage tests](tests/voyage.rs) exercise the same [game plugin](src/lib.rs) as Studio and the standalone host. See the [rendering measurements](../../docs/native/harbor-performance.md) for the costs of streaming and gameplay.
 
-The [temporal stability report](../../docs/native/temporal-stability.md) explains how to supply prefiltered meshes through glTF primitive extras and how to opt into directional clipmaps or shadow map ray tracing. The layered exporter preserves physical plank gaps in the source mesh. Its alternate deck integrates these gaps into vertex colors for distant views. Set the viewport LOD error to zero to see the full mesh.
+The [temporal stability report](../../docs/native/temporal-stability.md) explains how to supply prefiltered meshes through glTF primitive extras. The layered exporter preserves physical plank gaps in the source mesh. Its alternate deck integrates these gaps into vertex colors for distant views. Set the viewport LOD error to zero to see the full mesh.

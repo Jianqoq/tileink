@@ -1,7 +1,7 @@
 # Repeat a deterministic Studio playback on one graphics device at a time.
 param(
     [ValidateSet('dx12','vulkan')] [string] $Backend = 'dx12',
-    [ValidateSet('taa','tsr')] [string] $Candidate = 'tsr',
+    [ValidateSet('fsr','fsr2','dlss','dlaa','off')] [string] $Candidate = 'fsr',
     [string] $Executable,
     [string] $BuildDirectory = "bevy_tileink/target",
     [ValidateRange(1,15)] [int] $Rounds = 3
@@ -28,7 +28,7 @@ try {
     }
     Invoke-SceneCapture 'ssaa' 'reference' | Out-Null
     $cases = @('before','after')
-    $filters = @{before='taa';after=$Candidate}
+    $filters = @{before='off';after=$Candidate}
     $runs = @{before=@();after=@()}
     foreach ($i in 1..$Rounds) {
         foreach ($name in $cases) {

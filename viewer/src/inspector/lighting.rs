@@ -4,24 +4,6 @@ use super::*;
 use tileink_runtime::studio::{Settings, Studio};
 
 impl Panel {
-    fn bake(&self) -> Result<()> {
-        let Some(tx) = self.sender.get().cloned() else {
-            return Ok(());
-        };
-        if self.baking.get() {
-            return Ok(());
-        }
-        let job = self.studio.borrow_mut().prepare_bake();
-        std::thread::Builder::new()
-            .name("irradiance".into())
-            .spawn(move || {
-                let result = job.integrate(4).map_err(|e| e.to_string());
-                let _ = tx.send(crate::panel::Message::Baked(result));
-            })?;
-        self.baking.set(true);
-        self.inspect()
-    }
-
     pub(super) fn render_navigation(&self) -> Result<()> {
         self.action_row(|p, row| {
             for (i, label) in ["Output", "Lighting", "Shadows", "Water"]
@@ -97,20 +79,6 @@ impl Panel {
             s.settings.exposure = v
         })?;
 
-        self.flag(
-            "Local shadows".into(),
-            cfg.shadows && cfg.local_shadows,
-            |p, enabled| {
-                p.edit(|s| {
-                    s.settings.local_shadows = enabled;
-                    if enabled {
-                        s.settings.shadows = true;
-                    }
-                });
-                p.inspect()
-            },
-        )?;
-
         self.button(
             side,
             "Ray tracing…",
@@ -121,73 +89,6 @@ impl Panel {
                 p.inspect()
             },
         )?;
-        self.group("Indirect lighting")?;
-        self.flag("Dynamic GI".into(), cfg.dynamic_gi, |p, on| {
-            p.edit(|s| s.settings.dynamic_gi = on);
-            p.inspect()
-        })?;
-        self.flag(
-            "Isolate GI".into(),
-            cfg.debug == DebugView::Irradiance,
-            |p, on| {
-                p.navigate(|s| {
-                    s.reset_history();
-                    s.settings.debug = if on {
-                        DebugView::Irradiance
-                    } else {
-                        DebugView::Lit
-                    };
-                });
-                p.inspect()
-            },
-        )?;
-        let baked = s.baked().is_some();
-        if cfg.dynamic_gi {
-            self.caption(
-                side,
-                State::new("GPU probes   ·   3 × 3 × 3   ·   3 bounces".into()),
-            )?;
-        } else {
-            self.action_row(move |p, line| {
-                p.button(
-                    line,
-                    if p.baking.get() {
-                        "Baking…"
-                    } else if baked {
-                        "Rebake lighting"
-                    } else {
-                        "Bake lighting"
-                    },
-                    true,
-                    Self::bake,
-                )?;
-                if baked {
-                    p.button(line, "Clear bake", false, |p| {
-                        p.studio.borrow_mut().clear_bake();
-                        p.update_title();
-                        p.navigate(|_| {});
-                        p.inspect()
-                    })?;
-                }
-                Ok(())
-            })?;
-        }
-        if baked || cfg.dynamic_gi {
-            self.slider(
-                if cfg.dynamic_gi {
-                    "GI diffuse"
-                } else {
-                    "Baked diffuse"
-                },
-                cfg.baked_diffuse,
-                [0., 1.],
-                |s, v| s.settings.baked_diffuse = v,
-            )?;
-            self.slider("Probe specular", cfg.probe_reflections, [0., 1.], |s, v| {
-                s.settings.probe_reflections = v
-            })?;
-        }
-
         Ok(())
     }
 
@@ -243,87 +144,23 @@ impl Panel {
         Ok(())
     }
     pub(super) fn shadow_fields(&self, cfg: Settings) -> Result<()> {
-        let side = &self.inspector;
-        self.group("Directional shadows")?;
-        self.button(
-            side,
-            if cfg.shadows {
-                if cfg.cascades {
-                    "Shadows   4 cascades"
-                } else {
-                    "Shadows   On"
-                }
-            } else {
-                "Shadows   Off"
-            },
-            cfg.shadows,
-            |p| {
-                p.edit(|s| {
-                    let cfg = &mut s.settings;
-                    (cfg.shadows, cfg.cascades) = match (cfg.shadows, cfg.cascades) {
-                        (true, false) => (true, true),
-                        (true, true) => (false, false),
-                        _ => (true, false),
-                    };
-                    cfg.local_shadows &= cfg.shadows;
-                });
-                p.inspect()
-            },
-        )?;
-
-        if !cfg.shadows {
-            return Ok(());
-        }
-        let q = cfg.shadow_quality;
-        self.flag("Virtual shadow maps".into(), q.virtual_pages, |p, on| {
-            p.edit(|s| {
-                s.settings.shadow_quality.virtual_pages = on;
-                s.reset_history();
-            });
-            p.inspect()
-        })?;
-        self.group("Resolution per tile")?;
-        self.action_row(move |p, row| {
-            for (side, label) in [(512, "512"), (1024, "1K"), (2048, "2K"), (4096, "4K")] {
-                p.button(row, label, q.resolution == side, move |p| {
-                    p.edit(|s| {
-                        let q = &mut s.settings.shadow_quality;
-                        q.resolution = side;
-                        q.atlas_limit = (side * 2).max(2048);
-                    });
-                    p.inspect()
-                })?;
-            }
-            Ok(())
-        })?;
-        self.caption(
-            side,
-            State::new(format!(
-                "Atlas limit   {} × {} px",
-                q.atlas_limit, q.atlas_limit
-            )),
-        )?;
-        self.group("Filtering")?;
-        self.slider(
-            "Sun radius °",
-            q.angular_radius.to_degrees(),
-            [0., 8.],
-            |s, v| s.settings.shadow_quality.angular_radius = v.to_radians(),
-        )?;
-        self.slider("Contact ray", q.contact_length, [0., 2.], |s, v| {
-            s.settings.shadow_quality.contact_length = v
-        })?;
-        if cfg.cascades {
-            self.slider("Blend %", q.transition * 100., [0., 40.], |s, v| {
-                s.settings.shadow_quality.transition = v * 0.01
-            })?;
-            self.flag("Show cascades".into(), q.show_splits, |p, on| {
-                p.navigate(|s| {
-                    s.settings.shadow_quality.show_splits = on;
-                    s.reset_history()
-                });
+        self.group("Ray shadows")?;
+        if cfg.lighting == tileink_runtime::studio::LightingMode::Hybrid {
+            self.flag("Ray shadows".into(), cfg.ray_shadows, |p, on| {
+                p.edit(|s| s.settings.ray_shadows = on);
                 p.inspect()
             })?;
+            self.slider(
+                "Sun radius °",
+                cfg.sun_radius.to_degrees(),
+                [0., 8.],
+                |s, v| s.settings.sun_radius = v.to_radians(),
+            )?;
+        } else {
+            self.caption(
+                &self.inspector,
+                State::new("Visibility along camera paths".to_string()),
+            )?;
         }
         Ok(())
     }

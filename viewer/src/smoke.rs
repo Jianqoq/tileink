@@ -409,20 +409,18 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     }
     if std::env::args_os().any(|a| a == "--sampling-test") {
         for (button, check, capture) in [
-            ("Render", "AA   TAA", ""),
-            ("Sampling…", "Thin geometry    On", "sampling"),
-            ("Thin geometry    On", "Thin geometry    Off", ""),
-            ("Game camera", "Thin geometry    On", ""),
+            ("Render", "Sampling…", ""),
+            ("Sampling…", "Scene camera", "sampling"),
+            ("Game camera", "Auto", ""),
             ("Auto", "Target fps", "auto"),
-            ("Scene camera", "Thin geometry    Off", ""),
-            ("Thin geometry    Off", "Thin geometry    On", ""),
-            ("Game camera", "Target fps", ""),
-            ("Custom", "SMAA", ""),
-            ("SMAA", "Thin geometry    On", "manual"),
+            ("Custom", "SSAA 2×2", "manual"),
         ] {
             ui.find_by_id(button).await?.click().await?;
-            ui.wait_for_id(check).visible().await?;
+            // Navigation replaces the scroll content on the next layout.
+            // Flush it before querying the newly created controls.
+            ui.screenshot_full().await?;
             ui.wait_until_idle(delay).await?;
+            ui.wait_for_id(check).visible().await?;
             if !capture.is_empty() {
                 ui.screenshot_full().await?.save(frame(capture))?;
             }
@@ -434,10 +432,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
             ("Render", "Lighting", ""),
             ("Lighting", "Physical sky    Off", ""),
             ("Physical sky    Off", "Haze", "daylight"),
-            ("Shadows", "Shadows   On", ""),
-            ("Shadows   On", "Show cascades    Off", "shadows"),
-            ("Show cascades    Off", "Show cascades    On", "splits"),
-            ("Show cascades    On", "Show cascades    Off", ""),
+            ("Shadows", "Sun radius °", "shadows"),
             ("Water", "Ocean surface    Off", ""),
             ("Ocean surface    Off", "Wind (m/s)", "ocean"),
             (
@@ -451,8 +446,11 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
             ("Water", "Ocean surface    On", ""),
         ] {
             ui.find_by_id(button).await?.click().await?;
-            ui.wait_for_id(check).visible().await?;
+            // Navigation replaces the scroll content on the next layout.
+            // Flush it before querying the newly created controls.
+            ui.screenshot_full().await?;
             ui.wait_until_idle(delay).await?;
+            ui.wait_for_id(check).visible().await?;
             if !capture.is_empty() {
                 ui.screenshot_full().await?.save(frame(capture))?;
             }
@@ -463,8 +461,9 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         for (button, check, capture) in [
             ("Render", "Lighting", ""),
             ("Lighting", "Ray tracing…", ""),
-            ("Ray tracing…", "Ray shadows    Off", "raster"),
-            ("Ray shadows    Off", "Ray shadows    On", "rtshadows"),
+            ("Ray tracing…", "Hybrid RT", "rtshadows"),
+            ("Path tracing", "Hybrid RT", "paths"),
+            ("Hybrid RT", "Ray shadows    On", ""),
             (
                 "Ray reflections    Off",
                 "Ray reflections    On",
@@ -473,83 +472,32 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
             ("Ray GI    Off", "Ray GI    On", "hybrid"),
         ] {
             ui.find_by_id(button).await?.click().await?;
-            ui.wait_for_id(check).visible().await?;
+            // Navigation replaces the scroll content on the next layout.
+            // Flush it before querying the newly created controls.
+            ui.screenshot_full().await?;
             ui.wait_until_idle(delay).await?;
+            ui.wait_for_id(check).visible().await?;
             if !capture.is_empty() {
                 ui.screenshot_full().await?.save(frame(capture))?;
             }
         }
         if std::env::args_os().any(|a| a == "--rr-test") {
             for (id, capture) in [
-                ("DLSS Ray Reconstruction    Off", "rr-auto"),
+                ("Off", "raw"),
+                ("NRD", "nrd"),
+                ("DLSS RR", "rr-auto"),
                 ("D", "rr-d"),
                 ("E", "rr-e"),
                 ("F", "rr-f"),
-                ("Quality", "sr-quality"),
-                ("Balanced", "sr-balanced"),
-                ("Perf.", "sr-performance"),
-                ("DLSS Ray Reconstruction    On", "rr-back"),
+                ("Path tracing", "path-rr"),
+                ("Off", "path-raw"),
+                ("NRD", "path-nrd"),
             ] {
-                if capture.starts_with("sr-") && !std::env::args_os().any(|a| a == "--sr-test") {
-                    continue;
-                }
                 ui.find_by_id(id).await?.click().await?;
                 ui.wait_until_idle(delay).await?;
                 ui.screenshot_full().await?.save(frame(capture))?;
             }
         }
-        return Ok(());
-    }
-    if std::env::args_os().any(|a| a == "--gi-test") {
-        for (button, check, capture) in [
-            ("Render", "Lighting", ""),
-            ("Lighting", "Dynamic GI    Off", "direct"),
-            ("Dynamic GI    Off", "GI diffuse", "dynamic"),
-            ("Isolate GI    Off", "Isolate GI    On", "irradiance"),
-            ("Isolate GI    On", "Isolate GI    Off", ""),
-            ("Dynamic GI    On", "Bake lighting", ""),
-            ("Bake lighting", "Clear bake", "gpu-bake"),
-            ("Clear bake", "Bake lighting", ""),
-        ] {
-            ui.find_by_id(button).await?.click().await?;
-            ui.wait_for_id(check).visible().await?;
-            ui.wait_until_idle(delay).await?;
-            if !capture.is_empty() {
-                ui.screenshot_full().await?.save(frame(capture))?;
-            }
-        }
-        return Ok(());
-    }
-    if std::env::args_os().any(|a| a == "--bake-test") {
-        ui.find_by_id("Render").await?.click().await?;
-        ui.wait_for_id("Lighting").visible().await?;
-        ui.find_by_id("Lighting").await?.click().await?;
-        ui.wait_until_idle(delay).await?;
-        let rect = ui
-            .find_by_id("Fill and rim")
-            .await?
-            .snapshot()
-            .await?
-            .bounds;
-        ui.click(
-            (rect.x + rect.width * 0.68, rect.y + rect.height * 0.5),
-            gfx_ui::input::MouseButton::Left,
-        )
-        .await?;
-        ui.wait_until_idle(delay).await?;
-        ui.screenshot_full().await?.save(frame("punctual"))?;
-        ui.find_by_id("Local shadows    Off").await?.click().await?;
-        ui.wait_for_id("Local shadows    On").visible().await?;
-        ui.wait_until_idle(delay).await?;
-        ui.screenshot_full().await?.save(frame("local"))?;
-        ui.find_by_id("Bake lighting").await?.click().await?;
-        ui.wait_for_id("Probe specular").visible().await?;
-        ui.wait_until_idle(delay).await?;
-        ui.screenshot_full().await?.save(frame("baked"))?;
-        ui.find_by_id("Clear bake").await?.click().await?;
-        ui.wait_for_id("Bake lighting").visible().await?;
-        ui.find_by_id("Undo").await?.click().await?;
-        ui.wait_for_id("Baked diffuse").visible().await?;
         return Ok(());
     }
     if std::env::args_os().any(|a| a == "--effects-test") {
@@ -1009,7 +957,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         "stale measurements after resizing ({before:?}, {current:?})"
     );
     use tileink_runtime::studio::Filter;
-    let mut aa = Filter::Taa;
+    let mut aa = Filter::Fsr;
     for _ in 0..Filter::ALL.len() {
         ui.find_by_id(format!("AA   {}", aa.label()))
             .await?
@@ -1037,11 +985,11 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.screenshot_full()
             .await?
             .save(frame(&format!("{aa:?}")))?;
-        if aa == Filter::Taa {
+        if aa == Filter::Fsr {
             break;
         }
     }
-    ensure!(aa == Filter::Taa, "incomplete AA cycle");
+    ensure!(aa == Filter::Fsr, "incomplete AA cycle");
     let maximize = ui.find_by_id("Maximize or restore").await?;
     let width = ui
         .find_by_id("viewport")

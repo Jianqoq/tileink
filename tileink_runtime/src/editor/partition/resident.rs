@@ -52,18 +52,17 @@ pub(super) struct Resident {
 }
 
 impl Resident {
-    pub(super) fn prepare<'a>(
-        w: &mut World,
-        anchor: Entity,
-        request: Request,
-        layer: Arc<Layer>,
+    // A texture-tier change can split an Arc shared by many anchors.
+    // Account for the exact post-swap table before mutating any live entity.
+    pub(super) fn check_capacity<'a>(
+        layer: &Arc<Layer>,
         base: &Model,
         others: impl Iterator<Item = &'a Self>,
-    ) -> Result<Self> {
+    ) -> Result<()> {
         let model = &layer.model;
         let mut count = model.nodes.len() + 1 + base.nodes.len();
         let mut materials = base.materials.len();
-        let mut counted = std::collections::HashSet::from([Arc::as_ptr(&layer)]);
+        let mut counted = std::collections::HashSet::from([Arc::as_ptr(layer)]);
         materials += model.materials.len();
         for r in others {
             count += 1 + r.layer.model.nodes.len();
@@ -71,18 +70,20 @@ impl Resident {
                 materials += r.layer.model.materials.len();
             }
         }
-        let capacity = w
-            .resource::<bevy_tileink::RenderFrame>()
-            .baked
-            .as_ref()
-            .map_or(tileink::scene3d::pbr::MAX_MATERIALS, |b| {
-                b.view(w.resource::<bevy_tileink::WindowScene>().settings)
-                    .material_capacity()
-            });
+        let capacity = tileink::scene3d::pbr::MAX_MATERIALS;
         ensure!(
             count < 100_000 && materials <= capacity,
             "world cell exceeds model capacity"
         );
+        Ok(())
+    }
+    pub(super) fn prepare(
+        w: &mut World,
+        anchor: Entity,
+        request: Request,
+        layer: Arc<Layer>,
+    ) -> Result<Self> {
+        let model = &layer.model;
         let last = w
             .query::<&SceneObject>()
             .iter(w)

@@ -115,23 +115,27 @@ pub fn generate() -> io::Result<()> {
             println!("cargo:rerun-if-changed=src/shaders/{name}");
             std::fs::read_to_string(root.join("src/shaders").join(name))
         };
+        let target_triple = env::var("TARGET").map_err(io::Error::other)?;
+        let cache_root = env::var_os("TILEINK_NATIVE_SHADER_CACHE_DIR").map_or_else(
+            || {
+                env::var_os("CARGO_TARGET_DIR")
+                    .map_or_else(|| root.join("target"), PathBuf::from)
+                    .join("tileink-native-shaders")
+            },
+            PathBuf::from,
+        );
+        let cache = ShaderCache::new(if cache_root.is_absolute() {
+            cache_root
+        } else {
+            root.join(cache_root)
+        });
         let pbr = read("surface.hlsl")?
             .replace("/* STREAM MATH */", &read("stream_math.hlsli")?)
             .replace("/* STREAM RESOLVE */", &read("stream_resolve.hlsli")?)
             .replace("/* LIGHTING */", &read("lighting.hlsli")?)
             .replace("/* BRDF */", &read("surface_brdf.hlsli")?)
-            .replace(
-                "/* SURFACE */",
-                &format!(
-                    "{}\n{}",
-                    read("probe_visibility.hlsli")?,
-                    read("surface.hlsli")?
-                ),
-            )
-            .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?)
-            .replace("/* SHADOWS */", &read("surface_shadow.hlsli")?)
-            .replace("/* PAGE BLEND */", &read("page_blend.hlsli")?)
-            .replace("/* SUN RAYS */", &read("smrt.hlsli")?);
+            .replace("/* SURFACE */", &read("surface.hlsli")?)
+            .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?);
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
         for (prefix, source) in [
             ("", read("viewport.hlsl")?),
@@ -199,8 +203,26 @@ pub fn generate() -> io::Result<()> {
                     if target == "spirv" && entry == "vertex_main" {
                         flags.push("-fvk-invert-y".into());
                     }
-                    let bytes = compiler.compile(&source, &flags, &out.join("viewport"), target)?;
-                    write_changed(&out.join(format!("{prefix}{entry}.{target}")), &bytes)?;
+                    // Graphics permutations have no compute ABI. Cache their fully
+                    // expanded source and exact toolchain/flags as a separate family.
+                    let recipe = serde_json::to_vec(&(
+                        "viewport-v1",
+                        &target_triple,
+                        target,
+                        &flags,
+                        &compiler.identity,
+                    ))?;
+                    let key = CacheKey::new(&[&recipe, source.as_bytes()]);
+                    let artifact = cache.get_or_compile(
+                        &key,
+                        |bytes| Ok(dxc::validate_container(target, bytes).is_ok()),
+                        || compiler.compile(&source, &flags, &out.join("viewport"), target),
+                    )?;
+                    dxc::validate_container(target, &artifact.bytes)?;
+                    write_changed(
+                        &out.join(format!("{prefix}{entry}.{target}")),
+                        &artifact.bytes,
+                    )?;
                 }
             }
         }
@@ -211,20 +233,6 @@ pub fn generate() -> io::Result<()> {
         {
             println!("cargo:rerun-if-changed={path}");
         }
-        let target_triple = env::var("TARGET").map_err(io::Error::other)?;
-        let cache_root = env::var_os("TILEINK_NATIVE_SHADER_CACHE_DIR").map_or_else(
-            || {
-                env::var_os("CARGO_TARGET_DIR")
-                    .map_or_else(|| root.join("target"), PathBuf::from)
-                    .join("tileink-native-shaders")
-            },
-            PathBuf::from,
-        );
-        let cache = ShaderCache::new(if cache_root.is_absolute() {
-            cache_root
-        } else {
-            root.join(cache_root)
-        });
         for &(family, source) in program::FAMILIES {
             let program::Prepared {
                 graph,

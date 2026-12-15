@@ -160,20 +160,20 @@ Scene effects and Game effects have separate Inspector controls and saved values
 - Drag outside the handles to orbit. **Pan** changes dragging to translation. Use the wheel to zoom. **Frame all** fits the scene and **Focus** fits the selected subtree.
 - The inspector follows the selected entity. Hide or show a node with its descendants. **Transform** edits local XYZ translation, XYZ Euler angles in degrees and independent XYZ scale. Press Enter to commit. **Reset transform** restores the imported local transform. **Material** shows how many entities reference the first primitive's material and edits its shared color, metallic and roughness factors. **Variant** cycles the model's named material assignments and the default. Primitives without a mapping retain their defaults.
 - **Material → Vertex colors** cycles the model's vertex color sets when multiple sets exist. The default is `COLOR_0`. Primitives without the selected set keep the default.
-- **Render** controls the viewport. **Fill and rim** adds a cool point light and a warm directional light. **Shadows** cycles through a single map, four cascades and off. Other settings include exposure, directional and environment light, resolution, LOD pixel error and debug views. **Contact radius** adds contact occlusion from visible surfaces within a fraction of the scene radius. It defaults to 0.08 and accepts 0 to 0.25. Zero disables it. Zero LOD error always uses original geometry. Meshoptimizer can generate up to three coarser levels for sufficiently large static primitives. Its position error is an estimate.
+- **Render** controls the viewport. **Fill and rim** adds a cool point light and a warm directional light. **Shadows** adjusts the angular radius of the sun for ray-traced shadows. Other settings include exposure, directional and environment light, resolution, LOD pixel error and debug views. **Contact radius** adds contact occlusion from visible surfaces within a fraction of the scene radius. It defaults to 0.08 and accepts 0 to 0.25. Zero disables it. Zero LOD error always uses original geometry. Meshoptimizer can generate up to three coarser levels for sufficiently large static primitives. Its position error is an estimate.
 - The status bar shows redraw cadence, CPU submission time, the last retired GPU interval when supported, submitted triangle count before repeated passes, estimated active attachment storage and physical render extent. It does not report total process VRAM.
 
 ## Antialiasing
 
-In **Render**, **AA** cycles through FXAA, SMAA 1x High, supported hardware MSAA counts (2×, 4×, 8×), TAA and Off. Unsupported counts are skipped. A document requesting unsupported MSAA renders with FXAA, reports the fallback and retains its saved choice. Studio defaults to FXAA. The library defaults to Off. Each mode uses the same layered PBR path. TAA tracks the camera and independent rigid objects, with up to eight samples on demand. It resets after discontinuous lighting, material and visibility changes. [Implementation and limitations](../docs/native/physical-lighting.md).
+Use **Render → Output → Sampling…** for native FSR, DLAA and quality presets for upscaling. Hardware MSAA counts depend on device capabilities. A camera using DLSS Ray Reconstruction performs its reconstruction once, including any requested DLSS upscale.
 
 Use one `Renderer3D` per independent view. A window may composite both of these with `Canvas::push_viewport` and still render its UI independently.
 
 ```rust
 let mut left = Renderer3D::new(&context);
 let mut right = Renderer3D::new(&context);
-left.set_anti_aliasing(AntiAliasing::Fxaa);
-right.set_anti_aliasing(AntiAliasing::Off);
+left.set_super_resolution(SuperResolution::FsrNative);
+right.set_super_resolution(SuperResolution::Off);
 ```
 
 Measure [quality, GPU time and memory](../docs/native/aa-comparison.md) with `cargo run --release --manifest-path viewer/Cargo.toml --example aa_compare`. Append `-- path/to/model.glb` for a custom asset. Use `--no-default-features --features vulkan` before the argument separator for Vulkan.
@@ -199,18 +199,14 @@ The PBR pass resolves linear HDR color, including transparent layers. Optional n
 | SSR | Trace the visible depth buffer and refine hits by bisection. Grazing angle and smoothness increase the contribution. Misses retain the original shading. Occluded and off-screen surfaces are unavailable. |
 | Bloom | Two 21-tap Gaussian passes spread highlights above exposed white. Gain controls the strength. |
 | Defocus and focus depth | 24 disk samples with radius proportional to relative focus error, capped at 32 px. A depth test reduces near-edge bleeding. A single visible layer cannot reveal hidden detail. |
-| Motion blur | Shutter fraction of one frame, limited to 32 px. The previous camera, instance ID and optional vertex pose are shared with TAA or tracked independently. Reset history after camera cuts. |
+| Motion blur | Shutter fraction of one frame, limited to 32 px. The previous camera, instance ID and optional vertex pose provide screen-space motion. Reset history after camera cuts. |
 | Fog density | Twelve steps of single scattering in exponential height fog along the ray to opaque depth. Uses the main light without shadowed shafts. Empty pixels and Canvas sky are unaffected. |
 
 Use `--smoke --effects-test` to exercise every strength slider in a real window. The GPU tests in [core_materials](../tests/core_materials.rs) check motion including depth changes, history resets, occlusion, reflection hits, focus, transparency and static output.
 
-## Baked lighting
+## Real-time lighting
 
-In **Render → Lighting**, enable **Local shadows** for point and spot lights, including the optional fill. Six faces per local light share the directional atlas. Increasing the number of lights or cascades reduces the resolution per tile. Switching shadows off also disables local shadows.
-
-**Bake lighting** captures a 4 × 4 × 4 grid on a worker. The CPU builds a triangle BVH and traces 384 directions per probe, including visibility rays toward the primary and additional lights. Each probe stores an 8 × 8 radiance map per face and six cosine-integrated diffuse lobes. The shader interpolates probes in space, corrects reflections against the capture box and keeps the sky for missing samples. **Baked diffuse** and **Probe specular** independently control the two contributions. **Clear bake**, undo, save and game preview use the same field. A result arriving after a document edit is discarded.
-
-This is a low-resolution, one-bounce capture of visible static geometry with constant material factors. It omits texture detail, custom fragment programs, transmission, blended surfaces and animated deformation. Thin walls may leak light. Rebake after changing geometry, materials or lights. The worker accepts up to four million triangles and the runtime accepts two to eight probes per axis within the material table budget. Use `--smoke --bake-test` to exercise the controls.
+In **Render → Lighting → Ray tracing…**, choose Hybrid RT or Path tracing. Hybrid RT lets you switch ray shadows, reflections and indirect light independently. Both modes offer Off, NRD and DLSS RR according to device support. The optional still export uses a separate integrator. See [ray tracing and reconstruction](../docs/native/ray-lighting.md).
 
 ## Verification
 

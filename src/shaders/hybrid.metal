@@ -6,7 +6,7 @@
 #define RAY_INDEX device const float4*
 #endif
 using namespace metal;
-struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;float4 sea;};
+struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;float4 sea;float4 counts;float4 volume;float4 lamps[16];};
 #define IMAGE texture2d<float,access::read>
 #define OUT texture2d<float,access::write>
 #define DATA(b,i) b[i]

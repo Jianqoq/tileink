@@ -109,81 +109,13 @@ fn unlit_skips_shadow_and_contact_passes_but_retains_temporal_depth() -> Result<
         contact_radius: 1.,
         max_transparent_layers: 1,
     };
-    let mut light = Lighting::new(&f.sky);
-    light.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 2.,
-        bias: 0.002,
-    });
-    for (mode, passes) in [(AntiAliasing::Off, 1), (AntiAliasing::Taa, 4)] {
-        f.renderer.set_anti_aliasing(mode);
-        let frame = scene.render(&mut f.renderer, &f.target, [65, 65], View::default(), light)?;
-        assert_eq!(frame.submissions.len(), passes);
-        assert!(!frame.wait()?.shadows);
-    }
+    let light = Lighting::new(&f.sky);
+    let frame = scene.render(&mut f.renderer, &f.target, [65, 65], View::default(), light)?;
+    assert_eq!(frame.submissions.len(), 1);
+    assert!(!frame.wait()?.shadows);
     f.ctx.check_validation()?;
     Ok(())
 }
-#[test]
-fn probe_irradiance_and_reflections_are_independent_and_validated() -> Result<()> {
-    let mut f = Fixture::new()?;
-    let mesh = LodChain::new(&f.mesh);
-    let mut primary = Lighting::new(&f.sky);
-    primary.irradiance = Vec3::ZERO;
-    primary.environment_scale = 0.;
-    let mut texels = vec![[0., 0., 1., 1.]; 8 * pbr::PROBE_TEXELS];
-    for probe in texels.chunks_mut(pbr::PROBE_TEXELS) {
-        probe[384..].fill([1., 0., 0., 1.]);
-    }
-    let mut grid = pbr::ProbeGrid {
-        min: Vec3::splat(-2.),
-        max: Vec3::splat(2.),
-        side: 2,
-        texels: &texels,
-        diffuse: 1.,
-        reflections: 0.,
-    };
-    let mut view = |grid, metallic| -> Result<[u8; 4]> {
-        let scene = pbr::Scene {
-            atlas: &f.atlas,
-            materials: &[Material {
-                metallic,
-                roughness: 0.,
-                ..Default::default()
-            }],
-            instances: &[pbr::Instance {
-                motion_id: 2,
-                geometry: &mesh,
-                model: Mat4::IDENTITY,
-                material: 0,
-            }],
-            msaa: Msaa::Off,
-            max_error_pixels: 0.,
-            contact_radius: 0.,
-            max_transparent_layers: 1,
-        };
-        let rig = pbr::Illumination {
-            primary,
-            probes: Some(grid),
-            ..primary.into()
-        };
-        scene
-            .render(&mut f.renderer, &f.target, [65, 65], View::default(), rig)?
-            .wait()?;
-        Ok(f.target.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes())
-    };
-    let d = view(grid, 0.)?;
-    assert!(d[0] > 100 && d[2] == 0);
-    grid.diffuse = 0.;
-    grid.reflections = 1.;
-    let s = view(grid, 1.)?;
-    assert!(s[2] > 100 && s[0] == 0);
-    grid.side = 3;
-    assert!(view(grid, 0.).is_err());
-    f.ctx.check_validation()?;
-    Ok(())
-}
-
 #[test]
 fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> {
     use pbr::{Illumination, Light};
@@ -215,12 +147,7 @@ fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> 
     let mut primary = Lighting::new(&f.sky);
     primary.irradiance = Vec3::ZERO;
     primary.environment_scale = 0.;
-    primary.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 2.,
-        bias: 0.002,
-    });
-    let mut render = |lights: &[Light], env: bool, cascades: bool| -> Result<[u8; 4]> {
+    let mut render = |lights: &[Light], env: bool| -> Result<[u8; 4]> {
         let mut primary = primary;
         if env {
             primary.environment_scale = 1.;
@@ -229,7 +156,6 @@ fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> 
             primary,
             lights,
             environment: env.then_some(&map),
-            cascades,
             ..primary.into()
         };
         scene
@@ -237,9 +163,9 @@ fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> 
             .wait()?;
         Ok(f.target.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes())
     };
-    let black = render(&[], false, true)?;
+    let black = render(&[], false)?;
     assert_eq!(black, [0, 0, 0, 255]);
-    let hdr = render(&[], true, false)?;
+    let hdr = render(&[], true)?;
     assert!(hdr[0] > 200 && hdr[1] < 50, "{hdr:?}");
     let point = Light::Point {
         position: Vec3::Z,
@@ -258,11 +184,11 @@ fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> 
         toward: Vec3::Z,
         irradiance: Vec3::X,
     };
-    assert_eq!(render(&[spot(Vec3::Z)], false, false)?, black);
-    let rgb = render(&[point, spot(-Vec3::Z), directional], false, true)?;
+    assert_eq!(render(&[spot(Vec3::Z)], false)?, black);
+    let rgb = render(&[point, spot(-Vec3::Z), directional], false)?;
     assert!(rgb[..3].iter().all(|c| *c > 100), "{rgb:?}");
-    assert!(render(&[spot(Vec3::ZERO)], false, true).is_err());
-    assert!(render(&[point; 17], false, false).is_err());
+    assert!(render(&[spot(Vec3::ZERO)], false).is_err());
+    assert!(render(&[point; 17], false).is_err());
     f.ctx.check_validation()?;
     Ok(())
 }
@@ -279,7 +205,7 @@ const fn map() -> pbr::Map {
     }
 }
 #[test]
-fn independent_uv_transform_mask_blend_and_temporal_resolve() -> Result<()> {
+fn independent_uv_transform_mask_blend_and_repeat() -> Result<()> {
     let mut f = Fixture::new()?;
     let mut m = Material {
         workflow: pbr::Workflow::Unlit,
@@ -308,7 +234,6 @@ fn independent_uv_transform_mask_blend_and_temporal_resolve() -> Result<()> {
         rgba[0].abs_diff(188) <= 1 && rgba[1].abs_diff(187) <= 1 && rgba[2] == 0 && rgba[3] == 255,
         "{rgba:?}"
     );
-    f.renderer.set_anti_aliasing(AntiAliasing::Taa);
     for _ in 0..3 {
         assert_eq!(
             f.center(std::slice::from_ref(&front), false)?,
@@ -500,84 +425,5 @@ fn unused_tangent_does_not_rotate_isotropic_environment_sampling() -> Result<()>
     f.mesh = Mesh::with_attributes(&f.ctx, &vertices, &[0, 1, 2, 0, 2, 3], &[attrs; 4])?;
     let after = f.center(&[m], false)?;
     assert_eq!(before, after);
-    Ok(())
-}
-#[test]
-fn local_light_casts_onto_a_visible_receiver_with_or_without_directional_splits() -> Result<()> {
-    let mut f = Fixture::new()?;
-    let chain = LodChain::new(&f.mesh);
-    let instance = |id, model| pbr::Instance {
-        motion_id: id,
-        geometry: &chain,
-        model,
-        material: 0,
-    };
-    let objects = [
-        instance(1, Mat4::IDENTITY),
-        instance(
-            2,
-            Mat4::from_translation(Vec3::new(0.38, 0., 0.5)) * Mat4::from_scale(Vec3::splat(0.23)),
-        ),
-    ];
-    let materials = [Material {
-        metallic: 0.,
-        double_sided: true,
-        ..Default::default()
-    }];
-    let mut primary = Lighting::new(&f.sky);
-    primary.irradiance = Vec3::ZERO;
-    primary.environment_scale = 0.;
-    primary.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 2.,
-        bias: 0.002,
-    });
-    let size = [259, 257];
-    let target = f.ctx.create_texture(size[0], size[1])?;
-    let position = Vec3::new(0.76, 0., 1.);
-    let point = pbr::Light::Point {
-        position,
-        range: 4.,
-        intensity: Vec3::splat(3.),
-    };
-    let spot = pbr::Light::Spot {
-        position,
-        range: 4.,
-        intensity: Vec3::splat(3.),
-        axis: -position,
-        inner: 0.3,
-        outer: 0.6,
-    };
-    for cascades in [false, true] {
-        for light in [point, spot] {
-            let mut value = |count, local_shadows| -> Result<u8> {
-                let scene = pbr::Scene {
-                    atlas: &f.atlas,
-                    materials: &materials,
-                    instances: &objects[..count],
-                    msaa: Msaa::Off,
-                    max_error_pixels: 0.,
-                    contact_radius: 0.,
-                    max_transparent_layers: 1,
-                };
-                let rig = pbr::Illumination {
-                    primary,
-                    lights: &[light],
-                    local_shadows,
-                    cascades,
-                    ..primary.into()
-                };
-                scene
-                    .render(&mut f.renderer, &target, size, View::default(), rig)?
-                    .wait()?;
-                Ok(target.readback()?.readback()?.pixels[128 * 259 + 129].to_le_bytes()[0])
-            };
-            let lit = value(1, true)?;
-            let shadow = value(2, true)?;
-            assert!(lit > 100 && shadow < lit / 3, "lit {lit}, shadow {shadow}");
-            assert_eq!(value(2, false)?, lit);
-        }
-    }
-    f.ctx.check_validation()?;
     Ok(())
 }

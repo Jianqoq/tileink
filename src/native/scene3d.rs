@@ -19,8 +19,8 @@ pub(crate) mod lifetime_tests;
 mod lighting;
 pub mod particles;
 pub mod pbr;
-pub use aa::{AntiAliasing, Msaa};
-pub use lighting::{AddressMode, DebugView, Lighting, LitInstance, Material, ShadowMap};
+pub use aa::Msaa;
+pub use lighting::{AddressMode, DebugView, Lighting, LitInstance, Material};
 mod scene;
 mod visibility;
 pub use scene::{RenderSettings, Scene3D, SceneFrame, SceneInstance, SceneStats, attachment_bytes};
@@ -177,7 +177,6 @@ pub struct Renderer3D {
     effects: pbr::Effects,
     particles: particles::System,
     curves: curves::System,
-    post: aa::Post,
     specular_filter: bool,
     planar_reflections: bool,
     spatial: supersample::Spatial,
@@ -187,7 +186,8 @@ pub struct Renderer3D {
     clouds: pbr::CloudLayer,
     async_sky: bool,
     ocean: Option<pbr::ocean::Field>,
-    irradiance: Option<pbr::trace::gpu::Binding>,
+    ray_denoiser: pbr::trace::ReconstructionMode,
+    paths: Option<pbr::trace::gpu::path::Live>,
     rays: Option<pbr::trace::gpu::hybrid::Hybrid>,
     ray_budget: pbr::trace::RayBudget,
     visibility: pbr::indirect::Cache,
@@ -242,7 +242,6 @@ impl Renderer3D {
             effects: pbr::Effects::default(),
             particles: particles::System::default(),
             curves: curves::System::default(),
-            post: aa::Post::new(),
             specular_filter: true,
             planar_reflections: false,
             spatial: supersample::Spatial::default(),
@@ -252,7 +251,8 @@ impl Renderer3D {
             clouds: pbr::CloudLayer::default(),
             async_sky: false,
             ocean: None,
-            irradiance: None,
+            ray_denoiser: pbr::trace::ReconstructionMode::Nrd,
+            paths: None,
             rays: None,
             ray_budget: pbr::trace::RayBudget::default(),
             visibility: pbr::indirect::Cache::default(),

@@ -12,10 +12,42 @@ float3 fog_ambient(Params cfg,IMAGE sky){
     return (up+down)*(0.25f*cfg.sky.z);
 }
 
+// The froxel atlas stacks depth slices vertically. Clamp xy within a
+// slice before interpolating so adjacent rows never leak across slices.
+float4 volume_slice(IMAGE img,int2 dims,float2 xy,int z){
+    if(z<0)return float4(0,0,0,1);
+    float2 q=clamp(xy,float2(0,0),float2(dims-1));
+    int2 a=int2(q),b=min(a+1,dims-1);
+    float2 f=q-float2(a);
+    a.y+=z*dims.y;b.y+=z*dims.y;
+    return MIX(MIX(FETCH(img,a),FETCH(img,int2(b.x,a.y)),f.x),
+               MIX(FETCH(img,int2(a.x,b.y)),FETCH(img,b),f.x),f.y);
+}
+float4 volume_at(IMAGE img,float4 dims,float2 uv,float layer){
+    float2 xy=uv*dims.xy-0.5f;
+    layer=clamp(layer,-1.0f,dims.z-1.0f);
+    int z=int(floor(layer));
+    return MIX(volume_slice(img,int2(dims.xy),xy,z),
+               volume_slice(img,int2(dims.xy),xy,min(z+1,int(dims.z)-1)),layer-float(z));
+}
+// The guide packs logarithmic eye-ray samples in row-major order.
+float medium_visibility(Params cfg,IMAGE rays,float2 uv,float range){
+    float4 g=cfg.visibility_grid;
+    if(g.z==0.0f)return 1.0f;
+    uint2 cell=uint2(min(uv*g.xy,g.xy-1.0f));
+    uint layer=uint(clamp(log2(1.0f+range)*g.z/g.w,0.0f,g.z-1.0f));
+    uint index=(cell.x+cell.y*uint(g.x))*uint(g.z)+layer;
+    return FETCH(rays,int2(index%uint(cfg.extent.x),index/uint(cfg.extent.x))).w;
+}
 // Integrate extinction analytically. Factor out the denser endpoint to
 // avoid overflowing for long descending rays. Near horizontal, use the
 // series for (1-exp(-x))/x to avoid cancellation.
-float3 height_fog(Params cfg,float3 dir,float range,float3 color,IMAGE sky,IMAGE shadows,float jitter){
+float3 height_fog(Params cfg,IMAGE volume_map,int2 pixel,float3 dir,float range,float3 color,IMAGE sky,IMAGE shadows,float jitter){
+    if(cfg.volume.z>0.0f){
+        float layer=log2(1.0f+max(0.0f,range))*cfg.volume.z/cfg.volume.w;
+        float4 fog=volume_at(volume_map,cfg.volume,(float2(pixel)+0.5f)/cfg.extent.xy,layer-1.0f);
+        return fog.rgb+fog.a*color;
+    }
     float distance_m=min(range,FOG_RANGE);
     float k=0.24f*dir.y;
     float x=abs(k)*distance_m;
@@ -29,25 +61,19 @@ float3 height_fog(Params cfg,float3 dir,float range,float3 color,IMAGE sky,IMAGE
     float mu=dot(dir,cfg.light.xyz);
     float phase=0.84f/(12.56637f*pow(max(1.16f-0.8f*mu,0.01f),1.5f));
     float visible=1.0f;
-    if(cfg.tiles.w!=0.0f){
-        // Stratify by lost transmittance instead of distance. Each sample
-        // carries equal weight, even on a kilometres-long ray to the sky.
-        float sigma=cfg.strength.w*exp(clamp(eye_log,-80.0f,40.0f));
+    if(cfg.visibility_grid.z>0.0f){
+        // Equal increments of lost transmittance handle steep height gradients.
         float sum=0.0f;
-        int samples=int(cfg.tiles.w);
-        float inv=1.0f/cfg.tiles.w;
-        float shift=clamp(jitter,0.01f,0.99f);
-        float log_sigma=eye_log+log(cfg.strength.w);
-        for(int i=0;i<samples;i++){
-            float u=(float(i)+shift)*inv;
+        float sigma=cfg.strength.w*exp(clamp(eye_log,-80.0f,40.0f));
+        int count=int(cfg.visibility_grid.z);
+        for(int i=0;i<count;i++){
+            float u=(float(i)+clamp(jitter,0.01f,0.99f))/float(count);
             float tau=-log(1.0f-u*opacity);
-            float t;
-            if(x<0.001f)t=distance_m*tau/max(depth,1e-20f);
-            else if(k<0.0f)t=(log_sigma-log(sigma-k*tau))/k;
-            else t=-log(max(1.0f-k*tau/sigma,1e-8f))/k;
-            sum+=sun_visibility(cfg,cfg.eye.xyz+dir*clamp(t,0.0f,distance_m),shadows,false);
+            float t=x<0.001f?distance_m*tau/max(depth,1.e-20f):
+                log(max(sigma,1.e-38f)/max(sigma-k*tau,1.e-38f))/k;
+            sum+=medium_visibility(cfg,shadows,(float2(pixel)+0.5f)/cfg.extent.xy,clamp(t,0.0f,distance_m));
         }
-        visible=sum*inv;
+        visible=sum/float(count);
     }
     float3 source=fog_ambient(cfg,sky)+phase*cfg.energy.xyz*visible;
     return MIX(color,source,opacity);

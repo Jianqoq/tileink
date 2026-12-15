@@ -27,6 +27,8 @@ pub(super) fn build(
                     "\n",
                     include_str!("../../../../../../shaders/camera_depth.hlsli"),
                     "\n",
+                    include_str!("../../../../../../shaders/ray_pack.hlsli"),
+                    "\n",
                     include_str!("../../../../../../shaders/hybrid.hlsli"),
                     "\n#ifdef TRACED_WATER\n#define FETCH READ\n",
                     include_str!("../../../../../../shaders/wave_sampling.hlsli"),
@@ -77,7 +79,7 @@ pub(super) fn build(
         hdr,
     ];
     let mut args = vec![
-        ("cfg", B::Uniform(208)),
+        ("cfg", B::Uniform(31 * 16)),
         ("objects", B::ReadBuffer),
         (
             "nodes",

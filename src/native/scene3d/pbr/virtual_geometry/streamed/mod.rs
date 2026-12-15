@@ -17,6 +17,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
+mod codec;
 mod disk;
 use disk::Payload;
 mod pipeline;
@@ -74,6 +75,31 @@ fn encode<T>(values: &[T]) -> Result<Payload> {
         .map_err(|e| invalid(&e.to_string()))
 }
 impl Stream {
+    /// Sparse, screen-filling meshes are poor compute jobs. A full page
+    /// triangle that covers over 128 pixels would serialize a workgroup.
+    /// Route small in-memory meshes through the indexed hardware path.
+    /// Bound the worst-case lease and never force synchronous disk reads.
+    pub(in crate::native::scene3d::pbr) fn prefer_indexed(
+        &self,
+        bounds: Bounds,
+        clip: glam::Mat4,
+        size: [u32; 2],
+    ) -> bool {
+        let triangles = self.exact.len / 3;
+        if !matches!(self.exact.indices, Payload::Memory(_))
+            || triangles > 8192
+            || self.exact.count > 24576
+        {
+            return false;
+        }
+        let Some(scale) = bounds.projected_scale(clip, size) else {
+            return false;
+        };
+        let [a, b] = bounds.extents().map(glam::Vec3::from);
+        let pixels = (b - a).length_squared() * scale * scale * 0.25;
+        pixels.min(size[0] as f32 * size[1] as f32) > 128.0 * triangles as f32
+    }
+
     pub(in crate::native::scene3d::pbr) const fn texels(&self) -> u32 {
         self.store.max_texels()
     }

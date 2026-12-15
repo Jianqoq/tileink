@@ -105,7 +105,6 @@ impl Panel {
                 Ok(())
             })?;
             let aa = match output.filter {
-                Filter::Smaa => "SMAA",
                 Filter::Off => "AA off",
                 f => f.label(),
             };

@@ -12,56 +12,12 @@ pub(super) fn build(
     k: Key,
     light_only: bool,
 ) -> Result<ShaderPipeline, crate::ShaderError> {
-    let common = include_str!("../../../../shaders/effects.hlsli")
-        .replace(
-            "/* SUN RAYS */",
-            include_str!("../../../../shaders/smrt.hlsli"),
-        )
-        .replace(
-            "/* PAGE BLEND */",
-            include_str!("../../../../shaders/page_blend.hlsli"),
-        )
-        .replace(
-            "/* ENVIRONMENT */",
-            include_str!("../../../../shaders/environment_lookup.hlsli"),
-        )
-        .replace(
-            "/* HEIGHT FOG */",
-            include_str!("../../../../shaders/height_fog.hlsli"),
-        )
-        .replace(
-            "/* OCEAN */",
-            concat!(
-                include_str!("../../../../shaders/wave_sampling.hlsli"),
-                "\n",
-                include_str!("../../../../shaders/ocean.hlsli")
-            ),
-        )
-        .replace(
-            "/* DISPLAY */",
-            include_str!("../../../../shaders/layers.hlsli"),
-        )
-        .replace(
-            "/* LENS */",
-            concat!(
-                include_str!("../../../../shaders/motion.hlsli"),
-                "\n",
-                include_str!("../../../../shaders/lens.hlsli")
-            ),
-        );
-    let src = ShaderSources {
-        hlsl: Some(
-            include_str!("../../../../shaders/effects.hlsl").replace("/* COMMON */", &common),
-        ),
-        metal: Some(
-            include_str!("../../../../shaders/effects.metal").replace("/* COMMON */", &common),
-        ),
-    };
+    let src = sources();
     let color = R::Texture(F::Rgba8Unorm);
     let hdr = R::Texture(F::Rgba16Float);
     let illuminate = k.lighting() && (!k.reconstruct() || light_only);
     let coverage = k.reconstruct() && !light_only;
-    let scaled = coverage && k.plan.scaled();
+    let scaled = coverage && k.plan.active();
     let mut kinds = vec![R::Buffer, hdr, color, if light_only { hdr } else { color }];
     if coverage {
         kinds.push(hdr);
@@ -75,7 +31,10 @@ pub(super) fn build(
         } else {
             color
         };
-        kinds.extend([color, env, color, env, color, env, hdr]);
+        kinds.extend([color, env, hdr, env, color, env, hdr]);
+        if k.volume.is_some() {
+            kinds.push(hdr);
+        }
     }
     let motion = kinds.len();
     if k.velocity() && !light_only && !scaled {
@@ -134,6 +93,7 @@ pub(super) fn build(
                 (13, "mirror_map", t, 8),
                 (14, "cloud_map", t, 9),
                 (15, "ray_map", t, 10),
+                (5, "glow_map", t, if k.volume.is_some() { 11 } else { 1 }),
                 (4, "hdr_out", write, scene),
             ],
         )?;
@@ -188,4 +148,58 @@ pub(super) fn build(
     };
     pass(entry, &last)?;
     ShaderPipeline::new(textures, passes)
+}
+
+pub(super) fn sources() -> ShaderSources {
+    let mut common = include_str!("../../../../shaders/effects.hlsli")
+        .replace(
+            "/* ENVIRONMENT */",
+            include_str!("../../../../shaders/environment_lookup.hlsli"),
+        )
+        .replace(
+            "/* HEIGHT FOG */",
+            include_str!("../../../../shaders/height_fog.hlsli"),
+        )
+        .replace(
+            "/* OCEAN */",
+            concat!(
+                include_str!("../../../../shaders/wave_sampling.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/ocean.hlsli")
+            ),
+        )
+        .replace(
+            "/* DISPLAY */",
+            include_str!("../../../../shaders/layers.hlsli"),
+        )
+        .replace(
+            "/* LENS */",
+            concat!(
+                include_str!("../../../../shaders/motion.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/lens.hlsli")
+            ),
+        );
+    common.push_str(concat!(
+        "\n",
+        include_str!("../../../../shaders/froxel.hlsli")
+    ));
+    ShaderSources {
+        hlsl: Some(
+            include_str!("../../../../shaders/effects.hlsl")
+                .replace("/* COMMON */", &common)
+                .replace(
+                    "/* COLUMN */",
+                    include_str!("../../../../shaders/froxel_column.hlsli"),
+                ),
+        ),
+        metal: Some(
+            include_str!("../../../../shaders/effects.metal")
+                .replace("/* COMMON */", &common)
+                .replace(
+                    "/* COLUMN */",
+                    include_str!("../../../../shaders/froxel_column.hlsli"),
+                ),
+        ),
+    }
 }

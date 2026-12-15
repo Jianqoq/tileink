@@ -9,8 +9,6 @@ pub(in crate::native::scene3d) struct Motion {
     last: Vec<(u64, Mat4)>,
     next: Vec<(u64, Mat4)>,
     index: FxHashMap<u64, u32>,
-    pub(super) water: Water,
-    previous_water: [f32; 4],
     previous_camera: Mat4,
     camera: Mat4,
     pub table: Vec<Transform>,
@@ -21,38 +19,7 @@ pub(in crate::native::scene3d) struct Transform {
     clip: [[f32; 4]; 4],
     previous_slot: [u32; 4],
 }
-/// Raster depth still describes the submerged mesh. Classify the visible
-/// water separately in each jittered frame and map its unjittered pixels
-/// with a plane homography. A zero plane disables water history.
-#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-pub(super) struct Water {
-    plane: [f32; 4],
-    previous: [f32; 4],
-    columns: [[f32; 4]; 3],
-}
 impl Motion {
-    pub(super) fn set_water(&mut self, raster: Mat4, level: f32) {
-        let plane = |inverse: glam::DMat4| inverse.row(1) - f64::from(level) * inverse.row(3);
-        let inv = self.camera.as_dmat4().inverse();
-        let p = plane(inv);
-        if !p.is_finite() || p.z.abs() < 1e-12 {
-            return;
-        }
-        // Eliminate clip Z before conversion to float. Reconstructing the
-        // distant water depth per pixel loses precision close to the horizon.
-        let map = self.previous_camera.as_dmat4() * inv;
-        self.water = Water {
-            plane: plane(raster.as_dmat4().inverse()).as_vec4().to_array(),
-            previous: self.previous_water,
-            columns: [0, 1, 3].map(|i| {
-                (map.col(i) - map.z_axis * (p[i] / p.z))
-                    .as_vec4()
-                    .to_array()
-            }),
-        };
-    }
-
     pub fn prepare(
         &mut self,
         camera: Mat4,
@@ -78,7 +45,7 @@ impl Motion {
             self.index
                 .extend(self.last.iter().enumerate().map(|(i, p)| (p.0, i as u32)));
         }
-        self.water = Water::default();
+
         self.camera = camera;
         self.table.clear();
         self.table.push(Transform {
@@ -96,6 +63,21 @@ impl Motion {
         } else {
             (prior * inverse).as_mat4()
         };
+        // With unchanged model transforms every surface uses the same
+        // camera reprojection. Slot identity still matters at silhouettes.
+        // Mark row zero and upload a single shared row for the whole scene.
+        if stable
+            && !self.next.is_empty()
+            && rigid.is_finite()
+            && self.next.iter().zip(&self.last).all(|(a, b)| a.1 == b.1)
+        {
+            self.table[0].previous_slot[0] = u32::MAX;
+            self.table.push(Transform {
+                clip: rigid.to_cols_array_2d(),
+                previous_slot: [1, 0, 0, 0],
+            });
+            return Ok(());
+        }
         for (slot, &(id, model)) in self.next.iter().enumerate() {
             let old = if stable {
                 Some(slot as u32)
@@ -110,7 +92,7 @@ impl Motion {
                     (prior * prev.as_dmat4() * model.as_dmat4().inverse() * inverse).as_mat4()
                 };
                 if !matrix.is_finite() {
-                    return Err(invalid("invalid TAA transform"));
+                    return Err(invalid("invalid reconstruction transform"));
                 }
                 (matrix, i + 1)
             } else {
@@ -124,7 +106,6 @@ impl Motion {
         Ok(())
     }
     pub const fn commit(&mut self) {
-        self.previous_water = self.water.plane;
         self.previous_camera = self.camera;
         std::mem::swap(&mut self.last, &mut self.next);
     }
@@ -141,6 +122,12 @@ fn motion_keeps_committed_ids_through_reorder_rejection_and_truncation() -> Resu
     motion.commit();
     motion.prepare(a, pair)?;
     assert_eq!(motion.table[1].clip, a.inverse().to_cols_array_2d());
+    assert_eq!(motion.table.len(), 2);
+    assert_eq!(motion.table[0].previous_slot[0], u32::MAX);
+    motion.prepare(a, [(3, a), (1, a)])?;
+    assert_eq!(motion.table.len(), 3);
+    assert_eq!(motion.table[0].previous_slot[0], 0);
+    assert_eq!(motion.table[2].previous_slot[0], 2);
     assert!(motion.prepare(a, [(3, a), (3, b)]).is_err());
     motion.prepare(Mat4::IDENTITY, [(1, b), (4, a), (3, b)])?;
     assert_eq!(

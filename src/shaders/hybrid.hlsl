@@ -1,4 +1,4 @@
-struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;float4 sea;};
+struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;float4 sea;float4 counts;float4 volume;float4 lamps[16];};
 ConstantBuffer<FrameRays> cfg:register(b0);
 ByteAddressBuffer objects:register(t1);
 #ifdef INLINE_RAYS

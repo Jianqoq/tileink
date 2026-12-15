@@ -29,7 +29,17 @@ float3 direct_sources(SCENE_ARGS float3 o,Axes axis,Closure m,float3 v){
     }
     return sum;
 }
-float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
+float4 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key
+#ifdef FILTER_PATH
+    ,out PathGuides g
+#endif
+){
+#ifdef FILTER_PATH
+    g=(PathGuides)0;
+    g.n=float3(0,0,1);
+    g.roughness=1.0f;
+#endif
+    float camera_hit=20000.0f;
     float3 throughput=float3(1,1,1);
     float3 total=float3(0,0,0);
     float3 absorption=float3(0,0,0);
@@ -43,6 +53,13 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
         uint seed=permute_bits(key+step_id);
         RayHit hit=optical_hit(SCENE_PASS o,d,far_t,false);
         SeaHit sea=sea_crossing(SCENE_PASS o,d,hit.t,submerged);
+        if(step_id==0u && (sea.t>0.0f || hit.material!=0u)){
+            float t=sea.t>0.0f?sea.t:hit.t;
+            camera_hit=min(20000.0f,t+length(o-cfg.lo.xyz));
+        }
+#ifdef FILTER_PATH
+        if(step_id==1u)g.hit=sea.t>0.0f?sea.t:(hit.material!=0u?hit.t:0.0f);
+#endif
         if(submerged){
             float length_in_water=sea.t>0.0f?sea.t:hit.t;
             float3 trans=exp(-cfg.absorption.rgb*length_in_water);
@@ -64,6 +81,15 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
                 throughput*=1.0f-sea.foam;
                 total+=throughput*sea_glint(SCENE_PASS reflect(d,n),sea.footprint,source.a,f);
             }
+#ifdef FILTER_PATH
+            if(step_id==0u){
+                g.surface=true;
+                g.n=n;
+                g.direct=total;
+                g.f0=float3(0.02f,0.02f,0.02f);
+                g.roughness=0.08f;
+            }
+#endif
             solar_disk=false;
             // Sample the delta lobes and keep following geometry, including
             // objects outside the camera frustum and below the waterline.
@@ -112,6 +138,17 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
             extinction.w=surface.transmission;
         }
         total+=throughput*emission;
+#ifdef FILTER_PATH
+        if(step_id==0u){
+            g.surface=true;
+            g.n=n;
+            g.motion_row=BITS(DATA(objects,k+1u).w);
+            g.albedo=albedo;
+            g.f0=optics.rgb;
+            g.roughness=sqrt(saturate(optics.w));
+            g.direct=total;
+        }
+#endif
         float3 at=o+d*hit.t;
         // Cancellation in o + t*d can leave an origin just behind a face
         // even at world zero. Bound the error by travel as well as position.
@@ -143,6 +180,9 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
             float3 v=to_ts(axis,-d);
             v.z=max(v.z,1.e-6f);
             total+=throughput*direct_sources(SCENE_PASS above,axis,m,v);
+#ifdef FILTER_PATH
+            if(step_id==0u)g.direct=total;
+#endif
             if(max_rgb(cfg.sky.xyz)>0.0f){
                 float3 l=cosine_sample(pair_at(seed,3u));
                 float4 eval= evaluate_lobes(m,v,l);
@@ -150,8 +190,16 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
                 float weight=step_id+1u==limit?1.0f:mis_weight(pdf,eval.w);
                 float3 incoming=to_ws(axis,l);
                 bool clear=cfg.sea.w==0.0f||(!submerged && incoming.y>=0.0f);
-                if(clear && optical_hit(SCENE_PASS above,incoming,far_t,true).material==0u)
-                    total+=throughput*path_sky(SCENE_PASS incoming)*eval.xyz*(weight/pdf);
+                if(clear && optical_hit(SCENE_PASS above,incoming,far_t,true).material==0u){
+                    float3 env=throughput*path_sky(SCENE_PASS incoming)*eval.xyz*(weight/pdf);
+                    total+=env;
+#ifdef FILTER_PATH
+                    if(step_id==0u){
+                        g.environment=env;
+                        g.env_diffuse=env*diffuse_fraction(m.albedo,m.f0,v,l,eval.rgb);
+                    }
+#endif
+                }
             }
             if(step_id+1u==limit)break;
             bool glossy=random_dimension(seed,5u)<m.p_spec;
@@ -166,6 +214,9 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
                 if(bsdf.w<=0.0f)break;
                 escape=mis_weight(bsdf.w,l.z/PI_PT);
                 solar_disk=false;
+#ifdef FILTER_PATH
+                if(step_id==0u)g.fraction=diffuse_fraction(m.albedo,m.f0,v,l,bsdf.rgb);
+#endif
                 throughput*=bsdf.xyz/bsdf.w;
                 d=normalize(to_ws(axis,l));
             }
@@ -177,5 +228,5 @@ float3 follow_path(SCENE_ARGS float3 o,float3 d,float far_t,uint key){
             throughput/=probability;
         }
     }
-    return total;
+    return float4(total,camera_hit);
 }

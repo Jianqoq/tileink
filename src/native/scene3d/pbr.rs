@@ -1,12 +1,12 @@
 //! Forward, layered PBR for assets with independent maps, transparency and
 //! transmission.
 //!
-//! Light depth, opaque radiance and TAA depth are demand-driven.
+//! Opaque radiance and camera depth are demand-driven.
 //! The simple forward and deferred paths retain their compact vertex layout.
 use super::{
-    AddressMode, AntiAliasing, ComputeBatch, Lighting, LodChain, Mat4, Mesh, NativeContext,
-    NativeError, NativeSubmission, NativeTexture, Renderer3D, SceneFrame, SceneStats, Vertex, View,
-    graphics, invalid, lighting::shading,
+    AddressMode, ComputeBatch, Lighting, LodChain, Mat4, Mesh, NativeContext, NativeError,
+    NativeSubmission, NativeTexture, Renderer3D, SceneFrame, SceneStats, Vertex, View, graphics,
+    invalid, lighting::shading,
 };
 use crate::{NativeShaderBatch, ShaderTextureFormat};
 use std::rc::Rc;
@@ -26,19 +26,15 @@ pub use blocks::BlockFormat;
 mod environment;
 pub(super) mod sky;
 pub use sky::{Atmosphere, CloudLayer};
-mod coverage;
+
 pub(super) mod ocean;
 mod planar;
 pub use ocean::{Ocean, Wake};
 pub(super) mod indirect;
-mod probes;
-pub mod trace;
-pub use probes::{PROBE_TEXELS, ProbeGrid};
 mod rig;
-mod shadows;
+pub mod trace;
 pub use environment::{Environment, EnvironmentMap};
 pub use rig::{Illumination, Light};
-pub use shadows::ShadowSettings;
 mod energy;
 mod geometry;
 pub mod graph;
@@ -52,7 +48,7 @@ pub use material::{Map, Material, Minification, Slot, Workflow};
 use material::{Row, WIDTH};
 
 pub struct Instance<'a> {
-    /// Unique and stable within this viewport across frames. Used for TAA and motion blur.
+    /// Unique and stable within this viewport across frames. Used for reconstruction and motion blur.
     pub motion_id: u64,
     pub geometry: &'a LodChain<'a>,
     pub model: Mat4,
@@ -80,11 +76,6 @@ pub(super) struct Targets {
     guides: Option<Rc<graphics::Surface>>,
     warp: Option<(Rc<graphics::Surface>, NativeTexture)>,
     multisample: Option<(u32, Rc<graphics::Surface>)>,
-    shadow: Option<(Rc<graphics::Surface>, NativeTexture)>,
-    shadow_key: Option<shadows::Snapshot>,
-    shadow_residency: shadows::Residency,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    shadow_hits: shadows::demand::Counts,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     exact: virtual_geometry::streamed::Leases,
     background: Option<NativeTexture>,
@@ -139,11 +130,6 @@ impl Targets {
             depth: None,
             background: None,
             planar: None,
-            shadow: None,
-            shadow_key: None,
-            shadow_residency: shadows::Residency::default(),
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            shadow_hits: Rc::new(std::cell::Cell::new((0, [0; 256]))),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             exact: virtual_geometry::streamed::Leases::default(),
             transparent: None,
@@ -153,27 +139,12 @@ impl Targets {
     fn prepare(
         &mut self,
         ctx: &NativeContext,
-        needs: [bool; 4],
+        needs: [bool; 3],
         samples: u32,
-        edge: u32,
     ) -> Result<(), NativeError> {
-        if !needs[0] {
-            self.shadow = None;
-            self.shadow_key = None;
-        } else if self
-            .shadow
-            .as_ref()
-            .is_none_or(|(_, t)| t.size != [edge; 2])
-        {
-            self.shadow_key = None;
-            self.shadow = Some((
-                surface(ctx, [edge; 2], 1, self.program)?,
-                ctx.create_texture(edge, edge)?,
-            ));
-        }
         for (slot, needed) in [&mut self.background, &mut self.depth, &mut self.planar]
             .into_iter()
-            .zip(needs[1..].iter().copied())
+            .zip(needs.iter().copied())
         {
             if !needed {
                 *slot = None;
@@ -198,7 +169,7 @@ struct Draw<'a> {
     motion_id: u64,
     mesh: &'a Mesh,
     stream: Option<&'a NativeTexture>,
-    pose_bounds: Option<super::visibility::Bounds>,
+
     previous: Option<&'a NativeTexture>,
     model: Mat4,
     basis: [[f32; 4]; 3],
@@ -220,7 +191,6 @@ impl Draw<'_> {
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
     Color,
-    Shadow,
     Depth,
     Normals,
     Object,
@@ -234,7 +204,7 @@ impl Stage {
     const fn mode(self) -> f32 {
         match self {
             Self::Color => 0.,
-            Self::Shadow | Self::Depth => 1.,
+            Self::Depth => 1.,
             Self::Background => 2.,
             Self::Opaque => 3.,
             Self::Layer(_) => 4.,
@@ -244,7 +214,7 @@ impl Stage {
             Self::Normals => 8.,
         }
     }
-    // Object and cascade IDs override this channel in the draw encoder.
+    // Object IDs override this channel in the draw encoder.
     fn auxiliary(self, single_sample_depth: bool) -> f32 {
         match self {
             Self::Layer(i) | Self::LayerDepth(i) => f32::from(i),
@@ -264,6 +234,7 @@ impl Frame<'_> {
     }
 }
 struct Frame<'a> {
+    view: View,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     exact: std::cell::RefCell<virtual_geometry::streamed::Leases>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -276,14 +247,11 @@ struct Frame<'a> {
     cloud_view: Option<&'a NativeTexture>,
     sea: Option<&'a NativeTexture>,
     wakes: [Wake; 4],
-    irradiance: Option<&'a NativeTexture>,
     rays: Option<NativeTexture>,
+    ray_visibility: Option<NativeTexture>,
     camera: Mat4,
-    shadow: Mat4,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     lod_jitter: [f32; 2],
-    shadow_tile: u32,
-    cascades: Option<rig::ShadowAtlas>,
     targets: &'a Targets,
 }
 impl Scene<'_> {
@@ -299,12 +267,8 @@ impl Scene<'_> {
         lighting: impl Into<Illumination<'a>>,
     ) -> Result<SceneFrame, NativeError> {
         let rig = lighting.into();
-        let resolution = renderer.resolution.plan(
-            &renderer.context,
-            size,
-            renderer.debug == super::DebugView::Lit,
-        );
-        if !resolution.scaled() && renderer.spatial.active() && !size.contains(&0) {
+        let resolution = renderer.plan(size);
+        if !resolution.active() && renderer.spatial.active() && !size.contains(&0) {
             return self.supersample(renderer, target, size, view, rig);
         }
         self.render_at(renderer, target, resolution, view, rig)
@@ -319,20 +283,25 @@ impl Scene<'_> {
         rig: Illumination<'_>,
     ) -> Result<SceneFrame, NativeError> {
         let output = resolution.output;
-        let scaled = resolution.scaled();
-        // External reconstruction runs inside effects. Local TSR owns the
-        // post-AA output, so effects, particles and depth stay at input size.
-        let resolution = if scaled {
-            resolution
-        } else {
-            super::resolution::Plan::native(renderer.tsr_input(output))
-        };
+        let scaled = resolution.active();
         let size = resolution.input;
         let display = resolution.output;
         let mut stats = SceneStats::default();
         if size.contains(&0) {
             let submissions = Vec::new();
             return Ok(SceneFrame { submissions, stats });
+        }
+        let paths = rig
+            .paths
+            .filter(|_| renderer.debug == super::DebugView::Lit);
+        if paths.is_some() != renderer.paths.is_some() {
+            renderer.reset_history();
+        }
+        if paths.is_none() {
+            renderer.paths = None;
+        }
+        if paths.is_some() {
+            renderer.rays = None;
         }
         let ctx = &renderer.context;
         let mut lighting = rig.primary;
@@ -391,36 +360,36 @@ impl Scene<'_> {
         let window = sky_key
             .filter(|k| sky_visible && k.clouds.coverage > 0. && k.clouds.extinction > 0.)
             .map(|_| sky::Window::new(view, size));
-        let external = if let Some(trace) = &mut renderer.rays
+        let external = if paths.is_some() {
+            renderer.paths.get_or_insert_default().configure(
+                ctx,
+                resolution,
+                renderer.ray_denoiser,
+            )?
+        } else if let Some(trace) = &mut renderer.rays
             && renderer.debug == super::DebugView::Lit
         {
-            trace.configure(ctx, resolution)?
+            trace.configure(ctx, resolution, renderer.ray_denoiser)?
         } else {
             None
         };
         let rr = external.is_some();
         let temporal = rr || scaled;
         let index = external.unwrap_or(renderer.resolution.index);
-        let camera = if temporal {
-            renderer.post.external(projection, size, index)
+        let (camera, jitter) = if temporal {
+            super::aa::jittered(projection, size, output, index)
         } else {
-            renderer.post.begin(ctx, size, projection)?
+            (projection, [0.; 2])
         };
-        let layout = rig.layout(view, ctx.capabilities().max_texture_dimension)?;
-        let uniforms = shading::uniforms(camera, view, light, lighting, [layout.tile; 2])?;
-        let shadow = Mat4::from_cols_array_2d(&uniforms.shadow);
+        let uniforms = shading::uniforms(camera, view, light, lighting, size)?;
         let mut header = [[0.; 4]; WIDTH];
         header[..4].copy_from_slice(&uniforms.inverse);
-        header[4..8].copy_from_slice(&uniforms.shadow);
+        header[4][0] = f32::from(
+            paths.is_some() && (renderer.effects.fog > 0. || renderer.effects.volume_range > 0.),
+        );
         header[8..12].copy_from_slice(&camera.to_cols_array_2d());
         planar::camera_rays(&mut header, camera);
-        // Every short-range depth comparison needs the reciprocal-depth
-        // residual, even when shadow maps and ray tracing are disabled.
-        if renderer.rays.is_some()
-            || rig.quality.contact_length > 0.
-            || self.contact_radius > 0.
-            || renderer.effects.gtao > 0.
-        {
+        if renderer.rays.is_some() || self.contact_radius > 0. || renderer.effects.gtao > 0. {
             header[101] = [
                 view.near.recip() - view.far.recip(),
                 view.far.recip(),
@@ -448,7 +417,7 @@ impl Scene<'_> {
                 f32::from(sky_key.is_some())
             },
             lighting.environment_scale,
-            rig.quality.angular_radius,
+            rig.angular_radius,
         ];
         header[16][1] = f32::from(sky_key.is_some() || rig.environment.is_some());
         header[95] = [
@@ -460,60 +429,24 @@ impl Scene<'_> {
         header[96] = glam::Vec3::from(rig.ocean.absorption)
             .extend(rig.ocean.direction)
             .to_array();
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        let hits = renderer
-            .pbr
-            .as_ref()
-            .filter(|t| t.size == size)
-            .map_or([0; 256], |t| t.shadow_hits.get().1);
-        #[cfg(feature = "metal")]
-        let hits = [0; 256];
-        let mut residency = renderer
-            .pbr
-            .as_ref()
-            .filter(|t| t.size == size)
-            .map(|t| t.shadow_residency)
-            .unwrap_or_default();
-        let mut cascades = rig.encode(
-            &mut header,
-            view,
-            size,
-            shadow,
-            layout,
-            (&hits, &mut residency),
-        )?;
-        let mirror =
-            (sea_visible && renderer.planar_reflections && header[12][1] > rig.ocean.level)
-                .then(|| planar::camera(camera, rig.ocean.level));
+        rig.encode_lights(&mut header)?;
+        let mirror = (paths.is_none()
+            && sea_visible
+            && renderer.planar_reflections
+            && header[12][1] > rig.ocean.level)
+            .then(|| planar::camera(camera, rig.ocean.level));
         let mut table = Vec::with_capacity(1 + self.materials.len());
         table.push(header);
         for (index, m) in self.materials.iter().enumerate() {
             table.push(m.encode(self.atlas.at(self.atlas.slot(index)))?);
         }
-        let mut irradiance = None;
-        if let Some(field) = &renderer.irradiance {
-            if table.len() + field.image.size[1] as usize > MAX_MATERIALS + 1 {
-                return Err(invalid(
-                    "dynamic probe field exceeds material table capacity",
-                ));
-            }
-            table[0][88] = field.bounds[0].extend(table.len() as f32).to_array();
-            table[0][89] = field.bounds[1].extend(field.side as f32).to_array();
-            table[0][90] = [field.gains[0], field.gains[1], 1., 0.];
-            irradiance = Some(&field.image);
-        } else if let Some(probes) = rig.probes {
-            probes.append(&mut table)?;
-        }
         let limits = ctx.adapter.limits();
-        // One input table feeds every projection. A large atlas can require
-        // more output windows than this device can address in one buffer.
-        let projections = cascades.as_ref().map_or(1, |map| map.clip.len());
         let capacity = indirect::capacity(
             self,
             limits.storage_buffer_bytes,
             limits.dispatch_dimension,
             renderer.indirect_threshold,
-            projections,
+            1,
         );
         let mut background = false;
         let mut alpha_triangles = 0u64;
@@ -536,24 +469,15 @@ impl Scene<'_> {
                 || !ctx.shares_device(&i.geometry.original.context)
                 || !normal.is_finite()
                 || !(camera * i.model).is_finite()
-                || !(shadow * i.model).is_finite()
             {
                 return Err(invalid("invalid surface mesh or transform"));
             }
             let Some(mesh) = (if capacity.is_some() {
                 Some(i.geometry.original)
             } else {
-                let sun = lighting.shadow.is_some() && !m.blend && m.transmission <= 0.;
-                let projections = match &cascades {
-                    _ if !sun => &[][..],
-                    Some(map) => map.clip.as_slice(),
-                    None => std::slice::from_ref(&shadow),
-                };
                 i.geometry.select_views(
                     i.model,
-                    std::iter::once((camera, size))
-                        .chain(mirror.map(|m| (m, size)))
-                        .chain(projections.iter().map(|&m| (m, [layout.tile; 2]))),
+                    std::iter::once((camera, size)).chain(mirror.map(|m| (m, size))),
                     self.max_error_pixels,
                 )
             }) else {
@@ -595,6 +519,7 @@ impl Scene<'_> {
                 && m.transmission == 0.
                 && i.geometry.stream.is_none()
                 && let Some(stream) = mesh.stream()
+                && !stream.prefer_indexed(mesh.bounds, camera * i.model, size)
                 && let Some(end) = stream_end.checked_add(stream.texels())
             {
                 let base = stream_end;
@@ -614,11 +539,6 @@ impl Scene<'_> {
                 motion_id: i.motion_id,
                 mesh,
                 stream: i.geometry.stream.map(|s| &s.image),
-                pose_bounds: i
-                    .geometry
-                    .stream
-                    .and_then(|s| s.bounds.get())
-                    .and_then(super::visibility::Bounds::posed),
                 previous: i.geometry.previous.map(|s| &s.image),
                 model: i.model,
                 sign: i.model.determinant().signum(),
@@ -633,14 +553,13 @@ impl Scene<'_> {
             });
         }
         let layers = alpha_triangles.min(u64::from(self.max_transparent_layers)) as u8;
-        let transparent = layers != 0 && renderer.debug == super::DebugView::Lit;
+        let transparent = paths.is_none() && layers != 0 && renderer.debug == super::DebugView::Lit;
         // A dynamically indexed register array reserves per-thread scratch
         // even when the shader branch is never taken. Specialize per table.
         let graph = self.materials.iter().any(|m| m.shader.is_some());
         let lit = renderer.debug == super::DebugView::Lit;
-        let warp =
-            (scaled || renderer.post.mode().temporal() || (lit && renderer.effects.shutter > 0.))
-                && draws.iter().any(|d| d.previous.is_some());
+        let warp = (scaled || (lit && renderer.effects.shutter > 0.))
+            && draws.iter().any(|d| d.previous.is_some());
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let visibility = stream_end != 0;
         #[cfg(feature = "metal")]
@@ -655,7 +574,7 @@ impl Scene<'_> {
                 visibility,
             )?;
         if renderer.material_pending && !pending {
-            renderer.post.reset_history();
+            renderer.resolution.index = 0;
         }
         renderer.material_pending = pending;
         let program = MaterialPipeline {
@@ -669,13 +588,7 @@ impl Scene<'_> {
             .as_ref()
             .is_none_or(|s| s.size != size || s.program != program)
         {
-            let mut next = Targets::new(ctx, size, program)?;
-            if let Some(old) = &mut renderer.pbr
-                && old.program == program
-            {
-                next.shadow = old.shadow.take();
-            }
-            renderer.pbr = Some(next);
+            renderer.pbr = Some(Targets::new(ctx, size, program)?);
         }
         let targets = renderer
             .pbr
@@ -703,38 +616,29 @@ impl Scene<'_> {
         } else if !rr {
             targets.guides = None;
         }
-        let aa = if temporal {
-            AntiAliasing::Off
-        } else {
-            renderer.post.mode()
-        };
         let fx = if renderer.debug == super::DebugView::Lit {
             renderer.effects
         } else {
             Effects::default()
         };
 
-        let mut ids = renderer
-            .post
-            .prepare_motion(draws.iter().map(|d| (d.motion_id, d.model)))?;
+        let mut ids = None;
         // Unlit and debug fragments exit before consulting any light maps.
         // Camera depth is still needed for reprojection and alpha peeling.
         let shading = (!all_unlit || sea_visible) && renderer.debug == super::DebugView::Lit;
         let mut rays = renderer.rays.as_mut().filter(|_| shading || rr);
-        stats.shadows = shading && lighting.shadow.is_some();
+        stats.shadows = paths.is_some() || rays.as_ref().is_some_and(|r| r.casts_shadows());
         let particle_bytes = renderer.particles.prepare(ctx, display, lit)?;
         let curve_bytes = renderer.curves.prepare(ctx, output, lit)?;
         let needs = [
-            stats.shadows,
-            shading && background,
-            scaled
+            paths.is_none() && shading && background,
+            paths.is_some()
+                || scaled
                 || sky_visible
                 || rays.is_some()
                 || fx.enabled()
                 || particle_bytes > 0
                 || curve_bytes > 0
-                || aa.temporal()
-                || (stats.shadows && (rig.quality.contact_length > 0. || header[102][0] > 0.))
                 || (shading && (self.contact_radius > 0. || fx.gtao > 0.))
                 || transparent,
             mirror.is_some(),
@@ -769,17 +673,15 @@ impl Scene<'_> {
             .as_ref()
             .filter(|_| animated)
             .map(|(_, texture)| texture.clone());
-        renderer.post.set_warp(warp.clone())?;
         let coverage = if temporal || transparent || sky_visible || fx.enabled() {
             1
         } else {
             samples
         };
-        if fx.enabled() || sky_visible || temporal {
+        if paths.is_some() || fx.enabled() || sky_visible || temporal {
             let key = effects::Key::new(
                 fx,
                 samples,
-                aa.temporal(),
                 animated,
                 transparent,
                 // Fog can scatter an environment even for transparent exports.
@@ -808,7 +710,7 @@ impl Scene<'_> {
         } else {
             targets.effects = None;
         }
-        targets.prepare(ctx, needs, coverage, layout.edge)?;
+        targets.prepare(ctx, needs, coverage)?;
         if transparent {
             if targets
                 .transparent
@@ -832,14 +734,8 @@ impl Scene<'_> {
                     .transparent
                     .as_ref()
                     .map_or(0, transparency::Layers::bytes_per_pixel)
-                + needs[1..].iter().copied().map(u64::from).sum::<u64>() * 4
+                + needs.iter().copied().map(u64::from).sum::<u64>() * 4
                 + targets.effects.as_ref().map_or(0, effects::Filters::bytes))
-            + renderer
-                .post
-                .attachment_bytes(aa, u64::from(size[0]) * u64::from(size[1]))
-                .ok_or_else(|| invalid("view attachment byte count overflow"))?
-            + u64::from(stats.shadows) * u64::from(layout.edge).pow(2) * 4
-            + aa.lookup_bytes()
             + targets
                 .effects
                 .as_ref()
@@ -847,11 +743,11 @@ impl Scene<'_> {
             + particle_bytes
             + curve_bytes;
         if stats.meshlets > 0 {
-            stats.hierarchical_z = needs[2] && samples == 1;
+            stats.hierarchical_z = needs[1] && samples == 1;
         }
         let plan = if let Some(n) = capacity.filter(|_| draws.iter().any(|d| !d.virtualized())) {
             stats.gpu_visibility = true;
-            stats.hierarchical_z = needs[2] && samples == 1;
+            stats.hierarchical_z = needs[1] && samples == 1;
             Some(
                 renderer
                     .visibility
@@ -880,9 +776,6 @@ impl Scene<'_> {
             renderer.sky = None;
         }
         let mut sea = None;
-        if let Some(field) = irradiance {
-            stats.surface_bytes += u64::from(field.size[1] / 4) * (2 * 400 + 384) * 16;
-        }
         if sea_visible {
             if renderer.ocean.is_none() {
                 renderer.ocean = Some(ocean::Field::new(ctx)?);
@@ -909,37 +802,16 @@ impl Scene<'_> {
             };
             stats.surface_bytes += u64::from(size[0]) * u64::from(size[1]) * pixel_bytes;
         }
-        // Only commit a new key once every recording succeeded. A partial
-        // submission may already have modified the previous atlas.
-        let key = if targets.shadow.is_some() && stats.lod_candidates == 0 {
-            shadows::Snapshot::capture(
-                self,
-                &draws,
-                &table,
-                cascades.as_ref(),
-                shadow,
-                plan.is_some(),
-            )
-        } else {
-            None
-        };
-        let old = targets.shadow_key.take();
-        if stats.shadows {
-            stats.shadow_redrawn = projections;
-            if let (Some(current), Some(previous)) = (&key, &old) {
-                if current.reusable(previous) {
-                    stats.shadow_redrawn = 0;
-                } else if let Some(map) = &mut cascades {
-                    if cfg!(any(feature = "dx12", feature = "vulkan")) {
-                        current.invalidate(previous, map);
-                    }
-                    stats.shadow_redrawn = map.redraw.iter().filter(|b| **b).count();
-                }
-            }
-            stats.shadow_cached = projections - stats.shadow_redrawn;
-            stats.shadow_reused = stats.shadow_redrawn == 0;
+        // The previous HDR target becomes a read-only input. Alternate both
+        // allocations before borrowing the targets for this submission.
+        if paths.is_some()
+            && let Some(cache) = renderer.paths.as_mut()
+            && let Some(filters) = targets.effects.as_mut()
+        {
+            cache.rotate(&mut filters.hdr);
         }
         let mut frame = Frame {
+            view,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             exact: std::cell::RefCell::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -948,34 +820,18 @@ impl Scene<'_> {
             plan,
             table,
             draws,
-            // A depth-only shadow pass binds the original environment as
-            // a placeholder. It must not transition any generated sky image.
             sky,
             cloud_view: cloud_view.as_ref(),
             sea: sea.as_ref(),
             wakes: rig.ocean.wakes,
-            irradiance,
             rays: None,
+            ray_visibility: None,
             camera,
-            shadow,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            lod_jitter: if temporal || aa.temporal() {
-                let [x, y, ..] = renderer.post.jitter();
-                [x, y]
-            } else {
-                [0.; 2]
-            },
-            shadow_tile: layout.tile,
-            cascades,
+            lod_jitter: jitter,
             targets,
         };
-        let mut coverage = None;
         let submissions = super::record_passes(|submissions| {
-            if !stats.shadow_reused
-                && let Some((_, texture)) = &targets.shadow
-            {
-                submissions.push(self.pass(&frame, Stage::Shadow, texture)?);
-            }
             if let (Some(cache), Some(key)) = (&mut renderer.sky, sky_key)
                 && let Some(upload) = cache.update(
                     ctx,
@@ -1017,20 +873,27 @@ impl Scene<'_> {
                     submissions.push(self.pass(&frame, stage, output)?);
                 }
             }
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            if stats.shadows
-                && frame.table[0][102][0] > 0.
-                && targets.depth.is_some()
-                && (!stats.shadow_reused || targets.shadow_hits.get().0 == 0)
-            {
-                submissions.push(shadows::demand::record(&frame, generation)?);
-            }
             let scene_target = renderer.curves.input().unwrap_or(target);
-            let resolved = renderer.post.destination(scene_target);
+            let resolved = scene_target;
             let output = renderer.particles.input().unwrap_or(resolved);
             let chain = targets.effects.as_ref();
             let color = chain.map_or(output, |t| &t.hdr);
             let normals = chain.and_then(|e| e.normals.as_ref());
+            let guides = crate::native::runtime::reconstruction::Camera {
+                view: view.camera.to_cols_array(),
+                projection: glam::camera::rh::proj::directx::perspective(
+                    view.vertical_fov,
+                    display[0] as f32 / display[1] as f32,
+                    view.near,
+                    view.far,
+                )
+                .to_cols_array(),
+                jitter: if temporal {
+                    [-jitter[0], -jitter[1]]
+                } else {
+                    [0.; 2]
+                },
+            };
             if let Some(trace) = rays.as_deref_mut() {
                 let own = trace.prepare(ctx, normals.is_none())?;
                 let map = normals
@@ -1046,22 +909,9 @@ impl Scene<'_> {
                     .depth
                     .as_ref()
                     .ok_or_else(|| invalid("missing ray depth"))?;
-                let jitter = renderer.post.jitter();
-                let guides = crate::native::runtime::reconstruction::Camera {
-                    view: view.camera.to_cols_array(),
-                    projection: glam::camera::rh::proj::directx::perspective(
-                        view.vertical_fov,
-                        display[0] as f32 / display[1] as f32,
-                        view.near,
-                        view.far,
-                    )
-                    .to_cols_array(),
-                    jitter: if temporal || aa.temporal() {
-                        [-jitter[0], -jitter[1]]
-                    } else {
-                        [0.; 2]
-                    },
-                };
+                if trace.casts_shadows() && (fx.fog > 0. || fx.volume_range > 0.) {
+                    frame.table[0][5] = effects::visibility_grid(size, fx);
+                }
                 let (image, work) = trace.trace(
                     ctx,
                     &mut frame.table[0],
@@ -1075,11 +925,28 @@ impl Scene<'_> {
                 )?;
                 stats.surface_bytes += trace.bytes();
                 frame.rays = Some(image);
+                frame.ray_visibility = trace.visibility();
                 submissions.push(work);
             } else if let Some(map) = normals {
                 submissions.push(self.pass(&frame, Stage::Normals, map)?);
             }
-            if let Some(buffers) = &targets.transparent {
+            if let Some(scene) = paths {
+                let cache = renderer.paths.get_or_insert_default();
+                let mut sources = Vec::with_capacity(1 + rig.lights.len());
+                sources.push(Light::Directional {
+                    toward: light,
+                    irradiance: lighting.irradiance,
+                });
+                sources.extend_from_slice(rig.lights);
+                let (pass, bytes) =
+                    cache.draw(scene, &frame, self.atlas, &sources, color, guides)?;
+                stats.surface_bytes += bytes;
+                submissions.push(pass);
+                // The path kernel already integrates sky and water at the first hit.
+                frame.table[0][95][3] = 0.;
+                frame.table[0][94][0] = 0.;
+                all_unlit = false;
+            } else if let Some(buffers) = &targets.transparent {
                 let params = transparency::Resolve {
                     layers,
                     exposure: lighting.exposure,
@@ -1105,8 +972,9 @@ impl Scene<'_> {
                         effects: fx,
                         all_unlit,
                         ids: ids.as_ref(),
-                        post: &renderer.post,
+                        jitter,
                         rays: rays.as_deref(),
+                        paths: renderer.paths.as_ref(),
                         index,
                     },
                     output,
@@ -1125,34 +993,6 @@ impl Scene<'_> {
                     resolved,
                 )?);
             }
-            if aa != AntiAliasing::Off {
-                let start = std::time::Instant::now();
-                let mut batch = NativeShaderBatch::new(ctx);
-                let input = batch.import_texture(resolved)?;
-                let depth = batch.import_texture(targets.depth.as_ref().unwrap_or(color))?;
-                if frame.sea.is_some() && frame.table[0][12][1] > rig.ocean.level {
-                    renderer.post.water(camera, rig.ocean.level);
-                }
-                let stable = if renderer.post.thin_geometry
-                    && frame.rays.is_none()
-                    && aa.temporal()
-                    && particle_bytes == 0
-                    && !animated
-                {
-                    frame.coverage(self.atlas, projection, rig.ocean)
-                } else {
-                    None
-                };
-                renderer.post.record(
-                    &mut batch,
-                    input,
-                    super::aa::Depth::Private(depth),
-                    scene_target,
-                    stable,
-                )?;
-                submissions.push(batch.submit()?.measured("Anti-aliasing", start, 0));
-                coverage = stable;
-            }
             if curve_bytes > 0 {
                 let depth = display_depth.ok_or_else(|| invalid("missing curve depth"))?;
                 submissions.push(renderer.curves.draw(
@@ -1169,17 +1009,6 @@ impl Scene<'_> {
         {
             targets.exact = frame.exact.into_inner();
         }
-        if aa.temporal() {
-            renderer.post.commit_private_depth(
-                targets
-                    .depth
-                    .as_mut()
-                    .ok_or_else(|| invalid("missing temporal depth"))?,
-                coverage,
-            );
-        }
-        targets.shadow_key = key;
-        targets.shadow_residency = residency;
         if let Some(fx) = &mut targets.effects
             && fx.objects.is_some()
         {
@@ -1254,8 +1083,8 @@ impl Scene<'_> {
             stage,
             Stage::Color | Stage::Opaque | Stage::Background | Stage::Layer(_)
         );
-        let shadow = if shading {
-            import(f.targets.shadow.as_ref().map_or(f.sky, |(_, t)| t))?
+        let ray_visibility = if shading {
+            import(f.ray_visibility.as_ref().unwrap_or(f.sky))?
         } else {
             sky
         };
@@ -1289,35 +1118,12 @@ impl Scene<'_> {
                 .ok_or_else(|| invalid("missing layer depth"))?;
             import(&peel.z[usize::from((layer - 1) % 2)])?
         };
-        // Only radiance passes sample the baked field.
-        let rows = if shading {
-            f.table.as_slice()
-        } else {
-            &f.table[..=self.materials.len()]
-        };
-        let dynamic = f.irradiance.filter(|_| shading);
-        let height = rows.len() as u32 + dynamic.map_or(0, |map| map.size[1]);
-        let mut data = bytemuck::cast_slice(rows).to_vec();
-        data.resize(size_of::<Row>() * height as usize, 0);
         let table = batch
-            .float_table([WIDTH as u32, height], data)
+            .float_table(
+                [WIDTH as u32, f.table.len() as u32],
+                bytemuck::cast_slice(f.table.as_slice()).to_vec(),
+            )
             .map_err(NativeError::Recording)?;
-        // Preserve the material binding layout. Copy the resident irradiance
-        // atlas directly after the last material, in the same command stream.
-        if let Some(field) = dynamic {
-            let source = batch
-                .import_texture(field)
-                .map_err(NativeError::Recording)?;
-            batch
-                .copy_texture(crate::native::runtime::compute::TextureCopy {
-                    source,
-                    destination: table,
-                    source_origin: [0; 3],
-                    destination_origin: [0, rows.len() as u32, 0],
-                    extent: [field.size[0], field.size[1], 1],
-                })
-                .map_err(NativeError::Recording)?;
-        }
         let mut draws = Vec::new();
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let mut clusters = virtual_geometry::Commands::default();
@@ -1338,7 +1144,7 @@ impl Scene<'_> {
                 }
                 let m = &self.materials[d.index];
                 let skip = match stage {
-                    Stage::Shadow | Stage::Background => m.blend || m.transmission > 0.,
+                    Stage::Background => m.blend || m.transmission > 0.,
                     Stage::Depth | Stage::Normals | Stage::Opaque => m.blend,
                     Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
                     Stage::Color | Stage::Object | Stage::Warp => false,
@@ -1355,127 +1161,93 @@ impl Scene<'_> {
                     .filter(|_| stage == Stage::Warp)
                     .map(|p| batch.import_texture(p).map_err(NativeError::Recording))
                     .transpose()?;
-                let projections: &[Mat4] = if stage == Stage::Shadow {
-                    f.cascades
-                        .as_ref()
-                        .map_or_else(|| std::slice::from_ref(&f.shadow), |m| m.atlas.as_slice())
-                } else {
-                    std::slice::from_ref(&f.camera)
-                };
-                for (split, projection) in projections.iter().enumerate() {
-                    if stage == Stage::Shadow
-                        && f.cascades.as_ref().is_some_and(|m| !m.redraw[split])
-                    {
-                        continue;
-                    }
-                    let clip = *projection * d.model;
-                    if !clip.is_finite() {
-                        return Err(invalid("cascade projection overflow"));
-                    }
-                    // The atlas transform moves a split into one quadrant. Cull
-                    // against its original projection before that remapping.
-                    if d.stream.is_none() {
-                        let cull = match (stage, &f.cascades) {
-                            (Stage::Shadow, Some(cascades)) => cascades.clip[split] * d.model,
-                            _ => clip,
-                        };
-                        if d.mesh.bounds.outside(cull) {
-                            continue;
-                        }
-                    }
-                    let [a, b, c, e] = clip.to_cols_array_2d();
-                    let mode = stage.mode();
-                    let constants = [
-                        a,
-                        b,
-                        c,
-                        e,
-                        d.basis[0],
-                        d.basis[1],
-                        d.basis[2],
-                        [
-                            (d.index + 1) as f32,
-                            mode,
-                            if stream.is_some() {
-                                2. * d.sign
-                            } else {
-                                d.sign
-                            },
-                            if stage == Stage::Shadow && f.cascades.is_some() {
-                                (split + 1) as f32
-                            } else if stage == Stage::Object {
-                                (slot + 1) as f32
-                            } else {
-                                stage.auxiliary(
-                                    f.targets.depth.is_some() && self.msaa.samples() == 1,
-                                )
-                            },
-                        ],
-                    ];
-                    // One camera-space winner image feeds depth, IDs, guides,
-                    // rigid motion and color. Mirrors and lights use different projections.
-                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-                    if let Some((base, _)) = d.stream_base
-                        && let Some(s) = d.mesh.stream()
-                        && let Some(target) = &f.targets.visible
-                        && !matches!(stage, Stage::Shadow | Stage::Background)
-                    {
-                        let mut constants = constants;
-                        constants[7][2] = d.sign * (3. + (base / 1024) as f32);
-                        draws.push(graphics::Draw {
-                            meshlets: None,
-                            candidates: None,
-                            geometry: Rc::clone(&s.proxy),
-                            count: 3,
-                            texture: textures[d.atlas],
-                            stream: Some(
-                                batch
-                                    .import_texture(&*s.atlas()?)
-                                    .map_err(NativeError::Recording)?,
-                            ),
-                            prior: Some(
-                                batch
-                                    .import_texture(target)
-                                    .map_err(NativeError::Recording)?,
-                            ),
-                            constants,
-                        });
-                        continue;
-                    }
-                    // Use the same camera cut for depth, shading and motion.
-                    // Exact triangles here could hide a moving surface in Warp
-                    // while Object records it as visible, or vice versa.
-                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-                    if let Some(pages) = &d.pages
-                        && matches!(
-                            stage,
-                            Stage::Depth
-                                | Stage::Object
-                                | Stage::Warp
-                                | Stage::Normals
-                                | Stage::Color
-                                | Stage::Opaque
-                        )
-                    {
-                        clusters.append(pages, clip, textures[d.atlas], constants, &mut draws);
-                        continue;
-                    }
+                let clip = f.camera * d.model;
+                if d.stream.is_none() && d.mesh.bounds.outside(clip) {
+                    continue;
+                }
+                let [a, b, c, e] = clip.to_cols_array_2d();
+                let mode = stage.mode();
+                let constants = [
+                    a,
+                    b,
+                    c,
+                    e,
+                    d.basis[0],
+                    d.basis[1],
+                    d.basis[2],
+                    [
+                        (d.index + 1) as f32,
+                        mode,
+                        if stream.is_some() {
+                            2. * d.sign
+                        } else {
+                            d.sign
+                        },
+                        if stage == Stage::Object {
+                            (slot + 1) as f32
+                        } else {
+                            stage.auxiliary(f.targets.depth.is_some() && self.msaa.samples() == 1)
+                        },
+                    ],
+                ];
+                // One camera-space winner image feeds depth, IDs, guides,
+                // rigid motion and color. Mirrors and lights use different projections.
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                if let Some((base, _)) = d.stream_base
+                    && let Some(s) = d.mesh.stream()
+                    && let Some(target) = &f.targets.visible
+                    && !matches!(stage, Stage::Background)
+                {
+                    let mut constants = constants;
+                    constants[7][2] = d.sign * (3. + (base / 1024) as f32);
                     draws.push(graphics::Draw {
                         meshlets: None,
                         candidates: None,
-                        geometry: f.geometry(d.mesh)?,
-                        count: d.mesh.count,
+                        geometry: Rc::clone(&s.proxy),
+                        count: 3,
                         texture: textures[d.atlas],
-                        stream,
-                        prior,
+                        stream: Some(
+                            batch
+                                .import_texture(&*s.atlas()?)
+                                .map_err(NativeError::Recording)?,
+                        ),
+                        prior: Some(
+                            batch
+                                .import_texture(target)
+                                .map_err(NativeError::Recording)?,
+                        ),
                         constants,
                     });
+                    continue;
                 }
-            }
-            // Depth-only caster ties write identical depth. Keep the authored
-            // order for colour, transparency, picking and motion IDs.
-            if stage == Stage::Shadow {
-                draws.sort_unstable_by_key(|d| Rc::as_ptr(&d.geometry));
+                // Use the same camera cut for depth, shading and motion.
+                // Exact triangles here could hide a moving surface in Warp
+                // while Object records it as visible, or vice versa.
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                if let Some(pages) = &d.pages
+                    && matches!(
+                        stage,
+                        Stage::Depth
+                            | Stage::Object
+                            | Stage::Warp
+                            | Stage::Normals
+                            | Stage::Color
+                            | Stage::Opaque
+                    )
+                {
+                    clusters.append(pages, clip, textures[d.atlas], constants, &mut draws);
+                    continue;
+                }
+                draws.push(graphics::Draw {
+                    meshlets: None,
+                    candidates: None,
+                    geometry: f.geometry(d.mesh)?,
+                    count: d.mesh.count,
+                    texture: textures[d.atlas],
+                    stream,
+                    prior,
+                    constants,
+                });
             }
         }
         let surface = match stage {
@@ -1484,13 +1256,6 @@ impl Scene<'_> {
                 .guides
                 .as_ref()
                 .ok_or_else(|| invalid("missing reconstruction attachments"))?,
-            Stage::Shadow => {
-                &f.targets
-                    .shadow
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing shadow atlas"))?
-                    .0
-            }
             Stage::Opaque | Stage::Layer(_) => f
                 .targets
                 .transparent
@@ -1517,16 +1282,10 @@ impl Scene<'_> {
             indirect: None,
             meshlet_args: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            regions: if stage == Stage::Shadow {
-                f.cascades.as_ref().map_or_else(Vec::new, |m| {
-                    m.regions(f.table[0][83][0] as u32, f.table[0][92][0] as u32)
-                })
-            } else {
-                Vec::new()
-            },
+            regions: Vec::new(),
             surface: Rc::clone(surface),
             lighting: Some(graphics::Lighting {
-                inputs: [table, sky, shadow, background, z, prior],
+                inputs: [table, sky, ray_visibility, background, z, prior],
                 pages: blocks.then_some(bindings),
             }),
             draws,
@@ -1556,7 +1315,6 @@ impl Scene<'_> {
         let commands = pass.runs().map(|r| r.meshes().count()).sum();
         batch.graphics = Some(Rc::new(pass));
         let label = match stage {
-            Stage::Shadow => "Shadow atlas",
             Stage::Depth => "Depth",
             Stage::Object => "Motion IDs",
             Stage::Warp => "Deformation motion",

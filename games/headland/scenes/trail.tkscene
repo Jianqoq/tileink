@@ -1241,6 +1241,22 @@
       null
     ],
     [
+      "Coastal pine",
+      null
+    ],
+    [
+      "Coastal pine",
+      null
+    ],
+    [
+      "Coastal pine",
+      null
+    ],
+    [
+      "Coastal pine",
+      null
+    ],
+    [
       "Station",
       null
     ],
@@ -1282,19 +1298,35 @@
     ],
     [
       "Arm",
-      318
+      322
+    ],
+    [
+      "Forearm",
+      323
     ],
     [
       "Leg",
-      318
+      322
+    ],
+    [
+      "Knee",
+      325
     ],
     [
       "Arm",
-      318
+      322
+    ],
+    [
+      "Forearm",
+      327
     ],
     [
       "Leg",
-      318
+      322
+    ],
+    [
+      "Knee",
+      329
     ]
   ],
   "material_names": [
@@ -1307,6 +1339,10 @@
     "Needles",
     "Needles",
     "Needles",
+    "Coastal pine trunk",
+    "Pine tips 0",
+    "Pine tips 1",
+    "Pine tips 2",
     "Limewash",
     "Iron oxide",
     "Blackened steel",
@@ -13608,6 +13644,110 @@
         "source": 309,
         "material": null,
         "parent": null,
+        "name": "Coastal pine",
+        "visible": true,
+        "translation": [
+          -3.65,
+          3.0,
+          -7.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          0.87,
+          0.87,
+          0.87
+        ],
+        "components": {}
+      },
+      {
+        "id": 311,
+        "placement": 1,
+        "source": 310,
+        "material": null,
+        "parent": null,
+        "name": "Coastal pine",
+        "visible": true,
+        "translation": [
+          -3.65,
+          3.0,
+          -19.0
+        ],
+        "rotation": [
+          0.0,
+          0.38941833,
+          0.0,
+          0.9210609
+        ],
+        "scale": [
+          0.86999995,
+          0.87,
+          0.86999995
+        ],
+        "components": {}
+      },
+      {
+        "id": 312,
+        "placement": 1,
+        "source": 311,
+        "material": null,
+        "parent": null,
+        "name": "Coastal pine",
+        "visible": true,
+        "translation": [
+          -3.65,
+          3.0,
+          -104.0
+        ],
+        "rotation": [
+          0.0,
+          0.717356,
+          0.0,
+          0.6967068
+        ],
+        "scale": [
+          0.86999995,
+          0.87,
+          0.86999995
+        ],
+        "components": {}
+      },
+      {
+        "id": 313,
+        "placement": 1,
+        "source": 312,
+        "material": null,
+        "parent": null,
+        "name": "Coastal pine",
+        "visible": true,
+        "translation": [
+          -3.65,
+          3.0,
+          -216.0
+        ],
+        "rotation": [
+          0.0,
+          0.9320391,
+          0.0,
+          0.36235777
+        ],
+        "scale": [
+          0.87,
+          0.87,
+          0.87
+        ],
+        "components": {}
+      },
+      {
+        "id": 314,
+        "placement": 1,
+        "source": 313,
+        "material": null,
+        "parent": null,
         "name": "Station",
         "visible": true,
         "translation": [
@@ -13633,9 +13773,9 @@
         }
       },
       {
-        "id": 311,
+        "id": 315,
         "placement": 1,
-        "source": 310,
+        "source": 314,
         "material": null,
         "parent": null,
         "name": "Keeper cottage",
@@ -13664,9 +13804,9 @@
         }
       },
       {
-        "id": 312,
+        "id": 316,
         "placement": 1,
-        "source": 311,
+        "source": 315,
         "material": null,
         "parent": null,
         "name": "Boathouse",
@@ -13695,9 +13835,9 @@
         }
       },
       {
-        "id": 313,
+        "id": 317,
         "placement": 1,
-        "source": 312,
+        "source": 316,
         "material": null,
         "parent": null,
         "name": "Station",
@@ -13725,9 +13865,9 @@
         }
       },
       {
-        "id": 314,
+        "id": 318,
         "placement": 1,
-        "source": 313,
+        "source": 317,
         "material": null,
         "parent": null,
         "name": "Keeper cottage",
@@ -13756,9 +13896,9 @@
         }
       },
       {
-        "id": 315,
+        "id": 319,
         "placement": 1,
-        "source": 314,
+        "source": 318,
         "material": null,
         "parent": null,
         "name": "Boathouse",
@@ -13787,9 +13927,9 @@
         }
       },
       {
-        "id": 316,
+        "id": 320,
         "placement": 1,
-        "source": 315,
+        "source": 319,
         "material": null,
         "parent": null,
         "name": "Station",
@@ -13817,9 +13957,9 @@
         }
       },
       {
-        "id": 317,
+        "id": 321,
         "placement": 1,
-        "source": 316,
+        "source": 320,
         "material": null,
         "parent": null,
         "name": "Keeper cottage",
@@ -13848,9 +13988,9 @@
         }
       },
       {
-        "id": 318,
+        "id": 322,
         "placement": 1,
-        "source": 317,
+        "source": 321,
         "material": null,
         "parent": null,
         "name": "Boathouse",
@@ -13879,9 +14019,9 @@
         }
       },
       {
-        "id": 319,
+        "id": 323,
         "placement": 1,
-        "source": 318,
+        "source": 322,
         "material": null,
         "parent": null,
         "name": "Ranger",
@@ -13907,11 +14047,11 @@
         }
       },
       {
-        "id": 320,
+        "id": 324,
         "placement": 1,
-        "source": 319,
+        "source": 323,
         "material": null,
-        "parent": 319,
+        "parent": 323,
         "name": "Arm",
         "visible": true,
         "translation": [
@@ -13932,16 +14072,48 @@
         ],
         "components": {
           "headland::Stride": {
+            "flex": 0.0,
             "side": 1.0
           }
         }
       },
       {
-        "id": 321,
+        "id": 325,
         "placement": 1,
-        "source": 320,
+        "source": 324,
         "material": null,
-        "parent": 319,
+        "parent": 324,
+        "name": "Forearm",
+        "visible": true,
+        "translation": [
+          0.0,
+          -0.3,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "components": {
+          "headland::Stride": {
+            "flex": 0.4000000059604645,
+            "side": -1.0
+          }
+        }
+      },
+      {
+        "id": 326,
+        "placement": 1,
+        "source": 325,
+        "material": null,
+        "parent": 323,
         "name": "Leg",
         "visible": true,
         "translation": [
@@ -13962,16 +14134,48 @@
         ],
         "components": {
           "headland::Stride": {
+            "flex": 0.0,
             "side": -1.0
           }
         }
       },
       {
-        "id": 322,
+        "id": 327,
         "placement": 1,
-        "source": 321,
+        "source": 326,
         "material": null,
-        "parent": 319,
+        "parent": 326,
+        "name": "Knee",
+        "visible": true,
+        "translation": [
+          0.0,
+          -0.43,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "components": {
+          "headland::Stride": {
+            "flex": -0.6399999856948853,
+            "side": -1.0
+          }
+        }
+      },
+      {
+        "id": 328,
+        "placement": 1,
+        "source": 327,
+        "material": null,
+        "parent": 323,
         "name": "Arm",
         "visible": true,
         "translation": [
@@ -13992,16 +14196,48 @@
         ],
         "components": {
           "headland::Stride": {
+            "flex": 0.0,
             "side": -1.0
           }
         }
       },
       {
-        "id": 323,
+        "id": 329,
         "placement": 1,
-        "source": 322,
+        "source": 328,
         "material": null,
-        "parent": 319,
+        "parent": 328,
+        "name": "Forearm",
+        "visible": true,
+        "translation": [
+          0.0,
+          -0.3,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "components": {
+          "headland::Stride": {
+            "flex": 0.4000000059604645,
+            "side": 1.0
+          }
+        }
+      },
+      {
+        "id": 330,
+        "placement": 1,
+        "source": 329,
+        "material": null,
+        "parent": 323,
         "name": "Leg",
         "visible": true,
         "translation": [
@@ -14022,6 +14258,38 @@
         ],
         "components": {
           "headland::Stride": {
+            "flex": 0.0,
+            "side": 1.0
+          }
+        }
+      },
+      {
+        "id": 331,
+        "placement": 1,
+        "source": 330,
+        "material": null,
+        "parent": 330,
+        "name": "Knee",
+        "visible": true,
+        "translation": [
+          0.0,
+          -0.43,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "components": {
+          "headland::Stride": {
+            "flex": -0.6399999856948853,
             "side": 1.0
           }
         }
@@ -14122,6 +14390,50 @@
           0.083,
           0.145,
           0.067,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.76,
+          0.73,
+          0.69,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.044,
+          0.092,
+          0.033,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.064,
+          0.127,
+          0.039,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.028,
+          0.061,
+          0.024,
           1.0
         ],
         "metallic": 0.0,
@@ -14352,6 +14664,50 @@
       {
         "overrides": 0,
         "color": [
+          0.76,
+          0.73,
+          0.69,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.044,
+          0.092,
+          0.033,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.064,
+          0.127,
+          0.039,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.028,
+          0.061,
+          0.024,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
           0.74,
           0.687,
           0.53,
@@ -14471,11 +14827,10 @@
         "roughness": 0.8
       }
     ],
-    "selected": 318,
+    "selected": 322,
     "settings": {
-      "filter": "Taa",
+      "filter": "Fsr",
       "sampling": {
-        "thin_geometry": true,
         "specular": true,
         "curve_width": 0.75,
         "target_fps": 60
@@ -14521,47 +14876,60 @@
       },
       "planar_reflections": false,
       "intensity": 6.5,
-      "shadows": true,
-      "cascades": true,
-      "shadow_quality": {
-        "resolution": 2048,
-        "atlas_limit": 4096,
-        "transition": 0.12,
-        "focus_distance": 6.6,
-        "clipmap_radius": 0.0,
-        "angular_radius": 0.00465,
-        "smrt_rays": 0,
-        "contact_length": 0.0,
-        "virtual_pages": true,
-        "fine_pages": false
-      },
-      "local_shadows": false,
-      "dynamic_gi": false,
-      "probe_quality": [
-        3,
-        3,
-        1
-      ],
-      "ray_shadows": false,
+      "lighting": "Hybrid",
+      "sun_radius": 0.00465,
+      "ray_shadows": true,
       "ray_reflections": false,
       "ray_gi": false,
-      "dlss_rr": false,
+      "denoiser": "Nrd",
       "rr_model": "Auto",
-      "dlss_sr": "Off",
-      "baked_diffuse": 1.0,
-      "probe_reflections": 1.0,
+      "upscale": "Off",
       "fill": 0.0,
       "scale": 1.0,
       "lod": 0.0,
       "contact": 0.08,
       "effects": {
         "gtao": 0.4,
-        "reflections": 0.4,
+        "reflections": 0.0,
         "bloom": 0.08,
         "aperture": 0.0,
         "focus": 3.0,
         "shutter": 0.0,
-        "fog": 0.0
+        "fog": 0.0,
+        "fog_quality": "High",
+        "volume_range": 180.0,
+        "fog_spheres": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "fog_density": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
       }
     },
     "game_view": {
@@ -14577,21 +14945,55 @@
         "distance": 6.6
       },
       "scale": 1.0,
-      "filter": "Taa",
+      "filter": "Fsr",
+      "upscale": "Off",
       "sampling": {
-        "thin_geometry": true,
         "specular": true,
         "curve_width": 0.75,
         "target_fps": 60
       },
       "effects": {
         "gtao": 0.4,
-        "reflections": 0.4,
+        "reflections": 0.0,
         "bloom": 0.08,
         "aperture": 0.0,
         "focus": 3.0,
         "shutter": 0.0,
-        "fog": 0.0
+        "fog": 0.0,
+        "fog_quality": "High",
+        "volume_range": 180.0,
+        "fog_spheres": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "fog_density": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
       }
     },
     "variant": null,

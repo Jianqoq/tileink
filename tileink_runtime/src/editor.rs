@@ -89,8 +89,6 @@ struct Snapshot {
     variant: Option<usize>,
     color_set: usize,
     panorama: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    baked: Option<std::sync::Arc<bevy_tileink::settings::Baked>>,
 }
 pub(crate) enum Origin {
     Builtin,
@@ -128,7 +126,6 @@ impl Studio {
             variant: self.variant,
             color_set: self.color_set,
             panorama: self.panorama.clone(),
-            baked: self.baked().cloned(),
         }
     }
     fn restore(&mut self, state: Snapshot) {
@@ -151,6 +148,7 @@ impl Studio {
         self.game_view = state.game_view.unwrap_or(crate::views::GameView {
             scale: self.settings.scale,
             filter: self.settings.filter,
+            upscale: self.settings.upscale,
             sampling: self.settings.sampling,
             effects: self.settings.effects,
             camera: None,
@@ -158,11 +156,6 @@ impl Studio {
         self.variant = state.variant;
         self.color_set = state.color_set;
         self.panorama = state.panorama;
-        self.scene
-            .app
-            .world_mut()
-            .resource_mut::<bevy_tileink::RenderFrame>()
-            .baked = state.baked;
         self.bounds_world.clear();
         self.reset_history();
     }

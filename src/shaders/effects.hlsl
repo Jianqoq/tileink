@@ -4,7 +4,7 @@
 #define TRANSFORM(m,v) mul(m,v)
 #define MOTION_TABLE ByteAddressBuffer
 #define COL(t,i,k) asfloat(t.Load4((i)*80+(k)*16))
-#define PREVIOUS_SLOT(t,i) t.Load((i)*80+64)
+#define SLOT_WORD(t,i) t.Load((i)*80+64)
 float2 cloud_size(IMAGE img){uint w,h; img.GetDimensions(w,h);return float2(w,h);}
 /* COMMON */
 ConstantBuffer<Params> params : register(b0);
@@ -29,7 +29,16 @@ RWTexture2D<float4> hdr_out : register(u4);
 [[vk::image_format("rgba8")]]
 #endif
 RWTexture2D<float4> final_out : register(u6);
-// Reconstruct alpha from the same sample position as the input. At a
+ConstantBuffer<Medium> medium:register(b7);
+#ifdef __spirv__
+[[vk::image_format("rgba16f")]]
+#endif
+RWTexture2D<float4> column_out:register(u8);
+#define SAVE_FOG(dst,c,v) hdr_out[dst]=c;column_out[dst]=v
+[numthreads(8,8,1)]
+void integrate_fog(uint2 p:SV_DispatchThreadID){
+/* COLUMN */
+ // Reconstruct alpha from the same sample position as the input. At a
 // silhouette the network sees premultiplied black outside the object. Bound
 // straight RGB by covered taps to avoid dark or glowing fringes when its edge
 // differs from the coverage edge. Fully opaque neighborhoods bypass the clamp.
@@ -83,7 +92,7 @@ void restore_coverage(uint2 p:SV_DispatchThreadID){
 [numthreads(8,8,1)]
 void illuminate(uint2 p:SV_DispatchThreadID){
     if(any(p>=uint2(params.extent.xy)))return;
-    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map,ray_map);
+    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map,ray_map,glow_map);
 }
 [numthreads(8,8,1)]
 void bright_rows(uint2 p:SV_DispatchThreadID){

@@ -150,33 +150,12 @@ fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
 }
 
 #[test]
-fn smaa_resize_retires_every_lookup_upload() -> Result<(), NativeError> {
-    let ctx = context()?;
-    let mut renderer = Renderer3D::new(&ctx);
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
-    renderer.set_anti_aliasing(AntiAliasing::Smaa);
-    for width in [11, 17, 13] {
-        let dst = ctx.create_texture(width, 12)?;
-        for receipt in
-            renderer.render_lit(&dst, [width, 12], View::default(), &[], Lighting::new(&env))?
-        {
-            receipt.wait()?;
-        }
-        assert_eq!(ctx.adapter.pending_count(), 0);
-        assert_eq!(ctx.pipelines.len(), 1);
-    }
-    ctx.check_validation()
-}
-
-#[test]
-fn rejected_taa_frame_leaves_no_pending_visibility_pass() -> Result<(), NativeError> {
+fn rejected_frame_leaves_no_pending_visibility_pass() -> Result<(), NativeError> {
     let ctx = context()?;
     let mut renderer = Renderer3D::new(&ctx);
     let env = ctx.create_texture(1, 1)?;
     env.upload_rgba8(vec![255; 4])?.wait()?;
     let dst = ctx.create_texture(3, 4)?;
-    renderer.set_anti_aliasing(AntiAliasing::Taa);
     assert!(
         renderer
             .render_lit(&dst, [8, 8], View::default(), &[], Lighting::new(&env))

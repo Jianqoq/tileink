@@ -4,7 +4,7 @@ use super::*;
 use bevy_tileink::asset::MaterialImage;
 use std::collections::HashMap;
 
-impl Bake {
+impl ImageExport {
     fn models(&self) -> impl Iterator<Item = &SharedModel> {
         std::iter::once(&self.model).chain(self.segments.iter())
     }
@@ -36,7 +36,6 @@ impl Bake {
     pub(super) fn with_geometry<T>(
         &self,
         ctx: &NativeContext,
-        shaded: bool,
         render: impl FnOnce(&trace::Scene<'_>) -> Result<T>,
     ) -> Result<T> {
         let materials = self.materials()?;
@@ -82,16 +81,11 @@ impl Bake {
                         triangles += primitive.indices.len() / 3;
                         ensure!(
                             triangles <= 4_000_000,
-                            "simplify the bake geometry or split the scene"
+                            "simplify the export geometry or split the scene"
                         );
-                        let mesh = bevy_tileink::gpu::snapshot_mesh(
-                            ctx,
-                            primitive,
-                            pose,
-                            self.color_set,
-                            shaded,
-                        )
-                        .map_err(|e| anyhow::anyhow!("snapshot mesh: {e}"))?;
+                        let mesh =
+                            bevy_tileink::gpu::snapshot_mesh(ctx, primitive, pose, self.color_set)
+                                .map_err(|e| anyhow::anyhow!("snapshot mesh: {e}"))?;
                         meshes.push(mesh);
                         *e.insert(meshes.len() - 1)
                     }
@@ -99,14 +93,9 @@ impl Bake {
                 draws.push((id, object.world, material));
             }
         }
-        let place = if shaded {
-            trace::Instance::optical
-        } else {
-            trace::Instance::new
-        };
         let objects = draws
             .into_iter()
-            .filter_map(|(id, world, m)| place(&meshes[id], world, m))
+            .filter_map(|(id, world, m)| trace::Instance::optical(&meshes[id], world, m))
             .collect();
         render(&trace::Scene::new(objects))
     }
@@ -114,7 +103,7 @@ impl Bake {
 
 #[test]
 fn snapshot_resolves_resident_placements_without_aliasing_the_primary_model() -> Result<()> {
-    let mut job = Studio::default().prepare_bake();
+    let mut job = Studio::default().prepare_export();
     let ctx = job.device()?;
     let mut second = job.model.clone();
     second.materials[0].color = [1., 0., 0., 1.];
@@ -127,7 +116,7 @@ fn snapshot_resolves_resident_placements_without_aliasing_the_primary_model() ->
     let table = job.materials()?;
     assert_eq!(table[1][0].color, [1., 0., 0., 1.]);
     assert_ne!(table[0][0].color, table[1][0].color);
-    let right = |job: &Bake| job.with_geometry(&ctx, true, |s| Ok(s.bounds().unwrap().1.x));
+    let right = |job: &ImageExport| job.with_geometry(&ctx, |s| Ok(s.bounds().unwrap().1.x));
     assert!(right(&job)? > 450.);
     job.instances.last_mut().unwrap().visible = false;
     assert!(right(&job)? < 450.);

@@ -1,15 +1,14 @@
-//! A bake owns a snapshot and uses a private native queue on its worker.
-//! Static and interactive probes use the same GPU visibility and radiance
-//! kernels. No window, ECS reference or device handle crosses threads.
+//! A frozen scene for offline image export. Use a private native queue so the
+//! editor can keep drawing without sharing a device or a live ECS reference.
 mod geometry;
 use super::Studio;
 use anyhow::{Result, ensure};
-use bevy_tileink::{Instance, RenderFrame, asset::SharedModel, settings::Baked};
+use bevy_tileink::{Instance, RenderFrame, asset::SharedModel};
 use glam::Vec3;
 use std::sync::Arc;
 use tileink::scene3d::pbr::{Light, trace};
 use tileink::{NativeBackend, NativeContext, NativeContextOptions};
-pub struct Bake {
+pub struct ImageExport {
     backend: NativeBackend,
     view: tileink::scene3d::View,
     sky: Vec3,
@@ -24,26 +23,9 @@ pub struct Bake {
     instances: Vec<Instance>,
     lights: Vec<Light>,
     variant: Option<usize>,
-    revision: u64,
-}
-pub struct Capture {
-    field: Arc<Baked>,
-    revision: u64,
-    model: SharedModel,
 }
 impl Studio {
-    pub fn baked(&self) -> Option<&Arc<Baked>> {
-        self.scene.world().resource::<RenderFrame>().baked.as_ref()
-    }
-    pub fn clear_bake(&mut self) {
-        if self.baked().is_some() {
-            self.edit(None, |s| {
-                s.scene.app.world_mut().resource_mut::<RenderFrame>().baked = None
-            });
-            self.reset_history();
-        }
-    }
-    pub fn prepare_bake(&mut self) -> Bake {
+    pub fn prepare_export(&mut self) -> ImageExport {
         self.scene.update();
         self.update_bounds(&self.world());
         let frame = self.scene.world().resource::<RenderFrame>();
@@ -65,7 +47,7 @@ impl Studio {
             .and_then(|g| g.bounds(frame))
             .unwrap_or(self.bounds);
         lights.extend(cfg.additional_lights(bounds, &self.lights, &frame.lights));
-        Bake {
+        ImageExport {
             view: self.camera.view(toward),
             sky: Vec3::splat(cfg.environment),
             panorama: self.environment_map.as_deref().cloned(),
@@ -95,73 +77,17 @@ impl Studio {
             instances: frame.instances.clone(),
             lights,
             variant: self.variant,
-            revision: self.history.revision,
         }
     }
-    pub fn commit_bake(&mut self, capture: Capture) -> Result<()> {
-        ensure!(
-            capture.revision == self.history.revision
-                && std::ptr::eq(&*capture.model, &*self.model),
-            "scene changed while baking"
-        );
-        ensure!(
-            self.model.materials.len() <= capture.field.view(self.settings).material_capacity(),
-            "baked probes exceed material table capacity"
-        );
-        self.edit(None, |s| {
-            s.scene.app.world_mut().resource_mut::<RenderFrame>().baked = Some(capture.field)
-        });
-        self.reset_history();
-        Ok(())
-    }
 }
-impl Bake {
-    /// Four GPU bounces. Creating the private device on this thread keeps
-    /// kernel compilation, queue retirement and readback off the UI thread.
-    pub fn integrate(self, side: u32) -> Result<Capture> {
-        ensure!((2..=8).contains(&side), "choose 2 to 8 probes per axis");
-        let ctx = self.device()?;
-        let result = self.integrate_on(&ctx, side, 4)?;
-        ctx.check_validation().map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(result)
-    }
-    /// Headless hosts can reuse a long-lived device and set their own
-    /// quality budget without a renderer, window or render loop.
-    pub fn integrate_on(self, ctx: &NativeContext, side: u32, bounces: u32) -> Result<Capture> {
-        ensure!(
-            (2..=8).contains(&side) && (1..=16).contains(&bounces),
-            "invalid probe or bounce count"
-        );
-        ensure!(self.clouds.is_some(), "invalid capture weather");
-        let field = self.with_geometry(ctx, false, |scene| {
-            let (lo, hi) = scene
-                .bounds()
-                .ok_or_else(|| anyhow::anyhow!("no visible static surfaces to bake"))?;
-            let pad = Vec3::splat((hi - lo).max_element().max(0.001) * 0.1);
-            let (min, max) = (lo - pad, hi + pad);
-            let texels = scene
-                .bake(ctx, &self.lights, min, max, side, bounces)
-                .map_err(|e| anyhow::anyhow!("GPU bake failed: {e}"))?;
-            Ok(Arc::new(Baked {
-                min: min.to_array(),
-                max: max.to_array(),
-                side,
-                texels,
-            }))
-        })?;
-        Ok(Capture {
-            field,
-            revision: self.revision,
-            model: self.model,
-        })
-    }
+impl ImageExport {
     fn device(&self) -> Result<NativeContext> {
         let options = NativeContextOptions {
             physical_adapter: std::env::var("TILEINK_NATIVE_GPU").ok(),
             validation: std::env::var_os("TILEINK_TEST_VALIDATION").is_some(),
         };
         NativeContext::new(self.backend, &options)
-            .map_err(|e| anyhow::anyhow!("{} bake unavailable: {e}", self.backend))
+            .map_err(|e| anyhow::anyhow!("{} image export unavailable: {e}", self.backend))
     }
     /// Trace the frozen scene from the editor camera, independently
     /// of the window and its interactive GPU history. Return linear RGBA.
@@ -227,7 +153,7 @@ impl Bake {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
         upload.wait().map_err(|e| anyhow::anyhow!("{e}"))?;
         drop(images);
-        self.with_geometry(ctx, true, |scene| {
+        self.with_geometry(ctx, |scene| {
             scene
                 .path_trace_world(
                     ctx,

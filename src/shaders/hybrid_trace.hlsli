@@ -6,6 +6,21 @@ if(any(id>=uint2(cfg.size.xy)))return;
     float4 diffuse=float4(0,0,0,0),spec=diffuse,motion=diffuse;
     float4 guide=float4(0.5f,0.5f,1,0);
     float distance_z=65504.0f,pen=nrd?65504.0f:1.0f;
+    uint blockers=0u;
+    float medium_sun=1.0f;
+    uint lane_id=id.x+id.y*uint(cfg.size.x);
+    if((mask&1u)!=0u && lane_id<uint(cfg.volume.x*cfg.volume.y*cfg.volume.z)){
+        // Map one existing lane per fog sample. The grid is bounded by
+        // the viewport area even for a one-pixel target.
+        uint column=lane_id/uint(cfg.volume.z);
+        uint slot=lane_id%uint(cfg.volume.z);
+        float2 uv=(float2(column%uint(cfg.volume.x),column/uint(cfg.volume.x))+0.5f)/cfg.volume.xy;
+        float2 ndc=uv*float2(2,-2)+float2(-1,1);
+        float3 ray=normalize(cfg.cx.xyz*ndc.x+cfg.cy.xyz*ndc.y+cfg.cz.xyz);
+        float distance_m=exp2((float(slot)+0.5f)*cfg.volume.w/cfg.volume.z)-1.0f;
+        float3 origin=cfg.lo.xyz+ray*distance_m;
+        medium_sun=closest_hit(SCENE_PASS origin,cfg.sun.xyz,1.e30f,true).material==0u?1.0f:0.0f;
+    }
     bool water=false;
     float4 surface=z.a>0.0f?surface_at(cfg,p,z):float4(0,0,0,0);
     float4 nr=READ(normals,p);
@@ -48,6 +63,18 @@ if(any(id>=uint2(cfg.size.xy)))return;
         }
         uint key=permute_bits(id.x+id.y*uint(cfg.size.x))^permute_bits(uint(cfg.size.z));
         if((mask&1u)!=0u){
+            for(uint i=0u;i<uint(cfg.counts.x);i++){
+                float4 lamp=cfg.lamps[i];
+                float3 l=lamp.xyz;
+                float limit=1.e30f;
+                if(lamp.w>0.0f){
+                    l-=o;
+                    limit=length(l);
+                    if(limit<=eps||limit>=lamp.w)continue;
+                    l/=limit;
+                }
+                if(closest_hit(SCENE_PASS o,l,limit,true).material!=0u)blockers|=1u<<i;
+            }
             Axes source=axes_for(cfg.sun.xyz);
             float2 disk=cosine_sample(pair_at(key,1u)).xy*tan(cfg.sun.w);
             float3 l=normalize(to_ws(source,float3(disk,1)));
@@ -86,6 +113,6 @@ if(any(id>=uint2(cfg.size.xy)))return;
     WRITE(velocities,p,motion);
     WRITE(directions,p,guide);
     WRITE(view_depth,p,float4(distance_z,0,0,0));
-    WRITE(penumbra,p,float4(pen,0,0,0));
+    WRITE(penumbra,p,float4(pen,float(blockers&255u),float(blockers>>8u),medium_sun));
     WRITE(diffuse_light,p,diffuse);
     WRITE(specular_light,p,spec);

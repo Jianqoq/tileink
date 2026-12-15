@@ -2,7 +2,7 @@
 //! preference when moving between devices, even if this one needs a fallback.
 use super::*;
 use tileink_runtime::bevy_tileink::{
-    RayPreset, ReconstructionSupport, WindowScene,
+    Denoiser, RayPreset, ReconstructionSupport, WindowScene,
     settings::Settings,
     ui::{UiClick, UiNode},
 };
@@ -24,7 +24,11 @@ impl Shadows {
     }
     fn apply(self, s: &mut Settings) {
         s.ray_shadows = self != Self::Off;
-        s.dlss_rr = matches!(self, Self::Dlss(_));
+        s.denoiser = match self {
+            Self::Off => Denoiser::Off,
+            Self::Nrd => Denoiser::Nrd,
+            Self::Dlss(_) => Denoiser::Reconstruction,
+        };
         if let Self::Dlss(p) = self {
             s.rr_model = p;
         }
@@ -114,7 +118,7 @@ pub(super) fn update(
         }
     }
     let s = window.settings;
-    let rr = s.ray_shadows && s.dlss_rr && support.dlss_rr;
+    let rr = s.ray_shadows && s.denoiser == Denoiser::Reconstruction && support.dlss_rr;
     for (choice, mut node) in &mut buttons {
         node.visible = open
             && match choice {
@@ -156,10 +160,10 @@ fn unavailable_model_never_activates_raw_rays() {
     support.dlss_rr = true;
     let mut s = Settings::default();
     p.resolve(support).apply(&mut s);
-    assert!(s.dlss_rr && s.ray_shadows);
+    assert!(s.denoiser == Denoiser::Reconstruction && s.ray_shadows);
     assert_eq!(s.rr_model, RayPreset::E);
     Shadows::Off.apply(&mut s);
-    assert!(!s.ray_shadows && !s.dlss_rr);
+    assert!(!s.ray_shadows && s.denoiser == Denoiser::Off);
     assert_eq!(
         serde_json::from_str::<Shadows>(&serde_json::to_string(&p).unwrap()).unwrap(),
         p

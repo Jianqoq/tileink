@@ -1,6 +1,7 @@
 // Current-to-previous unjittered UVs. The NGX bridge converts to input pixels.
 #define MOTION_TABLE ByteAddressBuffer
 #define COL(t,i,k) asfloat(t.Load4((i)*80+(k)*16))
+#define SLOT_WORD(t,i) t.Load((i)*80+64)
 /* MOTION */
 struct Setup {float4 extent;float4x4 background;float4 flags;};
 ConstantBuffer<Setup> params:register(b0);
@@ -29,7 +30,7 @@ void prepare_dlss(uint2 p:SV_DispatchThreadID){
     float4 key=ids[p];
     uint slot=key.a>0.0f ? object_slot(key) : 0u;
     float4 h=mul(params.background,float4(uv*float2(2,-2)+float2(-1,1),depth,1));
-    if(slot!=0 && z.a>0.0f && transforms.Load(slot*80+64)!=0){
+    if(slot!=0 && z.a>0.0f && PREVIOUS_SLOT(transforms,slot)!=0){
         float4 delta=params.flags.x>0.0f?pose[p]:float4(0,0,0,0);
         h=previous_clip(here,size,depth,params.extent.zw,delta,transforms,slot);
     }

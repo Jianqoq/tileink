@@ -1,6 +1,4 @@
-//! Per-view NGX sizing. Query once per display size and quality change, never
-//! apply an approximate scale to an unsupported device or diagnostic view.
-use super::{NativeContext, Renderer3D, pbr::trace::gpu::hybrid::Hybrid};
+use super::{NativeContext, Renderer3D, pbr::trace::ReconstructionMode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -10,6 +8,52 @@ pub enum SuperResolution {
     Quality,
     Balanced,
     Performance,
+    Dlaa,
+    FsrNative,
+    FsrQuality,
+    FsrBalanced,
+    FsrPerformance,
+}
+
+impl SuperResolution {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Quality => "DLSS Quality",
+            Self::Balanced => "DLSS Balanced",
+            Self::Performance => "DLSS Performance",
+            Self::FsrQuality => "FSR Quality",
+            Self::FsrBalanced => "FSR Balanced",
+            Self::FsrPerformance => "FSR Performance",
+            Self::Dlaa => "DLSS DLAA",
+            Self::FsrNative => "FSR Native AA",
+        }
+    }
+    #[must_use]
+    pub const fn fsr(self) -> bool {
+        matches!(
+            self,
+            Self::FsrNative | Self::FsrQuality | Self::FsrBalanced | Self::FsrPerformance
+        )
+    }
+    pub(super) const fn ngx(self) -> u32 {
+        match self {
+            Self::Quality => 1,
+            Self::Balanced => 2,
+            Self::Performance => 3,
+            _ => 0,
+        }
+    }
+    fn fsr_size(self, output: [u32; 2]) -> [u32; 2] {
+        let (num, den) = match self {
+            Self::FsrQuality => (2, 3),
+            Self::FsrBalanced => (10, 17),
+            Self::FsrPerformance => (1, 2),
+            _ => (1, 1),
+        };
+        output.map(|d| ((u64::from(d) * num / den) as u32).max(1))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,7 +73,11 @@ impl Plan {
     fn choose(output: [u32; 2], mode: SuperResolution, input: Option<[u32; 2]>) -> Self {
         if mode != SuperResolution::Off
             && let Some(input) = input
-            && input.iter().zip(output).all(|(&a, b)| a > 0 && a < b)
+            && (if matches!(mode, SuperResolution::FsrNative | SuperResolution::Dlaa) {
+                input == output && !input.contains(&0)
+            } else {
+                input.iter().zip(output).all(|(&a, b)| a > 0 && a < b)
+            })
         {
             return Self {
                 input,
@@ -39,8 +87,8 @@ impl Plan {
         }
         Self::native(output)
     }
-    pub fn scaled(self) -> bool {
-        self.input != self.output
+    pub fn active(self) -> bool {
+        self.mode != SuperResolution::Off
     }
     pub fn output_pixels(self) -> u64 {
         u64::from(self.output[0]) * u64::from(self.output[1])
@@ -63,14 +111,21 @@ impl Resolution {
         {
             return p;
         }
-        let plan = Plan::choose(output, self.mode, ctx.dlss_input(output, self.mode as u32));
+        let input = if self.mode.fsr() {
+            ctx.supports_fsr().then(|| self.mode.fsr_size(output))
+        } else if self.mode == SuperResolution::Dlaa {
+            ctx.supports_dlaa().then_some(output)
+        } else {
+            ctx.dlss_input(output, self.mode.ngx())
+        };
+        let plan = Plan::choose(output, self.mode, input);
         self.index = 0;
         self.cached = Some(plan);
         plan
     }
 }
 impl Renderer3D {
-    /// Request DLSS for lit PBR views. Successful scaling replaces spatial
+    /// Request FSR or DLSS for lit PBR views. Reconstruction replaces spatial
     /// supersampling and post AA. A requested RR mode performs both jobs in one pass.
     pub fn set_super_resolution(&mut self, mode: SuperResolution) {
         if self.resolution.mode != mode {
@@ -82,37 +137,35 @@ impl Renderer3D {
             self.reset_history();
         }
     }
-    /// Internal shading size. Only one temporal resolver can own a view.
-    pub(super) fn tsr_input(&self, size: [u32; 2]) -> [u32; 2] {
-        if self.post.mode() == super::AntiAliasing::Tsr2
-            && self.debug == super::DebugView::Lit
-            && !self.spatial.active()
-            && !self.rays.as_ref().is_some_and(Hybrid::wants_rr)
-        {
-            size.map(|v| v.div_ceil(2))
-        } else {
-            size
-        }
+    /// Ray reconstruction owns both denoising and scaling. Do not feed its
+    /// result through a second temporal filter.
+    pub(super) fn plan(&mut self, output: [u32; 2]) -> Plan {
+        let allow = self.debug == super::DebugView::Lit
+            && !((self.resolution.mode == SuperResolution::Dlaa || self.resolution.mode.fsr())
+                && matches!(self.ray_denoiser, ReconstructionMode::Dlss(_)));
+        self.resolution.plan(&self.context, output, allow)
     }
-    /// Active internal dimensions, including viewport-local temporal scaling.
     pub fn render_resolution(&mut self, output: [u32; 2]) -> [u32; 2] {
-        let plan = self
-            .resolution
-            .plan(&self.context, output, self.debug == super::DebugView::Lit);
-        if plan.scaled() {
-            plan.input
-        } else {
-            self.tsr_input(output)
-        }
+        self.plan(output).input
     }
+}
+#[test]
+fn native_aa_is_active_without_resizing() {
+    let size = [1919, 1079];
+    for mode in [SuperResolution::Dlaa, SuperResolution::FsrNative] {
+        assert!(Plan::choose(size, mode, Some(size)).active());
+        assert!(!Plan::choose(size, mode, None).active());
+    }
+    assert_eq!(SuperResolution::FsrBalanced.fsr_size(size), [1128, 634]);
+    assert_eq!(SuperResolution::FsrPerformance.fsr_size([1, 1]), [1, 1]);
 }
 #[test]
 fn rejects_invalid_optimal_settings_without_scaling_ui() {
     let out = [1919, 1079];
     for bad in [None, Some([1, 0]), Some([1920, 600]), Some(out)] {
-        assert!(!Plan::choose(out, SuperResolution::Quality, bad).scaled());
+        assert!(!Plan::choose(out, SuperResolution::Quality, bad).active());
     }
     let input = Some([1280, 720]);
-    assert!(Plan::choose(out, SuperResolution::Balanced, input).scaled());
-    assert!(!Plan::choose(out, SuperResolution::Off, input).scaled());
+    assert!(Plan::choose(out, SuperResolution::Balanced, input).active());
+    assert!(!Plan::choose(out, SuperResolution::Off, input).active());
 }

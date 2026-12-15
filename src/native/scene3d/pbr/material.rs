@@ -66,7 +66,7 @@ pub struct Material {
     pub roughness: f32,
     pub cutoff: Option<f32>,
     pub blend: bool,
-    /// Participate as an occluder / hit in hybrid rays and live probes.
+    /// Participate as an occluder / hit in hybrid rays.
     /// The primary raster and full optical export remain independent.
     pub ray_visible: bool,
     pub double_sided: bool,
@@ -151,7 +151,7 @@ pub(super) const WIDTH: usize = GRAPH_OFFSET + super::graph::LIMIT;
 pub(super) type Row = [[f32; 4]; WIDTH];
 
 impl Material {
-    /// Eligibility for opaque shadow, reflection and probe rays. Check
+    /// Eligibility for opaque shadow, reflection and diffuse rays. Check
     /// before preparing posed geometry to avoid unnecessary GPU readback.
     #[must_use]
     pub fn opaque_rays(&self) -> bool {

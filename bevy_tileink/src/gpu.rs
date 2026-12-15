@@ -55,9 +55,11 @@ struct Geometry {
 impl Geometry {
     fn ray_mesh(&self, p: &Primitive) -> Result<&pbr::trace::Mesh> {
         if self.rays.get().is_none() {
-            let _ = self
-                .rays
-                .set(pbr::trace::Mesh::build(&p.vertices, &p.indices)?);
+            let _ = self.rays.set(pbr::trace::Mesh::build_with_attributes(
+                &p.vertices,
+                &p.indices,
+                &p.attributes,
+            )?);
         }
         Ok(self.rays.get().expect("initialized ray geometry"))
     }
@@ -181,7 +183,6 @@ pub struct Gpu {
     last: Option<Instant>,
     gpu_ms: Option<f64>,
     adaptive: adaptive::Adaptive,
-    irradiance: Option<pbr::trace::GpuVolume>,
     attachment_bytes: u64,
 }
 impl Drop for Gpu {
@@ -219,7 +220,9 @@ impl Gpu {
     pub fn prewarm_graph(&self, settings: Settings, transparent: bool) -> Result<bool> {
         let coverage = settings
             .filter
-            .on_device(|m| self.ctx.supports_msaa(m))
+            .on_device(crate::ReconstructionSupport::query(&self.ctx), |m| {
+                self.ctx.supports_msaa(m)
+            })
             .coverage();
         self.atlas.prepare_graph(
             &self.ctx,
@@ -273,7 +276,6 @@ impl Gpu {
             last: None,
             gpu_ms: None,
             adaptive: Default::default(),
-            irradiance: None,
             attachment_bytes: 0,
             ctx,
         })
@@ -301,7 +303,6 @@ impl Gpu {
             last: None,
             gpu_ms: None,
             adaptive: Default::default(),
-            irradiance: None,
             attachment_bytes: 0,
         }
     }
@@ -407,8 +408,8 @@ impl Gpu {
         // unrelated meshlet colors from multiple frames or MSAA samples.
         if cfg.debug.geometry() || cfg.debug == DebugView::MaterialCost {
             cfg.filter = Filter::Off;
-            cfg.dlss_sr = SuperResolution::Off;
-            cfg.dynamic_gi = false;
+            cfg.upscale = SuperResolution::Off;
+            cfg.lighting = crate::LightingMode::Hybrid;
             cfg.ray_shadows = false;
             cfg.ray_reflections = false;
             cfg.ray_gi = false;
@@ -428,7 +429,26 @@ impl Gpu {
             self.adaptive = Default::default();
         }
         let limit = self.ctx.capabilities().max_texture_dimension;
-        cfg.filter = adaptive::resolve(cfg.filter, size, limit, |m| self.ctx.supports_msaa(m));
+        let support = crate::ReconstructionSupport::query(&self.ctx);
+        let path = cfg.lighting == crate::LightingMode::Path;
+        use crate::Denoiser;
+        use pbr::trace::ReconstructionMode as Mode;
+        let provider = cfg.active_denoiser(support);
+        let rr = provider == Denoiser::Reconstruction;
+        self.renderer.set_ray_denoiser(match provider {
+            Denoiser::Off => Mode::Raw,
+            Denoiser::Nrd => Mode::Nrd,
+            Denoiser::Reconstruction => Mode::Dlss(cfg.rr_model),
+        });
+        if !support.supports(cfg.upscale, rr) {
+            cfg.upscale = SuperResolution::Off;
+        }
+        cfg.filter = if cfg.upscale != SuperResolution::Off || rr {
+            Filter::Off
+        } else {
+            adaptive::resolve(cfg.filter, size, limit, |m| self.ctx.supports_msaa(m))
+                .on_device(support, |m| self.ctx.supports_msaa(m))
+        };
         let supersampling = cfg.filter.supersampling();
         self.renderer.set_supersampling(supersampling);
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
@@ -455,7 +475,7 @@ impl Gpu {
         )?;
         let mut current = std::collections::HashMap::new();
         let mut draws = vec![];
-        let needs_rays = cfg.dynamic_gi || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi;
+        let needs_rays = path || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi;
         if needs_rays {
             streams.refit(
                 s.model,
@@ -496,23 +516,31 @@ impl Gpu {
                 let mut chain = source.meshes[j].chain()?;
                 if let Some(stream) = streams.get(id) {
                     let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));
-                    if cfg.filter.temporal() || cfg.effects.shutter > 0. {
+                    if cfg.filter.temporal()
+                        || cfg.upscale != SuperResolution::Off
+                        || rr
+                        || cfg.effects.shutter > 0.
+                    {
                         current.insert(id, stream.clone());
                     }
                     chain = chain.with_stream(stream, old.map(|p| &**p))?;
                 }
                 let local = source.material(object, j, s.variant)?;
                 draws.push((chain, id, object.world, source.offset + local));
-                if needs_rays && source.model.materials[local].opaque_rays() {
+                if needs_rays && (path || source.model.materials[local].opaque_rays()) {
                     let mat = &source.model.materials[local];
                     let instance = if let Some(posed) = streams.posed(id) {
                         posed.instance(object.world, mat)
                     } else {
                         let mesh = source.meshes[j].ray_mesh(&source.model.primitives[j])?;
-                        pbr::trace::Instance::new(mesh, object.world, mat)
+                        if path {
+                            pbr::trace::Instance::optical(mesh, object.world, mat)
+                        } else {
+                            pbr::trace::Instance::new(mesh, object.world, mat)
+                        }
                     };
                     if let Some(instance) = instance {
-                        rigid.push(instance);
+                        rigid.push(instance.with_motion_id(id));
                     }
                 }
             }
@@ -531,86 +559,33 @@ impl Gpu {
         lighting.exposure = cfg.exposure;
         lighting.environment_scale = cfg.environment;
         lighting.irradiance = Vec3::splat(cfg.intensity);
-        lighting.shadow = cfg.shadows.then_some(ShadowMap {
-            center: s.bounds.0,
-            radius: s.bounds.1 * 1.1,
-            bias: 0.002,
-        });
         let light = cfg.sunlight();
         self.renderer.set_debug_view(cfg.debug);
-        self.renderer.set_super_resolution(cfg.dlss_sr);
-        self.renderer.set_thin_geometry(cfg.sampling.thin_geometry);
+        self.renderer
+            .set_super_resolution(if cfg.upscale == SuperResolution::Off {
+                cfg.filter.native()
+            } else {
+                cfg.upscale
+            });
         self.renderer.set_specular_filter(cfg.sampling.specular);
         self.renderer.set_planar_reflections(cfg.planar_reflections);
         self.renderer.set_effects(cfg.effects)?;
         self.renderer.set_emitters(&s.frame.particles)?;
         self.renderer
             .set_curves(&s.frame.curves, cfg.sampling.curve_width)?;
-        self.renderer.set_anti_aliasing(match cfg.filter {
-            Filter::Off
-            | Filter::Msaa2
-            | Filter::Msaa4
-            | Filter::Msaa8
-            | Filter::Ssaa2
-            | Filter::Ssaa4 => AntiAliasing::Off,
-            Filter::Fxaa => AntiAliasing::Fxaa,
-            Filter::Smaa => AntiAliasing::Smaa,
-            Filter::Tsr => AntiAliasing::Tsr,
-            Filter::Tsr2 => AntiAliasing::Tsr2,
-            Filter::Taa | Filter::Hybrid | Filter::TaaSsaa2 => AntiAliasing::Taa,
-            Filter::Auto | Filter::Performance | Filter::Quality => {
-                unreachable!("presets are resolved before recording")
-            }
-        });
         let lights = cfg.additional_lights(s.bounds, s.lights, &s.frame.lights);
         let scene = pbr::trace::Scene::new(rigid);
-        self.renderer.set_ray_effects(
-            &scene,
-            pbr::trace::RayEffects {
-                shadows: cfg.ray_shadows,
-                reflections: cfg.ray_reflections,
-                indirect: cfg.ray_gi,
-                dlss_rr: cfg.dlss_rr.then_some(cfg.rr_model),
-                ..Default::default()
-            },
-        )?;
-        if cfg.dynamic_gi {
-            if let Some((lo, hi)) = scene.bounds() {
-                let mut irradiance = lighting.irradiance;
-                if (cfg.sky || cfg.ocean.enabled) && self.environment.is_none() {
-                    irradiance = cfg.atmosphere.sunlight(light.y, irradiance);
-                }
-                let mut sources = vec![pbr::Light::Directional {
-                    toward: light,
-                    irradiance,
-                }];
-                sources.extend_from_slice(&lights);
-                let [side, bounces, budget] = cfg.probe_quality;
-                if self
-                    .irradiance
-                    .as_ref()
-                    .is_none_or(|f| f.quality() != cfg.probe_quality)
-                {
-                    self.irradiance = Some(pbr::trace::GpuVolume::with_quality(
-                        &self.ctx, side, bounces, budget,
-                    )?);
-                }
-                if let Some(field) = &mut self.irradiance {
-                    let [min, max] = field.fit(lo, hi);
-                    if let Some(workload) = field.update(&self.ctx, &scene, &sources, min, max)? {
-                        work.receipts.push(workload);
-                    }
-                }
-            } else {
-                self.irradiance = None;
-            }
-        } else {
-            self.irradiance = None;
+        if !path {
+            self.renderer.set_ray_effects(
+                &scene,
+                pbr::trace::RayEffects {
+                    shadows: cfg.ray_shadows,
+                    reflections: cfg.ray_reflections,
+                    indirect: cfg.ray_gi,
+                    ..Default::default()
+                },
+            )?;
         }
-        self.renderer.set_dynamic_probes(
-            self.irradiance.as_ref(),
-            [cfg.baked_diffuse, cfg.probe_reflections],
-        )?;
         let materials = if self.residency.pages_active() {
             &self.residency.materials
         } else {
@@ -642,16 +617,14 @@ impl Gpu {
                 primary: lighting,
                 environment: self.environment.as_ref().map(|(_, env)| &**env),
                 lights: &lights,
-                cascades: cfg.cascades,
-                quality: cfg.shadow_quality,
+                paths: path.then_some(&scene),
+                angular_radius: cfg.sun_radius,
                 atmosphere: (cfg.sky && self.environment.is_none()).then_some(cfg.atmosphere),
                 background: cfg.sky,
                 ocean: pbr::Ocean {
                     time: cfg.ocean.time + s.frame.elapsed,
                     ..cfg.ocean
                 },
-                probes: s.frame.baked.as_ref().map(|b| b.view(cfg)),
-                local_shadows: cfg.local_shadows,
             },
         )?;
         let instance_count = instances.len();

@@ -41,7 +41,7 @@ impl PassResources {
         }
         if let Some(reconstruction) = &batch.reconstruction {
             let session = &reconstruction.session;
-            let writes = reconstruction_writes(session.uses_ngx(), session.mask);
+            let writes = reconstruction_writes(session.single_output(), session.mask);
             for (id, active) in reconstruction.images[6..].iter().zip(writes) {
                 write[id.index()] |= active;
             }

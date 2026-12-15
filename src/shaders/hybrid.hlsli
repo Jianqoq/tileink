@@ -4,15 +4,6 @@ float4 surface_at(FrameRays frame,int2 p,float4 depth_sample){
     float3 sight=frame.cx.xyz*xy.x+frame.cy.xyz*xy.y+frame.cz.xyz;
     return float4(frame.lo.xyz+depth*sight,depth);
 }
-// REBLUR receives incident radiance in YCoCg and normalized hit distance.
-// Normalization matches the default A/B/C parameters for the integration.
-float4 pack_radiance(float4 light,float z,float r){
-    float y=dot(light.rgb,float3(0.25f,0.5f,0.25f));
-    float weight=(1.0f-exp2(-200.0f*r*r))*sqrt(r);
-    float range=(3.0f+0.1f*z)*(20.0f-19.0f*weight);
-    float distance01=light.w<=0.0f?1.0f:clamp(light.w/range,0.0001f,1.0f);
-    return float4(y,0.5f*(light.r-light.b),light.g-y,distance01);
-}
 float4 incoming(SCENE_ARGS float3 o,float3 d,float eps){
     RayHit h=closest_hit(SCENE_PASS o,d,cfg.cx.w,false);
     if(h.material==0u)return float4(0,0,0,0);

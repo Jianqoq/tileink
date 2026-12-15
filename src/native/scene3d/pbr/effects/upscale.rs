@@ -28,8 +28,12 @@ impl Scale {
         let feature = if key.rr {
             None
         } else {
-            let session = Session::dlss(ctx, plan.input, plan.output, plan.mode as u32, 0, 0)
-                .ok_or_else(|| invalid("DLSS feature creation failed"))?;
+            let session = if plan.mode.fsr() {
+                Session::fsr(ctx, plan.input, plan.output)
+            } else {
+                Session::dlss(ctx, plan.input, plan.output, plan.mode.ngx(), 0, 0)
+            }
+            .ok_or_else(|| invalid("upscaler creation failed"))?;
             Some((session, image(plan.output)?))
         };
         Ok(Self {
@@ -96,10 +100,16 @@ impl Scale {
             images[2] = args[6].0;
             images[6] = b.import_texture(lit)?.0;
             images[8] = b.overwrite_texture(output)?.0;
-            let current = Camera {
+            let mut current = Camera {
                 jitter: [-x, -y],
                 ..Camera::default()
             };
+            current.projection[..4].copy_from_slice(&[
+                f.view.near,
+                f.view.far,
+                f.view.vertical_fov,
+                1000. / 60.,
+            ]);
             let frame = Sample {
                 current,
                 previous: current,
@@ -121,7 +131,9 @@ impl Scale {
         } else {
             None
         };
-        let label = if result.is_some() {
+        let label = if filters.key.plan.mode.fsr() {
+            "FSR"
+        } else if result.is_some() {
             "DLSS Super Resolution"
         } else {
             "Upscale motion"

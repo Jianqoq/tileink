@@ -169,6 +169,12 @@ impl Tables {
         Ok(this)
     }
 
+    /// External SDK dispatches can install private descriptor heaps. The next
+    /// dispatch must bind its page even when it uses the same page index.
+    pub(super) const fn invalidate_binding(&mut self) {
+        self.current = usize::MAX;
+    }
+
     pub unsafe fn write(
         &mut self,
         device: &ID3D12Device,

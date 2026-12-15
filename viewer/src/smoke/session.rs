@@ -44,7 +44,8 @@ pub(super) async fn session(
             .unwrap_or_default())
     };
     ensure!(
-        read_label("Game AA").await? != "TAA" && read_label("Scene AA").await? == "TAA",
+        read_label("Game AA").await? != "FSR Native AA"
+            && read_label("Scene AA").await? == "FSR Native AA",
         "AA was linked"
     );
     ensure!(
@@ -58,7 +59,8 @@ pub(super) async fn session(
     }
     ui.wait_until_idle(delay).await?;
     ensure!(
-        read_label("Game AA").await? == "TAA" && read_label("Game resolution").await? == "100%",
+        read_label("Game AA").await? == "FSR Native AA"
+            && read_label("Game resolution").await? == "100%",
         "undo failed to restore Game settings"
     );
     ui.find_by_id("Set game camera").await?.click().await?;
@@ -86,7 +88,8 @@ pub(super) async fn session(
     ui.find_by_id("Scene AA").await?.click().await?;
     ui.wait_until_idle(delay).await?;
     ensure!(
-        read_label("Scene AA").await? != "TAA" && read_label("Game AA").await? == "TAA",
+        read_label("Scene AA").await? != "FSR Native AA"
+            && read_label("Game AA").await? == "FSR Native AA",
         "paused AA was linked"
     );
     ui.screenshot_full().await?.save(frame("paused"))?;

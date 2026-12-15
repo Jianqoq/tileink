@@ -165,6 +165,21 @@ fn instance_error(id: u64, limit: f32) -> f32 {
     let row = id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
     limit * (1. - row as f32 * (0.1 / 256.))
 }
+// Match the shared cut size in streamed.hlsl. Wider DAGs still need
+// a device-wide dependency between dispatches.
+fn local_levels(levels: &[[u32; 2]], count: usize) -> Option<Vec<[u32; 2]>> {
+    (count <= 256 && levels.len() > 1).then(|| levels.iter().rev().copied().collect())
+}
+#[test]
+fn local_dag_preserves_parent_order_and_storage_bounds() {
+    let dag = [[0, 191], [191, 64], [255, 1]];
+    assert_eq!(
+        local_levels(&dag, 256).unwrap(),
+        [[255, 1], [191, 64], [0, 191]]
+    );
+    assert!(local_levels(&[[0, 256], [256, 1]], 257).is_none());
+    assert!(local_levels(&[[0, 1]], 1).is_none());
+}
 fn grid(count: u32, instances: u32) -> [u32; 3] {
     [count.min(65535), count.div_ceil(65535), instances]
 }
@@ -309,12 +324,12 @@ pub(super) fn record(
             let n = rows.len() as u32;
             let params = batch.buffer(bytemuck::cast_slice(rows).to_vec())?;
             let cuts = batch.scratch(cut_bytes * rows.len())?;
-            for level in pages.levels.iter().rev() {
-                let phase = batch.buffer(bytemuck::bytes_of(level).to_vec())?;
+            let mut traverse = |entry, groups, levels: &[[u32; 2]]| -> Recording<()> {
+                let phase = batch.buffer(bytemuck::cast_slice(levels).to_vec())?;
                 programs.dispatch(
                     batch,
-                    "traverse",
-                    grid(level[1].div_ceil(64), n),
+                    entry,
+                    grid(groups, n),
                     [64, 1, 1],
                     &[
                         (0, params),
@@ -324,7 +339,18 @@ pub(super) fn record(
                         (4, flags),
                         (8, phase),
                     ],
-                )?;
+                )
+            };
+            if let Some(levels) = local_levels(&pages.levels, pages.demands.len()) {
+                traverse("traverse_local", 1, &levels)?;
+            } else {
+                for level in pages.levels.iter().rev() {
+                    traverse(
+                        "traverse",
+                        level[1].div_ceil(64),
+                        std::slice::from_ref(level),
+                    )?;
+                }
             }
             stats.streamed_batches += 1;
             stats.meshlets += count as usize * rows.len();
@@ -343,25 +369,33 @@ pub(super) fn record(
     for mode in 0..2_u32 {
         let phase = batch.buffer(mode.to_le_bytes().to_vec())?;
         for &(groups, count, n, params, addresses, cuts, clusters, image) in &draws {
-            programs.dispatch(
-                batch,
-                if groups.is_some() {
-                    "raster_pages"
-                } else {
-                    "raster"
-                },
-                grid(groups.unwrap_or(count), n),
-                [64, 1, 1],
-                &[
-                    (0, params),
-                    (2, addresses),
-                    (3, cuts),
-                    (5, clusters),
-                    (6, image),
-                    (7, hits),
-                    (8, phase),
-                ],
-            )?;
+            let args = [
+                (0, params),
+                (2, addresses),
+                (3, cuts),
+                (5, clusters),
+                (6, image),
+                (7, hits),
+                (8, phase),
+            ];
+            if let Some(groups) = groups {
+                programs.dispatch(batch, "raster_pages", grid(groups, n), [64, 1, 1], &args)?;
+            } else {
+                programs.dispatch(
+                    batch,
+                    "raster",
+                    grid(count, n),
+                    [64, 1, 1],
+                    &[
+                        (0, params),
+                        (3, cuts),
+                        (5, clusters),
+                        (6, image),
+                        (7, hits),
+                        (8, phase),
+                    ],
+                )?;
+            }
         }
     }
     let output = batch.import_texture_inner(target, false)?;

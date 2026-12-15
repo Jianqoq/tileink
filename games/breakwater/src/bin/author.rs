@@ -91,8 +91,7 @@ fn main() -> Result<()> {
     s.game_view.camera = Some(follow);
     let cfg = &mut s.settings;
     // Protect the follow target even when the farthest island changes.
-    cfg.shadow_quality.focus_distance = follow.distance;
-    cfg.filter = Filter::Taa;
+    cfg.filter = Filter::Fsr;
     cfg.sky = true;
     cfg.intensity = 6.5;
     cfg.environment = 1.3;
@@ -110,11 +109,6 @@ fn main() -> Result<()> {
     cfg.effects.gtao = 0.4;
     cfg.effects.reflections = 0.75;
     cfg.effects.bloom = 0.08;
-    cfg.shadows = true;
-    cfg.cascades = true;
-    cfg.shadow_quality.resolution = 2048;
-    cfg.shadow_quality.atlas_limit = 4096;
-    cfg.shadow_quality.virtual_pages = true;
     cfg.lod = 1.;
     s.game_view.filter = cfg.filter;
     s.game_view.effects = cfg.effects;

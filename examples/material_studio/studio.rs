@@ -110,11 +110,6 @@ pub fn run() -> DemoResult {
     light.environment_scale = 2.5;
     light.irradiance = Vec3::new(3.9, 3.7, 3.4);
     light.samples = 64;
-    light.shadow = Some(ShadowMap {
-        center: Vec3::ZERO,
-        radius: 5.,
-        bias: 0.0003,
-    });
     let mut renderer = Renderer3D::new(&ctx);
     let target = ctx.create_texture(SIZE[0], SIZE[1])?;
     for (name, lighting) in [
@@ -123,13 +118,6 @@ pub fn run() -> DemoResult {
             "direct",
             Lighting {
                 environment_scale: 0.,
-                ..light
-            },
-        ),
-        (
-            "unshadowed",
-            Lighting {
-                shadow: None,
                 ..light
             },
         ),
