@@ -16,7 +16,7 @@ void clear_pages(uint3 tid:SV_DispatchThreadID){
     visibility.GetDimensions(w,h);
     if(tid.y<h)visibility[tid.xy]=0;
 }
-// One 112-byte config and one disjoint DAG cut per z slice. Page
+// One 144-byte config and one disjoint DAG cut per z slice. Page
 // requests deliberately share the same atomic bitset across all slices.
 float4x4 camera(uint offset){
     return transpose(float4x4(asfloat(config.Load4(offset+0)),asfloat(config.Load4(offset+16)),
@@ -24,22 +24,37 @@ float4x4 camera(uint offset){
 }
 [numthreads(64,1,1)]
 void traverse(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
-    uint instance=112*gid.z;
+    uint instance=144*gid.z;
     uint cut_base=gid.z*config.Load(instance+100);
     uint tid=(gid.y*65535+gid.x)*64+lane;
     uint2 level=phase.Load2(0);
     if(tid>=level.y)return;
     uint id=tid+level.x;
     uint offset=id*48;
-    uint4 lo=graph.Load4(offset),hi=graph.Load4(offset+16);
+    // Descendants cannot refine an inactive parent. Avoid the matrix,
+    // projection bounds and page-table reads for a rejected subtree.
     uint count=graph.Load(offset+32);
-    uint4 view=config.Load4(instance+64);
-    float scale=projected_scale(camera(instance),asfloat(lo.xyz),asfloat(hi.xyz),float2(view.xy));
-    bool wanted=scale>0 && (count==0 || scale*asfloat(lo.w)>asfloat(view.z));
-    for(uint j=0;j<count && wanted;j++){
-        uint parent=graph.Load((hi.w+j)*4);
-        wanted=cuts.Load((cut_base+parent)*4)!=0;
+    if(count!=0){
+        uint first=graph.Load(offset+28);
+        for(uint j=0;j<count;j++){
+            uint parent=graph.Load((first+j)*4);
+            if(cuts.Load((cut_base+parent)*4)==0){
+                cuts.Store((cut_base+id)*4,0u);
+                return;
+            }
+        }
     }
+    uint4 lo=graph.Load4(offset),hi=graph.Load4(offset+16);
+    uint4 view=config.Load4(instance+64);
+    float4x4 m=camera(instance);
+    float2 extent=float2(view.xy);
+    if(config.Load(instance+108)!=0u){
+        m[0]=asfloat(config.Load4(instance+112));
+        m[1]=asfloat(config.Load4(instance+128));
+        extent+=2.0f;
+    }
+    float scale=projected_scale(m,asfloat(lo.xyz),asfloat(hi.xyz),extent);
+    bool wanted=scale>0 && (count==0 || scale*asfloat(lo.w)>asfloat(view.z));
     uint start=config.Load(instance+80);
     if(wanted && start!=0xffffffffu){
         uint bit=start+id;
@@ -81,9 +96,7 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
     float4 a=vertex_at(tri.x,m),b=vertex_at(tri.y,m),c=vertex_at(tri.z,m);
     if(max(a.w,max(b.w,c.w))<=0 || max(a.z,max(b.z,c.z))<0 ||
        max(a.w-a.z,max(b.w-b.z,c.w-c.z))<0)return;
-    Edges e=edges_for(a,b,c);
     uint4 cfg=config.Load4(instance+80);
-    if(e.det==0 || !isfinite(e.det) || (cfg.z==0 && (e.det>0)==(cfg.y!=0)))return;
     uint4 view=config.Load4(instance+64);
     uint2 size=view.xy;
     int2 lo=0,hi=int2(size)-1;
@@ -97,7 +110,20 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
         lo=int2(clamp(ceil(min(sa,min(sb,sc))/256-0.5f),0,float2(size)));
         hi=int2(clamp(floor(max(sa,max(sb,sc))/256-0.5f),-1,float2(size)-1));
         if(any(hi<lo))return;
+        // One pixel in the bounding box is not necessarily inside. Reject
+        // mixed signs before building homogeneous edges. Zero on an edge
+        // still requires the oriented top-left rule in both reductions.
+        if(all(hi==lo)){
+            float2 center=float2(lo)*256+128;
+            float2 u=sa-center,v=sb-center,w=sc-center;
+            precise float3 side=cross(float3(u.y,v.y,w.y),float3(u.x,v.x,w.x));
+            if(any(side<0)&&any(side>0))return;
+        }
     }
+    // Tiny projected triangles frequently contain no pixel centers. Only
+    // form homogeneous edges after the quantized coverage test succeeds.
+    Edges e=edges_for(a,b,c);
+    if(e.det==0 || !isfinite(e.det) || (cfg.z==0 && (e.det>0)==(cfg.y!=0)))return;
     uint2 extent=uint2(hi-lo+1);
     uint area=extent.x*extent.y;
     if(!wide && area>128){
@@ -112,7 +138,8 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
     }
     bool ids=phase.Load(0)!=0;
     for(uint t=wide?lane:0;t<area;t+=wide?64:1){
-        uint2 pixel=uint2(lo)+uint2(t%extent.x,t/extent.x);
+        uint2 pixel=uint2(lo);
+        if(t!=0)pixel+=uint2(t%extent.x,t/extent.x);
         float3 q=edge_values(e,float2(pixel)+0.5f,size)*orientation;
         float3 test=q;
         if(projected){
@@ -135,7 +162,7 @@ void triangle_at(uint addr,uint lane,bool wide,uint instance){
     }
 }
 void raster_cluster(uint id,uint instance,uint lane){
-    uint cut_base=(instance/112)*config.Load(instance+100);
+    uint cut_base=(instance/144)*config.Load(instance+100);
     uint4 c=clusters.Load4(id*16);
     if(cuts.Load((cut_base+c.x)*4)==0)return;
     if(c.y!=0xffffffffu){if(cuts.Load((cut_base+c.y)*4)!=0)return;}
@@ -150,14 +177,14 @@ void raster_cluster(uint id,uint instance,uint lane){
 [numthreads(64,1,1)]
 void raster(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
     uint id=gid.y*65535+gid.x;
-    uint instance=112*gid.z;
+    uint instance=144*gid.z;
     if(id<config.Load(instance+92))raster_cluster(id,instance,lane);
 }
 // Each physical slot describes a contiguous run of clusters. The DAG cut
 // still uses stable virtual IDs. Synchronize before reusing wide-triangle IDs.
 [numthreads(64,1,1)]
 void raster_pages(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
-    uint instance=112*gid.z;
+    uint instance=144*gid.z;
     uint id=gid.y*65535+gid.x;
     if(id>=config.Load(instance+104))return;
     uint slot=id/32;

@@ -74,6 +74,7 @@ impl Frame<'_> {
                 ocean.choppiness,
                 ocean.fetch,
             ]));
+            key.write(bytemuck::cast_slice(&ocean.wakes));
             water_plane(self.camera, ocean.level).to_array()
         } else {
             [0., 0., 0., 1.]

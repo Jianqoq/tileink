@@ -4,6 +4,8 @@ pub mod animation;
 mod cache;
 pub use cache::ModelCache;
 mod compression;
+mod lods;
+pub use lods::FilteredLevel;
 pub(crate) mod texture;
 pub use texture::MaterialImage;
 mod exchange;
@@ -55,6 +57,8 @@ pub struct Model {
 }
 #[derive(Clone)]
 pub struct Primitive {
+    /// Pre-filtered rigid replacements, in ascending mesh-space error.
+    pub lods: Vec<FilteredLevel>,
     pub bind: Option<std::sync::Arc<bevy_mesh::Mesh>>,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -172,7 +176,15 @@ impl Model {
                         }
                         let raw = &json["meshes"][mesh.index()]["primitives"][p.index()];
                         let mappings = materials::mappings(raw, variants.len(), fallback)?;
-                        primitives.push(mesh::read(p, &buffers, &materials, mappings)?);
+                        let mut base = mesh::read(p, &buffers, &materials, mappings)?;
+                        lods::read(
+                            &mut base,
+                            &raw["extras"]["tileinkLods"],
+                            &g,
+                            &buffers,
+                            &materials,
+                        )?;
+                        primitives.push(base);
                     }
                     ranges[mesh.index()] = Some(first..primitives.len());
                 }

@@ -4,6 +4,7 @@ pub use bevy_tileink::{self, asset, camera, gpu, render::backdrop};
 pub mod editor;
 pub mod game;
 pub mod input;
+pub mod quality;
 pub use bevy_animation;
 pub use bevy_input;
 mod animation;

@@ -237,6 +237,7 @@ pub(crate) fn assemble(
     };
     Ok(Primitive {
         bind: None,
+        lods: Vec::new(),
         vertices,
         indices,
         material,

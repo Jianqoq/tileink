@@ -46,9 +46,11 @@ struct Geometry {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     diagnostic: std::cell::OnceCell<Mesh>,
     rays: std::cell::OnceCell<pbr::trace::Mesh>,
+    pose_source: std::cell::OnceCell<pbr::trace::PoseSource>,
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
     simplified: Vec<(Mesh, f32)>,
+    error_axis: LodErrorAxis,
 }
 impl Geometry {
     fn ray_mesh(&self, p: &Primitive) -> Result<&pbr::trace::Mesh> {
@@ -73,8 +75,9 @@ impl Geometry {
         // Large rigid meshes use the native cluster hierarchy when the
         // viewport opts into a positive screen-space error. Deformed meshes
         // retain joint-space bounds and exact topology.
+        let authored = p.bind.is_none() && !p.lods.is_empty() && set == 0;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        let paged = p.bind.is_none() && p.indices.len() >= 3 * 8192;
+        let paged = !authored && p.bind.is_none() && p.indices.len() >= 3 * 8192;
         #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
         let paged = false;
         let full = if paged {
@@ -94,7 +97,14 @@ impl Geometry {
             Mesh::with_attributes(ctx, &p.vertices, &p.indices, attributes)?
         };
         let mut simplified = Vec::new();
-        if !paged && p.bind.is_none() {
+        if authored {
+            for level in &p.lods {
+                simplified.push((
+                    Mesh::with_attributes(ctx, &level.vertices, &level.indices, &level.attributes)?,
+                    level.error,
+                ));
+            }
+        } else if !paged && p.bind.is_none() {
             lod::simplify(&p.vertices, attributes, &p.indices, |v, a, i, error| {
                 simplified.push((Mesh::with_attributes(ctx, v, i, a)?, error));
                 Ok(())
@@ -104,8 +114,14 @@ impl Geometry {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             diagnostic: Default::default(),
             rays: Default::default(),
+            pose_source: Default::default(),
             full,
             simplified,
+            error_axis: if authored {
+                p.lods[0].axis
+            } else {
+                LodErrorAxis::Any
+            },
             deformer: skin::upload(ctx, p, attributes)?,
         })
     }
@@ -124,7 +140,7 @@ impl Geometry {
         ))
     }
     fn chain(&self) -> Result<LodChain<'_>> {
-        let mut chain = LodChain::new(&self.full);
+        let mut chain = LodChain::new(&self.full).with_error_axis(self.error_axis);
         for (mesh, error) in &self.simplified {
             chain.push(mesh, *error)?;
         }
@@ -441,7 +457,14 @@ impl Gpu {
         let mut draws = vec![];
         let needs_rays = cfg.dynamic_gi || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi;
         if needs_rays {
-            streams.refit(s.model, &self.meshes, s.frame, &self.residency)?;
+            streams.refit(
+                s.model,
+                &self.meshes,
+                s.frame,
+                &self.residency,
+                s.variant,
+                &mut work.receipts,
+            )?;
         }
         let mut rigid = Vec::new();
         let mut last = 0;
@@ -478,30 +501,17 @@ impl Gpu {
                     }
                     chain = chain.with_stream(stream, old.map(|p| &**p))?;
                 }
-                let local = object.material.unwrap_or_else(|| {
-                    source.model.primitives[j].selected(if object.segment.is_none() {
-                        s.variant
-                    } else {
-                        None
-                    })
-                });
-                if local >= source.model.materials.len() {
-                    return Err(NativeError::Recording(
-                        "material outside resident model".into(),
-                    ));
-                }
+                let local = source.material(object, j, s.variant)?;
                 draws.push((chain, id, object.world, source.offset + local));
-                if needs_rays && source.model.materials[local].ray_visible {
-                    let mesh = if let Some(posed) = streams.posed(id) {
-                        posed
+                if needs_rays && source.model.materials[local].opaque_rays() {
+                    let mat = &source.model.materials[local];
+                    let instance = if let Some(posed) = streams.posed(id) {
+                        posed.instance(object.world, mat)
                     } else {
-                        source.meshes[j].ray_mesh(&source.model.primitives[j])?
+                        let mesh = source.meshes[j].ray_mesh(&source.model.primitives[j])?;
+                        pbr::trace::Instance::new(mesh, object.world, mat)
                     };
-                    if let Some(instance) = pbr::trace::Instance::new(
-                        mesh,
-                        object.world,
-                        &source.model.materials[local],
-                    ) {
+                    if let Some(instance) = instance {
                         rigid.push(instance);
                     }
                 }
@@ -545,6 +555,8 @@ impl Gpu {
             | Filter::Ssaa4 => AntiAliasing::Off,
             Filter::Fxaa => AntiAliasing::Fxaa,
             Filter::Smaa => AntiAliasing::Smaa,
+            Filter::Tsr => AntiAliasing::Tsr,
+            Filter::Tsr2 => AntiAliasing::Tsr2,
             Filter::Taa | Filter::Hybrid | Filter::TaaSsaa2 => AntiAliasing::Taa,
             Filter::Auto | Filter::Performance | Filter::Quality => {
                 unreachable!("presets are resolved before recording")

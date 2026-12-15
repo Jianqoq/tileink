@@ -23,6 +23,8 @@ pub(in crate::native) struct Build {
     // Only accepted immutable geometry with identical ordered mesh IDs may
     // supply BLAS references. Native storage retains no adapter or receipt.
     pub reuse: Option<Acceleration>,
+    /// Non-empty for GPU poses. Static slots keep their previous BLAS on refit.
+    pub posed: Vec<Option<super::buffer::Buffer>>,
     pub vertices: Vec<[f32; 3]>,
     pub meshes: Vec<std::ops::Range<u32>>,
     pub instances: Vec<Placement>,

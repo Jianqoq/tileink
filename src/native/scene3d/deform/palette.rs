@@ -141,5 +141,11 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
         batch.record(&d.pipeline, &[atlas, params, out, palette])?;
         offset += pose.joints.len();
     }
-    Ok(batch.submit()?.measured("Skin and morph", start, 0))
+    let receipt = batch.submit()?;
+    for job in jobs {
+        job.output
+            .bounds
+            .set(Some(job.deformer.envelope.posed(job.pose)));
+    }
+    Ok(receipt.measured("Skin and morph", start, 0))
 }

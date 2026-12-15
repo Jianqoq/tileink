@@ -257,7 +257,7 @@ impl Scene<'_> {
         meshes.sort_unstable_by_key(|m| m.1);
         meshes.dedup_by_key(|m| m.1);
         let mut batch = NativeShaderBatch::new(ctx);
-        let (pool, mut geo) = Geometry::upload(ctx, &mut batch, &meshes, hardware.then_some(self))?;
+        let (pool, mut geo) = Geometry::upload(ctx, &mut batch, &meshes, self, hardware, None)?;
         let data = pool.descriptors(self, lights, Transport::Optical(atlas))?;
         let (width, map, attributes) = if let Some(atlas) = atlas {
             if atlas.has_blocks()

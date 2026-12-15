@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "headland"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["dx12"]
+editor = ["dep:tileink_viewer"]
+desktop = ["tileink_runtime/desktop"]
+dx12 = ["tileink_runtime/dx12","tileink_viewer?/dx12"]
+vulkan = ["tileink_runtime/vulkan","tileink_viewer?/vulkan"]
+metal = ["tileink_runtime/metal","tileink_viewer?/metal"]
+
+[[bin]]
+name = "editor"
+required-features = ["editor"]
+
+[[bin]]
+name = "game"
+required-features = ["desktop"]
+
+[dependencies]
+serde_json = "1"
+glam = "0.33"
+tileink = {path="../..",default-features=false}
+tileink_runtime = { path = "../../tileink_runtime", default-features = false }
+tileink_viewer = { path = "../../viewer", optional = true, default-features = false }
+anyhow = "1"
+bevy_input = "=0.20.1"
+bevy_time = { version = "=0.20.1", default-features = false, features = ["std"] }
+bevy_app = { version = "=0.20.1", default-features = false, features = ["std","bevy_reflect"] }
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std","bevy_reflect"] }
+bevy_reflect = { version = "=0.20.1", default-features = false, features = ["std","glam"] }
+bevy_transform = { version = "=0.20.1", default-features = false, features = ["std","bevy-support","bevy_reflect"] }
+
+[patch."https://github.com/Jianqoq/tileink.git"]
+tileink = { path = "../.." }

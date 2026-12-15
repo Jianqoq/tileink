@@ -7,7 +7,11 @@ pub(super) fn build(count: u32) -> Result<ShaderPipeline, crate::ShaderError> {
     let load = |s: &str| {
         s.replace(
             "/* TRACE */",
-            include_str!("../../../../../shaders/query.hlsli"),
+            concat!(
+                include_str!("../../../../../shaders/probe_visibility.hlsli"),
+                "\n",
+                include_str!("../../../../../shaders/query.hlsli")
+            ),
         )
         .replace(
             "/* RAYS */",
@@ -44,23 +48,33 @@ pub(super) fn build(count: u32) -> Result<ShaderPipeline, crate::ShaderError> {
             })
         };
     ShaderPipeline::new(
-        [R::Buffer, R::Buffer, R::Buffer, R::Buffer, tex, tex, tex]
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| ShaderResource::External { index, kind })
-            .collect(),
+        [
+            R::Buffer,
+            R::Buffer,
+            R::Buffer,
+            R::Buffer,
+            tex,
+            tex,
+            tex,
+            R::Buffer,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| ShaderResource::External { index, kind })
+        .collect(),
         vec![
             pass(
                 "trace_probes",
                 [64, 1, 1],
                 [6, count, 1],
                 &[
-                    (0, "cfg", B::Uniform(48), 0),
+                    (0, "cfg", B::Uniform(64), 0),
                     (1, "objects", B::ReadBuffer, 1),
                     (2, "nodes", B::ReadBuffer, 2),
                     (3, "faces", B::ReadBuffer, 3),
                     (4, "history", B::Texture, 4),
                     (5, "results", B::WriteTexture(F::Rgba32Float), 5),
+                    (7, "direct_hits", B::ReadWriteBuffer, 7),
                 ],
             )?,
             pass(

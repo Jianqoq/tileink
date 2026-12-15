@@ -95,6 +95,7 @@ impl Terrain {
             colors: vec![],
             variants: vec![],
             bind: None,
+            lods: Vec::new(),
         };
         for z in z0..=z0 + PATCH {
             for x in x0..=x0 + PATCH {

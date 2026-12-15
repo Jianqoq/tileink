@@ -72,7 +72,7 @@ impl Mesh {
             }
             Tree { nodes, items }
         };
-        Ok(Self(tree, next_mesh_id(), None, self.3))
+        Ok(Self(tree.into(), next_mesh_id(), None, self.3))
     }
 }
 #[test]

@@ -14,8 +14,20 @@ pub(super) fn build(
 ) -> Result<ShaderPipeline, crate::ShaderError> {
     let common = include_str!("../../../../shaders/effects.hlsli")
         .replace(
+            "/* SUN RAYS */",
+            include_str!("../../../../shaders/smrt.hlsli"),
+        )
+        .replace(
+            "/* PAGE BLEND */",
+            include_str!("../../../../shaders/page_blend.hlsli"),
+        )
+        .replace(
             "/* ENVIRONMENT */",
             include_str!("../../../../shaders/environment_lookup.hlsli"),
+        )
+        .replace(
+            "/* HEIGHT FOG */",
+            include_str!("../../../../shaders/height_fog.hlsli"),
         )
         .replace(
             "/* OCEAN */",
@@ -63,7 +75,7 @@ pub(super) fn build(
         } else {
             color
         };
-        kinds.extend([color, env, color, env, color, env]);
+        kinds.extend([color, env, color, env, color, env, hdr]);
     }
     let motion = kinds.len();
     if k.velocity() && !light_only && !scaled {
@@ -121,6 +133,7 @@ pub(super) fn build(
                 (12, "waves_map", t, 7),
                 (13, "mirror_map", t, 8),
                 (14, "cloud_map", t, 9),
+                (15, "ray_map", t, 10),
                 (4, "hdr_out", write, scene),
             ],
         )?;

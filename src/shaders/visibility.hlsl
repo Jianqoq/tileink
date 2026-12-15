@@ -2,7 +2,18 @@
 ByteAddressBuffer candidates : register(t0);
 RWByteAddressBuffer visible : register(u1);
 ByteAddressBuffer params : register(t2);
-groupshared uint prefix[WINDOW];
+// Pack four ballots per 128-instance window. Shared atomics work on devices
+// with different wave sizes. Inclusive rank keeps original draw order, even
+// when a material range starts or ends in the middle of a word.
+groupshared uint mask[WINDOW/32];
+uint rank_inclusive(uint i){
+    uint bits=0;
+    [unroll] for(uint w=0;w<WINDOW/32;w++){
+        uint valid=w<(i>>5)?0xffffffffu:(w==(i>>5)?0xffffffffu>>(31u-(i&31u)):0u);
+        bits+=countbits(mask[w]&valid);
+    }
+    return bits;
+}
 
 float4x4 projection(uint addr){
     return transpose(float4x4(asfloat(params.Load4(addr)),asfloat(params.Load4(addr+16)),
@@ -121,24 +132,24 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     bool keep=high.w!=0&&participate&&(posed||!outside(clip,a,b));
     float2 error=asfloat(candidates.Load2(base+STRIDE+32));
     if(keep&&any(error>0)){
-        float scale=projected_scale(clip,a,b,cfg.xy);
-        if(params.Load(148)!=0)scale=max(scale,projected_scale(mul(projection(shadow?0:64),model),a,b,cfg.xy));
+        uint axis=candidates.Load(base+STRIDE+44);
+        // Independent indirect windows can select a different mesh per tile.
+        float tile=asfloat(params.Load(148));
+        float scale=projected_error_scale(clip,a,b,shadow?float2(tile,tile):cfg.xy,axis);
+        if(tile>0)scale=max(scale,projected_error_scale(mul(projection(shadow?0:64),model),
+            a,b,shadow?cfg.xy:float2(tile,tile),axis));
         keep=(error.x==0||scale*error.x<=cfg.z)&&(error.y==0||!(scale*error.y<=cfg.z));
     }
 #if HIZ
     if(keep&&!posed&&hidden(clip,a,b,cfg.xy))keep=false;
 #endif
-    uint sum=keep?1:0;
-    prefix[lane]=sum;
+    if(lane<WINDOW/32)mask[lane]=0;
     GroupMemoryBarrierWithGroupSync();
-    [unroll]for(uint step=1;step<WINDOW;step*=2){
-        sum+=lane>=step?prefix[max(lane,step)-step]:0;
-        GroupMemoryBarrierWithGroupSync();
-        prefix[lane]=sum;
-        GroupMemoryBarrierWithGroupSync();
-    }
+    if(keep)InterlockedOr(mask[lane>>5],1u<<(lane&31u));
+    GroupMemoryBarrierWithGroupSync();
     uint first=low.w&255u,last=low.w>>8;
-    uint prior=first==0?0:prefix[max(first,1u)-1];
+    uint prior=first==0?0:rank_inclusive(first-1);
+    uint sum=rank_inclusive(lane);
     if(keep){
         uint dst=(index-lane+first+sum-prior-1)*STRIDE;
         if(planes!=0)clip=mul(projection(view+64),model);
@@ -151,7 +162,7 @@ void compact(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
     }
     if(high.w!=0&&lane==first){
         uint args=capacity*max(1u,planes)*STRIDE+index*ARG_BYTES;
-        visible.Store4(args,uint4(high.w,prefix[last]-prior,0,0));
+        visible.Store4(args,uint4(high.w,rank_inclusive(last)-prior,0,0));
         visible.Store(args+16,0);
     }
 }

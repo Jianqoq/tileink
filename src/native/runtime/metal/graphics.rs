@@ -86,7 +86,11 @@ impl Metal {
                             )
                             .replace(
                                 "/* SURFACE */",
-                                include_str!("../../../shaders/surface.hlsli"),
+                                concat!(
+                                    include_str!("../../../shaders/probe_visibility.hlsli"),
+                                    "\n",
+                                    include_str!("../../../shaders/surface.hlsli")
+                                ),
                             )
                             .replace(
                                 "/* CAMERA DEPTH */",
@@ -95,6 +99,14 @@ impl Metal {
                             .replace(
                                 "/* SHADOWS */",
                                 include_str!("../../../shaders/surface_shadow.hlsli"),
+                            )
+                            .replace(
+                                "/* SUN RAYS */",
+                                include_str!("../../../shaders/smrt.hlsli"),
+                            )
+                            .replace(
+                                "/* PAGE BLEND */",
+                                include_str!("../../../shaders/page_blend.hlsli"),
                             ),
                     )
                 } else {

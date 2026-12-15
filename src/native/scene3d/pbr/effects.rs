@@ -10,6 +10,44 @@ use super::{
 };
 use crate::{ShaderPipeline, ShaderTextureFormat as F};
 
+/// Per-view sampling budget for shadowed in-scattering only. The analytic
+/// extinction integral and the scene's visibility range are independent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FogQuality {
+    Low,
+    Medium,
+    #[default]
+    High,
+    Ultra,
+}
+impl FogQuality {
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
+    #[must_use]
+    pub const fn samples(self) -> u32 {
+        match self {
+            Self::Low => 8,
+            Self::Medium => 16,
+            Self::High => 32,
+            Self::Ultra => 64,
+        }
+    }
+}
+
+#[test]
+fn shadowed_fog_budget_never_enables_fog_or_changes_extinction() {
+    assert_eq!(FogQuality::ALL.map(FogQuality::samples), [8, 16, 32, 64]);
+    assert_eq!(Effects::default().fog_quality, FogQuality::High);
+    for fog_quality in FogQuality::ALL {
+        let mut e = Effects {
+            fog_quality,
+            ..Default::default()
+        };
+        assert!(!e.enabled());
+        e.fog = 0.012;
+        assert!(e.enabled() && e.valid());
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Effects {
     /// Horizon search distance in world units.
@@ -26,6 +64,7 @@ pub struct Effects {
     pub shutter: f32,
     /// Extinction coefficient at world height zero, in inverse world units.
     pub fog: f32,
+    pub fog_quality: FogQuality,
 }
 impl Default for Effects {
     fn default() -> Self {
@@ -37,6 +76,7 @@ impl Default for Effects {
             focus: 3.,
             shutter: 0.,
             fog: 0.,
+            fog_quality: FogQuality::default(),
         }
     }
 }
@@ -206,6 +246,10 @@ struct Params {
     projections: [[[f32; 4]; 4]; 4],
     sea: [f32; 4],
     absorption: [f32; 4],
+    pages: [[f32; 4]; 17],
+    shadow_span: [f32; 4],
+    rays: [f32; 4],
+    wakes: [super::Wake; 4],
 }
 
 impl Filters {
@@ -334,7 +378,7 @@ impl Filters {
                 e.aperture,
                 e.focus,
                 e.shutter,
-                if all_unlit && !self.key.sky { 1. } else { 0. },
+                f32::from(all_unlit && header[94][0] == 0.),
             ],
             strength: [
                 f32::from(f.targets.planar.is_some()),
@@ -342,13 +386,26 @@ impl Filters {
                 e.bloom,
                 e.fog,
             ],
-            sky: header[94],
+            // Without a prepared sky the binding is a depth placeholder.
+            // Never address its texels as a packed irradiance atlas.
+            sky: [
+                header[94][0],
+                header[94][1],
+                if self.key.sky { header[94][2] } else { 0. },
+                header[94][3],
+            ],
             shadow: f.shadow.to_cols_array_2d(),
             tiles: [
                 header[92][0],
                 header[83][0].max(1.),
                 header[16][3],
-                f32::from(f.targets.shadow.is_some()),
+                // Zero still means no shadow atlas. The other consumers
+                // check presence only, fog uses the exact sampling budget.
+                if f.targets.shadow.is_some() {
+                    e.fog_quality.samples() as f32
+                } else {
+                    0.
+                },
             ],
             splits: header[33],
             transition: header[93],
@@ -356,6 +413,10 @@ impl Filters {
             projections: std::array::from_fn(|i| std::array::from_fn(|j| header[17 + i * 4 + j])),
             sea: header[95],
             absorption: header[96],
+            pages: std::array::from_fn(|i| header[102 + i]),
+            shadow_span: header[91],
+            rays: header[97],
+            wakes: f.wakes,
         };
         let depth = f
             .targets
@@ -381,6 +442,7 @@ impl Filters {
                     depth
                 }))?,
             );
+            args.push(batch.import_texture(f.rays.as_ref().unwrap_or(&self.hdr))?);
             Ok(())
         };
         // RR needs the whole lit frame, including procedural sky and water,

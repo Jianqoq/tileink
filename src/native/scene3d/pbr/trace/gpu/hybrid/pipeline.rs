@@ -3,11 +3,16 @@ use crate::{
     ShaderPipeline, ShaderResource, ShaderResourceKind as R, ShaderSources,
     ShaderTextureFormat as F,
 };
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "independent shader specializations determine resource bindings"
+)]
 pub(super) fn build(
     [w, h]: [u32; 2],
     hardware: bool,
     packed: bool,
     rr: bool,
+    water: bool,
 ) -> Result<ShaderPipeline, crate::ShaderError> {
     let load = |input: &str| {
         let code = input
@@ -22,7 +27,10 @@ pub(super) fn build(
                     "\n",
                     include_str!("../../../../../../shaders/camera_depth.hlsli"),
                     "\n",
-                    include_str!("../../../../../../shaders/hybrid.hlsli")
+                    include_str!("../../../../../../shaders/hybrid.hlsli"),
+                    "\n#ifdef TRACED_WATER\n#define FETCH READ\n",
+                    include_str!("../../../../../../shaders/wave_sampling.hlsli"),
+                    "\n#endif\n"
                 ),
             )
             .replace(
@@ -35,6 +43,9 @@ pub(super) fn build(
         }
         if rr {
             defines.push_str("#define RECONSTRUCT_HDR 1\n");
+        }
+        if water {
+            defines.push_str("#define TRACED_WATER 1\n");
         }
         defines.push_str(&code);
         defines
@@ -66,7 +77,7 @@ pub(super) fn build(
         hdr,
     ];
     let mut args = vec![
-        ("cfg", B::Uniform(192)),
+        ("cfg", B::Uniform(208)),
         ("objects", B::ReadBuffer),
         (
             "nodes",
@@ -89,6 +100,10 @@ pub(super) fn build(
     if rr {
         kinds.extend([hdr, hdr]);
         args.extend([("spec_hit", write), ("diff_hit", write)]);
+    }
+    if water {
+        kinds.push(R::Texture(F::Rgba32Float));
+        args.push(("waves", B::Texture));
     }
     let kernel = ShaderKernel::new(
         src,

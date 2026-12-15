@@ -1,51 +1,26 @@
 //! Geometry and texture indices stay local, even when a neighbor leaves.
 //! Only the segment selector changes and GPU motion identities stay stable.
-use super::{CellMember, CellState, Entity, PathBuf, PreparedLayer, World, WorldCell};
+use super::{CellMember, CellState, Entity, PreparedLayer, Request, World, WorldCell};
 use crate::asset::{Model, SharedModel};
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::prelude::{ChildOf, Name};
 use bevy_reflect::TypePath;
 use bevy_tileink::{MaterialOverride, SceneObject};
-use std::collections::HashMap;
-pub(super) struct Resident {
-    pub path: PathBuf,
-    anchor: Entity,
-    pub model: SharedModel,
-    members: Vec<Entity>,
-    players: Vec<Entity>,
-    pub bytes: u64,
-}
+use std::{collections::HashMap, sync::Arc};
 
-impl Resident {
-    pub(super) fn prepare<'a>(
-        w: &mut World,
-        anchor: Entity,
-        path: PathBuf,
-        data: PreparedLayer,
-        base: &Model,
-        others: impl Iterator<Item = &'a Self>,
-    ) -> Result<Self> {
+/// A resident HLOD is immutable until its last placement leaves. Keep
+/// authored nodes with the render data so a new placement never mixes
+/// different generations of the same scene.
+pub(super) struct Layer {
+    pub model: SharedModel,
+    nodes: Vec<super::super::Node>,
+    catalog: super::Components,
+}
+impl Layer {
+    pub fn decode(data: PreparedLayer) -> Result<Self> {
         let loaded = data.loaded;
         let snapshot = loaded.snapshot.context("missing cell scene")?;
         let mut model = loaded.model.into_owned();
-        let mut count = model.nodes.len() + 1 + base.nodes.len();
-        let mut materials = model.materials.len() + base.materials.len();
-        for r in others {
-            count += 1 + r.model.nodes.len();
-            materials += r.model.materials.len();
-        }
-        let capacity = w
-            .resource::<bevy_tileink::RenderFrame>()
-            .baked
-            .as_ref()
-            .map_or(tileink::scene3d::pbr::MAX_MATERIALS, |b| {
-                b.view(w.resource::<bevy_tileink::WindowScene>().settings)
-                    .material_capacity()
-            });
-        ensure!(
-            count < 100_000 && materials <= capacity,
-            "world cell exceeds model capacity"
-        );
         ensure!(
             snapshot
                 .nodes
@@ -59,18 +34,67 @@ impl Resident {
             &snapshot.defaults,
             |_| {},
         );
+        Ok(Self {
+            model: model.into(),
+            nodes: snapshot.nodes,
+            catalog: loaded.catalog,
+        })
+    }
+}
+
+pub(super) struct Resident {
+    pub request: Request,
+    anchor: Entity,
+    pub layer: Arc<Layer>,
+    members: Vec<Entity>,
+    players: Vec<Entity>,
+    pub bytes: u64,
+}
+
+impl Resident {
+    pub(super) fn prepare<'a>(
+        w: &mut World,
+        anchor: Entity,
+        request: Request,
+        layer: Arc<Layer>,
+        base: &Model,
+        others: impl Iterator<Item = &'a Self>,
+    ) -> Result<Self> {
+        let model = &layer.model;
+        let mut count = model.nodes.len() + 1 + base.nodes.len();
+        let mut materials = base.materials.len();
+        let mut counted = std::collections::HashSet::from([Arc::as_ptr(&layer)]);
+        materials += model.materials.len();
+        for r in others {
+            count += 1 + r.layer.model.nodes.len();
+            if counted.insert(Arc::as_ptr(&r.layer)) {
+                materials += r.layer.model.materials.len();
+            }
+        }
+        let capacity = w
+            .resource::<bevy_tileink::RenderFrame>()
+            .baked
+            .as_ref()
+            .map_or(tileink::scene3d::pbr::MAX_MATERIALS, |b| {
+                b.view(w.resource::<bevy_tileink::WindowScene>().settings)
+                    .material_capacity()
+            });
+        ensure!(
+            count < 100_000 && materials <= capacity,
+            "world cell exceeds model capacity"
+        );
         let last = w
             .query::<&SceneObject>()
             .iter(w)
             .map(|o| o.id)
             .max()
             .unwrap_or(0);
-        last.checked_add(snapshot.nodes.len() as u32)
+        last.checked_add(layer.nodes.len() as u32)
             .context("cell identities exhausted")?;
         let mut entities = HashMap::new();
         let mut actors = vec![];
         let mut members = vec![];
-        for (i, n) in snapshot.nodes.iter().enumerate() {
+        for (i, n) in layer.nodes.iter().enumerate() {
             let mut e = w.spawn((
                 CellMember(anchor),
                 Name::new(n.name.clone()),
@@ -81,7 +105,7 @@ impl Resident {
                     source: n.source,
                 },
             ));
-            loaded.catalog.restore(&mut e, &n.components);
+            layer.catalog.restore(&mut e, &n.components);
             if let Some(m) = n.material {
                 e.insert(MaterialOverride(m));
             }
@@ -91,16 +115,34 @@ impl Resident {
             members.push(id);
             actors.push((n.placement, n.source, id));
         }
-        let players = crate::animation::bind_cell(w, &model, &actors);
+        let players = crate::animation::bind_cell(w, model, &actors);
         w.entity_mut(anchor).insert(CellState::Resident);
         Ok(Self {
-            path,
+            request,
             anchor,
-            bytes: super::budget::estimate(&model),
-            model: model.into(),
+            bytes: super::budget::estimate(model),
+            layer,
             members,
             players,
         })
+    }
+    pub(super) fn replace_textures(&mut self, next: Request, layer: Arc<Layer>) -> Result<()> {
+        let model = &layer.model;
+        ensure!(
+            model.materials.len() == self.layer.model.materials.len()
+                && model.nodes.len() == self.layer.model.nodes.len()
+                && model
+                    .nodes
+                    .iter()
+                    .zip(&self.layer.model.nodes)
+                    .all(|(a, b)| a.primitives == b.primitives && a.parent == b.parent)
+                && model.primitives.len() == self.layer.model.primitives.len(),
+            "cell changed during mip streaming"
+        );
+        self.bytes = super::budget::estimate(model);
+        self.layer = layer;
+        self.request = next;
+        Ok(())
     }
     pub(super) fn select(&self, w: &mut World, slot: usize) {
         for &entity in &self.members {

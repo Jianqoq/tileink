@@ -1,6 +1,7 @@
 //! A CPU material image owns immutable source levels. Retain the Basis stream
 //! for devices needing another target and avoid re-encoding prebuilt blocks.
 mod decode;
+mod residency;
 use anyhow::{Context, Result, ensure};
 use basisu::{DecodeFlags, TargetFormat as Target, Transcoder};
 use image::RgbaImage;

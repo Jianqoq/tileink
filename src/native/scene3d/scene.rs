@@ -182,7 +182,9 @@ impl<'a> Scene3D<'a> {
         let budget = settings.surface_budget.unwrap_or(u64::MAX);
         let bytes = |shadows| {
             let post = u64::from(size[0]) * u64::from(size[1]);
-            post.checked_mul(renderer.post.mode().bytes_per_pixel())
+            renderer
+                .post
+                .attachment_bytes(renderer.post.mode(), post)
                 .and_then(|aa| aa.checked_add(renderer.post.mode().lookup_bytes()))
                 .and_then(|aa| attachment_bytes(size, shadows).ok()?.checked_add(aa))
                 .ok_or_else(|| invalid("view attachment byte count overflow"))

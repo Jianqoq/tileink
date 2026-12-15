@@ -7,6 +7,15 @@ use crate::{
     ShaderTextureFormat as F,
 };
 
+/// World XZ stern and horizontal velocity in metres per second. A stationary
+/// source emits no foam. View-local input is independent of the wave FFT.
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct Wake {
+    pub stern: [f32; 2],
+    pub velocity: [f32; 2],
+}
+
 /// Y-up, metres and seconds. The caller supplies simulation time, including
 /// any initial offset, so pausing and seeking reproduce exactly the same sea.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +29,7 @@ pub struct Ocean {
     pub choppiness: f32,
     /// RGB absorption in inverse metres.
     pub absorption: [f32; 3],
+    pub wakes: [Wake; 4],
 }
 impl Default for Ocean {
     fn default() -> Self {
@@ -32,13 +42,19 @@ impl Default for Ocean {
             fetch: 12000.,
             choppiness: 1.1,
             absorption: [0.42, 0.105, 0.075],
+            wakes: [Wake::default(); 4],
         }
     }
 }
 impl Ocean {
     #[must_use]
     pub fn valid(self) -> bool {
-        self.time.is_finite()
+        self.wakes.iter().all(|w| {
+            w.stern
+                .iter()
+                .chain(&w.velocity)
+                .all(|v| v.is_finite() && v.abs() <= 1e8)
+        }) && self.time.is_finite()
             && self.time.abs() <= 1e8
             && self.level.is_finite()
             && self.direction.is_finite()

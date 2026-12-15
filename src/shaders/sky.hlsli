@@ -1,5 +1,6 @@
 // Distances in km. The observer sits at sea level on a spherical planet.
-// Single scattering with separate molecular and aerosol scale heights.
+// Separate molecular and aerosol scale heights with a bounded isotropic
+// second-scatter approximation. No precomputed climate-dependent LUT.
 #define PI_SKY 3.14159265359f
 struct Solar { float4 sun; float4 energy; float4 ground; float4 clouds; float4 drift; };
 float3 sky_direction(uint2 p,uint w){
@@ -42,7 +43,9 @@ float density_cloud(Solar s,float3 p){
 }
 float shell_distance(float mu,float height){
     float y=6360.0f*mu;
-    return sqrt(y*y+height*(12720.0f+height))-y;
+    // Rationalize the near root to retain thin layers above the observer.
+    float h=height*(12720.0f+height);
+    return h/max(sqrt(y*y+h)+y,1.e-6f);
 }
 float3 integrate_clouds(Solar s,float3 ray,float3 sky){
     if(s.clouds.x<=0.0f||s.clouds.w<=0.0f||ray.y<=0.0f)return sky;
@@ -56,7 +59,8 @@ float3 integrate_clouds(Solar s,float3 ray,float3 sky){
     float phase=0.64f/(4.0f*PI_SKY*pow(1.36f-1.2f*mu,1.5f));
     float tau=1.0f;
     float3 scatter=float3(0,0,0);
-    float ds=s.clouds.z*0.28f;
+    float daylight=smoothstep(-0.05f,0.1f,s.sun.y);
+    float3 ambient=sky*0.45f+s.energy.xyz*(0.024f*max(0.0f,s.sun.y));
     for(int i=0;i<128;i++){
         float offset=float(i)*dt;
         float step_len=min(dt,span-offset);
@@ -65,9 +69,23 @@ float3 integrate_clouds(Solar s,float3 ray,float3 sky){
         float rho=density_cloud(s,p);
         if(rho<=0.0f)continue;
         float optical=0.0f;
-        for(int j=0;j<5;j++)optical+=ds*density_cloud(s,p+s.sun.xyz*(float(j)+0.5f)*ds);
-        float3 ambient=sky*0.45f+s.energy.xyz*(0.024f*max(0.0f,s.sun.y));
-        float3 radiance=ambient+s.energy.xyz*(phase*exp(-optical)*smoothstep(-0.05f,0.1f,s.sun.y));
+        if(daylight>0.0f){
+            // Follow the sun to the spherical cloud top. A fixed distance
+            // leaked light at low angles and wasted taps above the layer.
+            float r=length(p);
+            float h=max(0.0f,6360.0f+s.clouds.y+s.clouds.z-r);
+            float b=dot(p,s.sun.xyz);
+            float chord=h*(2.0f*r+h);
+            float root=sqrt(b*b+chord);
+            float path=b>0.0f?chord/max(root+b,1.e-6f):root-b;
+            float ds=min(path,4.0f*s.clouds.z)/6.0f;
+            for(int j=0;j<6;j++)optical+=ds*density_cloud(s,p+s.sun.xyz*(float(j)+0.5f)*ds);
+        }
+        // Approximate forward escape and a broader second scattering
+        // lobe through optically thick regions, using the same sun march.
+        float direct=exp(-optical);
+        float diffuse=(1.0f-direct)*exp(-0.35f*optical)/(4.0f*PI_SKY);
+        float3 radiance=ambient+s.energy.xyz*((phase*direct+0.48f*diffuse)*daylight);
         float transmit=exp(-rho*step_len);
         scatter+=tau*(1.0f-transmit)*radiance;
         tau*=transmit;
@@ -94,7 +112,12 @@ float3 inscatter(Solar s,float3 ray){
         float dt=(2.0f*t+0.05f)*0.05f*far_t;
         float3 p=eye+d*(t*t*far_t+0.5f*dt);
         float2 h=density_at(p)*dt;
-        float2 column=optical+0.5f*h;
+        // Analytic mean transmission within this piecewise-constant segment.
+        // Using the midpoint alone loses light in optically thick segments.
+        float3 extinction=br*h.x+bm*h.y;
+        float3 mean=(1.0f-exp(-extinction))/max(extinction,float3(1.e-5f,1.e-5f,1.e-5f));
+        mean=MIX(1.0f-0.5f*extinction,mean,step(float3(0.002f,0.002f,0.002f),extinction));
+        float2 column=optical;
         optical+=h;
         float b=dot(p,sun);
         if(b<0.0f && dot(p,p)-b*b<6360.0f*6360.0f)continue;
@@ -104,9 +127,12 @@ float3 inscatter(Solar s,float3 ray){
             float ds=(2.0f*u+0.125f)*0.125f*path;
             column+=density_at(p+sun*(u*u*path+0.5f*ds))*ds;
         }
-        sum+=exp(-br*column.x-bm*column.y)*(pr*br*h.x+pm*bm*0.9f*h.y);
+        sum+=mean*exp(-br*column.x-bm*column.y)*(pr*br*h.x+pm*bm*0.9f*h.y);
     }
-    float3 sky=MIX(ground,sum*s.energy.xyz,smoothstep(-0.05f,0.0f,ray.y));
+    float3 scattered=1.0f-exp(-br*optical.x-bm*optical.y);
+    float daylight=smoothstep(-0.08f,0.18f,sun.y);
+    float3 secondary=scattered*(sum+ground/max(s.energy.xyz,float3(1e-5f,1e-5f,1e-5f)))*(0.14f*daylight);
+    float3 sky=MIX(ground,(sum+secondary)*s.energy.xyz,smoothstep(-0.05f,0.0f,ray.y));
     return min(integrate_clouds(s,ray,sky),65504.0f);
 }
 float3 sky_lookup(IMAGE img,float3 d){

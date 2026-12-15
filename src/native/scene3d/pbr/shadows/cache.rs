@@ -1,7 +1,7 @@
 //! Retain the atlas only for identical light projections and caster data.
 //! Weak identities prevent allocator reuse from impersonating an old mesh.
-//! Deformed streams and GPU-selected LOD can change without changing a
-//! resource handle, so those frames always redraw.
+//! A pose can change without changing its resource handle. Invalidate
+//! both evaluated envelopes every frame and retain unrelated tiles.
 use super::super::{Draw, Row, Scene, graphics, rig::ShadowAtlas};
 use crate::native::{runtime::texture::State, scene3d::Geometry};
 use glam::Mat4;
@@ -12,11 +12,13 @@ struct Caster {
     bounds: super::super::super::visibility::Bounds,
     model: Mat4,
     two_sided: bool,
+    posed: bool,
     mask: Option<(Weak<State>, Box<Row>)>,
 }
 impl PartialEq for Caster {
     fn eq(&self, other: &Self) -> bool {
-        self.mesh.ptr_eq(&other.mesh)
+        self.posed == other.posed
+            && self.mesh.ptr_eq(&other.mesh)
             && self.model == other.model
             && self.two_sided == other.two_sided
             && match (&self.mask, &other.mask) {
@@ -50,9 +52,12 @@ impl Snapshot {
             if material.blend || material.transmission > 0. {
                 continue;
             }
-            if draw.stream.is_some() {
-                return None;
-            }
+            let posed = draw.stream.is_some();
+            let bounds = if posed {
+                draw.pose_bounds?
+            } else {
+                draw.mesh.bounds
+            };
             let mesh = match &draw.mesh.geometry {
                 Geometry::Fixed(g) => g,
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -60,7 +65,8 @@ impl Snapshot {
             };
             casters.push(Caster {
                 mesh: Rc::downgrade(mesh),
-                bounds: draw.mesh.bounds,
+                bounds,
+                posed,
                 model: draw.model,
                 two_sided: material.double_sided,
                 mask: material.cutoff.map(|_| {
@@ -84,6 +90,9 @@ impl Snapshot {
 }
 
 impl Snapshot {
+    pub(in crate::native::scene3d::pbr) fn reusable(&self, old: &Self) -> bool {
+        self == old && !self.casters.iter().any(|c| c.posed)
+    }
     /// Projection changes dirty only their physical slot. For rigid edits,
     /// test both old and new bounds to erase the previous silhouette too.
     pub(in crate::native::scene3d::pbr) fn invalidate(&self, old: &Self, map: &mut ShadowAtlas) {
@@ -94,17 +103,23 @@ impl Snapshot {
         {
             return;
         }
+        // Compare casters once. A single animated character in a static world
+        // should not rescan every material and transform for every cached page.
+        let mut changed = Vec::new();
+        for i in 0..self.casters.len().max(old.casters.len()) {
+            let a = old.casters.get(i);
+            let b = self.casters.get(i);
+            if a != b || a.is_some_and(|c| c.posed) {
+                changed.extend(a);
+                changed.extend(b);
+            }
+        }
         for (tile, dirty) in map.redraw.iter_mut().enumerate() {
             let matrix = self.light[tile];
             if old.light.get(tile) != Some(&matrix) {
                 continue;
             }
-            let touches = |c: &Caster| !c.bounds.outside(matrix * c.model);
-            *dirty = (0..self.casters.len().max(old.casters.len())).any(|i| {
-                let a = old.casters.get(i);
-                let b = self.casters.get(i);
-                a != b && (a.is_some_and(touches) || b.is_some_and(touches))
-            });
+            *dirty = changed.iter().any(|c| !c.bounds.outside(matrix * c.model));
         }
     }
 }

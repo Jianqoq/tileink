@@ -35,6 +35,8 @@ Drag the hierarchy, inspector and asset panels to a dock or leave them floating.
 
 Use **File → Import model…** to add a `.tkscene`, or add **WorldCell** to an empty anchor for distance-based streaming. Keep leaf scenes and their dependencies under project assets. Unloading discards transient state.
 
+Add **CellLod** to the same anchor to switch detail by distance. Set `scene` to a distant proxy scene or leave it empty for texture-only streaming. `range` is measured from the cell bounds. `texture_limit` caps the longest texture edge for the far tier. A background worker decodes the new tier before replacing the old one. Keep persistent gameplay state on the anchor.
+
 Use **Material** to connect nodes or edit a bounded fragment expression with up to 24 instructions.
 
 Use **Render → Lighting** to adjust the sun, physical sky and local lights. **Shadows** controls map resolution, cascade transitions, angular radius and contact shadows. **Water** enables a spectral ocean.
@@ -60,6 +62,8 @@ Profiler rows such as `Visibility + depth` include geometry visibility and the n
 Choose **Export image…** to freeze the Scene camera, visible resident models, skin and morph poses, four UV sets, active vertex colors, sky or HDR panorama, and the ocean at its current simulation time. Raise samples per pixel to reduce grain and the maximum surface hits to follow longer paths. PNG applies the scene exposure. EXR preserves linear HDR. Water uses a height field and approximate single scattering. The export omits editor overlays, particles, alpha-blended layers, custom shader graphs and viewport post-processing.
 
 Under **Render → Output → Sampling…**, select Scene or Game to adjust each camera independently. New views start with **TAA**, **Thin geometry** and **Specular AA**. Static wires accumulate up to 16 samples over successive frames. Rapid camera motion can still miss subpixel triangles. **Curve min px** affects explicit curve segments only. Manual **TAA + SSAA 2×2** runs temporal reconstruction at twice the width and height before downsampling. The extra coverage samples cost GPU time and memory.
+
+TAA checks depth and motion on both sides of an edge, even within one draw. **Thin geometry** tracks fractional coverage and alternating luminance. Fast motion and visibility changes release stale history. Each 1080p TAA view reserves about 15.8 MiB for this additional history. Details missed by every sample can still disappear. Rigid assets with prefiltered meshes can also use **LOD error (px)**. Zero keeps the original geometry.
 
 Existing scenes keep their saved settings. The Windglass valley uses **FXAA** in both views. If you see shimmering along tree crowns or rooflines while walking, try **MSAA 4x** in Game and keep Scene as a reference. FXAA filters the current frame, MSAA adds geometry coverage samples, and TAA uses motion vectors to reproject previous colors. Keep the render scale fixed when comparing modes.
 
@@ -91,10 +95,35 @@ cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --featu
 
 Press Play in Studio and focus Game. Use W and S to move ahead or reverse, A and D to steer. Six ferries travel between 49 islands. Select Launch and edit its Pilot component to change speed. Pausing freezes the boats and the weather clock together. Circular shallows limit docking and the boats use procedural motion.
 
+Press **E** by a pier to go ashore. Use W and S to walk, A and D to turn. Press E by the tower to light the beacon, then return to the pier and press E to board. T skips twelve hours. B changes the weather. G opens Graphics. Use the arrow keys to adjust settings, Enter to apply and Esc to cancel. Reconstruction options depend on the device. The 128–1024 MiB budget applies to streamed cells only.
+
 Freeze a frame in Profiler and select **Resources** to see pass bindings and their last writers. **GPU max** marks the longest timed pass. Scratch and upload figures use logical binding sizes. They can include reused memory more than once, so summing them overstates physical allocation.
 
 The scene's `weather` stores time, day length, cloud coverage, wind and fog. One day lasts 12 minutes in the sample. The optional `async_sky` setting lets capable devices schedule sky and shadow work on separate queues. Compare wall time because these passes can overlap. The default is off.
 
+Breakwater offers Off, Low, Medium, High and Ultra shadows. The four enabled presets request 512, 1024, 2048 and 4096 texels with atlas limits of 1024, 2048, 4096 and 8192. High and Ultra enable virtual pages. Physical resolution depends on the atlas layout and device limits. Set `shadow_quality.focus_distance` in world units to keep a follow target in the first cascade when possible. It can use up to half the next interval. Zero selects automatic placement. This setting has no effect with cascades disabled.
+
+The scene file supports two additional options in `shadow_quality`. Both default to zero.
+
+- `clipmap_radius` requests the inner radius of four nested directional projections in world units. Set it above zero with cascades enabled. The renderer rounds the scale to fit the light volume and ignores `focus_distance` in this mode.
+- `smrt_rays` selects 1–16 rays across the solar disk for raster shadows on surfaces and water. A zero angular radius keeps the contact filter. The rays march through one shadow depth layer without hardware ray tracing. They cannot see a second caster behind the first, and more rays cost GPU time.
+
 ## Headless tests
 
 Use `studio.game_app()` for manual calls to `App::update` or `studio.game_app_with` for additional plugin setup before initialization finishes. Both include unsaved edits and defer Startup until the first update. The desktop runner handles its own plugin initialization.
+
+## Temporal reconstruction and Headland
+
+Choose a reconstruction mode per viewport under sampling. **TSR** shades at viewport resolution and keeps a 2 × 2 grid of luminance samples per input pixel. Color and alpha history stay at input resolution. A reactive mask limits history on changing surfaces. Display sharpening stays outside feedback. At 1920 × 1080 this adds about 23.7 MiB in logical attachments over TAA with the same thin geometry settings. TAA remains the default.
+
+**TSR 2×** halves both input dimensions and reconstructs at viewport resolution. A 1920 × 1080 viewport shades at 960 × 540. This reduces GPU work and can lose distant lines and water highlights.
+
+With virtual shadow pages enabled, set `shadow_quality.fine_pages` to `true` to request an 8 × 8 directory per projection. Larger physical page budgets revert to 4 × 4 when the compact directory cannot encode all slots. Finer pages increase scheduling work and can expose a lower-resolution parent while moving.
+
+Open `games/headland/game.tkproject` with the Headland Studio build. Use W and S to walk, A and D to turn, Left Shift to run, and E to activate each of the three beacons. T shifts time by twelve hours and B changes the weather. Forest and coastline cells stream around the player.
+
+Adjust **Fog density** under **Scene effects** or **Game effects**. The weather system uses the higher of the viewport and weather densities. Headland supplies 0.006 to 0.027 through weather, so setting the viewport slider to zero can leave visible fog.
+
+**Fog quality** controls the number of sun shadow samples along the view ray. Low, Medium, High and Ultra use 8, 16, 32 and 64 samples respectively. The default is High. In the game, press G, choose an overall preset, then adjust this row independently and press Enter to apply. Changing the overall preset sets the fog tier again. Changing the fog tier preserves density and weather. The renderer skips these samples when fog or the sun shadow map is absent.
+
+Fog strength sets extinction per metre at world height zero. Haze accumulates over distance and thins with altitude. Sky lighting and the main light determine its color. Water and the background sky share the same layer. Disabling the background preserves transparent pixels. The height model does not simulate drifting pockets of fog.

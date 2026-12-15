@@ -269,14 +269,17 @@ float3 local_indirect(SAMPLE_IMAGE params,float3 world,float3 n,float3 ray,float
             // Match the CPU reference and the secondary probe lookup.
             float dist=length(delta);
             float3 dir=delta/max(dist,1.e-10f);
+            float limit=1.0f;
             float4 m=float4(0,0,0,0);
             for(uint axis=0u;axis<3u;axis++){
                 float axisWeight=dist<1.e-10f?float(axis==0u):dir[axis]*dir[axis];
-                m+=axisWeight*probe_read(params,row,390+2*int(axis)+int(delta[axis]<0.0f));
+                float4 tap=probe_read(params,row,390+2*int(axis)+int(delta[axis]<0.0f));
+                m+=axisWeight*tap;
+                limit=min(limit,axial_visibility(tap.xyz,abs(delta[axis])/length(upper.xyz-bounds.xyz),axisWeight));
             }
             float excess=max(0.0f,dist/length(upper.xyz-bounds.xyz)-m.x);
             float variance=max(1.e-6f,m.y-m.x*m.x);
-            float vis=variance/(variance+excess*excess);
+            float vis=min(limit,variance/(variance+excess*excess));
             float facing=dist<1.e-10f?1.0f:max(0.0f,1.0f-dot(dir,n))*0.5f;
             w*=vis*vis*vis*m.a*facing*facing;
             total+=w;
@@ -651,13 +654,35 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         float zeye=dot(HEADER(34),float4(world,1));
         float4 splits=HEADER(33);
         int index=cascaded?int(zeye>splits.x)+int(zeye>splits.y)+int(zeye>splits.z):0;
-        float3 receiver_normal=back?-geom:geom;
-        shadowing=directional_visibility(shadows,params,frame,world,receiver_normal,index);
+        // Differentiate the interpolated mesh normals, never a normal map.
+        // Hard faces have constant normals. On convex arcs the facet plane
+        // changes abruptly even where vertex normals agree across the edge.
+        float3 plane_x=DX(world),plane_y=DY(world);
+#ifdef VISIBILITY_RESOLVE
+        if(paged){plane_x=dxWorld;plane_y=dyWorld;}
+#endif
+        float3 plane=unit_or(cross(plane_x,plane_y),geom);
+        float3 receiver_normal=dot(plane,back?-geom:geom)<0.0f?-plane:plane;
+        float3 smooth_normal=back?-geom:geom;
+        float3 nx=DX(smooth_normal),ny=DY(smooth_normal);
+        float variation=dot(nx,nx)+dot(ny,ny);
+        float bending=dot(nx,plane_x)+dot(ny,plane_y);
+        float curvature=max(0.0f,bending)/max(1e-12f,dot(plane_x,plane_x)+dot(plane_y,plane_y));
+#ifdef VISIBILITY_RESOLVE
+        // Neighbour pixels of a visibility buffer may belong to another primitive.
+        if(paged)curvature=0.0f;
+#endif
+        if(variation<1e-12f || dot(smooth_normal,receiver_normal)<0.7f)curvature=0.0f;
+        float3 footprint_normal=curvature>0.0f?smooth_normal:receiver_normal;
+        bool clipmap=HEADER(16).w>1.5f;
+        float2 level=clipmap?clipmap_level(params,world):float2(float(index),0);
+        index=int(level.x);
+        shadowing=directional_visibility(shadows,params,frame,world,footprint_normal,curvature,index);
         float width=HEADER(93)[index];
-        float fade=0.0f;
-        if(index<3 && width>0.0f && zeye>splits[index]-width){
-            fade=smoothstep(splits[index]-width,splits[index],zeye);
-            shadowing=BLEND(shadowing,directional_visibility(shadows,params,frame,world,receiver_normal,index+1),fade);
+        float fade=level.y;
+        if(!clipmap&&index<3&&width>0.0f)fade=smoothstep(splits[index]-width,splits[index],zeye);
+        if(fade>0.0f){
+            shadowing=BLEND(shadowing,directional_visibility(shadows,params,frame,world,footprint_normal,curvature,index+1),fade);
         }
         if(HEADER(92).z>0.0f && shadowing>0.0f)
             shadowing*=contact_visibility(camera_z,params,frame,projection,world,receiver_normal,HEADER(92).z);

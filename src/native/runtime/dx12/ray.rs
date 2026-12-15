@@ -15,18 +15,23 @@ pub(crate) struct Storage {
     // A clone holds only the previous TLAS allocation, avoiding a chain of old frames.
     source: Option<ID3D12Resource>,
     instances: ID3D12Resource,
-    geometry: Vec<Geometry>,
+    geometry: Vec<(usize, Geometry, bool, Option<ID3D12Resource>)>,
+    poses: Vec<ID3D12Resource>,
     count: u32,
     scratch: ID3D12Resource,
 }
-const fn blas(g: &Geometry) -> Inputs {
-    Inputs {
+fn blas(g: &Geometry, animated: bool) -> Inputs {
+    let mut inputs = Inputs {
         Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
         Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
         NumDescs: 1,
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: g },
+    };
+    if animated {
+        inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
     }
+    inputs
 }
 fn tlas(buf: &ID3D12Resource, n: u32) -> Inputs {
     // SAFETY: the instance allocation remains live until queue retirement.
@@ -106,35 +111,50 @@ impl Dx12 {
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
         let mut geometry = Vec::new();
-        let (vertices, bottom) = if let Some(old) = prior {
-            (None, old.bottom.clone())
+        let mut poses = Vec::new();
+        let vertices = if data.vertices.is_empty() {
+            None
         } else {
-            let vertices = upload(bytemuck::cast_slice(&data.vertices))?;
-            let mut bottom = Vec::new();
-            // SAFETY: one immutable position triplet per vertex. All ranges
-            // are checked against data.vertices before allocating the structure.
-            let base = unsafe { vertices.GetGPUVirtualAddress() };
-            for range in &data.meshes {
-                let g = Geometry {
-                    Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                    Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-                    Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
-                        Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
-                            VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
-                            VertexCount: range.end - range.start,
-                            VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
-                                StartAddress: base + 12 * u64::from(range.start),
-                                StrideInBytes: 12,
-                            },
-                            ..Default::default()
-                        },
-                    },
-                };
-                bottom.push(target(&blas(&g))?);
-                geometry.push(g);
-            }
-            (Some(vertices), bottom)
+            Some(upload(bytemuck::cast_slice(&data.vertices))?)
         };
+        let mut bottom = prior.map(|p| p.bottom.clone()).unwrap_or_default();
+        for (slot, (range, pose)) in data.meshes.iter().zip(&data.posed).enumerate() {
+            let input = if let Some(buffer) = pose {
+                let crate::native::runtime::buffer::Allocation::Dx12(resource) =
+                    &buffer.state.allocation;
+                poses.push(resource.clone());
+                resource
+            } else if prior.is_some() {
+                continue;
+            } else {
+                vertices.as_ref().ok_or("missing ray upload")?
+            };
+            // SAFETY: retained upload or GPU pose with validated byte range.
+            let base = unsafe { input.GetGPUVirtualAddress() };
+            let g = Geometry {
+                Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+                Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                    Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                        VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                        VertexCount: range.end - range.start,
+                        VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
+                            StartAddress: base + 12 * u64::from(range.start),
+                            StrideInBytes: 12,
+                        },
+                        ..Default::default()
+                    },
+                },
+            };
+            let out = target(&blas(&g, pose.is_some()))?;
+            let old = if prior.is_some() {
+                Some(std::mem::replace(&mut bottom[slot], out))
+            } else {
+                bottom.push(out);
+                None
+            };
+            geometry.push((slot, g, pose.is_some(), old));
+        }
         let packed = data
             .instances
             .iter()
@@ -156,13 +176,18 @@ impl Dx12 {
             source: prior.filter(|s| s.count == count).map(|s| s.top.clone()),
             instances,
             geometry,
+            poses,
             count,
             scratch,
         })
     }
 }
 impl Storage {
-    pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) -> Result<()> {
+    pub(super) fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        reads: &mut std::collections::HashSet<u64>,
+    ) -> Result<()> {
         let dxr: ID3D12GraphicsCommandList4 = list.cast()?;
         // Default buffers start in COMMON even when a different creation
         // state is requested. Make the scratch UAV dependency explicit.
@@ -192,8 +217,22 @@ impl Storage {
             }
             buffer::uav_barrier(list, out);
         };
-        for (g, out) in self.geometry.iter().zip(&self.bottom) {
-            build(blas(g), out, None);
+        for input in &self.poses {
+            // A pose may be instanced in several BLASes and then read by compute.
+            // Buffers decay only at ExecuteCommandLists boundaries.
+            // SAFETY: the pose is a retained, nonempty buffer.
+            if !reads.insert(unsafe { input.GetGPUVirtualAddress() }) {
+                continue;
+            }
+            buffer::transition(
+                list,
+                input,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+        }
+        for (slot, g, animated, old) in &self.geometry {
+            build(blas(g, *animated), &self.bottom[*slot], old.as_ref());
             buffer::uav_barrier(list, &self.scratch);
         }
         build(

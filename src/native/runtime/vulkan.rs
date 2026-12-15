@@ -70,7 +70,13 @@ impl Vulkan {
                 vk::BufferUsageFlags::STORAGE_BUFFER
                     | vk::BufferUsageFlags::UNIFORM_BUFFER
                     | vk::BufferUsageFlags::TRANSFER_SRC
-                    | vk::BufferUsageFlags::TRANSFER_DST,
+                    | vk::BufferUsageFlags::TRANSFER_DST
+                    | if self.ray_queries() {
+                        vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                            | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                    } else {
+                        vk::BufferUsageFlags::empty()
+                    },
                 vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )?,
         )))

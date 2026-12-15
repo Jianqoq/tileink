@@ -317,7 +317,7 @@ impl Adapter {
                 || !old.adapter.same_device(self)
                 || !old.built.get()
                 || !data.vertices.is_empty()
-                || !data.meshes.is_empty()
+                || (!data.meshes.is_empty() && data.meshes.len() != old.meshes)
             {
                 return Err("invalid ray geometry reuse".into());
             }
@@ -328,8 +328,18 @@ impl Adapter {
         if !self.ray_queries()
             || data.instances.is_empty()
             || data.instances.len() > 0x100_0000
-            || data.meshes.iter().any(|r| {
-                r.is_empty() || !r.len().is_multiple_of(3) || r.end as usize > data.vertices.len()
+            || data.meshes.len() != data.posed.len()
+            || data.meshes.iter().zip(&data.posed).any(|(r, pose)| {
+                r.is_empty()
+                    || !r.len().is_multiple_of(3)
+                    || if let Some(buf) = pose {
+                        cfg!(feature = "metal")
+                            || !self.same_device(&buf.adapter)
+                            || !buf.state.initialized.get()
+                            || r.end > buf.state.size / 12
+                    } else {
+                        data.reuse.is_none() && r.end as usize > data.vertices.len()
+                    }
             })
             || data
                 .instances

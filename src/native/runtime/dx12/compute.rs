@@ -97,10 +97,11 @@ impl Frame {
             if let Some(timer) = &frame.timer {
                 timer.begin(&frame.list);
             }
+            let mut pose_reads = std::collections::HashSet::new();
             for resource in batch.resources() {
                 if let Resource::Acceleration(map) = resource {
                     if !map.built.get() {
-                        map.native.record(&frame.list)?;
+                        map.native.record(&frame.list, &mut pose_reads)?;
                     }
                     frame.rays.push(std::rc::Rc::clone(&map.native));
                 }
@@ -133,7 +134,14 @@ impl Frame {
                 if matches!(resource, Resource::Scratch(_))
                     || matches!(resource, Resource::PersistentBuffer(upload) if upload.bytes.is_empty())
                 {
-                    states[index] = D3D12_RESOURCE_STATE_COMMON;
+                    states[index] = if !pose_reads.is_empty()
+                        && matches!(resource, Resource::PersistentBuffer(_))
+                        && pose_reads.contains(&gpu.get(index).GetGPUVirtualAddress())
+                    {
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                    } else {
+                        D3D12_RESOURCE_STATE_COMMON
+                    };
                 }
             }
             if let Some((id, sync)) = synchronization {

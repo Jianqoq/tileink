@@ -125,23 +125,27 @@ fn check_document(
             v["file"].as_str().context("invalid prefab file")?,
         ))?;
     }
-    let key = crate::editor::partition::WorldCell::type_path();
     for n in data["scene"]["nodes"]
         .as_array()
         .context("missing scene nodes")?
     {
-        if let Some(cell) = n["components"].get(key) {
-            ensure!(root, "streaming cells must be leaf scenes");
-            let path = cell["scene"].as_str().context("invalid cell")?;
-            if !path.is_empty() {
-                let next = check(Path::new(path))?;
-                ensure!(
-                    next.extension()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("tkscene")),
-                    "expected a scene cell"
-                );
-                if seen.insert(next.clone()) {
-                    check_document(p, &next, false, seen)?;
+        for key in [
+            crate::editor::partition::WorldCell::type_path(),
+            crate::editor::partition::CellLod::type_path(),
+        ] {
+            if let Some(cell) = n["components"].get(key) {
+                ensure!(root, "streaming cells must be leaf scenes");
+                let path = cell["scene"].as_str().context("invalid cell")?;
+                if !path.is_empty() {
+                    let next = check(Path::new(path))?;
+                    ensure!(
+                        next.extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("tkscene")),
+                        "expected a scene cell"
+                    );
+                    if seen.insert(next.clone()) {
+                        check_document(p, &next, false, seen)?;
+                    }
                 }
             }
         }

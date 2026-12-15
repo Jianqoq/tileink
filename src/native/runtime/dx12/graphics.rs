@@ -406,12 +406,14 @@ pub(super) fn record(
             transition(id.index(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
             gpu.get(id.index())
         });
-        let instances = indirect.map_or(gpu.instances, |b| b.GetGPUVirtualAddress());
-        let mut first = 0u32;
+        let indirect_base = pass.args_offset(0);
+        let mut linear = 0u32;
         // Consecutive virtual pages typically share one vertex stream.
         let mut bound_vertex = None;
         for run in pass.runs() {
-            first = run.first_slot(first);
+            let mut first = run.first_slot(linear);
+            let args = indirect.filter(|_| run.driven());
+            let instances = args.map_or(gpu.instances, |b| b.GetGPUVirtualAddress());
             list.SetGraphicsRootDescriptorTable(0, handle);
             list.SetGraphicsRootConstantBufferView(
                 1,
@@ -466,12 +468,12 @@ pub(super) fn record(
                         None,
                         0,
                     );
-                } else if let Some(args) = indirect {
+                } else if let Some(args) = args {
                     list.ExecuteIndirect(
                         &surface.state.indexed,
                         1,
                         args,
-                        pass.args_offset(first),
+                        indirect_base + u64::from(first) * 20,
                         None,
                         0,
                     );
@@ -479,6 +481,7 @@ pub(super) fn record(
                     list.DrawIndexedInstanced(draw.count, count, 0, 0, 0);
                 }
                 first += count;
+                linear += draws.len() as u32;
             }
         }
         for (color, id) in surface.colors.iter().zip(pass.targets()) {

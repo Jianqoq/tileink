@@ -35,6 +35,11 @@ fn gpu_visibility_matches_host_for_layered_materials_and_shadow_pages()
         })
         .collect();
     instances[0].model = Mat4::IDENTITY;
+    // Exercise inclusive rank on both sides of each 32-lane visibility word.
+    for (j, i) in [31, 32, 63, 64, 95, 96].into_iter().enumerate() {
+        instances[i].model = Mat4::from_translation(Vec3::new(-0.75 + 0.3 * j as f32, 0.6, 0.25))
+            * Mat4::from_scale(Vec3::splat(0.08));
+    }
     instances[127].model =
         Mat4::from_translation(Vec3::Z * 0.25) * Mat4::from_scale(Vec3::splat(0.25));
     instances[128].material = 1;
@@ -227,5 +232,127 @@ fn gpu_visibility_matches_host_for_layered_materials_and_shadow_pages()
         "peeling or shading changed"
     );
     ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn mixed_visibility_interleaves_indirect_windows_and_virtual_pages()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let env = ctx.create_texture(1, 1)?;
+    env.upload_rgba8(vec![120, 120, 120, 255])?.wait()?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let (v, i) = super::tests::grid(1);
+    let mesh = Mesh::with_attributes(&ctx, &v, &i, &[pbr::Attributes::default(); 4])?;
+    let quad = LodChain::new(&mesh);
+    let (v, i) = super::tests::grid(32);
+    let a = vec![pbr::Attributes::default(); v.len()];
+    let dst = ctx.create_texture(128, 112)?;
+    for page in [
+        Mesh::virtualized(&ctx, &v, &i, &a)?,
+        Mesh::streamed(&ctx, &v, &i, &a, 4 << 20)?,
+    ] {
+        let chain = LodChain::new(&page);
+        let mats = [
+            pbr::Material {
+                color: [1., 0.2, 0., 1.],
+                ..Default::default()
+            },
+            pbr::Material {
+                color: [0., 0.3, 1., 1.],
+                ..Default::default()
+            },
+        ];
+        let objects = (0..260)
+            .map(|slot| {
+                let x = match slot {
+                    0 => -0.7,
+                    1 => -0.3,
+                    128 => 0.,
+                    129 => 0.35,
+                    259 => 0.7,
+                    _ => 500.,
+                };
+                let virtualized = matches!(slot, 1 | 128 | 259);
+                pbr::Instance {
+                    geometry: if virtualized { &chain } else { &quad },
+                    motion_id: slot + 1,
+                    material: usize::from(virtualized),
+                    model: Mat4::from_translation(Vec3::X * x)
+                        * Mat4::from_scale(Vec3::splat(0.15)),
+                }
+            })
+            .collect::<Vec<_>>();
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &mats,
+            instances: &objects,
+            msaa: Msaa::Off,
+            max_error_pixels: 1.,
+            contact_radius: 0.,
+            max_transparent_layers: 2,
+        };
+        let mut captures = Vec::new();
+        for threshold in [usize::MAX, 1] {
+            let mut renderer = Renderer3D::new(&ctx);
+            renderer.set_gpu_visibility_threshold(threshold);
+            for _ in 0..3 {
+                let stats = scene
+                    .render(
+                        &mut renderer,
+                        &dst,
+                        [128, 112],
+                        View::default(),
+                        pbr::Illumination::from(Lighting::new(&env)),
+                    )?
+                    .wait()?;
+                assert!(stats.meshlets > 0);
+                if threshold == 1 {
+                    assert_eq!(stats.culled, 0);
+                    assert!(stats.resident_bytes > 257 * 176);
+                }
+            }
+            captures.push(dst.readback()?.readback()?.pixels);
+        }
+        assert!(captures[0].windows(2).any(|v| v[0] != v[1]));
+        assert_eq!(
+            captures[0]
+                .iter()
+                .zip(&captures[1])
+                .filter(|(a, b)| a != b)
+                .count(),
+            0
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn finer_shadow_view_limits_lod_independently_of_camera_resolution()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let upload = |n| {
+        let (vertices, indices) = super::tests::grid(n);
+        Mesh::with_attributes(
+            &ctx,
+            &vertices,
+            &indices,
+            &vec![pbr::Attributes::default(); vertices.len()],
+        )
+    };
+    let fine = upload(2)?;
+    let coarse = upload(1)?;
+    let mut chain = LodChain::new(&fine);
+    chain.push(&coarse, 0.005)?;
+    let view = Mat4::from_translation(Vec3::Z * 0.5);
+    let choose = |side| {
+        chain
+            .select_views(Mat4::IDENTITY, [(view, [32; 2]), (view, [side; 2])], 1.)
+            .unwrap()
+    };
+    assert!(std::ptr::eq(choose(32), &coarse));
+    assert!(std::ptr::eq(choose(1024), &fine));
     Ok(())
 }

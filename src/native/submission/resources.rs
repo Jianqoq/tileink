@@ -6,6 +6,15 @@ use crate::native::{
     shaders::BindingKind as Kind,
 };
 
+// NGX writes the final color. NRD writes the enabled shadow, diffuse
+// and specular outputs, in image order rather than effect-bit order.
+const fn reconstruction_writes(ngx: bool, mask: u32) -> [bool; 3] {
+    if ngx {
+        [false, false, true]
+    } else {
+        [mask & 1 != 0, mask & 4 != 0, mask & 2 != 0]
+    }
+}
 impl PassResources {
     pub(super) fn capture(batch: &ComputeBatch) -> Self {
         let mut sample = Self::default();
@@ -31,7 +40,11 @@ impl PassResources {
             }
         }
         if let Some(reconstruction) = &batch.reconstruction {
-            write[reconstruction.images[8].index()] = true;
+            let session = &reconstruction.session;
+            let writes = reconstruction_writes(session.uses_ngx(), session.mask);
+            for (id, active) in reconstruction.images[6..].iter().zip(writes) {
+                write[id.index()] |= active;
+            }
         }
         for (index, item) in batch.resources().iter().enumerate() {
             let bytes = item.byte_len() as u64;
@@ -103,4 +116,17 @@ fn captures_real_copy_edges_and_transient_bytes() -> Result<(), Box<dyn std::err
     assert_eq!(sample.writes, [ResourceKey(true, b.allocation_id())]);
     assert!(sample.reads.contains(&ResourceKey(true, a.allocation_id())));
     Ok(())
+}
+
+#[test]
+fn reconstruction_writes_only_active_outputs() {
+    for (mask, slots) in [
+        (1, [true, false, false]),
+        (2, [false, false, true]),
+        (4, [false, true, false]),
+        (7, [true; 3]),
+    ] {
+        assert_eq!(reconstruction_writes(false, mask), slots);
+        assert_eq!(reconstruction_writes(true, mask), [false, false, true]);
+    }
 }

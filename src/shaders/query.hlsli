@@ -140,14 +140,17 @@ float3 indirect_at(GRID_ARGS float3 point_ws,float3 n){
         // Match the CPU reference and the secondary probe lookup.
         float dist=length(delta);
         float3 dir=delta/max(dist,1.e-10f);
+        float limit=1.0f;
         float4 m=float4(0,0,0,0);
         for(uint axis=0u;axis<3u;axis++){
             float axisWeight=dist<1.e-10f?float(axis==0u):dir[axis]*dir[axis];
-            m+=axisWeight*FETCH(history,90u+2u*axis+uint(delta[axis]<0.0f),row);
+            float4 tap=FETCH(history,90u+2u*axis+uint(delta[axis]<0.0f),row);
+            m+=axisWeight*tap;
+            limit=min(limit,axial_visibility(tap.xyz,abs(delta[axis])/length(size),axisWeight));
         }
         float excess=max(0.0f,dist/length(size)-m.x);
         float variance=max(1.e-6f,m.y-m.x*m.x);
-        float vis=variance/(variance+excess*excess);
+        float vis=min(limit,variance/(variance+excess*excess));
         float facing=dist<1.e-10f?1.0f:max(0.0f,1.0f-dot(dir,n))*0.5f;
         float w=f.x*f.y*f.z*vis*vis*vis*m.a*facing*facing;
         for(uint j=0u;j<3u;j++){

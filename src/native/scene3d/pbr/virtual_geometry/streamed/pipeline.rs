@@ -112,8 +112,14 @@ impl Programs {
         Ok(())
     }
 }
+// Traverse the same unjittered frustum at every level. Compute its first
+// two rows once per instance, leaving the original matrix for rasterization.
+fn guarded_axis(axis: glam::Vec4, w: glam::Vec4, jitter: f32, extent: u32) -> glam::Vec4 {
+    let n = extent as f32;
+    (axis * n - w * (2. * jitter)) / (n + 2.)
+}
 const fn instance_limit(storage: u32, dispatch: u32, cut_bytes: usize) -> usize {
-    let width = size_of::<[u32; 28]>();
+    let width = size_of::<[u32; 36]>();
     let row = if cut_bytes > width { cut_bytes } else { width };
     let limit = if dispatch < 65535 {
         dispatch as usize
@@ -124,11 +130,40 @@ const fn instance_limit(storage: u32, dispatch: u32, cut_bytes: usize) -> usize 
     if storage < limit { storage } else { limit }
 }
 #[test]
+fn cut_is_independent_of_jitter_and_preserves_a_guard_pixel() {
+    let width = 512;
+    for dx in [-0.46875, 0., 0.46875] {
+        let axis = glam::Vec4::X + glam::Vec4::W * (2. * dx / width as f32);
+        let fixed = guarded_axis(axis, glam::Vec4::W, dx, width);
+        assert_eq!(fixed, glam::Vec4::X * (512. / 514.));
+    }
+}
+#[test]
 fn split_instance_tables_at_both_device_limits() {
-    assert_eq!(instance_limit(111, 16, 4), 0);
-    assert_eq!(instance_limit(224, 16, 4), 2);
+    assert_eq!(instance_limit(143, 16, 4), 0);
+    assert_eq!(instance_limit(288, 16, 4), 2);
     assert_eq!(instance_limit(1024, 16, 512), 2);
     assert_eq!(instance_limit(1024, 3, 4), 3);
+}
+#[test]
+fn lod_stagger_is_stable_and_never_exceeds_the_error_budget() {
+    assert_eq!(instance_error(0, 1.), 1.);
+    let mut bins = [false; 8];
+    for id in 1..=1024 {
+        let e = instance_error(id, 2.);
+        assert!((1.8..=2.).contains(&e));
+        assert_eq!(e, instance_error(id, 2.));
+        bins[(((2. - e) * 40.) as usize).min(7)] = true;
+    }
+    assert!(bins.into_iter().all(|v| v));
+}
+
+/// Dense stands of identical trees would otherwise change their entire
+/// silhouette together. Keep the variation view-independent, respect the
+/// authored upper bound and leave anonymous draws at their exact threshold.
+fn instance_error(id: u64, limit: f32) -> f32 {
+    let row = id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
+    limit * (1. - row as f32 * (0.1 / 256.))
 }
 fn grid(count: u32, instances: u32) -> [u32; 3] {
     [count.min(65535), count.div_ceil(65535), instances]
@@ -174,7 +209,7 @@ pub(super) fn record(
     let mut bits = 0_u32;
     // One instance table per shared mesh. The virtual base remains the
     // original draw's address, so grouping cannot change equal-depth ties.
-    let mut instances = Vec::<Vec<[u32; 28]>>::new();
+    let mut instances = Vec::<Vec<[u32; 36]>>::new();
     for d in &frame.draws {
         let (Some((base, double)), Some(s)) = (d.stream_base, d.mesh.stream()) else {
             continue;
@@ -219,12 +254,13 @@ pub(super) fn record(
             ids
         };
         let (index, _, start, ..) = ids;
-        let mut row = [0u32; 28];
-        row[..16].copy_from_slice(&(frame.camera * d.model).to_cols_array().map(f32::to_bits));
+        let mut row = [0u32; 36];
+        let clip = frame.camera * d.model;
+        row[..16].copy_from_slice(&clip.to_cols_array().map(f32::to_bits));
         row[16..26].copy_from_slice(&[
             w,
             h,
-            tolerance.to_bits(),
+            instance_error(d.motion_id, tolerance).to_bits(),
             base,
             start,
             u32::from(d.sign < 0.),
@@ -234,6 +270,20 @@ pub(super) fn record(
             pages.demands.len() as u32,
         ]);
         row[26] = pages.resident_groups().unwrap_or(0);
+        let [x, y] = frame.lod_jitter;
+        if x != 0. || y != 0. {
+            row[27] = 1;
+            row[28..32].copy_from_slice(
+                &guarded_axis(clip.row(0), clip.row(3), x, w)
+                    .to_array()
+                    .map(f32::to_bits),
+            );
+            row[32..36].copy_from_slice(
+                &guarded_axis(clip.row(1), clip.row(3), -y, h)
+                    .to_array()
+                    .map(f32::to_bits),
+            );
+        }
         instances[index].push(row);
     }
     stats.page_feedback += bits as usize;

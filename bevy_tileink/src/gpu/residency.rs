@@ -27,6 +27,29 @@ pub(super) struct Source<'a> {
     pub meshes: &'a [Rc<Geometry>],
     pub offset: usize,
 }
+impl Source<'_> {
+    /// Drawing and pose preparation must resolve the same override or variant.
+    pub(super) fn material(
+        &self,
+        object: &crate::Instance,
+        primitive: usize,
+        variant: Option<usize>,
+    ) -> Result<usize> {
+        let local = object.material.unwrap_or_else(|| {
+            self.model.primitives[primitive].selected(if object.segment.is_none() {
+                variant
+            } else {
+                None
+            })
+        });
+        if local >= self.model.materials.len() {
+            return Err(NativeError::Recording(
+                "material outside resident model".into(),
+            ));
+        }
+        Ok(local)
+    }
+}
 impl Residency {
     pub fn pages_active(&self) -> bool {
         !self.pages.is_empty()

@@ -295,7 +295,7 @@ pub(super) fn record<'a>(
     pass: &Rc<Pass>,
     clusters: Option<vk::Buffer>,
     accepted: Rc<std::cell::Cell<bool>>,
-    instances: Option<(vk::Buffer, u64)>,
+    instances: [Option<(vk::Buffer, u64)>; 2],
     image: impl Fn(usize) -> &'a Image,
 ) -> Result<Lease> {
     let s = &pass.surface;
@@ -388,11 +388,12 @@ pub(super) fn record<'a>(
         );
         device.cmd_set_scissor(cmd, 0, &[vk::Rect2D::default().extent(s.extent)]);
         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, s.state.handle);
-        let mut first = 0u32;
+        let indirect_base = pass.args_offset(0);
+        let mut linear = 0u32;
         // Consecutive virtual pages typically share one vertex stream.
         let mut bound_vertex = None;
         for (run, &set) in pass.runs().zip(sets) {
-            first = run.first_slot(first);
+            let mut first = run.first_slot(linear);
             let mut descriptors = [vk::DescriptorImageInfo::default(); PBR_SLOTS as usize];
             for (slot, id) in pass.textures(&run).enumerate() {
                 descriptors[slot] = vk::DescriptorImageInfo::default()
@@ -400,7 +401,8 @@ pub(super) fn record<'a>(
                     .image_layout(vk::ImageLayout::GENERAL);
             }
             let binding = &descriptors[..pass.slots() as usize];
-            let (buffer, offset) = instances.ok_or("missing instance upload")?;
+            let (buffer, offset) =
+                instances[usize::from(!run.driven())].ok_or("missing instance upload")?;
             let range = [vk::DescriptorBufferInfo::default()
                 .buffer(buffer)
                 .offset(offset + u64::from(first / WINDOW as u32) * WINDOW_BYTES)
@@ -463,12 +465,19 @@ pub(super) fn record<'a>(
                         device.cmd_draw_indexed_indirect(cmd, args, 20 * u64::from(cursor), n, 20);
                         cursor += n;
                     }
-                } else if pass.indirect.is_some() {
-                    device.cmd_draw_indexed_indirect(cmd, buffer, pass.args_offset(first), 1, 20);
+                } else if run.driven() {
+                    device.cmd_draw_indexed_indirect(
+                        cmd,
+                        buffer,
+                        indirect_base + u64::from(first) * 20,
+                        1,
+                        20,
+                    );
                 } else {
                     device.cmd_draw_indexed(cmd, draws[0].count, count, 0, 0, 0);
                 }
                 first += count;
+                linear += draws.len() as u32;
             }
         }
         device.cmd_end_render_pass(cmd);

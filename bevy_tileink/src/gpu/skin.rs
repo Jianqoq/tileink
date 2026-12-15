@@ -91,7 +91,7 @@ fn rejected_pose_preserves_the_last_published_stream()
         .spawn((Mesh3d(h), MorphWeights::new(vec![0.5], None)?));
     app.update();
     let mut frame = app.world_mut().remove_resource::<RenderFrame>().unwrap();
-    let model = frame.native_model.take().unwrap();
+    let mut model = frame.native_model.take().unwrap();
     let ctx = NativeContext::new(
         if cfg!(feature = "dx12") {
             tileink::NativeBackend::Dx12
@@ -146,16 +146,50 @@ fn rejected_pose_preserves_the_last_published_stream()
         None,
     )?;
     let prior = streams.get(id).unwrap().clone();
-    streams.refit(&model, &meshes, &frame, &Residency::default())?;
+    model.materials[0].ray_visible = false;
+    streams.refit(
+        &model,
+        &meshes,
+        &frame,
+        &Residency::default(),
+        None,
+        &mut work,
+    )?;
+    assert!(streams.posed(id).is_none());
+    model.materials[0].ray_visible = true;
+    model.materials[0].transmission = 1.;
+    streams.refit(
+        &model,
+        &meshes,
+        &frame,
+        &Residency::default(),
+        None,
+        &mut work,
+    )?;
+    assert!(streams.posed(id).is_none());
+    model.materials[0].transmission = 0.;
+    streams.refit(
+        &model,
+        &meshes,
+        &frame,
+        &Residency::default(),
+        None,
+        &mut work,
+    )?;
     let ray = streams.posed(id).unwrap();
     let mat = pbr::Material::default();
-    let bounds = pbr::trace::Scene::new(vec![
-        pbr::trace::Instance::new(ray, Mat4::IDENTITY, &mat).unwrap(),
-    ])
-    .bounds()
-    .unwrap();
+    let bounds = pbr::trace::Scene::new(vec![ray.instance(Mat4::IDENTITY, &mat).unwrap()])
+        .bounds()
+        .unwrap();
     assert!((bounds.1.x - 1.).abs() < 0.0001);
-    streams.refit(&model, &meshes, &frame, &Residency::default())?;
+    streams.refit(
+        &model,
+        &meshes,
+        &frame,
+        &Residency::default(),
+        None,
+        &mut work,
+    )?;
     assert!(std::ptr::eq(ray, streams.posed(id).unwrap()));
     frame.poses.get_mut(&key).unwrap().weights[0] = f32::NAN;
     assert!(
@@ -228,7 +262,7 @@ struct Live {
     stream: Rc<Stream>,
     pool: Vec<Rc<Stream>>,
     seen: bool,
-    ray_mesh: std::cell::OnceCell<pbr::trace::Mesh>,
+    ray_mesh: std::cell::OnceCell<pbr::trace::GpuPose>,
 }
 #[derive(Default)]
 pub(super) struct Streams(HashMap<u64, Live>);
@@ -357,14 +391,19 @@ impl Streams {
         Ok(())
     }
     /// All views share a posed ray mesh until a new pose is published.
-    /// Only the ray path pays for the position readback.
+    /// Gather only eligible geometry, in queue order after deformation.
     pub fn refit(
         &self,
         model: &Model,
         meshes: &[Rc<Geometry>],
         frame: &RenderFrame,
         pages: &Residency,
+        variant: Option<usize>,
+        work: &mut Vec<NativeSubmission>,
     ) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
         let mut jobs = Vec::new();
         for obj in frame.instances.iter().filter(|o| o.visible) {
             let src = pages.source(obj.segment, model, meshes)?;
@@ -375,22 +414,30 @@ impl Streams {
                 let key = (u64::from(obj.motion_key) << 32) | j as u64;
                 if let Some(live) = self.0.get(&key)
                     && live.ray_mesh.get().is_none()
+                    && src.model.materials[src.material(obj, j, variant)?].opaque_rays()
                 {
                     jobs.push((live, &src.model.primitives[j], &src.meshes[j]));
                 }
             }
         }
-        let streams: Vec<_> = jobs.iter().map(|(pose, _, _)| &*pose.stream).collect();
-        for ((pose, primitive, geometry), positions) in
-            jobs.into_iter().zip(Stream::ray_positions(&streams)?)
-        {
-            let template = geometry.ray_mesh(primitive)?;
-            let mesh = template.refit(&positions, &primitive.indices)?;
+        for (pose, primitive, geometry) in jobs {
+            if geometry.pose_source.get().is_none() {
+                let _ = geometry.pose_source.set(pbr::trace::PoseSource::new(
+                    &primitive.vertices,
+                    &primitive.indices,
+                )?);
+            }
+            let source = geometry
+                .pose_source
+                .get()
+                .expect("initialized pose topology");
+            let (mesh, receipt) = source.capture(&pose.stream)?;
+            work.push(receipt);
             let _ = pose.ray_mesh.set(mesh);
         }
         Ok(())
     }
-    pub fn posed(&self, id: u64) -> Option<&pbr::trace::Mesh> {
+    pub fn posed(&self, id: u64) -> Option<&pbr::trace::GpuPose> {
         self.0.get(&id)?.ray_mesh.get()
     }
     pub fn get(&self, id: u64) -> Option<&Rc<Stream>> {

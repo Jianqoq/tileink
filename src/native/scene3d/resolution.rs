@@ -1,6 +1,6 @@
 //! Per-view NGX sizing. Query once per display size and quality change, never
 //! apply an approximate scale to an unsupported device or diagnostic view.
-use super::{NativeContext, Renderer3D};
+use super::{NativeContext, Renderer3D, pbr::trace::gpu::hybrid::Hybrid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -82,11 +82,28 @@ impl Renderer3D {
             self.reset_history();
         }
     }
-    /// Driver-selected internal dimensions, or the original extent on fallback.
+    /// Internal shading size. Only one temporal resolver can own a view.
+    pub(super) fn tsr_input(&self, size: [u32; 2]) -> [u32; 2] {
+        if self.post.mode() == super::AntiAliasing::Tsr2
+            && self.debug == super::DebugView::Lit
+            && !self.spatial.active()
+            && !self.rays.as_ref().is_some_and(Hybrid::wants_rr)
+        {
+            size.map(|v| v.div_ceil(2))
+        } else {
+            size
+        }
+    }
+    /// Active internal dimensions, including viewport-local temporal scaling.
     pub fn render_resolution(&mut self, output: [u32; 2]) -> [u32; 2] {
-        self.resolution
-            .plan(&self.context, output, self.debug == super::DebugView::Lit)
-            .input
+        let plan = self
+            .resolution
+            .plan(&self.context, output, self.debug == super::DebugView::Lit);
+        if plan.scaled() {
+            plan.input
+        } else {
+            self.tsr_input(output)
+        }
     }
 }
 #[test]

@@ -17,6 +17,11 @@ pub enum AntiAliasing {
     Fxaa,
     Smaa,
     Taa,
+    /// Native shading with a two-by-two temporal sample lattice per pixel.
+    Tsr,
+    /// Shade a half-width, half-height PBR image and reconstruct all four
+    /// display samples. Deferred inputs and external resolvers own their sizes.
+    Tsr2,
 }
 
 /// Hardware raster coverage. Use the same count for color and depth.
@@ -50,6 +55,7 @@ struct Params {
     jitter: [f32; 4],
     extent: [u32; 4],
     stable: [f32; 4],
+    water: motion::Water,
 }
 
 /// A static projection may accumulate *all* jitter samples, including
@@ -60,6 +66,13 @@ pub(super) struct Coverage {
     pub signature: u64,
     pub plane: [f32; 4],
     pub time: f32,
+}
+
+/// Only a depth image owned by the viewport can be recycled as next frame's target.
+#[derive(Clone, Copy)]
+pub(super) enum Depth {
+    Private(NativeShaderResource),
+    External(NativeShaderResource),
 }
 
 #[derive(Default)]
@@ -120,6 +133,12 @@ impl Spatial {
         })
     }
 }
+// Keep the native reprojection input separate from sharpened display output.
+struct Detail {
+    sites: [NativeTexture; 2],
+    native: NativeTexture,
+}
+
 struct History {
     color: NativeTexture,
     depth: NativeTexture,
@@ -127,6 +146,10 @@ struct History {
     warp_pipeline: Option<ShaderPipeline>,
     objects: NativeTexture,
     prior_objects: NativeTexture,
+    // Ping-pong in submission order. Reprojection reads neighbours, so
+    // per-pixel coverage cannot be read and written in the same image.
+    confidence: [NativeTexture; 2],
+    detail: Option<Detail>,
     motion: motion::Motion,
     frame: u32,
     coverage: Option<Coverage>,
@@ -139,6 +162,11 @@ impl Renderer3D {
     pub fn set_thin_geometry(&mut self, enabled: bool) {
         if self.post.thin_geometry != enabled {
             self.post.thin_geometry = enabled;
+            // Confidence dimensions change with this option. The old images
+            // remain owned by pending submissions until their fences retire.
+            if self.post.mode.temporal() {
+                self.post.storage = None;
+            }
             self.reset_history();
         }
     }
@@ -193,6 +221,10 @@ impl Post {
 }
 
 impl AntiAliasing {
+    #[must_use]
+    pub const fn temporal(self) -> bool {
+        matches!(self, Self::Taa | Self::Tsr | Self::Tsr2)
+    }
     /// One complete, stratified coverage cycle. Hosts that sleep when idle
     /// should schedule this many presentations after changing a TAA view.
     pub const TAA_SAMPLES: u8 = 16;
@@ -212,11 +244,21 @@ impl AntiAliasing {
             Self::Off => 0,
             Self::Fxaa => 4,
             Self::Smaa => 12,
-            Self::Taa => 20,
+            Self::Taa => 28,
+            Self::Tsr | Self::Tsr2 => 40,
         }
     }
 }
 impl Post {
+    pub(super) fn attachment_bytes(&self, mode: AntiAliasing, pixels: u64) -> Option<u64> {
+        if mode.temporal() && !self.thin_geometry {
+            pixels
+                .checked_mul(mode.bytes_per_pixel() - 8)?
+                .checked_add(8)
+        } else {
+            pixels.checked_mul(mode.bytes_per_pixel())
+        }
+    }
     pub(super) fn motion(&self) -> Option<&Motion> {
         self.storage.as_ref()?.history.as_ref().map(|h| &h.motion)
     }
@@ -237,6 +279,16 @@ impl Post {
         }
         if self.storage.as_ref().is_none_or(|s| s.size != size) {
             let new = || ctx.create_texture(size[0], size[1]);
+            // Store the four luminance sites in RGBA. Chroma and alpha travel
+            // with unsharpened color, saving six RGBA8 images per input pixel.
+            let detail = if matches!(self.mode, AntiAliasing::Tsr | AntiAliasing::Tsr2) {
+                Some(Detail {
+                    sites: [new()?, new()?],
+                    native: new()?,
+                })
+            } else {
+                None
+            };
             self.storage = Some(Storage {
                 size,
                 pipeline: pipeline::build(size, self.mode).map_err(|e| invalid(&e.to_string()))?,
@@ -250,14 +302,20 @@ impl Post {
                 } else {
                     None
                 },
-                history: if self.mode == AntiAliasing::Taa {
+                history: if self.mode.temporal() {
                     Some(History {
+                        detail,
                         color: new()?,
                         depth: new()?,
                         warp: None,
                         warp_pipeline: None,
                         objects: new()?,
                         prior_objects: new()?,
+                        confidence: if self.thin_geometry {
+                            [new()?, new()?]
+                        } else {
+                            [ctx.create_texture(1, 1)?, ctx.create_texture(1, 1)?]
+                        },
                         motion: motion::Motion::default(),
                         frame: 0,
                         coverage: None,
@@ -337,6 +395,11 @@ impl Post {
         h.motion.prepare(self.camera, instances)?;
         Ok(Some(h.objects.clone()))
     }
+    pub(super) fn water(&mut self, camera: Mat4, level: f32) {
+        if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
+            h.motion.set_water(camera, level);
+        }
+    }
     pub(super) fn destination<'a>(&'a self, target: &'a NativeTexture) -> &'a NativeTexture {
         self.storage.as_ref().map_or(target, |s| &s.color)
     }
@@ -344,7 +407,7 @@ impl Post {
         &self,
         batch: &mut NativeShaderBatch,
         color: NativeShaderResource,
-        depth: NativeShaderResource,
+        source: Depth,
         output: &NativeTexture,
         coverage: Option<Coverage>,
     ) -> Result<(), NativeError> {
@@ -352,6 +415,10 @@ impl Post {
             return Ok(());
         };
         let [w, h] = s.size;
+        let (depth, preserve) = match source {
+            Depth::External(z) => (z, true),
+            Depth::Private(z) => (z, false),
+        };
         let mut stable = [0., 0., 0., 1.];
         let mut response = -1.;
         if let (Some(h), Some(current)) = (&s.history, coverage)
@@ -371,6 +438,10 @@ impl Post {
         }
         let params = Params {
             stable,
+            water: s
+                .history
+                .as_ref()
+                .map_or_else(motion::Water::default, |h| h.motion.water),
             jitter: [
                 self.jitter[0],
                 self.jitter[1],
@@ -395,6 +466,9 @@ impl Post {
             let prior_z = batch.import_texture(&hist.depth)?;
             let objects = batch.import_texture(&hist.objects)?;
             let prior_ids = batch.import_texture(&hist.prior_objects)?;
+            let [last, next] = &hist.confidence;
+            let features = batch.import_texture(last)?;
+            let updated = batch.overwrite_texture(next)?;
             let motion = batch.buffer(bytemuck::cast_slice(&hist.motion.table).to_vec())?;
             let (pipeline, warp) = if let Some(tex) = &hist.warp {
                 (
@@ -406,13 +480,25 @@ impl Post {
             } else {
                 (&s.pipeline, objects)
             };
-            batch.record(
-                pipeline,
-                &[
-                    config, color, depth, prior, prior_z, objects, prior_ids, motion, out, warp,
-                ],
-            )?;
-            for (from, to) in [(out, prior), (depth, prior_z), (objects, prior_ids)] {
+            let mut inputs = vec![
+                config, color, depth, prior, prior_z, objects, prior_ids, motion, out, warp,
+                features, updated,
+            ];
+            if let Some(Detail {
+                sites: [old, next],
+                native,
+            }) = &hist.detail
+            {
+                inputs.extend([
+                    batch.import_texture(old)?,
+                    batch.overwrite_texture(next)?,
+                    batch.overwrite_texture(native)?,
+                ]);
+            }
+            batch.record(pipeline, &inputs)?;
+            let copies = [(depth, prior_z), (out, prior)];
+            let end = if hist.detail.is_some() { 1 } else { 2 };
+            for &(from, to) in &copies[usize::from(!preserve)..end] {
                 batch
                     .batch
                     .copy_texture(TextureCopy {
@@ -434,6 +520,18 @@ impl Post {
         }
         Ok(())
     }
+    /// Called after the last depth consumer, including overlay curves. Queue
+    /// ordering protects both textures while previous frames are in flight.
+    pub(super) fn commit_private_depth(
+        &mut self,
+        depth: &mut NativeTexture,
+        coverage: Option<Coverage>,
+    ) {
+        if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
+            std::mem::swap(depth, &mut h.depth);
+        }
+        self.accepted(coverage);
+    }
     pub(super) fn accepted(&mut self, coverage: Option<Coverage>) {
         if let Some(h) = self.storage.as_mut().and_then(|s| s.history.as_mut()) {
             let cycle = u32::from(AntiAliasing::TAA_SAMPLES);
@@ -453,6 +551,14 @@ impl Post {
             } else {
                 h.frame + 1
             };
+            // Both ID targets are privately owned. The next raster pass
+            // overwrites the old read image after this resolve on the queue.
+            std::mem::swap(&mut h.objects, &mut h.prior_objects);
+            h.confidence.swap(0, 1);
+            if let Some(detail) = &mut h.detail {
+                detail.sites.swap(0, 1);
+                std::mem::swap(&mut detail.native, &mut h.color);
+            }
             h.motion.commit();
         }
     }

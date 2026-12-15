@@ -1,0 +1,3726 @@
+{
+  "version": 2,
+  "imports": [],
+  "blank": false,
+  "model": "Wood.glb",
+  "source_nodes": [
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ],
+    [
+      "Douglas fir",
+      null
+    ]
+  ],
+  "material_names": [
+    "Fir bark",
+    "Needles",
+    "Needles",
+    "Needles"
+  ],
+  "scene": {
+    "nodes": [
+      {
+        "id": 1,
+        "placement": 1,
+        "source": 0,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -45.419796,
+          0.0,
+          -41.117588
+        ],
+        "rotation": [
+          0.0,
+          -0.5828003,
+          0.0,
+          0.8126154
+        ],
+        "scale": [
+          0.64737594,
+          0.64737594,
+          0.64737594
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 2,
+        "placement": 1,
+        "source": 1,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -34.964817,
+          0.0,
+          -42.052216
+        ],
+        "rotation": [
+          0.0,
+          -0.36987948,
+          0.0,
+          0.9290797
+        ],
+        "scale": [
+          1.0213436,
+          1.0213436,
+          1.0213436
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 3,
+        "placement": 1,
+        "source": 2,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -22.59274,
+          0.0,
+          -40.00113
+        ],
+        "rotation": [
+          0.0,
+          0.9923937,
+          0.0,
+          0.12310445
+        ],
+        "scale": [
+          0.8682668,
+          0.86826676,
+          0.8682668
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 4,
+        "placement": 1,
+        "source": 3,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -14.394004,
+          0.0,
+          -44.272453
+        ],
+        "rotation": [
+          0.0,
+          0.7255714,
+          0.0,
+          -0.6881469
+        ],
+        "scale": [
+          0.86907136,
+          0.86907136,
+          0.86907136
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 5,
+        "placement": 1,
+        "source": 4,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -3.7387152,
+          0.0,
+          -41.190872
+        ],
+        "rotation": [
+          0.0,
+          0.9904008,
+          0.0,
+          -0.13822511
+        ],
+        "scale": [
+          1.1321417,
+          1.1321416,
+          1.1321417
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 6,
+        "placement": 1,
+        "source": 5,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          4.696174,
+          0.0,
+          -42.53504
+        ],
+        "rotation": [
+          0.0,
+          0.49849054,
+          0.0,
+          0.8668951
+        ],
+        "scale": [
+          0.87248915,
+          0.87248915,
+          0.87248915
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 7,
+        "placement": 1,
+        "source": 6,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          14.040403,
+          0.0,
+          -45.956486
+        ],
+        "rotation": [
+          0.0,
+          -0.12547454,
+          0.0,
+          0.9920969
+        ],
+        "scale": [
+          0.6975118,
+          0.6975118,
+          0.6975118
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 8,
+        "placement": 1,
+        "source": 7,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          21.928755,
+          0.0,
+          -42.439064
+        ],
+        "rotation": [
+          0.0,
+          0.8100537,
+          0.0,
+          -0.5863557
+        ],
+        "scale": [
+          1.4086866,
+          1.4086866,
+          1.4086866
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 9,
+        "placement": 1,
+        "source": 8,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          35.53085,
+          0.0,
+          -43.487164
+        ],
+        "rotation": [
+          0.0,
+          0.7861839,
+          0.0,
+          -0.61799264
+        ],
+        "scale": [
+          0.7761362,
+          0.7761363,
+          0.7761362
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 10,
+        "placement": 1,
+        "source": 9,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          40.32512,
+          0.0,
+          -40.497547
+        ],
+        "rotation": [
+          0.0,
+          0.817697,
+          0.0,
+          0.5756488
+        ],
+        "scale": [
+          0.82489765,
+          0.8248977,
+          0.82489765
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 11,
+        "placement": 1,
+        "source": 10,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -40.14539,
+          0.0,
+          -34.75906
+        ],
+        "rotation": [
+          0.0,
+          -0.59653145,
+          0.0,
+          0.8025896
+        ],
+        "scale": [
+          0.91663486,
+          0.91663486,
+          0.91663486
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 12,
+        "placement": 1,
+        "source": 11,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -35.93825,
+          0.0,
+          -34.531395
+        ],
+        "rotation": [
+          0.0,
+          -0.46150458,
+          0.0,
+          0.8871378
+        ],
+        "scale": [
+          0.64122087,
+          0.64122087,
+          0.64122087
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 13,
+        "placement": 1,
+        "source": 12,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -25.64534,
+          0.0,
+          -30.372524
+        ],
+        "rotation": [
+          0.0,
+          0.41175985,
+          0.0,
+          0.91129243
+        ],
+        "scale": [
+          0.71976584,
+          0.71976584,
+          0.71976584
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 14,
+        "placement": 1,
+        "source": 13,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -13.03143,
+          0.0,
+          -31.068161
+        ],
+        "rotation": [
+          0.0,
+          -0.43863782,
+          0.0,
+          0.8986639
+        ],
+        "scale": [
+          0.7633864,
+          0.7633864,
+          0.7633864
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 15,
+        "placement": 1,
+        "source": 14,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -4.774311,
+          0.0,
+          -34.16479
+        ],
+        "rotation": [
+          0.0,
+          -0.6117401,
+          0.0,
+          0.7910587
+        ],
+        "scale": [
+          0.81502473,
+          0.81502473,
+          0.81502473
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 16,
+        "placement": 1,
+        "source": 15,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          5.372027,
+          0.0,
+          -36.206684
+        ],
+        "rotation": [
+          0.0,
+          0.5569639,
+          0.0,
+          0.83053666
+        ],
+        "scale": [
+          1.3453586,
+          1.3453586,
+          1.3453586
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 17,
+        "placement": 1,
+        "source": 16,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          16.64019,
+          0.0,
+          -33.48495
+        ],
+        "rotation": [
+          0.0,
+          0.9970436,
+          0.0,
+          0.07683761
+        ],
+        "scale": [
+          0.94970465,
+          0.94970465,
+          0.94970465
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 18,
+        "placement": 1,
+        "source": 17,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          26.682367,
+          0.0,
+          -32.147667
+        ],
+        "rotation": [
+          0.0,
+          -0.11645957,
+          0.0,
+          0.9931954
+        ],
+        "scale": [
+          1.1356995,
+          1.1356994,
+          1.1356995
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 19,
+        "placement": 1,
+        "source": 18,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          35.29621,
+          0.0,
+          -32.16827
+        ],
+        "rotation": [
+          0.0,
+          0.9983069,
+          0.0,
+          -0.058168273
+        ],
+        "scale": [
+          0.92082787,
+          0.9208278,
+          0.92082787
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 20,
+        "placement": 1,
+        "source": 19,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          41.15069,
+          0.0,
+          -34.50976
+        ],
+        "rotation": [
+          0.0,
+          -0.19099629,
+          0.0,
+          0.98159075
+        ],
+        "scale": [
+          0.9411015,
+          0.9411015,
+          0.9411015
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 21,
+        "placement": 1,
+        "source": 20,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -41.803543,
+          0.0,
+          -22.40043
+        ],
+        "rotation": [
+          0.0,
+          0.02659965,
+          0.0,
+          0.9996462
+        ],
+        "scale": [
+          0.9081553,
+          0.9081554,
+          0.9081553
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 22,
+        "placement": 1,
+        "source": 21,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -36.406208,
+          0.0,
+          -23.309616
+        ],
+        "rotation": [
+          0.0,
+          0.33258626,
+          0.0,
+          0.9430728
+        ],
+        "scale": [
+          0.77449524,
+          0.77449524,
+          0.77449524
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 23,
+        "placement": 1,
+        "source": 22,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -26.220518,
+          0.0,
+          -24.993958
+        ],
+        "rotation": [
+          0.0,
+          0.9442055,
+          0.0,
+          -0.32935685
+        ],
+        "scale": [
+          0.8179143,
+          0.8179143,
+          0.8179143
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 24,
+        "placement": 1,
+        "source": 23,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -14.369605,
+          0.0,
+          -25.104973
+        ],
+        "rotation": [
+          0.0,
+          0.8615872,
+          0.0,
+          0.50760955
+        ],
+        "scale": [
+          0.8674868,
+          0.86748683,
+          0.8674868
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 25,
+        "placement": 1,
+        "source": 24,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -1.6076066,
+          0.0,
+          -23.785421
+        ],
+        "rotation": [
+          0.0,
+          0.81650513,
+          0.0,
+          -0.5773382
+        ],
+        "scale": [
+          1.2062331,
+          1.2062331,
+          1.2062331
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 26,
+        "placement": 1,
+        "source": 25,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          2.3335485,
+          0.0,
+          -27.145596
+        ],
+        "rotation": [
+          0.0,
+          0.57288843,
+          0.0,
+          0.81963336
+        ],
+        "scale": [
+          1.3454157,
+          1.3454157,
+          1.3454157
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 27,
+        "placement": 1,
+        "source": 26,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          17.345797,
+          0.0,
+          -25.726118
+        ],
+        "rotation": [
+          0.0,
+          0.20188875,
+          0.0,
+          0.97940844
+        ],
+        "scale": [
+          0.8280068,
+          0.8280068,
+          0.8280068
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 28,
+        "placement": 1,
+        "source": 27,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          23.40368,
+          0.0,
+          -25.166203
+        ],
+        "rotation": [
+          0.0,
+          0.6841487,
+          0.0,
+          0.7293425
+        ],
+        "scale": [
+          1.2668566,
+          1.2668566,
+          1.2668566
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 29,
+        "placement": 1,
+        "source": 28,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          33.61321,
+          0.0,
+          -23.17959
+        ],
+        "rotation": [
+          0.0,
+          -0.48314416,
+          0.0,
+          0.8755408
+        ],
+        "scale": [
+          0.7830258,
+          0.7830258,
+          0.7830258
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 30,
+        "placement": 1,
+        "source": 29,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          42.796856,
+          0.0,
+          -26.65269
+        ],
+        "rotation": [
+          0.0,
+          0.92308944,
+          0.0,
+          0.38458523
+        ],
+        "scale": [
+          0.6444559,
+          0.64445585,
+          0.6444559
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 31,
+        "placement": 1,
+        "source": 30,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -44.54943,
+          0.0,
+          -13.499296
+        ],
+        "rotation": [
+          0.0,
+          0.17198956,
+          0.0,
+          0.9850987
+        ],
+        "scale": [
+          0.9659344,
+          0.9659344,
+          0.9659344
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 32,
+        "placement": 1,
+        "source": 31,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -33.299892,
+          0.0,
+          -12.757431
+        ],
+        "rotation": [
+          0.0,
+          0.96189684,
+          0.0,
+          -0.2734124
+        ],
+        "scale": [
+          0.85657233,
+          0.85657233,
+          0.85657233
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 33,
+        "placement": 1,
+        "source": 32,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -25.391706,
+          0.0,
+          -17.036674
+        ],
+        "rotation": [
+          0.0,
+          0.98034704,
+          0.0,
+          -0.19728075
+        ],
+        "scale": [
+          1.0093793,
+          1.0093793,
+          1.0093793
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 34,
+        "placement": 1,
+        "source": 33,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -12.272551,
+          0.0,
+          -14.556887
+        ],
+        "rotation": [
+          0.0,
+          0.9492586,
+          0.0,
+          -0.3144963
+        ],
+        "scale": [
+          0.93873805,
+          0.9387381,
+          0.93873805
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 35,
+        "placement": 1,
+        "source": 34,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -2.756615,
+          0.0,
+          -14.031594
+        ],
+        "rotation": [
+          0.0,
+          0.9686891,
+          0.0,
+          0.24827698
+        ],
+        "scale": [
+          0.7025844,
+          0.7025844,
+          0.7025844
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 36,
+        "placement": 1,
+        "source": 35,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          1.7704902,
+          0.0,
+          -14.250686
+        ],
+        "rotation": [
+          0.0,
+          0.6030487,
+          0.0,
+          0.79770434
+        ],
+        "scale": [
+          1.1423998,
+          1.1423999,
+          1.1423998
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 37,
+        "placement": 1,
+        "source": 36,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          12.275644,
+          0.0,
+          -14.300252
+        ],
+        "rotation": [
+          0.0,
+          -0.63034064,
+          0.0,
+          0.7763188
+        ],
+        "scale": [
+          1.1216122,
+          1.1216122,
+          1.1216122
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 38,
+        "placement": 1,
+        "source": 37,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          24.21091,
+          0.0,
+          -17.499805
+        ],
+        "rotation": [
+          0.0,
+          0.89327526,
+          0.0,
+          0.44951004
+        ],
+        "scale": [
+          0.957008,
+          0.95700806,
+          0.957008
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 39,
+        "placement": 1,
+        "source": 38,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          31.32723,
+          0.0,
+          -13.353039
+        ],
+        "rotation": [
+          0.0,
+          -0.6707824,
+          0.0,
+          0.7416541
+        ],
+        "scale": [
+          1.1981452,
+          1.1981452,
+          1.1981452
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 40,
+        "placement": 1,
+        "source": 39,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          45.306267,
+          0.0,
+          -12.0416975
+        ],
+        "rotation": [
+          0.0,
+          0.99933153,
+          0.0,
+          -0.03655771
+        ],
+        "scale": [
+          0.96936506,
+          0.9693652,
+          0.96936506
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 41,
+        "placement": 1,
+        "source": 40,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -44.02269,
+          0.0,
+          -4.8166466
+        ],
+        "rotation": [
+          0.0,
+          -0.5250341,
+          0.0,
+          0.8510812
+        ],
+        "scale": [
+          0.91551435,
+          0.91551435,
+          0.91551435
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 42,
+        "placement": 1,
+        "source": 41,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -30.522238,
+          0.0,
+          -3.6627574
+        ],
+        "rotation": [
+          0.0,
+          0.11874978,
+          0.0,
+          0.9929242
+        ],
+        "scale": [
+          0.99679184,
+          0.99679184,
+          0.99679184
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 43,
+        "placement": 1,
+        "source": 42,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -27.118765,
+          0.0,
+          -6.501957
+        ],
+        "rotation": [
+          0.0,
+          0.77727866,
+          0.0,
+          0.62915653
+        ],
+        "scale": [
+          1.0711727,
+          1.0711728,
+          1.0711727
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 44,
+        "placement": 1,
+        "source": 43,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -11.229611,
+          0.0,
+          -6.2769704
+        ],
+        "rotation": [
+          0.0,
+          0.87231773,
+          0.0,
+          -0.48893946
+        ],
+        "scale": [
+          1.3911806,
+          1.3911805,
+          1.3911806
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 45,
+        "placement": 1,
+        "source": 44,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -3.818055,
+          0.0,
+          -6.4006805
+        ],
+        "rotation": [
+          0.0,
+          0.1660335,
+          0.0,
+          0.9861201
+        ],
+        "scale": [
+          1.1559663,
+          1.1559663,
+          1.1559663
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 46,
+        "placement": 1,
+        "source": 45,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          2.987669,
+          0.0,
+          -3.0938368
+        ],
+        "rotation": [
+          0.0,
+          0.61371404,
+          0.0,
+          0.7895284
+        ],
+        "scale": [
+          1.1026522,
+          1.1026523,
+          1.1026522
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 47,
+        "placement": 1,
+        "source": 46,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          11.283465,
+          0.0,
+          -4.1496463
+        ],
+        "rotation": [
+          0.0,
+          -0.6711377,
+          0.0,
+          0.7413327
+        ],
+        "scale": [
+          0.8843421,
+          0.8843421,
+          0.8843421
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 48,
+        "placement": 1,
+        "source": 47,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          21.70494,
+          0.0,
+          -7.6474943
+        ],
+        "rotation": [
+          0.0,
+          0.5439313,
+          0.0,
+          0.8391298
+        ],
+        "scale": [
+          0.9309524,
+          0.9309524,
+          0.9309524
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 49,
+        "placement": 1,
+        "source": 48,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          35.34583,
+          0.0,
+          -8.076118
+        ],
+        "rotation": [
+          0.0,
+          0.99522877,
+          0.0,
+          -0.097568996
+        ],
+        "scale": [
+          0.98407024,
+          0.98407024,
+          0.98407024
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 50,
+        "placement": 1,
+        "source": 49,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          41.764713,
+          0.0,
+          -2.1198125
+        ],
+        "rotation": [
+          0.0,
+          0.28827885,
+          0.0,
+          0.9575465
+        ],
+        "scale": [
+          1.0468591,
+          1.0468591,
+          1.0468591
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 51,
+        "placement": 1,
+        "source": 50,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -44.04539,
+          0.0,
+          7.939926
+        ],
+        "rotation": [
+          0.0,
+          0.8741105,
+          0.0,
+          -0.4857271
+        ],
+        "scale": [
+          0.8167511,
+          0.81675106,
+          0.8167511
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 52,
+        "placement": 1,
+        "source": 51,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -35.25197,
+          0.0,
+          5.9104557
+        ],
+        "rotation": [
+          0.0,
+          0.9878811,
+          0.0,
+          -0.15521286
+        ],
+        "scale": [
+          0.78231883,
+          0.7823188,
+          0.78231883
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 53,
+        "placement": 1,
+        "source": 52,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -21.884197,
+          0.0,
+          7.2867036
+        ],
+        "rotation": [
+          0.0,
+          0.9366551,
+          0.0,
+          -0.35025308
+        ],
+        "scale": [
+          1.0751088,
+          1.0751088,
+          1.0751088
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 54,
+        "placement": 1,
+        "source": 53,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -15.753568,
+          0.0,
+          4.647544
+        ],
+        "rotation": [
+          0.0,
+          -0.38169023,
+          0.0,
+          0.92429036
+        ],
+        "scale": [
+          1.0523729,
+          1.0523729,
+          1.0523729
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 55,
+        "placement": 1,
+        "source": 54,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -6.553638,
+          0.0,
+          6.653046
+        ],
+        "rotation": [
+          0.0,
+          0.97911114,
+          0.0,
+          -0.20332561
+        ],
+        "scale": [
+          1.3373162,
+          1.3373159,
+          1.3373162
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 56,
+        "placement": 1,
+        "source": 55,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          6.7774134,
+          0.0,
+          7.052017
+        ],
+        "rotation": [
+          0.0,
+          0.30455497,
+          0.0,
+          0.9524948
+        ],
+        "scale": [
+          1.2338033,
+          1.2338033,
+          1.2338033
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 57,
+        "placement": 1,
+        "source": 56,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          16.03908,
+          0.0,
+          5.632472
+        ],
+        "rotation": [
+          0.0,
+          0.9850187,
+          0.0,
+          -0.17244738
+        ],
+        "scale": [
+          0.84009296,
+          0.84009296,
+          0.84009296
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 58,
+        "placement": 1,
+        "source": 57,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          21.34339,
+          0.0,
+          3.9707444
+        ],
+        "rotation": [
+          0.0,
+          0.16516049,
+          0.0,
+          0.98626673
+        ],
+        "scale": [
+          0.7316131,
+          0.73161304,
+          0.7316131
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 59,
+        "placement": 1,
+        "source": 58,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          30.649382,
+          0.0,
+          4.750109
+        ],
+        "rotation": [
+          0.0,
+          0.80676246,
+          0.0,
+          -0.59087586
+        ],
+        "scale": [
+          1.2313062,
+          1.2313062,
+          1.2313062
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 60,
+        "placement": 1,
+        "source": 59,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          40.48038,
+          0.0,
+          7.0254955
+        ],
+        "rotation": [
+          0.0,
+          -0.089707926,
+          0.0,
+          0.9959681
+        ],
+        "scale": [
+          0.82974833,
+          0.82974833,
+          0.82974833
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 61,
+        "placement": 1,
+        "source": 60,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -46.31954,
+          0.0,
+          16.818275
+        ],
+        "rotation": [
+          0.0,
+          0.9934668,
+          0.0,
+          -0.11412085
+        ],
+        "scale": [
+          1.0991006,
+          1.0991007,
+          1.0991006
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 62,
+        "placement": 1,
+        "source": 61,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -33.217846,
+          0.0,
+          13.426545
+        ],
+        "rotation": [
+          0.0,
+          0.9999656,
+          0.0,
+          -0.008303635
+        ],
+        "scale": [
+          0.9065596,
+          0.90655947,
+          0.9065596
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 63,
+        "placement": 1,
+        "source": 62,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -23.07691,
+          0.0,
+          14.877934
+        ],
+        "rotation": [
+          0.0,
+          0.94147694,
+          0.0,
+          0.33707717
+        ],
+        "scale": [
+          0.6883446,
+          0.68834466,
+          0.6883446
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 64,
+        "placement": 1,
+        "source": 63,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -17.358688,
+          0.0,
+          12.07911
+        ],
+        "rotation": [
+          0.0,
+          0.8584167,
+          0.0,
+          0.51295304
+        ],
+        "scale": [
+          1.4172852,
+          1.4172853,
+          1.4172852
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 65,
+        "placement": 1,
+        "source": 64,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -2.7181315,
+          0.0,
+          14.355436
+        ],
+        "rotation": [
+          0.0,
+          0.97114295,
+          0.0,
+          -0.23849803
+        ],
+        "scale": [
+          0.69400465,
+          0.6940046,
+          0.69400465
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 66,
+        "placement": 1,
+        "source": 65,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          4.88668,
+          0.0,
+          17.053255
+        ],
+        "rotation": [
+          0.0,
+          0.63396937,
+          0.0,
+          0.77335817
+        ],
+        "scale": [
+          1.1077244,
+          1.1077243,
+          1.1077244
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 67,
+        "placement": 1,
+        "source": 66,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          12.503916,
+          0.0,
+          12.991454
+        ],
+        "rotation": [
+          0.0,
+          0.92764956,
+          0.0,
+          0.37345204
+        ],
+        "scale": [
+          0.6144163,
+          0.61441624,
+          0.6144163
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 68,
+        "placement": 1,
+        "source": 67,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          25.710966,
+          0.0,
+          12.958308
+        ],
+        "rotation": [
+          0.0,
+          -0.40906185,
+          0.0,
+          0.9125067
+        ],
+        "scale": [
+          0.65351,
+          0.65351,
+          0.65351
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 69,
+        "placement": 1,
+        "source": 68,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          30.557278,
+          0.0,
+          12.427196
+        ],
+        "rotation": [
+          0.0,
+          0.036242522,
+          0.0,
+          0.99934304
+        ],
+        "scale": [
+          0.74382883,
+          0.74382883,
+          0.74382883
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 70,
+        "placement": 1,
+        "source": 69,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          41.0767,
+          0.0,
+          16.719286
+        ],
+        "rotation": [
+          0.0,
+          0.9580613,
+          0.0,
+          0.28656346
+        ],
+        "scale": [
+          0.6383212,
+          0.63832116,
+          0.6383212
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 71,
+        "placement": 1,
+        "source": 70,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -40.4946,
+          0.0,
+          25.683765
+        ],
+        "rotation": [
+          0.0,
+          0.7573667,
+          0.0,
+          0.65298975
+        ],
+        "scale": [
+          1.03101,
+          1.0310102,
+          1.03101
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 72,
+        "placement": 1,
+        "source": 71,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -34.64381,
+          0.0,
+          23.085558
+        ],
+        "rotation": [
+          0.0,
+          0.95249844,
+          0.0,
+          0.30454367
+        ],
+        "scale": [
+          1.1187427,
+          1.1187428,
+          1.1187427
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 73,
+        "placement": 1,
+        "source": 72,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -20.97621,
+          0.0,
+          20.71754
+        ],
+        "rotation": [
+          0.0,
+          0.94721174,
+          0.0,
+          0.32060882
+        ],
+        "scale": [
+          0.9669821,
+          0.96698225,
+          0.9669821
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 74,
+        "placement": 1,
+        "source": 73,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -12.950525,
+          0.0,
+          24.383455
+        ],
+        "rotation": [
+          0.0,
+          -0.70476615,
+          0.0,
+          0.70943964
+        ],
+        "scale": [
+          0.8948969,
+          0.8948969,
+          0.8948969
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 75,
+        "placement": 1,
+        "source": 74,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -5.7717977,
+          0.0,
+          22.420673
+        ],
+        "rotation": [
+          0.0,
+          0.23364489,
+          0.0,
+          0.972322
+        ],
+        "scale": [
+          0.6182584,
+          0.6182584,
+          0.6182584
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 76,
+        "placement": 1,
+        "source": 75,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          1.8626689,
+          0.0,
+          25.69829
+        ],
+        "rotation": [
+          0.0,
+          -0.28425542,
+          0.0,
+          0.95874864
+        ],
+        "scale": [
+          1.2931601,
+          1.2931601,
+          1.2931601
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 77,
+        "placement": 1,
+        "source": 76,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          14.972156,
+          0.0,
+          22.001808
+        ],
+        "rotation": [
+          0.0,
+          0.53803,
+          0.0,
+          0.8429256
+        ],
+        "scale": [
+          0.72677827,
+          0.72677827,
+          0.72677827
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 78,
+        "placement": 1,
+        "source": 77,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          21.534826,
+          0.0,
+          24.494974
+        ],
+        "rotation": [
+          0.0,
+          0.9951103,
+          0.0,
+          -0.09877089
+        ],
+        "scale": [
+          0.6306291,
+          0.6306291,
+          0.6306291
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 79,
+        "placement": 1,
+        "source": 78,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          32.436516,
+          0.0,
+          21.085167
+        ],
+        "rotation": [
+          0.0,
+          0.9873451,
+          0.0,
+          0.15858655
+        ],
+        "scale": [
+          1.3569857,
+          1.3569856,
+          1.3569857
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 80,
+        "placement": 1,
+        "source": 79,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          40.90515,
+          0.0,
+          26.284304
+        ],
+        "rotation": [
+          0.0,
+          0.78960717,
+          0.0,
+          -0.61361265
+        ],
+        "scale": [
+          0.7785534,
+          0.77855337,
+          0.7785534
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 81,
+        "placement": 1,
+        "source": 80,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -41.97589,
+          0.0,
+          33.753006
+        ],
+        "rotation": [
+          0.0,
+          0.5989028,
+          0.0,
+          0.8008218
+        ],
+        "scale": [
+          1.3953105,
+          1.3953105,
+          1.3953105
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 82,
+        "placement": 1,
+        "source": 81,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -35.963978,
+          0.0,
+          34.20066
+        ],
+        "rotation": [
+          0.0,
+          0.7965041,
+          0.0,
+          0.6046332
+        ],
+        "scale": [
+          0.6286273,
+          0.62862736,
+          0.6286273
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 83,
+        "placement": 1,
+        "source": 82,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -22.935703,
+          0.0,
+          35.926125
+        ],
+        "rotation": [
+          0.0,
+          0.92490315,
+          0.0,
+          -0.38020277
+        ],
+        "scale": [
+          1.0519431,
+          1.0519432,
+          1.0519431
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 84,
+        "placement": 1,
+        "source": 83,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -11.315385,
+          0.0,
+          32.44964
+        ],
+        "rotation": [
+          0.0,
+          0.98093283,
+          0.0,
+          -0.19434743
+        ],
+        "scale": [
+          1.424535,
+          1.424535,
+          1.424535
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 85,
+        "placement": 1,
+        "source": 84,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -4.6500516,
+          0.0,
+          33.880623
+        ],
+        "rotation": [
+          0.0,
+          0.8802726,
+          0.0,
+          -0.47446823
+        ],
+        "scale": [
+          0.92567873,
+          0.92567873,
+          0.92567873
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 86,
+        "placement": 1,
+        "source": 85,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          2.0074186,
+          0.0,
+          36.491787
+        ],
+        "rotation": [
+          0.0,
+          0.9855962,
+          0.0,
+          0.16911551
+        ],
+        "scale": [
+          0.7227411,
+          0.72274107,
+          0.7227411
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 87,
+        "placement": 1,
+        "source": 86,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          12.349433,
+          0.0,
+          35.457397
+        ],
+        "rotation": [
+          0.0,
+          0.61074036,
+          0.0,
+          0.79183096
+        ],
+        "scale": [
+          1.0360307,
+          1.0360307,
+          1.0360307
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 88,
+        "placement": 1,
+        "source": 87,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          21.640886,
+          0.0,
+          34.80935
+        ],
+        "rotation": [
+          0.0,
+          0.92934483,
+          0.0,
+          0.36921287
+        ],
+        "scale": [
+          0.7456281,
+          0.7456282,
+          0.7456281
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 89,
+        "placement": 1,
+        "source": 88,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          36.079235,
+          0.0,
+          36.35755
+        ],
+        "rotation": [
+          0.0,
+          0.09533443,
+          0.0,
+          0.99544525
+        ],
+        "scale": [
+          1.0121852,
+          1.0121852,
+          1.0121852
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 90,
+        "placement": 1,
+        "source": 89,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          42.21755,
+          0.0,
+          36.828968
+        ],
+        "rotation": [
+          0.0,
+          0.9838832,
+          0.0,
+          0.17881219
+        ],
+        "scale": [
+          1.3022158,
+          1.3022158,
+          1.3022158
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 91,
+        "placement": 1,
+        "source": 90,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -46.014446,
+          0.0,
+          40.30064
+        ],
+        "rotation": [
+          0.0,
+          0.99342716,
+          0.0,
+          -0.11446655
+        ],
+        "scale": [
+          1.0604732,
+          1.0604733,
+          1.0604732
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 92,
+        "placement": 1,
+        "source": 91,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -31.914186,
+          0.0,
+          42.941914
+        ],
+        "rotation": [
+          0.0,
+          -0.6397361,
+          0.0,
+          0.7685946
+        ],
+        "scale": [
+          0.8539782,
+          0.8539783,
+          0.8539782
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 93,
+        "placement": 1,
+        "source": 92,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -24.853436,
+          0.0,
+          40.87686
+        ],
+        "rotation": [
+          0.0,
+          0.24915501,
+          0.0,
+          0.9684636
+        ],
+        "scale": [
+          1.3472189,
+          1.3472189,
+          1.3472189
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 94,
+        "placement": 1,
+        "source": 93,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -13.258305,
+          0.0,
+          44.908863
+        ],
+        "rotation": [
+          0.0,
+          0.7771325,
+          0.0,
+          -0.629337
+        ],
+        "scale": [
+          0.86814016,
+          0.8681401,
+          0.86814016
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 95,
+        "placement": 1,
+        "source": 94,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          -5.8730965,
+          0.0,
+          45.705795
+        ],
+        "rotation": [
+          0.0,
+          0.9622413,
+          0.0,
+          0.27219805
+        ],
+        "scale": [
+          0.75451344,
+          0.7545135,
+          0.75451344
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 96,
+        "placement": 1,
+        "source": 95,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          3.672688,
+          0.0,
+          41.892452
+        ],
+        "rotation": [
+          0.0,
+          0.19855665,
+          0.0,
+          0.9800894
+        ],
+        "scale": [
+          0.9834318,
+          0.9834318,
+          0.9834318
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 97,
+        "placement": 1,
+        "source": 96,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          14.823253,
+          0.0,
+          41.26304
+        ],
+        "rotation": [
+          0.0,
+          0.116169274,
+          0.0,
+          0.9932295
+        ],
+        "scale": [
+          0.6736326,
+          0.6736326,
+          0.6736326
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 98,
+        "placement": 1,
+        "source": 97,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          22.413506,
+          0.0,
+          46.418606
+        ],
+        "rotation": [
+          0.0,
+          0.9997735,
+          0.0,
+          0.021279937
+        ],
+        "scale": [
+          0.7643664,
+          0.7643663,
+          0.7643664
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 99,
+        "placement": 1,
+        "source": 98,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          35.93413,
+          0.0,
+          42.9714
+        ],
+        "rotation": [
+          0.0,
+          -0.48341465,
+          0.0,
+          0.87539154
+        ],
+        "scale": [
+          0.8406279,
+          0.84062797,
+          0.8406279
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      },
+      {
+        "id": 100,
+        "placement": 1,
+        "source": 99,
+        "material": null,
+        "parent": null,
+        "name": "Douglas fir",
+        "visible": true,
+        "translation": [
+          40.328262,
+          0.0,
+          41.97509
+        ],
+        "rotation": [
+          0.0,
+          0.9751156,
+          0.0,
+          0.22169748
+        ],
+        "scale": [
+          0.8854748,
+          0.8854749,
+          0.8854748
+        ],
+        "components": {
+          "headland::Footprint": {
+            "depth": 0.25999999046325684,
+            "width": 0.25999999046325684
+          }
+        }
+      }
+    ],
+    "materials": [
+      {
+        "overrides": 0,
+        "color": [
+          0.62,
+          0.54,
+          0.47,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.028,
+          0.069,
+          0.042,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.048,
+          0.103,
+          0.051,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.083,
+          0.145,
+          0.067,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      }
+    ],
+    "defaults": [
+      {
+        "overrides": 0,
+        "color": [
+          0.62,
+          0.54,
+          0.47,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.028,
+          0.069,
+          0.042,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.048,
+          0.103,
+          0.051,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      },
+      {
+        "overrides": 0,
+        "color": [
+          0.083,
+          0.145,
+          0.067,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8
+      }
+    ],
+    "selected": 99,
+    "settings": {
+      "filter": "Taa",
+      "sampling": {
+        "thin_geometry": true,
+        "specular": true,
+        "curve_width": 0.75,
+        "target_fps": 60
+      },
+      "exposure": 1.0,
+      "environment": 0.75,
+      "direction": -0.65,
+      "elevation": 0.72165483,
+      "sky": false,
+      "weather": {
+        "hour": 12.0,
+        "day_seconds": 0.0,
+        "coverage": 0.0,
+        "wind": [
+          8.0,
+          0.0
+        ],
+        "fog": 0.0,
+        "night_light": 0.035
+      },
+      "async_sky": false,
+      "atmosphere": {
+        "haze": 1.0,
+        "ground": [
+          0.16,
+          0.145,
+          0.12
+        ]
+      },
+      "ocean": {
+        "enabled": false,
+        "level": 0.0,
+        "time": 0.0,
+        "wind_speed": 7.0,
+        "direction": 0.45,
+        "fetch": 12000.0,
+        "choppiness": 1.1,
+        "absorption": [
+          0.42,
+          0.105,
+          0.075
+        ]
+      },
+      "planar_reflections": false,
+      "intensity": 4.0,
+      "shadows": true,
+      "cascades": false,
+      "shadow_quality": {
+        "resolution": 1024,
+        "atlas_limit": 4096,
+        "transition": 0.12,
+        "focus_distance": 0.0,
+        "clipmap_radius": 0.0,
+        "angular_radius": 0.00465,
+        "smrt_rays": 0,
+        "contact_length": 0.0,
+        "virtual_pages": false,
+        "fine_pages": false
+      },
+      "local_shadows": false,
+      "dynamic_gi": false,
+      "probe_quality": [
+        3,
+        3,
+        1
+      ],
+      "ray_shadows": false,
+      "ray_reflections": false,
+      "ray_gi": false,
+      "dlss_rr": false,
+      "rr_model": "Auto",
+      "dlss_sr": "Off",
+      "baked_diffuse": 1.0,
+      "probe_reflections": 1.0,
+      "fill": 0.0,
+      "scale": 1.0,
+      "lod": 0.0,
+      "contact": 0.08,
+      "effects": {
+        "gtao": 0.0,
+        "reflections": 0.0,
+        "bloom": 0.0,
+        "aperture": 0.0,
+        "focus": 3.0,
+        "shutter": 0.0,
+        "fog": 0.0
+      }
+    },
+    "game_view": {
+      "camera": null,
+      "scale": 1.0,
+      "filter": "Taa",
+      "sampling": {
+        "thin_geometry": true,
+        "specular": true,
+        "curve_width": 0.75,
+        "target_fps": 60
+      },
+      "effects": {
+        "gtao": 0.0,
+        "reflections": 0.0,
+        "bloom": 0.0,
+        "aperture": 0.0,
+        "focus": 3.0,
+        "shutter": 0.0,
+        "fog": 0.0
+      }
+    },
+    "variant": null,
+    "color_set": 0,
+    "panorama": null
+  }
+}

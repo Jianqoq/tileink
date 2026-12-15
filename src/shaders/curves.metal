@@ -3,6 +3,8 @@ using namespace metal;
 struct Params{packed_uint3 extent;float width;};
 #define DATA(i) segments[i]
 #define TILE(i) tiles[i]
+#define DEPTH_SIZE(v) v=uint2(depth_map.get_width(),depth_map.get_height())
+#define READ_Z(at) depth_map.read(at)
 #define READ(t) t.read(p)
 #define WRITE(v) out_map.write(v,p)
 #define MIX mix

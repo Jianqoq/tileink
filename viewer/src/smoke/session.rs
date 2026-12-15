@@ -146,14 +146,44 @@ pub(super) async fn menu(
     let center = (b.x + b.width * 0.5, b.y + b.height * 0.5 + 62.);
     ui.find_by_id("Resume").await?.click().await?;
     ui.wait_for_id("Pause").visible().await?;
-    let tap = async |letter: &str, code: KeyCode| -> Result<()> {
-        let key = Key::Character(letter.into());
+    let press = async |key: Key, code: KeyCode| -> Result<()> {
         ui.key(KeyInput::pressed(key.clone()).with_physical_key(PhysicalKey::Code(code)))
             .await?;
         ui.key(KeyInput::released(key).with_physical_key(PhysicalKey::Code(code)))
             .await?;
         Ok(())
     };
+    let tap = async |letter: &str, code: KeyCode| press(Key::Character(letter.into()), code).await;
+    if std::env::args_os().any(|v| v == "--graphics-test") {
+        use gfx_ui::input::NamedKey;
+        ui.click(center, MouseButton::Left).await?;
+        tap("g", KeyCode::KeyG).await?;
+        ui.screenshot_full().await?;
+        ui.screenshot_full().await?.save(frame("game-settings"))?;
+        // Optional rows change the panel height. Wrap from the preset to
+        // the bottom rows so a shorter menu can't turn a click into Apply.
+        for (up, label) in [(false, "preset"), (true, "fog-profile"), (true, "budget")] {
+            if up {
+                press(Key::Named(NamedKey::ArrowUp), KeyCode::ArrowUp).await?;
+            }
+            press(Key::Named(NamedKey::ArrowRight), KeyCode::ArrowRight).await?;
+            ui.screenshot_full().await?;
+            ui.screenshot_full().await?.save(frame(label))?;
+        }
+        if std::env::args_os().any(|v| v == "--graphics-rays-test") {
+            // Mouse coverage on devices exposing the full NRD + DLSS panel.
+            for (y, label) in [(-77., "ray"), (19., "denoise")] {
+                ui.click((center.0 + 100., center.1 - 62. + y), MouseButton::Left)
+                    .await?;
+                ui.screenshot_full().await?;
+                ui.screenshot_full().await?.save(frame(label))?;
+            }
+        }
+        press(Key::Named(NamedKey::Enter), KeyCode::Enter).await?;
+        ui.screenshot_full().await?;
+        ui.screenshot_full().await?.save(frame("applied"))?;
+        return Ok(());
+    }
     let night = std::env::args_os().any(|arg| arg == "--night-test");
     if night {
         ui.click((center.0, center.1 - 135.), MouseButton::Left)
@@ -197,9 +227,10 @@ pub(super) async fn menu(
 
 /// Drive the project through the focused game viewport, including physical
 /// key codes. Wait for simulation time instead of assuming a host frame rate.
-pub(super) async fn valley(
+pub(super) async fn journey(
     ui: &UiAutomation,
     frame: &impl Fn(&str) -> std::path::PathBuf,
+    islands: bool,
 ) -> Result<()> {
     use gfx_ui::input::{Key, KeyCode, KeyInput, MouseButton, PhysicalKey};
     let time = async || -> Result<u32> {
@@ -253,6 +284,31 @@ pub(super) async fn valley(
         MouseButton::Left,
     )
     .await?;
+    if islands {
+        let tap = async |letter: &str, code| -> Result<()> {
+            key(letter, code, true).await?;
+            key(letter, code, false).await?;
+            wait(time().await? + 3).await
+        };
+        key("w", KeyCode::KeyW, true).await?;
+        wait(time().await? + 43).await?;
+        ui.screenshot_full().await?.save(frame("channel"))?;
+        wait(time().await? + 64).await?;
+        key("w", KeyCode::KeyW, false).await?;
+        tap("e", KeyCode::KeyE).await?;
+        ui.screenshot_full().await?.save(frame("landing"))?;
+        tap("t", KeyCode::KeyT).await?;
+        tap("b", KeyCode::KeyB).await?;
+        key("w", KeyCode::KeyW, true).await?;
+        let start = time().await?;
+        wait(start + 207).await?;
+        ui.screenshot_full().await?.save(frame("weather"))?;
+        wait(start + 526).await?;
+        key("w", KeyCode::KeyW, false).await?;
+        tap("e", KeyCode::KeyE).await?;
+        ui.screenshot_full().await?.save(frame("beacon"))?;
+        return Ok(());
+    }
     key("e", KeyCode::KeyE, true).await?;
     key("e", KeyCode::KeyE, false).await?;
     wait(time().await? + 4).await?;

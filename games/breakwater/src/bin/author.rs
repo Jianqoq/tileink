@@ -7,20 +7,51 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use tileink_runtime::{
     bevy_tileink::{Filter, Weather},
-    editor::Loaded,
+    editor::{
+        Loaded,
+        partition::{CellLod, WorldCell},
+    },
     project::Project,
 };
 
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let path = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("scenes/harbor.tkscene"));
+    let arg = std::env::args_os().nth(1);
+    let layers = arg.as_deref() == Some(std::ffi::OsStr::new("--layers"));
+    let path = if layers {
+        std::env::args_os()
+            .nth(2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("scenes/archipelago.tkscene"))
+    } else {
+        arg.map(PathBuf::from)
+            .unwrap_or_else(|| root.join("scenes/harbor.tkscene"))
+    };
     ensure!(!path.exists(), "refusing to overwrite an edited level");
     std::fs::create_dir_all(root.join("scenes"))?;
+    // A cell anchor retains the coast collision and pier transform even
+    // while its renderable layer is being replaced on the worker.
+    let layer = |name: &str| root.join(format!("assets/{name}.tkscene"));
+    if layers {
+        for name in (0..4).flat_map(|i| [format!("Skyline{i}"), format!("Village{i}")]) {
+            let dst = layer(&name);
+            if !dst.exists() {
+                Loaded::open_with(
+                    root.join(format!("assets/{name}.glb")),
+                    Project::catalog::<Game>()?,
+                )?
+                .activate()
+                .save_scene(dst)?;
+            }
+        }
+    }
+    let file = if layers {
+        "Archipelago.glb"
+    } else {
+        "Harbor.glb"
+    };
     let mut s =
-        Loaded::open_with(root.join("assets/Harbor.glb"), Project::catalog::<Game>()?)?.activate();
+        Loaded::open_with(root.join("assets").join(file), Project::catalog::<Game>()?)?.activate();
     let mut hero = None;
     for i in 0..s.scene.len() {
         s.selected = i;
@@ -31,6 +62,22 @@ fn main() -> Result<()> {
                 s.add_component(Pilot::type_path())?;
             }
             "Home port" | "Island" => s.add_component(Shore::type_path())?,
+            name if name.starts_with("Island ") => {
+                let near = layer(&format!("Village{}", &name[7..]));
+                let far = layer(&format!("Skyline{}", &name[7..]));
+                s.add_component(Shore::type_path())?;
+                s.write_component(
+                    WorldCell::type_path(),
+                    Some(
+                        json!({"scene":near,"half_size":[38.,38.,38.],"preload":100.,"margin":20.}),
+                    ),
+                )?;
+                s.write_component(
+                    CellLod::type_path(),
+                    // Keep the opposite shore visible even across the long diagonal.
+                    Some(json!({"scene":far,"range":2400.,"texture_limit":256})),
+                )?;
+            }
             "Ferry" => s.write_component(
                 Ferry::type_path(),
                 Some(json!({"speed":7.0+at.z.abs()*0.005})),
@@ -40,8 +87,11 @@ fn main() -> Result<()> {
         }
     }
     s.selected = hero.ok_or_else(|| anyhow::anyhow!("missing launch"))?;
-    s.game_view.camera = Some(camera(s.scene.pose(s.selected).translation, 0.));
+    let follow = camera(s.scene.pose(s.selected).translation, 0.);
+    s.game_view.camera = Some(follow);
     let cfg = &mut s.settings;
+    // Protect the follow target even when the farthest island changes.
+    cfg.shadow_quality.focus_distance = follow.distance;
     cfg.filter = Filter::Taa;
     cfg.sky = true;
     cfg.intensity = 6.5;

@@ -17,6 +17,10 @@ struct Params{
     float4x4 projections[4];
     float4 sea;
     float4 absorption;
+    float4 pages[17];
+    float4 shadow_span;
+    float4 rays;
+    float4 wakes[4];
 };
 /* DISPLAY */
 float unpack_z(float4 v){
@@ -76,16 +80,20 @@ float shadow_sample(IMAGE shadows,int2 texel,float depth){
     float4 z=FETCH(shadows,texel);
     return z.a==0.0f||depth<=unpack_z(z)?1.0f:0.0f;
 }
-float split_visibility(Params cfg,float3 q,IMAGE shadows,bool water,int split){
-    if(any(abs(q.xy)>=1.0f)||q.z<=0.0f||q.z>=1.0f)return 1.0f;
-    int grid=int(cfg.tiles.y);
-    int2 origin=int2(split%grid,split/grid)*int(cfg.tiles.x);
-    float2 uv=(q.xy*float2(0.5f,-0.5f)+0.5f)*cfg.tiles.x;
-    int2 last=int2(cfg.tiles.xx)-1;
-    int2 base=min(int2(uv),last);
-    // The fog march already integrates along a ray. Water is a single
-    // receiver and needs continuous coverage as the wave crosses texels.
-    if(!water)return shadow_sample(shadows,origin+base,q.z);
+float shadow_depth(IMAGE depth,int2 origin,int side,int2 tap){
+    if(any(tap<0)||any(tap>=side))return 2.0f;
+    float4 z=FETCH(depth,origin+tap);
+    return z.a>0.0f?unpack_z(z):2.0f;
+}
+#define SMRT_IMAGE IMAGE
+/* SUN RAYS */
+float water_pcf(IMAGE shadows,int2 origin,int2 last,float2 uv,float depth,float dz,float2 disk){
+    float2 traced=float2(0,0);
+    if(disk.x>0.0f&&disk.y>0.0f){
+        traced=trace_sun(shadows,origin,last.x+1,uv-0.5f,depth,float2(0,0),dz,disk.y,int(disk.x));
+        if(traced.y>=2.0f)return traced.x;
+    }
+    int2 base=clamp(int2(uv),int2(0,0),last);
     // Quadratic B-spline PCF. Compare packed depths before weighting
     // visibility, and never let a tap cross into the next atlas tile.
     float2 t=uv-floor(uv);
@@ -97,20 +105,58 @@ float split_visibility(Params cfg,float3 q,IMAGE shadows,bool water,int split){
     for(int y=0;y<3;y++){
         for(int x=0;x<3;x++){
             int2 at=clamp(base+int2(x,y)-1,int2(0,0),last);
-            visibility+=wx[x]*wy[y]*shadow_sample(shadows,origin+at,q.z);
+            visibility+=tap_weight(wx,x)*tap_weight(wy,y)*shadow_sample(shadows,origin+at,depth);
         }
     }
-    return visibility;
+    return MIX(visibility,traced.x,smoothstep(0.75f,2.0f,traced.y));
+}
+#define PAGE_AT(row,col) shadow_lane(cfg.pages[1+(row)],col)
+#define DIRECTORY_PARAM Params cfg
+#define PAGE_ARG cfg
+/* PAGE BLEND */
+float split_visibility(Params cfg,float3 q,IMAGE shadows,bool water,int split){
+    if(any(abs(q.xy)>=1.0f)||q.z<=0.0f||q.z>=1.0f)return 1.0f;
+    int grid=int(cfg.tiles.y);
+    int2 origin=int2(split%grid,split/grid)*int(cfg.tiles.x);
+    float2 st=q.xy*float2(0.5f,-0.5f)+0.5f;
+    float2 uv=st*cfg.tiles.x;
+    int2 last=int2(cfg.tiles.xx)-1;
+    if(!water)return shadow_sample(shadows,origin+min(int2(uv),last),q.z);
+    // Address the same padded children as opaque receivers. At a missing
+    // neighbor, ease into the complete parent over a narrow strip. Adjacent
+    // resident pages share a texel lattice and need no such attenuation.
+    float2 layout_info=cfg.pages[0].xy;
+    float2 disk=cfg.pages[0].zw;
+    float dz=shadow_lane(cfg.shadow_span,split)/cfg.tiles.x;
+    if(layout_info.x>0.0f){
+        int base=int((layout_info.y-floor(layout_info.y))*256.0f);
+        int count=base>0?8:4;
+        float2 cells=st*float(count);
+        int2 cell=clamp(int2(cells),int2(0,0),int2(count-1,count-1));
+        int row=split*count+cell.y;
+        float entry=page_entry(cfg,row,cell.x,base);
+        int page=int(entry);
+        if(page>0){
+            float side=layout_info.x/float(count);
+            float2 local=(cells-float2(cell))*side;
+            float fade=page_blend(cfg,row,cell,local,side,entry,base);
+            int2 fine_origin=int2(page%grid,page/grid)*int(cfg.tiles.x);
+            float fine=water_pcf(shadows,fine_origin,last,local+floor(layout_info.y),q.z,shadow_lane(cfg.shadow_span,split)/layout_info.x,disk);
+            if(fade>=1.0f)return fine;
+            return MIX(water_pcf(shadows,origin,last,uv,q.z,dz,disk),fine,fade);
+        }
+    }
+    return water_pcf(shadows,origin,last,uv,q.z,dz,disk);
 }
 // A continuous receiver can straddle a camera split even though the
 // entire shadow fits in the finer light projection. Follow actual atlas
 // coverage instead. The guard reserves the complete nine-tap footprint.
 // Only sample a second map at the boundary of usable light-space coverage.
-float water_visibility(Params cfg,float3 p,IMAGE shadows){
+float nested_visibility(Params cfg,float3 p,IMAGE shadows,bool water){
     float guard=3.0f/cfg.tiles.x;
     // All splits use the same fractional transition. Recover it from
     // the final interval, whose start and end are both explicit.
-    float width=cfg.transition.w/max(cfg.splits.w-cfg.splits.z,1e-6f);
+    float width=cfg.tiles.z>1.5f?cfg.transition.x:cfg.transition.w/max(cfg.splits.w-cfg.splits.z,1e-6f);
     float visibility=0.0f;
     float remaining=1.0f;
     for(int i=0;i<4;i++){
@@ -119,7 +165,7 @@ float water_visibility(Params cfg,float3 p,IMAGE shadows){
         if(i<3 && margin<=guard)continue;
         float weight=1.0f;
         if(i<3 && width>0.0f)weight=smoothstep(guard,guard+width,margin);
-        visibility+=remaining*weight*split_visibility(cfg,q,shadows,true,i);
+        visibility+=remaining*weight*split_visibility(cfg,q,shadows,water,i);
         if(weight>=1.0f)break;
         remaining*=1.0f-weight;
     }
@@ -128,14 +174,14 @@ float water_visibility(Params cfg,float3 p,IMAGE shadows){
 float sun_visibility(Params cfg,float3 p,IMAGE shadows,bool water){
     if(cfg.tiles.w==0.0f)return 1.0f;
     if(cfg.tiles.z<=0.0f)return split_visibility(cfg,TRANSFORM(cfg.shadow,float4(p,1)).xyz,shadows,water,0);
-    if(water)return water_visibility(cfg,p,shadows);
+    if(water||cfg.tiles.z>1.5f)return nested_visibility(cfg,p,shadows,water);
     // Fog integrates many samples along the ray. Match the opaque
     // camera partitions and blend visibility across their overlap.
     float d=dot(cfg.forward,float4(p,1));
     int split=int(d>cfg.splits.x)+int(d>cfg.splits.y)+int(d>cfg.splits.z);
     float3 q=TRANSFORM(cfg.projections[split],float4(p,1)).xyz;
     float shadow=split_visibility(cfg,q,shadows,false,split);
-    float end=cfg.splits[split],width=cfg.transition[split];
+    float end=shadow_lane(cfg.splits,split),width=shadow_lane(cfg.transition,split);
     if(split<3 && width>0.0f && d>end-width){
         float3 next=TRANSFORM(cfg.projections[split+1],float4(p,1)).xyz;
         shadow=MIX(shadow,split_visibility(cfg,next,shadows,false,split+1),smoothstep(end-width,end,d));
@@ -166,37 +212,18 @@ float3 cloud_background(Params cfg,IMAGE img,int2 p){
     float3 bottom=MIX(FETCH(img,int2(a.x,b.y)).rgb,FETCH(img,b).rgb,f.x);
     return MIX(top,bottom,f.y)*cfg.sky.z;
 }
-// Front-to-back single scattering in an exponential height field. The
-// Henyey-Greenstein phase is evaluated toward the primary directional source.
-float3 atmosphere(Params cfg,float3 world,float3 color,IMAGE shadows,float jitter){
-    float3 ray=world-cfg.eye.xyz;
-    float distance_to_eye=length(ray);
-    float mu=dot(ray/max(distance_to_eye,1e-6f),cfg.light.xyz);
-    float phase=0.84f/(12.56637f*pow(max(1.16f-0.8f*mu,0.01f),1.5f));
-    float transmittance=1.0f;
-    float3 fog=float3(0,0,0);
-    float step_size=distance_to_eye/32.0f;
-    for(int i=0;i<32;i++){
-        float3 sample_p=cfg.eye.xyz+ray*((float(i)+jitter)/32.0f);
-        float altitude=sample_p.y;
-        float3 source=float3(0.32f,0.45f,0.62f)+phase*cfg.energy.xyz*sun_visibility(cfg,sample_p,shadows,false);
-        float sigma=cfg.strength.w*exp(clamp(-altitude*0.24f,-12.0f,6.0f));
-        float t=exp(-sigma*step_size);
-        fog+=transmittance*(1.0f-t)*source;
-        transmittance*=t;
-    }
-    return fog+color*transmittance;
-}
+/* HEIGHT FOG */
 /* OCEAN */
-float4 scatter(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,IMAGE shadows,IMAGE waves,IMAGE mirror,IMAGE clouds){
+float4 scatter(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,IMAGE shadows,IMAGE waves,IMAGE mirror,IMAGE clouds,IMAGE rays){
     float4 c=FETCH(img,p);
     float4 z=FETCH(depth,p);
-    if(cfg.sea.w>0.0f && cfg.eye.y>cfg.sea.x){
+    if(cfg.sea.w>0.0f){
         float2 ndc=(float2(p)+0.5f)/cfg.extent.xy*float2(2,-2)+float2(-1,1);
         float4 h=TRANSFORM(cfg.inverse_camera,float4(ndc,0.5f,1));
         float3 ray=normalize(h.xyz-cfg.eye.xyz*h.w);
+        if(cfg.eye.y<cfg.sea.x)return submerged_view(p,cfg,ray,z,img,sky,waves);
         if(ray.y<0.0f){
-            float4 surface=water_view(p,cfg,ray,z,img,depth,normals,sky,shadows,waves,mirror);
+            float4 surface=water_view(p,cfg,ray,z,img,depth,normals,sky,shadows,waves,mirror,rays);
             if(surface.a>0.0f)return surface;
         }
     }
@@ -206,6 +233,9 @@ float4 scatter(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,I
         float4 h=TRANSFORM(cfg.inverse_camera,float4(ndc,0.5f,1));
         float3 d=normalize(h.xyz-cfg.eye.xyz*h.w);
         float3 background=cfg.sky.y>1.5f ? with_sun(cfg,d,cloud_background(cfg,clouds,p)) : sky_at(cfg,sky,d);
+        // The sky is the far endpoint of the same participating medium.
+        // Blend coverage afterwards so a transparent export stays transparent.
+        if(cfg.strength.w>0.0f)background=height_fog(cfg,d,FOG_RANGE,background,sky,shadows,0.5f);
         behind=background*(1.0f-c.a);
     }
     if(z.a==0.0f||c.a<=0.0f)return float4(c.rgb+behind,max(c.a,cfg.sky.x));
@@ -222,7 +252,7 @@ float4 scatter(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,I
     if(cfg.strength.w>0.0f){
         float seed=dot(float2(p),float2(0.06711056f,0.00583715f));
         float noise=52.982f*(seed-floor(seed));
-        c.rgb=atmosphere(cfg,world,c.rgb/c.a,shadows,noise-floor(noise))*c.a;
+        c.rgb=height_fog(cfg,-v,length(world-cfg.eye.xyz),c.rgb/c.a,sky,shadows,noise-floor(noise))*c.a;
     }
     return min(float4(c.rgb+behind,max(c.a,cfg.sky.x)),65504.0f);
 }

@@ -62,6 +62,22 @@ impl Transfer {
         }
     }
 }
+static TRANSFER: std::sync::LazyLock<Transfer> = std::sync::LazyLock::new(Transfer::new);
+
+/// Generate the next resident mip with the same footprint and transfer
+/// function as atlas upload. Alpha and data channels always stay linear.
+/// # Errors
+/// Rejects empty or mismatched RGBA8 levels.
+pub fn reduce_rgba8(src: &[u8], size: [u32; 2], color: bool) -> Result<Vec<u8>, NativeError> {
+    if size.contains(&0)
+        || u64::from(size[0]) * u64::from(size[1]) != src.len() as u64 / 4
+        || !src.len().is_multiple_of(4)
+    {
+        return Err(invalid("invalid mip source"));
+    }
+    Ok(reduce(src, size, color.then(|| &*TRANSFER)))
+}
+
 // Exact box footprints include the last row and column in odd-sized levels.
 fn reduce(src: &[u8], [w, h]: [u32; 2], srgb: Option<&Transfer>) -> Vec<u8> {
     let [nw, nh] = next([w, h]);
@@ -269,7 +285,6 @@ impl Atlas {
             let i = (size / 4) as u32;
             [i % width, i / width]
         };
-        let transfer = std::sync::LazyLock::new(Transfer::new);
         for &image in images {
             let ([w, h], base, authored) = match image {
                 AtlasImage::Rgba { size, base, mips } => (size, base, mips),
@@ -297,7 +312,7 @@ impl Atlas {
                         data.extend_from_slice(bytes);
                     } else {
                         let src = &data[start..start + (size[0] * size[1] * 4) as usize];
-                        let level = reduce(src, size, (mode == 1).then(|| &*transfer));
+                        let level = reduce(src, size, (mode == 1).then(|| &*TRANSFER));
                         data.extend_from_slice(&level);
                     }
                     start = begin;

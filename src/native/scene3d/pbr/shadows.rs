@@ -3,10 +3,12 @@
 use super::{Illumination, Light, Mat4, NativeError, Row, View, invalid};
 use glam::Vec3;
 mod cache;
+mod clipmap;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) mod demand;
 mod pages;
 pub(super) use cache::Snapshot;
+pub(super) use pages::Residency;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct ShadowSettings {
@@ -16,13 +18,25 @@ pub struct ShadowSettings {
     pub atlas_limit: u32,
     /// Fraction of each split reserved for interpolation with its neighbour.
     pub transition: f32,
+    /// Preferred camera depth to keep ahead of the first cascade blend, in
+    /// world units. Zero uses automatic splits. Limited by the next cascade.
+    pub focus_distance: f32,
+    /// Nonzero selects four nested directional clipmaps instead of
+    /// view-depth splits when cascades are enabled. Requested half-width
+    /// of the finest map in world units, rounded to an octave of the light.
+    pub clipmap_radius: f32,
     /// Angular radius in radians. Zero selects fixed tent PCF.
     pub angular_radius: f32,
+    /// Directional shadow-map rays per opaque or water receiver (1..=16).
+    /// Zero selects PCSS. A point sun always uses the contact filter.
+    pub smrt_rays: u8,
     /// World-space length of the optional contact visibility ray.
     pub contact_length: f32,
     /// Add sparse high-resolution directional pages over full-coverage
     /// parent projections. Pages share the atlas limit with local faces.
     pub virtual_pages: bool,
+    /// Prefer an 8x8 receiver grid where the atlas supports a packed directory.
+    pub fine_pages: bool,
     /// Show the selected split and transition band on receiving surfaces.
     pub show_splits: bool,
 }
@@ -33,9 +47,13 @@ impl Default for ShadowSettings {
             resolution: 1024,
             atlas_limit: 4096,
             transition: 0.12,
+            focus_distance: 0.,
+            clipmap_radius: 0.,
             angular_radius: 0.00465,
+            smrt_rays: 0,
             contact_length: 0.,
             virtual_pages: false,
+            fine_pages: false,
             show_splits: false,
         }
     }
@@ -49,6 +67,11 @@ impl ShadowSettings {
             && (512..=16384).contains(&self.atlas_limit)
             && self.atlas_limit.is_power_of_two()
             && (0.0..=0.4).contains(&self.transition)
+            && self.focus_distance.is_finite()
+            && self.focus_distance >= 0.
+            && self.clipmap_radius.is_finite()
+            && self.clipmap_radius >= 0.
+            && self.smrt_rays <= 16
             && (0.0..=0.15).contains(&self.angular_radius)
             && self.contact_length.is_finite()
             && self.contact_length >= 0.
@@ -147,6 +170,16 @@ impl Layout {
         header[16][3] = 1.;
         header[34] = (-view.camera.row(2)).to_array();
         let camera = view.camera.inverse();
+        if options.clipmap_radius > 0. {
+            header[33] = [far; 4];
+            header[93] = [options.transition; 4];
+            return self.clipmaps(
+                header,
+                shadow,
+                camera.w_axis.truncate(),
+                options.clipmap_radius,
+            );
+        }
         let sy = (view.vertical_fov * 0.5).tan();
         let sx = sy * viewport[0] as f32 / viewport[1] as f32;
         let slope2 = sx * sx + sy * sy;
@@ -161,15 +194,24 @@ impl Layout {
         let range = far / near;
         let max_ratio = 5.0_f32.powi(4);
         let wide = (range / max_ratio - 1.).clamp(0., 1.);
-        for i in 0..4 {
+        let mut ends = std::array::from_fn::<_, 4, _>(|i| {
             let t = (i + 1) as f32 / 4.;
-            let end = if i == 3 {
+            if i == 3 {
                 far
             } else {
                 let practical = 0.65 * near * range.powf(t) + 0.35 * (near + (far - near) * t);
                 let geometric = far / max_ratio.powf(1. - t);
                 practical * (1. - wide) + geometric * wide
-            };
+            }
+        });
+        // Follow cameras can place the subject just outside the finest
+        // cascade. Solve end - transition * (end - near) = focus and keep
+        // at least half of the next interval. Never push later cuts out.
+        if options.focus_distance > near {
+            let requested = near + (options.focus_distance - near) / (1. - options.transition);
+            ends[0] = requested.clamp(ends[0], ends[0].midpoint(ends[1]));
+        }
+        for (i, end) in ends.into_iter().enumerate() {
             let blend = (end - previous) * options.transition;
             header[33][i] = end;
             header[93][i] = blend;
@@ -237,6 +279,57 @@ mod tests {
         assert!(h[33].windows(2).all(|pair| pair[0] < pair[1]));
     }
     #[test]
+    fn focused_cascade_covers_the_subject_without_moving_the_next_splits() {
+        let cuts = |focus_distance| {
+            let layout = Layout {
+                tile: 1024,
+                edge: 4096,
+                grid: 4,
+                interval: Some((0.04, 1250.)),
+                paged: true,
+            };
+            let mut h = [[0.; 4]; super::super::WIDTH];
+            let settings = ShadowSettings {
+                focus_distance,
+                ..Default::default()
+            };
+            layout
+                .splits(
+                    &mut h,
+                    View::default(),
+                    [1920, 1080],
+                    Mat4::from_scale(Vec3::splat(1. / 1250.)),
+                    settings,
+                )
+                .unwrap();
+            (h[33], h[93])
+        };
+        let (ordinary, _) = cuts(0.);
+        let (focused, blend) = cuts(15.);
+        assert!(focused[0] - blend[0] >= 15. - 1e-5);
+        assert_eq!(ordinary[1..], focused[1..]);
+        assert_eq!(cuts(1.).0, ordinary);
+        let (saturated, _) = cuts(f32::MAX);
+        assert!(saturated[0] <= ordinary[0].midpoint(ordinary[1]));
+        assert!(saturated.windows(2).all(|s| s[0] < s[1]));
+    }
+
+    #[test]
+    fn bounded_sun_disk_samples_and_clipmap_extent() {
+        let mut q = ShadowSettings::default();
+        for rays in [0, 1, 4, 8, 16] {
+            q.smrt_rays = rays;
+            assert!(q.valid());
+        }
+        q.smrt_rays = 17;
+        assert!(!q.valid());
+        q.smrt_rays = 0;
+        for radius in [f32::NAN, -1., f32::INFINITY] {
+            q.clipmap_radius = radius;
+            assert!(!q.valid());
+        }
+    }
+    #[test]
     fn budget_limits_faces_independently_of_the_camera() {
         let mut q = ShadowSettings::default();
         assert_eq!(q.tile(2, 8192).unwrap(), 1024);
@@ -244,6 +337,15 @@ mod tests {
         assert_eq!(q.tile(2, 8192).unwrap(), 2048);
         assert_eq!(q.tile(4, 4096).unwrap(), 1024);
         assert_eq!(q.tile(4, 2048).unwrap(), 512);
+        for focus_distance in [-1., f32::INFINITY, f32::NAN] {
+            assert!(
+                !ShadowSettings {
+                    focus_distance,
+                    ..q
+                }
+                .valid()
+            );
+        }
         q.transition = f32::NAN;
         assert!(q.tile(2, 4096).is_err());
     }
@@ -310,7 +412,14 @@ fn page_budget_preserves_parents_and_has_a_small_atlas_fallback() -> Result<(), 
     let mut header = [[0.; 4]; super::WIDTH];
     let matrix = Mat4::from_scale(Vec3::splat(0.083));
     let projection = rig
-        .encode(&mut header, v, [640, 480], matrix, sparse, &[0; 64])?
+        .encode(
+            &mut header,
+            v,
+            [640, 480],
+            matrix,
+            sparse,
+            (&[0; 256], &mut Residency::default()),
+        )?
         .unwrap();
     assert!(projection.clip.len() > 4);
     assert!(projection.clip.len() <= 16);
@@ -320,3 +429,6 @@ fn page_budget_preserves_parents_and_has_a_small_atlas_fallback() -> Result<(), 
     assert!(!rig.layout(v, 512)?.paged);
     Ok(())
 }
+
+#[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]
+mod sampling_tests;

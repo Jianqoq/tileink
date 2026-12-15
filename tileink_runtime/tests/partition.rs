@@ -248,3 +248,117 @@ fn save_as_preserves_live_and_undo_cell_references() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn distant_proxy_swaps_atomically_and_stale_jobs_never_replace_the_near_cell() -> anyhow::Result<()>
+{
+    use tileink_runtime::editor::partition::CellLod;
+    let dir = tempfile::tempdir()?;
+    let mut detail = Studio::blank(Components::editor());
+    detail.create(Kind::Cube, None)?;
+    detail.save_scene(dir.path().join("far.tkscene"))?;
+    detail.create(Kind::Cube, None)?;
+    detail.save_scene(dir.path().join("near.tkscene"))?;
+    let mut s = Studio::blank(Components::editor());
+    s.create(Kind::Empty, None)?;
+    s.write_component(WorldCell::type_path(),Some(serde_json::json!({"scene":"near.tkscene","half_size":[4.,4.,4.],"preload":4.,"margin":2.})))?;
+    s.write_component(
+        CellLod::type_path(),
+        Some(serde_json::json!({"scene":"far.tkscene","range":40.,"texture_limit":128})),
+    )?;
+    s.save_scene(dir.path().join("main.tkscene"))?;
+    let mut app = s.game_app();
+    let at =
+        |app: &mut bevy_app::App, x| app.world_mut().insert_resource(StreamOrigin(Vec3::X * x));
+    let members = |app: &mut bevy_app::App| {
+        app.world_mut()
+            .query::<&CellMember>()
+            .iter(app.world())
+            .count()
+    };
+    at(&mut app, 25.);
+    wait(&mut app, 1);
+    let count = members(&mut app);
+    assert!(count > 0);
+    at(&mut app, 0.);
+    app.update();
+    assert_eq!(members(&mut app), count);
+    wait(&mut app, 1);
+    assert_eq!(members(&mut app), count + 1);
+    at(&mut app, 25.);
+    app.update();
+    at(&mut app, 0.);
+    for _ in 0..12 {
+        app.update();
+        assert_eq!(members(&mut app), count + 1);
+    }
+    at(&mut app, 25.);
+    wait(&mut app, 1);
+    assert_eq!(members(&mut app), count);
+    at(&mut app, 70.);
+    wait(&mut app, 0);
+    assert_eq!(members(&mut app), 0);
+    Ok(())
+}
+
+#[test]
+fn authored_cell_and_proxy_paths_move_with_the_document() -> anyhow::Result<()> {
+    use tileink_runtime::editor::partition::CellLod;
+    let dir = tempfile::tempdir()?;
+    let mut s = Studio::blank(Components::editor());
+    let mut layer = Studio::blank(Components::editor());
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets)?;
+    let path = assets.join("port.tkscene");
+    layer.save_scene(&path)?;
+    for key in [WorldCell::type_path(), CellLod::type_path()] {
+        s.add_component(key)?;
+        let mut v = s.scene.components(0)[key].clone();
+        v["scene"] = serde_json::to_value(&path)?;
+        s.write_component(key, Some(v))?;
+    }
+    let out = dir.path().join("world.tkscene");
+    s.save_scene(&out)?;
+    let document = std::fs::read_to_string(out)?;
+    // Backslashes from Windows are literal filename characters on Unix.
+    assert_eq!(document.matches(r#""assets/port.tkscene""#).count(), 2);
+    Ok(())
+}
+
+// Repeated HLOD placements share one immutable render segment while each
+// anchor retains its own transforms and gameplay entities.
+#[test]
+fn distant_instances_share_one_proxy_segment() -> anyhow::Result<()> {
+    use tileink_runtime::editor::partition::CellLod;
+    let dir = tempfile::tempdir()?;
+    let mut cell = Studio::blank(Components::editor());
+    cell.create(Kind::Cube, None)?;
+    cell.save_scene(dir.path().join("skyline.tkscene"))?;
+    let mut s = Studio::blank(Components::editor());
+    for i in 0..4 {
+        s.create(Kind::Empty, None)?;
+        let mut pose = s.scene.pose(s.selected);
+        pose.translation.x = 40. + i as f32 * 10.;
+        s.scene.set_pose(s.selected, pose);
+        s.write_component(WorldCell::type_path(),Some(serde_json::json!({"scene":format!("near{i}.tkscene"),"half_size":[1.,1.,1.],"preload":2.,"margin":1.})))?;
+        s.write_component(
+            CellLod::type_path(),
+            Some(serde_json::json!({"scene":"skyline.tkscene","range":120.,"texture_limit":64})),
+        )?;
+    }
+    s.save_scene(dir.path().join("port.tkscene"))?;
+    let mut app = s.game_app();
+    app.world_mut().insert_resource(StreamOrigin(Vec3::ZERO));
+    wait(&mut app, 4);
+    let frame = app.world().resource::<RenderFrame>();
+    assert_eq!(frame.segments.len(), 1);
+    assert_eq!(
+        frame
+            .instances
+            .iter()
+            .filter(|i| i.segment == Some(0))
+            .count(),
+        8
+    );
+    Ok(())
+}

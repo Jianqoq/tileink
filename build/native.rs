@@ -120,9 +120,18 @@ pub fn generate() -> io::Result<()> {
             .replace("/* STREAM RESOLVE */", &read("stream_resolve.hlsli")?)
             .replace("/* LIGHTING */", &read("lighting.hlsli")?)
             .replace("/* BRDF */", &read("surface_brdf.hlsli")?)
-            .replace("/* SURFACE */", &read("surface.hlsli")?)
+            .replace(
+                "/* SURFACE */",
+                &format!(
+                    "{}\n{}",
+                    read("probe_visibility.hlsli")?,
+                    read("surface.hlsli")?
+                ),
+            )
             .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?)
-            .replace("/* SHADOWS */", &read("surface_shadow.hlsli")?);
+            .replace("/* SHADOWS */", &read("surface_shadow.hlsli")?)
+            .replace("/* PAGE BLEND */", &read("page_blend.hlsli")?)
+            .replace("/* SUN RAYS */", &read("smrt.hlsli")?);
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
         for (prefix, source) in [
             ("", read("viewport.hlsl")?),

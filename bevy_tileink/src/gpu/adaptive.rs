@@ -80,6 +80,8 @@ pub(super) fn resolve(
 
 #[test]
 fn temporal_supersampling_keeps_history_and_falls_back_before_exceeding_limits() {
+    assert_eq!(resolve(Filter::Tsr, [64; 2], 128, |_| true), Filter::Tsr);
+    assert_eq!(resolve(Filter::Tsr, [64, 65], 128, |_| true), Filter::Tsr);
     let mode = Filter::TaaSsaa2;
     assert!(Filter::ALL.contains(&mode));
     assert!(mode.temporal());

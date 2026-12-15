@@ -52,12 +52,13 @@ fn acceleration_is_not_a_readback_buffer() -> Result<(), NativeError> {
     assert!(batch.batch.readback(id).is_err());
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn build(
     ctx: &NativeContext,
     meshes: &[&Mesh],
     scene: &Scene<'_>,
 ) -> Result<Acceleration, NativeError> {
-    build_with(ctx, meshes, scene, None)
+    build_with(ctx, meshes, scene, None, &[])
 }
 
 pub(super) fn build_with(
@@ -65,16 +66,32 @@ pub(super) fn build_with(
     meshes: &[&Mesh],
     scene: &Scene<'_>,
     reuse: Option<Acceleration>,
+    poses: &[Option<&GpuPose>],
 ) -> Result<Acceleration, NativeError> {
     let mut vertices = Vec::new();
     let mut ranges = Vec::new();
-    if reuse.is_none() {
-        for mesh in meshes {
-            let begin = vertices.len() as u32;
-            for t in &mesh.0.items {
-                vertices.extend([t.p, t.p + t.u, t.p + t.v].map(|v| v.to_array()));
+    let mut posed = Vec::new();
+    if reuse.is_none() || !poses.is_empty() {
+        for (i, mesh) in meshes.iter().enumerate() {
+            let pose = poses.get(i).copied().flatten();
+            let count =
+                u32::try_from(mesh.0.items.len() * 3).map_err(|_| invalid("ray vertex count"))?;
+            if pose.is_some() || reuse.is_some() {
+                ranges.push(0..count);
+            } else {
+                let begin =
+                    u32::try_from(vertices.len()).map_err(|_| invalid("ray vertex offset"))?;
+                for t in &mesh.0.items {
+                    vertices.extend([t.p, t.p + t.u, t.p + t.v].map(|v| v.to_array()));
+                }
+                ranges.push(
+                    begin
+                        ..begin
+                            .checked_add(count)
+                            .ok_or_else(|| invalid("ray vertex range"))?,
+                );
             }
-            ranges.push(begin..vertices.len() as u32);
+            posed.push(pose.map(|p| p.vertices.clone()));
         }
     }
     let mut instances = Vec::with_capacity(scene.0.items.len());
@@ -91,6 +108,7 @@ pub(super) fn build_with(
     ctx.adapter
         .acceleration(&Build {
             reuse,
+            posed,
             vertices,
             meshes: ranges,
             instances,

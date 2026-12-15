@@ -63,6 +63,7 @@ pub(super) struct Plan<'a> {
     tolerance: f32,
     hierarchical_z: bool,
     shadows: bool,
+    pub(super) mixed: bool,
 }
 impl Cache {
     pub(super) fn prepare<'a>(
@@ -70,9 +71,28 @@ impl Cache {
         ctx: &NativeContext,
         scene: &'a Scene<'_>,
         draws: &[Draw<'a>],
-        capacity: usize,
+        mut capacity: usize,
         stats: &mut SceneStats,
     ) -> Result<Plan<'a>> {
+        // The argument block starts after the *ordinary* instance windows.
+        // Reserving slots for page draws would shift this boundary on GPU.
+        let mixed = draws.iter().any(Draw::virtualized);
+        if mixed {
+            capacity = scene
+                .instances
+                .iter()
+                .zip(draws)
+                .filter(|(_, d)| !d.virtualized())
+                .map(|(i, d)| {
+                    1 + if scene.max_error_pixels > 0. && d.stream.is_none() {
+                        i.geometry.levels.len()
+                    } else {
+                        0
+                    }
+                })
+                .sum::<usize>()
+                .next_multiple_of(WINDOW);
+        }
         // If recording failed after changing the CPU copy, the next submission
         // must restore the entire buffer. An accepted upload is queue-ordered.
         let full = self.prior.len() != capacity || !self.accepted.take().is_some_and(|v| v.get());
@@ -84,7 +104,12 @@ impl Cache {
         let mut changes = vec![];
         let mut segments: Vec<Segment<'_>> = vec![];
         let mut n = 0usize;
+        let mut boundary = 0;
         for (slot, (instance, d)) in scene.instances.iter().zip(draws).enumerate() {
+            if d.virtualized() {
+                boundary = n;
+                continue;
+            }
             let chain = instance.geometry;
             let levels = if scene.max_error_pixels > 0. && d.stream.is_none() {
                 chain.levels.as_slice()
@@ -125,8 +150,14 @@ impl Cache {
                 // Share a compact material class with the layered passes.
                 // Keep original slots intact for the motion table.
                 let flags = u32::from(m.blend) | (u32::from(m.transmission > 0.) << 1);
-                row[10] = [error.to_bits(), next.to_bits(), flags, 0];
-                if !n.is_multiple_of(WINDOW)
+                row[10] = [
+                    error.to_bits(),
+                    next.to_bits(),
+                    flags,
+                    chain.error_axis as u32,
+                ];
+                if n != boundary
+                    && !n.is_multiple_of(WINDOW)
                     && let Some(s) = segments.last_mut()
                     && std::ptr::eq(s.mesh, mesh)
                     && draws[s.source].atlas == d.atlas
@@ -171,8 +202,8 @@ impl Cache {
             changes.clear();
             changes.push(0..capacity);
         }
-        stats.resident_bytes = (capacity * CANDIDATE) as u64;
-        stats.candidate_bytes = (changes.iter().map(Range::len).sum::<usize>() * CANDIDATE) as u64;
+        stats.resident_bytes += (capacity * CANDIDATE) as u64;
+        stats.candidate_bytes += (changes.iter().map(Range::len).sum::<usize>() * CANDIDATE) as u64;
         Ok(Plan {
             cache: self,
             segments,
@@ -180,6 +211,7 @@ impl Cache {
             tolerance: scene.max_error_pixels,
             hierarchical_z: stats.hierarchical_z,
             shadows: stats.shadows,
+            mixed,
         })
     }
 }
@@ -200,6 +232,10 @@ fn mark(changes: &mut Vec<Range<usize>>, i: usize) {
     }
 }
 impl Plan<'_> {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "pass attachments and draw boundaries have independent lifetimes"
+    )]
     pub(super) fn record(
         &self,
         batch: &mut ComputeBatch,
@@ -208,6 +244,7 @@ impl Plan<'_> {
         stage: Stage,
         textures: &[ResourceId],
         z: ResourceId,
+        boundaries: &[(usize, usize)],
     ) -> Result {
         let device = self
             .cache
@@ -238,9 +275,25 @@ impl Plan<'_> {
         let capacity = self.cache.prior.len();
         // Plane-major output keeps each constant window aligned. A segment
         // never crosses a window or aliases another projection's arguments.
+        let mut direct = std::mem::take(&mut pass.draws).into_iter();
+        let mut cuts = boundaries.iter().peekable();
+        let total = direct.len();
+        pass.draws.reserve(total + self.segments.len() * planes);
         for plane in 0..planes {
             let base = (plane * capacity) as u32;
             for s in &self.segments {
+                if plane == 0 && !direct.as_slice().is_empty() {
+                    // Only the colour/depth projections need strict ordering.
+                    // Shadow pages are already sorted by binding.
+                    if stage == Stage::Shadow {
+                        pass.draws.extend(direct.by_ref());
+                    } else {
+                        while cuts.next_if(|(slot, _)| *slot < s.source).is_some() {}
+                        let end = cuts.peek().map_or(total, |(_, i)| *i);
+                        let begin = total - direct.len();
+                        pass.draws.extend(direct.by_ref().take(end - begin));
+                    }
+                }
                 let d = &f.draws[s.source];
                 let stream = d.stream.map(|t| batch.import_texture(t)).transpose()?;
                 let prior = d
@@ -260,6 +313,7 @@ impl Plan<'_> {
                 });
             }
         }
+        pass.draws.extend(direct);
         let output = batch.scratch(capacity * OUTPUT * planes)?;
         let [w, h] = f.targets.size;
         let mode = stage.mode();
@@ -268,7 +322,11 @@ impl Plan<'_> {
         uniforms.push([w as f32, h as f32, self.tolerance, mode]);
         uniforms.push([
             f32::from(u8::from(stage == Stage::Shadow)),
-            f32::from(u8::from(self.shadows)),
+            if self.shadows {
+                f.shadow_tile as f32
+            } else {
+                0.
+            },
             if atlas.is_some() { planes as f32 } else { 0. },
             stage.auxiliary(self.hierarchical_z),
         ]);

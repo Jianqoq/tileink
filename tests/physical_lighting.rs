@@ -35,7 +35,7 @@ fn aa_storage_is_budgeted_before_submission_and_released_on_disable() -> Result<
     let scene = Scene3D::new(&ctx);
     let sky = solid(&ctx, Color::WHITE)?;
     for (mode, bytes) in [
-        (AntiAliasing::Taa, 20),
+        (AntiAliasing::Taa, 28),
         (AntiAliasing::Smaa, 12),
         (AntiAliasing::Fxaa, 4),
         (AntiAliasing::Off, 0),

@@ -224,3 +224,107 @@ fn batched_bounces_match_serial_updates_and_preserve_stable_bounds() -> Result<(
     assert_eq!(results[0], results[1]);
     ctx.check_validation()
 }
+
+#[test]
+fn refitted_probe_geometry_preserves_indirect_bounces() -> Result<(), NativeError> {
+    use crate::native::scene3d::{ComputeBatch, lifetime_tests::context};
+    let ctx = context()?;
+    let glow = Material {
+        emissive: [0., 3., 0.],
+        ..Default::default()
+    };
+    let wall = Material {
+        metallic: 0.,
+        color: [1.; 4],
+        ..Default::default()
+    };
+    let emit = quad();
+    let template = quad();
+    let mut field = GpuVolume::with_quality(&ctx, 2, 2, 1)?;
+    let lo = Vec3::splat(-0.4);
+    let mut out = Vec::new();
+    for source in [&template, &template, &quad()] {
+        let posed = source.refit(
+            &[[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]],
+            &[0, 1, 2, 0, 2, 3],
+        )?;
+        let scene = Scene::new(vec![
+            Instance::new(&emit, Mat4::from_translation(Vec3::Z * 0.5), &glow).unwrap(),
+            Instance::new(&posed, Mat4::from_translation(-Vec3::Z * 0.5), &wall).unwrap(),
+        ]);
+        field.update(&ctx, &scene, &[], lo, -lo)?.unwrap().wait()?;
+        let mut read = ComputeBatch::new();
+        let id = read
+            .import_texture(field.image())
+            .map_err(NativeError::Recording)?;
+        read.readback(id).map_err(NativeError::Recording)?;
+        out.push(ctx.submit_compute(&read)?.readback()?.remove(0));
+    }
+    assert!(
+        out[0] != out[1],
+        "a fresh pose should still receive the second bounce"
+    );
+    assert_eq!(out[0], out[2], "unrelated geometry starts a new lattice");
+    ctx.check_validation()
+}
+
+// A finite wall blocks the forward lobe. Grazing rays that missed the
+// wall must not swamp the directional distance with the extent of the grid.
+#[test]
+fn probe_depth_distinguishes_a_near_wall_from_open_space() {
+    let m = Material::default();
+    let mesh = quad();
+    let center = Mat4::from_translation(Vec3::Z * 0.25) * Mat4::from_scale(Vec3::splat(0.25));
+    let world = Scene::new(vec![Instance::new(&mesh, center, &m).unwrap()]);
+    let mut field = Volume::new(Vec3::splat(-1.), Vec3::ONE, 3).unwrap();
+    field.update(&world, &[], 27);
+    let taps = &field.grid(1., 1.).texels[13 * 396..];
+    let front = taps[394];
+    assert!(
+        front[0] < 0.15 && front[1] - front[0].powi(2) < 0.04,
+        "{front:?}"
+    );
+    assert_eq!(taps[395][0], 1.);
+}
+
+#[test]
+fn indirect_field_drops_extinguished_emission_on_the_next_sweep() -> Result<(), NativeError> {
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let white = Material {
+        color: [1.; 4],
+        metallic: 0.,
+        ..Default::default()
+    };
+    let glow = Material {
+        emissive: [1.; 3],
+        emissive_strength: 3.,
+        ..white.clone()
+    };
+    let mesh = quad();
+    let lo = Vec3::splat(-0.4);
+    let mut gpu = GpuVolume::with_quality(&ctx, 2, 3, 1)?;
+    let mut cpu = Volume::new(lo, -lo, 2)?;
+    for mat in [&glow, &glow, &white] {
+        let world = Scene::new(vec![
+            Instance::new(&mesh, Mat4::from_translation(Vec3::Z * 0.55), mat).unwrap(),
+            Instance::new(&mesh, Mat4::from_translation(-Vec3::Z * 0.55), &white).unwrap(),
+        ]);
+        gpu.update(&ctx, &world, &[], lo, -lo)?.unwrap().wait()?;
+        cpu.update(&world, &[], 8);
+    }
+    let mut read = crate::native::scene3d::ComputeBatch::new();
+    let id = read
+        .import_texture(gpu.image())
+        .map_err(NativeError::Recording)?;
+    read.readback(id).map_err(NativeError::Recording)?;
+    let data = ctx.submit_compute(&read)?.readback()?;
+    for i in 0..8 {
+        for j in 0..390 {
+            let offset = (i * 400 + j) * 16;
+            let gpu = bytemuck::pod_read_unaligned::<[f32; 4]>(&data[0][offset..offset + 16]);
+            assert_eq!(gpu[..3], [0.; 3]);
+            assert_eq!(cpu.grid(1., 1.).texels[i * 396 + j][..3], [0.; 3]);
+        }
+    }
+    ctx.check_validation()
+}

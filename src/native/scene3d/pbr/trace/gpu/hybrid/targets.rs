@@ -6,6 +6,7 @@ pub(super) struct Maps {
     pub size: [u32; 2],
     plan: Plan,
     pub kernel: ShaderPipeline,
+    pub water_kernel: Option<ShaderPipeline>,
     pub normals: Option<NativeTexture>,
     pub nrd: Option<Rc<Session>>,
     pub rr: Option<Reconstruction>,
@@ -69,7 +70,8 @@ impl Hybrid {
                 } else {
                     None
                 },
-                kernel: pipeline::build(size, self.hardware, nrd.is_some(), rr.is_some())
+                water_kernel: None,
+                kernel: pipeline::build(size, self.hardware, nrd.is_some(), rr.is_some(), false)
                     .map_err(|e| invalid(&e.to_string()))?,
                 nrd,
                 rr,

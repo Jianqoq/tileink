@@ -67,7 +67,7 @@ fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals
     let Index::Native(prior) = &renderer.rays.as_ref().unwrap().pool.nodes else {
         unreachable!()
     };
-    assert!(acceleration::build_with(&ctx, &[&mesh], &one, Some(prior.clone())).is_err());
+    assert!(acceleration::build_with(&ctx, &[&mesh], &one, Some(prior.clone()), &[]).is_err());
     let faces = Rc::clone(&renderer.rays.as_ref().unwrap().pool.faces.state);
     let foreign = crate::native::scene3d::lifetime_tests::context()?;
     let depth = ctx.create_texture(32, 32)?;
@@ -97,8 +97,7 @@ fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals
         let (result, ticket) = trace.trace(
             &ctx,
             &mut [[0.; 4]; 102],
-            &depth,
-            &normal,
+            (&depth, &normal, None),
             Camera::default(),
             0.,
         )?;
@@ -110,7 +109,8 @@ fn rigid_updates_reuse_faces_after_queue_acceptance_and_pack_only_active_signals
         };
         assert!(current.built.get());
         assert!(
-            acceleration::build_with(&foreign, &[&mesh], &moved, Some(current.clone())).is_err()
+            acceleration::build_with(&foreign, &[&mesh], &moved, Some(current.clone()), &[])
+                .is_err()
         );
         frames.push(ticket);
     }
@@ -154,5 +154,49 @@ fn rigid_motion_keeps_camera_jitter_but_resets_ray_history() -> Result<(), Nativ
         },
     )?;
     assert_eq!(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?, first);
+    Ok(())
+}
+
+#[test]
+fn staggered_pose_ids_preserve_jitter_until_material_changes() -> Result<(), NativeError> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let a = super::super::super::tests::quad();
+    let b = super::super::super::tests::quad();
+    let pose = |source: &Mesh| {
+        source.refit(
+            &[[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]],
+            &[0, 1, 2, 0, 2, 3],
+        )
+    };
+    let old = pose(&a)?;
+    let keep = pose(&b)?;
+    let next = pose(&a)?;
+    let matte = Material {
+        metallic: 0.,
+        ..Default::default()
+    };
+    let glow = Material {
+        emissive: [0., 1., 0.],
+        ..Default::default()
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    renderer.set_anti_aliasing(crate::scene3d::AntiAliasing::Taa);
+    let effects = RayEffects {
+        shadows: true,
+        traversal: Traversal::Compute,
+        ..Default::default()
+    };
+    let mut samples = Vec::new();
+    for (mesh, mat) in [(&old, &matte), (&next, &matte), (&next, &glow)] {
+        let scene = Scene::new(vec![
+            Instance::new(mesh, Mat4::IDENTITY, mat).unwrap(),
+            Instance::new(&keep, Mat4::IDENTITY, &glow).unwrap(),
+        ]);
+        renderer.set_ray_effects(&scene, effects)?;
+        samples.push(renderer.post.begin(&ctx, [32; 2], Mat4::IDENTITY)?);
+        renderer.post.accepted(None);
+    }
+    assert_ne!(samples[0], samples[1]);
+    assert_eq!(samples[0], samples[2]);
     Ok(())
 }

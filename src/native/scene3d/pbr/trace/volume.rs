@@ -21,6 +21,9 @@ pub struct Volume {
     samples: Vec<(Vec3, f32)>,
     current: Vec<[f32; 4]>,
     previous: Vec<[f32; 4]>,
+    energy: gpu::SourceEnergy,
+    changed: bool,
+    last: Vec<(u64, Mat4)>,
 }
 impl Volume {
     /// # Errors
@@ -37,6 +40,9 @@ impl Volume {
             cursor: 0,
             samples: rays(),
             previous: current.clone(),
+            energy: gpu::SourceEnergy::default(),
+            changed: false,
+            last: vec![],
             current,
         })
     }
@@ -76,7 +82,19 @@ impl Volume {
     /// The budget counts entire probes to avoid partially updated lobes.
     pub fn update(&mut self, scene: &Scene<'_>, lights: &[Light], budget: usize) {
         let count = self.side.pow(3);
+        let energy = gpu::SourceEnergy::measure(scene, lights);
+        let poses = scene
+            .0
+            .items
+            .iter()
+            .map(|p| (p.mesh.1, p.inverse))
+            .collect::<Vec<_>>();
+        let mut gain = energy.history_gain(self.energy);
         for _ in 0..budget.min(count) {
+            if self.cursor == 0 {
+                self.changed = poses != self.last;
+                self.last.clone_from(&poses);
+            }
             let id = self.cursor;
             let p = Vec3::new(
                 (id % self.side) as f32,
@@ -86,8 +104,9 @@ impl Volume {
             let o = self.min + (self.max - self.min) * p / (self.side - 1) as f32;
             let span = (self.max - self.min).length();
             let mut incident = [Vec4::ZERO; 6];
-            let mut moments = [glam::Vec2::ZERO; 6];
+            let mut moments = [Vec3::ZERO; 6];
             let mut weights = [0.; 6];
+            let mut depth_weights = [0.; 6];
             let offset = id * STRIDE;
             for (index, &(d, area)) in self.samples.iter().enumerate() {
                 let (distance, ray) = if let Some(hit) = scene.hit(o, d, f32::INFINITY) {
@@ -99,7 +118,7 @@ impl Volume {
                     let radiance = if mat.workflow == Workflow::Unlit {
                         color
                     } else {
-                        let mut incoming = self.bounce(origin, n);
+                        let mut incoming = gain * self.bounce(origin, n);
                         for &light in lights {
                             if let Some((l, range, power)) = sample(light, origin) {
                                 let cos = l.dot(n);
@@ -110,6 +129,16 @@ impl Volume {
                         }
                         Vec3::from(mat.emissive) * mat.emissive_strength
                             + incoming * color * (1. - mat.metallic)
+                    };
+                    let radiance = if self.changed {
+                        let old = self.previous[offset + index];
+                        let moments = self.previous[offset + 390 + index / 64];
+                        let bound = radiance * 0.08;
+                        radiance
+                            + (Vec3::from_slice(&old) * gain - radiance).clamp(-bound, bound)
+                                * (0.375 * old[3] * history_support(moments, distance))
+                    } else {
+                        radiance
                     };
                     (
                         distance,
@@ -123,22 +152,41 @@ impl Volume {
                     let w = area * axis.dot(d).max(0.);
                     incident[j] += ray * w;
                     weights[j] += w;
-                    moments[j] += glam::vec2(distance, distance * distance) * w;
+                    let weight = w * axis.dot(d).powi(12);
+                    depth_weights[j] += weight;
+                    moments[j] += Vec3::new(distance, distance * distance, ray.w) * weight;
                 }
             }
             for j in 0..6 {
                 self.current[offset + 384 + j] = (incident[j] / weights[j])
                     .clamp(Vec4::ZERO, Vec4::new(65504., 65504., 65504., 1.))
                     .to_array();
-                let m = moments[j] / weights[j];
-                self.current[offset + 390 + j] = [m.x, m.y, 0., 1.];
+                let m = moments[j] / depth_weights[j];
+                self.current[offset + 390 + j] = [m.x, m.y, m.z.clamp(0., 1.), 1.];
             }
             self.cursor = (id + 1) % count;
             if self.cursor == 0 {
                 self.previous.copy_from_slice(&self.current);
+                self.energy = energy;
+                gain = Vec3::ONE;
             }
         }
     }
+}
+// A miss contributes (1,1) to the pooled moments. Remove that known
+// point mass before estimating the spread of actual blocker distances.
+fn blocker(m: [f32; 4]) -> [f32; 2] {
+    if m[2] <= 1e-4 {
+        return [m[0], m[1]];
+    }
+    let miss = 1. - m[2];
+    [m[0], m[1]].map(|v| ((v - miss) / m[2]).clamp(0., 1.))
+}
+fn history_support(m: [f32; 4], d: f32) -> f32 {
+    let m = blocker(m);
+    let e = (d - m[0]).powi(2);
+    let variance = (m[1] - m[0] * m[0]).max(1e-6);
+    (1. - e / (9. * variance)).clamp(0., 1.)
 }
 // Blend all six distance lobes continuously. A dominant-axis switch
 // created a visible seam near diagonals. The receiver's back hemisphere
@@ -147,9 +195,19 @@ fn visibility(data: &[[f32; 4]], delta: Vec3, span: f32, normal: Vec3) -> f32 {
     let distance = delta.length();
     let dir = delta / distance.max(1e-10);
     let mut moments = Vec4::ZERO;
+    let mut limit = 1f32;
     for axis in 0..3 {
         let tap = data[390 + axis * 2 + usize::from(delta[axis] < 0.)];
-        moments += Vec4::from(tap) * dir[axis].powi(2);
+        let weight = dir[axis].powi(2);
+        moments += Vec4::from(tap) * weight;
+        // Test the axial travel before pooling distance moments. An open
+        // lobe beside a wall otherwise inflates the variance across the wall.
+        let d = (delta[axis].abs() / span - tap[0]).max(0.);
+        let v = (tap[1] - tap[0] * tap[0]).max(1e-6);
+        let [mean, square] = blocker(tap);
+        let gap = (delta[axis].abs() / span - mean).max(0.).powi(2);
+        let occlusion = tap[2].clamp(0., 1.) * gap / ((square - mean * mean).max(1e-6) + gap);
+        limit = limit.min(1. - (weight * 3.).min(1.) * (d * d / (v + d * d)).max(occlusion));
     }
     if distance < 1e-10 {
         return data[390][3];
@@ -157,8 +215,35 @@ fn visibility(data: &[[f32; 4]], delta: Vec3, span: f32, normal: Vec3) -> f32 {
     let excess = (distance / span - moments.x).max(0.);
     let variance = (moments.y - moments.x * moments.x).max(1e-6);
     let facing = (1. - dir.dot(normal)).max(0.) * 0.5;
-    (variance / (variance + excess * excess)).powi(3) * moments.w * facing * facing
+    (variance / (variance + excess * excess))
+        .min(limit)
+        .max(0.)
+        .powi(3)
+        * moments.w
+        * facing
+        * facing
 }
+#[test]
+fn open_directions_cannot_hide_a_partial_blocker_or_retain_its_old_bounce() {
+    let mut data = [[1.; 4]; STRIDE];
+    // 75% of this lobe hits a wall at 0.1, the remaining rays miss.
+    data[390] = [0.325, 0.2575, 0.75, 1.];
+    assert!(visibility(&data, Vec3::X * 0.28, 1., -Vec3::X) < 0.03);
+    assert!(visibility(&data, Vec3::X * 0.08, 1., -Vec3::X) > 0.99);
+    assert_eq!(history_support(data[390], 0.35), 0.);
+    assert!(history_support(data[390], 0.1) > 0.99);
+}
+#[test]
+fn a_diagonal_open_lobe_does_not_hide_a_thin_wall() {
+    let mut data = [[1.; 4]; STRIDE];
+    data[390] = [0.05, 0.0025, 0., 1.];
+    let diagonal = Vec3::new(1., 1., 0.);
+    assert!(visibility(&data, diagonal, 4., -diagonal.normalize()) < 0.001);
+    assert!(visibility(&data, diagonal * 0.05, 4., -diagonal.normalize()) > 0.99);
+    assert_eq!(history_support([0.2, 0.04, 0., 1.], 0.8), 0.);
+    assert_eq!(history_support([0.2, 0.04, 0., 1.], 0.2), 1.);
+}
+
 #[test]
 fn probe_visibility_rejects_backfaces_and_crosses_diagonal_continuously() {
     let mut data = [[1.; 4]; STRIDE];

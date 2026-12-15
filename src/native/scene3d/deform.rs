@@ -10,6 +10,7 @@ use crate::{
     ShaderSources, ShaderTextureFormat as F,
 };
 
+mod envelope;
 mod palette;
 pub use palette::{Binding, evaluate_batch};
 
@@ -38,47 +39,14 @@ pub struct Deformer {
     count: usize,
     required: usize,
     targets: usize,
+    envelope: envelope::Envelope,
 }
 pub struct Stream {
     pub(super) image: NativeTexture,
     pub(super) count: usize,
+    pub(super) bounds: std::cell::Cell<Option<[glam::Vec3; 2]>>,
 }
 impl Stream {
-    /// Read current mesh-space positions for ray BVH refits. Submit every
-    /// changed pose together so the host waits once, not once per primitive.
-    /// # Errors
-    /// All streams must be initialized and resident on the same device.
-    pub fn ray_positions(streams: &[&Self]) -> Result<Vec<Vec<[f32; 3]>>, NativeError> {
-        let Some(first) = streams.first() else {
-            return Ok(Vec::new());
-        };
-        let ctx = &first.image.context;
-        let mut read = ComputeBatch::new();
-        for stream in streams {
-            if !ctx.shares_device(&stream.image.context) {
-                return Err(invalid("foreign posed ray stream"));
-            }
-            let id = read
-                .import_texture(&stream.image)
-                .map_err(NativeError::Recording)?;
-            read.readback(id).map_err(NativeError::Recording)?;
-        }
-        let data = ctx.submit_compute(&read)?.readback()?;
-        Ok(data
-            .iter()
-            .zip(streams)
-            .map(|(bytes, s)| {
-                bytes
-                    .as_chunks::<48>()
-                    .0
-                    .iter()
-                    .take(s.count)
-                    .map(|row| bytemuck::pod_read_unaligned(&row[..12]))
-                    .collect()
-            })
-            .collect())
-    }
-
     /// Freeze one evaluated GPU pose for offline acceleration structure
     /// construction. Raster-only rendering never reads the stream back.
     /// # Errors
@@ -215,6 +183,7 @@ impl Deformer {
                 count,
                 required,
                 targets: morph.len() / count,
+                envelope: envelope::Envelope::new(vertices, morph),
             },
             receipt,
         ))
@@ -224,6 +193,7 @@ impl Deformer {
     /// Propagates native allocation failures.
     pub fn stream(&self) -> Result<Stream, NativeError> {
         Ok(Stream {
+            bounds: std::cell::Cell::default(),
             count: self.count,
             image: self.atlas.context.create_texture_format(
                 [768, self.count.div_ceil(256) as u32],

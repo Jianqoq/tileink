@@ -166,8 +166,7 @@ impl Frame {
         // re-enter the cache until the fence for this frame has retired.
         let data;
         let instances = if let Some(pass) = &batch.graphics
-            && pass.indirect.is_none()
-            && !pass.draws.is_empty()
+            && pass.needs_upload()
         {
             data = pass.instances()?;
             Some(upload.push(
@@ -464,7 +463,8 @@ impl Frame {
                     pass,
                     clusters,
                     batch.acceptance(),
-                    storage.or_else(|| {
+                    [
+                        storage,
                         instances.map(|offset| {
                             (
                                 this.upload
@@ -474,8 +474,8 @@ impl Frame {
                                     .buffers[0],
                                 offset,
                             )
-                        })
-                    }),
+                        }),
+                    ],
                     |id| match &gpu[id] {
                         GpuResource::Image(image) => image,
                         _ => unreachable!("validated graphics texture"),

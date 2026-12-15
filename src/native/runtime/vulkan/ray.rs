@@ -65,16 +65,22 @@ impl Drop for Level {
 }
 pub(crate) struct Storage {
     top: Rc<Level>,
-    bottom: Rc<Vec<Level>>,
+    bottom: Vec<Rc<Level>>,
+    builds: Vec<(usize, bool, Option<Rc<Level>>)>,
+    poses: Vec<Rc<Arena>>,
     source: Option<Rc<Level>>,
-    vertices: Option<Arena>,
+    _vertices: Option<Arena>,
     _instances: Arena,
     _scratch: Arena,
     scratch: u64,
 }
-fn info(kind: Kind, g: &Geometry) -> vk::AccelerationStructureBuildGeometryInfoKHR<'_> {
+fn info(
+    kind: Kind,
+    g: &Geometry,
+    animated: bool,
+) -> vk::AccelerationStructureBuildGeometryInfoKHR<'_> {
     let mut flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE;
-    if kind == Kind::TOP_LEVEL {
+    if kind == Kind::TOP_LEVEL || animated {
         flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
     }
     vk::AccelerationStructureBuildGeometryInfoKHR::default()
@@ -130,13 +136,13 @@ impl Vulkan {
             return Err("native ray instance count exceeds device limit".into());
         }
         let mut max_scratch = 0;
-        let mut level = |kind, geometry, count| -> Result<Level> {
+        let mut level = |kind, geometry, count, animated| -> Result<Level> {
             let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
             // SAFETY: each level has exactly one geometry with one primitive count.
             unsafe {
                 api.get_acceleration_structure_build_sizes(
                     vk::AccelerationStructureBuildTypeKHR::DEVICE,
-                    &info(kind, &geometry),
+                    &info(kind, &geometry, animated),
                     &[count],
                     &mut sizes,
                 );
@@ -165,32 +171,50 @@ impl Vulkan {
             })
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
-        let (vertices, bottom) = if let Some(old) = prior {
-            (None, Rc::clone(&old.bottom))
+        let vertices = if data.vertices.is_empty() {
+            None
         } else {
-            let vertices = upload(bytemuck::cast_slice(&data.vertices))?;
-            let mut bottom = Vec::new();
-            for range in &data.meshes {
-                let count = (range.end - range.start) / 3;
-                if u64::from(count) > properties.max_primitive_count {
-                    return Err("native ray triangle count exceeds device limit".into());
-                }
-                let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-                    .vertex_format(vk::Format::R32G32B32_SFLOAT)
-                    .vertex_data(vk::DeviceOrHostAddressConstKHR {
-                        device_address: address(&vertices) + u64::from(range.start) * 12,
-                    })
-                    .vertex_stride(12)
-                    .max_vertex(count * 3 - 1)
-                    .index_type(vk::IndexType::NONE_KHR);
-                let geometry = Geometry::default()
-                    .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-                    .flags(vk::GeometryFlagsKHR::OPAQUE)
-                    .geometry(vk::AccelerationStructureGeometryDataKHR { triangles });
-                bottom.push(level(Kind::BOTTOM_LEVEL, geometry, count)?);
-            }
-            (Some(vertices), Rc::new(bottom))
+            Some(upload(bytemuck::cast_slice(&data.vertices))?)
         };
+        let mut bottom = prior.map(|p| p.bottom.clone()).unwrap_or_default();
+        let mut builds = Vec::new();
+        let mut poses = Vec::new();
+        for (slot, (range, pose)) in data.meshes.iter().zip(&data.posed).enumerate() {
+            let input = if let Some(buffer) = pose {
+                let crate::native::runtime::buffer::Allocation::Vulkan(arena) =
+                    &buffer.state.allocation;
+                poses.push(std::rc::Rc::clone(arena));
+                arena.as_ref()
+            } else if prior.is_some() {
+                continue;
+            } else {
+                vertices.as_ref().ok_or("missing ray upload")?
+            };
+            let count = (range.end - range.start) / 3;
+            if u64::from(count) > properties.max_primitive_count {
+                return Err("native ray triangle count exceeds device limit".into());
+            }
+            let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+                .vertex_format(vk::Format::R32G32B32_SFLOAT)
+                .vertex_data(vk::DeviceOrHostAddressConstKHR {
+                    device_address: address(input) + u64::from(range.start) * 12,
+                })
+                .vertex_stride(12)
+                .max_vertex(count * 3 - 1)
+                .index_type(vk::IndexType::NONE_KHR);
+            let geometry = Geometry::default()
+                .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+                .flags(vk::GeometryFlagsKHR::OPAQUE)
+                .geometry(vk::AccelerationStructureGeometryDataKHR { triangles });
+            let out = Rc::new(level(Kind::BOTTOM_LEVEL, geometry, count, pose.is_some())?);
+            let old = if prior.is_some() {
+                Some(std::mem::replace(&mut bottom[slot], out))
+            } else {
+                bottom.push(out);
+                None
+            };
+            builds.push((slot, pose.is_some(), old));
+        }
         let packed = data
             .instances
             .iter()
@@ -213,7 +237,7 @@ impl Vulkan {
         let geometry = Geometry::default()
             .geometry_type(vk::GeometryTypeKHR::INSTANCES)
             .geometry(vk::AccelerationStructureGeometryDataKHR { instances: input });
-        let top = level(Kind::TOP_LEVEL, geometry, packed.len() as u32)?;
+        let top = level(Kind::TOP_LEVEL, geometry, packed.len() as u32, false)?;
         let alignment = u64::from(properties.min_acceleration_structure_scratch_offset_alignment);
         let scratch = allocate(max_scratch + alignment, U::STORAGE_BUFFER, M::DEVICE_LOCAL)?;
         let offset = align(address(&scratch), alignment)?;
@@ -223,7 +247,9 @@ impl Vulkan {
                 .map(|s| Rc::clone(&s.top)),
             top: Rc::new(top),
             bottom,
-            vertices,
+            _vertices: vertices,
+            builds,
+            poses,
             _instances: instances,
             _scratch: scratch,
             scratch: offset,
@@ -238,20 +264,34 @@ impl Storage {
         use vk::{AccessFlags as Access, PipelineStageFlags as Stage};
         // Keep only the immediately preceding allocation alive. A fresh
         // destination lets other views finish reading the older hierarchy.
-        let builds = if self.vertices.is_some() {
-            self.bottom.as_slice()
-        } else {
-            &[]
-        };
-        for l in builds.iter().chain([self.top.as_ref()]) {
-            let mut job = info(l.kind, &l.geometry)
+        if !self.poses.is_empty() {
+            let ready = vk::MemoryBarrier::default()
+                .src_access_mask(Access::SHADER_WRITE)
+                .dst_access_mask(Access::SHADER_READ);
+            // SAFETY: shader writes on the same queue precede these BLAS reads.
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    Stage::COMPUTE_SHADER,
+                    Stage::ACCELERATION_STRUCTURE_BUILD_KHR,
+                    vk::DependencyFlags::empty(),
+                    &[ready],
+                    &[],
+                    &[],
+                );
+            }
+        }
+        let bottom = self
+            .builds
+            .iter()
+            .map(|(slot, animated, old)| (&*self.bottom[*slot], *animated, old.as_deref()));
+        for (l, animated, previous) in bottom.chain([(&*self.top, false, self.source.as_deref())]) {
+            let mut job = info(l.kind, &l.geometry, animated)
                 .dst_acceleration_structure(l.handle)
                 .scratch_data(vk::DeviceOrHostAddressKHR {
                     device_address: self.scratch,
                 });
-            if l.kind == Kind::TOP_LEVEL
-                && let Some(old) = &self.source
-            {
+            if let Some(old) = previous {
                 job = job
                     .mode(vk::BuildAccelerationStructureModeKHR::UPDATE)
                     .src_acceleration_structure(old.handle);

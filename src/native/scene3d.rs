@@ -24,7 +24,7 @@ pub use lighting::{AddressMode, DebugView, Lighting, LitInstance, Material, Shad
 mod scene;
 mod visibility;
 pub use scene::{RenderSettings, Scene3D, SceneFrame, SceneInstance, SceneStats, attachment_bytes};
-pub use visibility::LodChain;
+pub use visibility::{LodChain, LodErrorAxis};
 
 /// Object-space position and normal. UVs use a top-left origin and clamp to `[0, 1]`.
 #[repr(C)]

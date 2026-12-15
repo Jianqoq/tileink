@@ -12,9 +12,18 @@ if(p.x>=100u)return;
             float3 r=probe_direction(i);
             float l2=dot(r,r);
             float w=max(dot(axis,r),0.0f)/(l2*l2);
+            // Irradiance integrates a cosine hemisphere. Visibility needs
+            // directional distance moments: weight by cos^13 to keep rays
+            // grazing past a wall from diluting its forward depth.
+            if(k>=390u){
+                float c=max(dot(axis,r),0.0f);
+                float c2=c*c/l2;
+                float c4=c2*c2;
+                w*=c4*c4*c4;
+            }
             float4 tap=FETCH(incident,i,probe);
             float t=tap.w<0.0f?1.0f:tap.w;
-            value+=w*(k<390u?float4(tap.rgb,step(0.0f,tap.a)):float4(t,t*t,0,1));
+            value+=w*(k<390u?float4(tap.rgb,step(0.0f,tap.a)):float4(t,t*t,step(0.0f,tap.a),1));
             total+=w;
         }
         value/=total;

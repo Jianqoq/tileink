@@ -74,7 +74,7 @@ pub(in crate::native::scene3d) struct Hybrid {
     budget: RayBudget,
     effects: RayEffects,
     placements: Vec<(u64, Mat4)>,
-    sources: Vec<u64>,
+    surfaces: Vec<Surface>,
     pool: Geometry,
     upload: Upload,
     data: Vec<Word>,
@@ -83,6 +83,11 @@ pub(in crate::native::scene3d) struct Hybrid {
     previous: Camera,
     sunlight: [Word; 2],
     iteration: u32,
+}
+impl Hybrid {
+    pub(in crate::native::scene3d) const fn wants_rr(&self) -> bool {
+        self.effects.dlss_rr.is_some()
+    }
 }
 impl Renderer3D {
     /// Set a per-view hybrid trace budget. Leave primary sun shadows and
@@ -177,6 +182,7 @@ impl Renderer3D {
                     &meshes,
                     scene,
                     Some(previous.clone()),
+                    &[],
                 )?;
                 trace.pool.nodes = Index::Native(next);
             }
@@ -187,9 +193,11 @@ impl Renderer3D {
                 // Rigid movement is tracked by the camera's object table.
                 // Resetting that table here repeats the first TAA sample
                 // every moving frame. Ray history still requires its own reset.
-                if effects != trace.effects || !trace.same_surfaces(offset, &data) {
+                let surfaces = signature(scene, &data, offset);
+                if effects != trace.effects || trace.surfaces != surfaces {
                     self.post.reset_history();
                 }
+                trace.surfaces = surfaces;
                 trace.data = data;
                 trace.placements = placements;
                 trace.effects = effects;
@@ -203,7 +211,12 @@ impl Renderer3D {
             &self.context,
             &mut batch,
             &meshes,
-            hardware.then_some(scene),
+            scene,
+            hardware,
+            self.rays
+                .as_ref()
+                .filter(|r| matches!(r.upload, Upload::Submitted))
+                .map(|r| &r.pool),
         )?;
         let data = pool.descriptors(scene, &[], Transport::Diffuse)?;
         // Moving a rigid instance changes the native hierarchy. Render
@@ -215,15 +228,12 @@ impl Renderer3D {
             .and_then(|r| r.maps.take());
         // A new posed BLAS invalidates secondary-ray history but preserves
         // the primary temporal sequence. Motion comes from the previous pose.
-        let sources: Vec<_> = meshes.iter().map(|m| m.3).collect();
+        let surfaces = signature(scene, &data, offset);
         let continuous = self.rays.as_ref().is_some_and(|r| {
-            r.hardware == hardware
-                && r.effects == effects
-                && r.sources == sources
-                && r.same_surfaces(offset, &data)
+            r.hardware == hardware && r.effects == effects && r.surfaces == surfaces
         });
         self.rays = Some(Hybrid {
-            sources,
+            surfaces,
             budget: self.ray_budget,
             hardware,
             effects,
@@ -243,22 +253,26 @@ impl Renderer3D {
         Ok(())
     }
 }
+// A stable multiset keeps duplicate instances, while ignoring the order
+// of BVH leaves, inverse transforms and per-upload BLAS addresses.
+type Surface = (u64, [u32; 6]);
+fn signature(scene: &Scene<'_>, data: &[Word], offset: usize) -> Vec<Surface> {
+    let mut surfaces: Vec<_> = scene
+        .0
+        .items
+        .iter()
+        .zip(data[offset..].as_chunks::<5>().0)
+        .map(|(item, words)| {
+            (
+                item.mesh.3,
+                std::array::from_fn(|i| words[3 + i / 3][i % 3].to_bits()),
+            )
+        })
+        .collect();
+    surfaces.sort_unstable();
+    surfaces
+}
 impl Hybrid {
-    fn same_surfaces(&self, offset: usize, data: &[Word]) -> bool {
-        // Diffuse descriptors contain three inverse-transform rows followed
-        // by two surface rows (including the bit-packed mesh address).
-        let old = &self.data[self.offset..];
-        let new = &data[offset..];
-        old.len() == new.len()
-            && old
-                .as_chunks::<5>()
-                .0
-                .iter()
-                .zip(new.as_chunks::<5>().0)
-                .all(|(a, b)| {
-                    bytemuck::cast_slice::<_, u8>(&a[3..]) == bytemuck::cast_slice::<_, u8>(&b[3..])
-                })
-    }
     pub(in crate::native::scene3d) const fn reset(&mut self) {
         self.iteration = 0;
     }
@@ -282,8 +296,7 @@ impl Hybrid {
         &mut self,
         ctx: &NativeContext,
         header: &mut [Word],
-        depth: &NativeTexture,
-        normals: &NativeTexture,
+        (depth, normals, sea): (&NativeTexture, &NativeTexture, Option<&NativeTexture>),
         current: Camera,
         proxy_error: f32,
     ) -> Result<(NativeTexture, NativeSubmission), NativeError> {
@@ -307,7 +320,7 @@ impl Hybrid {
             }
             Upload::Failed => return Err(invalid("refresh the ray scene after a failed upload")),
         };
-        let mut cfg = [[0.; 4]; 12];
+        let mut cfg = [[0.; 4]; 13];
         cfg[0] = header[12];
         cfg[0][3] = self.offset as f32;
         cfg[1] = [
@@ -334,7 +347,8 @@ impl Hybrid {
         };
         let prev =
             Mat4::from_cols_array(&previous.projection) * Mat4::from_cols_array(&previous.view);
-        cfg[8..].copy_from_slice(&prev.to_cols_array_2d());
+        cfg[12] = header[95];
+        cfg[8..12].copy_from_slice(&prev.to_cols_array_2d());
         let mut args = vec![
             batch.buffer(bytemuck::cast_slice(&cfg).to_vec())?,
             batch.buffer(bytemuck::cast_slice(&self.data).to_vec())?,
@@ -351,7 +365,28 @@ impl Hybrid {
                 args.push(batch.overwrite_texture(tex)?);
             }
         }
-        batch.record(&maps.kernel, &args)?;
+        // Compile the wave receiver variant on demand. Dry scenes never
+        // import a dummy FFT field or execute a surface intersection.
+        let kernel = if let Some(waves) = sea {
+            args.push(batch.import_texture(waves)?);
+            if let Some(kernel) = &maps.water_kernel {
+                kernel
+            } else {
+                maps.water_kernel.insert(
+                    pipeline::build(
+                        maps.size,
+                        self.hardware,
+                        maps.nrd.is_some(),
+                        maps.rr.is_some(),
+                        true,
+                    )
+                    .map_err(|e| invalid(&e.to_string()))?,
+                )
+            }
+        } else {
+            &maps.kernel
+        };
+        batch.record(kernel, &args)?;
         let mut sources = [args[9], args[10], args[11]];
         if let (Some(session), Some(outputs)) = (&maps.nrd, &maps.outputs) {
             for (dst, texture) in sources.iter_mut().zip(outputs) {
@@ -470,8 +505,7 @@ fn interrupted_geometry_upload_retries_without_reallocating_targets() -> Result<
             .trace(
                 &ctx,
                 &mut [[0.; 4]; 102],
-                &depth,
-                &normals,
+                (&depth, &normals, None),
                 Camera::default(),
                 0.
             )

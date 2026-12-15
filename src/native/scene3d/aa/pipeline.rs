@@ -30,12 +30,17 @@ pub(super) fn build_with_warp(
                 include_str!("../../../shaders/temporal.hlsli")
             ),
         );
+    let detail = include_str!("../../../shaders/temporal_detail.hlsli");
     let sources = ShaderSources {
         hlsl: Some(
-            include_str!("../../../shaders/reconstruct.hlsl").replace("/* COMMON */", &common),
+            include_str!("../../../shaders/reconstruct.hlsl")
+                .replace("/* COMMON */", &common)
+                .replace("/* DETAIL */", detail),
         ),
         metal: Some(
-            include_str!("../../../shaders/reconstruct.metal").replace("/* COMMON */", &common),
+            include_str!("../../../shaders/reconstruct.metal")
+                .replace("/* COMMON */", &common)
+                .replace("/* DETAIL */", detail),
         ),
     };
     let mut resources = vec![R::Buffer, R::Texture(F::Rgba8Unorm)];
@@ -96,27 +101,40 @@ pub(super) fn build_with_warp(
                 ],
             )?;
         }
-        AntiAliasing::Taa => {
+        AntiAliasing::Taa | AntiAliasing::Tsr | AntiAliasing::Tsr2 => {
             resources.extend([R::Texture(F::Rgba8Unorm); 5]);
             resources.extend([
                 R::Buffer,
                 R::Texture(F::Rgba8Unorm),
                 R::Texture(if warp { F::Rgba16Float } else { F::Rgba8Unorm }),
+                R::Texture(F::Rgba8Unorm),
+                R::Texture(F::Rgba8Unorm),
             ]);
-            pass(
-                "temporal",
-                &[
-                    (1, "current_map", B::Texture),
-                    (2, "depth_map", B::Texture),
-                    (3, "history_map", B::Texture),
-                    (4, "prior_depth", B::Texture),
-                    (5, "object_map", B::Texture),
-                    (6, "prior_objects", B::Texture),
-                    (7, "transforms", B::ReadBuffer),
-                    (8, "temporal_out", write),
-                    (9, "pose_delta", B::Texture),
-                ],
-            )?;
+            let mut inputs = vec![
+                (1, "current_map", B::Texture),
+                (2, "depth_map", B::Texture),
+                (3, "history_map", B::Texture),
+                (4, "prior_depth", B::Texture),
+                (5, "object_map", B::Texture),
+                (6, "prior_objects", B::Texture),
+                (7, "transforms", B::ReadBuffer),
+                (8, "temporal_out", write),
+                (9, "pose_delta", B::Texture),
+                (10, "prior_features", B::Texture),
+                (11, "features_out", write),
+            ];
+            let entry = if matches!(mode, AntiAliasing::Tsr | AntiAliasing::Tsr2) {
+                resources.extend([R::Texture(F::Rgba8Unorm); 3]);
+                inputs.extend([
+                    (12, "detail_history", B::Texture),
+                    (13, "detail_out", write),
+                    (14, "native_out", write),
+                ]);
+                "temporal_detail"
+            } else {
+                "temporal"
+            };
+            pass(entry, &inputs)?;
         }
     }
     Ok(ShaderPipeline::new(

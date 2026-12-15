@@ -2,7 +2,10 @@ use tileink::scene3d::pbr::Atmosphere;
 use tileink::scene3d::pbr::Ocean;
 use tileink::scene3d::pbr::ShadowSettings;
 pub use tileink::scene3d::pbr::trace::RayPreset;
-use tileink::scene3d::{DebugView, Msaa, pbr::Effects};
+use tileink::scene3d::{
+    DebugView, Msaa,
+    pbr::{Effects, FogQuality},
+};
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(remote = "RayPreset")]
 pub enum SavedPreset {
@@ -73,6 +76,8 @@ pub struct SavedOcean {
     fetch: f32,
     choppiness: f32,
     absorption: [f32; 3],
+    #[serde(skip)]
+    wakes: [tileink::scene3d::pbr::Wake; 4],
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -92,15 +97,31 @@ pub struct SavedShadows {
     resolution: u32,
     atlas_limit: u32,
     transition: f32,
+    #[serde(default)]
+    focus_distance: f32,
+    #[serde(default)]
+    clipmap_radius: f32,
     angular_radius: f32,
+    #[serde(default)]
+    smrt_rays: u8,
     contact_length: f32,
     #[serde(default)]
     virtual_pages: bool,
+    #[serde(default)]
+    fine_pages: bool,
     #[serde(skip)]
     show_splits: bool,
 }
 
 // Keep the native renderer independent of Bevy document serialization.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "FogQuality")]
+pub enum SavedFogQuality {
+    Low,
+    Medium,
+    High,
+    Ultra,
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(remote = "Effects")]
 pub struct SavedEffects {
@@ -111,6 +132,8 @@ pub struct SavedEffects {
     focus: f32,
     shutter: f32,
     fog: f32,
+    #[serde(default, with = "SavedFogQuality")]
+    fog_quality: FogQuality,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Filter {
@@ -124,6 +147,8 @@ pub enum Filter {
     Msaa4,
     Msaa8,
     Taa,
+    Tsr,
+    Tsr2,
     Hybrid,
     Ssaa2,
     Ssaa4,
@@ -148,8 +173,17 @@ mod tests {
             focus: 7.,
             shutter: 0.25,
             fog: 0.03,
+            fog_quality: FogQuality::Ultra,
         };
         let encoded = serde_json::to_value(s).unwrap();
+        let mut legacy = encoded.clone();
+        legacy["effects"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fog_quality");
+        let old = serde_json::from_value::<Settings>(legacy).unwrap();
+        assert_eq!(old.effects.fog_quality, FogQuality::High);
+        assert_eq!(old.effects.fog, s.effects.fog);
         assert_eq!(serde_json::from_value::<Settings>(encoded).unwrap(), s);
     }
     #[test]
@@ -174,7 +208,7 @@ mod tests {
     }
 }
 impl Filter {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Off,
         Self::Fxaa,
         Self::Smaa,
@@ -182,6 +216,8 @@ impl Filter {
         Self::Msaa4,
         Self::Msaa8,
         Self::Taa,
+        Self::Tsr,
+        Self::Tsr2,
         Self::Hybrid,
         Self::TaaSsaa2,
         Self::Ssaa2,
@@ -190,7 +226,13 @@ impl Filter {
     pub fn temporal(self) -> bool {
         matches!(
             self,
-            Self::Auto | Self::Quality | Self::Taa | Self::Hybrid | Self::TaaSsaa2
+            Self::Auto
+                | Self::Quality
+                | Self::Taa
+                | Self::Tsr
+                | Self::Tsr2
+                | Self::Hybrid
+                | Self::TaaSsaa2
         )
     }
     pub fn supersampling(self) -> tileink::scene3d::Supersampling {
@@ -235,6 +277,8 @@ impl Filter {
             Self::Msaa4 => "MSAA 4x",
             Self::Msaa8 => "MSAA 8x",
             Self::Taa => "TAA",
+            Self::Tsr => "TSR",
+            Self::Tsr2 => "TSR 2×",
             Self::Auto => "Auto",
             Self::Performance => "Performance",
             Self::Quality => "Quality",

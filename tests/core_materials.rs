@@ -329,6 +329,61 @@ fn taa_stabilizes_nearly_vertical_silhouettes_at_different_speeds() -> Result<()
     check_edge_motion(0.027, -0.625, 0.2)
 }
 
+// A flush frame and its panel are separate draws but share camera motion.
+// Track coverage, subtracting the known translation on every scan line.
+#[test]
+fn taa_tracks_a_flush_window_frame_across_one_and_a_half_pixels() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let geometry = LodChain::new(&mesh);
+    r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+    let materials = [1., 0.].map(|v| Material {
+        workflow: Workflow::Unlit,
+        color: [v, v, v, 1.],
+        ..Default::default()
+    });
+    let scale = SIZE as f32 / (6. * std::f32::consts::FRAC_PI_6.tan());
+    let mut previous = [0.; 20];
+    let mut error = 0.;
+    let speed = 1.68;
+    for i in 0..20 {
+        let shift = (i as f32 - 10.) * speed;
+        let common = Mat4::from_translation(Vec3::X * ((shift - scale) / scale));
+        let frame = pbr::Instance {
+            motion_id: 1,
+            geometry: &geometry,
+            model: common * Mat4::from_rotation_z(0.044),
+            material: 0,
+        };
+        let wall = pbr::Instance {
+            motion_id: 2,
+            geometry: &geometry,
+            model: common
+                * Mat4::from_translation(Vec3::NEG_Z * 0.012)
+                * Mat4::from_scale(Vec3::splat(5.)),
+            material: 1,
+        };
+        let image = r.render(&materials, &[frame, wall], 0.)?;
+        for (row, last) in previous.iter_mut().enumerate() {
+            let area = image[(22 + row) * SIZE as usize..][12..54]
+                .iter()
+                .map(|v| f32::from(v.to_le_bytes()[0]) / 255.)
+                .sum::<f32>();
+            if i >= 4 {
+                error += (area - *last - speed).abs();
+            }
+            *last = area;
+        }
+    }
+    let drift = error / (20. * 16.);
+    assert!(
+        drift < 0.18,
+        "frame edge moved by {drift} pixels beyond camera motion"
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
 fn check_edge_motion(angle: f32, speed: f32, limit: f32) -> Result<()> {
     let mut r = Rig::new()?;
     r.renderer.set_anti_aliasing(AntiAliasing::Taa);
@@ -615,6 +670,73 @@ fn still_water_filters_a_magnified_shadow_without_screen_aa() -> Result<()> {
         .count();
     assert!(partial >= 3, "only {partial} intermediate pixels");
 
+    // Ray marching must preserve the umbra and fully lit exterior,
+    // and increase the transition width as the source disk grows.
+    let mut filtered = rig;
+    filtered.quality.resolution = 512;
+    filtered.quality.smrt_rays = 16;
+    let mut widths = Vec::new();
+    for angle in [0., 0.075] {
+        filtered.quality.angular_radius = angle;
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, filtered)?
+            .wait()?;
+        let pixels = r.target.readback()?.readback()?.pixels;
+        let line = &pixels.as_chunks::<{ SIZE as usize }>().0[(SIZE / 2) as usize];
+        let profile = line[mid..=mid + 27]
+            .iter()
+            .map(|p| p.to_le_bytes()[1])
+            .collect::<Vec<_>>();
+        assert!(
+            profile[0].abs_diff(dark) < 4,
+            "angle {angle}, expected {dark} to {lit}, got {profile:?}"
+        );
+        assert!(
+            profile[27].abs_diff(lit) < 4,
+            "angle {angle}, expected {dark} to {lit}, got {profile:?}"
+        );
+        widths.push(
+            line[mid..mid + 27]
+                .iter()
+                .filter(|p| {
+                    let g = p.to_le_bytes()[1];
+                    g > dark + 3 && g < lit - 3
+                })
+                .count(),
+        );
+    }
+    assert!(
+        widths[1] > widths[0],
+        "finite disk should soften the penumbra: {widths:?}"
+    );
+
+    // A child page should resolve a closer silhouette even with no
+    // opaque depth under the receiver. Cold or missing pages keep a parent.
+    let mut paged = rig;
+    paged.quality.virtual_pages = true;
+    paged.quality.atlas_limit = 1024;
+    // One feedback frame plus four frames to retire and four to acquire.
+    for _ in 0..9 {
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, paged)?
+            .wait()?;
+    }
+    let water = r.target.readback()?.readback()?.pixels;
+    let samples = water.as_chunks::<{ SIZE as usize }>().0[(SIZE / 2) as usize][mid..mid + 27]
+        .iter()
+        .filter(|p| {
+            let g = p.to_le_bytes()[1];
+            g > dark + 3 && g < lit - 3
+        })
+        .count();
+    assert!(
+        samples > 0 && samples < partial,
+        "fine water footprint {samples} vs parent {partial}"
+    );
+    assert_eq!(
+        water[(SIZE * SIZE / 2) as usize + mid],
+        image[(SIZE * SIZE / 2) as usize + mid]
+    );
     // The water still fits the finer light projection when its camera
     // depth crosses a split. Even zero overlap must not force a blurrier
     // tile solely because the camera moved a fraction of a millimetre.
@@ -667,6 +789,249 @@ fn still_water_filters_a_magnified_shadow_without_screen_aa() -> Result<()> {
     r.ctx.check_validation()?;
     Ok(())
 }
+// No camera-visible mesh writes depth here. A secondary-only red panel
+// must still reflect on the water and block sunlight on the opposite side.
+#[test]
+fn ocean_receives_independent_ray_shadows_and_reflections_on_sky_pixels() -> Result<()> {
+    use pbr::trace;
+    let mut r = Rig::new()?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[],
+        instances: &[],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let mesh = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
+    let mat = Material {
+        emissive: [1., 0., 0.],
+        emissive_strength: 8.,
+        ..Default::default()
+    };
+    let m =
+        Mat4::from_translation(Vec3::new(0., 1., -5.)) * Mat4::from_scale(Vec3::new(3., 0.9, 1.));
+    let world = trace::Scene::new(vec![trace::Instance::new(&mesh, m, &mat).unwrap()]);
+    let mut render = |shadows, reflections| -> Result<Vec<u32>> {
+        r.renderer.set_ray_effects(
+            &world,
+            trace::RayEffects {
+                shadows,
+                reflections,
+                ..Default::default()
+            },
+        )?;
+        let view = View {
+            light: Vec3::new(0., 1., -2.).normalize(),
+            camera: Mat4::from_translation(Vec3::NEG_Y),
+            ..Default::default()
+        };
+        let mut light = Lighting::new(&r.sky);
+        light.environment_scale = 0.;
+        let rig = pbr::Illumination {
+            ocean: pbr::Ocean {
+                enabled: true,
+                wind_speed: 0.,
+                ..Default::default()
+            },
+            ..light.into()
+        };
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let plain = render(false, false)?;
+    let spec = render(false, true)?;
+    let shade = render(true, false)?;
+    let lower = (SIZE * SIZE / 2) as usize;
+    assert_eq!(spec[..lower], plain[..lower]);
+    assert!(
+        spec[lower..]
+            .iter()
+            .zip(&plain[lower..])
+            .filter(|(a, b)| (**a & 255) > (**b & 255) + 10)
+            .count()
+            > 10
+    );
+    assert!(
+        shade[lower..]
+            .iter()
+            .zip(&plain[lower..])
+            .filter(|(a, b)| ((**a >> 8) & 255) + 3 < ((**b >> 8) & 255))
+            .count()
+            > 10
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn wake_foam_tracks_stern_speed_and_rejects_invalid_sources() -> Result<()> {
+    let mut r = Rig::new()?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[],
+        instances: &[],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut render = |speed| -> Result<Vec<u32>> {
+        let mut ocean = pbr::Ocean {
+            enabled: true,
+            wind_speed: 0.,
+            ..Default::default()
+        };
+        ocean.wakes[0] = pbr::Wake {
+            stern: [0., -10.],
+            velocity: [0., speed],
+        };
+        let view = View {
+            camera: Mat4::from_translation(Vec3::NEG_Y * 2.),
+            ..Default::default()
+        };
+        scene
+            .render(
+                &mut r.renderer,
+                &r.target,
+                [SIZE; 2],
+                view,
+                pbr::Illumination {
+                    ocean,
+                    ..Lighting::new(&r.sky).into()
+                },
+            )?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let still = render(0.)?;
+    let moving = render(-8.)?;
+    assert!(moving.iter().zip(&still).filter(|(a, b)| a != b).count() > 10);
+    assert_eq!(still, render(0.)?);
+    assert!(render(f32::NAN).is_err());
+    Ok(())
+}
+
+// A submerged camera has a water segment even on a sky miss. Deep views
+// lose the bright sky and approach the scattered body colour.
+#[test]
+fn submerged_camera_attenuates_air_and_sees_the_surface() -> Result<()> {
+    let mut r = Rig::new()?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[],
+        instances: &[],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    // Use constant radiance so sky elevation and the solar disc cannot
+    // mask a regression in the water's optical depth.
+    let (sky, upload) = pbr::EnvironmentMap::integrate([1, 1], &[[1.; 3]])?.upload(&r.ctx)?;
+    upload.wait()?;
+    let mut render = |depth: f32| -> Result<Vec<u32>> {
+        let rig = pbr::Illumination {
+            environment: Some(&sky),
+            ocean: pbr::Ocean {
+                enabled: true,
+                wind_speed: 0.,
+                ..Default::default()
+            },
+            ..Lighting::new(&r.sky).into()
+        };
+        let view = View {
+            light: Vec3::new(1., 1., 0.).normalize(),
+            camera: Mat4::from_rotation_x(-1.2) * Mat4::from_translation(Vec3::Y * depth),
+            ..Default::default()
+        };
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let near = render(0.12)?;
+    let far = render(80.)?;
+    let energy = |p: &[u32]| {
+        p.iter()
+            .map(|x| u64::from((x & 255) + ((x >> 8) & 255) + ((x >> 16) & 255)))
+            .sum::<u64>()
+    };
+    assert!(
+        energy(&near) > energy(&far) + u64::from(SIZE * SIZE) * 10,
+        "near {} far {}",
+        energy(&near),
+        energy(&far)
+    );
+    assert!(energy(&far) > 0);
+    assert_eq!(near, render(0.12)?);
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
+// Water occludes the plate by more than the optical search distance.
+// Its presence must not change the temporal history of open sea.
+#[test]
+fn moving_water_ignores_the_silhouette_of_hidden_geometry() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let mat = [Material::default()];
+    let items = [pbr::Instance {
+        motion_id: 5,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::new(0., -60., -160.))
+            * Mat4::from_scale(Vec3::new(110., 56., 1.)),
+        material: 0,
+    }];
+    let mut render = |covered: bool| -> Result<Vec<u32>> {
+        r.renderer = Renderer3D::new(&r.ctx);
+        r.renderer.set_anti_aliasing(AntiAliasing::Taa);
+        let scene = pbr::Scene {
+            atlas: &r.atlas,
+            materials: &mat,
+            instances: if covered { &items } else { &[] },
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            contact_radius: 0.,
+            max_transparent_layers: 1,
+        };
+        let rig = pbr::Illumination {
+            ocean: pbr::Ocean {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Lighting::new(&r.sky).into()
+        };
+        for i in 0..9 {
+            let view = View {
+                far: 500.,
+                light: Vec3::new(1., 1., 0.).normalize(),
+                camera: Mat4::from_translation(Vec3::new(i as f32 * 0.02, -3., 0.)),
+                ..Default::default()
+            };
+            scene
+                .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+                .wait()?;
+        }
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let sea = render(false)?;
+    let base = render(true)?;
+    let region = (SIZE as usize * 42)..(SIZE as usize * 60);
+    let changed = sea[region.clone()]
+        .iter()
+        .zip(&base[region])
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(changed, 0, "hidden plate changed the water history");
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn spectral_water_animates_below_the_horizon_and_seeks_back_exactly() -> Result<()> {
     let mut r = Rig::new()?;
@@ -1095,6 +1460,86 @@ fn hdr_depth_rejection_keeps_alpha_holes_and_is_order_independent() -> Result<()
     }
     Ok(())
 }
+// A horizontal view through thick fog must converge to one radiance on
+// both sides of the sea horizon. Extinction cannot create light at night.
+#[test]
+fn height_fog_connects_sky_to_water_and_tracks_incident_light() -> Result<()> {
+    let mut r = Rig::new()?;
+    let scene = pbr::Scene {
+        atlas: &r.atlas,
+        materials: &[],
+        instances: &[],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        contact_radius: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut draw = |fog, energy, height, ocean, background, fog_quality| -> Result<Vec<u32>> {
+        r.renderer.set_effects(pbr::Effects {
+            fog,
+            fog_quality,
+            ..Default::default()
+        })?;
+        let mut primary = Lighting::new(&r.sky);
+        primary.irradiance = Vec3::splat(energy);
+        let rig = pbr::Illumination {
+            atmosphere: Some(pbr::Atmosphere::default()),
+            background,
+            ocean: pbr::Ocean {
+                enabled: ocean,
+                wind_speed: 0.,
+                ..Default::default()
+            },
+            ..primary.into()
+        };
+        let view = View {
+            camera: Mat4::from_translation(Vec3::NEG_Y * height),
+            light: Vec3::new(1., 1., 0.).normalize(),
+            ..Default::default()
+        };
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let sample = |image: &[u32], y: usize| {
+        let [r, g, b, _] = image[y * SIZE as usize + 32].to_le_bytes();
+        [r, g, b]
+    };
+    let dark = draw(0.12, 0., 2., true, true, pbr::FogQuality::High)?;
+    assert!(
+        sample(&dark, 35).iter().all(|c| *c <= 1),
+        "unlit fog emitted light: {:?}",
+        sample(&dark, 35)
+    );
+    let clear = draw(0., 3., 2., true, true, pbr::FogQuality::High)?;
+    let mist = draw(0.12, 3., 2., true, true, pbr::FogQuality::High)?;
+    assert_ne!(sample(&clear, 29), sample(&mist, 29), "sky bypassed fog");
+    // Without shadow occluders the analytic result does not depend on the
+    // sample count. Changing quality cannot change visibility or horizon alpha.
+    for quality in pbr::FogQuality::ALL {
+        assert_eq!(mist, draw(0.12, 3., 2., true, true, quality)?);
+    }
+    let horizon = sample(&mist, 32);
+    assert!(horizon.iter().any(|c| *c > 10));
+    for row in 31..=34 {
+        let other = sample(&mist, row);
+        assert!(
+            horizon.iter().zip(&other).all(|(a, b)| a.abs_diff(*b) <= 5),
+            "fog seam at {row}: {horizon:?} {other:?}"
+        );
+    }
+    let above = draw(0.12, 3., 80., true, true, pbr::FogQuality::High)?;
+    assert_eq!(sample(&clear, 15), sample(&above, 15));
+    assert_eq!(
+        draw(0.12, 3., 2., false, false, pbr::FogQuality::High)?[0],
+        0,
+        "keep transparent sky"
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
     let mut r = Rig::new()?;
@@ -1972,11 +2417,32 @@ fn virtual_surface_ray_origin_matches_the_original_without_skipping_a_blocker() 
 
 #[test]
 fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
+    check_self_shadow(false, 0.55)
+}
+#[test]
+fn grazing_and_smoothed_faces_do_not_shadow_their_own_plane() -> Result<()> {
+    check_self_shadow(false, 0.37)?;
+    check_self_shadow(true, 0.55)
+}
+fn check_self_shadow(smooth: bool, z: f32) -> Result<()> {
     use pbr::trace;
     let mut r = Rig::new()?;
     const EDGE: u32 = 512;
     let target = r.ctx.create_texture(EDGE, EDGE)?;
-    let plane = r.quad()?;
+    let plane = if smooth {
+        let vertices = Rig::vertices().map(|mut v| {
+            v.normal = Vec3::new(-0.45, 0., 1.).normalize().to_array();
+            v
+        });
+        Mesh::with_attributes(
+            &r.ctx,
+            &vertices,
+            &[0, 1, 2, 0, 2, 3],
+            &[Attributes::default(); 4],
+        )?
+    } else {
+        r.quad()?
+    };
     let mirror = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
     // Reconstructing a world position by inverting the quantized depth
     // loses precision on translated, oblique surfaces with small near planes.
@@ -2000,10 +2466,10 @@ fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
         max_transparent_layers: 8,
     };
     let traced = trace::Scene::new(vec![
-        trace::Instance::new(&mirror, model, &material).unwrap(),
+        trace::Instance::new(&mirror, model, &material).ok_or("invalid mirror transform")?,
     ]);
     for near in [0.1, 0.001, 0.0005, 0.0001] {
-        let mut draw = |shadows, cascades: bool| -> Result<_> {
+        let mut draw = |shadows, cascades: bool, smrt_rays| -> Result<_> {
             r.renderer.set_ray_effects(
                 &traced,
                 trace::RayEffects {
@@ -2022,6 +2488,7 @@ fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
             rig.cascades = cascades;
             rig.quality.resolution = 2048;
             rig.quality.contact_length = 0.25;
+            rig.quality.smrt_rays = smrt_rays;
             let frame = scene.render(
                 &mut r.renderer,
                 &target,
@@ -2030,7 +2497,7 @@ fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
                     near,
                     camera: Mat4::from_rotation_x(0.16)
                         * Mat4::from_translation(Vec3::new(-3., -3.5, -27.)),
-                    light: Vec3::new(-0.78, 0.32, 0.55).normalize(),
+                    light: Vec3::new(-0.78, 0.32, z).normalize(),
                     ..Default::default()
                 },
                 rig,
@@ -2040,19 +2507,22 @@ fn a_lit_plane_cannot_cast_shadows_on_itself() -> Result<()> {
             }
             Ok(target.readback()?.readback()?.pixels)
         };
-        let baseline = draw(false, false)?;
-        assert!(baseline[((EDGE + 1) * EDGE / 2) as usize].to_le_bytes()[0] > 32);
-        for rays in [true, false] {
-            let lit = draw(rays, !rays)?;
+        let baseline = draw(false, false, 0)?;
+        assert!(baseline[((EDGE + 1) * EDGE / 2) as usize].to_le_bytes()[0] > 12);
+        for (rays, samples) in [(false, 0), (false, 4), (true, 0)] {
+            if rays && (smooth || z < 0.55) {
+                continue;
+            }
+            let lit = draw(rays, !rays, samples)?;
             let loss = lit
                 .iter()
                 .zip(&baseline)
                 .map(|(a, b)| b.to_le_bytes()[0].saturating_sub(a.to_le_bytes()[0]))
                 .max()
-                .unwrap();
+                .ok_or("empty shadow capture")?;
             assert!(
                 loss <= 1,
-                "shadow darkened an isolated plane by {loss} at near = {near} rays = {rays}"
+                "shadow darkened an isolated plane by {loss} at near = {near} rays = {rays}, smrt={samples}, z={z} smooth={smooth}"
             );
         }
     }

@@ -390,23 +390,28 @@ fn lost_receipts_after_an_occluded_view_do_not_strand_visible_pages() -> Result<
     let (v, i) = grid(96);
     let mesh = Mesh::virtualized(&ctx, &v, &i, &vec![Attributes::default(); v.len()])?;
     let tree = mesh.pages.as_ref().unwrap();
-    let mut hidden = false;
-    for frame in 1..=100 {
+    // Parent pages decode asynchronously. Start the occluded interval
+    // when a leaf actually asks for feedback, regardless of worker latency.
+    let mut first_receipt = None;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for frame in 1.. {
         let mut stats = SceneStats::default();
         let pages = tree.request(&ctx, Mat4::IDENTITY, [512; 2], 1e-8, frame, &mut stats)?;
-        // First acknowledge invisible pages. Then simulate a host dropping all
-        // subsequent receipts. An old negative must not disable the timeout.
-        if frame <= 10 {
-            for page in pages {
-                for (probe, tick) in page.spans.into_iter().filter_map(|s| s.probe) {
+        for page in pages {
+            for (probe, tick) in page.spans.into_iter().filter_map(|s| s.probe) {
+                if frame < *first_receipt.get_or_insert(frame) + 3 {
                     probe.accept(tick, false);
-                    hidden = true;
                 }
             }
         }
         if stats.page_fallbacks == 0 {
-            assert!(hidden && frame > 10);
+            let first = first_receipt.expect("no leaf feedback was requested");
+            // Three occluded frames, then three ticks without any receipt.
+            assert!(frame >= first + 6, "leaf loaded before feedback timeout");
             return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }

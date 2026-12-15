@@ -6,7 +6,7 @@
 #define RAY_INDEX device const float4*
 #endif
 using namespace metal;
-struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;};
+struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;float4 sea;};
 #define IMAGE texture2d<float,access::read>
 #define OUT texture2d<float,access::write>
 #define DATA(b,i) b[i]
@@ -25,6 +25,10 @@ kernel void secondary(constant FrameRays& cfg [[buffer(0)]],device const float4*
     OUT view_depth [[texture(8)]],
     OUT penumbra [[texture(9)]],
     OUT diffuse_light [[texture(10)]],
-    OUT specular_light [[texture(11)]],uint2 id [[thread_position_in_grid]]){
+    OUT specular_light [[texture(11)]],
+#ifdef TRACED_WATER
+    IMAGE waves [[texture(12)]],
+#endif
+    uint2 id [[thread_position_in_grid]]){
     /* TRACE */
 }

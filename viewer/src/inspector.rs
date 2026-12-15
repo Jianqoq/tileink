@@ -162,6 +162,33 @@ impl Panel {
                 field("Focus depth", [0.01, 20.], |e| &mut e.focus)?;
                 field("Motion blur", [0., 1.], |e| &mut e.shutter)?;
                 field("Fog density", [0., 1.], |e| &mut e.fog)?;
+                self.group("Fog quality")?;
+                self.action_row(move |p, row| {
+                    use tileink::scene3d::pbr::FogQuality;
+                    for (quality, label) in FogQuality::ALL
+                        .into_iter()
+                        .zip(["Low", "Medium", "High", "Ultra"])
+                    {
+                        p.named_button(
+                            row,
+                            format!("Fog quality {label}"),
+                            label.into(),
+                            effects.fog_quality == quality,
+                            move |p| {
+                                p.edit(|s| {
+                                    let e = if game {
+                                        &mut s.game_view.effects
+                                    } else {
+                                        &mut s.settings.effects
+                                    };
+                                    e.fog_quality = quality;
+                                });
+                                p.inspect()
+                            },
+                        )?;
+                    }
+                    Ok(())
+                })?;
                 self.section("Geometry")?;
                 self.slider("LOD error (px)", cfg.lod, [0., 20.], |s, v| {
                     s.settings.lod = v

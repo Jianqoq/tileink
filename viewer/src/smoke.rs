@@ -288,8 +288,9 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.find_by_id("Step").await?.click().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("project-game"))?;
-        if std::env::args_os().any(|a| a == "--wind-test") {
-            session::valley(&ui, &frame).await?;
+        let islands = std::env::args_os().any(|a| a == "--island-test");
+        if islands || std::env::args_os().any(|a| a == "--wind-test") {
+            session::journey(&ui, &frame, islands).await?;
         }
         if std::env::args_os().any(|a| a == "--menu-test") {
             session::menu(&ui, &frame).await?;
@@ -556,8 +557,18 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.wait_for_id("GTAO radius").visible().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("fx-off"))?;
+        // A loaded project can already have effects enabled on both views.
+        let game_bloom = async || -> Result<_> {
+            ui.find_by_id("Game effects").await?.click().await?;
+            ui.wait_until_idle(delay).await?;
+            Ok(ui.find_by_id("Bloom readout").await?.snapshot().await?.name)
+        };
+        let original = game_bloom().await?;
+        ensure!(original.is_some(), "No Game bloom value");
+        ui.find_by_id("Scene effects").await?.click().await?;
+        ui.wait_until_idle(delay).await?;
         for (name, fraction) in [
-            ("GTAO radius", 0.17),
+            ("GTAO radius", 0.38),
             ("SSR", 0.90),
             ("Bloom", 0.21),
             ("Defocus (px)", 0.23),
@@ -579,22 +590,22 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
                 "Clicking the middle of {name} did not change the value {before:?} at {rect:?}"
             );
         }
+        for label in ["Low", "Ultra"] {
+            ui.find_by_id(&format!("Fog quality {label}"))
+                .await?
+                .click()
+                .await?;
+            ui.wait_until_idle(delay).await?;
+            ui.screenshot_full()
+                .await?
+                .save(frame(&format!("fog-{label}")))?;
+        }
         ui.screenshot_full().await?.save(frame("fx-lit"))?;
         ui.drag(c, (c.0 + 89., c.1 - 42.), 8).await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("fx-orbit"))?;
-        ui.find_by_id("Game effects").await?.click().await?;
-        ui.wait_until_idle(delay).await?;
-        ensure!(
-            ui.find_by_id("Bloom readout")
-                .await?
-                .snapshot()
-                .await?
-                .name
-                .as_deref()
-                == Some("0.00"),
-            "Scene bloom reached Game"
-        );
+        ensure!(game_bloom().await? == original, "Scene bloom reached Game");
+        ui.screenshot_full().await?.save(frame("fog-game"))?;
         ui.find_by_id("Split view").await?.click().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("fx-split"))?;

@@ -325,3 +325,107 @@ fn lambert_under_uniform_sky_conserves_energy_across_samples() -> Result<(), Nat
     assert!(miss.iter().all(|p| *p == [0.5, 1., 3., 1.]));
     ctx.check_validation()
 }
+
+#[test]
+fn gpu_pose_opens_collapsed_faces_and_owns_prior_vertices() -> Result<(), NativeError> {
+    use crate::scene3d::deform::{Deformer, MorphDelta, Pose};
+    let ctx = crate::native::scene3d::lifetime_tests::context()?;
+    let mut v = [[-1., -1., 0.], [1., -1., 0.], [0., -1., 0.]].map(|position| Vertex {
+        position,
+        normal: [0., 0., 1.],
+        uv: [0.; 2],
+    });
+    let idx = [0, 1, 2].repeat(9);
+    let source = PoseSource::new(&v, &idx)?;
+    assert!(PoseSource::new(&v, &[]).is_err());
+    let mut delta = [MorphDelta::default(); 3];
+    delta[2].position = [0., 2., 0.];
+    let (d, upload) = Deformer::upload(
+        &ctx,
+        &v,
+        &[super::super::Attributes::default(); 3],
+        &[],
+        &delta,
+    )?;
+    let stream = d.stream()?;
+    assert!(source.capture(&stream).is_err());
+    let pose = |w| Pose {
+        weights: vec![w],
+        ..Default::default()
+    };
+    let pending = d.evaluate(&pose(1.), &stream)?;
+    let (open, a) = source.capture(&stream)?;
+    let pending2 = d.evaluate(&pose(0.), &stream)?;
+    let (closed, b) = source.capture(&stream)?;
+    for work in [upload, pending, a, pending2, b] {
+        work.wait()?;
+    }
+    let mat = Material {
+        emissive: [3., 0., 0.],
+        ..Default::default()
+    };
+    v[2].position[1] = 1.;
+    let mesh = Mesh::build(&v, &idx)?;
+    let render = |item, traversal| {
+        Scene::new(vec![item]).path_trace(
+            &ctx,
+            &[],
+            PathOptions {
+                size: [11, 9],
+                samples: 4,
+                bounces: 1,
+                traversal,
+                ..Default::default()
+            },
+        )
+    };
+    let expected = render(
+        Instance::new(&mesh, Mat4::IDENTITY, &mat).unwrap(),
+        Traversal::Compute,
+    )?;
+    for t in [Traversal::Compute, Traversal::Auto] {
+        let actual = render(open.instance(Mat4::IDENTITY, &mat).unwrap(), t)?;
+        let zero = render(closed.instance(Mat4::IDENTITY, &mat).unwrap(), t)?;
+        assert_ne!(actual, zero);
+        for (x, y) in actual.into_iter().zip(&expected) {
+            assert!(Vec4::from(x).abs_diff_eq(Vec4::from(*y), 0.001));
+        }
+    }
+    // Path tracing builds an independent acceleration structure per call.
+    // Also exercise queued pose updates through the persistent hybrid pool.
+    if ctx.supports_ray_queries() {
+        let mut renderer = crate::scene3d::Renderer3D::new(&ctx);
+        let mut pending = Vec::new();
+        let depth = ctx.create_texture(32, 32)?;
+        depth.upload_rgba8(vec![0; 4096])?.wait()?;
+        for pose in [&open, &closed, &open] {
+            let scene = Scene::new(vec![pose.instance(Mat4::IDENTITY, &mat).unwrap()]);
+            renderer.set_ray_effects(
+                &scene,
+                RayEffects {
+                    shadows: true,
+                    traversal: Traversal::Hardware,
+                    ..Default::default()
+                },
+            )?;
+            let trace = renderer.rays.as_mut().unwrap();
+            trace.configure(&ctx, crate::scene3d::resolution::Plan::native([32; 2]))?;
+            let normal = trace.prepare(&ctx, true)?.unwrap();
+            normal
+                .upload_rgba8([128, 128, 255, 255].repeat(1024))?
+                .wait()?;
+            let (_, ticket) = trace.trace(
+                &ctx,
+                &mut [[0.; 4]; 102],
+                (&depth, &normal, None),
+                Default::default(),
+                0.,
+            )?;
+            pending.push(ticket);
+        }
+        for work in pending {
+            work.wait()?;
+        }
+    }
+    ctx.check_validation()
+}

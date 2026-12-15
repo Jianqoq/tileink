@@ -35,12 +35,7 @@ impl Resources {
         // Empty / persistent-texture-only batches must not evict the previous
         // frame's upload cache: their next real draw can reuse it unchanged.
         let mut uploads = usize::from(!uniforms.bytes.is_empty())
-            + usize::from(
-                batch
-                    .graphics
-                    .as_ref()
-                    .is_some_and(|p| p.indirect.is_none() && !p.draws.is_empty()),
-            );
+            + usize::from(batch.graphics.as_ref().is_some_and(|p| p.needs_upload()));
         let mut stores = 0;
         for (input, offset) in batch.resources().iter().zip(&uniforms.offsets) {
             if offset.is_none() {
@@ -79,8 +74,7 @@ impl Resources {
                 uniform_offsets: uniforms.offsets,
             };
             if let Some(pass) = &batch.graphics
-                && pass.indirect.is_none()
-                && !pass.draws.is_empty()
+                && pass.needs_upload()
             {
                 let data = pass.instances()?;
                 let bytes = bytemuck::cast_slice(&data);

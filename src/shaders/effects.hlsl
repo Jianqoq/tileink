@@ -20,6 +20,7 @@ IMAGE shadow_map : register(t11);
 IMAGE waves_map : register(t12);
 IMAGE mirror_map : register(t13);
 IMAGE cloud_map : register(t14);
+IMAGE ray_map : register(t15);
 #ifdef __spirv__
 [[vk::image_format("rgba16f")]]
 #endif
@@ -82,7 +83,7 @@ void restore_coverage(uint2 p:SV_DispatchThreadID){
 [numthreads(8,8,1)]
 void illuminate(uint2 p:SV_DispatchThreadID){
     if(any(p>=uint2(params.extent.xy)))return;
-    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map);
+    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map,ray_map);
 }
 [numthreads(8,8,1)]
 void bright_rows(uint2 p:SV_DispatchThreadID){

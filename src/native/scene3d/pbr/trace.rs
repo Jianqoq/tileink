@@ -163,8 +163,15 @@ impl Triangle {
     }
 }
 mod shading;
-pub struct Mesh(Tree<Triangle>, u64, Option<shading::Shading>, u64);
+pub struct Mesh(
+    std::sync::Arc<Tree<Triangle>>,
+    u64,
+    Option<shading::Shading>,
+    u64,
+);
+mod pose;
 mod refit;
+pub use pose::{GpuPose, PoseSource};
 fn next_mesh_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -173,7 +180,7 @@ impl Mesh {
     /// # Errors
     /// Rejects incomplete faces, invalid indices or non-finite geometry.
     pub fn build(vertices: &[Vertex], indices: &[u32]) -> Result<Self, NativeError> {
-        Self::build_inner(vertices, indices, None)
+        Self::build_inner(vertices, indices, None, false)
     }
     /// Retain smooth normals and the first UV set for textured camera paths.
     /// # Errors
@@ -183,6 +190,7 @@ impl Mesh {
             vertices,
             indices,
             Some(shading::Shading::build(vertices, indices, None)?),
+            false,
         )
     }
     /// Preserve all four UV sets, active vertex colour and authored tangents.
@@ -201,12 +209,14 @@ impl Mesh {
                 indices,
                 Some(attributes),
             )?),
+            false,
         )
     }
     fn build_inner(
         vertices: &[Vertex],
         indices: &[u32],
         attrs: Option<shading::Shading>,
+        dynamic: bool,
     ) -> Result<Self, NativeError> {
         let (faces, rest) = indices.as_chunks::<3>();
         if !rest.is_empty() {
@@ -225,7 +235,7 @@ impl Mesh {
             if !p.is_finite() || !u.is_finite() || !v.is_finite() {
                 return Err(invalid("nonfinite ray geometry"));
             }
-            if u.cross(v).length_squared() > 0. {
+            if dynamic || u.cross(v).length_squared() > 0. {
                 tris.push(Triangle {
                     face: face as u32,
                     p,
@@ -235,11 +245,17 @@ impl Mesh {
             }
         }
         let id = next_mesh_id();
-        Ok(Self(Tree::new(tris, Triangle::bounds), id, attrs, id))
+        Ok(Self(
+            Tree::new(tris, Triangle::bounds).into(),
+            id,
+            attrs,
+            id,
+        ))
     }
 }
 pub struct Instance<'a> {
     mesh: &'a Mesh,
+    pose: Option<&'a GpuPose>,
     inverse: Mat4,
     bounds: Bounds,
     material: &'a Material,
@@ -249,7 +265,7 @@ impl<'a> Instance<'a> {
     /// transmissive surfaces require a different hit shader.
     #[must_use]
     pub fn new(mesh: &'a Mesh, world: Mat4, mat: &'a Material) -> Option<Self> {
-        if !mat.ray_visible || mat.transmission > 0. {
+        if !mat.opaque_rays() {
             return None;
         }
         Self::optical(mesh, world, mat)
@@ -265,6 +281,7 @@ impl<'a> Instance<'a> {
         let inverse = world.inverse();
         (inverse.is_finite() && bounds.0.is_finite() && bounds.1.is_finite()).then_some(Self {
             mesh,
+            pose: None,
             inverse,
             bounds,
             material: mat,

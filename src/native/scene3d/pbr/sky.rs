@@ -411,3 +411,39 @@ fn oblique_cloud_rays_do_not_alias_into_horizontal_bands() -> Result<(), NativeE
     assert!(average < 0.006, "vertical curvature {average}");
     ctx.check_validation()
 }
+
+#[test]
+fn cloudy_twilight_without_solar_power_cannot_create_energy() -> Result<(), NativeError> {
+    use crate::native::runtime::compute::ComputeBatch;
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let mut c = Cache::new(&ctx)?;
+    let image = c.window(&ctx, true)?.unwrap();
+    let key = Key {
+        clouds: CloudLayer {
+            coverage: 1.,
+            ..Default::default()
+        },
+        toward: Vec3::new(1., 0.01, 0.).normalize(),
+        intensity: Vec3::ZERO,
+        atmosphere: Atmosphere::default(),
+    };
+    c.update(
+        &ctx,
+        key,
+        Some(Window::new(super::View::default(), [640, 480])),
+        false,
+    )?
+    .unwrap()
+    .wait()?;
+    let mut batch = ComputeBatch::new();
+    let r = batch
+        .import_texture(&image)
+        .map_err(NativeError::Recording)?;
+    batch.readback(r).map_err(NativeError::Recording)?;
+    let result = ctx.submit_compute(&batch)?.readback()?;
+    assert!(result[0].chunks_exact(16).all(|px| {
+        let rgb = bytemuck::pod_read_unaligned::<[f32; 4]>(px);
+        rgb[..3] == [0.; 3]
+    }));
+    ctx.check_validation()
+}

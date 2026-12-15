@@ -57,6 +57,7 @@ pub fn stl(name: String, bytes: &[u8]) -> Result<Model> {
         name,
         primitives: vec![super::Primitive {
             bind: None,
+            lods: Vec::new(),
             attributes: vec![super::Attributes::default(); vertices.len()],
             variants: vec![],
             colors: vec![],

@@ -58,6 +58,8 @@ impl Components {
             .expect("animation schema");
         c.register::<super::partition::WorldCell>()
             .expect("world cell schema");
+        c.register::<super::partition::CellLod>()
+            .expect("distant cell schema");
         c.register::<Annotation>().expect("annotation schema");
         c.register::<crate::game::Spin>().expect("motion schema");
         c.register::<bevy_tileink::native::Lens>()
@@ -152,6 +154,12 @@ impl Components {
                         (1.0..179.).contains(&l.fov_degrees) && l.near > 0. && l.far > l.near,
                         "invalid camera lens"
                     );
+                }
+                if let Some(lod) = concrete
+                    .as_any()
+                    .downcast_ref::<super::partition::CellLod>()
+                {
+                    ensure!(lod.valid(), "invalid distant cell range or texture limit");
                 }
                 if let Some(cell) = concrete
                     .as_any()

@@ -1,4 +1,4 @@
-struct Grid{float4 lo;float4 hi;float4 info;};
+struct Grid{float4 lo;float4 hi;float4 info;float4 gain;};
 ConstantBuffer<Grid> cfg:register(b0);
 ByteAddressBuffer objects:register(t1);
 ByteAddressBuffer nodes:register(t2);
@@ -13,6 +13,9 @@ Texture2D<float4> incident:register(t6);
 #define BITS(x) asuint(x)
 #define FETCH(m,x,y) m.Load(int3(x,y,0))
 #define STORE(p,c) results[p]=c
+RWByteAddressBuffer direct_hits:register(u7);
+#define SAVE_DIRECT(i,v) direct_hits.Store4((i)*16u,asuint(v))
+#define LOAD_DIRECT(i) asfloat(direct_hits.Load4((i)*16u))
 #define SCENE_ARGS
 #define SCENE_PASS
 #define GRID_ARGS

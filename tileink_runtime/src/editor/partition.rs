@@ -2,6 +2,9 @@
 //! Decoding runs on workers. Only the owner thread commits entities and the
 //! matching segment directory, so extraction cannot observe stale mesh indices.
 mod budget;
+mod detail;
+pub use detail::CellLod;
+use detail::Request;
 mod resident;
 use super::{Components, PreparedLayer, Studio};
 use crate::{asset::SharedModel, camera::Orbit};
@@ -61,9 +64,34 @@ pub enum CellState {
 }
 #[derive(Component)]
 pub struct CellMember(pub Entity);
+use resident::Layer;
+use std::sync::Arc;
 struct Job {
-    path: PathBuf,
-    task: JoinHandle<anyhow::Result<PreparedLayer>>,
+    request: Request,
+    task: Task,
+}
+enum Task {
+    Decode(JoinHandle<anyhow::Result<PreparedLayer>>),
+    Shared(Arc<Layer>),
+}
+impl Task {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Decode(h) => h.is_finished(),
+            Self::Shared(_) => true,
+        }
+    }
+    fn finish(self) -> anyhow::Result<Arc<Layer>> {
+        match self {
+            Self::Shared(layer) => Ok(layer),
+            Self::Decode(h) => {
+                let data = h
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("cell worker stopped"))??;
+                Layer::decode(data).map(Arc::new)
+            }
+        }
+    }
 }
 #[derive(Resource)]
 struct Grid {
@@ -71,10 +99,10 @@ struct Grid {
     catalog: Components,
     fallback: Vec3,
     base: Handle<SharedModel>,
-    costs: BTreeMap<Entity, (PathBuf, u64)>,
+    costs: BTreeMap<Entity, (Request, u64)>,
     live: BTreeMap<Entity, Resident>,
     jobs: BTreeMap<Entity, Job>,
-    failed: BTreeMap<Entity, PathBuf>,
+    failed: BTreeMap<Entity, Request>,
 }
 pub(crate) fn install(app: &mut bevy_app::App, s: &Studio, base: Handle<SharedModel>) {
     let root = s
@@ -157,15 +185,23 @@ fn tick(w: &mut World) {
         }
         let origin = center(w, grid.fallback);
         let mut wanted = BTreeMap::new();
-        for (id, cell, transform) in w.query::<(Entity, &WorldCell, &GlobalTransform)>().iter(w) {
-            if !cell.scene.is_empty()
-                && cell.valid()
-                && cell.near(
-                    origin - transform.translation(),
-                    grid.live.contains_key(&id) || grid.jobs.contains_key(&id),
-                )
-            {
-                wanted.insert(id, grid.root.join(&cell.scene));
+        for (id, cell, transform, lod) in w
+            .query::<(Entity, &WorldCell, &GlobalTransform, Option<&CellLod>)>()
+            .iter(w)
+        {
+            let current = grid
+                .live
+                .get(&id)
+                .map(|r| &r.request)
+                .or_else(|| grid.jobs.get(&id).map(|j| &j.request));
+            if let Some(request) = Request::select(
+                &grid.root,
+                cell,
+                lod,
+                origin - transform.translation(),
+                current,
+            ) {
+                wanted.insert(id, request);
             }
         }
         grid.costs.retain(|id, (path, _)| {
@@ -177,6 +213,21 @@ fn tick(w: &mut World) {
             }
             false
         });
+        // A quick reversal can reselect the live tier while an obsolete
+        // worker is still running. Restore its charge and report the next
+        // requested transition as pending, even when the job already exists.
+        for (&id, request) in &wanted {
+            if let Some(resident) = grid.live.get(&id) {
+                if resident.request == *request {
+                    let bytes = resident.bytes;
+                    grid.costs
+                        .entry(id)
+                        .or_insert_with(|| (request.clone(), bytes));
+                } else if grid.jobs.contains_key(&id) {
+                    w.entity_mut(id).insert(CellState::Loading);
+                }
+            }
+        }
         let mut priority: Vec<_> = wanted.keys().copied().collect();
         priority.sort_by_key(|&id| {
             let distance = w
@@ -188,12 +239,12 @@ fn tick(w: &mut World) {
     });
 }
 impl Grid {
-    fn fail(&mut self, w: &mut World, id: Entity, path: PathBuf, error: String) {
+    fn fail(&mut self, w: &mut World, id: Entity, path: Request, error: String) {
         self.costs.remove(&id);
         self.failed.insert(id, path);
         w.entity_mut(id).insert(CellState::Failed(error));
     }
-    fn poll(&mut self, w: &mut World, wanted: &BTreeMap<Entity, PathBuf>, priority: &[Entity]) {
+    fn poll(&mut self, w: &mut World, wanted: &BTreeMap<Entity, Request>, priority: &[Entity]) {
         let limit = w.resource::<StreamBudget>().limit_bytes;
         let mut left = limit;
         let mut blocked = std::collections::BTreeSet::new();
@@ -208,8 +259,25 @@ impl Grid {
         }
         let mut changed = false;
         self.live.retain(|id, r| {
-            if !blocked.contains(id) && wanted.get(id) == Some(&r.path) {
-                return true;
+            // Keep the old drawable tier until the replacement is decoded.
+            // A failed upgrade may retain a cheaper proxy within budget.
+            if let Some(request) = wanted.get(id) {
+                if !blocked.contains(id) && r.request == *request {
+                    if w.get::<CellState>(*id) != Some(&CellState::Resident) {
+                        w.entity_mut(*id).insert(CellState::Resident);
+                    }
+                    return true;
+                }
+                let reserved = if blocked.contains(id) {
+                    0
+                } else {
+                    self.costs.get(id).map_or(0, |entry| entry.1)
+                };
+                let extra = r.bytes.saturating_sub(reserved);
+                if request.anchor == r.request.anchor && r.request != *request && extra <= left {
+                    left -= extra;
+                    return true;
+                }
             }
             changed = true;
             r.release(w);
@@ -220,7 +288,11 @@ impl Grid {
                 return true;
             }
             if let Ok(mut e) = w.get_entity_mut(*id) {
-                e.remove::<CellState>();
+                if self.live.contains_key(id) {
+                    e.insert(CellState::Resident);
+                } else {
+                    e.remove::<CellState>();
+                }
             }
             false
         });
@@ -237,43 +309,70 @@ impl Grid {
         let mut finished: Vec<_> = self
             .jobs
             .iter()
-            .filter_map(|(&id, j)| j.task.is_finished().then_some(id))
+            .filter_map(|(&id, j)| j.task.ready().then_some(id))
             .collect();
         finished.sort_by_key(|id| priority.iter().position(|p| p == id));
         for id in finished {
             let job = self.jobs.remove(&id).unwrap();
-            if wanted.get(&id) != Some(&job.path) {
+            if wanted.get(&id) != Some(&job.request) {
                 if let Ok(mut e) = w.get_entity_mut(id) {
-                    e.remove::<CellState>();
+                    if self.live.contains_key(&id) {
+                        e.insert(CellState::Resident);
+                    } else {
+                        e.remove::<CellState>();
+                    }
                 }
                 continue;
             }
-            let result = job
-                .task
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("cell worker stopped")));
+            let result = job.task.finish();
             let data = match result {
                 Ok(data) => data,
                 Err(e) => {
-                    self.fail(w, id, job.path, e.to_string());
+                    self.fail(w, id, job.request, e.to_string());
                     continue;
                 }
             };
-            let bytes = budget::estimate(&data.loaded.model);
-            self.costs.insert(id, (job.path.clone(), bytes));
-            if bytes > limit.saturating_sub(used) || blocked.contains(&id) {
+            let bytes = budget::estimate(&data.model);
+            self.costs.insert(id, (job.request.clone(), bytes));
+            let old_bytes = self.live.get(&id).map_or(0, |r| r.bytes);
+            if bytes > limit.saturating_sub(used - old_bytes) || blocked.contains(&id) {
                 w.entity_mut(id).insert(CellState::WaitingForBudget);
                 continue;
             }
-            let result =
-                Resident::prepare(w, id, job.path.clone(), data, &base, self.live.values());
+            if let Some(old) = self.live.get_mut(&id)
+                && old.request.texture_change(&job.request)
+            {
+                // Keep gameplay entities and animation time alive across a
+                // texture-only change. The authored mesh remains the same.
+                if let Err(e) = old.replace_textures(job.request.clone(), data) {
+                    self.fail(w, id, job.request, e.to_string());
+                    continue;
+                }
+                used = used - old_bytes + old.bytes;
+                changed = true;
+                w.entity_mut(id).insert(CellState::Resident);
+                continue;
+            }
+            let result = Resident::prepare(
+                w,
+                id,
+                job.request.clone(),
+                data,
+                &base,
+                self.live
+                    .iter()
+                    .filter_map(|(other, r)| (*other != id).then_some(r)),
+            );
             match result {
                 Ok(r) => {
-                    used += r.bytes;
-                    self.live.insert(id, r);
+                    used = used - old_bytes + r.bytes;
+                    if let Some(old) = self.live.insert(id, r) {
+                        old.release(w);
+                        w.entity_mut(id).insert(CellState::Resident);
+                    }
                     changed = true;
                 }
-                Err(e) => self.fail(w, id, job.path, e.to_string()),
+                Err(e) => self.fail(w, id, job.request, e.to_string()),
             }
         }
         for &id in priority {
@@ -282,18 +381,26 @@ impl Grid {
                 break;
             }
             if blocked.contains(&id)
-                || self.live.contains_key(&id)
+                || self.live.get(&id).is_some_and(|r| r.request == *path)
                 || self.jobs.contains_key(&id)
                 || self.failed.contains_key(&id)
             {
                 continue;
             }
-            match PreparedLayer::start(path.clone(), self.catalog.clone()) {
+            if self.jobs.values().any(|j| path.shares_proxy(&j.request)) {
+                continue;
+            }
+            let task = if let Some(r) = self.live.values().find(|r| path.shares_proxy(&r.request)) {
+                Ok(Task::Shared(Arc::clone(&r.layer)))
+            } else {
+                path.start(self.catalog.clone()).map(Task::Decode)
+            };
+            match task {
                 Ok(task) => {
                     self.jobs.insert(
                         id,
                         Job {
-                            path: path.clone(),
+                            request: path.clone(),
                             task,
                         },
                     );
@@ -307,11 +414,18 @@ impl Grid {
         }
     }
     fn publish(&self, w: &mut World) {
-        for (slot, r) in self.live.values().enumerate() {
-            r.select(w, slot);
+        let mut slots = std::collections::HashMap::new();
+        let mut segments = vec![];
+        for r in self.live.values() {
+            let slot = slots.entry(Arc::as_ptr(&r.layer)).or_insert_with(|| {
+                segments.push(r.layer.model.clone());
+                segments.len() - 1
+            });
+            r.select(w, *slot);
         }
-        w.resource_mut::<RenderFrame>().segments =
-            self.live.values().map(|r| r.model.clone()).collect();
+        w.resource_mut::<RenderFrame>().segments = segments.into();
+        // Admission conservatively reserves an independent tier for each
+        // placement, so evicting its neighbor never changes its charge.
         w.resource_mut::<StreamBudget>().used = self.live.values().map(|r| r.bytes).sum();
     }
 }

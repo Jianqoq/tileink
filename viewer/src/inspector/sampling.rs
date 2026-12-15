@@ -109,7 +109,7 @@ impl Panel {
                 for row in [
                     &[Filter::Off, Filter::Fxaa, Filter::Smaa, Filter::Taa][..],
                     &[Filter::Msaa2, Filter::Msaa4, Filter::Msaa8],
-                    &[Filter::Ssaa2, Filter::Ssaa4],
+                    &[Filter::Ssaa2, Filter::Ssaa4, Filter::Tsr, Filter::Tsr2],
                     &[Filter::Hybrid, Filter::TaaSsaa2],
                 ] {
                     self.action_row(move |p, line| {

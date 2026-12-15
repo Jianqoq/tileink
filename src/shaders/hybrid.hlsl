@@ -1,4 +1,4 @@
-struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;};
+struct FrameRays{float4 lo;float4 size;float4 sun;float4 power;float4 cx;float4 cy;float4 cz;float4 cw;float4 px;float4 py;float4 pz;float4 pw;float4 sea;};
 ConstantBuffer<FrameRays> cfg:register(b0);
 ByteAddressBuffer objects:register(t1);
 #ifdef INLINE_RAYS
@@ -43,6 +43,13 @@ RWTexture2D<float4> spec_hit:register(u12);
 [[vk::image_format("rgba16f")]]
 #endif
 RWTexture2D<float4> diff_hit:register(u13);
+#endif
+#ifdef TRACED_WATER
+#ifdef RECONSTRUCT_HDR
+IMAGE waves:register(t14);
+#else
+IMAGE waves:register(t12);
+#endif
 #endif
 #define DATA(b,i) asfloat(b.Load4(16u*(i)))
 #define BITS(x) asuint(x)

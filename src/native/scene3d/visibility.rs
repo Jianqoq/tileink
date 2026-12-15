@@ -9,6 +9,9 @@ pub(super) struct Bounds {
     max: Vec3,
 }
 impl Bounds {
+    pub(super) fn posed([min, max]: [Vec3; 2]) -> Option<Self> {
+        (min.is_finite() && max.is_finite() && min.cmple(max).all()).then_some(Self { min, max })
+    }
     pub(super) const fn extents(self) -> [[f32; 3]; 2] {
         [self.min.to_array(), self.max.to_array()]
     }
@@ -54,6 +57,15 @@ impl Bounds {
     // None means completely outside one plane. Some(infinity) means
     // potentially visible but too close to the eye to safely simplify.
     pub(super) fn projected_scale(self, transform: Mat4, size: [u32; 2]) -> Option<f32> {
+        self.projected_error_scale(transform, size, LodErrorAxis::Any)
+    }
+
+    fn projected_error_scale(
+        self,
+        transform: Mat4,
+        size: [u32; 2],
+        direction: LodErrorAxis,
+    ) -> Option<f32> {
         let rows = transform.transpose();
         let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
         if self.outside(transform) {
@@ -68,7 +80,7 @@ impl Bounds {
         // shear and nonuniform (even negative) scale in the model matrix.
         let pixel_slope = |axis: Vec4, pixels: u32| {
             let ndc = self.maximum(axis).max(self.maximum(-axis)) / nearest;
-            f32::midpoint(axis.truncate().length(), ndc * w.truncate().length()) * pixels as f32
+            f32::midpoint(direction.magnitude(axis), ndc * direction.magnitude(w)) * pixels as f32
                 / nearest
         };
         let scale = pixel_slope(x, size[0]).hypot(pixel_slope(y, size[1]));
@@ -80,6 +92,30 @@ impl Bounds {
     }
 }
 
+/// Mesh-space direction in which a coverage proxy closes small gaps.
+///
+/// The GPU visibility record uses these same values to avoid charging for
+/// transverse displacement when only one direction can change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LodErrorAxis {
+    #[default]
+    Any,
+    X,
+    Y,
+    Z,
+}
+impl LodErrorAxis {
+    fn magnitude(self, row: Vec4) -> f32 {
+        match self {
+            Self::Any => row.truncate().length(),
+            Self::X => row.x.abs(),
+            Self::Y => row.y.abs(),
+            Self::Z => row.z.abs(),
+        }
+    }
+}
+
 /// Immutable geometry levels, ordered from the original to the coarsest.
 /// Supply an upper bound on the deviation from the original in mesh units.
 pub struct LodChain<'a> {
@@ -88,6 +124,7 @@ pub struct LodChain<'a> {
     pub(super) stream: Option<&'a super::deform::Stream>,
     pub(super) levels: Vec<(&'a Mesh, f32)>,
     pub(super) bounds: Bounds,
+    pub(super) error_axis: LodErrorAxis,
 }
 impl<'a> LodChain<'a> {
     #[must_use]
@@ -98,7 +135,16 @@ impl<'a> LodChain<'a> {
             stream: None,
             levels: Vec::new(),
             bounds: original.bounds,
+            error_axis: LodErrorAxis::Any,
         }
+    }
+
+    /// Choose a directional error bound only when *all* levels change
+    /// coverage in this direction alone. Ordinary simplification uses Any.
+    #[must_use]
+    pub const fn with_error_axis(mut self, axis: LodErrorAxis) -> Self {
+        self.error_axis = axis;
+        self
     }
 
     /// Bind the same GPU pose to every PBR stage. Rest-pose bounds and LOD
@@ -155,23 +201,42 @@ impl<'a> LodChain<'a> {
         size: [u32; 2],
         tolerance: f32,
     ) -> Option<&'a Mesh> {
+        self.select_views(
+            model,
+            std::iter::once(camera)
+                .chain(shadow)
+                .map(|view| (view, size)),
+            tolerance,
+        )
+    }
+
+    /// A shared draw must meet the error budget in every visible projection.
+    /// Use the dimensions of one tile, never the display or the whole atlas.
+    pub(super) fn select_views(
+        &self,
+        model: Mat4,
+        views: impl IntoIterator<Item = (Mat4, [u32; 2])>,
+        tolerance: f32,
+    ) -> Option<&'a Mesh> {
         if self.stream.is_some() {
             return Some(self.original);
         }
-        let visible = self.bounds.projected_scale(camera * model, size);
-        let caster = shadow.and_then(|m| self.bounds.projected_scale(m * model, size));
-        let scale = match (visible, caster) {
-            (None, None) => return None,
-            (Some(s), None) | (None, Some(s)) => s,
-            (Some(a), Some(b)) => a.max(b),
-        };
+        let mut scales = views.into_iter().filter_map(|(view, size)| {
+            self.bounds
+                .projected_error_scale(view * model, size, self.error_axis)
+        });
+        let first = scales.next()?;
+        if self.levels.is_empty() || tolerance <= 0. {
+            return Some(self.original);
+        }
+        let scale = scales.fold(first, f32::max);
         // Use the stricter of camera and light error. A culled camera object
         // may still be the closest caster for a visible receiver.
         let level = self
             .levels
             .iter()
             .rev()
-            .find(|(_, error)| scale * error <= tolerance);
+            .find(|(_, error)| tolerance > 0. && scale * error <= tolerance);
         Some(level.map_or(self.original, |(mesh, _)| *mesh))
     }
 }
@@ -179,6 +244,24 @@ impl<'a> LodChain<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn projected_error_respects_the_axis_and_keeps_near_intersections() {
+        let bounds = Bounds {
+            min: Vec3::splat(-0.5),
+            max: Vec3::splat(0.5),
+        };
+        let m = Mat4::from_translation(Vec3::new(0., 0., 0.6))
+            * Mat4::from_scale(Vec3::new(-2., 0.5, 0.4));
+        let scale = |axis| bounds.projected_error_scale(m, [200, 100], axis).unwrap();
+        assert_eq!(scale(LodErrorAxis::Z), 0.);
+        assert!((scale(LodErrorAxis::X) - 200.).abs() < 0.01);
+        assert!((scale(LodErrorAxis::Y) - 25.).abs() < 0.01);
+        assert!(scale(LodErrorAxis::Any) > scale(LodErrorAxis::X));
+        assert_eq!(
+            bounds.projected_error_scale(Mat4::IDENTITY, [200, 100], LodErrorAxis::Z),
+            Some(f32::INFINITY)
+        );
+    }
     #[test]
     fn near_plane_crossings_keep_detail_and_nonuniform_scaling_is_conservative() {
         let bounds = Bounds {

@@ -151,6 +151,15 @@ pub(super) const WIDTH: usize = GRAPH_OFFSET + super::graph::LIMIT;
 pub(super) type Row = [[f32; 4]; WIDTH];
 
 impl Material {
+    /// Eligibility for opaque shadow, reflection and probe rays. Check
+    /// before preparing posed geometry to avoid unnecessary GPU readback.
+    #[must_use]
+    pub fn opaque_rays(&self) -> bool {
+        self.ray_visible
+            && self.transmission == 0.
+            && !self.blend
+            && !self.cutoff.is_some_and(|v| self.color[3] < v)
+    }
     /// # Errors
     /// Rejects invalid scalar domains before submitting a model to the GPU.
     pub fn validate(&self) -> Result<(), NativeError> {

@@ -33,6 +33,7 @@ fn lathe(profile: &[(f32, f32)], material: usize, flutes: f32, segments: usize) 
     }
     Primitive {
         bind: None,
+        lods: Vec::new(),
         attributes: vec![crate::asset::Attributes::default(); vertices.len()],
         variants: vec![],
         colors: vec![],

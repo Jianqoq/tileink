@@ -226,14 +226,19 @@ pub(crate) struct Pass {
 }
 
 impl Pass {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn needs_upload(&self) -> bool {
+        self.draws.iter().any(|d| d.candidates.is_none())
+    }
     pub fn targets(&self) -> impl Iterator<Item = ResourceId> {
         std::iter::once(self.target).chain(self.guides.into_iter().flatten())
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub fn args_offset(&self, first: u32) -> u64 {
         self.draws
-            .last()
-            .and_then(|d| d.candidates.as_ref())
+            .iter()
+            .rev()
+            .find_map(|d| d.candidates.as_ref())
             .map_or(0, |s| s.end as usize)
             .next_multiple_of(WINDOW) as u64
             * INSTANCE_BYTES as u64
@@ -292,10 +297,8 @@ impl Pass {
                     a.texture == b.texture
                         && a.stream == b.stream
                         && a.prior == b.prior
-                        && a.candidates
-                            .as_ref()
-                            .zip(b.candidates.as_ref())
-                            .is_none_or(|(l, r)| l.start / WINDOW as u32 == r.start / WINDOW as u32)
+                        && a.candidates.as_ref().map(|r| r.start / WINDOW as u32)
+                            == b.candidates.as_ref().map(|r| r.start / WINDOW as u32)
                 })
             })
             .map(|draws| TextureRun {
@@ -318,6 +321,10 @@ impl<'a> TextureRun<'a> {
             .candidates
             .as_ref()
             .map_or(linear, |span| span.start)
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub const fn driven(&self) -> bool {
+        self.draws[0].candidates.is_some()
     }
     // A change of LOD only replaces the mesh, not its image descriptor.
     pub fn meshes(&self) -> impl Iterator<Item = &'a [Draw]> {

@@ -1,12 +1,16 @@
 //! A harbour pilot in a 1.7 km square archipelago. All simulation uses
 //! Bevy fixed time so pausing Studio also stops navigation and the ferries.
-use bevy_app::{App, FixedUpdate, Plugin, Startup};
+mod island;
+mod passage;
+use bevy_app::{App, FixedUpdate, Plugin, PostUpdate, Startup, Update};
 use bevy_ecs::prelude::*;
 use bevy_input::{ButtonInput, keyboard::KeyCode};
 use bevy_reflect::Reflect;
 use bevy_time::{Fixed, Time};
 use bevy_transform::components::Transform;
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
+pub use island::Expedition;
+pub use passage::Passage;
 use tileink_runtime::{camera::Orbit, editor::Components, project::GameProject};
 
 #[derive(Default)]
@@ -52,9 +56,30 @@ impl GameProject for Game {
 }
 impl Plugin for Game {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Helm>()
-            .add_systems(Startup, init)
-            .add_systems(FixedUpdate, (navigate, traffic).chain());
+        app.add_plugins(tileink_runtime::quality::GraphicsMenu::for_game(
+            "Breakwater",
+        ))
+        .init_resource::<Helm>()
+        .init_resource::<Expedition>()
+        .init_resource::<Passage>()
+        .add_systems(Startup, (init, island::locate, passage::start))
+        .add_systems(
+            Update,
+            island::interact
+                .run_if(|menu: Res<tileink_runtime::quality::MenuState>| !menu.is_open()),
+        )
+        .add_systems(PostUpdate, (passage::weather, passage::hud).chain())
+        .add_systems(
+            FixedUpdate,
+            (
+                navigate.run_if(|expedition: Res<Expedition>| !expedition.ashore()),
+                island::walk,
+                traffic,
+                island::visibility,
+            )
+                .chain()
+                .run_if(|menu: Res<tileink_runtime::quality::MenuState>| !menu.is_open()),
+        );
     }
 }
 #[derive(Resource, Default)]
@@ -106,6 +131,7 @@ fn navigate(
     mut pilot: Query<(&mut Transform, &Pilot)>,
     shores: Query<(&Transform, &Shore), Without<Pilot>>,
     mut cameras: Query<&mut Orbit>,
+    mut window: ResMut<tileink_runtime::bevy_tileink::WindowScene>,
 ) {
     let Ok((mut ship, pilot)) = pilot.single_mut() else {
         return;
@@ -121,7 +147,13 @@ fn navigate(
     for (pos, shore) in &shores {
         at = coast(at, pos.translation.xz(), shore.radius);
     }
+    let previous = helm.position;
     helm.position = at.clamp(Vec2::splat(-850.), Vec2::splat(850.));
+    let stern = (heading * Vec3::Z).xz();
+    window.settings.ocean.wakes[0] = tileink::scene3d::pbr::Wake {
+        stern: (helm.position + stern * 2.4).to_array(),
+        velocity: ((helm.position - previous) / dt.max(f32::EPSILON)).to_array(),
+    };
     let phase = time.elapsed_secs() * 2.2;
     ship.translation = Vec3::new(helm.position.x, 0.08 + phase.sin() * 0.1, helm.position.y);
     ship.rotation = heading
@@ -129,8 +161,7 @@ fn navigate(
         * Quat::from_rotation_z(phase.sin() * 0.026 - turn * 0.08);
     for mut view in &mut cameras {
         let pose = camera(ship.translation, helm.yaw);
-        view.center = pose.center;
-        view.yaw = pose.yaw;
+        *view = pose;
     }
 }
 fn traffic(

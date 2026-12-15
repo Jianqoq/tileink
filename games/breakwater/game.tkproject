@@ -2,5 +2,5 @@
   "version": 1,
   "name": "Breakwater",
   "assets": "assets",
-  "scene": "scenes/harbor.tkscene"
+  "scene": "scenes/archipelago.tkscene"
 }

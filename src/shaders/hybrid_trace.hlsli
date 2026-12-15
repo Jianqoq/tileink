@@ -6,23 +6,40 @@ if(any(id>=uint2(cfg.size.xy)))return;
     float4 diffuse=float4(0,0,0,0),spec=diffuse,motion=diffuse;
     float4 guide=float4(0.5f,0.5f,1,0);
     float distance_z=65504.0f,pen=nrd?65504.0f:1.0f;
-    if(z.a>0.0f){
-        float4 surface=surface_at(cfg,p,z);
+    bool water=false;
+    float4 surface=z.a>0.0f?surface_at(cfg,p,z):float4(0,0,0,0);
+    float4 nr=READ(normals,p);
+    float3 n=nr.xyz*2.0f-1.0f;
+#ifdef TRACED_WATER
+    float2 xy=(float2(p)+0.5f)/cfg.size.xy*float2(2,-2)+float2(-1,1);
+    float3 sight=cfg.cx.xyz*xy.x+cfg.cy.xyz*xy.y+cfg.cz.xyz;
+    if(cfg.lo.y>cfg.sea.x && sight.y<0.0f && (mask&3u)!=0u){
+        float scale=length(sight);
+        float3 ray=sight/scale;
+        float3 hit=wave_crossing(waves,cfg.sea,cfg.lo.xyz,ray,cfg.size.y,z.a>0.0f?surface.w*scale:1e12f);
+        if(hit.x>0.0f){
+            water=true;
+            surface=float4(cfg.lo.xyz+ray*hit.x,hit.x/scale);
+            n=wave_normal(wave_at(waves,surface.xz,hit.y),hit.z);
+            nr.w=0.045f+0.10f*smoothstep(0.025f,0.6f,hit.y);
+        }
+    }
+#endif
+    if(z.a>0.0f||water){
         float3 world=surface.xyz;
-        float4 nr=READ(normals,p);
-        float3 n=normalize(nr.xyz*2.0f-1.0f);
+        if(!water)n=normalize(n);
         float3 delta=cfg.lo.xyz-world;
         float distance_ws=length(delta);
         float3 v=delta/distance_ws;
         // Convert the residual quantization step to a world-space bound.
         // Saturated correction codes need the full depth uncertainty.
-        float uncertainty=depth_error(z,surface.w,cfg.cw.xy)/surface.w;
+        float uncertainty=water?0.0f:depth_error(z,surface.w,cfg.cw.xy)/surface.w;
         float eps=max(max_rgb(abs(world)),distance_ws)*1.e-5f;
         float3 o=world+n*eps+v*(distance_ws*uncertainty);
         // Raster LOD may lie inside the full-resolution ray scene. Anchor
         // secondary rays on the original surface within the projected
         // error budget. A distant blocker must not become the receiver.
-        if(cfg.power.w>0.0f){
+        if(!water && cfg.power.w>0.0f){
             float pixel=2.0f*surface.w*max(length(cfg.cx.xyz)/cfg.size.x,length(cfg.cy.xyz)/cfg.size.y);
             float tolerance=cfg.power.w*pixel;
             RayHit source=closest_hit(SCENE_PASS cfg.lo.xyz,-v,distance_ws+8.0f*tolerance,false);
@@ -43,7 +60,7 @@ if(any(id>=uint2(cfg.size.xy)))return;
             float3 reflected=reflect(-v,to_ws(basis,h));
             if(dot(reflected,n)>0.0f)spec=incoming(SCENE_PASS o,reflected,eps);
         }
-        if((mask&4u)!=0u)
+        if(!water && (mask&4u)!=0u)
             diffuse=incoming(SCENE_PASS o,to_ws(basis,cosine_sample(pair_at(key,5u))),eps);
         distance_z=min(65504.0f,surface.w);
         float4 last=cfg.px*world.x+cfg.py*world.y+cfg.pz*world.z+cfg.pw;

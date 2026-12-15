@@ -59,12 +59,16 @@ fn map_cells<'a>(
     map: impl Fn(&Path) -> PathBuf,
 ) -> Result<()> {
     use bevy_reflect::TypePath;
-    let key = super::partition::WorldCell::type_path();
     for n in nodes {
-        if let Some(path) = n.components.get_mut(key).and_then(|v| v.get_mut("scene"))
-            && let Some(s) = path.as_str().filter(|s| !s.is_empty())
-        {
-            *path = serde_json::to_value(map(Path::new(s)))?;
+        for key in [
+            super::partition::WorldCell::type_path(),
+            super::partition::CellLod::type_path(),
+        ] {
+            if let Some(path) = n.components.get_mut(key).and_then(|v| v.get_mut("scene"))
+                && let Some(s) = path.as_str().filter(|s| !s.is_empty())
+            {
+                *path = serde_json::to_value(map(Path::new(s)))?;
+            }
         }
     }
     Ok(())
@@ -278,6 +282,14 @@ impl Studio {
                     cell.scene = home.join(&cell.scene).to_string_lossy().into_owned();
                 }
             }
+            for mut cell in world
+                .query::<&mut super::partition::CellLod>()
+                .iter_mut(world)
+            {
+                if !cell.scene.is_empty() && Path::new(&cell.scene).is_relative() {
+                    cell.scene = home.join(&cell.scene).to_string_lossy().into_owned();
+                }
+            }
             for entry in self.history.undo.iter_mut().chain(&mut self.history.redo) {
                 entry.state.map_cells(|p| home.join(p))?;
             }
@@ -298,6 +310,19 @@ impl Studio {
             .context("missing project directory")?
             .canonicalize()?;
         let path = root.join(path.file_name().context("missing scene filename")?);
+        // Scene paths travel with the project. Windows separators would be
+        // literal filename characters on Unix. Keep cross-drive absolute
+        // paths and non-Unicode paths intact for the normal serialization checks.
+        let portable = |path: PathBuf| {
+            let relative = pathdiff::diff_paths(&path, &root).unwrap_or(path);
+            if cfg!(windows)
+                && relative.is_relative()
+                && let Some(text) = relative.to_str()
+            {
+                return PathBuf::from(text.replace(std::path::MAIN_SEPARATOR, "/"));
+            }
+            relative
+        };
         // File dialogs on Windows can return a drive path while the project
         // directory has a verbatim prefix. Compare like forms before diffing.
         let relative = |p: &PathBuf| -> Result<PathBuf> {
@@ -307,7 +332,7 @@ impl Studio {
             if path.components().next() != root.components().next() {
                 return Ok(path);
             }
-            Ok(pathdiff::diff_paths(&path, &root).unwrap_or(path))
+            Ok(portable(path))
         };
         let model = match &self.source {
             Origin::Builtin | Origin::Blank => None,
@@ -320,8 +345,12 @@ impl Studio {
         scene.validate(&self.model, self.scene.catalog())?;
         let prior = self.path.as_deref().and_then(Path::parent).unwrap_or(&root);
         scene.map_cells(|p| {
+            // Windows drive paths and verbatim paths compare as different
+            // roots. Resolve existing layers like model assets, while still
+            // permitting a link to a layer the author has not created yet.
             let absolute = prior.join(p);
-            pathdiff::diff_paths(&absolute, &root).unwrap_or(absolute)
+            let resolved = absolute.canonicalize().unwrap_or(absolute);
+            portable(resolved)
         })?;
         for link in &mut scene.prefabs {
             link.file = relative(&link.file)?;

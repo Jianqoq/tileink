@@ -135,7 +135,7 @@ impl Illumination<'_> {
         size: [u32; 2],
         shadow: Mat4,
         layout: super::shadows::Layout,
-        hits: &[u32; 64],
+        pages: (&[u32; 256], &mut super::shadows::Residency),
     ) -> Result<Option<ShadowAtlas>, NativeError> {
         self.encode_lights(header)?;
         let mut clip = layout.splits(header, view, size, shadow, self.quality)?;
@@ -185,7 +185,16 @@ impl Illumination<'_> {
             }
         }
         let local_faces = local_start..clip.len();
-        layout.refine(&mut clip, header, view, size, hits);
+        layout.refine(
+            &mut clip,
+            header,
+            view,
+            size,
+            pages,
+            self.quality.fine_pages,
+        );
+        header[102][2] = f32::from(self.quality.smrt_rays);
+        header[102][3] = header[92][1];
         if clip.len() == 1 {
             return Ok(None);
         }
