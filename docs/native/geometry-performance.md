@@ -1,5 +1,7 @@
 # Native PBR and virtual geometry performance
 
+> Historical results from before 3D lighting was removed. For the current rendering behavior and tests, see [surface materials](surface-materials.md).
+
 ## Reading these numbers
 
 Measured on a GeForce RTX 4090, driver 610.88, Windows x64, release builds. These are application render rates without a presentation limit. They include Studio scene updates, submission and draining the final frame. File import, warmup, PNG readback, editor widgets and swapchain presentation are excluded. GPU times are medians of the last 120 queue measurements. CPU work, driver scheduling and queue overlap also affect elapsed time. Compare rows within the same backend and workload.
@@ -30,7 +32,7 @@ Each comparison below uses RGB mean absolute error on the last frame, in 8-bit c
 - RR writes the normal and both FP16 albedo targets in one hardware pass. The three original median pass durations summed to 28.77 ms on DX12 and 24.63 ms on Vulkan. The new single pass took 6.04 ms and 5.14 ms respectively. Raster and NRD do not use this pass. Their measured rates varied slightly, including a small decline for raster.
 - PBR now computes mip addresses once per footprint and wraps rows and columns once per bilinear sample. Unsigned arithmetic preserves negative repeat and mirrored UVs on both shader compilers. Opaque normal-only draws skip unused maps.
 - Simplified surfaces can lie inside the exact ray mesh. For simplified draws, a nearby primary hit on the original mesh anchors secondary rays to prevent visible self-intersections. A regression places an independent blocker farther away.
-- [DLSS Super Resolution](ray-lighting.md#super-resolution) changes sampling density. Check thin rigging, flags, the cliff edge and the moving water before choosing it. Enabling SR and RR together uses one NGX reconstruction. The optional SDKs stay outside the repository.
+- DLSS Super Resolution changes sampling density. Check thin rigging, flags, the cliff edge and the moving water before choosing it. Enabling SR and RR together uses one NGX reconstruction. The optional SDKs stay outside the repository.
 
 Paging limits data movement under memory pressure. On the warm ship run the change ranged from −2.5% to +7.8% in elapsed throughput. These small differences include run-to-run variability. The first paging stage also includes coverage restoration at reconstructed edges. Its RR captures matched the previous row pixel for pixel.
 

@@ -1,6 +1,6 @@
 # Shared Bevy scene runtime
 
-[Studio](../viewer/README.md) and the [standalone host](examples/scene.rs) enter the same game through `Studio::game_app`. The game owns its ECS world, camera, lighting and material settings. A Bevy asset handle references shared decoded data with copy-on-write isolation. Studio keeps its selection, hierarchy, uncommitted state, undo and redo records. Runtime GPU history belongs to the game session.
+[Studio](../viewer/README.md) and the [standalone host](examples/scene.rs) enter the same game through `Studio::game_app`. The game owns its ECS world, camera, scenery and material settings. A Bevy asset handle references shared decoded data with copy-on-write isolation. Studio keeps its selection, hierarchy, uncommitted state, undo and redo records. Runtime GPU history belongs to the game session.
 
 ```powershell
 cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene

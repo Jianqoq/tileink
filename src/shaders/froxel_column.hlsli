@@ -19,7 +19,6 @@
             }
         }
         float3 source=ambient;
-        if(density>0.0f)source+=incident_fog(params,medium,world,dir,medium_visibility(params,shadow_map,uv,0.5f*(begin+end)));
         float4 cell=clamp(float4(source,density),float4(0,0,0,0),float4(65504,65504,65504,65504));
         float4 prior=TRANSFORM(medium.previous,float4(world,1));
         if(medium.info.y>0.0f&&prior.w>0.0f){

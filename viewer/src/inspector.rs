@@ -5,9 +5,8 @@ use gfx_ui::var::State;
 use tileink::scene3d::DebugView;
 
 mod gpu_views;
-mod lighting;
-mod rays;
 mod sampling;
+mod scenery;
 impl Panel {
     // Drag-start selection and drag-end commit can arrive in the same input
     // batch. Rebuild once, after both, or a transient select loses its queued options.
@@ -108,20 +107,18 @@ impl Panel {
             _ => {
                 self.render_navigation()?;
                 match self.render_page.get() {
-                    1 => return self.light_fields(&s),
-                    2 => return self.shadow_fields(cfg),
-                    3 => return self.ocean_fields(cfg),
-                    4 => return self.sampling_details(&s),
-                    5 => return self.ray_fields(&s),
-                    6 => return self.gpu_views(cfg.debug),
+                    1 => return self.sky_fields(cfg),
+                    2 => return self.ocean_fields(cfg),
+                    3 => return self.sampling_details(&s),
+                    4 => return self.gpu_views(cfg.debug),
                     _ => {}
                 }
                 self.button(
                     side,
                     "GPU diagnostics…",
-                    cfg.debug != DebugView::Lit,
+                    cfg.debug != DebugView::Color,
                     |p| {
-                        p.render_page.set(6);
+                        p.render_page.set(4);
                         p.scroll.scroll_to(0., 0.)?;
                         p.inspect()
                     },
@@ -155,8 +152,6 @@ impl Panel {
                         }) = x;
                     })
                 };
-                field("GTAO radius", [0., 2.], |e| &mut e.gtao)?;
-                field("SSR", [0., 1.], |e| &mut e.reflections)?;
                 field("Bloom", [0., 2.], |e| &mut e.bloom)?;
                 field("Defocus (px)", [0., 24.], |e| &mut e.aperture)?;
                 field("Focus depth", [0.01, 20.], |e| &mut e.focus)?;
@@ -192,9 +187,6 @@ impl Panel {
                 self.section("Geometry")?;
                 self.slider("LOD error (px)", cfg.lod, [0., 20.], |s, v| {
                     s.settings.lod = v
-                })?;
-                self.slider("Contact radius", cfg.contact, [0., 0.25], |s, v| {
-                    s.settings.contact = v
                 })?;
             }
         }

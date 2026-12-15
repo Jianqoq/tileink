@@ -14,13 +14,14 @@ mod supersample;
 pub use resolution::SuperResolution;
 pub use supersample::Supersampling;
 pub mod deform;
+mod display;
 #[cfg(test)]
 pub(crate) mod lifetime_tests;
-mod lighting;
 pub mod particles;
 pub mod pbr;
+mod spray;
 pub use aa::Msaa;
-pub use lighting::{AddressMode, DebugView, Lighting, LitInstance, Material};
+pub use display::{AddressMode, DebugView};
 mod scene;
 mod visibility;
 pub use scene::{RenderSettings, Scene3D, SceneFrame, SceneInstance, SceneStats, attachment_bytes};
@@ -147,8 +148,6 @@ pub struct View {
     pub vertical_fov: f32,
     pub near: f32,
     pub far: f32,
-    /// World-space direction from the surface toward the light.
-    pub light: Vec3,
 }
 impl Default for View {
     fn default() -> Self {
@@ -157,7 +156,6 @@ impl Default for View {
             vertical_fov: std::f32::consts::FRAC_PI_3,
             near: 0.1,
             far: 100.,
-            light: Vec3::Z,
         }
     }
 }
@@ -170,15 +168,12 @@ impl Default for View {
 )]
 pub struct Renderer3D {
     surface: Option<(graphics::SurfaceKey, Rc<graphics::Surface>)>,
-    lighting: Option<lighting::Plan>,
     progressive: bool,
     material_pending: bool,
     debug: DebugView,
     effects: pbr::Effects,
     particles: particles::System,
     curves: curves::System,
-    specular_filter: bool,
-    planar_reflections: bool,
     spatial: supersample::Spatial,
     resolution: resolution::Resolution,
     pbr: Option<pbr::Targets>,
@@ -186,10 +181,6 @@ pub struct Renderer3D {
     clouds: pbr::CloudLayer,
     async_sky: bool,
     ocean: Option<pbr::ocean::Field>,
-    ray_denoiser: pbr::trace::ReconstructionMode,
-    paths: Option<pbr::trace::gpu::path::Live>,
-    rays: Option<pbr::trace::gpu::hybrid::Hybrid>,
-    ray_budget: pbr::trace::RayBudget,
     visibility: pbr::indirect::Cache,
     indirect_threshold: usize,
     // Raw Vulkan attachments must be destroyed before the last device owner.
@@ -235,15 +226,12 @@ impl Renderer3D {
         Self {
             surface: None,
             context: context.clone(),
-            lighting: None,
             progressive: false,
             material_pending: false,
-            debug: DebugView::Lit,
+            debug: DebugView::Color,
             effects: pbr::Effects::default(),
             particles: particles::System::default(),
             curves: curves::System::default(),
-            specular_filter: true,
-            planar_reflections: false,
             spatial: supersample::Spatial::default(),
             resolution: resolution::Resolution::default(),
             pbr: None,
@@ -251,10 +239,6 @@ impl Renderer3D {
             clouds: pbr::CloudLayer::default(),
             async_sky: false,
             ocean: None,
-            ray_denoiser: pbr::trace::ReconstructionMode::Nrd,
-            paths: None,
-            rays: None,
-            ray_budget: pbr::trace::RayBudget::default(),
             visibility: pbr::indirect::Cache::default(),
             indirect_threshold: 1024,
         }
@@ -299,11 +283,10 @@ impl Renderer3D {
         if size.contains(&0) {
             return Ok(None);
         }
-        let (projection, light) = view.matrices(size)?;
+        let projection = view.matrices(size)?;
         self.rasterize(
             target,
             graphics::SurfaceKey {
-                guides: false,
                 size,
                 blend: true,
                 program: graphics::Program::Basic,
@@ -311,14 +294,14 @@ impl Renderer3D {
                 samples,
             },
             projection,
-            instances.iter().map(|&i| (i, light.to_array())),
+            instances.iter().copied(),
         )
         .map(Some)
     }
 }
 
 impl View {
-    fn matrices(self, size: [u32; 2]) -> Result<(Mat4, Vec3), NativeError> {
+    fn matrices(self, size: [u32; 2]) -> Result<Mat4, NativeError> {
         if !(self.near > 0.
             && self.far > self.near
             && self.far.is_finite()
@@ -328,10 +311,6 @@ impl View {
         {
             return Err(invalid("invalid perspective camera"));
         }
-        let light = self
-            .light
-            .try_normalize()
-            .ok_or_else(|| invalid("invalid light direction"))?;
         let projection = glam::camera::rh::proj::directx::perspective(
             self.vertical_fov,
             size[0] as f32 / size[1] as f32,
@@ -341,19 +320,17 @@ impl View {
         if !projection.is_finite() {
             return Err(invalid("non-finite camera projection"));
         }
-        Ok((projection, light))
+        Ok(projection)
     }
 }
 
 impl Renderer3D {
-    // The forward and deferred passes share transforms, clipping, depth and
-    // texture lifetime. The last three scalar lanes select the fragment output.
     fn rasterize<'a>(
         &mut self,
         target: &NativeTexture,
         key: graphics::SurfaceKey,
         projection: Mat4,
-        instances: impl ExactSizeIterator<Item = (Instance<'a>, [f32; 3])>,
+        instances: impl ExactSizeIterator<Item = Instance<'a>>,
     ) -> Result<NativeSubmission, NativeError> {
         let size = key.size;
         let device = &self.context.adapter;
@@ -371,7 +348,7 @@ impl Renderer3D {
             .import_texture(target)
             .map_err(NativeError::Recording)?;
         let mut draws = Vec::with_capacity(instances.len());
-        for (instance, parameters) in instances {
+        for instance in instances {
             let texture = instance.albedo;
             if instance.mesh.extended
                 || !device.same_device(&instance.mesh.context.adapter)
@@ -390,8 +367,6 @@ impl Renderer3D {
             {
                 return Err(invalid("invalid model transform or tint"));
             }
-            // Test the current pass projection. Objects outside the camera
-            // can still contribute to a light's shadow map.
             let texture = batch
                 .import_texture(texture)
                 .map_err(NativeError::Recording)?;
@@ -399,7 +374,7 @@ impl Renderer3D {
                 continue;
             }
             let [x, y, z, w] = clip.to_cols_array_2d();
-            let mut constants = [
+            let constants = [
                 x,
                 y,
                 z,
@@ -409,9 +384,6 @@ impl Renderer3D {
                 normal.z_axis.to_array(),
                 instance.tint,
             ];
-            for i in 0..3 {
-                constants[4 + i][3] = parameters[i];
-            }
             draws.push(graphics::Draw {
                 geometry: instance.mesh.exact()?,
                 count: instance.mesh.count,
@@ -437,15 +409,12 @@ impl Renderer3D {
             surface
         };
         batch.graphics = Some(Rc::new(graphics::Pass {
-            lighting: None,
+            surface_inputs: None,
             indirect: None,
             meshlet_args: None,
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            regions: Vec::new(),
             surface,
             draws,
             target: output,
-            guides: None,
         }));
         self.context.submit_compute(&batch)
     }

@@ -14,7 +14,6 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Fixture {
     renderer: Renderer3D,
     target: NativeTexture,
-    sky: NativeTexture,
     mesh: Mesh,
     atlas: pbr::Atlas,
     ctx: NativeContext,
@@ -33,21 +32,26 @@ impl Fixture {
             ..Default::default()
         };
         let mesh = Mesh::with_attributes(&ctx, &vertices, &[0, 1, 2, 0, 2, 3], &[attrs; 4])?;
-        let sky = ctx.create_texture(1, 1)?;
-        sky.upload_rgba8(vec![255; 4])?.wait()?;
         let (atlas, upload) =
             pbr::Atlas::upload(&ctx, [([2, 1], &[255, 0, 0, 128, 0, 255, 0, 255][..])])?;
         upload.wait()?;
         Ok(Self {
             renderer: Renderer3D::new(&ctx),
             target: ctx.create_texture(65, 65)?,
-            sky,
             mesh,
             atlas,
             ctx,
         })
     }
     fn center(&mut self, materials: &[Material], msaa4: bool) -> Result<[u8; 4]> {
+        self.center_in(materials, msaa4, pbr::Scenery::default())
+    }
+    fn center_in(
+        &mut self,
+        materials: &[Material],
+        msaa4: bool,
+        scenery: pbr::Scenery,
+    ) -> Result<[u8; 4]> {
         let chain = LodChain::new(&self.mesh);
         let instances = (0..materials.len())
             .rev()
@@ -68,17 +72,11 @@ impl Fixture {
                 tileink::scene3d::Msaa::Off
             },
             max_error_pixels: 0.,
-            contact_radius: 0.,
             max_transparent_layers: 8,
         };
-        let mut light = Lighting::new(&self.sky);
-        light.environment_scale = 0.2;
-        let view = View {
-            light: Vec3::new(0.3, 0.1, 1.),
-            ..View::default()
-        };
+        let view = View::default();
         for sub in scene
-            .render(&mut self.renderer, &self.target, [65, 65], view, light)?
+            .render(&mut self.renderer, &self.target, [65, 65], view, scenery)?
             .submissions
         {
             sub.wait()?;
@@ -87,7 +85,7 @@ impl Fixture {
     }
 }
 #[test]
-fn unlit_skips_shadow_and_contact_passes_but_retains_temporal_depth() -> Result<()> {
+fn base_color_requires_only_one_pass() -> Result<()> {
     let mut f = Fixture::new()?;
     let chain = LodChain::new(&f.mesh);
     let instances = [pbr::Instance {
@@ -106,89 +104,17 @@ fn unlit_skips_shadow_and_contact_passes_but_retains_temporal_depth() -> Result<
         instances: &instances,
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 1.,
         max_transparent_layers: 1,
     };
-    let light = Lighting::new(&f.sky);
-    let frame = scene.render(&mut f.renderer, &f.target, [65, 65], View::default(), light)?;
+    let frame = scene.render(
+        &mut f.renderer,
+        &f.target,
+        [65, 65],
+        View::default(),
+        pbr::Scenery::default(),
+    )?;
     assert_eq!(frame.submissions.len(), 1);
-    assert!(!frame.wait()?.shadows);
-    f.ctx.check_validation()?;
-    Ok(())
-}
-#[test]
-fn prepared_panorama_and_punctual_lights_change_linear_response() -> Result<()> {
-    use pbr::{Illumination, Light};
-    let mut f = Fixture::new()?;
-    let chain = LodChain::new(&f.mesh);
-    let instances = [pbr::Instance {
-        motion_id: 2,
-        geometry: &chain,
-        material: 0,
-        model: Mat4::IDENTITY,
-    }];
-    let materials = [Material {
-        metallic: 0.,
-        roughness: 0.55,
-        ..Default::default()
-    }];
-    let scene = pbr::Scene {
-        atlas: &f.atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 1,
-    };
-    let (map, ticket) =
-        pbr::EnvironmentMap::integrate([2, 1], &[[4., 0.01, 0.]; 2])?.upload(&f.ctx)?;
-    ticket.wait()?;
-    let mut primary = Lighting::new(&f.sky);
-    primary.irradiance = Vec3::ZERO;
-    primary.environment_scale = 0.;
-    let mut render = |lights: &[Light], env: bool| -> Result<[u8; 4]> {
-        let mut primary = primary;
-        if env {
-            primary.environment_scale = 1.;
-        }
-        let rig = Illumination {
-            primary,
-            lights,
-            environment: env.then_some(&map),
-            ..primary.into()
-        };
-        scene
-            .render(&mut f.renderer, &f.target, [65; 2], View::default(), rig)?
-            .wait()?;
-        Ok(f.target.readback()?.readback()?.pixels[32 * 65 + 32].to_le_bytes())
-    };
-    let black = render(&[], false)?;
-    assert_eq!(black, [0, 0, 0, 255]);
-    let hdr = render(&[], true)?;
-    assert!(hdr[0] > 200 && hdr[1] < 50, "{hdr:?}");
-    let point = Light::Point {
-        position: Vec3::Z,
-        intensity: Vec3::Y,
-        range: 3.,
-    };
-    let spot = |axis| Light::Spot {
-        position: Vec3::Z,
-        axis,
-        inner: 0.1,
-        outer: 0.5,
-        range: 2.,
-        intensity: Vec3::Z,
-    };
-    let directional = Light::Directional {
-        toward: Vec3::Z,
-        irradiance: Vec3::X,
-    };
-    assert_eq!(render(&[spot(Vec3::Z)], false)?, black);
-    let rgb = render(&[point, spot(-Vec3::Z), directional], false)?;
-    assert!(rgb[..3].iter().all(|c| *c > 100), "{rgb:?}");
-    assert!(render(&[spot(Vec3::ZERO)], false).is_err());
-    assert!(render(&[point; 17], false).is_err());
+    frame.wait()?;
     f.ctx.check_validation()?;
     Ok(())
 }
@@ -247,183 +173,46 @@ fn independent_uv_transform_mask_blend_and_repeat() -> Result<()> {
 }
 
 #[test]
-fn layered_lobes_change_the_shaded_radiance() -> Result<()> {
+fn base_color_is_independent_of_optical_material_parameters() -> Result<()> {
     let mut f = Fixture::new()?;
-    let m = Material {
-        color: [0.2, 0.25, 0.32, 1.],
-        metallic: 0.1,
-        roughness: 0.44,
+    let mut material = Material {
+        color: [0.25, 0.5, 1., 1.],
         ..Default::default()
     };
-    let reference = f.center(std::slice::from_ref(&m), false)?;
-    assert_eq!(reference[3], 255);
-    for (label, layer) in [
-        (
-            "coat",
-            Material {
-                clearcoat: 1.,
-                coat_roughness: 0.37,
-                ..m.clone()
-            },
-        ),
-        (
-            "unlit",
-            Material {
-                workflow: pbr::Workflow::Unlit,
-                ..m.clone()
-            },
-        ),
-        (
-            "emissive",
-            Material {
-                emissive: [0.8, 0., 0.],
-                emissive_strength: 3.,
-                ..m.clone()
-            },
-        ),
-        (
-            "specular",
-            Material {
-                specular: 0.,
-                ..m.clone()
-            },
-        ),
-        (
-            "ior",
-            Material {
-                ior: 2.4,
-                ..m.clone()
-            },
-        ),
-        (
-            "film",
-            Material {
-                iridescence: 1.,
-                film_ior: 1.8,
-                ..m.clone()
-            },
-        ),
-        (
-            "anisotropy",
-            Material {
-                anisotropy: 0.9,
-                ..m.clone()
-            },
-        ),
-        (
-            "diffuse transmission",
-            Material {
-                diffuse_transmission: 1.,
-                ..m.clone()
-            },
-        ),
-        (
-            "legacy",
-            Material {
-                workflow: pbr::Workflow::SpecularGlossiness,
-                specular_color: [0.1, 0.5, 0.3],
-                ..m.clone()
-            },
-        ),
-    ] {
-        assert_ne!(f.center(&[layer], false)?, reference, "{label}");
-    }
-    let mut mapped = m;
-    mapped.maps[Slot::Normal as usize] = Some(map());
-    assert_ne!(f.center(&[mapped], false)?, reference);
+    let expected = f.center(std::slice::from_ref(&material), false)?;
+    assert_eq!(expected, [137, 188, 255, 255]);
+    material.roughness = 0.;
+    material.metallic = 1.;
+    material.emissive_strength = 12.;
+    material.emissive = [1.; 3];
+    assert_eq!(expected, f.center(&[material], false)?);
+    f.ctx.check_validation()?;
     Ok(())
 }
 
 #[test]
-fn transmission_samples_opaque_scene_and_attenuates_by_distance() -> Result<()> {
+fn independent_sky_does_not_regrade_opaque_materials() -> Result<()> {
     let mut f = Fixture::new()?;
-    let back = Material {
-        workflow: pbr::Workflow::Unlit,
-        color: [0., 1., 0., 1.],
+    let materials = [Material {
+        color: [0.12, 0.35, 0.7, 1.],
         ..Default::default()
-    };
-    let mut glass = Material {
-        metallic: 0.,
-        transmission: 1.,
-        ior: 1.,
-        roughness: 0.,
-        thickness: 1.,
-        ..Default::default()
-    };
-    let clear = f.center(&[back.clone(), glass.clone()], false)?;
-    assert!(clear[1] > 200 && clear[0] < 5 && clear[2] < 5, "{clear:?}");
-    glass.attenuation_color = [1., 0.02, 1.];
-    glass.attenuation_distance = 0.5;
-    let dark = f.center(&[back, glass], false)?;
-    assert!(dark[1] < clear[1] / 4, "{dark:?} {clear:?}");
-    Ok(())
-}
-
-#[test]
-fn glancing_response_scattering_and_occlusion_are_independent() -> Result<()> {
-    let mut fixture = Fixture::new()?;
-    let reference = Material {
-        metallic: 0.,
-        color: [0.15, 0.09, 0.06, 1.],
-        roughness: 0.39,
-        ..Default::default()
-    };
-    let mut sample = |m: &Material| -> Result<[u8; 4]> {
-        fixture.center(std::slice::from_ref(m), false)?;
-        Ok(fixture.target.readback()?.readback()?.pixels[32 * 65 + 48].to_le_bytes())
-    };
-    let plain = sample(&reference)?;
-    let retro = sample(&Material {
-        retroreflection: 1.,
-        ..reference.clone()
-    })?;
-    assert_ne!(plain, retro);
-    let velvet = sample(&Material {
-        sheen: [0., 0., 1.],
-        sheen_roughness: 1.,
-        ..reference.clone()
-    })?;
-    assert!(velvet[2] > plain[2]);
-    let scattering = sample(&Material {
-        thickness: 1.,
-        scatter_distance: 0.2,
-        scatter_color: [1., 0., 0.],
-        ..reference.clone()
-    })?;
-    assert!(scattering[0] > plain[0]);
-    let mut occluded = reference;
-    occluded.maps[Slot::Occlusion as usize] = Some(pbr::Map { uv: 1, ..map() });
-    assert!(sample(&occluded)?[0] < plain[0]);
-    occluded.occlusion = 0.;
-    assert_eq!(plain, sample(&occluded)?);
-    Ok(())
-}
-
-#[test]
-fn unused_tangent_does_not_rotate_isotropic_environment_sampling() -> Result<()> {
-    let mut f = Fixture::new()?;
-    f.sky = f.ctx.create_texture(8, 1)?;
-    let mut env = [0u8, 0, 0, 255].repeat(8);
-    env[4 * 4] = 255;
-    f.sky.upload_rgba8(env)?.wait()?;
-    let m = Material {
-        color: [1., 0.3, 0.3, 1.],
-        metallic: 1.,
-        roughness: 0.85,
-        ..Default::default()
-    };
-    let before = f.center(std::slice::from_ref(&m), false)?;
-    let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| Vertex {
-        position: [x, y, 0.],
-        normal: [0., 0., 1.],
-        uv: [0.25, 0.],
-    });
-    let attrs = Attributes {
-        tangent: [0., 1., 0., 1.],
-        ..Default::default()
-    };
-    f.mesh = Mesh::with_attributes(&f.ctx, &vertices, &[0, 1, 2, 0, 2, 3], &[attrs; 4])?;
-    let after = f.center(&[m], false)?;
-    assert_eq!(before, after);
+    }];
+    let reference = f.center(&materials, false)?;
+    let with_sky = f.center_in(
+        &materials,
+        false,
+        pbr::Scenery {
+            atmosphere: Some(pbr::Atmosphere::default()),
+            ..Default::default()
+        },
+    )?;
+    assert!(
+        reference
+            .iter()
+            .zip(with_sky)
+            .all(|(&a, b)| a.abs_diff(b) <= 1),
+        "{reference:?} vs {with_sky:?}"
+    );
+    f.ctx.check_validation()?;
     Ok(())
 }

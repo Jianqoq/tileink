@@ -1,6 +1,8 @@
 # Tileink Studio 抗锯齿实测
 
-2026-12-13 在 Windows 11、RTX 4090、驱动 32.0.16.1088 上使用 Release 构建。数据来自 [Studio 渲染路径](../../viewer/src/gpu.rs)，包括内置瓷瓶和 [Khronos WaterBottle](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/WaterBottle)。[原始数据与模型哈希](benchmarks/aa-windows-2026-12-13.json)可用于复核。两种后端均支持 2×、4×、8×。
+> 历史记录。本文的命令、画质设置和数据对应移除 3D 光影之前的版本。请按[当前材质说明](surface-materials.zh-CN.md)验证现有版本。
+
+2026-12-13 在 Windows 11、RTX 4090、驱动 32.0.16.1088 上使用 Release 构建。数据来自 Studio 渲染路径，包括内置瓷瓶和 [Khronos WaterBottle](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/WaterBottle)。[原始数据与模型哈希](benchmarks/aa-windows-2026-12-13.json)可用于复核。两种后端均支持 2×、4×、8×。
 
 - 两个模型的结果不同。水瓶场景中 TAA 的静态误差最低，MSAA 4× 的运动误差最低。瓷瓶场景中 MSAA 8× 的两项误差都最低。
 - 在相同分辨率下，MSAA 8× 的活动渲染目标约占 20.51 MiB，MSAA 4× 约占 12.70 MiB，TAA 约占 9.77 MiB。这批测试时查看器默认使用 FXAA。当前 Studio 默认使用 TAA，见[细几何覆盖实测](thin-geometry.md)。

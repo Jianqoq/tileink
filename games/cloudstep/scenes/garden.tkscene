@@ -23290,15 +23290,10 @@
     "selected": 0,
     "settings": {
       "filter": "Fsr",
-      "exposure": 1.0,
-      "environment": 1.05,
       "direction": -0.85,
-      "intensity": 5.6,
-      "ray_shadows": true,
-      "fill": 0.0,
       "scale": 1.0,
       "lod": 0.0,
-      "contact": 0.006
+      "sky_brightness": 5.6
     },
     "game_view": {
       "camera": {
@@ -23316,7 +23311,6 @@
       "filter": "Fsr"
     },
     "variant": null,
-    "color_set": 0,
-    "panorama": null
+    "color_set": 0
   }
 }

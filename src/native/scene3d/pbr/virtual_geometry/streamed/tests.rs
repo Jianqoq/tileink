@@ -19,11 +19,9 @@ fn exact_buffers_are_leased_and_root_budget_is_independent() -> Recording<()> {
 
 #[test]
 fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> Recording<()> {
-    use crate::scene3d::{Lighting, LodChain, Mat4, Msaa, Renderer3D, Vec3, View, pbr};
+    use crate::scene3d::{LodChain, Mat4, Msaa, Renderer3D, Vec3, View, pbr};
     let ctx = crate::scene3d::lifetime_tests::context()?;
     let mut renderer = Renderer3D::new(&ctx);
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
     let dst = ctx.create_texture(95, 95)?;
     let (atlas, receipt) = pbr::Atlas::upload(&ctx, [])?;
     receipt.wait()?;
@@ -58,7 +56,6 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
         instances: &instances,
         msaa: Msaa::Off,
         max_error_pixels: 1e-9,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
     // Serial renderers retire every receipt before starting the next
@@ -75,7 +72,7 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
                 &dst,
                 [95; 2],
                 View::default(),
-                Lighting::new(&env),
+                pbr::Scenery::default(),
             )?
             .wait()?;
         Ok(stream.exact.live.borrow().clone())
@@ -91,7 +88,7 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
             &dst,
             [95, 95],
             View::default(),
-            Lighting::new(&env),
+            pbr::Scenery::default(),
         )?;
         let labels = frame
             .submissions
@@ -149,7 +146,7 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
             &dst,
             [95, 95],
             View::default(),
-            Lighting::new(&env),
+            pbr::Scenery::default(),
         )?
         .wait()?;
     let graph = renderer.pbr.as_ref().unwrap().program;
@@ -169,7 +166,7 @@ fn streamed_visibility_handles_subpixel_geometry_shared_pages_and_mirrors() -> R
             &dst,
             [95, 95],
             View::default(),
-            Lighting::new(&env),
+            pbr::Scenery::default(),
         )?
         .wait()?;
     assert_eq!(stats.streamed_instances, 0);
@@ -220,11 +217,9 @@ fn packed_requests_span_word_and_mesh_boundaries_and_ignore_late_results() {
 
 #[test]
 fn mixed_page_receipt_updates_both_mesh_kinds() -> Recording<()> {
-    use crate::scene3d::{Lighting, LodChain, Mat4, Msaa, Renderer3D, Vec3, View, pbr};
+    use crate::scene3d::{LodChain, Mat4, Msaa, Renderer3D, Vec3, View, pbr};
     let ctx = crate::scene3d::lifetime_tests::context()?;
     let mut renderer = Renderer3D::new(&ctx);
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
     let dst = ctx.create_texture(128, 128)?;
     let (atlas, receipt) = pbr::Atlas::upload(&ctx, [])?;
     receipt.wait()?;
@@ -256,7 +251,6 @@ fn mixed_page_receipt_updates_both_mesh_kinds() -> Recording<()> {
         instances: &instances,
         msaa: Msaa::Off,
         max_error_pixels: 1e-9,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
     let frame = scene.render(
@@ -264,9 +258,10 @@ fn mixed_page_receipt_updates_both_mesh_kinds() -> Recording<()> {
         &dst,
         [128; 2],
         View::default(),
-        Lighting::new(&env),
+        pbr::Scenery::default(),
     )?;
-    assert_eq!(frame.submissions.len(), 1);
+    // Mixed visibility now always records opaque depth before drawing.
+    assert_eq!(frame.submissions.len(), 2);
     frame.wait()?;
     assert!(
         stream
@@ -324,10 +319,8 @@ fn abandoned_first_upload_retries_every_root_before_reusing_atlas() -> Recording
 
 #[test]
 fn debug_views_count_fragments_once_and_release_the_counter() -> Recording<()> {
-    use crate::scene3d::{DebugView, Lighting, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
+    use crate::scene3d::{DebugView, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
     let ctx = crate::scene3d::lifetime_tests::context()?;
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
     let dst = ctx.create_texture(65, 65)?;
     let (atlas, work) = pbr::Atlas::upload(&ctx, [])?;
     work.wait()?;
@@ -362,7 +355,6 @@ fn debug_views_count_fragments_once_and_release_the_counter() -> Recording<()> {
             materials: &materials,
             msaa: Msaa::Off,
             max_error_pixels: 1e-9,
-            contact_radius: 0.,
             max_transparent_layers: 1,
         };
         let stats = scene
@@ -371,7 +363,7 @@ fn debug_views_count_fragments_once_and_release_the_counter() -> Recording<()> {
                 &dst,
                 [65; 2],
                 View::default(),
-                Lighting::new(&env),
+                pbr::Scenery::default(),
             )?
             .wait()?;
         assert_eq!(stats.streamed_batches, 1, "{n} shared instances must batch");
@@ -413,10 +405,8 @@ fn debug_views_count_fragments_once_and_release_the_counter() -> Recording<()> {
 
 #[test]
 fn disk_stream_keeps_roots_and_matches_resident_pixels_after_refinement() -> Recording<()> {
-    use crate::scene3d::{Lighting, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
+    use crate::scene3d::{LodChain, Mat4, Msaa, Renderer3D, View, pbr};
     let ctx = crate::scene3d::lifetime_tests::context()?;
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![170, 200, 135, 255])?.wait()?;
     let dst = ctx.create_texture(96, 96)?;
     let (atlas, ticket) = pbr::Atlas::upload(&ctx, [])?;
     ticket.wait()?;
@@ -441,7 +431,6 @@ fn disk_stream_keeps_roots_and_matches_resident_pixels_after_refinement() -> Rec
             }],
             msaa: Msaa::Off,
             max_error_pixels: 1e-9,
-            contact_radius: 0.,
             max_transparent_layers: 1,
         };
         let count = mesh.stream().unwrap().store.demands.len();
@@ -453,7 +442,7 @@ fn disk_stream_keeps_roots_and_matches_resident_pixels_after_refinement() -> Rec
                     &dst,
                     [96; 2],
                     View::default(),
-                    Lighting::new(&env),
+                    pbr::Scenery::default(),
                 )?
                 .wait()?;
             assert!(stats.virtual_pages > 0);
@@ -471,10 +460,8 @@ fn disk_stream_keeps_roots_and_matches_resident_pixels_after_refinement() -> Rec
 
 #[test]
 fn physical_slot_dispatch_matches_full_cluster_scan_at_root_cut() -> Recording<()> {
-    use crate::scene3d::{Lighting, LodChain, Mat4, Msaa, Renderer3D, View, pbr};
+    use crate::scene3d::{LodChain, Mat4, Msaa, Renderer3D, View, pbr};
     let ctx = crate::scene3d::lifetime_tests::context()?;
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![170, 200, 135, 255])?.wait()?;
     let dst = ctx.create_texture(96, 96)?;
     let (atlas, ticket) = pbr::Atlas::upload(&ctx, [])?;
     ticket.wait()?;
@@ -495,7 +482,6 @@ fn physical_slot_dispatch_matches_full_cluster_scan_at_root_cut() -> Recording<(
             }],
             msaa: Msaa::Off,
             max_error_pixels: 1.,
-            contact_radius: 0.,
             max_transparent_layers: 1,
         };
         assert_eq!(
@@ -508,7 +494,7 @@ fn physical_slot_dispatch_matches_full_cluster_scan_at_root_cut() -> Recording<(
                 &dst,
                 [96; 2],
                 View::default(),
-                Lighting::new(&env),
+                pbr::Scenery::default(),
             )?
             .wait()?;
         let pixels = dst.readback()?.readback()?.pixels;

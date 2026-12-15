@@ -386,11 +386,6 @@ impl Panel {
                 )?;
                 continue;
             }
-            if path == crate::interface::colors::light_path() && pointer == "/color" {
-                let [r, g, b]: [f32; 3] = serde_json::from_value(value.clone())?;
-                self.linear_picker(crate::interface::colors::Ink::Light, [r, g, b, 1.])?;
-                continue;
-            }
             if let Some(flag) = value.as_bool() {
                 self.flag(title, flag, move |p, v| {
                     p.apply_field(path, &pointer, Value::Bool(v))

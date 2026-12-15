@@ -20,49 +20,20 @@ use tileink::{NativeContext, NativeError, NativeSubmission, NativeTexture, scene
 pub use update::UploadPlan;
 type Result<T> = std::result::Result<T, NativeError>;
 
-fn studio_sky() -> Vec<u8> {
-    let mut sky = Vec::new();
-    for y in 0..64 {
-        for x in 0..128 {
-            let light = match (x, y) {
-                (8..=26, 8..=35) | (68..=86, 3..=19) | (108..=112, 12..=41) => [255, 251, 240],
-                (_, 0..=32) => [148, 164, 190],
-                (_, 33..=36) => [72, 80, 92],
-                _ => [46, 49, 54],
-            };
-            sky.extend(light);
-            sky.push(255);
-        }
-    }
-    sky
-}
 mod adaptive;
 mod lod;
 mod skin;
-pub use skin::snapshot_mesh;
 struct Geometry {
     // The indexed default keeps its regular representation. Inspect a real
     // streamed cut lazily without changing other viewports' draw paths.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     diagnostic: std::cell::OnceCell<Mesh>,
-    rays: std::cell::OnceCell<pbr::trace::Mesh>,
-    pose_source: std::cell::OnceCell<pbr::trace::PoseSource>,
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
     simplified: Vec<(Mesh, f32)>,
     error_axis: LodErrorAxis,
 }
 impl Geometry {
-    fn ray_mesh(&self, p: &Primitive) -> Result<&pbr::trace::Mesh> {
-        if self.rays.get().is_none() {
-            let _ = self.rays.set(pbr::trace::Mesh::build_with_attributes(
-                &p.vertices,
-                &p.indices,
-                &p.attributes,
-            )?);
-        }
-        Ok(self.rays.get().expect("initialized ray geometry"))
-    }
     fn new(ctx: &NativeContext, p: &Primitive, set: usize) -> Result<Self> {
         let mut overrides;
         let attributes = if let Some(colors) = set.checked_sub(1).and_then(|i| p.colors.get(i)) {
@@ -115,8 +86,6 @@ impl Geometry {
         Ok(Self {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             diagnostic: Default::default(),
-            rays: Default::default(),
-            pose_source: Default::default(),
             full,
             simplified,
             error_axis: if authored {
@@ -151,7 +120,7 @@ impl Geometry {
 }
 
 /// Inputs borrowed for one draw. Both embedded and standalone hosts submit
-/// the same extracted world, material table, camera and light rig.
+/// the same extracted world, material table and camera.
 pub struct View<'a> {
     pub model: &'a Model,
     pub frame: &'a RenderFrame,
@@ -160,8 +129,6 @@ pub struct View<'a> {
     pub bounds: (Vec3, f32),
     pub variant: Option<usize>,
     pub color_set: usize,
-    pub environment_map: Option<&'a std::rc::Rc<pbr::EnvironmentMap>>,
-    pub lights: &'a [pbr::Light],
 }
 
 pub struct Gpu {
@@ -175,8 +142,6 @@ pub struct Gpu {
     color_set: usize,
     atlas: Rc<pbr::Atlas>,
     residency: Rc<Residency>,
-    sky: NativeTexture,
-    environment: Option<(std::rc::Rc<pbr::EnvironmentMap>, Rc<pbr::Environment>)>,
     target: Option<NativeTexture>,
     pending: VecDeque<Pending>,
     completed: profile::Completed,
@@ -197,6 +162,9 @@ impl Drop for Gpu {
     }
 }
 impl Gpu {
+    pub(crate) fn water_readings(&self) -> Option<tileink::scene3d::pbr::WaterReadings> {
+        self.renderer.water_readings()
+    }
     /// Bound animated geometry with cached morph extrema and the convex hull
     /// of joint-transformed boxes. No per-frame vertex walk or GPU readback.
     pub fn bounds(&self, frame: &RenderFrame) -> Option<(Vec3, f32)> {
@@ -244,20 +212,12 @@ impl Gpu {
     pub fn new(ctx: &NativeContext, model: &Model) -> Result<Self> {
         let mut ctx = ctx.clone();
         ctx.set_gpu_timing(ctx.capabilities().gpu_timestamps)?;
-        let sky = ctx.create_texture(128, 64)?;
         let meshes = model
             .primitives
             .iter()
             .map(|p| Geometry::new(&ctx, p, 0).map(Rc::new))
             .collect::<Result<_>>()?;
         let (atlas, receipt) = crate::asset::texture::upload(&ctx, model)?;
-        let upload = match sky.upload_rgba8(studio_sky()) {
-            Ok(upload) => upload,
-            Err(error) => {
-                receipt.wait()?;
-                return Err(error);
-            }
-        };
         Ok(Self {
             stats: String::new(),
             local_bounds: Rc::new(update::bounds(model)),
@@ -268,10 +228,8 @@ impl Gpu {
             color_set: 0,
             atlas: Rc::new(atlas),
             residency: Rc::default(),
-            sky,
-            environment: None,
             target: None,
-            pending: VecDeque::from([Pending::upload(vec![receipt, upload])]),
+            pending: VecDeque::from([Pending::upload(vec![receipt])]),
             completed: Default::default(),
             last: None,
             gpu_ms: None,
@@ -295,8 +253,6 @@ impl Gpu {
             color_set: self.color_set,
             atlas: self.atlas.clone(),
             residency: self.residency.clone(),
-            sky: self.sky.clone(),
-            environment: self.environment.clone(),
             target: None,
             pending: VecDeque::new(),
             completed: Default::default(),
@@ -320,14 +276,6 @@ impl Gpu {
             self.meshes.clone_from(&source.meshes);
             self.color_set = source.color_set;
             self.atlas = source.atlas.clone();
-            self.reset_history();
-        }
-        if source.environment.as_ref().is_some_and(|(src, _)| {
-            self.environment
-                .as_ref()
-                .is_none_or(|(dst, _)| !Rc::ptr_eq(src, dst))
-        }) {
-            self.environment = source.environment.clone();
             self.reset_history();
         }
     }
@@ -371,20 +319,6 @@ impl Gpu {
     ) -> Result<NativeTexture> {
         let start = Instant::now();
         self.retire(false)?;
-        if let Some(map) = s.environment_map {
-            if self
-                .environment
-                .as_ref()
-                .is_none_or(|(current, _)| !std::rc::Rc::ptr_eq(current, map))
-            {
-                let (sky, upload) = map.upload(&self.ctx)?;
-                self.pending.push_back(Pending::upload(vec![upload]));
-                self.environment = Some((map.clone(), Rc::new(sky)));
-                self.reset_history();
-            }
-        } else if self.environment.take().is_some() {
-            self.reset_history();
-        }
         if self.color_set != s.color_set {
             let changes = s
                 .model
@@ -409,17 +343,13 @@ impl Gpu {
         if cfg.debug.geometry() || cfg.debug == DebugView::MaterialCost {
             cfg.filter = Filter::Off;
             cfg.upscale = SuperResolution::Off;
-            cfg.lighting = crate::LightingMode::Hybrid;
-            cfg.ray_shadows = false;
-            cfg.ray_reflections = false;
-            cfg.ray_gi = false;
             if cfg.debug.geometry() && cfg.lod == 0. {
                 cfg.lod = 1.;
             }
         }
         if cfg.filter == Filter::Auto {
             cfg.filter = self.adaptive.select(
-                camera.unwrap_or_else(|| s.camera.view(Vec3::Y)).camera,
+                camera.unwrap_or_else(|| s.camera.view()).camera,
                 s.frame.elapsed,
                 size,
                 cfg.sampling.target_fps,
@@ -430,20 +360,10 @@ impl Gpu {
         }
         let limit = self.ctx.capabilities().max_texture_dimension;
         let support = crate::ReconstructionSupport::query(&self.ctx);
-        let path = cfg.lighting == crate::LightingMode::Path;
-        use crate::Denoiser;
-        use pbr::trace::ReconstructionMode as Mode;
-        let provider = cfg.active_denoiser(support);
-        let rr = provider == Denoiser::Reconstruction;
-        self.renderer.set_ray_denoiser(match provider {
-            Denoiser::Off => Mode::Raw,
-            Denoiser::Nrd => Mode::Nrd,
-            Denoiser::Reconstruction => Mode::Dlss(cfg.rr_model),
-        });
-        if !support.supports(cfg.upscale, rr) {
+        if !support.supports(cfg.upscale) {
             cfg.upscale = SuperResolution::Off;
         }
-        cfg.filter = if cfg.upscale != SuperResolution::Off || rr {
+        cfg.filter = if cfg.upscale != SuperResolution::Off {
             Filter::Off
         } else {
             adaptive::resolve(cfg.filter, size, limit, |m| self.ctx.supports_msaa(m))
@@ -461,7 +381,7 @@ impl Gpu {
         self.pending.push_back(Pending::default());
         let work = self.pending.back_mut().unwrap();
         let sampling = (s.settings.lod > 0.).then(|| skin::Sampling {
-            view: camera.unwrap_or_else(|| s.camera.view(Vec3::Y)),
+            view: camera.unwrap_or_else(|| s.camera.view()),
             height: h.saturating_mul(supersampling as u32),
             bounds: &self.local_bounds,
         });
@@ -475,18 +395,6 @@ impl Gpu {
         )?;
         let mut current = std::collections::HashMap::new();
         let mut draws = vec![];
-        let needs_rays = path || cfg.ray_shadows || cfg.ray_reflections || cfg.ray_gi;
-        if needs_rays {
-            streams.refit(
-                s.model,
-                &self.meshes,
-                s.frame,
-                &self.residency,
-                s.variant,
-                &mut work.receipts,
-            )?;
-        }
-        let mut rigid = Vec::new();
         let mut last = 0;
         for object in &s.frame.instances {
             if object.id <= last {
@@ -518,7 +426,6 @@ impl Gpu {
                     let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));
                     if cfg.filter.temporal()
                         || cfg.upscale != SuperResolution::Off
-                        || rr
                         || cfg.effects.shutter > 0.
                     {
                         current.insert(id, stream.clone());
@@ -527,22 +434,6 @@ impl Gpu {
                 }
                 let local = source.material(object, j, s.variant)?;
                 draws.push((chain, id, object.world, source.offset + local));
-                if needs_rays && (path || source.model.materials[local].opaque_rays()) {
-                    let mat = &source.model.materials[local];
-                    let instance = if let Some(posed) = streams.posed(id) {
-                        posed.instance(object.world, mat)
-                    } else {
-                        let mesh = source.meshes[j].ray_mesh(&source.model.primitives[j])?;
-                        if path {
-                            pbr::trace::Instance::optical(mesh, object.world, mat)
-                        } else {
-                            pbr::trace::Instance::new(mesh, object.world, mat)
-                        }
-                    };
-                    if let Some(instance) = instance {
-                        rigid.push(instance.with_motion_id(id));
-                    }
-                }
             }
         }
         let instances: Vec<_> = draws
@@ -554,12 +445,6 @@ impl Gpu {
                 material: *material,
             })
             .collect();
-        let mut lighting = Lighting::new(&self.sky);
-        lighting.samples = 8;
-        lighting.exposure = cfg.exposure;
-        lighting.environment_scale = cfg.environment;
-        lighting.irradiance = Vec3::splat(cfg.intensity);
-        let light = cfg.sunlight();
         self.renderer.set_debug_view(cfg.debug);
         self.renderer
             .set_super_resolution(if cfg.upscale == SuperResolution::Off {
@@ -567,25 +452,10 @@ impl Gpu {
             } else {
                 cfg.upscale
             });
-        self.renderer.set_specular_filter(cfg.sampling.specular);
-        self.renderer.set_planar_reflections(cfg.planar_reflections);
         self.renderer.set_effects(cfg.effects)?;
         self.renderer.set_emitters(&s.frame.particles)?;
         self.renderer
             .set_curves(&s.frame.curves, cfg.sampling.curve_width)?;
-        let lights = cfg.additional_lights(s.bounds, s.lights, &s.frame.lights);
-        let scene = pbr::trace::Scene::new(rigid);
-        if !path {
-            self.renderer.set_ray_effects(
-                &scene,
-                pbr::trace::RayEffects {
-                    shadows: cfg.ray_shadows,
-                    reflections: cfg.ray_reflections,
-                    indirect: cfg.ray_gi,
-                    ..Default::default()
-                },
-            )?;
-        }
         let materials = if self.residency.pages_active() {
             &self.residency.materials
         } else {
@@ -597,30 +467,17 @@ impl Gpu {
             instances: &instances,
             msaa: cfg.filter.coverage(),
             max_error_pixels: cfg.lod,
-            // Horizon occlusion replaces the cheaper local contact approximation.
-            contact_radius: if cfg.effects.gtao > 0. {
-                0.
-            } else {
-                s.bounds.1 * cfg.contact
-            },
             max_transparent_layers: 8,
         }
         .render(
             &mut self.renderer,
             target,
             size,
-            camera.map_or_else(
-                || s.camera.view(light),
-                |v| tileink::scene3d::View { light, ..v },
-            ),
-            pbr::Illumination {
-                primary: lighting,
-                environment: self.environment.as_ref().map(|(_, env)| &**env),
-                lights: &lights,
-                paths: path.then_some(&scene),
-                angular_radius: cfg.sun_radius,
-                atmosphere: (cfg.sky && self.environment.is_none()).then_some(cfg.atmosphere),
-                background: cfg.sky,
+            camera.unwrap_or_else(|| s.camera.view()),
+            pbr::Scenery {
+                sky_direction: cfg.sky_direction(),
+                sky_color: Vec3::splat(cfg.sky_brightness),
+                atmosphere: cfg.sky.then_some(cfg.atmosphere),
                 ocean: pbr::Ocean {
                     time: cfg.ocean.time + s.frame.elapsed,
                     ..cfg.ocean

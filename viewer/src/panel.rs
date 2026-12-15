@@ -14,12 +14,10 @@ use tileink::PatternSampling;
 #[test]
 fn settling_includes_a_complete_cycle_for_either_visible_camera() {
     use tileink_runtime::studio::Filter;
-    // Isolate the native reconstruction cycle from the longer ray history.
     let n = 8u8;
     let settle_frames = |scene: Option<Filter>, game: Option<Filter>, profiling| {
         let settings = |filter| tileink_runtime::studio::Settings {
             filter,
-            ray_shadows: false,
             ..Default::default()
         };
         settling([scene.map(settings), game.map(settings)], profiling)
@@ -32,51 +30,23 @@ fn settling_includes_a_complete_cycle_for_either_visible_camera() {
     assert_eq!(settle_frames(None, Some(Filter::Off), false), 0);
     assert_eq!(settle_frames(None, Some(Filter::Msaa4), true), 3);
 }
-#[test]
-fn ray_history_needs_samples_even_with_no_aa() {
-    use tileink_runtime::studio::Filter;
-    let mut s = tileink_runtime::studio::Settings {
-        ray_shadows: false,
-        filter: Filter::Off,
-        ..Default::default()
-    };
-    assert_eq!(lighting_frames(s), 0);
-    s.ray_shadows = true;
-    assert_eq!(lighting_frames(s) + 1, 16);
-    s.ray_shadows = false;
-    s.ray_reflections = true;
-    assert!(lighting_frames(s) >= 7);
-    s.ray_reflections = false;
-    s.lighting = tileink_runtime::studio::LightingMode::Path;
-    assert_eq!(lighting_frames(s), 31);
-}
 use tileink_runtime::{editor::Loaded, studio::Studio};
 
 type TreeRows = Vec<(gfx_ui::ids::ElementId, Option<usize>)>;
-fn lighting_frames(s: tileink_runtime::studio::Settings) -> u8 {
-    // Spatial AA and disabled AA still need the secondary-ray denoiser
-    // to gather independent samples before an idle viewport stops drawing.
-    if s.lighting == tileink_runtime::studio::LightingMode::Path {
-        return 31;
-    }
-    let history = if s.ray_shadows || s.ray_reflections || s.ray_gi {
-        15
-    } else {
-        0
-    };
-    history.max(if s.upscale != tileink::scene3d::SuperResolution::Off {
+fn settle_frames_for_view(s: tileink_runtime::studio::Settings) -> u8 {
+    if s.upscale != tileink::scene3d::SuperResolution::Off {
         31
     } else if s.filter.temporal() {
         8u8 - 1
     } else {
         0
-    })
+    }
 }
 fn settling(views: [Option<tileink_runtime::studio::Settings>; 2], profiling: bool) -> u8 {
     views
         .into_iter()
         .flatten()
-        .map(lighting_frames)
+        .map(settle_frames_for_view)
         .max()
         .unwrap_or(0)
         .max(if profiling { 3 } else { 0 })
@@ -88,7 +58,6 @@ pub enum Imported {
     Prefab(Box<tileink_runtime::editor::PreparedPrefab>),
 }
 pub enum Message {
-    Traced(Result<std::path::PathBuf, String>),
     RefreshInspector,
     MaterialsReady(u64),
     Library(u64, tileink_runtime::library::Change),
@@ -98,11 +67,6 @@ pub enum Message {
     Tick(u64),
     Imported(u64, Result<Imported, String>),
     Loaded(u64, Box<Result<Loaded, String>>),
-    Environment(
-        u64,
-        std::path::PathBuf,
-        Result<tileink::scene3d::pbr::EnvironmentMap, String>,
-    ),
 }
 
 #[derive(Clone)]
@@ -111,9 +75,6 @@ pub struct Panel {
     pub bones: Rc<Cell<bool>>,
     pub land: Rc<crate::terrain::Tools>,
     pub graph: Rc<crate::material::Editor>,
-    pub tracing: Rc<Cell<bool>>,
-    pub path_samples: Rc<Cell<u32>>,
-    pub path_bounces: Rc<Cell<u32>>,
     pub profiler: Rc<crate::profiler::Profiler>,
     pub dock: Rc<crate::dock::Workspace>,
     pub views: Rc<crate::views::Views>,
@@ -166,17 +127,6 @@ impl Panel {
                 Ok((project, loaded)) => (Message::Loaded(id, Box::new(Ok(loaded))), Some(project)),
                 Err(e) => (Message::Loaded(id, Box::new(Err(e))), None),
             },
-            Message::Traced(result) => {
-                self.tracing.set(false);
-                self.status.set(match result {
-                    Ok(path) => format!(
-                        "Rendered · {}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    Err(e) => format!("Render failed · {e}"),
-                });
-                return self.inspect();
-            }
             Message::RefreshInspector => {
                 self.inspect_pending.set(false);
                 return self.draw_inspector();
@@ -193,8 +143,7 @@ impl Panel {
         };
         // A background import may finish with the pointer still down. Commit
         // that preview against its original selection before switching assets.
-        if let Message::Imported(id, _) | Message::Loaded(id, _) | Message::Environment(id, _, _) =
-            &msg
+        if let Message::Imported(id, _) | Message::Loaded(id, _) = &msg
             && *id == self.request.get()
             && let Some(op) = self.gesture.take()
         {
@@ -219,14 +168,6 @@ impl Panel {
                     self.publish();
                 }
             }
-            Message::Environment(id, path, result) if self.request.get() == id => match result {
-                Ok(map) => {
-                    self.edit(|s| s.set_environment(Some((path, map))));
-                    self.watch_assets();
-                    self.inspect()?;
-                }
-                Err(e) => self.status.set(format!("Could not load environment · {e}")),
-            },
             Message::Imported(id, result) if id == self.request.get() => {
                 let result = result.and_then(|new| {
                     match new {
@@ -300,7 +241,6 @@ impl Panel {
                 .settings()
                 .unwrap_or_else(|| state.game_settings())
         });
-        // Keep rendering while lighting and reconstruction histories converge.
         self.samples
             .set(settling([scene, game], self.profiler.sampling()));
         drop(state);

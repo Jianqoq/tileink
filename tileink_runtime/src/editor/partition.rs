@@ -115,13 +115,7 @@ pub(crate) fn install(app: &mut bevy_app::App, s: &Studio, base: Handle<SharedMo
         .insert_resource(Grid {
             root,
             catalog: s.scene.catalog().clone(),
-            fallback: s
-                .game_camera()
-                .view(Vec3::Y)
-                .camera
-                .inverse()
-                .w_axis
-                .truncate(),
+            fallback: s.game_camera().view().camera.inverse().w_axis.truncate(),
             base,
             costs: Default::default(),
             live: BTreeMap::new(),
@@ -137,9 +131,9 @@ fn center(w: &mut World, fallback: Vec3) -> Vec3 {
     if let Some(view) = w.resource::<RenderFrame>().native_camera {
         return view.camera.inverse().w_axis.truncate();
     }
-    w.query::<&Orbit>().single(w).map_or(fallback, |c| {
-        c.view(Vec3::Y).camera.inverse().w_axis.truncate()
-    })
+    w.query::<&Orbit>()
+        .single(w)
+        .map_or(fallback, |c| c.view().camera.inverse().w_axis.truncate())
 }
 fn tick(w: &mut World) {
     w.resource_scope(|w, mut grid: Mut<Grid>| {

@@ -51,10 +51,9 @@ $cmake=Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cma
 $build=Join-Path $root 'target/ffx-build'
 $opts=@()
 if (!$env:VULKAN_SDK) {
-    # Use the headers already supplied with the NRD build. Recreate the
-    # loader import library from the installed system Vulkan loader.
-    $headers=Join-Path $root 'target/nrd/_deps/vulkan_headers-src/include'
-    if (!(Test-Path "$headers/vulkan/vulkan.h")) {throw 'Install Vulkan SDK 1.3.250 or newer.'}
+    # Standalone Vulkan headers can be used with the system loader.
+    $headers=$env:VULKAN_HEADERS
+    if (!$headers -or !(Test-Path "$headers/vulkan/vulkan.h")) {throw 'Install Vulkan SDK 1.3.250 or newer.'}
     $vc=(Get-ChildItem "$vs/VC/Tools/MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
     New-Item -ItemType Directory -Force -Path $build|Out-Null
     $symbols=& "$vc/bin/Hostx64/x64/dumpbin.exe" /exports "$env:SystemRoot/System32/vulkan-1.dll"

@@ -47,8 +47,7 @@ pub struct Stream {
     pub(super) bounds: std::cell::Cell<Option<[glam::Vec3; 2]>>,
 }
 impl Stream {
-    /// Freeze one evaluated GPU pose for offline acceleration structure
-    /// construction. Raster-only rendering never reads the stream back.
+    /// Read back one evaluated GPU pose. Drawing the mesh does not require a readback.
     /// # Errors
     /// Fails on mismatched source streams or a device readback error.
     pub fn snapshot(

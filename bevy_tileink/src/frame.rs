@@ -1,11 +1,9 @@
 //! Extraction runs once after hierarchy propagation. A frame owns only
 //! values, never World references, window handles or GPU allocations.
 use bevy_ecs::prelude::*;
-use bevy_reflect::Reflect;
 use bevy_transform::components::GlobalTransform;
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 use std::collections::HashMap;
-use tileink::scene3d::pbr::Light;
 
 #[derive(Component, Clone, Copy, Debug)]
 #[require(bevy_transform::components::Transform)]
@@ -20,26 +18,6 @@ pub struct SceneObject {
 /// other placements continue to use their authored variant.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct MaterialOverride(pub usize);
-/// A local emitter follows the host's propagated world position.
-#[derive(Component, Reflect)]
-#[reflect(Component)]
-#[type_path = "tileink_viewer::editor::components"]
-pub struct PointEmitter {
-    pub enabled: bool,
-    pub color: [f32; 3],
-    pub intensity: f32,
-    pub range: f32,
-}
-impl Default for PointEmitter {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            color: [1., 0.84, 0.64],
-            intensity: 3.,
-            range: 8.,
-        }
-    }
-}
 
 /// Select an independently resident model. Mesh and material references
 /// on the entity remain local to that model for its entire life.
@@ -69,7 +47,6 @@ pub struct RenderFrame {
     pub instances: Vec<Instance>,
     pub particles: Vec<tileink::scene3d::particles::Emitter>,
     pub curves: Vec<tileink::scene3d::curves::Strand>,
-    pub lights: Vec<Light>,
     pub camera: Option<crate::camera::Orbit>,
 }
 /// Persistent IDs order documents. Temporal identities additionally track
@@ -79,7 +56,6 @@ pub(crate) struct Tracking {
     previous: HashMap<Entity, (usize, u32)>,
     current: HashMap<Entity, (usize, u32)>,
     next: u32,
-    lights: Vec<((u32, Entity), Light)>,
     particles: Vec<(Entity, tileink::scene3d::particles::Emitter)>,
 }
 impl Tracking {
@@ -102,7 +78,6 @@ type Objects<'w, 's> = Query<
         Entity,
         &'static GlobalTransform,
         Option<&'static SceneObject>,
-        Option<&'static PointEmitter>,
         Option<&'static MaterialOverride>,
         Option<&'static ModelSegment>,
         Option<&'static crate::ParticleEmitter>,
@@ -110,7 +85,6 @@ type Objects<'w, 's> = Query<
     ),
     Or<(
         With<SceneObject>,
-        With<PointEmitter>,
         With<crate::ParticleEmitter>,
         With<crate::CurveSegment>,
     )>,
@@ -125,7 +99,11 @@ pub(crate) struct VisibilityWalk {
 pub(crate) fn extract(
     clock: Option<bevy_ecs::prelude::Res<bevy_time::Time>>,
     objects: Objects,
-    parents: Query<(Option<&ChildOf>, Option<&SceneObject>)>,
+    parents: Query<(
+        Option<&ChildOf>,
+        Option<&SceneObject>,
+        Option<&bevy_camera::visibility::Visibility>,
+    )>,
     cameras: Query<&crate::camera::Orbit>,
     mut output: ResMut<RenderFrame>,
     mut visibility: Local<VisibilityWalk>,
@@ -135,12 +113,11 @@ pub(crate) fn extract(
     output.elapsed = clock.map_or(0., |t| t.elapsed_secs());
     output.camera = cameras.single().ok().copied();
     output.instances.clear();
-    output.lights.clear();
     let VisibilityWalk { cache, path } = &mut *visibility;
     cache.clear();
     let max_depth = parents.iter().len();
     output.curves.clear();
-    for (entity, transform, object, emitter, material, segment, particles, curve) in &objects {
+    for (entity, transform, object, material, segment, particles, curve) in &objects {
         // Resolve parents iteratively. Imported trees may be deep, and a
         // gameplay-only parent need not itself reference geometry.
         let mut cursor = entity;
@@ -148,12 +125,19 @@ pub(crate) fn extract(
             if let Some(&v) = cache.get(&cursor) {
                 break v;
             }
-            let Ok((parent, node)) = parents.get(cursor) else {
+            let Ok((parent, node, visibility)) = parents.get(cursor) else {
                 break false;
             };
             path.push(cursor);
-            if node.is_some_and(|n| !n.visible) || path.len() > max_depth {
+            use bevy_camera::visibility::Visibility;
+            if visibility == Some(&Visibility::Hidden)
+                || node.is_some_and(|n| !n.visible)
+                || path.len() > max_depth
+            {
                 break false;
+            }
+            if visibility == Some(&Visibility::Visible) {
+                break true;
             }
             let Some(next) = parent else { break true };
             cursor = next.parent();
@@ -185,19 +169,6 @@ pub(crate) fn extract(
                 world,
             });
         }
-        if visible
-            && let Some(light) = emitter
-            && light.enabled
-        {
-            tracking.lights.push((
-                (object.map_or(u32::MAX, |v| v.id), entity),
-                Light::Point {
-                    position: world.w_axis.truncate(),
-                    range: light.range,
-                    intensity: Vec3::from(light.color) * light.intensity,
-                },
-            ));
-        }
     }
     let tracking = &mut *tracking;
     tracking.particles.sort_unstable_by_key(|p| p.0);
@@ -207,10 +178,6 @@ pub(crate) fn extract(
         .extend(tracking.particles.drain(..).map(|(_, p)| p));
     tracking.previous.clear();
     std::mem::swap(&mut tracking.previous, &mut tracking.current);
-    tracking.lights.sort_unstable_by_key(|(id, _)| *id);
-    output
-        .lights
-        .extend(tracking.lights.drain(..).map(|(_, light)| light));
     // Archetype moves and system parallelism must not change depth ties.
     output
         .instances

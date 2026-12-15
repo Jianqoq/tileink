@@ -105,7 +105,7 @@ fn changing_animation_channels_requires_rebinding() -> anyhow::Result<()> {
     // translation cannot be left behind after changing to scale.
     doc["animations"][0]["channels"][1]["target"]["path"] = json!("scale");
     std::fs::write(&path, serde_json::to_vec(&doc)?)?;
-    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.apply_reload(s.sources().decode(true)?).is_err());
     Ok(())
 }
 
@@ -120,7 +120,7 @@ fn each_primitive_must_match_the_node_morph_width() -> anyhow::Result<()> {
     let s = tileink_runtime::editor::Loaded::open(&path)?.activate();
     doc["meshes"][0]["primitives"][1]["targets"] = json!([{"POSITION":2},{"POSITION":2}]);
     std::fs::write(&path, serde_json::to_vec(&doc)?)?;
-    assert!(s.sources().decode(true, false).is_err());
+    assert!(s.sources().decode(true).is_err());
     Ok(())
 }
 
@@ -134,7 +134,7 @@ fn joints_must_fit_the_bound_skin_before_publishing() -> anyhow::Result<()> {
     let i = data.len() - 12;
     data[i] = 1;
     std::fs::write(file, data)?;
-    assert!(s.sources().decode(true, false).is_err());
+    assert!(s.sources().decode(true).is_err());
     Ok(())
 }
 
@@ -147,7 +147,7 @@ fn incompatible_reload_keeps_previous_rig() -> anyhow::Result<()> {
     json.as_object_mut().unwrap().remove("skins");
     json["nodes"][0].as_object_mut().unwrap().remove("skin");
     std::fs::write(&path, serde_json::to_vec(&json)?)?;
-    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.apply_reload(s.sources().decode(true)?).is_err());
     assert_eq!(s.model.rigs[0].data.skins.len(), 1);
     Ok(())
 }
@@ -180,7 +180,7 @@ fn compatible_reload_resamples_paused_clip() -> anyhow::Result<()> {
     let at = doc["bufferViews"][5]["byteOffset"].as_u64().unwrap() as usize + 16;
     data[at..at + 4].copy_from_slice(&4_f32.to_le_bytes());
     std::fs::write(file, data)?;
-    s.apply_reload(s.sources().decode(true, false)?)?;
+    s.apply_reload(s.sources().decode(true)?)?;
     p.reload_assets(&s);
     assert!(y > 0. && (height(&p) - y * 2.).abs() < 1e-4);
     Ok(())

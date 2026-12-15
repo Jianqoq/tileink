@@ -173,15 +173,6 @@ pub(super) async fn menu(
             ui.screenshot_full().await?;
             ui.screenshot_full().await?.save(frame(label))?;
         }
-        if std::env::args_os().any(|v| v == "--graphics-rays-test") {
-            // Mouse coverage on devices exposing the full NRD + DLSS panel.
-            for (y, label) in [(-77., "ray"), (19., "denoise")] {
-                ui.click((center.0 + 100., center.1 - 62. + y), MouseButton::Left)
-                    .await?;
-                ui.screenshot_full().await?;
-                ui.screenshot_full().await?.save(frame(label))?;
-            }
-        }
         press(Key::Named(NamedKey::Enter), KeyCode::Enter).await?;
         ui.screenshot_full().await?;
         ui.screenshot_full().await?.save(frame("applied"))?;
@@ -210,18 +201,6 @@ pub(super) async fn menu(
     tap("p", KeyCode::KeyP).await?;
     ui.screenshot_full().await?;
     ui.screenshot_full().await?.save(frame("break"))?;
-    if std::env::args_os().any(|a| a == "--rr-test") {
-        for (x, y, label) in [
-            (117., 152., "game-rr"),
-            (130., 192., "game-f"),
-            (-30., 152., "game-off"),
-        ] {
-            ui.click((center.0 + x, center.1 - 62. + y), MouseButton::Left)
-                .await?;
-            ui.screenshot_full().await?;
-            ui.screenshot_full().await?.save(frame(label))?;
-        }
-    }
     ui.click(center, MouseButton::Left).await?;
     ui.screenshot_full().await?;
     ui.screenshot_full().await?.save(frame("continue"))?;

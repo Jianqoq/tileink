@@ -132,8 +132,6 @@ pub fn generate() -> io::Result<()> {
         let pbr = read("surface.hlsl")?
             .replace("/* STREAM MATH */", &read("stream_math.hlsli")?)
             .replace("/* STREAM RESOLVE */", &read("stream_resolve.hlsli")?)
-            .replace("/* LIGHTING */", &read("lighting.hlsli")?)
-            .replace("/* BRDF */", &read("surface_brdf.hlsli")?)
             .replace("/* SURFACE */", &read("surface.hlsli")?)
             .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?);
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
@@ -141,22 +139,6 @@ pub fn generate() -> io::Result<()> {
             ("", read("viewport.hlsl")?),
             ("surface_", format!("#define FIXED_MATERIAL 1\n{pbr}")),
             ("blocks_", format!("#define FIXED_MATERIAL 1\n{blocks}")),
-            (
-                "surface_guides_",
-                format!("#define RECONSTRUCTION_GUIDES 1\n#define FIXED_MATERIAL 1\n{pbr}"),
-            ),
-            (
-                "blocks_guides_",
-                format!("#define RECONSTRUCTION_GUIDES 1\n#define FIXED_MATERIAL 1\n{blocks}"),
-            ),
-            (
-                "graph_guides_",
-                format!("#define RECONSTRUCTION_GUIDES 1\n{pbr}"),
-            ),
-            (
-                "graph_blocks_guides_",
-                format!("#define RECONSTRUCTION_GUIDES 1\n{blocks}"),
-            ),
             ("resolve_", format!("#define VISIBILITY_RESOLVE 1\n{pbr}")),
             (
                 "resolve_fixed_",
@@ -167,28 +149,8 @@ pub fn generate() -> io::Result<()> {
                 format!("#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{blocks}"),
             ),
             (
-                "resolve_fixed_guides_",
-                format!(
-                    "#define RECONSTRUCTION_GUIDES 1\n#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{pbr}"
-                ),
-            ),
-            (
-                "resolve_fixed_blocks_guides_",
-                format!(
-                    "#define RECONSTRUCTION_GUIDES 1\n#define VISIBILITY_RESOLVE 1\n#define FIXED_MATERIAL 1\n{blocks}"
-                ),
-            ),
-            (
                 "resolve_blocks_",
                 format!("#define VISIBILITY_RESOLVE 1\n{blocks}"),
-            ),
-            (
-                "resolve_guides_",
-                format!("#define VISIBILITY_RESOLVE 1\n#define RECONSTRUCTION_GUIDES 1\n{pbr}"),
-            ),
-            (
-                "resolve_blocks_guides_",
-                format!("#define VISIBILITY_RESOLVE 1\n#define RECONSTRUCTION_GUIDES 1\n{blocks}"),
             ),
             ("graph_", pbr),
             ("graph_blocks_", blocks),

@@ -12,11 +12,9 @@ Declare resources and ordered passes with `RenderGraph::new`. Each output has on
 
 `scene3d::Mesh` holds vertex and index buffers. An `Instance` references a mesh and texture. `Renderer3D::render` uses a perspective camera, directional lighting and depth testing. A zero dimension pauses rendering. Run the `model_viewer` example for a rounded viewport or `canvas_material` to sample a Canvas on a mesh.
 
-## Physical lighting
+## Unlit color and scenery
 
-`Renderer3D::render_lit` takes `LitInstance` draws and a `Lighting` configuration. Submit albedo and equirectangular environment textures on the same context first. Base color, metallic, roughness and alpha cutoff range from 0 to 1. The camera and light views share the cutoff. Set `Lighting::shadow` to a volume containing both shadow casters and receivers.
-
-Lighting uses linear RGBA16F. Exposure and a filmic curve map it to premultiplied sRGB RGBA8. Environment sampling accepts 1 to 64 samples per lobe. Zero size yields an empty list. Wait all returned receipts on other frames. Run `cargo run --release --example material_studio` to compare full lighting, direct light, disabled shadows and reduced exposure.
+`scene3d::pbr::Scene::render` combines base color, textures, vertex color and transparency. `Scenery` sets the optional sky and ocean. Toggling the background leaves opaque mesh colors unchanged. Run `cargo run --release --example material_studio` to check the base colors.
 
 ## Large scenes and resource budgets
 
@@ -25,9 +23,9 @@ Lighting uses linear RGBA16F. Exposure and a filmic curve map it to premultiplie
 `Scene3D` stores instances by host ID. Call `set` to insert or replace, `remove` to delete and `revision` to inspect the instance revision. Share the scene and geometry across views. Give each view its own `Renderer3D` and output texture.
 
 - Start a `LodChain` with the original mesh. Each `push` requires fewer triangles and a larger object-space error bound relative to the original. All resources must share a device.
-- `RenderSettings::max_error_pixels` defaults to zero for original geometry. Positive values allow simplification subject to both camera and shadow projections. Culling preserves possible off-camera shadow casters.
-- `scene3d::attachment_bytes(size, shadows)` estimates the active storage governed by `surface_budget`. Only `allow_shadow_fallback` permits dropping shadows. A view that still exceeds the budget fails before submission.
-- `SceneFrame::wait()` waits all passes and reports effective shadows, culled and simplified instances, triangle count and attachment bytes. A zero dimension suspends rendering and preserves the previous output.
+- `RenderSettings::max_error_pixels` sets a camera projection error bound. Zero keeps original geometry.
+- `scene3d::attachment_bytes(size)` counts basic view color and depth attachments.
+- `SceneFrame::wait()` waits for completion and returns visibility and attachment statistics.
 - Query `NativeContext::memory_usage()` after submission for driver-reported usage and budget. It returns `None` when unavailable. Samples include other process allocations and can miss peaks between observations.
 
 Run `cargo run --release --example scene_scale` to compare full and simplified geometry. Append `-- --gpu` for GPU timings or `-- --stress 16384` to exercise two views, resize, suspension, recovery and budget fallback.

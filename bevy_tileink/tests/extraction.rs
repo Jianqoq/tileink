@@ -1,6 +1,6 @@
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
-use bevy_tileink::{PointEmitter, RenderFrame, SceneObject, TileinkPlugin};
+use bevy_tileink::{RenderFrame, SceneObject, TileinkPlugin};
 use bevy_transform::{TransformPlugin, components::Transform};
 use glam::Vec3;
 fn obj(id: u32) -> SceneObject {
@@ -20,12 +20,7 @@ fn changes_are_propagated_before_extraction_and_despawn_retires_subtree() {
     let pivot = world
         .spawn((ChildOf(root), Transform::from_xyz(0., 3., 0.)))
         .id();
-    world.spawn((
-        obj(1),
-        PointEmitter::default(),
-        Transform::from_xyz(0., 0., 4.),
-        ChildOf(pivot),
-    ));
+    world.spawn((obj(1), Transform::from_xyz(0., 0., 4.), ChildOf(pivot)));
     app.add_systems(Update, move |mut q: Query<&mut Transform>| {
         if let Ok(mut t) = q.get_mut(root) {
             t.translation.x += 1.;
@@ -39,7 +34,6 @@ fn changes_are_propagated_before_extraction_and_despawn_retires_subtree() {
         frame.instances[0].world.w_axis.truncate(),
         Vec3::new(2., 3., 4.)
     );
-    assert_eq!(frame.lights.len(), 1);
     app.world_mut()
         .get_mut::<SceneObject>(root)
         .unwrap()
@@ -47,7 +41,6 @@ fn changes_are_propagated_before_extraction_and_despawn_retires_subtree() {
     app.update();
     let frame = app.world().resource::<RenderFrame>();
     assert!(frame.instances.iter().all(|o| !o.visible));
-    assert!(frame.lights.is_empty());
     app.world_mut().despawn(root);
     app.update();
     assert!(app.world().resource::<RenderFrame>().instances.is_empty());

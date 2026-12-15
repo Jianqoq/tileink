@@ -10,7 +10,7 @@ using namespace metal;
 #define COLUMNS(a,b,c,d) float4x4(a,b,c,d)
 #define REJECT discard_fragment()
 uint2 dimensions(SAMPLE_IMAGE img) { return uint2(img.get_width(),img.get_height()); }
-/* LIGHTING */
+
 struct Draw {float4x4 clip; float4 x,y,z,info;};
 struct Vertex {
     packed_float3 position,normal; float2 uv;
@@ -42,13 +42,13 @@ vertex Varying vertex_main(uint i [[vertex_id]], device const Vertex* vertices [
     return {projected,draw.clip*float4(offset,0),projected.w,float3x3(draw.x.xyz,draw.y.xyz,draw.z.xyz)*float3(v.normal),
         float4(t,v.tangent.w)*draw.info.z,float4(v.color),float4(v.uv,v.uv1),float4(v.uv23),draw.info,float3(draw.x.w,draw.y.w,draw.z.w)};
 }
-/* BRDF */
+
 /* BLOCKS */
 #ifdef HAS_BLOCKS
 #define PAGES array<SAMPLE_IMAGE,7> pages,
 #define WITH_PAGES pages,
 #define PAGE(i) pages[i]
-#define EXTRA_INPUTS ,array<SAMPLE_IMAGE,7> pages [[texture(9)]]
+#define EXTRA_INPUTS ,array<SAMPLE_IMAGE,7> pages [[texture(6)]]
 #else
 #define EXTRA_INPUTS
 #define PAGES
@@ -56,8 +56,7 @@ vertex Varying vertex_main(uint i [[vertex_id]], device const Vertex* vertices [
 #endif
 /* SURFACE */
 fragment float4 fragment_main(Varying v [[stage_in]], bool front [[front_facing]],
-    SAMPLE_IMAGE pixels [[texture(0)]], SAMPLE_IMAGE params [[texture(1)]], SAMPLE_IMAGE sky_map [[texture(2)]],
-    SAMPLE_IMAGE shadows [[texture(3)]], SAMPLE_IMAGE background [[texture(4)]],
-    SAMPLE_IMAGE camera_z [[texture(5)]], SAMPLE_IMAGE previous_z [[texture(6)]] EXTRA_INPUTS) {
-    return surface(WITH_PAGES v,front,v.data,v.factors,pixels,params,sky_map,shadows,background,camera_z,previous_z);
+    SAMPLE_IMAGE pixels [[texture(0)]], SAMPLE_IMAGE params [[texture(1)]],
+    SAMPLE_IMAGE camera_z [[texture(2)]], SAMPLE_IMAGE previous_z [[texture(3)]] EXTRA_INPUTS) {
+    return surface(WITH_PAGES v,front,v.data,v.factors,pixels,params,camera_z,previous_z);
 }

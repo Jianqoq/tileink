@@ -1,18 +1,9 @@
 use tileink::scene3d::pbr::Atmosphere;
 use tileink::scene3d::pbr::Ocean;
-pub use tileink::scene3d::pbr::trace::RayPreset;
 use tileink::scene3d::{
     DebugView, Msaa,
     pbr::{Effects, FogQuality},
 };
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(remote = "RayPreset")]
-pub enum SavedPreset {
-    Auto,
-    D,
-    E,
-    F,
-}
 
 pub use tileink::scene3d::SuperResolution;
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -32,29 +23,25 @@ pub enum SavedResolution {
 /// Available to a game's graphics settings menu after its first presentation.
 #[derive(bevy_ecs::prelude::Resource, Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ReconstructionSupport {
-    pub nrd: bool,
     pub fsr: bool,
     pub dlaa: bool,
     pub dlss_sr: bool,
-    pub dlss_rr: bool,
 }
 impl ReconstructionSupport {
-    pub fn supports(self, mode: SuperResolution, rr: bool) -> bool {
+    pub fn supports(self, mode: SuperResolution) -> bool {
         if mode.fsr() {
-            self.fsr && !rr
+            self.fsr
         } else if mode == SuperResolution::Dlaa {
-            self.dlaa && !rr
+            self.dlaa
         } else {
             mode == SuperResolution::Off || self.dlss_sr
         }
     }
     pub fn query(ctx: &tileink::NativeContext) -> Self {
         Self {
-            nrd: ctx.supports_nrd(),
             fsr: ctx.supports_fsr(),
             dlaa: ctx.supports_dlaa(),
             dlss_sr: ctx.supports_dlss_super_resolution(),
-            dlss_rr: ctx.supports_dlss_ray_reconstruction(),
         }
     }
 }
@@ -62,14 +49,12 @@ impl ReconstructionSupport {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Sampling {
-    pub specular: bool,
     pub curve_width: f32,
     pub target_fps: u32,
 }
 impl Default for Sampling {
     fn default() -> Self {
         Self {
-            specular: true,
             curve_width: 0.75,
             target_fps: 60,
         }
@@ -90,7 +75,13 @@ pub struct SavedOcean {
     direction: f32,
     fetch: f32,
     choppiness: f32,
+    #[serde(default = "default_spray")]
+    spray: bool,
+    #[serde(default)]
+    wave_trains: bool,
     absorption: [f32; 3],
+    #[serde(skip)]
+    coast: tileink::scene3d::pbr::Coast,
     #[serde(skip)]
     wakes: [tileink::scene3d::pbr::Wake; 4],
 }
@@ -102,90 +93,11 @@ pub struct SavedAtmosphere {
     ground: [f32; 3],
 }
 
+fn default_spray() -> bool {
+    true
+}
 fn default_elevation() -> f32 {
     0.88_f32.atan()
-}
-
-/// Denoising is independent of shadow visibility and viewport scaling.
-/// Preserve the preference when opening the same scene on a different GPU.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Denoiser {
-    Off,
-    #[default]
-    Nrd,
-    Reconstruction,
-}
-impl Denoiser {
-    pub fn available(self, s: ReconstructionSupport) -> bool {
-        match self {
-            Self::Off => true,
-            Self::Nrd => s.nrd,
-            Self::Reconstruction => s.dlss_rr,
-        }
-    }
-    pub fn resolve(self, s: ReconstructionSupport) -> Self {
-        if self.available(s) {
-            self
-        } else if s.nrd {
-            Self::Nrd
-        } else if s.dlss_rr {
-            Self::Reconstruction
-        } else {
-            Self::Off
-        }
-    }
-    pub fn choices(s: ReconstructionSupport) -> impl Iterator<Item = Self> {
-        [Self::Off, Self::Nrd, Self::Reconstruction]
-            .into_iter()
-            .filter(move |m| m.available(s))
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Nrd => "NRD",
-            Self::Reconstruction => "DLSS RR",
-        }
-    }
-}
-fn read_denoiser<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Denoiser, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Choice(Denoiser),
-        Legacy(bool),
-    }
-    Ok(match <Saved as serde::Deserialize>::deserialize(d)? {
-        Saved::Choice(m) => m,
-        Saved::Legacy(true) => Denoiser::Reconstruction,
-        Saved::Legacy(false) => Denoiser::Nrd,
-    })
-}
-impl Settings {
-    pub fn active_denoiser(&self, s: ReconstructionSupport) -> Denoiser {
-        if self.lighting == LightingMode::Path
-            || self.ray_shadows
-            || self.ray_reflections
-            || self.ray_gi
-        {
-            self.denoiser.resolve(s)
-        } else {
-            Denoiser::Off
-        }
-    }
-}
-/// Real-time lighting paths. Reconstruction and hardware traversal are
-/// independent capabilities, neither enables a shadow-map fallback.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LightingMode {
-    #[default]
-    Hybrid,
-    Path,
-}
-const fn sun_radius() -> f32 {
-    0.00465
-}
-const fn enabled() -> bool {
-    true
 }
 
 // Keep the native renderer independent of Bevy document serialization.
@@ -200,8 +112,6 @@ pub enum SavedFogQuality {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(remote = "Effects")]
 pub struct SavedEffects {
-    gtao: f32,
-    reflections: f32,
     bloom: f32,
     aperture: f32,
     focus: f32,
@@ -250,8 +160,6 @@ mod tests {
         let mut s: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(s.effects, Effects::default());
         s.effects = Effects {
-            gtao: 0.4,
-            reflections: 0.7,
             bloom: 1.5,
             aperture: 4.,
             focus: 7.,
@@ -280,7 +188,7 @@ mod tests {
         assert_eq!(Filter::Fsr.on_device(support, |_| false), Filter::Off);
         support.fsr = true;
         assert_eq!(Filter::Dlaa.on_device(support, |_| true), Filter::Fsr);
-        assert!(!support.supports(SuperResolution::FsrQuality, true));
+        assert!(support.supports(SuperResolution::FsrQuality));
         assert_eq!(
             serde_json::from_str::<Filter>(r#""Taa""#).unwrap(),
             Filter::Fsr
@@ -388,8 +296,6 @@ pub struct Settings {
     pub filter: Filter,
     #[serde(default)]
     pub sampling: Sampling,
-    pub exposure: f32,
-    pub environment: f32,
     pub direction: f32,
     #[serde(default = "default_elevation")]
     pub elevation: f32,
@@ -404,31 +310,14 @@ pub struct Settings {
     pub atmosphere: Atmosphere,
     #[serde(default, with = "SavedOcean")]
     pub ocean: Ocean,
-    #[serde(default)]
-    pub planar_reflections: bool,
-    pub intensity: f32,
-    #[serde(default)]
-    pub lighting: LightingMode,
-    #[serde(default = "sun_radius")]
-    pub sun_radius: f32,
-    #[serde(default = "enabled")]
-    pub ray_shadows: bool,
-    #[serde(default)]
-    pub ray_reflections: bool,
-    #[serde(default)]
-    pub ray_gi: bool,
-    #[serde(default, alias = "dlss_rr", deserialize_with = "read_denoiser")]
-    pub denoiser: Denoiser,
-    #[serde(default, with = "SavedPreset")]
-    pub rr_model: RayPreset,
+    #[serde(default = "sky_brightness")]
+    pub sky_brightness: f32,
     #[serde(default, alias = "dlss_sr", with = "SavedResolution")]
     pub upscale: SuperResolution,
-    pub fill: f32,
     pub scale: f32,
     #[serde(skip)]
     pub debug: DebugView,
     pub lod: f32,
-    pub contact: f32,
     #[serde(default, with = "SavedEffects")]
     pub effects: Effects,
 }
@@ -457,14 +346,14 @@ impl Settings {
             let phase = (w.hour / 24. + seconds.rem_euclid(w.day_seconds) / w.day_seconds)
                 * std::f32::consts::TAU;
             // Fixed latitude. East at dawn, west at dusk. A faint
-            // opposite light below the horizon supplies the moonlit phase.
+            // opposite sky direction provides a dim night palette.
             let sun = glam::vec3(phase.sin(), -phase.cos() * 0.8660254, phase.cos() * 0.5);
             let daylight = sun.y >= 0.;
             let source = if daylight { sun } else { -sun };
             out.elevation = source.y.asin();
             out.direction = source.x.atan2(source.z);
             if !daylight {
-                out.intensity *= w.night_light;
+                out.sky_brightness *= w.night_light;
             }
             out.sky = true;
         }
@@ -487,43 +376,11 @@ impl Settings {
         ))
     }
 
-    /// Incoming solar direction shared by surface lighting and ray traversal.
-    pub fn sunlight(&self) -> glam::Vec3 {
+    /// Procedural background orientation only.
+    pub fn sky_direction(&self) -> glam::Vec3 {
         let (s, c) = self.direction.sin_cos();
         let (y, r) = self.elevation.sin_cos();
         glam::vec3(r * s, y, r * c)
-    }
-    /// Give live views and static captures the same light order and budget.
-    pub fn additional_lights(
-        &self,
-        bounds: (glam::Vec3, f32),
-        fixed: &[tileink::scene3d::pbr::Light],
-        extracted: &[tileink::scene3d::pbr::Light],
-    ) -> Vec<tileink::scene3d::pbr::Light> {
-        use glam::Vec3;
-        use tileink::scene3d::pbr;
-        let mut lights = fixed.to_vec();
-        if self.fill > 0. {
-            let center = bounds.0;
-            let r = bounds.1;
-            lights.push(pbr::Light::Point {
-                position: center + Vec3::new(-1.6, 0.7, 1.) * r,
-                intensity: Vec3::new(0.55, 0.7, 1.) * self.fill * r * r,
-                range: 5. * r,
-            });
-            lights.push(pbr::Light::Directional {
-                toward: Vec3::new(1., 0.5, -1.),
-                irradiance: Vec3::new(1., 0.75, 0.5) * self.fill * 0.5,
-            });
-        }
-        lights.extend(
-            extracted
-                .iter()
-                .copied()
-                .take(16usize.saturating_sub(lights.len())),
-        );
-        lights.truncate(16);
-        lights
     }
 }
 impl Default for Settings {
@@ -531,8 +388,6 @@ impl Default for Settings {
         Self {
             filter: Filter::Fsr,
             sampling: Sampling::default(),
-            exposure: 1.0,
-            environment: 0.75,
             direction: -0.65,
             elevation: default_elevation(),
             sky: false,
@@ -540,21 +395,11 @@ impl Default for Settings {
             async_sky: false,
             atmosphere: Atmosphere::default(),
             ocean: Ocean::default(),
-            planar_reflections: false,
-            intensity: 4.,
-            lighting: LightingMode::Hybrid,
-            sun_radius: sun_radius(),
-            ray_shadows: true,
-            ray_reflections: false,
-            ray_gi: false,
-            denoiser: Denoiser::Nrd,
-            rr_model: RayPreset::Auto,
+            sky_brightness: sky_brightness(),
             upscale: SuperResolution::Off,
-            fill: 0.,
             scale: 1.,
-            debug: DebugView::Lit,
+            debug: DebugView::Color,
             lod: 0.,
-            contact: 0.08,
             effects: Effects::default(),
         }
     }
@@ -584,7 +429,7 @@ impl Default for Weather {
     }
 }
 #[test]
-fn simulated_weather_wraps_without_changing_authored_lighting() {
+fn simulated_weather_wraps_without_changing_authored_sky() {
     let mut cfg = Settings::default();
     assert_eq!(cfg.weather_at(120.).unwrap().0, cfg);
     assert!(!cfg.async_sky);
@@ -603,7 +448,7 @@ fn simulated_weather_wraps_without_changing_authored_lighting() {
     let (day, clouds) = cfg.weather_at(0.).unwrap();
     let (night, wind) = cfg.weather_at(60.).unwrap();
     assert_eq!(day, cfg.weather_at(120.).unwrap().0);
-    assert!(night.intensity < day.intensity);
+    assert!(night.sky_brightness < day.sky_brightness);
     assert!(day.sky && day.effects.fog >= 0.002);
     assert_ne!(clouds.drift, wind.drift);
     assert!(cfg.weather_at(f32::NAN).is_err());
@@ -611,36 +456,16 @@ fn simulated_weather_wraps_without_changing_authored_lighting() {
     assert!(cfg.weather_at(0.).is_err());
 }
 
+fn sky_brightness() -> f32 {
+    4.
+}
 #[test]
-fn legacy_preferences_migrate_and_explicit_off_survives_device_changes() {
-    let both = ReconstructionSupport {
-        nrd: true,
-        dlss_rr: true,
-        ..Default::default()
-    };
-    let mut cfg = Settings {
-        lighting: LightingMode::Path,
-        ray_shadows: false,
-        ray_reflections: false,
-        ray_gi: false,
-        ..Default::default()
-    };
-    for value in Denoiser::choices(both) {
-        cfg.denoiser = value;
-        let mut json = serde_json::to_value(cfg).unwrap();
-        let restored: Settings = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(restored.active_denoiser(both), value);
-        assert_eq!(
-            restored.active_denoiser(ReconstructionSupport::default()),
-            Denoiser::Off
-        );
-        json.as_object_mut().unwrap().remove("denoiser");
-        json["dlss_rr"] = serde_json::json!(true);
-        assert_eq!(
-            serde_json::from_value::<Settings>(json).unwrap().denoiser,
-            Denoiser::Reconstruction
-        );
-    }
-    cfg.lighting = LightingMode::Hybrid;
-    assert_eq!(cfg.active_denoiser(both), Denoiser::Off);
+fn removed_settings_do_not_survive_a_save() {
+    let mut value = serde_json::to_value(Settings::default()).unwrap();
+    value["lighting"] = serde_json::json!("Path");
+    value["sampling"]["rays"] = serde_json::json!({});
+    let settings: Settings = serde_json::from_value(value).unwrap();
+    let saved = serde_json::to_value(settings).unwrap();
+    assert!(saved.get("lighting").is_none() && saved["sampling"].get("rays").is_none());
+    assert_eq!(settings, Settings::default());
 }

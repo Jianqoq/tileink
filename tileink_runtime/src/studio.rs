@@ -4,14 +4,12 @@ use crate::{
     editor::{History, Origin, Scene},
     gpu::Gpu,
 };
-pub use bevy_tileink::{Filter, LightingMode, RayPreset, ReconstructionSupport, Settings};
+pub use bevy_tileink::{Filter, ReconstructionSupport, Settings};
 use glam::{Mat4, Vec3};
 use tileink::scene3d::Msaa;
 use tileink::{NativeContext, NativeError, NativeTexture};
 pub struct Studio {
     pub model: SharedModel,
-    pub environment_map: Option<std::rc::Rc<tileink::scene3d::pbr::EnvironmentMap>>,
-    pub lights: Vec<tileink::scene3d::pbr::Light>,
     pub settings: Settings,
     pub camera: Orbit,
     pub game_view: crate::views::GameView,
@@ -25,7 +23,6 @@ pub struct Studio {
     pub(crate) document_at: std::time::Instant,
     pub path: Option<std::path::PathBuf>,
     pub(crate) source: Origin,
-    pub(crate) panorama: Option<std::path::PathBuf>,
     pub stats: String,
     pub size: [u32; 2],
     pub(crate) bounds: (Vec3, f32),
@@ -57,9 +54,6 @@ impl Studio {
         self.gpu
             .as_ref()
             .map(|g| ReconstructionSupport::query(&g.ctx))
-    }
-    pub fn supports_ray_queries(&self) -> Option<bool> {
-        self.gpu.as_ref().map(|g| g.ctx.supports_ray_queries())
     }
     pub fn next_filter(&mut self) {
         self.settings.filter = self.successor(self.settings.filter);
@@ -138,8 +132,6 @@ impl Studio {
                 .map(crate::editor::Factors::from)
                 .collect(),
             model,
-            environment_map: None,
-            lights: Vec::new(),
             camera: Orbit::fit(bounds, 1.),
             game_view: Default::default(),
             preview: None,
@@ -152,7 +144,6 @@ impl Studio {
             document_at: std::time::Instant::now(),
             path: None,
             source: Origin::Runtime,
-            panorama: None,
             stats: String::new(),
             size: [0; 2],
             bounds,
@@ -167,8 +158,6 @@ impl Studio {
     pub fn world(&self) -> Vec<Mat4> {
         self.scene.matrices()
     }
-    // Refit lighting only when model transforms change. Camera navigation
-    // and selecting a subtree must leave the full shadow volume intact.
     pub(crate) fn update_bounds(&mut self, world: &[Mat4]) {
         if world != self.bounds_world
             && let Some((bounds, floor)) = self.scene_bounds(world, None)
@@ -259,8 +248,6 @@ impl Studio {
                 bounds,
                 color_set: self.color_set,
                 variant: self.variant,
-                lights: &self.lights,
-                environment_map: self.environment_map.as_ref(),
             },
             size,
         );
@@ -289,7 +276,7 @@ mod tests {
         assert_eq!(s.scene.name(0), "Reloaded");
     }
     #[test]
-    fn lighting_bounds_follow_model_edits_independently_of_camera() {
+    fn scene_bounds_follow_model_edits_independently_of_camera() {
         let mut s = Studio::default();
         let before = s.bounds;
         for i in 0..s.scene.len() {

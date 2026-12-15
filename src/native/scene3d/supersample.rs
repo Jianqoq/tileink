@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Number of samples on each image axis. Two and Four shade 4 and 16
-/// positions respectively, including the material and lighting at each.
+/// positions respectively, including the material at each.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Supersampling {
@@ -57,7 +57,7 @@ impl pbr::Scene<'_> {
         target: &NativeTexture,
         size: [u32; 2],
         view: View,
-        light: pbr::Illumination<'_>,
+        scenery: pbr::Scenery,
     ) -> Result<SceneFrame, NativeError> {
         let ctx = r.context.clone();
         let mode = r.spatial.mode;
@@ -68,7 +68,6 @@ impl pbr::Scene<'_> {
             || target.format != F::Rgba8Unorm
             || target.array
             || !ctx.shares_device(&target.context)
-            || target.aliases(light.primary.environment)
         {
             return Err(invalid("invalid supersampling output"));
         }
@@ -94,7 +93,7 @@ impl pbr::Scene<'_> {
             &source,
             super::resolution::Plan::native(internal),
             view,
-            light,
+            scenery,
         )?;
         frame.stats.surface_bytes += u64::from(internal[0]) * u64::from(internal[1]) * 4;
         let submissions = record_passes(|work| {

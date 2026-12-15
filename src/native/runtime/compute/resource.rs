@@ -2,7 +2,6 @@ use super::super::Result;
 use super::ResourceId;
 
 pub enum Resource {
-    Acceleration(super::super::ray::Acceleration),
     Buffer(Vec<u8>),
     /// Internal GPU-only storage. The producer writes every consumed byte.
     Scratch(usize),
@@ -44,9 +43,7 @@ impl Resource {
         match self {
             Self::Buffer(bytes) => bytes,
             Self::PersistentBuffer(upload) => &upload.bytes,
-            Self::Scratch(_) | Self::Sampler(_) | Self::TextureTable(_) | Self::Acceleration(_) => {
-                &[]
-            }
+            Self::Scratch(_) | Self::Sampler(_) | Self::TextureTable(_) => &[],
             Self::Texture(texture) => &texture.bytes,
         }
     }

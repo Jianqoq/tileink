@@ -8,7 +8,33 @@ use std::{
     io::Write,
     time::{Duration, Instant},
 };
+use tileink_runtime::bevy_tileink::Filter;
 use tileink_runtime::{bevy_tileink::RenderFrame, playback::Playback, project::Project};
+
+// Validate even when the capture is moving. An unknown sailing preset must
+// not silently measure the project's default renderer.
+fn configure_rendering(
+    mode: &str,
+    ocean: &mut tileink::scene3d::pbr::Ocean,
+) -> Result<Option<Filter>, &'static str> {
+    Ok(match mode {
+        "trains" => {
+            ocean.wave_trains = true;
+            Some(Filter::Fsr)
+        }
+        "wade" | "fsr" => Some(Filter::Fsr),
+        "dlaa" => Some(Filter::Dlaa),
+        "off" | "fsr2" | "dlss" => Some(Filter::Off),
+        "ssaa" => Some(Filter::Ssaa2),
+        "" | "live" | "sprint" | "storm" => None,
+        _ => {
+            return Err(
+                "expected wade, trains, fsr, fsr2, dlaa, dlss, off, ssaa, live, sprint, storm or no mode",
+            );
+        }
+    })
+}
+
 fn input(p: &mut Playback, code: KeyCode, press: bool) {
     p.input(tileink_runtime::input::Input::Key(KeyboardInput {
         key_code: code,
@@ -23,8 +49,8 @@ fn input(p: &mut Playback, code: KeyCode, press: bool) {
         window: bevy_ecs::prelude::Entity::PLACEHOLDER,
     }));
 }
-/// Freeze virtual time during the timing interval. Readbacks and scripted
-/// motion are outside this interval. Compare like-for-like renderer cost.
+/// By default freeze virtual time during timing. Live and sail-* include
+/// fixed simulation steps. Readbacks are always outside the timing interval.
 pub fn capture<G: tileink_runtime::project::GameProject>(
     root: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -36,35 +62,17 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
         .join(a.next().expect("expected a scene stem") + ".tkscene");
     let prefix = a.next().expect("expected a capture prefix");
     let mode = a.next().unwrap_or_default();
-    // An opt-in live run measures updates to moving geometry and lighting.
     // Keep the ordinary comparison deterministic and free of simulation cost.
-    let live = mode == "live";
+    // Exercise the water simulation on every frame and accelerate into
+    // the replay. Keep the filter independent of the route.
+    let sailing = mode.starts_with("sail-");
+    let mode = mode.strip_prefix("sail-").unwrap_or(&mode).to_string();
+    let live = sailing || mode == "live";
     let mut studio = proj.load::<G>()?.activate();
-    use tileink_runtime::bevy_tileink::Filter;
-    let filter = match mode.as_str() {
-        "paths" | "paths_raw" | "paths_rr" => {
-            use tileink_runtime::bevy_tileink::Denoiser;
-            studio.settings.denoiser = match mode.as_str() {
-                "paths_raw" => Denoiser::Off,
-                "paths_rr" => Denoiser::Reconstruction,
-                _ => Denoiser::Nrd,
-            };
-            studio.settings.lighting = tileink_runtime::bevy_tileink::LightingMode::Path;
-            Some(Filter::Fsr)
-        }
-        "hybrid" => {
-            studio.settings.ray_shadows = true;
-            studio.settings.ray_reflections = true;
-            studio.settings.ray_gi = true;
-            Some(Filter::Fsr)
-        }
-        "fsr" => Some(Filter::Fsr),
-        "dlaa" => Some(Filter::Dlaa),
-        "off" => Some(Filter::Off),
-        "fsr2" | "dlss" => Some(Filter::Off),
-        "ssaa" => Some(Filter::Ssaa2),
-        _ => None,
-    };
+    let filter = configure_rendering(&mode, &mut studio.settings.ocean)?;
+    if mode == "wade" && a.next().as_deref() == Some("no-spray") {
+        studio.settings.ocean.spray = false;
+    }
     if let Some(filter) = filter {
         use tileink_runtime::bevy_tileink::SuperResolution;
         studio.settings.upscale = match mode.as_str() {
@@ -76,12 +84,40 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
         studio.game_view.filter = filter;
         studio.game_view.upscale = studio.settings.upscale;
     }
+    if let Some(asset) = std::env::var_os("TILEINK_CAPTURE_MODEL") {
+        // Scene overlays are authored in world space. Interactive import
+        // normally lays assets side by side, outside the replay camera.
+        let first = studio.scene.len();
+        studio.import(tileink_runtime::editor::Import::read(asset)?)?;
+        for i in first..studio.scene.len() {
+            let node = &studio.model.nodes[studio.scene.object(i).source];
+            studio.scene.set_pose(
+                i,
+                bevy_transform::components::Transform::from_matrix(node.local),
+            );
+        }
+        studio.scene.update();
+    }
     let mut p = Playback::default();
     assert!(p.play(&studio));
     let ctx = graphics::context()?;
     let dt = Duration::from_nanos(16666667);
     let sprint = mode == "sprint";
-    if sprint {
+    if mode == "wade" {
+        input(&mut p, KeyCode::KeyW, true);
+        for _ in 0..115 {
+            p.advance(dt);
+        }
+        input(&mut p, KeyCode::KeyW, false);
+        p.advance(dt);
+        input(&mut p, KeyCode::KeyE, true);
+        p.advance(dt);
+        input(&mut p, KeyCode::KeyE, false);
+        input(&mut p, KeyCode::Space, true);
+        p.advance(dt);
+        input(&mut p, KeyCode::Space, false);
+        p.advance(dt);
+    } else if sprint {
         input(&mut p, KeyCode::ShiftLeft, true);
         input(&mut p, KeyCode::KeyW, true);
         for _ in 0..a
@@ -102,8 +138,6 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
         for _ in 0..425 {
             p.advance(dt);
         }
-    } else if !mode.is_empty() && !live && filter.is_none() {
-        return Err("expected hybrid, paths, paths_raw, paths_rr, fsr, fsr2, dlaa, dlss, off, ssaa, live, sprint, storm or no mode".into());
     }
     // Wait for the streaming workers, without advancing the day or animation.
     // This also makes missing or over-budget layers a hard capture failure.
@@ -146,13 +180,28 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
     let mut times = Vec::new();
     let mut peak = 0;
     let mut start = Instant::now();
+    let throttle = if mode == "wade" {
+        110
+    } else if sailing {
+        84
+    } else {
+        110
+    };
     for i in 0..126 {
         if i == 20 {
             let _ = p.profiles(true);
             start = Instant::now();
         }
-        if i == 110 {
-            input(&mut p, KeyCode::KeyW, true);
+        if i == throttle {
+            input(
+                &mut p,
+                if mode == "wade" {
+                    KeyCode::KeyS
+                } else {
+                    KeyCode::KeyW
+                },
+                true,
+            );
         }
         if i >= 110 || live {
             p.advance(dt);
@@ -171,10 +220,18 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
         if i >= 109 {
             if i == 109 {
                 let wall = 90. / start.elapsed().as_secs_f64();
+                if sailing
+                    && let Some(feedback) =
+                        p.world()
+                            .unwrap()
+                            .get_resource::<tileink_runtime::bevy_tileink::render::WaterFeedback>()
+                {
+                    assert!(feedback.0.is_some(), "water contact feedback never retired");
+                }
                 times.sort_by(f64::total_cmp);
                 println!(
                     "{}",
-                    serde_json::json!({"wall":wall,"gpu":times.get(times.len()/2),"vram":peak,"samples":times.len(),"scene":stats})
+                    serde_json::json!({"wall":wall,"gpu":times.get(times.len()/2),"gpu_p95":times.get((times.len()*95).div_ceil(100).saturating_sub(1)),"vram":peak,"samples":times.len(),"scene":stats})
                 );
             }
             let v = tex
@@ -194,4 +251,21 @@ pub fn capture<G: tileink_runtime::project::GameProject>(
     raw.flush()?;
     ctx.check_validation()?;
     Ok(())
+}
+
+#[test]
+fn replay_modes_select_water_simulation_and_reject_unknown_filters() {
+    let mut sea = tileink::scene3d::pbr::Ocean::default();
+    assert!(matches!(
+        configure_rendering("fsr", &mut sea),
+        Ok(Some(Filter::Fsr))
+    ));
+    assert!(!sea.wave_trains);
+    assert!(configure_rendering("unsupported", &mut sea).is_err());
+    assert!(matches!(
+        configure_rendering("trains", &mut sea),
+        Ok(Some(Filter::Fsr))
+    ));
+    assert!(sea.wave_trains);
+    assert!(matches!(configure_rendering("live", &mut sea), Ok(None)));
 }

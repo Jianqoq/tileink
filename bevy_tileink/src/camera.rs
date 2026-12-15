@@ -50,7 +50,7 @@ impl Orbit {
         self.center += (-delta.x * right + delta.y * dir.cross(right))
             * (2. * (FOV * 0.5).tan() * self.distance / height.max(1.));
     }
-    pub fn view(self, light: Vec3) -> View {
+    pub fn view(self) -> View {
         View {
             camera: glam::camera::rh::view::look_at_mat4(
                 self.center + self.direction() * self.distance,
@@ -60,7 +60,6 @@ impl Orbit {
             near: (self.distance - self.radius * 4.).max(self.radius * 0.001),
             far: self.distance + self.radius * 50.,
             vertical_fov: FOV,
-            light,
         }
     }
 }
@@ -71,7 +70,7 @@ fn keeps_poles_and_extreme_zoom_finite() {
     for step in [-10000., 10000.] {
         camera.zoom(step);
         camera.pan(Vec2::splat(1.), 100.);
-        let view = camera.view(Vec3::Z);
+        let view = camera.view();
         assert!(view.camera.is_finite() && view.near > 0. && view.far > view.near);
     }
 }

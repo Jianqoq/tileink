@@ -11,7 +11,6 @@ const SIZE: [u32; 2] = [1280, 720];
 pub(super) fn view(offset: f32) -> View {
     View {
         camera: Mat4::from_rotation_x(0.47) * Mat4::from_translation(Vec3::new(offset, -4., -3.)),
-        light: Vec3::new(-0.3, 0.9, 0.5),
         ..View::default()
     }
 }
@@ -53,48 +52,44 @@ pub fn run() -> DemoResult {
         for col in -16..=16 {
             let position = Vec3::new(col as f32, 0., -(row as f32));
             let model = Mat4::from_translation(position) * Mat4::from_scale(Vec3::splat(0.38));
-            let material = Material {
-                base_color: [0.14 + row as f32 * 0.04, 0.67, 0.86 - col as f32 * 0.008],
-                metallic: 0.3,
-                roughness: 0.4,
-                ..Material::new(&white)
-            };
+            let tint = [
+                0.14 + row as f32 * 0.04,
+                0.67,
+                0.86 - col as f32 * 0.008,
+                1.,
+            ];
             scene.set(
                 objects.len() as u64,
                 SceneInstance {
                     geometry: &lod,
                     model,
-                    material,
+                    albedo: &white,
+                    tint,
                 },
             )?;
-            objects.push(LitInstance {
-                motion_id: objects.len() as u64,
+            objects.push(Instance {
                 mesh: &high,
                 model,
-                material,
+                albedo: &white,
+                tint,
             });
         }
     }
-    let light = Lighting {
-        samples: 4,
-        environment_scale: 0.15,
-        ..Lighting::new(&white)
-    };
     if let Some(n) = cycles {
-        return super::stress::run(&ctx, &scene, light, n);
+        return super::stress::run(&ctx, &scene, n);
     }
-    measure(&ctx, &objects, &scene, light, timing)
+    measure(&ctx, &objects, &scene, timing)
 }
 
 fn measure(
     ctx: &NativeContext,
-    objects: &[LitInstance<'_>],
+    objects: &[Instance<'_>],
     scene: &Scene3D<'_>,
-    light: Lighting<'_>,
     timing: bool,
 ) -> DemoResult {
     let target = ctx.create_texture(SIZE[0], SIZE[1])?;
-    let mut renderers = [Renderer3D::new(ctx), Renderer3D::new(ctx)];
+    let mut full_renderer = Renderer3D::new(ctx);
+    let mut lod_renderer = Renderer3D::new(ctx);
     let mut metrics = [Metrics::default(), Metrics::default()];
     let mut stats = SceneStats::default();
     let selected = ctx.create_texture(SIZE[0], SIZE[1])?;
@@ -108,10 +103,12 @@ fn measure(
         for i in [frame % 2, 1 - frame % 2] {
             let start = Instant::now();
             let receipts = if i == 0 {
-                renderers[i].render_lit(&target, SIZE, view, objects, light)?
+                full_renderer
+                    .render(&target, SIZE, view, objects)?
+                    .into_iter()
+                    .collect()
             } else {
-                let frame =
-                    scene.render(&mut renderers[i], &selected, SIZE, view, light, settings)?;
+                let frame = scene.render(&mut lod_renderer, &selected, SIZE, view, settings)?;
                 stats = frame.stats;
                 frame.submissions
             };

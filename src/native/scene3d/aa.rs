@@ -28,23 +28,10 @@ impl NativeContext {
 }
 
 impl Renderer3D {
-    /// Filter the projected specular lobe at high normal variation.
-    pub fn set_specular_filter(&mut self, enabled: bool) {
-        if self.specular_filter != enabled {
-            self.specular_filter = enabled;
-            self.reset_history();
-        }
-    }
     /// Reset temporal sampling after cuts or discontinuous changes to assets and
-    /// lighting. Ordinary camera motion is reprojected from world positions.
+    /// camera projection. Ordinary motion is reprojected from world positions.
     pub fn reset_history(&mut self) {
         self.resolution.index = 0;
-        if let Some(path) = &mut self.paths {
-            path.invalidate();
-        }
-        if let Some(trace) = &mut self.rays {
-            trace.reset();
-        }
         if let Some(t) = &mut self.pbr {
             t.reset_motion();
         }

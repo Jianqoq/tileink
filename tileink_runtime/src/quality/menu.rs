@@ -72,26 +72,14 @@ impl MenuState {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Field {
     Preset,
-    Lighting,
     AntiAlias,
-    Sun,
-    Reflection,
-    Gi,
-    Denoise,
-    Model,
     Upscale,
     Streaming,
     Fog,
 }
-const ROWS: [(Field, &str); 11] = [
+const ROWS: [(Field, &str); 5] = [
     (Field::Preset, "Quality preset"),
-    (Field::Lighting, "Lighting"),
     (Field::AntiAlias, "Anti-aliasing"),
-    (Field::Sun, "Ray-traced sun"),
-    (Field::Reflection, "Ray reflections"),
-    (Field::Gi, "Indirect light"),
-    (Field::Denoise, "Denoiser"),
-    (Field::Model, "RR model"),
     (Field::Upscale, "Upscaling"),
     (Field::Streaming, "Streaming budget"),
     (Field::Fog, "Fog quality"),
@@ -105,29 +93,17 @@ fn cycle<T: PartialEq + Copy>(v: T, items: &[T], dir: i32) -> T {
     items[(at + dir).rem_euclid(items.len() as i32) as usize]
 }
 impl Field {
-    // Keep row positions stable while toggling effects, including on NRD-only devices.
+    // Keep row positions stable while toggling effects, even if optional upscalers are unavailable.
     fn visible(self, s: ReconstructionSupport) -> bool {
         match self {
-            Self::Model => s.dlss_rr,
-            Self::Denoise => s.nrd || s.dlss_rr,
             Self::Upscale => s.dlss_sr || s.fsr,
             _ => true,
         }
     }
     fn available(self, p: Graphics, s: ReconstructionSupport) -> bool {
-        let hybrid = p.lighting == LightingMode::Hybrid;
-        let tracing = !hybrid || (p.ray_shadows || p.ray_reflections || p.gi == Indirect::Rays);
         match self {
-            Self::Sun | Self::Reflection | Self::Gi => hybrid,
-            Self::Model => {
-                s.dlss_rr && tracing && p.denoiser.resolve(s) == Denoiser::Reconstruction
-            }
-            Self::Denoise => (s.dlss_rr || s.nrd) && tracing,
             Self::Upscale => s.dlss_sr || s.fsr,
-            Self::AntiAlias => {
-                !(s.supports(p.sr, false) && p.sr != SuperResolution::Off
-                    || Self::Model.available(p, s))
-            }
+            Self::AntiAlias => !(s.supports(p.sr) && p.sr != SuperResolution::Off),
             _ => true,
         }
     }
@@ -141,9 +117,6 @@ impl Field {
                 *p = next;
             }
             Self::Fog => p.fog_quality = cycle(p.fog_quality, &FogQuality::ALL, d),
-            Self::Lighting => {
-                p.lighting = cycle(p.lighting, &[LightingMode::Hybrid, LightingMode::Path], d)
-            }
             Self::AntiAlias => {
                 let available = Filter::ALL
                     .into_iter()
@@ -151,27 +124,7 @@ impl Field {
                     .collect::<Vec<_>>();
                 p.filter = cycle(p.filter, &available, d);
             }
-            Self::Sun => p.ray_shadows = !p.ray_shadows,
-            Self::Reflection => p.ray_reflections = !p.ray_reflections,
-            Self::Gi => {
-                p.gi = cycle(p.gi, &[Indirect::Off, Indirect::Rays], d);
-            }
-            Self::Denoise => {
-                p.denoiser = cycle(
-                    p.denoiser.resolve(s),
-                    &Denoiser::choices(s).collect::<Vec<_>>(),
-                    d,
-                )
-            }
-            Self::Model => {
-                p.model = cycle(
-                    p.model,
-                    &[RayPreset::Auto, RayPreset::D, RayPreset::E, RayPreset::F],
-                    d,
-                )
-            }
             Self::Upscale => {
-                let rr = Self::Model.available(*p, s);
                 let available = [
                     SuperResolution::Off,
                     SuperResolution::FsrQuality,
@@ -182,7 +135,7 @@ impl Field {
                     SuperResolution::Performance,
                 ]
                 .into_iter()
-                .filter(|&m| s.supports(m, rr))
+                .filter(|&m| s.supports(m))
                 .collect::<Vec<_>>();
                 p.sr = cycle(p.sr, &available, d)
             }
@@ -196,39 +149,17 @@ impl Field {
         }
     }
     fn value(self, p: Graphics, s: ReconstructionSupport) -> String {
-        let switch = |v| if v { "On".to_owned() } else { "Off".to_owned() };
         match self {
             Self::Preset => PRESETS
                 .into_iter()
                 .find(|&v| Graphics::preset(v) == p)
                 .map_or_else(|| "Custom".into(), |v| format!("{v:?}")),
             Self::Fog => format!("{:?}", p.fog_quality),
-            Self::Lighting => match p.lighting {
-                LightingMode::Hybrid => "Hybrid RT",
-                LightingMode::Path => "Path tracing",
-            }
-            .into(),
             Self::AntiAlias => {
                 if self.available(p, s) {
                     format!("{:?}", p.filter).to_uppercase()
                 } else {
                     "DLSS".into()
-                }
-            }
-            Self::Sun => switch(p.ray_shadows && self.available(p, s)),
-            Self::Reflection => switch(p.ray_reflections && self.available(p, s)),
-            Self::Gi => format!("{:?}", p.gi),
-            Self::Denoise => if self.available(p, s) {
-                p.denoiser.resolve(s).label()
-            } else {
-                "—"
-            }
-            .into(),
-            Self::Model => {
-                if self.available(p, s) {
-                    format!("{:?}", p.model)
-                } else {
-                    "—".into()
                 }
             }
             Self::Upscale => p.sr.label().into(),
@@ -460,7 +391,7 @@ fn update(
 }
 
 #[test]
-fn fog_cycles_without_ray_support_and_only_changes_the_draft_budget() {
+fn fog_cycles_and_only_changes_the_draft_budget() {
     let support = ReconstructionSupport::default();
     let mut value = Graphics::preset(Quality::Low);
     let initial = value;
@@ -474,37 +405,4 @@ fn fog_cycles_without_ray_support_and_only_changes_the_draft_budget() {
     );
     Field::Fog.change(&mut value, support, 1);
     assert_eq!(value, initial);
-}
-
-#[test]
-fn nrd_only_devices_hide_unsupported_reconstruction() {
-    let s = ReconstructionSupport {
-        nrd: true,
-        ..Default::default()
-    };
-    assert!(Field::Sun.visible(s) && Field::Denoise.visible(s));
-    assert!(!Field::Model.visible(s) && !Field::Upscale.visible(s));
-    assert!(Field::Sun.visible(ReconstructionSupport::default()));
-}
-
-#[test]
-fn path_denoiser_is_selectable_without_hybrid_effects() {
-    let mut p = Graphics::preset(Quality::Low);
-    p.lighting = LightingMode::Path;
-    p.denoiser = Denoiser::Off;
-    let mut s = ReconstructionSupport {
-        nrd: true,
-        ..Default::default()
-    };
-    assert!(Field::Denoise.available(p, s));
-    Field::Denoise.change(&mut p, s, 1);
-    assert_eq!(p.denoiser, Denoiser::Nrd);
-    Field::Denoise.change(&mut p, s, 1);
-    assert_eq!(p.denoiser, Denoiser::Off);
-    s.dlss_rr = true;
-    Field::Denoise.change(&mut p, s, -1);
-    assert_eq!(p.denoiser, Denoiser::Reconstruction);
-    assert!(Field::Model.available(p, s));
-    Field::Denoise.change(&mut p, s, 1);
-    assert!(!Field::Model.available(p, s));
 }

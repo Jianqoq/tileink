@@ -20,12 +20,6 @@ pub(super) struct Layers {
     combine: ShaderPipeline,
     finish: ShaderPipeline,
 }
-#[derive(Clone, Copy)]
-pub(super) struct Resolve {
-    pub layers: u8,
-    pub exposure: f32,
-    pub all_unlit: bool,
-}
 impl Layers {
     pub(super) fn new(
         ctx: &NativeContext,
@@ -36,7 +30,6 @@ impl Layers {
         let hdr = || ctx.create_texture_format(size, 1, false, F::Rgba16Float);
         let z = || ctx.create_texture(size[0], size[1]);
         let key = graphics::SurfaceKey {
-            guides: false,
             size,
             samples,
             blend: false,
@@ -66,15 +59,15 @@ impl Layers {
         scene: &Scene<'_>,
         frame: &Frame<'_>,
         target: &NativeTexture,
-        params: Resolve,
+        layers: u8,
         work: &mut Vec<NativeSubmission>,
     ) -> Result<(), NativeError> {
         work.push(scene.pass(frame, Stage::Opaque, &self.opaque)?);
         let mut front = &self.opaque;
         let [w, h] = frame.targets.size;
-        for i in 0..params.layers {
+        for i in 0..layers {
             let at = usize::from(i % 2);
-            if i + 1 < params.layers {
+            if i + 1 < layers {
                 work.push(scene.pass(frame, Stage::LayerDepth(i), &self.z[at])?);
             }
             work.push(scene.pass(frame, Stage::Layer(i), &self.layer)?);
@@ -104,10 +97,7 @@ impl Layers {
         }
         let start = std::time::Instant::now();
         let mut batch = NativeShaderBatch::new(frame.ctx);
-        let config = batch.buffer(
-            bytemuck::bytes_of(&[w, h, u32::from(params.all_unlit), params.exposure.to_bits()])
-                .to_vec(),
-        )?;
+        let config = batch.buffer(bytemuck::bytes_of(&[w, h, 0, 0]).to_vec())?;
         let transparent = batch.import_texture(front)?;
         let opaque = batch.import_texture(&self.opaque)?;
         let out = batch.import_texture(target)?;

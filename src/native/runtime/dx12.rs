@@ -3,7 +3,6 @@ mod context;
 mod creation;
 mod debug;
 pub(super) mod graphics;
-pub(super) mod ray;
 mod retirement;
 mod staging;
 mod storage;

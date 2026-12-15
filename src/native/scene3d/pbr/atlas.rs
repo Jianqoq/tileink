@@ -2,7 +2,7 @@
 //! One shared base level and distinct sRGB and data mip chains preserve the
 //! interpretation of an image used for both color and surface attributes.
 use super::{
-    BlockFormat, ComputeBatch, NativeContext, NativeError, NativeSubmission, NativeTexture, energy,
+    BlockFormat, ComputeBatch, NativeContext, NativeError, NativeSubmission, NativeTexture,
     invalid, page::Page,
 };
 mod paging;
@@ -161,7 +161,7 @@ impl AtlasImage<'_> {
 }
 impl Atlas {
     /// Route material ranges to independently uploaded atlases. A streamed
-    /// model keeps local image indices and shares the root depth and light passes.
+    /// model keeps local image indices and shares the root depth and surface passes.
     /// # Errors
     /// Rejects overlapping, out-of-order, out-of-range or cross-device bindings.
     pub fn with_segments(&self, segments: Vec<Segment>) -> Result<Self, NativeError> {
@@ -255,7 +255,8 @@ impl Atlas {
         ctx: &NativeContext,
         images: &[AtlasImage<'_>],
     ) -> Result<(Self, NativeSubmission), NativeError> {
-        let mut pixels = energy::TEXELS;
+        // Reserve a valid texel for a scene with no color maps.
+        let mut pixels = 1u64;
         let mut pages = Vec::new();
         let limit = ctx.capabilities().max_texture_dimension.min(16384);
         for &image in images {
@@ -279,7 +280,7 @@ impl Atlas {
         let height = (pixels as u32).div_ceil(width);
         let capacity = (width * height * 4) as usize;
         let mut data = Vec::with_capacity(capacity);
-        data.extend_from_slice(energy::table());
+        data.extend_from_slice(&[255; 4]);
         let mut rects = Vec::with_capacity(images.len());
         let origin = |size: usize| {
             let i = (size / 4) as u32;

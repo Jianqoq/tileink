@@ -29,7 +29,7 @@ pub(crate) struct Surface {
     framebuffer: vk::Framebuffer,
     descriptors: descriptors::Cache,
     state: Rc<Pipeline>,
-    colors: Vec<Attachment>,
+    color: Attachment,
     max_draws: u32,
     _depth: Attachment,
 }
@@ -59,7 +59,7 @@ fn compile(
     let mut s = Pipeline {
         samples,
         device: device.clone(),
-        render_pass: pipeline::render_pass(device, samples, format, key.colors())?,
+        render_pass: pipeline::render_pass(device, samples, format)?,
         descriptors: vk::DescriptorSetLayout::null(),
         layout: vk::PipelineLayout::null(),
         handle: vk::Pipeline::null(),
@@ -209,18 +209,9 @@ impl Vulkan {
         let device = &self.device;
         let [width, height] = size;
         let state = cache.get(key, || compile(device, &self.properties, key))?;
-        let mut colors = vec![Attachment::new(self, size, format, false, samples)?];
-        for _ in 1..key.colors() {
-            colors.push(Attachment::new(
-                self,
-                size,
-                vk::Format::R16G16B16A16_SFLOAT,
-                false,
-                samples,
-            )?);
-        }
+        let color = Attachment::new(self, size, format, false, samples)?;
         let depth = Attachment::new(self, size, DEPTH, true, samples)?;
-        let views: Vec<_> = colors.iter().map(|c| c.view).chain([depth.view]).collect();
+        let views = [color.view, depth.view];
         // SAFETY: All views were created for this extent and sample count.
         // All owners survive until the framebuffer is released.
         let framebuffer = unsafe {
@@ -241,7 +232,7 @@ impl Vulkan {
             descriptors: descriptors::Cache::default(),
             state,
             framebuffer,
-            colors,
+            color,
             max_draws: if self.enabled.multi_draw {
                 self.properties.limits.max_draw_indirect_count.max(1)
             } else {
@@ -301,8 +292,8 @@ pub(super) fn record<'a>(
     let s = &pass.surface;
     let mut clear = [vk::ClearValue {
         color: vk::ClearColorValue { float32: [0.; 4] },
-    }; 4];
-    clear[s.colors.len()] = vk::ClearValue {
+    }; 2];
+    clear[1] = vk::ClearValue {
         depth_stencil: vk::ClearDepthStencilValue {
             depth: 1.,
             stencil: 0,
@@ -312,7 +303,7 @@ pub(super) fn record<'a>(
         .framebuffer(s.framebuffer)
         .render_pass(s.state.render_pass)
         .render_area(vk::Rect2D::default().extent(s.extent))
-        .clear_values(&clear[..=s.colors.len()]);
+        .clear_values(&clear);
     // SAFETY: Images are in GENERAL at entry. The frame holds all images,
     // geometry, pipeline and descriptor handles. Draw ranges are checked at upload.
     unsafe {
@@ -415,7 +406,7 @@ pub(super) fn record<'a>(
                         .image_info(binding),
                     vk::WriteDescriptorSet::default()
                         .dst_set(set)
-                        .dst_binding(if pass.lighting.is_some() {
+                        .dst_binding(if pass.surface_inputs.is_some() {
                             PBR_SLOTS
                         } else {
                             7
@@ -481,75 +472,52 @@ pub(super) fn record<'a>(
             }
         }
         device.cmd_end_render_pass(cmd);
-        for (color, id) in s.colors.iter().zip(pass.targets()) {
-            let dst = image(id.index());
-            dst.transition(
+        let color = &s.color;
+        let dst = image(pass.target.index());
+        dst.transition(
+            cmd,
+            vk::ImageLayout::GENERAL,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        );
+        let layers = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .layer_count(1);
+        let area = vk::ImageCopy::default()
+            .src_subresource(layers)
+            .dst_subresource(layers)
+            .extent(vk::Extent3D {
+                width: s.extent.width,
+                height: s.extent.height,
+                depth: 1,
+            });
+        if s.samples == vk::SampleCountFlags::TYPE_1 {
+            device.cmd_copy_image(
                 cmd,
-                vk::ImageLayout::GENERAL,
+                color.image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst.image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                std::slice::from_ref(&area),
             );
-            let layers = vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1);
-            let area = vk::ImageCopy::default()
+        } else {
+            let resolve = vk::ImageResolve::default()
                 .src_subresource(layers)
                 .dst_subresource(layers)
-                .extent(vk::Extent3D {
-                    width: s.extent.width,
-                    height: s.extent.height,
-                    depth: 1,
-                });
-            if s.samples == vk::SampleCountFlags::TYPE_1 {
-                let updates: Vec<_> = pass
-                    .regions
-                    .iter()
-                    .map(|&[x, y, width, height]| {
-                        let origin = vk::Offset3D {
-                            x: x as i32,
-                            y: y as i32,
-                            z: 0,
-                        };
-                        area.src_offset(origin)
-                            .dst_offset(origin)
-                            .extent(vk::Extent3D {
-                                width,
-                                height,
-                                depth: 1,
-                            })
-                    })
-                    .collect();
-                device.cmd_copy_image(
-                    cmd,
-                    color.image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    dst.image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    if updates.is_empty() {
-                        std::slice::from_ref(&area)
-                    } else {
-                        &updates
-                    },
-                );
-            } else {
-                let resolve = vk::ImageResolve::default()
-                    .src_subresource(layers)
-                    .dst_subresource(layers)
-                    .extent(area.extent);
-                device.cmd_resolve_image(
-                    cmd,
-                    color.image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    dst.image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[resolve],
-                );
-            }
-            dst.transition(
+                .extent(area.extent);
+            device.cmd_resolve_image(
                 cmd,
+                color.image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst.image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::ImageLayout::GENERAL,
+                &[resolve],
             );
         }
+        dst.transition(
+            cmd,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::GENERAL,
+        );
         Ok(lease)
     }
 }
@@ -579,7 +547,6 @@ fn graphics_sets_follow_surface_and_fence_lifetimes() -> Result<()> {
                 samples: 1,
                 program: Program::Basic,
                 hdr: false,
-                guides: false,
             },
             &Pipelines::default(),
         )?);
@@ -591,11 +558,9 @@ fn graphics_sets_follow_surface_and_fence_lifetimes() -> Result<()> {
             let target = batch.texture_rgba8([8; 2], vec![0; 256])?;
             batch.graphics = Some(Rc::new(Pass {
                 surface: Rc::clone(&surface),
-                lighting: None,
+                surface_inputs: None,
                 indirect: None,
                 meshlet_args: None,
-                #[cfg(any(feature = "dx12", feature = "vulkan"))]
-                regions: Vec::new(),
                 draws: std::iter::repeat_with(|| Draw {
                     geometry: Rc::clone(&geometry),
                     count: 3,
@@ -609,7 +574,6 @@ fn graphics_sets_follow_surface_and_fence_lifetimes() -> Result<()> {
                 .take(n)
                 .collect(),
                 target,
-                guides: None,
             }));
             Ok(batch)
         };

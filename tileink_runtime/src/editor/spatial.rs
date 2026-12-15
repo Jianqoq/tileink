@@ -46,7 +46,7 @@ impl Studio {
             return None;
         }
         self.scene.update();
-        let view = self.camera.view(Vec3::Y);
+        let view = self.camera.view();
         let eye = view.camera.inverse();
         let origin = eye.transform_point3(Vec3::ZERO);
         let t = (view.vertical_fov * 0.5).tan();

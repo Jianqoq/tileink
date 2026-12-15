@@ -58,24 +58,5 @@ float4 fragment_main(Varying v) : SV_Target {
     float4 texel = lerp(
         lerp(albedo.Load(int3(lo,0)), albedo.Load(int3(hi.x,lo.y,0)), f.x),
         lerp(albedo.Load(int3(lo.x,hi.y,0)), albedo.Load(int3(hi,0)), f.x), f.y);
-    float3 light = v.factors;
-    // Deferred draws share the same alpha test in all camera and light passes.
-    if (light.x >= 2.0) {
-        light.x -= float(flags * 8);
-        if (texel.a <= 0.0 || texel.a < v.data.a) discard;
-        if (light.x == 6.0) return float4(v.data.rgb, 1);
-        if (light.x == 2.0) return float4(texel.rgb / texel.a * v.data.rgb, 1);
-        if (light.x == 3.0 || light.x == 5.0) {
-            if (light.x == 5.0) light.yz *= texel.gb;
-            float3 n = v.normal / max(dot(abs(v.normal), float3(1,1,1)), 1e-20);
-            float2 oct = n.z >= 0 ? n.xy : (1.0 - abs(n.yx)) * float2(n.x < 0 ? -1 : 1, n.y < 0 ? -1 : 1);
-            return float4(oct * 0.5 + 0.5, light.yz);
-        }
-        // Retain 24 depth bits and an explicit coverage channel. The far
-        // plane and a cleared texel must remain distinguishable.
-        uint z = uint(round(saturate(v.position.z) * 16777215.0));
-        return float4(float3(z & 255, (z >> 8) & 255, z >> 16) / 255.0, 1.0);
-    }
-    float brightness = 0.2 + 0.8 * saturate(dot(normalize(v.normal), light));
-    return float4(texel.rgb * v.data.rgb * brightness, texel.a) * v.data.a;
+return texel * float4(v.data.rgb,1.0f)*v.data.a;
 }

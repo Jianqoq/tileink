@@ -51,8 +51,7 @@ pub(super) fn transition(w: &mut World) {
     let night = saved.night && r.has_night;
     let mut settings = w.resource::<Daylight>().0;
     if night {
-        settings.environment *= 0.55;
-        settings.intensity *= 0.58;
+        settings.sky_brightness *= 0.58;
         settings.direction = 1.25;
     }
     w.resource_mut::<WindowScene>().settings = settings;

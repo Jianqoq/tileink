@@ -37,6 +37,49 @@ impl NativeTexture {
         self.context.submit_compute(&batch)
     }
 
+    /// Copy one raw RGBA8 texel for inspection. Only the 1×1 scratch image
+    /// needs to cross the GPU/host boundary, even for a 4K viewport.
+    ///
+    /// # Errors
+    /// Rejects arrays, other formats, out-of-bounds coordinates and recording
+    /// or submission failures.
+    #[cfg(tileink_native_runtime)]
+    pub fn readback_pixel(
+        &self,
+        [x, y]: [u32; 2],
+    ) -> Result<super::NativeImageSubmission, super::NativeError> {
+        use super::{
+            NativeError::Recording,
+            runtime::compute::{ComputeBatch, TextureCopy},
+        };
+        if self.array
+            || self.format != crate::ShaderTextureFormat::Rgba8Unorm
+            || x >= self.size[0]
+            || y >= self.size[1]
+        {
+            return Err(Recording(
+                "pixel readback requires a point inside an RGBA8 image".into(),
+            ));
+        }
+        let mut batch = ComputeBatch::new();
+        let source = batch.import_texture(self).map_err(Recording)?;
+        let destination = batch.texture_rgba8([1, 1], vec![0; 4]).map_err(Recording)?;
+        batch
+            .copy_texture(TextureCopy {
+                source,
+                destination,
+                source_origin: [x, y, 0],
+                destination_origin: [0; 3],
+                extent: [1; 3],
+            })
+            .map_err(Recording)?;
+        batch.readback(destination).map_err(Recording)?;
+        Ok(super::NativeImageSubmission::new(
+            self.context.submit_compute(&batch)?,
+            (1, 1),
+        ))
+    }
+
     /// Submit an explicit GPU readback copy. The returned receipt waits/maps only
     /// when its `readback` method is called; normal rendering does not read pixels.
     ///

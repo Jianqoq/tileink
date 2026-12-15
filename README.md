@@ -2,7 +2,7 @@
 
 Tileink is a tile-based GPU renderer for Rust. It provides immediate `Canvas` recording and a transactional `RetainedScene`, with paths, text, images, gradients, layers, masks, filters, and SVG. An optional indexed 3D viewport shares native textures with both 2D paths.
 
-The native `Renderer3D` accepts meshes, PBR scenes, cameras and particle emitters directly. It has no Bevy dependency. [bevy_tileink](bevy_tileink/README.md) adapts Bevy worlds for [Tileink Studio](viewer/README.md) and the standalone [Windglass](games/windglass/README.md), [Cloudstep](games/cloudstep/README.md) and [Breakwater](games/breakwater/README.md) games. See the [large scene measurements](docs/native/large-scene-performance.md) for geometry, lighting and profiling tradeoffs.
+The native `Renderer3D` renders unlit meshes, material graphs, particles, sky, ocean and fog without a Bevy dependency. [bevy_tileink](bevy_tileink/README.md) adapts Bevy worlds for [Studio](viewer/README.md) and the standalone games.
 
 ## Backends
 
@@ -50,7 +50,7 @@ Run `cargo run --release --example texture_producer` to sample a moving GPU inpu
 - `cargo run --release --example model_viewer` saves `target/model-viewer.png`. Add `-- --no-blur` for a sharp overlay or `-- --capture --frames 96` for an animated PNG.
 - `cargo run --release --example canvas_material` maps a retained instrument panel onto a rotating mesh.
 - `cargo run --release --example scene_scale` compares [3D detail levels and resource budgets](docs/native/scene-scale.md) without a Canvas. Append `-- --stress 16384` for the two-view endurance check.
-- `cargo run --release --example material_studio` renders [physical materials](docs/native/physical-lighting.md), environment reflections, directional shadows and exposure variations.
+- `cargo run --release --example material_studio` renders [unlit material colors](docs/native/surface-materials.md).
 - `cargo run --release --example frame_inspector -- --baseline --gpu` reports warm CPU and GPU timing separately.
 
 ## Development

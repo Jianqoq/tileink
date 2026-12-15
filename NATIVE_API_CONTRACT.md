@@ -21,16 +21,16 @@ These additions target the 0.1.2 source API at `93529ce4`. Existing Canvas calle
 | Application | Independent example | Regression evidence |
 | --- | --- | --- |
 | 2D chart | `cargo run --release --example frame_inspector -- --baseline` | [Static, scrolling, local edit and backdrop results](docs/native/texture-exchange.md#windows-chart-results), SVG corpus and retained output comparisons |
-| 3D only | `cargo run --release --example scene_scale` | [Full geometry, bounded LOD and two-view recovery](docs/native/scene-scale.md), [material studio reference](docs/native/physical-lighting.md) |
+| 3D only | `cargo run --release --example scene_scale` | [Full geometry and bounded LOD](docs/native/scene-scale.md), [unlit colors](docs/native/surface-materials.md) |
 | 3D inside Canvas | `cargo run --release --example model_viewer` | [Viewport clipping and depth](tests/viewport.rs), [retained texture updates](tests/texture_input.rs) and [composition](tests/render_graph.rs) |
 | Canvas on a mesh | `cargo run --release --example canvas_material` | The example checks zero new dirty tiles and upload bytes on the unchanged panel. |
 
 - Select exactly one native feature. Windows supports DX12 or Vulkan. macOS uses Metal. The Linux Vulkan build currently checks shared code and shader compilation. APIs gated on `tileink_native_runtime` require a native runtime build.
 - For static assets, `NativeTexture::upload_rgba8` takes a full, tightly packed, premultiplied sRGB image in top-to-bottom row order. It rejects a wrong byte count before queue submission. For live images, keep using the same GPU allocation and submit producers in order.
-- Query `NativeContext::capabilities` before enabling optional graphics or GPU timestamps. An unsupported explicit request fails. A host may elect to keep a 2D view running. The lit path only removes shadows when `RenderSettings::allow_shadow_fallback` authorizes that budget decision. The returned frame reports the effective choice.
+- Check `NativeContext::capabilities` before requesting graphics or timestamps.
 - One `Renderer3D` owns one view's working storage. Meshes and textures can be shared by views of the same logical device. A zero dimension pauses submission. A resize requires a matching output. Keep host-owned resources valid until all work using them has retired.
-- The forward path writes depth. The lit path supports opaque and alpha-tested geometry, linear HDR lighting and SDR output. Neither path sorts translucent triangles. The host still owns presentation and color management outside this output contract.
+- Opaque meshes write depth. The material path supports alpha tests and linear premultiplied transparency. Sky, water and fog are separate from the mesh color calculation.
 
 The [Windows image baselines](docs/native/benchmarks/renderer-regression-windows-2026-12-13.json) pair example names with PNG hashes for both backends. Run the listed example in Release mode. For the six 2D screenshot examples pass the output filename after `--`. The other demos write to `target/` with default arguments. Compare `Get-FileHash -Algorithm SHA256` on the same backend and driver. On a different device, inspect coverage and colors using the semantic tests before drawing conclusions from a hash mismatch.
 
-Run `cargo test --release --test texture_input --test render_graph --test viewport --test physical_lighting --test scene_scale -- --test-threads=1` for the public API cases. For other backends, add `--no-default-features --features vulkan` or `--no-default-features --features metal` before the first test selection. Coverage and machine-specific limits are recorded in the [validation notes](docs/native/texture-exchange.md#coverage).
+Run `cargo test --release --test texture_input --test render_graph --test viewport --test viewport_coverage --test scene_scale -- --test-threads=1` for the public API cases. For other backends, add `--no-default-features --features vulkan` or `--no-default-features --features metal` before the first test selection. Coverage and machine-specific limits are recorded in the [validation notes](docs/native/texture-exchange.md#coverage).

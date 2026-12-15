@@ -1,8 +1,8 @@
 //! Stable host IDs and per-view selection. A scene borrows shared immutable
 //! assets and owns instance state. Each renderer owns its own view storage.
 use super::{
-    Lighting, LitInstance, LodChain, Mat4, Material, NativeContext, NativeError, NativeSubmission,
-    NativeTexture, Renderer3D, View, invalid,
+    Instance, LodChain, Mat4, NativeContext, NativeError, NativeSubmission, NativeTexture,
+    Renderer3D, View, invalid,
 };
 use std::collections::BTreeMap;
 
@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 pub struct SceneInstance<'a> {
     pub geometry: &'a LodChain<'a>,
     pub model: Mat4,
-    pub material: Material<'a>,
+    pub albedo: &'a NativeTexture,
+    pub tint: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -64,7 +65,6 @@ pub struct SceneStats {
     /// frame this is the submitted upper bound, prior to GPU rejection and LOD.
     pub triangles: u64,
     pub surface_bytes: u64,
-    pub shadows: bool,
 }
 
 pub struct SceneFrame {
@@ -110,16 +110,15 @@ impl<'a> Scene3D<'a> {
     /// Rejects foreign assets, invalid materials and singular transforms.
     pub fn set(&mut self, id: u64, instance: SceneInstance<'a>) -> Result<(), NativeError> {
         let device = &self.context.adapter;
-        let m = instance.material;
         if instance.geometry.original.extended
             || !device.same_device(&instance.geometry.original.context.adapter)
-            || !device.same_device(&m.albedo.context.adapter)
+            || !device.same_device(&instance.albedo.context.adapter)
+            || !instance.tint.iter().all(|v| (0.0..=1.0).contains(v))
             || !instance.model.is_finite()
             || !instance.model.inverse().is_finite()
         {
             return Err(invalid("invalid scene asset or instance transform"));
         }
-        m.validate()?;
         self.entries.insert(id, instance);
         self.revision = self.revision.wrapping_add(1);
         Ok(())
@@ -137,8 +136,7 @@ impl<'a> Scene3D<'a> {
         self.revision
     }
 
-    /// Render this view, keeping potential off-camera casters. The returned
-    /// stats report the effective shadow path and active attachment payload.
+    /// Draw the visible meshes using their textures and vertex tint.
     /// # Errors
     /// Rejects mismatched devices, invalid quality settings, insufficient
     /// budget and any underlying recording or submission error.
@@ -148,7 +146,6 @@ impl<'a> Scene3D<'a> {
         target: &NativeTexture,
         size: [u32; 2],
         view: View,
-        lighting: Lighting<'_>,
         settings: RenderSettings,
     ) -> Result<SceneFrame, NativeError> {
         let mut stats = SceneStats {
@@ -167,49 +164,46 @@ impl<'a> Scene3D<'a> {
         {
             return Err(invalid("invalid scene device or pixel error"));
         }
-        let (camera, _) = view.matrices(size)?;
+        let camera = view.matrices(size)?;
         let budget = settings.surface_budget.unwrap_or(u64::MAX);
         stats.surface_bytes = attachment_bytes(size)?;
         if stats.surface_bytes > budget {
             return Err(invalid("view exceeds active surface budget"));
         }
         let mut draws = Vec::with_capacity(self.entries.len());
-        for (
-            &motion_id,
-            &SceneInstance {
-                geometry,
-                model,
-                material,
-            },
-        ) in &self.entries
+        for &SceneInstance {
+            geometry,
+            model,
+            albedo,
+            tint,
+        } in self.entries.values()
         {
-            let Some(mesh) = geometry.select(model, camera, None, size, settings.max_error_pixels)
-            else {
+            let Some(mesh) = geometry.select(model, camera, size, settings.max_error_pixels) else {
                 stats.culled += 1;
                 continue;
             };
             stats.simplified += usize::from(!std::ptr::eq(mesh, geometry.original));
             stats.triangles += u64::from(mesh.count / 3);
-            draws.push(LitInstance {
-                motion_id,
+            draws.push(Instance {
                 mesh,
                 model,
-                material,
+                albedo,
+                tint,
             });
         }
-        let submissions = renderer.render_lit(target, size, view, &draws, lighting)?;
+        let submissions = renderer
+            .forward(target, size, view, &draws, 1)?
+            .into_iter()
+            .collect();
         Ok(SceneFrame { submissions, stats })
     }
 }
 
-/// Active attachment storage for a lit view. Includes backend-specific
-/// intermediate textures, using the same accounting as `RenderSettings`.
+/// Depth and private color attachment for the basic view.
 /// # Errors
 /// Returns an error when the byte count cannot fit in a `u64`.
 pub fn attachment_bytes([w, h]: [u32; 2]) -> Result<u64, NativeError> {
-    // D32, base, normal/material, camera depth, RGBA16F
-    // and a private color attachment where host targets cannot attach.
-    let bytes = 4 + 3 * 4 + 8 + u64::from(!cfg!(feature = "metal")) * 4;
+    let bytes = 4 + u64::from(!cfg!(feature = "metal")) * 4;
     (u64::from(w) * u64::from(h))
         .checked_mul(bytes)
         .ok_or_else(|| invalid("attachment byte count overflow"))

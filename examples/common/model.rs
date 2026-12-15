@@ -103,8 +103,5 @@ pub fn draw<'a>(mesh: &'a Mesh, albedo: &'a NativeTexture, angle: f32) -> Instan
 }
 
 pub fn camera() -> View {
-    View {
-        light: Vec3::new(-0.28, 0.5, 1.),
-        ..View::default()
-    }
+    View::default()
 }

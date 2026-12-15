@@ -1,5 +1,4 @@
-//! A fixed lighting reference. Vary exposure, shadowing and the
-//! environment independently to isolate each contribution.
+//! Fixed base-color reference for the unlit viewport.
 #[cfg(tileink_native_runtime)]
 #[path = "../common/device.rs"]
 mod device;

@@ -4,7 +4,6 @@ mod bindings;
 use super::super::compute::Resource;
 use super::compute_texture::Image;
 enum GpuResource {
-    Acceleration(std::rc::Rc<super::ray::Storage>),
     TextureTable,
     Buffer(vk::Buffer),
     Sampler(std::rc::Rc<super::compute_sampler::Sampler>),
@@ -14,7 +13,7 @@ impl GpuResource {
     fn buffer(&self) -> vk::Buffer {
         match self {
             Self::Buffer(buffer) => *buffer,
-            Self::Image(_) | Self::Sampler(_) | Self::TextureTable | Self::Acceleration(_) => {
+            Self::Image(_) | Self::Sampler(_) | Self::TextureTable => {
                 unreachable!("validated buffer binding")
             }
         }
@@ -85,7 +84,7 @@ impl Frame {
         properties: &vk::PhysicalDeviceProperties,
         family: u32,
         batch: &ComputeBatch,
-        pipelines: &BTreeMap<String, Pipeline>,
+        pipelines: &mut BTreeMap<String, Pipeline>,
         frame_cache: &mut super::frame_cache::Cache,
     ) -> Result<Self> {
         super::limits::resources(batch, &properties.limits)?;
@@ -211,7 +210,6 @@ impl Frame {
         for (index, resource) in batch.resources().iter().enumerate() {
             this.resources.push(match resource {
                 Resource::TextureTable(_) => GpuResource::TextureTable,
-                Resource::Acceleration(map) => GpuResource::Acceleration(std::rc::Rc::clone(&map.native)),
                 Resource::PersistentBuffer(upload) => {
                     let crate::native::runtime::buffer::Allocation::Vulkan(allocation) =
                         &upload.buffer.state.allocation;
@@ -279,12 +277,6 @@ impl Frame {
             );
 
             for (i, buffer) in batch.resources().iter().enumerate() {
-                if let Resource::Acceleration(map) = buffer {
-                    if !map.built.get() {
-                        map.native.record(device, command);
-                    }
-                    continue;
-                }
                 if this.uniform_offsets[i].is_some()
                     || matches!(
                         buffer,
@@ -368,6 +360,10 @@ impl Frame {
                     | vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::UNIFORM_READ,
             );
+            // Prepare every pipeline before recording dispatches or external upscaling.
+            for pass in batch.passes() {
+                super::compute_pipeline::ensure(device, properties, pipelines, pass)?;
+            }
             let mut dispatched = false;
             for operation in batch.commands() {
                 let index = match operation {
@@ -378,13 +374,13 @@ impl Frame {
                             .reconstruction
                             .as_ref()
                             .ok_or("missing reconstruction")?;
-                        let mut handles = [0; 18];
+                        let mut handles = [0; 8];
                         for (i, id) in pass.images.iter().enumerate() {
                             let GpuResource::Image(image) = &gpu[id.index()] else {
                                 unreachable!("validated reconstruction image")
                             };
                             handles[i] = image.image.as_raw();
-                            handles[i + 9] = image.view.as_raw();
+                            handles[i + 4] = image.view.as_raw();
                         }
                         let synchronize = || {
                             barrier(

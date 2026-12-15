@@ -38,21 +38,23 @@ cargo run --release --manifest-path MyGame/Cargo.toml --features desktop --bin g
 
 ## Asset browser and hot reload
 
-Inside a project, **Assets → Files** lists models and HDR environments under the asset directory, including subfolders. Click a file or drag it onto Scene. Use **In scene** to select an instance or place another copy. Imports from outside the project keep their original paths.
+Inside a project, **Assets → Files** lists models under the asset directory, including subfolders. Click a file or drag it onto Scene. Use **In scene** to select an instance or place another copy. Imports from outside the project keep their original paths.
 
-Studio and the standalone scene runner watch source folders with native file notifications. A 160 ms quiet period coalesces writes. Reload decodes a candidate on a worker and validates the original hierarchy and material layout before applying it. A broken file leaves the previous version active. With a compatible layout, authored transforms, material overrides, component values, selection, simulation time and undo history survive replacement. The current loader re-decodes the combined source set when geometry or related files change. Unchanged GPU meshes and the pipeline cache survive. A changed image rebuilds the shared texture atlas. HDR updates are separate.
+Studio and the standalone scene runner watch source folders with native file notifications. A 160 ms quiet period coalesces writes. Reload decodes a candidate on a worker and validates the original hierarchy and material layout before applying it. A broken file leaves the previous version active. With a compatible layout, authored transforms, material overrides, component values, selection, simulation time and undo history survive replacement. The current loader re-decodes the combined source set when geometry or related files change. Unchanged GPU meshes and the pipeline cache survive. A changed image rebuilds the shared texture atlas.
 
 **File → Console and terminal** opens the build log, tracing output and a line-oriented PTY. A shell starts only when selecting Terminal. **File → Export game** compiles trusted project code for the current platform and stages a movable release directory. Put all referenced files inside the project's assets directory and save the launch scene specified by `game.tkproject`. Older projects need the new [game entry point](../tileink_runtime/src/project/template.rs). From a checkout run `cargo run --release --manifest-path viewer/Cargo.toml -- --export-game MyGame MyGame-Release`.
 
 ## Documents
 
-Start with the porcelain scene or choose **Open** to replace it with a model or a `.tkscene` file. **Save** and **Save as** write a versioned JSON document. It stores the entity hierarchy and IDs, selection, local transforms, visibility, shared material edits, variants, vertex color set, lighting and output settings. Camera navigation and the diagnostic shading mode are temporary. Undo history lasts for the current session. The dot in the title marks unsaved changes. Opening another scene or closing prompts to save changes.
+Studio uses [unlit surfaces](../docs/native/surface-materials.md). Old scene settings such as `lighting` and `sampling.rays` are ignored and disappear on save. Work on a copy of older scenes. If an entity refers to a retired component such as `bevy_tileink::PointEmitter`, remove that component record before opening the file. Keep the entity and its other components. Game code that used removed lighting types must also be updated.
 
-A version 2 document references the initial model or built-in sample plus an ordered list of imported models. Existing version 1 scenes open with an empty import list. The next save writes version 2. It can also reference an HDR panorama. Keep assets with the document when moving it. Paths use the project directory where possible. The editor checks the original node names, parent indices and material names on reopen. A changed layout requires reopening the source model. Saving replaces the scene file via a temporary file and leaves original model data untouched. Use `tileink_runtime::editor::Loaded` to read the same file in a game.
+Start with the porcelain scene or choose **Open** to replace it with a model or a `.tkscene` file. **Save** and **Save as** write a versioned JSON document. It stores the entity hierarchy and IDs, selection, local transforms, visibility, shared material edits, variants, vertex color set, scenery and output settings. Camera navigation and the diagnostic shading mode are temporary. Undo history lasts for the current session. The dot in the title marks unsaved changes. Opening another scene or closing prompts to save changes.
+
+A version 2 document references the initial model or built-in sample plus an ordered list of imported models. Existing version 1 scenes open with an empty import list. The next save writes version 2. Keep assets with the document when moving it. Paths use the project directory where possible. The editor checks the original node names, parent indices and material names on reopen. A changed layout requires reopening the source model. Saving replaces the scene file via a temporary file and leaves original model data untouched. Use `tileink_runtime::editor::Loaded` to read the same file in a game.
 
 ## Additive scenes and world partition
 
-Choose **File → Import model…** and select a `.tkscene` file. A worker decodes its assets and document. The editor commits a new parent with editable descendants and remaps IDs, placements, materials, components and prefab links as one undoable operation. The main document keeps its own view, lighting and environment. Reopening it requires the referenced source assets, but the child scene document can be removed. Import twice for independent material tables. The library **+** clones the first remaining edited subtree and shares its materials. Import the scene again if no root remains.
+Choose **File → Import model…** and select a `.tkscene` file. A worker decodes its assets and document. The editor commits a new parent with editable descendants and remaps IDs, placements, materials, components and prefab links as one undoable operation. The main document keeps its own view and scenery. Reopening it requires the referenced source assets, but the child scene document can be removed. Import twice for independent material tables. The library **+** clones the first remaining edited subtree and shares its materials. Import the scene again if no root remains.
 
 Create a prefab around complete child instances to nest them. The child files retain their own overrides. Cycles, partial overlaps, more than 32 levels or more than 400,000 expanded nodes are rejected. Keep nested files under project assets when exporting.
 
@@ -74,11 +76,11 @@ Changes across pages form one draft. **Save** is enabled only while values diffe
 
 ## Editing a scene
 
-Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, camera or point light. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag a Hierarchy, Assets or Inspector title. The highlighted area previews the result. Drop at any edge of a panel or the viewport to split, in another panel to group tabs, or inside the viewport to float. Click a sibling tab icon to switch. Drag the corner grip to resize. The arrow at the right opens an independent native window. Move it between displays, then close it or choose **Dock panel** to restore the original group. Layout and floating positions persist locally. Windows also restores native window placement when that display is available. For precise scalar edits, type a number beside a slider and press Enter. Expand and collapse tree branches with the arrows. Right-click a row to focus, duplicate, change visibility or delete. **File → Reset layout** restores the default.
+Use **Hierarchy → Add → New scene** for an empty scene, or add a primitive, empty node, or camera. Drag a row onto a parent, or onto the hierarchy header to return it to the root. A move that would create a cycle or require shear is rejected. Drag a Hierarchy, Assets or Inspector title. The highlighted area previews the result. Drop at any edge of a panel or the viewport to split, in another panel to group tabs, or inside the viewport to float. Click a sibling tab icon to switch. Drag the corner grip to resize. The arrow at the right opens an independent native window. Move it between displays, then close it or choose **Dock panel** to restore the original group. Layout and floating positions persist locally. Windows also restores native window placement when that display is available. For precise scalar edits, type a number beside a slider and press Enter. Expand and collapse tree branches with the arrows. Right-click a row to focus, duplicate, change visibility or delete. **File → Reset layout** restores the default.
 
 **Add → Create prefab** saves a linked subtree. **Insert prefab** creates another instance. **Apply to prefab** publishes values to instances with the same structure. Locally overridden fields survive refresh. Save prefabs in the project asset folder for export.
 
-In Play, glTF clips use Bevy animation graphs. Pause to seek in 0.1 s increments or switch clips with **Next clip**. Morph and skinning run on the GPU before shadow and surface passes.
+In Play, glTF clips use Bevy animation graphs. Pause to seek in 0.1 s increments or switch clips with **Next clip**. Morph and skinning run on the GPU before drawing surfaces.
 
 Use **File → Open** (Ctrl+O) to replace the scene. **Import model** (Ctrl+I) adds a GLB, glTF, OBJ or STL to the scene. A new root groups its nodes and places the model beside the current scene in its original units. You can also repeat `--import=path` at startup. In **Project assets**, select a filename to find an instance or use **+** to place another copy. Repeated placements share source geometry, textures and materials. Removing the last instance keeps that asset in the project library. Undoing the original import removes its library entry. A new source rebuilds the shared atlas and GPU geometry. Very large imports may pause the UI during upload.
 
@@ -106,11 +108,11 @@ Use Add → UI element. Select the element on the Scene canvas, drag to move, or
 
 The Interface tab groups content, layout, appearance and typography in one scrolling inspector. Choose **On click** to disable interaction, send a click, hide the element or toggle its immediate UI children. The latter two actions run only in the game World. **Send click event** emits the existing `activate` message. A game can call `catalog.register_ui_action("resume_game", "Resume game")?` in `GameProject::register` to list its event by name. Handle the key in a `MessageReader<UiClick>`. **Custom event…** accepts other project keys. The `tileink.` prefix belongs to runtime commands.
 
-Select a swatch to edit its hue, saturation, brightness, opacity or hexadecimal value. Apply commits one change. Dismissing the popover discards its draft. UI colors use sRGB bytes. The material and point light inspectors convert display values back to linear RGB, preserving the original precision of untouched channels.
+Select a swatch to edit its hue, saturation, brightness, opacity or hexadecimal value. Apply commits one change. Dismissing the popover discards its draft. UI colors use sRGB bytes. The material inspector converts display values back to linear RGB, preserving the original precision of untouched channels.
 
 ## Component Inspector
 
-**Transform → Add component** lists available types for the selection. Choose an attached component to edit or remove it. Enter commits a typed field. Toggle a boolean directly. Nested structs expand into fields. Collections use JSON. The built-in `Annotation` stores notes and a review flag, and `PointEmitter` adds a light at the entity's world position. The 16 extra light slots include fill and rim. Visible enabled emitters fill the remaining slots in hierarchy order.
+**Transform → Add component** lists available types for the selection. Choose an attached component to edit or remove it. Enter commits a typed field. Toggle a boolean directly. Nested structs expand into fields. Collections use JSON. The built-in `Annotation` stores notes and a review flag.
 
 Register custom Rust data types in [Components::editor](../tileink_runtime/src/editor/components.rs) for the desktop build, or pass a catalog to `Loaded::open_with` for an embedded scene. No per-component UI implementation or Serde derive is required.
 
@@ -141,7 +143,7 @@ Use data types with a JSON-compatible Bevy reflection representation and a stabl
 
 Select a mesh, open **Material** and start with **Checker**, **Bands** or **New graph**. The shelf shows node dependencies and four output sockets. Drag a node onto an output, or onto the upper, middle or lower part of an operation to change an input. The Inspector also lists every available connection. **Add node** creates a multiply operation fed by the selection. Choose another operation to change its type. Constant nodes have a color picker and separate linear values for HDR and non-color data. The selected material is shared by its users. Undo, save, reload, Play and a standalone game all consume the same graph.
 
-The **Shader source** field accepts a bounded fragment expression language. Press Enter to compile. For example, `mask=checker(mul(uv,8));color=mix(base,rgb(1,0.2,0.04),mask);rough=mask`. Scalar literals are broadcast to RGB. Inputs are `base` (including maps and vertex color), `uv` (UV0), `world` and `normal`. Functions include `add sub mul div dot mix sin fract checker abs saturate x y z smoothstep`. Division by zero yields zero. Each assignment has a unique name. Outputs are `color metal rough emission`. Missing channels retain their original PBR values. Metalness applies to the metallic workflow, emission to lit materials. This language has no loops or external resource access. Up to 24 instructions run in the fragment pass. Source is saved in canonical form with numbered registers. Invalid programs never replace the last valid material.
+The **Shader source** field accepts a bounded fragment expression language. Press Enter to compile. For example, `mask=checker(mul(uv,8));color=mix(base,rgb(1,0.2,0.04),mask);rough=mask`. Scalar literals are broadcast to RGB. Inputs are `base` (including maps and vertex color), `uv` (UV0), `world` and `normal`. Functions include `add sub mul div dot mix sin fract checker abs saturate x y z smoothstep`. Division by zero yields zero. Each assignment has a unique name. Outputs are `color metal rough emission`. Missing channels retain their imported values. The unlit renderer draws the color output. Metalness, roughness and emission remain material data. This language has no loops or external resource access. Up to 24 instructions run in the fragment pass. Source is saved in canonical form with numbered registers. Invalid programs never replace the last valid material.
 
 ## Profiler
 
@@ -154,18 +156,17 @@ Scene effects and Game effects have separate Inspector controls and saved values
 ## Controls
 
 - Drag the title area around the filename to move the window. Double-click uses native maximize and restore behavior. The buttons request minimize, maximize or restore, and close.
-- **Open** also accepts equirectangular Radiance HDR and OpenEXR panoramas. Choosing one replaces only the lighting. Parsing and environment integration run on a worker. The latest request wins. A parse failure leaves the current scene visible.
 - Select an entity in the hierarchy or click a triangle in the viewport. The ray test uses the base mesh and visibility of the entire parent chain. It ignores alpha holes and visual effects. **Duplicate** copies the selected subtree with independent IDs and shared meshes. **Delete** keeps at least one root. **Undo** and **Redo** restore scene edits. Continuous slider changes on one field are grouped.
-- **Move**, **Rotate** and **Scale** use local X, Y and Z handles. Drag an arrow, ring or square. Release to commit a single history entry. Grid and handles are editor overlays drawn at logical resolution. The grid is a visual guide and does not receive shadows or take part in picking.
+- **Move**, **Rotate** and **Scale** use local X, Y and Z handles. Drag an arrow, ring or square. Release to commit a single history entry. Grid and handles are editor overlays drawn at logical resolution. The grid is a visual guide and does not take part in picking.
 - Drag outside the handles to orbit. **Pan** changes dragging to translation. Use the wheel to zoom. **Frame all** fits the scene and **Focus** fits the selected subtree.
 - The inspector follows the selected entity. Hide or show a node with its descendants. **Transform** edits local XYZ translation, XYZ Euler angles in degrees and independent XYZ scale. Press Enter to commit. **Reset transform** restores the imported local transform. **Material** shows how many entities reference the first primitive's material and edits its shared color, metallic and roughness factors. **Variant** cycles the model's named material assignments and the default. Primitives without a mapping retain their defaults.
 - **Material → Vertex colors** cycles the model's vertex color sets when multiple sets exist. The default is `COLOR_0`. Primitives without the selected set keep the default.
-- **Render** controls the viewport. **Fill and rim** adds a cool point light and a warm directional light. **Shadows** adjusts the angular radius of the sun for ray-traced shadows. Other settings include exposure, directional and environment light, resolution, LOD pixel error and debug views. **Contact radius** adds contact occlusion from visible surfaces within a fraction of the scene radius. It defaults to 0.08 and accepts 0 to 0.25. Zero disables it. Zero LOD error always uses original geometry. Meshoptimizer can generate up to three coarser levels for sufficiently large static primitives. Its position error is an estimate.
+- **Render** groups per-view output, the sky background and the ocean simulation. Fog and camera effects remain independent.
 - The status bar shows redraw cadence, CPU submission time, the last retired GPU interval when supported, submitted triangle count before repeated passes, estimated active attachment storage and physical render extent. It does not report total process VRAM.
 
 ## Antialiasing
 
-Use **Render → Output → Sampling…** for native FSR, DLAA and quality presets for upscaling. Hardware MSAA counts depend on device capabilities. A camera using DLSS Ray Reconstruction performs its reconstruction once, including any requested DLSS upscale.
+Use **Render → Output → Sampling…** for native FSR, DLAA and quality presets for upscaling. Hardware MSAA counts depend on device capabilities.
 
 Use one `Renderer3D` per independent view. A window may composite both of these with `Canvas::push_viewport` and still render its UI independently.
 
@@ -182,37 +183,31 @@ Measure [quality, GPU time and memory](../docs/native/aa-comparison.md) with `ca
 
 | Format | Supported | Limits |
 | --- | --- | --- |
-| glTF 2.0, GLB | Default or first scene, transforms, instances, triangles, strips and fans, PNG, JPEG, Basis Universal and RGBA8 KTX2, Draco and Meshopt geometry, local and data URIs, multiple vertex color sets, MikkTSpace tangent generation, four UV sets, mipmaps, up to 8× anisotropic filtering and [layered materials](../docs/native/surface-materials.md) | Linear HDR blending keeps the nearest eight transparent depths per pixel. Refraction samples the opaque scene. Unsupported required extensions are rejected. Skinning supports four influences per vertex and up to 256 morph targets. The viewer supplies its own lighting. |
+| glTF 2.0, GLB | Default or first scene, transforms, instances, triangles, strips and fans, PNG, JPEG, Basis Universal and RGBA8 KTX2, Draco and Meshopt geometry, local and data URIs, multiple vertex color sets, MikkTSpace tangent generation, four UV sets, mipmaps, up to 8× anisotropic filtering and [unlit materials](../docs/native/surface-materials.md) | Linear HDR blending keeps the nearest eight transparent depths per pixel. Unsupported required extensions are rejected. Skinning supports four influences per vertex and up to 256 morph targets. |
 | OBJ and MTL | Groups, indexed faces, UVs, normals, diffuse color, opacity, diffuse textures and a roughness estimate from Ns | Triangulation is intended for convex faces. Material libraries and textures must stay inside the selected directory. |
 | STL | Binary and ASCII, including missing facet normals | Flat geometry in file coordinates. STL supplies no standardized units or PBR materials. |
 | FBX | No direct import | Export the static scene as GLB first. |
 
 ## Viewport effects
 
-Use **Render → Effects**. Each view owns its own coefficients and history. The default is off. The focus distance alone does not enable defocus. Native hosts call `Renderer3D::set_effects`; Bevy projects store `Settings::effects` in the scene. Changing the coefficients resets temporal history. Debug views bypass the effect chain.
+Use **Render → Output**. Each view owns its own coefficients and history. The default is off. The focus distance alone does not enable defocus. Native hosts call `Renderer3D::set_effects`; Bevy projects store `Settings::effects` in the scene. Changing the coefficients resets temporal history. Debug views bypass the effect chain.
 
-The PBR pass resolves linear HDR color, including transparent layers. Optional normal/roughness and object motion passes use the same camera and pose. Lighting, highlights and lens sampling run before the display transform, AA and Canvas composition, keeping UI text sharp. The six controls have different units.
+The renderer composites unlit material colors in linear space. Sky and water have their own display mapping and cannot change an opaque material merely by appearing behind it.
 
 | Control | Calculation and limits |
 | --- | --- |
-| GTAO radius | Six screen-space slices with cosine integration attenuate ambient illumination, preserving direct lighting and emission. A positive radius replaces the cheaper contact approximation. Off-screen geometry is unavailable. |
-| SSR | Trace the visible depth buffer and refine hits by bisection. Grazing angle and smoothness increase the contribution. Misses retain the original shading. Occluded and off-screen surfaces are unavailable. |
-| Bloom | Two 21-tap Gaussian passes spread highlights above exposed white. Gain controls the strength. |
+| Bloom | Two 21-tap Gaussian passes spread highlights above the brightness threshold. Gain controls the strength. |
 | Defocus and focus depth | 24 disk samples with radius proportional to relative focus error, capped at 32 px. A depth test reduces near-edge bleeding. A single visible layer cannot reveal hidden detail. |
 | Motion blur | Shutter fraction of one frame, limited to 32 px. The previous camera, instance ID and optional vertex pose provide screen-space motion. Reset history after camera cuts. |
-| Fog density | Twelve steps of single scattering in exponential height fog along the ray to opaque depth. Uses the main light without shadowed shafts. Empty pixels and Canvas sky are unaffected. |
+| Fog density | Distance and height attenuation. Enable the volume grid for local media. Its quality changes the grid resolution. |
 
-Use `--smoke --effects-test` to exercise every strength slider in a real window. The GPU tests in [core_materials](../tests/core_materials.rs) check motion including depth changes, history resets, occlusion, reflection hits, focus, transparency and static output.
-
-## Real-time lighting
-
-In **Render → Lighting → Ray tracing…**, choose Hybrid RT or Path tracing. Hybrid RT lets you switch ray shadows, reflections and indirect light independently. Both modes offer Off, NRD and DLSS RR according to device support. The optional still export uses a separate integrator. See [ray tracing and reconstruction](../docs/native/ray-lighting.md).
+Use `--smoke --scenery-test` to check Output, Sky and Water. Use `--smoke --effects-test` to exercise the effect controls in a real window. The GPU tests in [core_materials](../tests/core_materials.rs) check motion including depth changes, history resets, occlusion, focus, transparency and static output.
 
 ## Verification
 
 ```powershell
 cargo test --release --manifest-path viewer/Cargo.toml -- --test-threads=1
-cargo test --release --test native_viewport --test physical_lighting --test surface_materials --test core_materials -- --test-threads=1
+cargo test --release --test native_viewport --test viewport_coverage --test surface_materials --test core_materials -- --test-threads=1
 cargo run --release --manifest-path viewer/Cargo.toml -- --smoke
 ```
 
@@ -222,7 +217,7 @@ The [review report](../docs/native/viewer-review.md) covers the renderer before 
 
 ## Particles and navigation
 
-Add **ParticleEmitter** to an entity. Choose its color and launch velocity, drag the four handles on each curve, set the trail duration and edit Preview (s) to sample another instant. Play advances a fixed-step clock. The underlying `Renderer3D::set_emitters` also accepts plain native emitter data. Each view supports 32 emitters with up to 128 particles per emitter. The GPU evaluates ballistic motion from the clock and seed, bins the footprints into 16 px tiles and depth tests additive light before AA. These local-space effects follow their emitter. Trails connect two points. Smoke scattering, persistent world-space debris and particle collisions are outside this model.
+Add **ParticleEmitter** to an entity. Choose its color and launch velocity, drag the four handles on each curve, set the trail duration and edit Preview (s) to sample another instant. Play advances a fixed-step clock. The underlying `Renderer3D::set_emitters` also accepts plain native emitter data. Each view supports 32 emitters with up to 128 particles per emitter. The GPU evaluates ballistic motion from the clock and seed, bins the footprints into 16 px tiles and depth tests additive particles before AA. These local-space effects follow their emitter. Trails connect two points. Smoke scattering, persistent world-space debris and particle collisions are outside this model.
 
 On a terrain at unit scale with translation only, choose **Bake navigation**. Edit slope and clearance, then click the route map twice to set the start and destination. Add **Walker** to a root entity and set the XZ target. Use **Obstacle** on other root entities for circular blockers. During Play the toolbar reports the visited behavior nodes and remaining waypoints. **AI** selects the next agent. The [Windglass](../games/windglass/README.md) wisp demonstrates replanning while following the courier. The [runtime guide](../tileink_runtime/README.md#navigation) describes the surface and route constraints.
 

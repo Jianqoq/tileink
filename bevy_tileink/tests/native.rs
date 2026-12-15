@@ -2,7 +2,6 @@ use bevy_app::App;
 use bevy_asset::Assets;
 use bevy_camera::{Camera, Camera3d, visibility::Visibility};
 use bevy_ecs::prelude::*;
-use bevy_light::{DirectionalLight, PointLight, SpotLight};
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_shape::Cuboid;
 use bevy_tileink::{RenderFrame, TileinkPlugin};
@@ -36,14 +35,10 @@ fn shared_mesh_and_cameras_follow_live_bevy_assets() {
             ..Default::default()
         },
     ));
-    a.world_mut().spawn(PointLight::default());
-    a.world_mut().spawn(SpotLight::default());
-    a.world_mut().spawn(DirectionalLight::default());
     a.update();
     let f = a.world().resource::<RenderFrame>();
     assert_eq!(f.instances.len(), 2);
     assert_eq!(f.instances.iter().filter(|o| !o.visible).count(), 1);
-    assert_eq!(f.lights.len(), 3);
     assert_eq!(
         f.native_camera.unwrap().camera.transform_point3(Vec3::ZERO),
         Vec3::NEG_Z * 5.

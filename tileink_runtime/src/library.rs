@@ -19,7 +19,6 @@ pub struct Library {
 struct SourceAsset {
     handle: bevy_asset::Handle<crate::asset::SharedModel>,
     baseline: crate::asset::SharedModel,
-    environment: Option<std::rc::Rc<tileink::scene3d::pbr::EnvironmentMap>>,
 }
 pub(crate) fn track(
     w: &mut bevy_ecs::world::World,
@@ -29,7 +28,6 @@ pub(crate) fn track(
     w.insert_non_send(SourceAsset {
         handle,
         baseline: s.model.clone(),
-        environment: s.environment_map.clone(),
     });
 }
 pub(crate) fn update_world(w: &mut bevy_ecs::world::World, studio: &crate::studio::Studio) {
@@ -38,8 +36,7 @@ pub(crate) fn update_world(w: &mut bevy_ecs::world::World, studio: &crate::studi
     let Some(mut source) = w.remove_non_send::<SourceAsset>() else {
         return;
     };
-    // An HDR-only reload must not overwrite the game's copy-on-write model,
-    // and a game is free to select a different handle after Startup.
+    // Keep the running game's copy-on-write model until the source changes.
     if !std::ptr::eq(&*studio.model, &*source.baseline) {
         if let Some(mut shared) = w
             .resource_mut::<Assets<SharedModel>>()
@@ -49,15 +46,6 @@ pub(crate) fn update_world(w: &mut bevy_ecs::world::World, studio: &crate::studi
         }
         crate::animation::refresh(w, &source.baseline, &studio.model);
         source.baseline = studio.model.clone();
-    }
-    if let Some(map) = &studio.environment_map
-        && source
-            .environment
-            .as_ref()
-            .is_none_or(|old| !std::rc::Rc::ptr_eq(old, map))
-    {
-        source.environment = Some(map.clone());
-        w.insert_non_send(bevy_tileink::Environment(map.clone()));
     }
     w.insert_non_send(source);
 }
@@ -122,13 +110,12 @@ fn compressed_image_edits_refresh_only_related_source_trees() {
                 .map(PathBuf::from)
                 .into(),
             prefabs: vec![],
-            panorama: None,
         },
     };
     for name in ["room/image.KTX2", "room/map.Basis", "room/sub/normal.basis"] {
         assert_eq!(
             library.affected(&BTreeSet::from([name.into()])),
-            (false, true, false)
+            (false, true)
         );
     }
     assert_eq!(
@@ -136,7 +123,7 @@ fn compressed_image_edits_refresh_only_related_source_trees() {
             "garden/sky.basis".into(),
             "room/unrelated.basis".into()
         ])),
-        (false, false, false)
+        (false, false)
     );
 }
 
@@ -147,7 +134,7 @@ pub struct Watch {
 pub fn supported(p: &Path) -> bool {
     matches!(
         extension(p).as_str(),
-        "gltf" | "glb" | "obj" | "stl" | "hdr" | "exr" | "tkprefab" | "tkscene"
+        "gltf" | "glb" | "obj" | "stl" | "tkprefab" | "tkscene"
     )
 }
 fn extension(p: &Path) -> String {
@@ -177,20 +164,18 @@ impl Library {
         files.sort();
         Ok(files)
     }
-    fn affected(&self, paths: &BTreeSet<PathBuf>) -> (bool, bool, bool) {
+    fn affected(&self, paths: &BTreeSet<PathBuf>) -> (bool, bool) {
         let mut list = false;
         let mut models = false;
-        let mut sky = false;
         for p in paths {
             list |= self.assets.as_ref().is_some_and(|root| p.starts_with(root));
-            sky |= self.sources.panorama.as_ref().is_some_and(|path| path == p);
             models |= self
                 .sources
                 .models()
                 .chain(&self.sources.dependencies)
                 .any(|source| source.starts_with(p));
         }
-        (list, models, sky)
+        (list, models)
     }
     pub fn watch(&self, send: impl Fn(Change) + Send + 'static) -> Result<Watch> {
         let (tx, rx) = mpsc::channel();
@@ -242,7 +227,7 @@ impl Library {
                         .sources
                         .dependencies
                         .clone_from(&watch_files.lock().unwrap());
-                    let (list, models, sky) = library.affected(&paths);
+                    let (list, models) = library.affected(&paths);
                     for p in &paths {
                         if library.sources.prefabs.contains(p) {
                             report(
@@ -254,8 +239,8 @@ impl Library {
                     if list {
                         index(&library);
                     }
-                    if models || sky {
-                        report(library.sources.decode(models, sky).map(|mut value| {
+                    if models {
+                        report(library.sources.decode(models).map(|mut value| {
                             value.watch = Some(watch_files.clone());
                             Change::Assets(Box::new(value))
                         }));

@@ -44,7 +44,7 @@ try {
             post=@(875,317,38,43)
             window=@(618,235,64,45)
             water=@(241,378,355,237)
-            shadow=@(565,272,212,131)
+            shore=@(565,272,212,131)
             far=@(0,60,420,200)
         }
         before=@{prefix="$folder/before-$Rounds";runs=$runs.before}
@@ -57,7 +57,7 @@ try {
             'post.flicker'=0.05
             'window.sharpness'=-0.05
             'water.motion'=0.10
-            'shadow.ghost'=0.10
+            'shore.ghost'=0.10
             'far.missing_edges'=0.10
         }
     }

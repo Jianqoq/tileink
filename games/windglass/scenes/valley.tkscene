@@ -452,7 +452,7 @@
     "milk",
     "iris",
     "canvas",
-    "Grass 路 sand 路 granite"
+    "Grass · sand · granite"
   ],
   "scene": {
     "nodes": [
@@ -2654,28 +2654,19 @@
     "selected": 0,
     "settings": {
       "filter": "Fsr",
-      "exposure": 1.0,
-      "environment": 1.5,
       "direction": -0.85,
       "sky": true,
       "elevation": 0.62,
-      "intensity": 5.5,
-      "lighting": "Hybrid",
-      "sun_radius": 0.014,
-      "ray_shadows": true,
-      "fill": 0.0,
       "scale": 1.0,
       "lod": 1.0,
-      "contact": 0.003,
       "effects": {
-        "gtao": 0.45,
-        "reflections": 0.0,
         "bloom": 0.0,
         "aperture": 0.0,
         "focus": 3.0,
         "shutter": 0.0,
         "fog": 0.001
-      }
+      },
+      "sky_brightness": 5.5
     },
     "game_view": {
       "camera": {
@@ -2692,8 +2683,6 @@
       "scale": 1.0,
       "filter": "Fsr",
       "effects": {
-        "gtao": 0.45,
-        "reflections": 0.0,
         "bloom": 0.0,
         "aperture": 0.0,
         "focus": 3.0,
@@ -2702,7 +2691,6 @@
       }
     },
     "variant": null,
-    "color_set": 0,
-    "panorama": null
+    "color_set": 0
   }
 }

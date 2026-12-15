@@ -1,5 +1,7 @@
 # Harbor rendering measurements
 
+> Historical results from before 3D lighting was removed. For the current rendering behavior and tests, see [surface materials](surface-materials.md).
+
 Paired release captures on the same Windows device. Desktop DX12 and Vulkan use separate executables. FPS is wall throughput including recording, mandatory waits and queue synchronization. GPU is the sum of available queue timestamps in ms per frame, excluding uninstrumented transfers and captures. MiB is peak reported device-local usage during the measured run, including driver allocations. It is not an estimate from attachment sizes. Short runs are sensitive to scheduling. Small deltas alone do not establish a speedup.
 
 The two images use the same camera, inputs and exposure. RGB reports mean absolute error and maximum channel delta on the 0–255 scale. Motion is mean absolute second difference of luma over 16 presented frames, then the percentage above 16. This includes actual motion and changing contrast. Inspect the replay for ghosting, flicker and newly visible detail. Lower scores can also result from blur. Timed frames exclude the PNG and motion readbacks.

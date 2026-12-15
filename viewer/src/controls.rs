@@ -139,7 +139,6 @@ impl Panel {
         range: [f32; 2],
         apply: impl Fn(&mut Studio, f32) + 'static,
     ) -> Result<()> {
-        // Material and lighting edits invalidate the radiance history.
         let [min, max] = range;
         let caption = move |value: f32| {
             let value = if value.abs() < 0.005 { 0. } else { value };

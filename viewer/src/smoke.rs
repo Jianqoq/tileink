@@ -36,6 +36,25 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     let b = ui.find_by_id("viewport").await?.snapshot().await?.bounds;
     let c = (b.x + b.width * 0.5, b.y + b.height * 0.5);
     ui.screenshot_full().await?.save(frame("start"))?;
+    if std::env::args_os().any(|a| a == "--scenery-test") {
+        ui.find_by_id("Render").await?.click().await?;
+        ui.screenshot_full().await?;
+        ui.wait_until_idle(delay).await?;
+        ui.screenshot_full().await?.save(frame("output"))?;
+        for (page, control, label) in [
+            ("Sky", "Procedural sky    Off", "sky"),
+            ("Water", "Ocean surface    Off", "water"),
+        ] {
+            ui.find_by_id(page).await?.click().await?;
+            ui.screenshot_full().await?;
+            ui.wait_until_idle(delay).await?;
+            ui.find_by_id(control).await?.click().await?;
+            ui.screenshot_full().await?;
+            ui.wait_until_idle(delay).await?;
+            ui.screenshot_full().await?.save(frame(label))?;
+        }
+        return Ok(());
+    }
     if std::env::args_os().any(|arg| arg == "--particle-test") {
         for id in ["Add component", "Add ParticleEmitter"] {
             ui.find_by_id(id).await?.click().await?;
@@ -259,7 +278,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
             .name
             .unwrap_or_default();
         ensure!(
-            details.contains("Lighting") || details.contains("Opaque HDR"),
+            details.contains("Base color") || details.contains("Opaque HDR"),
             "Empty pass capture {details:?}"
         );
         ui.screenshot_full().await?.save(frame("profile-game"))?;
@@ -427,82 +446,9 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         }
         return Ok(());
     }
-    if std::env::args_os().any(|a| a == "--lighting-test") {
-        for (button, check, capture) in [
-            ("Render", "Lighting", ""),
-            ("Lighting", "Physical sky    Off", ""),
-            ("Physical sky    Off", "Haze", "daylight"),
-            ("Shadows", "Sun radius °", "shadows"),
-            ("Water", "Ocean surface    Off", ""),
-            ("Ocean surface    Off", "Wind (m/s)", "ocean"),
-            (
-                "Planar reflection    Off",
-                "Planar reflection    On",
-                "mirror",
-            ),
-            ("Lighting", "Physical sky    On", ""),
-            ("Physical sky    On", "Physical sky    Off", ""),
-            ("Undo", "Physical sky    On", ""),
-            ("Water", "Ocean surface    On", ""),
-        ] {
-            ui.find_by_id(button).await?.click().await?;
-            // Navigation replaces the scroll content on the next layout.
-            // Flush it before querying the newly created controls.
-            ui.screenshot_full().await?;
-            ui.wait_until_idle(delay).await?;
-            ui.wait_for_id(check).visible().await?;
-            if !capture.is_empty() {
-                ui.screenshot_full().await?.save(frame(capture))?;
-            }
-        }
-        return Ok(());
-    }
-    if std::env::args_os().any(|a| a == "--ray-test") {
-        for (button, check, capture) in [
-            ("Render", "Lighting", ""),
-            ("Lighting", "Ray tracing…", ""),
-            ("Ray tracing…", "Hybrid RT", "rtshadows"),
-            ("Path tracing", "Hybrid RT", "paths"),
-            ("Hybrid RT", "Ray shadows    On", ""),
-            (
-                "Ray reflections    Off",
-                "Ray reflections    On",
-                "rtreflect",
-            ),
-            ("Ray GI    Off", "Ray GI    On", "hybrid"),
-        ] {
-            ui.find_by_id(button).await?.click().await?;
-            // Navigation replaces the scroll content on the next layout.
-            // Flush it before querying the newly created controls.
-            ui.screenshot_full().await?;
-            ui.wait_until_idle(delay).await?;
-            ui.wait_for_id(check).visible().await?;
-            if !capture.is_empty() {
-                ui.screenshot_full().await?.save(frame(capture))?;
-            }
-        }
-        if std::env::args_os().any(|a| a == "--rr-test") {
-            for (id, capture) in [
-                ("Off", "raw"),
-                ("NRD", "nrd"),
-                ("DLSS RR", "rr-auto"),
-                ("D", "rr-d"),
-                ("E", "rr-e"),
-                ("F", "rr-f"),
-                ("Path tracing", "path-rr"),
-                ("Off", "path-raw"),
-                ("NRD", "path-nrd"),
-            ] {
-                ui.find_by_id(id).await?.click().await?;
-                ui.wait_until_idle(delay).await?;
-                ui.screenshot_full().await?.save(frame(capture))?;
-            }
-        }
-        return Ok(());
-    }
     if std::env::args_os().any(|a| a == "--effects-test") {
         ui.find_by_id("Render").await?.click().await?;
-        ui.wait_for_id("GTAO radius").visible().await?;
+        ui.wait_for_id("Bloom").visible().await?;
         ui.wait_until_idle(delay).await?;
         ui.screenshot_full().await?.save(frame("fx-off"))?;
         // A loaded project can already have effects enabled on both views.
@@ -516,8 +462,6 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         ui.find_by_id("Scene effects").await?.click().await?;
         ui.wait_until_idle(delay).await?;
         for (name, fraction) in [
-            ("GTAO radius", 0.38),
-            ("SSR", 0.90),
             ("Bloom", 0.21),
             ("Defocus (px)", 0.23),
             ("Motion blur", 0.5),

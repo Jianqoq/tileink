@@ -16,11 +16,8 @@ IMAGE id_map : register(t7);
 MOTION_TABLE transforms : register(t8);
 IMAGE pose_delta : register(t9);
 IMAGE sky_map : register(t10);
-IMAGE shadow_map : register(t11);
 IMAGE waves_map : register(t12);
-IMAGE mirror_map : register(t13);
-IMAGE cloud_map : register(t14);
-IMAGE ray_map : register(t15);
+IMAGE cloud_map : register(t13);
 #ifdef __spirv__
 [[vk::image_format("rgba16f")]]
 #endif
@@ -90,9 +87,9 @@ void restore_coverage(uint2 p:SV_DispatchThreadID){
     hdr_out[p]=a>0.0f?float4(scene_map[p].rgb,a):float4(0,0,0,0);
 }
 [numthreads(8,8,1)]
-void illuminate(uint2 p:SV_DispatchThreadID){
+void composite_scenery(uint2 p:SV_DispatchThreadID){
     if(any(p>=uint2(params.extent.xy)))return;
-    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,normal_map,sky_map,shadow_map,waves_map,mirror_map,cloud_map,ray_map,glow_map);
+    hdr_out[p]=scatter(int2(p),params,scene_map,depth_map,sky_map,waves_map,cloud_map,glow_map);
 }
 [numthreads(8,8,1)]
 void bright_rows(uint2 p:SV_DispatchThreadID){

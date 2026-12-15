@@ -28,7 +28,7 @@ pub struct Projection {
 }
 impl Projection {
     pub fn new(s: &Studio, size: Vec2) -> Self {
-        let view = s.camera.view(Vec3::Y);
+        let view = s.camera.view();
         Self {
             size,
             view: view.camera,

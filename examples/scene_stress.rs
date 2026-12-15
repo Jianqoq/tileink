@@ -45,7 +45,6 @@ fn main() -> TestResult {
     let mut ctx = graphics::context()?;
     ctx.set_gpu_timing(true)?;
     let baseline = ctx.memory_usage();
-    let env = white(&ctx)?;
     let color = [120, 180, 240, 255, 224, 128, 100, 255].repeat(2048);
     let normal = [120, 136, 255, 255, 139, 120, 242, 255].repeat(2048);
     let maps = if layered {
@@ -83,7 +82,7 @@ fn main() -> TestResult {
     } else {
         vec![pbr::Material::default()]
     };
-    let lighting = Lighting::new(&env);
+    let scenery = pbr::Scenery::default();
     let size = [1280, 720];
     let dst = ctx.create_texture(size[0], size[1])?;
     let mut renderer = Renderer3D::new(&ctx);
@@ -108,7 +107,6 @@ fn main() -> TestResult {
         instances: &list,
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
     let mut cpu = Vec::new();
@@ -123,7 +121,7 @@ fn main() -> TestResult {
         } else {
             Vec::new()
         };
-        let frame = scene.render(&mut renderer, &dst, size, View::default(), lighting)?;
+        let frame = scene.render(&mut renderer, &dst, size, View::default(), scenery)?;
         let record = start.elapsed();
         if i == 3 {
             peak = ctx.memory_usage();
@@ -170,14 +168,6 @@ fn main() -> TestResult {
     }
     ctx.check_validation()?;
     Ok(())
-}
-#[cfg(tileink_native_runtime)]
-fn white(ctx: &NativeContext) -> TestResult<NativeTexture> {
-    let t = ctx.create_texture(1, 1)?;
-    let mut ui = NativeRenderer::with_context(ctx, 1, 1)?;
-    ui.set_clear_color(peniko::Color::WHITE);
-    ui.render_to_texture(&Canvas::new(1, 1, 1.), &t)?.wait()?;
-    Ok(t)
 }
 
 // Contiguous ranges preserve instancing and keep pose diversity independent of material index.

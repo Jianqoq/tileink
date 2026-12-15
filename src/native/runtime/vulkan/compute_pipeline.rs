@@ -18,7 +18,6 @@ pub struct Pipeline {
 pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
     match kind {
         BindingKind::Sampler => vk::DescriptorType::SAMPLER,
-        BindingKind::Acceleration => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         BindingKind::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
         BindingKind::Texture | BindingKind::TextureArray | BindingKind::TextureTable => {
             vk::DescriptorType::SAMPLED_IMAGE

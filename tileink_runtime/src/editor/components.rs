@@ -24,8 +24,6 @@ pub struct Annotation {
     pub reviewed: bool,
 }
 
-pub use bevy_tileink::PointEmitter;
-
 pub type Values = BTreeMap<String, Value>;
 #[derive(Clone)]
 struct Schema {
@@ -66,7 +64,6 @@ impl Components {
             .expect("lens schema");
         c.register::<bevy_tileink::ParticleEmitter>()
             .expect("particle schema");
-        c.register::<PointEmitter>().expect("light schema");
         c.register::<bevy_tileink::CurveSegment>()
             .expect("curve schema");
         c.register::<bevy_tileink::ui::UiNode>()
@@ -233,17 +230,6 @@ impl Components {
                     ensure!(
                         curve.extract(glam::Mat4::IDENTITY).valid(),
                         "invalid curve dimensions or color"
-                    );
-                }
-                if let Some(light) = concrete.as_any().downcast_ref::<PointEmitter>() {
-                    ensure!(
-                        light.range > 0.
-                            && light.intensity >= 0.
-                            && light
-                                .color
-                                .iter()
-                                .all(|c| (0.0..=1.).contains(c) && c * light.intensity <= 65504.),
-                        "invalid light range, color or intensity"
                     );
                 }
                 Ok(Box::new(concrete))

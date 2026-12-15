@@ -14831,12 +14831,9 @@
     "settings": {
       "filter": "Fsr",
       "sampling": {
-        "specular": true,
         "curve_width": 0.75,
         "target_fps": 60
       },
-      "exposure": 1.0,
-      "environment": 1.3,
       "direction": -0.65,
       "elevation": 0.72165483,
       "sky": true,
@@ -14874,23 +14871,10 @@
           0.075
         ]
       },
-      "planar_reflections": false,
-      "intensity": 6.5,
-      "lighting": "Hybrid",
-      "sun_radius": 0.00465,
-      "ray_shadows": true,
-      "ray_reflections": false,
-      "ray_gi": false,
-      "denoiser": "Nrd",
-      "rr_model": "Auto",
       "upscale": "Off",
-      "fill": 0.0,
       "scale": 1.0,
       "lod": 0.0,
-      "contact": 0.08,
       "effects": {
-        "gtao": 0.4,
-        "reflections": 0.0,
         "bloom": 0.08,
         "aperture": 0.0,
         "focus": 3.0,
@@ -14930,7 +14914,8 @@
           0.0,
           0.0
         ]
-      }
+      },
+      "sky_brightness": 6.5
     },
     "game_view": {
       "camera": {
@@ -14948,13 +14933,10 @@
       "filter": "Fsr",
       "upscale": "Off",
       "sampling": {
-        "specular": true,
         "curve_width": 0.75,
         "target_fps": 60
       },
       "effects": {
-        "gtao": 0.4,
-        "reflections": 0.0,
         "bloom": 0.08,
         "aperture": 0.0,
         "focus": 3.0,
@@ -14997,7 +14979,6 @@
       }
     },
     "variant": null,
-    "color_set": 0,
-    "panorama": null
+    "color_set": 0
   }
 }

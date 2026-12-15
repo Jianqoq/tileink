@@ -29,12 +29,8 @@ impl ComputeBatch {
             let Resource::Texture(texture) = &self.resources[id.index()] else {
                 return Err("reconstruction requires images".into());
             };
-            let format = if i == 1 && !pass.session.single_output() {
-                crate::ShaderTextureFormat::Rgb10a2Unorm
-            } else {
-                crate::ShaderTextureFormat::Rgba16Float
-            };
-            let extent = if i == 8 {
+            let format = crate::ShaderTextureFormat::Rgba16Float;
+            let extent = if i == 3 {
                 pass.session.output
             } else {
                 pass.session.size

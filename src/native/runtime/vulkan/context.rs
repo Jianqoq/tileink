@@ -98,7 +98,7 @@ impl Vulkan {
             } else {
                 Vec::new()
             };
-            let extensions = if options.validation {
+            let mut extensions = if options.validation {
                 vec![ash::ext::debug_utils::NAME.as_ptr()]
             } else {
                 Vec::new()
@@ -108,6 +108,18 @@ impl Vulkan {
                 .try_enumerate_instance_version()?
                 .unwrap_or(vk::API_VERSION_1_0)
                 .min(vk::API_VERSION_1_3);
+            if cfg!(windows)
+                && api >= vk::API_VERSION_1_3
+                && entry
+                    .enumerate_instance_extension_properties(None)?
+                    .iter()
+                    .any(|x| {
+                        x.extension_name_as_c_str().ok()
+                            == Some(ash::khr::get_physical_device_properties2::NAME)
+                    })
+            {
+                extensions.push(ash::khr::get_physical_device_properties2::NAME.as_ptr());
+            }
             let info = vk::ApplicationInfo::default().api_version(api);
             let mut instance_info = vk::InstanceCreateInfo::default()
                 .application_info(&info)

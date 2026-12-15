@@ -6,31 +6,6 @@ use std::{collections::HashMap, rc::Weak};
 use tileink::scene3d::deform::{Deformer, Influence, MorphDelta, Pose, Stream};
 
 /// Freeze the same vertex streams as a live draw for a still image export.
-/// A GPU readback is needed only for posed meshes because the CPU builds
-/// the immutable triangle hierarchy before GPU traversal.
-pub fn snapshot_mesh(
-    ctx: &NativeContext,
-    p: &Primitive,
-    pose: Option<&Pose>,
-    set: usize,
-) -> Result<pbr::trace::Mesh> {
-    let mut vertices = std::borrow::Cow::Borrowed(p.vertices.as_slice());
-    let mut attrs = std::borrow::Cow::Borrowed(p.attributes.as_slice());
-    if let Some(colors) = set.checked_sub(1).and_then(|i| p.colors.get(i)) {
-        for (a, &c) in attrs.to_mut().iter_mut().zip(colors) {
-            a.color = c;
-        }
-    }
-    if let Some(pose) = pose
-        && let Some(deformer) = upload(ctx, p, &attrs)?
-    {
-        let stream = deformer.stream()?;
-        deformer.evaluate(pose, &stream)?.wait()?;
-        stream.snapshot(vertices.to_mut(), attrs.to_mut())?;
-    }
-    pbr::trace::Mesh::build_with_attributes(&vertices, &p.indices, &attrs)
-}
-
 pub(super) fn upload(
     ctx: &NativeContext,
     p: &Primitive,
@@ -86,7 +61,7 @@ fn rejected_pose_preserves_the_last_published_stream()
         .spawn((Mesh3d(h), MorphWeights::new(vec![0.5], None)?));
     app.update();
     let mut frame = app.world_mut().remove_resource::<RenderFrame>().unwrap();
-    let mut model = frame.native_model.take().unwrap();
+    let model = frame.native_model.take().unwrap();
     let ctx = NativeContext::new(
         if cfg!(feature = "dx12") {
             tileink::NativeBackend::Dx12
@@ -141,51 +116,6 @@ fn rejected_pose_preserves_the_last_published_stream()
         None,
     )?;
     let prior = streams.get(id).unwrap().clone();
-    model.materials[0].ray_visible = false;
-    streams.refit(
-        &model,
-        &meshes,
-        &frame,
-        &Residency::default(),
-        None,
-        &mut work,
-    )?;
-    assert!(streams.posed(id).is_none());
-    model.materials[0].ray_visible = true;
-    model.materials[0].transmission = 1.;
-    streams.refit(
-        &model,
-        &meshes,
-        &frame,
-        &Residency::default(),
-        None,
-        &mut work,
-    )?;
-    assert!(streams.posed(id).is_none());
-    model.materials[0].transmission = 0.;
-    streams.refit(
-        &model,
-        &meshes,
-        &frame,
-        &Residency::default(),
-        None,
-        &mut work,
-    )?;
-    let ray = streams.posed(id).unwrap();
-    let mat = pbr::Material::default();
-    let bounds = pbr::trace::Scene::new(vec![ray.instance(Mat4::IDENTITY, &mat).unwrap()])
-        .bounds()
-        .unwrap();
-    assert!((bounds.1.x - 1.).abs() < 0.0001);
-    streams.refit(
-        &model,
-        &meshes,
-        &frame,
-        &Residency::default(),
-        None,
-        &mut work,
-    )?;
-    assert!(std::ptr::eq(ray, streams.posed(id).unwrap()));
     frame.poses.get_mut(&key).unwrap().weights[0] = f32::NAN;
     assert!(
         streams
@@ -257,7 +187,6 @@ struct Live {
     stream: Rc<Stream>,
     pool: Vec<Rc<Stream>>,
     seen: bool,
-    ray_mesh: std::cell::OnceCell<pbr::trace::GpuPose>,
 }
 #[derive(Default)]
 pub(super) struct Streams(HashMap<u64, Live>);
@@ -362,7 +291,6 @@ impl Streams {
                         live.pool
                             .push(std::mem::replace(&mut live.stream, u.stream.clone()));
                     }
-                    live.ray_mesh.take();
                     live.pose.clone_from(u.pose);
                     live.revision = frame.revision;
                 } else {
@@ -373,7 +301,6 @@ impl Streams {
                             stream: u.stream.clone(),
                             pool: vec![],
                             seen: true,
-                            ray_mesh: Default::default(),
                             pose: u.pose.clone(),
                             revision: frame.revision,
                         },
@@ -384,56 +311,6 @@ impl Streams {
         }
         self.0.retain(|_, s| s.seen);
         Ok(())
-    }
-    /// All views share a posed ray mesh until a new pose is published.
-    /// Gather only eligible geometry, in queue order after deformation.
-    pub fn refit(
-        &self,
-        model: &Model,
-        meshes: &[Rc<Geometry>],
-        frame: &RenderFrame,
-        pages: &Residency,
-        variant: Option<usize>,
-        work: &mut Vec<NativeSubmission>,
-    ) -> Result<()> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
-        let mut jobs = Vec::new();
-        for obj in frame.instances.iter().filter(|o| o.visible) {
-            let src = pages.source(obj.segment, model, meshes)?;
-            let Some(node) = src.model.nodes.get(obj.source) else {
-                continue;
-            };
-            for j in node.primitives.clone() {
-                let key = (u64::from(obj.motion_key) << 32) | j as u64;
-                if let Some(live) = self.0.get(&key)
-                    && live.ray_mesh.get().is_none()
-                    && src.model.materials[src.material(obj, j, variant)?].opaque_rays()
-                {
-                    jobs.push((live, &src.model.primitives[j], &src.meshes[j]));
-                }
-            }
-        }
-        for (pose, primitive, geometry) in jobs {
-            if geometry.pose_source.get().is_none() {
-                let _ = geometry.pose_source.set(pbr::trace::PoseSource::new(
-                    &primitive.vertices,
-                    &primitive.indices,
-                )?);
-            }
-            let source = geometry
-                .pose_source
-                .get()
-                .expect("initialized pose topology");
-            let (mesh, receipt) = source.capture(&pose.stream)?;
-            work.push(receipt);
-            let _ = pose.ray_mesh.set(mesh);
-        }
-        Ok(())
-    }
-    pub fn posed(&self, id: u64) -> Option<&pbr::trace::GpuPose> {
-        self.0.get(&id)?.ray_mesh.get()
     }
     pub fn get(&self, id: u64) -> Option<&Rc<Stream>> {
         self.0.get(&id).map(|s| &s.stream)

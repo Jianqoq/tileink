@@ -1,50 +1,44 @@
-// March against submerged opaque geometry. Never sample a foreground
-// silhouette above the surface or pull an offscreen object into the water.
-float4 transmitted(Params cfg,IMAGE img,IMAGE depth,float3 origin,float3 dir,float max_path){
-    float prior=0.0f;
-    for(int i=1;i<=16;i++){
-        float u=float(i)/16.0f;
-        float path=u*u*max_path;
-        float4 q=TRANSFORM(cfg.camera,float4(origin+dir*path,1));
-        if(q.w<=0.0f)break;
-        int2 at=int2((q.xy/q.w*float2(0.5f,-0.5f)+0.5f)*cfg.extent.xy);
-        if(outside(at,cfg))break;
+// The refracted ray can reach a visible surface even when the original
+// camera pixel contains only sky. Search along the bent ray independently
+// of the opaque silhouette. The same depth and pixel tests apply to every
+// material, including parts of a mesh crossing the waterline.
+float4 transmitted(Params cfg,IMAGE img,IMAGE depth,float3 origin,float3 dir){
+    float4 start=TRANSFORM(cfg.camera,float4(origin,1));
+    float4 delta=TRANSFORM(cfg.camera,float4(dir,0));
+    float lo=0.0f;
+    for(int i=0;i<18;i++){
+        float hi=min(48.0f,1.5f*lo+0.017f);
+        float4 q=start+delta*hi;
+        if(q.w<=0.0f||q.z<=0.0f||q.z>=q.w)break;
+        float2 uv=q.xy/q.w*float2(0.5f,-0.5f)+0.5f;
+        if(any(uv<0.0f)||any(uv>=1.0f))break;
+        int2 at=int2(uv*cfg.extent.xy);
         float4 z=FETCH(depth,at);
-        if(z.a>0.0f && unpack_z(z)<=q.z/q.w){
-            float3 hit=point_at(at,cfg,z);
-            float dist=dot(hit-origin,dir);
-            if(hit.y<origin.y && dist>0.0f && dist>=prior-0.12f){
-                return float4(FETCH(img,at).rgb,dist);
+        if(z.a>0.0f&&unpack_z(z)<=q.z/q.w){
+            // Refine the first crossing. At a foreground discontinuity the
+            // depth test alone can select a point far in front of the ray.
+            for(int j=0;j<5;j++){
+                float t=(lo+hi)*0.5f;
+                float4 h=start+delta*t;
+                int2 p=int2((h.xy/h.w*float2(0.5f,-0.5f)+0.5f)*cfg.extent.xy);
+                if(outside(p,cfg))break;
+                float4 m=FETCH(depth,p);
+                if(m.a>0.0f&&unpack_z(m)<=h.z/h.w){hi=t;at=p;z=m;}
+                else lo=t;
             }
+            float3 offset=point_at(at,cfg,z)-origin;
+            float dist=dot(offset,dir);
+            float tolerance=2.0f*(start.w+delta.w*hi)/cfg.extent.y+(hi-lo);
+            if(offset.y<0.0f&&dist>0.0f&&dist<=48.0f&&length(offset-dir*hi)<=tolerance)
+                return float4(FETCH(img,at).rgb,dist);
+            break;
         }
-        prior=path;
+        lo=hi;
     }
-    // A miss has no measured bottom distance. Treat it as open water
-    // instead of attenuating a black sample over the short search interval.
-    return float4(0,0,0,48);
+    // A miss has no measured bottom distance. Treat it as open water.
+    return float4(0,0,0,1.e30f);
 }
-// Projection is exact on still water. On waves use a finite look-ahead
-// for parallax, then prefer an actual screen-space hit when available.
-float3 planar_at(Params cfg,IMAGE mirror,float3 aim,float3 fallback){
-    aim.y=2.0f*cfg.sea.x-aim.y;
-    float4 h=TRANSFORM(cfg.camera,float4(aim,1));
-    if(h.w<=0.0f)return fallback;
-    float2 uv=h.xy/h.w*float2(0.5f,-0.5f)+0.5f;
-    if(any(uv<0.0f)||any(uv>1.0f))return fallback;
-    float2 xy=uv*cfg.extent.xy-0.5f;
-    int2 base=int2(floor(xy));
-    float2 f=xy-floor(xy);
-    float3 result=float3(0,0,0);
-    for(int j=0;j<4;j++){
-        int2 offset=int2(j&1,j>>1);
-        int2 q=clamp(base+offset,int2(0,0),int2(cfg.extent.xy)-1);
-        float4 tap=FETCH(mirror,q);
-        float2 w=1.0f-abs(f-float2(offset));
-        result+=MIX(fallback,exp2(tap.rgb*16.0f)-1.0f,tap.a)*(w.x*w.y);
-    }
-    return result;
-}
-float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IMAGE normals,IMAGE sky,IMAGE shadows,IMAGE waves,IMAGE mirror,IMAGE rays,IMAGE volume_map){
+float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IMAGE sky,IMAGE waves,IMAGE volume_map){
     float3 eye=cfg.eye.xyz;
     float cosine=-ray.y;
     float opaque=z.a>0.0f?length(point_at(p,cfg,z)-eye):1e12f;
@@ -60,97 +54,21 @@ float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IM
     float nv=saturate(dot(n,-ray));
     float3 refl=reflect(ray,n);
     refl.y=abs(refl.y);
-    Params diffuse_cfg=cfg;
-    diffuse_cfg.sky.y=0.0f;
-    float3 reflected=sky_at(diffuse_cfg,sky,refl);
-    if(cfg.strength.x>0.0f)reflected=planar_at(cfg,mirror,world+refl*max(2.0f,0.75f*hit),reflected);
-    if(cfg.strength.y>0.0f && hit<400.0f){
-        float4 screen=trace_specular(cfg,img,depth,normals,world,refl,n);
-        reflected=MIX(reflected,screen.rgb,screen.w*cfg.strength.y);
-    }
-    // Replace only measured hits. A ray miss keeps the reflected sky or
-    // planar fallback. REBLUR stores YCoCg with normalized hit distance.
-    uint mask=uint(cfg.rays.z);
-    int2 stride=int2(0,int(cfg.extent.y));
-    if((mask&2u)!=0u){
-        float4 sample_ray=FETCH(rays,p+stride*int((mask>>2)&1u));
-        if(cfg.rays.w>0.0f){
-            float t=sample_ray.x-sample_ray.z;
-            float3 radiance=max(float3(t+sample_ray.y,sample_ray.x+sample_ray.z,t-sample_ray.y),float3(0,0,0));
-            reflected=reflected*saturate(sample_ray.w)+radiance;
-        }else if(sample_ray.w>0.0f)reflected=sample_ray.rgb;
-    }
+float3 reflected=sky_at(cfg,sky,refl);
     // Unpolarized dielectric Fresnel, eta_air / eta_water.
-    float eta=1.0f/1.333f;
-    float ct=sqrt(1.0f-eta*eta*(1.0f-nv*nv));
-    float rs=(eta*nv-ct)/(eta*nv+ct),rp=(nv-eta*ct)/(nv+eta*ct);
-    float fresnel=0.5f*(rs*rs+rp*rp);
-    float3 light=cfg.light.xyz;
-    float nl=saturate(dot(n,light));
-    float shadow;
-    if((mask&1u)!=0u){
-        shadow=FETCH(rays,p+stride*(int((mask>>2)&1u)+int((mask>>1)&1u))).x;
-        if(cfg.rays.w>0.0f)shadow*=shadow;
-    }else shadow=1.0f;
-    float3 direct=cfg.energy.xyz*shadow;
-    float3 sky_fill=sky_at(cfg,sky,float3(0,1,0));
-    float3 illumination=sky_fill+direct*(nl/3.14159265f);
-    // Beer-Lambert beam attenuation and the single-scattering source
-    // integrated along the water path. A deep ray asymptotes to body colour.
-    float4 bottom=float4(0,0,0,48);
-    if(opaque-hit<64.0f){
+    float eta=AIR_TO_WATER;
+    float fresnel=air_water_fresnel(nv);
+float3 water_tint=sky_at(cfg,sky,float3(0,1,0));
         float3 through=refract(ray,n,eta);
-        bottom=transmitted(cfg,img,depth,world,through,min(48.0f,1.0f+1.6f*(opaque-hit)));
-    }
-    float3 trans=exp(-cfg.absorption.rgb*bottom.w);
-    float3 body=illumination*float3(0.006f,0.095f,0.112f);
-    float3 water=MIX(body,bottom.rgb,trans);
-    // Filter unresolved slope variance into the solar glint. The visible
-    // disk already exists in the sky, so filter it separately from skylight.
-    float rough=0.045f+0.10f*smoothstep(0.025f,0.6f,footprint);
-    float deviation=1.0f-saturate(dot(refl,light));
-    float variance=rough*rough+min(0.04f,2.0f*water_tap.variance*amplitude*amplitude);
-    float glint=exp(-deviation/variance)/(6.2831853f*variance);
-    float3 color=MIX(water,reflected+direct*glint*nl,fresnel);
-    float breaking=1.0f-smoothstep(0.13f,0.54f,field.w);
-    // Vertical separation measures the shoreline, independent of viewing
-    // angle. Modulate its footprint with the advected short-wave Jacobian.
-    float shallows=(opaque-hit)*cosine;
-    // Modulate the breaker strip by local compression and wave height.
-    // Keep its footprint continuous at a grazing shoreline.
-    float runup=amplitude*clamp(0.7f*field.x+0.16f*(1.0f-field.w),-0.22f,0.42f);
-    float edge=1.0f-smoothstep(0.02f,0.72f+runup+min(0.15f,footprint),shallows);
-    float wake=0.0f;
-    for(int i=0;i<4;i++){
-        float4 boat=cfg.wakes[i];
-        float speed2=dot(boat.zw,boat.zw);
-        if(speed2<0.04f)continue;
-        float speed=sqrt(speed2);
-        float2 dir=boat.zw/speed;
-        float2 offset=boat.xy-world.xz;
-        float along=dot(offset,dir);
-        float tail=1.0f-smoothstep(0.0f,min(60.0f,speed*3.5f),along);
-        if(along<=0.0f||tail<=0.0f)continue;
-        float side=abs(dot(offset,float2(-dir.y,dir.x)));
-        float width=0.45f+along*0.354f;
-        float crest=(side-width+0.12f*sin(4.0f*along-6.0f*cfg.sea.y))/(0.22f+width*0.12f);
-        float churn=0.55f*(1.0f-smoothstep(0.0f,width,side));
-        wake=max(wake,tail*smoothstep(0.2f,4.0f,speed)*(exp(-crest*crest)+churn));
-    }
-    // A moving crest rolls foam up the bank. Fade the finest advected
-    // Jacobian before it aliases, and skip this read on open water.
-    edge*=1.0f-0.32f*smoothstep(0.0f,0.5f,shallows)*smoothstep(0.85f,1.15f,field.w);
-    float fleck=1.0f;
-    if(edge+wake>0.0f && footprint<0.12f)
-        fleck=MIX(wave_band(waves,world.xz+cfg.sea.y*0.09f,2).w,1.0f,smoothstep(0.015f,0.12f,footprint));
-    float froth=saturate(1.95f-1.25f*fleck);
-    float foam=saturate(breaking+edge*froth+wake*froth)*amplitude;
-    color=MIX(color,illumination*0.8f,foam);
+float4 bottom=transmitted(cfg,img,depth,world,through);
+    float3 water=water_transmission(water_tint,bottom.rgb,cfg.absorption.rgb,bottom.w);
+    float foam=sea_foam(waves,world.xz,field.w,amplitude,footprint);
+    float3 color=water_interface_radiance(water_tint,water,reflected,fresnel,foam);
     // Blend the distant water and sky before extinction. Blending a clear
     // horizon over fogged water used to cut a bright band out of the mist.
-    float3 horizon=sky_at(cfg,sky,normalize(float3(ray.x,0.0001f,ray.z)));
-    color=MIX(horizon,color,smoothstep(0.0f,0.022f,cosine));
-    if(cfg.strength.w>0.0f||cfg.volume.z>0.0f)color=height_fog(cfg,volume_map,p,ray,hit,color,sky,shadows,0.5f);
+    float3 horizon=sky_at(cfg,sky,water_horizon_direction(ray));
+    color=MIX(horizon,color,water_horizon_weight(cosine));
+    if(cfg.strength.w>0.0f||cfg.volume.z>0.0f)color=height_fog(cfg,volume_map,p,ray,hit,color,sky);
     return float4(min(color,65504.0f),1);
 }
 
@@ -159,7 +77,7 @@ float4 water_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE depth,IM
 // underwater by total internal reflection.
 float4 submerged_view(int2 p,Params cfg,float3 ray,float4 z,IMAGE img,IMAGE sky,IMAGE waves){
     float3 up=sky_at(cfg,sky,float3(0,1,0));
-    float3 source=up+cfg.energy.rgb*(saturate(cfg.light.y)/3.14159265f);
+float3 source=up;
     float3 body=source*float3(0.006f,0.095f,0.112f);
     float depth=cfg.sea.x-cfg.eye.y;
     float path=z.a>0.0f?length(point_at(p,cfg,z)-cfg.eye.xyz):1e12f;

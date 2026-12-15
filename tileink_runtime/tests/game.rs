@@ -17,7 +17,7 @@ fn unsaved_changes_and_saved_document_enter_the_same_simulation() -> anyhow::Res
     s.edit(None, |s| {
         s.model.materials[0].roughness = 0.38;
         s.scene.rename(0, "Revolved");
-        s.settings.fill = 2.;
+        s.settings.sky_brightness = 2.;
     });
     let mut a = s.game_app();
     assert!(s.dirty());
@@ -35,7 +35,7 @@ fn unsaved_changes_and_saved_document_enter_the_same_simulation() -> anyhow::Res
         app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
         app.update();
         let state = app.world().resource::<WindowScene>();
-        assert_eq!(state.settings.fill, 2.);
+        assert_eq!(state.settings.sky_brightness, 2.);
         let handle = state.model.clone();
         let model = app
             .world()

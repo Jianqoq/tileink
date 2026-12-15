@@ -1,5 +1,7 @@
 # Studio scale review
 
+> Historical results from before 3D lighting was removed. For the current rendering behavior and tests, see [surface materials](../surface-materials.md).
+
 Reviewed `a4601096..44e319c2` (127 files, 8,227 insertions, 1,138 deletions). References below refer to the reviewed revisions. The standards and feature contract reviews ran independently. Follow-up checks traced model handles through Bevy's asset tracker and command leases through the native submission queues.
 
 ## Standards
@@ -47,6 +49,6 @@ Windglass exercises authored transform tracks, IK, terrain, particles and a navi
 
 - A translated terrain produced an out-of-range sample during baking due to a world-to-local round trip. The bake and map now read integer grid samples. A test at a non-integral origin visits all 256 quads.
 - During a sprint the companion approached along the camera axis. The game now queries both shoulders for a clear path before falling back to the player. The input replay checks lateral separation and reset.
-- A large caster volume detached cascade shadows from nearby objects. With unchanged camera and geometry, increasing the radius to 100 produced red 220 at both the lit and occluded samples. Fitting the depth offset to each cascade's XY texel footprint restores the shadow without clipping distant casters. See [lighting](../physical-lighting.md).
+- A large caster volume detached cascade shadows from nearby objects. With unchanged camera and geometry, increasing the radius to 100 produced red 220 at both the lit and occluded samples. Fitting the depth offset to each cascade's XY texel footprint restores the shadow without clipping distant casters. See lighting.
 
 The standalone renderer consumes plain scene data and has no dependency on Bevy. The game uses an articulated character and a terrain-based controller. Navigation is limited to a single height per location per surface. Hardware tests cover Windows. Physical monitor migration and native Metal execution remain outstanding.

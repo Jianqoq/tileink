@@ -40,16 +40,6 @@ pub(crate) struct Compiled {
 // including on hosts without a native DX12 or Vulkan binding layout.
 pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> {
     let mut flags = compiler::Dxc::flags(target, &source.entry)?;
-    if source
-        .interface_bindings
-        .iter()
-        .any(|b| b.kind == crate::ShaderBindingKind::Acceleration)
-    {
-        flags[1] = "cs_6_5".into();
-        if target == "spirv" {
-            flags.push("-fspv-extension=SPV_KHR_ray_query".into());
-        }
-    }
     if target == "dxil" {
         flags.push("-Gis".into());
     }
@@ -174,7 +164,6 @@ pub(crate) fn interface(source: &NativeSource) -> abi::Interface {
                 K::TextureArray => (Kind::TextureArray, 4),
                 K::TextureTable(_) => (Kind::TextureTable, 4),
                 K::ReadBuffer => (Kind::Read, 4),
-                K::Acceleration => (Kind::Acceleration, 0),
                 K::ReadWriteBuffer => (Kind::Write, 4),
                 K::Texture => (Kind::Texture, 4),
                 K::WriteTexture(crate::ShaderTextureFormat::Rgb10a2Unorm)

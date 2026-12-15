@@ -178,7 +178,7 @@ impl Playback {
             let frame = w.resource::<bevy_tileink::RenderFrame>();
             let camera = frame
                 .native_camera
-                .or_else(|| frame.camera.map(|c| c.view(glam::Vec3::Y)))
+                .or_else(|| frame.camera.map(|c| c.view()))
                 .or_else(|| s.renderer.camera())
                 .unwrap_or_default();
             w.resource::<bevy_tileink::ui::UiFrame>().paint(
@@ -233,6 +233,13 @@ impl Playback {
         let input = GameInput::from_world(s.app.world())
             .ok_or_else(|| NativeError::Recording("no active game model".into()))?;
         let image = s.renderer.draw(ctx, size, input)?;
+        if let Some(mut feedback) = s
+            .app
+            .world_mut()
+            .get_resource_mut::<bevy_tileink::render::WaterFeedback>()
+        {
+            *feedback = s.renderer.water_feedback();
+        }
         Ok((image, s.renderer.stats().to_owned()))
     }
 }

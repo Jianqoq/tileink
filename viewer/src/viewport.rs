@@ -99,7 +99,7 @@ pub fn overlay(
 ) {
     if compass {
         let origin = Vec2::new(size.x - 53., 54.);
-        let camera = s.camera.view(Vec3::Y).camera;
+        let camera = s.camera.view().camera;
         c.push_circle(
             Circle::new(point(origin), 37.),
             Color::from_rgba8(18, 21, 27, 96),

@@ -31,13 +31,12 @@ fn procedural_nodes_roundtrip_through_mounts_and_history() -> anyhow::Result<()>
     s.save_scene(&path)?;
     let mut reopened = Loaded::open(path)?.activate();
     assert_eq!(s.scene.snapshot(), reopened.scene.snapshot());
-    reopened.apply_reload(reopened.sources().decode(true, false)?)?;
+    reopened.apply_reload(reopened.sources().decode(true)?)?;
     reopened.scene.update();
     let f = reopened
         .scene
         .world()
         .resource::<bevy_tileink::RenderFrame>();
-    assert_eq!(f.lights.len(), 1);
     assert!(f.native_camera.is_some());
     Ok(())
 }

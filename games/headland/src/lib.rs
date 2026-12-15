@@ -18,6 +18,9 @@ use tileink_runtime::{
 #[derive(Default)]
 pub struct Game;
 
+mod terminal;
+pub use terminal::Pendant;
+
 #[derive(Component, Reflect, Default)]
 #[reflect(Component)]
 pub struct Ranger;
@@ -49,6 +52,7 @@ impl GameProject for Game {
         types.register::<Ranger>()?;
         types.register::<Stride>()?;
         types.register::<Footprint>()?;
+        types.register::<Pendant>()?;
         types.register::<Station>()
     }
 }
@@ -72,7 +76,7 @@ impl Plugin for Game {
                 FixedUpdate,
                 walk.run_if(|menu: Res<MenuState>| !menu.is_open()),
             )
-            .add_systems(Update, forecast)
+            .add_systems(Update, (forecast, terminal::swing))
             .add_systems(PostUpdate, signal);
     }
 }

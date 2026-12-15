@@ -46,8 +46,7 @@ impl NativeContext {
     }
 }
 
-/// Device features selected at creation. Ordinary imported devices have no
-/// such proof and use the portable ray traversal path.
+/// Features negotiated at device creation. Unverified imports use baseline capabilities.
 pub struct PresentationFeatures {
     device: ash::vk::Device,
     tables: bool,
@@ -55,19 +54,24 @@ pub struct PresentationFeatures {
 }
 
 /// Device creation contract for a window. Queue count and swapchain maintenance
-/// are requirements. Lighting requests are negotiated against driver support.
+/// are requirements. Optional upscaling support is negotiated at creation.
 #[derive(Clone, Copy, Debug)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "Each flag requests an independently negotiated Vulkan device capability"
+    reason = "The pinned gfx_ui creates this request by field name"
 )]
 pub struct PresentationOptions {
     /// One queue, or two queues in the same family for separate presentation.
     pub queue_count: u32,
     /// Require `EXT_swapchain_maintenance1` for explicit presentation retirement.
     pub swapchain_maintenance: bool,
+    // gfx_ui b19a0c3 still constructs all three fields. They are ignored
+    // and never request device features or allocate resources.
+    #[doc(hidden)]
     pub ray_queries: bool,
+    #[doc(hidden)]
     pub denoising: bool,
+    #[doc(hidden)]
     pub ray_reconstruction: bool,
 }
 
@@ -89,18 +93,6 @@ impl PresentationOptions {
             1 if available >= 1 => Some(&[1.0]),
             2 if available >= 2 => Some(&[1.0, 1.0]),
             _ => None,
-        }
-    }
-
-    pub(in crate::native) const fn requested(
-        self,
-    ) -> crate::native::runtime::vulkan::device::Lighting {
-        // The reconstruction path also uses ray queries and the storage /
-        // synchronization features used by the standalone denoiser.
-        crate::native::runtime::vulkan::device::Lighting {
-            queries: self.ray_queries || self.ray_reconstruction,
-            nrd: self.denoising || self.ray_reconstruction,
-            ngx: self.ray_reconstruction,
         }
     }
 }

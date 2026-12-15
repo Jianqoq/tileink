@@ -115,9 +115,6 @@ impl ComputeBatch {
     pub fn confirm_submission(&self) {
         self.accepted.set(true);
         for resource in &self.resources {
-            if let Resource::Acceleration(map) = resource {
-                map.built.set(true);
-            }
             if let Resource::PersistentBuffer(upload) = resource {
                 upload.buffer.state.initialized.set(true);
                 upload.accepted.set(true);
@@ -127,9 +124,7 @@ impl ComputeBatch {
             matches!(resource, Resource::Texture(texture) if !texture.bytes.is_empty())
         }).collect();
         if let Some(pass) = &self.graphics {
-            for target in pass.targets() {
-                written[target.index()] = true;
-            }
+            written[pass.target.index()] = true;
         }
         for command in &self.commands {
             match command {

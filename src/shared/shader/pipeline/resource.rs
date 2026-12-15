@@ -6,7 +6,6 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShaderResourceKind {
     Buffer,
-    Acceleration,
     Texture(ShaderTextureFormat),
     TextureArray,
     TextureTable(u32),

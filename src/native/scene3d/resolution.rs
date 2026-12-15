@@ -1,4 +1,4 @@
-use super::{NativeContext, Renderer3D, pbr::trace::ReconstructionMode};
+use super::{NativeContext, Renderer3D};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -137,12 +137,8 @@ impl Renderer3D {
             self.reset_history();
         }
     }
-    /// Ray reconstruction owns both denoising and scaling. Do not feed its
-    /// result through a second temporal filter.
     pub(super) fn plan(&mut self, output: [u32; 2]) -> Plan {
-        let allow = self.debug == super::DebugView::Lit
-            && !((self.resolution.mode == SuperResolution::Dlaa || self.resolution.mode.fsr())
-                && matches!(self.ray_denoiser, ReconstructionMode::Dlss(_)));
+        let allow = self.debug == super::DebugView::Color;
         self.resolution.plan(&self.context, output, allow)
     }
     pub fn render_resolution(&mut self, output: [u32; 2]) -> [u32; 2] {

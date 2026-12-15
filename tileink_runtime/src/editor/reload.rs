@@ -3,8 +3,7 @@
 use super::{Factors, Mount, Origin, assets::MountModel};
 use crate::{asset::Model, gpu::UploadPlan, studio::Studio};
 use anyhow::{Result, ensure};
-use std::{path::PathBuf, rc::Rc};
-use tileink::scene3d::pbr::EnvironmentMap;
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sources {
@@ -13,14 +12,12 @@ pub struct Sources {
     pub blank: bool,
     pub dependencies: Vec<PathBuf>,
     pub prefabs: Vec<PathBuf>,
-    pub panorama: Option<PathBuf>,
 }
 pub(crate) type WatchedFiles = std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>;
 pub struct Reload {
     pub(crate) watch: Option<WatchedFiles>,
     sources: Sources,
     geometry: Option<(Model, Vec<Mount>)>,
-    panorama: Option<EnvironmentMap>,
 }
 impl Sources {
     pub(crate) fn models(&self) -> impl Iterator<Item = &PathBuf> {
@@ -31,9 +28,9 @@ impl Sources {
         self.base.iter().chain(paths)
     }
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
-        self.models().chain(&self.panorama).chain(&self.prefabs)
+        self.models().chain(&self.prefabs)
     }
-    pub fn decode(&self, models: bool, sky: bool) -> Result<Reload> {
+    pub fn decode(&self, models: bool) -> Result<Reload> {
         let geometry = if models && (self.base.is_some() || !self.imports.is_empty()) {
             let mut model = match &self.base {
                 Some(file) => crate::asset::SharedModel::load(file)?.into_owned(),
@@ -48,19 +45,10 @@ impl Sources {
         } else {
             None
         };
-        let panorama = if sky {
-            self.panorama
-                .as_deref()
-                .map(crate::asset::environment)
-                .transpose()?
-        } else {
-            None
-        };
         Ok(Reload {
             watch: None,
             sources: self.clone(),
             geometry,
-            panorama,
         })
     }
 }
@@ -112,7 +100,6 @@ impl Studio {
                 _ => None,
             },
             imports: self.imports.iter().map(|m| m.path.clone()).collect(),
-            panorama: self.panorama.clone(),
         }
     }
     pub fn apply_reload(&mut self, candidate: Reload) -> Result<Option<UploadPlan>> {
@@ -217,15 +204,6 @@ impl Studio {
             self.defaults = defaults;
             self.imports = mounts;
             self.bounds_world.clear();
-        }
-        if let Some(map) = candidate.panorama {
-            let current = Rc::new(map);
-            for entry in self.history.undo.iter_mut().chain(&mut self.history.redo) {
-                if entry.state.panorama == self.panorama {
-                    entry.environment = Some(current.clone());
-                }
-            }
-            self.environment_map = Some(current);
         }
         self.reset_history();
         Ok(plan)

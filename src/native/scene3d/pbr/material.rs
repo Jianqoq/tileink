@@ -66,9 +66,6 @@ pub struct Material {
     pub roughness: f32,
     pub cutoff: Option<f32>,
     pub blend: bool,
-    /// Participate as an occluder / hit in hybrid rays.
-    /// The primary raster and full optical export remain independent.
-    pub ray_visible: bool,
     pub double_sided: bool,
     pub workflow: Workflow,
     pub normal_scale: f32,
@@ -110,7 +107,6 @@ impl Default for Material {
             roughness: 1.,
             cutoff: None,
             blend: false,
-            ray_visible: true,
             double_sided: false,
             workflow: Workflow::MetallicRoughness,
             normal_scale: 1.,
@@ -151,15 +147,6 @@ pub(super) const WIDTH: usize = GRAPH_OFFSET + super::graph::LIMIT;
 pub(super) type Row = [[f32; 4]; WIDTH];
 
 impl Material {
-    /// Eligibility for opaque shadow, reflection and diffuse rays. Check
-    /// before preparing posed geometry to avoid unnecessary GPU readback.
-    #[must_use]
-    pub fn opaque_rays(&self) -> bool {
-        self.ray_visible
-            && self.transmission == 0.
-            && !self.blend
-            && !self.cutoff.is_some_and(|v| self.color[3] < v)
-    }
     /// # Errors
     /// Rejects invalid scalar domains before submitting a model to the GPU.
     pub fn validate(&self) -> Result<(), NativeError> {

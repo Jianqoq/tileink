@@ -38,7 +38,7 @@ cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --fe
 
 **File → New project** 创建 Rust 工程。**Open project** 仅读取数据。**Build and open** 编译并运行工程代码，请只对可信工程使用。工程编辑器监听 `src` 中的 Rust 文件和根目录的 `Cargo.toml`。停止播放后，编译成功会在新进程恢复未保存的场景、选择、相机与分屏。撤销历史保留在原进程。编译失败时可从 **Build → First error** 定位错误。
 
-**Hierarchy → Add** 可新建空场景，添加几何体、空实体、相机或点光源。拖动实体行改变父级，拖动面板标题可在窗口内停靠或浮动。用 **Create prefab** 将子树保存为 `.tkprefab`，用 **Insert prefab** 创建实例。**Apply to prefab** 在相同结构的实例之间同步属性，保留各实例修改过的值。
+**Hierarchy → Add** 可新建空场景，添加几何体、空实体、相机。拖动实体行改变父级，拖动面板标题可在窗口内停靠或浮动。用 **Create prefab** 将子树保存为 `.tkprefab`，用 **Insert prefab** 创建实例。**Apply to prefab** 在相同结构的实例之间同步属性，保留各实例修改过的值。
 
 **File → Console and terminal** 提供构建日志、tracing 输出和命令行。选择 Terminal 后启动系统 shell。**Export game** 为当前平台编译独立游戏并导出新目录。请把资源放在工程资产目录，保存 `game.tkproject` 指定的启动场景，再一起分发整个目录。
 
@@ -63,8 +63,8 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 - 选择 **Move**、**Rotate** 或 **Scale** 后拖动手柄，沿实体局部轴操作。一次拖动对应一次撤销。网格是独立绘制的辅助线。
 - **Add component** 列出已注册的自定义 Bevy 组件。可编辑文本、数值、布尔值和嵌套字段。集合按 JSON 输入。详见[注册示例](https://github.com/Jianqoq/tileink/blob/main/viewer/README.md#component-inspector)。
 - **File → Import model** 把模型追加到当前场景。左下角的工程资源列表可定位已有实例，用加号再次放置同一模型。
-- **Save** 和 **Save as** 写入编辑器的 `.tkscene` 文件，保留层级、变换、材质修改、光照与渲染设置。工程可引用多个源模型和 HDR 环境。移动工程时请一起移动模型、贴图和全景图。
-- 在 **Render → Lighting → Ray tracing…** 选择混合光追或实时路径追踪。太阳、环境光与局部灯光由场景控制。
+- **Save** 和 **Save as** 将层级、源文件引用、材质修改和视口设置写入 `.tkscene`。
+- 网格直接显示材质基础色。在 **Render → Sky** 设置天空背景，在 **Render → Water** 调整波浪、泡沫和吸收。天空和水面可以分别开关。
 
 ## 动画
 
@@ -72,7 +72,7 @@ cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -
 
 ## 每个视口独立抗锯齿
 
-为每个视口创建独立的 `Renderer3D`，可以共用同一个 `NativeContext`。在 `render_lit` 或 `Scene3D::render` 前选择模式。最后通过 `Canvas::push_viewport` 把已处理的纹理与 UI 合成。界面文字、图标和按钮独立绘制。
+为每个视口创建独立的 `Renderer3D`，可以共用同一个 `NativeContext`。在 `Scene3D::render` 前选择模式。最后通过 `Canvas::push_viewport` 把已处理的纹理与 UI 合成。界面文字、图标和按钮独立绘制。
 
 ```rust
 let mut left = Renderer3D::new(&context);
@@ -83,7 +83,7 @@ right.set_super_resolution(SuperResolution::Off);
 
 进入 **Render → Output → Sampling…**，选择 Scene 或 Game。**Custom** 提供原生 FSR、DLAA、MSAA、SSAA 和关闭。可用选项由设备和本地运行库决定。原生 FSR 和 DLAA 在输出分辨率下重建画面。
 
-需要降低渲染分辨率时，选择 FSR 或 DLSS 的 Quality、Balanced 或 Perf.。超分辨率优先于原生抗锯齿。DLSS RR 在混合光追下可以同时重建光照和分辨率。切换后当前视口会重建历史，UI 始终按原生尺寸合成。
+在 **Render → Output → Sampling…** 选择原生抗锯齿或 FSR、DLSS 超分辨率。可用选项取决于设备和已安装的运行库。
 
 ## 材质与变体
 
@@ -93,4 +93,4 @@ right.set_super_resolution(SuperResolution::Off);
 
 **Render → Contact radius** 控制动态接触遮蔽，默认取场景包围球半径的 8%。只计算屏幕可见的不透明深度。设为 0 后仍保留材质贴图中的遮蔽。
 
-半透明面按像素深度剥离，在统一色调映射前用线性 HDR 合成最近 8 层。更深的层会被截断，深度相同的面无法分离。玻璃折射只读取不透明场景，越界时采样环境，不会沿多层玻璃连续追踪。暂不支持直接导入 FBX。详见[材质实现与限制](https://github.com/Jianqoq/tileink/blob/main/docs/native/surface-materials.zh-CN.md)。
+半透明面按像素深度剥离，在显示编码前用线性颜色合成最近八层。

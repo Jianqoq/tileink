@@ -155,29 +155,6 @@ pub struct RenderGraph {
 }
 
 impl RenderGraph {
-    // Deferred lighting owns only scratch attachments. A new material list
-    // changes the read edges, but not the scratch layout or pass kinds.
-    pub(super) fn rebind_transient_passes(
-        &mut self,
-        resources: &[GraphResource],
-        passes: Vec<GraphPass>,
-    ) -> Result<(), NativeError> {
-        let plan = Plan::compile(resources, &passes)?;
-        if plan.allocations != self.plan.allocations
-            || resources.contains(&GraphResource::Persistent)
-            || !self
-                .passes
-                .iter()
-                .map(|p| p.stage)
-                .eq(passes.iter().map(|p| p.stage))
-        {
-            return Err(invalid("incompatible graph attachment layout"));
-        }
-        self.passes = passes;
-        self.plan = plan;
-        Ok(())
-    }
-
     /// # Errors
     /// Rejects invalid access declarations before allocating frame storage.
     pub fn new(

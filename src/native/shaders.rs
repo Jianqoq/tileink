@@ -23,7 +23,6 @@ include!(concat!(env!("OUT_DIR"), "/tileink_native_artifacts.rs"));
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BindingKind {
     Uniform,
-    Acceleration,
     Read,
     Write,
     Texture,

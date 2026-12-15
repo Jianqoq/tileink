@@ -10,7 +10,6 @@ pub(crate) mod texture;
 pub use texture::MaterialImage;
 mod exchange;
 mod io;
-pub use io::environment;
 mod materials;
 pub(crate) mod mesh;
 mod tangents;

@@ -6,7 +6,7 @@ use bevy_tileink::{
     RenderFrame,
     ui::{UiFrame, UiNode},
 };
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 use tileink::{Canvas, scene3d::View};
 
 pub(crate) const HIDE: &str = "tileink.hide";
@@ -73,10 +73,10 @@ impl Studio {
                     .unwrap_or_else(|| {
                         crate::camera::Orbit::fit(self.bounds, size.x / size.y.max(1.))
                     })
-                    .view(Vec3::Y)
+                    .view()
             })
         } else {
-            self.camera.view(Vec3::Y)
+            self.camera.view()
         };
         ui.preview(
             c,
@@ -88,7 +88,7 @@ impl Studio {
     pub fn pick_ui(&mut self, p: Vec2, size: Vec2, resize: bool) -> Option<(usize, UiDrag)> {
         self.scene.update();
         let world = self.scene.world();
-        let camera: View = self.camera.view(Vec3::Y);
+        let camera: View = self.camera.view();
         let hit = world
             .resource::<UiFrame>()
             .layout(size, camera)

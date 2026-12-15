@@ -158,12 +158,7 @@ impl Host {
                 physical,
                 family,
                 api,
-                tileink::native_interop::vulkan::PresentationOptions {
-                    ray_queries: true,
-                    denoising: true,
-                    ray_reconstruction: true,
-                    ..Default::default()
-                },
+                tileink::native_interop::vulkan::PresentationOptions::default(),
             )?;
             let queue = device.get_device_queue(family, 0);
             let swapchain_api = ash::khr::swapchain::Device::new(&platform.instance, &device);

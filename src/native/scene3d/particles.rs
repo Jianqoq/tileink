@@ -77,7 +77,7 @@ impl Renderer3D {
         }
         self.particles.sources.clear();
         self.particles.sources.extend_from_slice(sources);
-        if sources.is_empty() {
+        if sources.is_empty() && !self.particles.spray.reserved() {
             self.particles.pass = None;
         }
         Ok(())
@@ -86,7 +86,9 @@ impl Renderer3D {
 #[derive(Default)]
 pub(super) struct System {
     sources: Vec<Emitter>,
+    pub(super) spray: super::spray::Spray,
     pass: Option<Pass>,
+    draw_pass: bool,
 }
 struct Pass {
     size: [u32; 2],
@@ -107,7 +109,10 @@ impl System {
         size: [u32; 2],
         lit: bool,
     ) -> Result<u64, NativeError> {
-        let count = self.sources.len();
+        // Prime the shaders and reserve the batch on first water contact.
+        // An idle vessel otherwise stalls on the first throttle input.
+        self.draw_pass = false;
+        let count = self.sources.len() + usize::from(self.spray.reserved());
         if count == 0 || !lit {
             self.pass = None;
             return Ok(0);
@@ -117,6 +122,7 @@ impl System {
             .as_ref()
             .is_none_or(|p| p.size != size || p.count != count)
         {
+            self.draw_pass = true;
             let pipeline = build(size, count as u32).map_err(|e| invalid(&e.to_string()))?;
             let scene = ctx.create_texture(size[0], size[1])?;
             self.pass = Some(Pass {
@@ -126,13 +132,17 @@ impl System {
                 pipeline,
             });
         }
+        self.draw_pass |= !self.sources.is_empty() || self.spray.active();
         Ok(4 * u64::from(size[0]) * u64::from(size[1])
             + count as u64
                 * (128 * 48
                     + 16 * u64::from(size[0].div_ceil(16)) * u64::from(size[1].div_ceil(16))))
     }
     pub(super) fn input(&self) -> Option<&NativeTexture> {
-        self.pass.as_ref().map(|p| &p.scene)
+        self.pass
+            .as_ref()
+            .filter(|_| self.draw_pass)
+            .map(|p| &p.scene)
     }
     pub(super) fn draw(
         &self,
@@ -170,6 +180,7 @@ impl System {
                 s.opacity,
             ]);
         }
+        self.spray.encode(&mut data, focal);
         let mut batch = NativeShaderBatch::new(ctx);
         let mut scratch = |n| {
             batch

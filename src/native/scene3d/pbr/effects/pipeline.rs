@@ -10,34 +10,39 @@ use crate::{
 pub(super) fn build(
     size: [u32; 2],
     k: Key,
-    light_only: bool,
+    scenery_only: bool,
 ) -> Result<ShaderPipeline, crate::ShaderError> {
     let src = sources();
     let color = R::Texture(F::Rgba8Unorm);
     let hdr = R::Texture(F::Rgba16Float);
-    let illuminate = k.lighting() && (!k.reconstruct() || light_only);
-    let coverage = k.reconstruct() && !light_only;
-    let scaled = coverage && k.plan.active();
-    let mut kinds = vec![R::Buffer, hdr, color, if light_only { hdr } else { color }];
+    let composite_scenery = k.scenery && (!k.reconstruct() || scenery_only);
+    let coverage = k.reconstruct() && !scenery_only;
+    let scaled = coverage && k.motion_pass();
+    let mut kinds = vec![
+        R::Buffer,
+        hdr,
+        color,
+        if scenery_only { hdr } else { color },
+    ];
     if coverage {
         kinds.push(hdr);
         if scaled {
             kinds.extend([color, hdr]);
         }
     }
-    if illuminate {
+    if composite_scenery {
         let env = if k.sky {
             R::Texture(F::Rgba32Float)
         } else {
             color
         };
-        kinds.extend([color, env, hdr, env, color, env, hdr]);
+        kinds.extend([env, env, env]);
         if k.volume.is_some() {
             kinds.push(hdr);
         }
     }
     let motion = kinds.len();
-    if k.velocity() && !light_only && !scaled {
+    if k.velocity() && !scenery_only && !scaled {
         kinds.extend([color, R::Buffer, if k.warp { hdr } else { color }]);
     }
     let mut textures: Vec<_> = kinds
@@ -79,26 +84,22 @@ pub(super) fn build(
     let t = B::Texture;
     let write = B::WriteTexture(F::Rgba16Float);
     let mut scene = 1;
-    if illuminate {
-        scene = if light_only { 3 } else { temp() };
+    if composite_scenery {
+        scene = if scenery_only { 3 } else { temp() };
         pass(
-            "illuminate",
+            "composite_scenery",
             &[
                 (1, "scene_map", t, 1),
                 (2, "depth_map", t, 2),
-                (3, "normal_map", t, 4),
-                (10, "sky_map", t, 5),
-                (11, "shadow_map", t, 6),
-                (12, "waves_map", t, 7),
-                (13, "mirror_map", t, 8),
-                (14, "cloud_map", t, 9),
-                (15, "ray_map", t, 10),
-                (5, "glow_map", t, if k.volume.is_some() { 11 } else { 1 }),
+                (10, "sky_map", t, 4),
+                (12, "waves_map", t, 5),
+                (13, "cloud_map", t, 6),
+                (5, "glow_map", t, if k.volume.is_some() { 7 } else { 1 }),
                 (4, "hdr_out", write, scene),
             ],
         )?;
     }
-    if light_only {
+    if scenery_only {
         return ShaderPipeline::new(textures, passes);
     }
     if coverage {
@@ -133,7 +134,7 @@ pub(super) fn build(
         (5, "glow_map", t, glow),
         (6, "final_out", B::WriteTexture(F::Rgba8Unorm), 3),
     ];
-    let entry = if k.velocity() && !light_only && !scaled {
+    let entry = if k.velocity() && !scenery_only && !scaled {
         last.extend([
             (7, "id_map", t, motion),
             (8, "transforms", B::ReadBuffer, motion + 1),
@@ -164,6 +165,8 @@ pub(super) fn sources() -> ShaderSources {
             "/* OCEAN */",
             concat!(
                 include_str!("../../../../shaders/wave_sampling.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/water_optics.hlsli"),
                 "\n",
                 include_str!("../../../../shaders/ocean.hlsli")
             ),

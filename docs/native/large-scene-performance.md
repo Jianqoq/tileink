@@ -1,5 +1,7 @@
 # Large scene measurements
 
+> Historical results from before 3D lighting was removed. For the current rendering behavior and tests, see [surface materials](surface-materials.md).
+
 Release builds on Windows with an NVIDIA GeForce RTX 4090 (24 GiB). Compare rows within a pair only.
 FPS includes submission and completion at the application boundary. It is not
 the reciprocal of a single GPU timestamp. Images are the last presented

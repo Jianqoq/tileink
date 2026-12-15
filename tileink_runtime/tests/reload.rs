@@ -18,7 +18,7 @@ fn reload_cannot_remove_a_color_set_referenced_by_undo() -> anyhow::Result<()> {
     s.model.primitives[0].colors.push(vec![[1.; 4]; 3]);
     s.color_set = 1;
     s.edit(None, |s| s.color_set = 0);
-    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.apply_reload(s.sources().decode(true)?).is_err());
     assert!(s.undo());
     s.save_scene(dir.path().join("after.tkscene"))?;
     Ok(())
@@ -66,10 +66,10 @@ fn material_source_updates_survive_save_and_undo_without_erasing_overrides() -> 
         .unwrap();
     s.edit(None, |s| s.model.materials[id].color[1] = 0.8);
     fs::write(&mat, "newmtl paint\nKd 0.45 0.8 0.25\n")?;
-    s.apply_reload(s.sources().decode(true, false)?)?;
+    s.apply_reload(s.sources().decode(true)?)?;
     s.save_scene(&scene)?;
     fs::write(&mat, "newmtl paint\nKd 0.75 0.25 0.25\n")?;
-    s.apply_reload(s.sources().decode(true, false)?)?;
+    s.apply_reload(s.sources().decode(true)?)?;
     assert_eq!(&s.model.materials[id].color[..2], &[0.75, 0.8]);
     assert!(s.undo());
     assert_eq!(&s.model.materials[id].color[..2], &[0.75, 0.25]);
@@ -169,7 +169,7 @@ fn stale_and_incompatible_changes_are_atomic_and_play_keeps_time() -> anyhow::Re
     let file = dir.path().join("a.obj");
     fs::write(&file, object(1))?;
     let mut s = Studio::default();
-    let stale = s.sources().decode(true, false)?;
+    let stale = s.sources().decode(true)?;
     s.import(Import::read(&file)?)?;
     assert!(s.apply_reload(stale).is_err());
     let mut game = Playback::default();
@@ -177,10 +177,10 @@ fn stale_and_incompatible_changes_are_atomic_and_play_keeps_time() -> anyhow::Re
     game.advance(Duration::from_millis(55));
     let ticks = game.ticks();
     fs::write(&file, object(1).replace("sample", "other"))?;
-    let changed = s.sources().decode(true, false)?;
+    let changed = s.sources().decode(true)?;
     assert!(s.apply_reload(changed).is_err());
     fs::write(&file, object(4))?;
-    let changed = s.sources().decode(true, false)?;
+    let changed = s.sources().decode(true)?;
     assert_eq!(s.apply_reload(changed)?.unwrap().mesh_count(), 1);
     game.reload_assets(&s);
     assert_eq!(game.ticks(), ticks);
@@ -221,7 +221,7 @@ fn detached_mesh_survives_sidecar_count_changes_in_both_directions() -> anyhow::
         "tri.bin",
     ] {
         save(uri)?;
-        s.apply_reload(s.sources().decode(true, false)?)?;
+        s.apply_reload(s.sources().decode(true)?)?;
         let expected = s.model.dependencies.clone();
         assert_eq!(expected == sidecars, uri == "tri.bin");
         assert!(s.redo() && s.undo());
@@ -249,11 +249,11 @@ fn removing_a_mesh_cannot_orphan_material_overrides_in_history() -> anyhow::Resu
     let mut s = Loaded::open(&file)?.activate();
     s.batch(&[0], Batch::Material(Some(0)))?;
     save(false)?;
-    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.apply_reload(s.sources().decode(true)?).is_err());
     assert!(s.undo());
-    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.apply_reload(s.sources().decode(true)?).is_err());
     assert!(s.redo());
     s.batch(&[0], Batch::Material(None))?;
-    assert!(s.apply_reload(s.sources().decode(true, false)?).is_err());
+    assert!(s.apply_reload(s.sources().decode(true)?).is_err());
     Ok(())
 }

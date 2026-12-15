@@ -1,8 +1,7 @@
-//! Per-view volumetric lighting. Only the accepted, unintegrated lighting
-//! field is eligible for reprojection. Never reproject an entire line integral.
+//! Per-view volumetric fog with independent density and history.
 use super::{
-    Effects, F, FogQuality, Frame, NativeContext, NativeError, NativeShaderBatch, NativeTexture,
-    Params, Rc, ShaderPipeline, invalid, pipeline,
+    Effects, F, FogQuality, NativeContext, NativeError, NativeShaderBatch, NativeTexture, Params,
+    Rc, ShaderPipeline, invalid, pipeline,
 };
 use crate::{
     NativeShaderResource, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderKernel,
@@ -17,7 +16,6 @@ struct Extra {
     eye: [f32; 4],
     spheres: [[f32; 4]; 4],
     densities: [f32; 4],
-    local: [[f32; 4]; 48],
     info: [f32; 4],
 }
 struct History {
@@ -76,7 +74,6 @@ impl Grid {
                 R::Buffer,
             ),
             (10, "sky_map", B::Texture, env),
-            (11, "shadow_map", B::Texture, hdr),
             (5, "glow_map", B::Texture, hdr),
             (4, "hdr_out", B::WriteTexture(F::Rgba16Float), hdr),
             (8, "column_out", B::WriteTexture(F::Rgba16Float), hdr),
@@ -129,31 +126,25 @@ impl Grid {
         &self,
         b: &mut NativeShaderBatch,
         cfg: &Params,
-        frame: &Frame<'_>,
         e: Effects,
         placeholder: &NativeTexture,
-        [params, sky, shadow]: [NativeShaderResource; 3],
+        [params, sky]: [NativeShaderResource; 2],
     ) -> Result<NativeShaderResource, NativeError> {
         let mut history = self.last.borrow_mut();
         let previous = history.as_ref().filter(|p| p.accepted.get());
         let index = previous.map_or(0, |p| 1 - p.index);
-        let header = &frame.table[0];
         let extra = Extra {
             previous: previous.map_or(cfg.camera, |p| p.camera),
             eye: previous.map_or(cfg.eye, |p| p.eye),
             spheres: e.fog_spheres,
             densities: e.fog_density,
-            local: std::array::from_fn(|j| header[35 + j]),
-            info: [header[16][2], f32::from(previous.is_some()), 0., 0.],
+            info: [0., f32::from(previous.is_some()), 0., 0.],
         };
         let info = b.buffer(bytemuck::bytes_of(&extra).to_vec())?;
         let old = b.import_texture(previous.map_or(placeholder, |p| &self.history[p.index]))?;
         let next = b.overwrite_texture(&self.history[index])?;
         let integrated = b.overwrite_texture(&self.integrated)?;
-        b.record(
-            &self.kernel,
-            &[params, info, sky, shadow, old, next, integrated],
-        )?;
+        b.record(&self.kernel, &[params, info, sky, old, next, integrated])?;
         *history = Some(History {
             camera: cfg.camera,
             eye: cfg.eye,

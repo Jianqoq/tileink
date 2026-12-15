@@ -22,7 +22,6 @@ impl ShaderKernel {
                 kind: match b.kind {
                     B::Uniform => K::Uniform(b.size),
                     B::Read => K::ReadBuffer,
-                    B::Acceleration => K::Acceleration,
                     B::Write => K::ReadWriteBuffer,
                     B::Texture => K::Texture,
                     B::TextureWrite => K::WriteTexture(texture_format(b.size)),

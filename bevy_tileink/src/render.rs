@@ -1,6 +1,6 @@
 //! Device-local game renderer reused by embedded and standalone surfaces.
 use crate::{
-    Environment, RenderFrame, WindowScene,
+    RenderFrame, WindowScene,
     asset::SharedModel,
     camera::Orbit,
     gpu::{Gpu, View},
@@ -31,7 +31,6 @@ pub struct GameInput<'a> {
     pub(crate) model: &'a SharedModel,
     pub(crate) frame: &'a RenderFrame,
     pub(crate) config: &'a WindowScene,
-    pub(crate) environment: Option<&'a Environment>,
 }
 impl<'a> GameInput<'a> {
     pub fn from_world(world: &'a World) -> Option<Self> {
@@ -45,10 +44,13 @@ impl<'a> GameInput<'a> {
                 .or_else(|| assets.get(&config.model))?,
             frame: world.get_resource::<RenderFrame>()?,
             config,
-            environment: world.get_non_send(),
         })
     }
 }
+/// Opt in to returning completed water contacts to gameplay. The
+/// observer view never feeds the simulation.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct WaterFeedback(pub Option<tileink::scene3d::pbr::WaterReadings>);
 /// Common lower layer. Size is the physical render extent including resolution scale.
 #[derive(Default)]
 pub struct GameRenderer {
@@ -57,6 +59,13 @@ pub struct GameRenderer {
     observer: Option<Gpu>,
 }
 impl GameRenderer {
+    pub fn water_feedback(&self) -> WaterFeedback {
+        WaterFeedback(
+            self.scene
+                .as_ref()
+                .and_then(|(_, gpu)| gpu.water_readings()),
+        )
+    }
     pub fn from_view(model: &SharedModel, gpu: &Gpu) -> Self {
         Self {
             scene: Some((model.clone(), gpu.fork_view())),
@@ -104,7 +113,6 @@ impl GameRenderer {
             model,
             frame,
             config,
-            environment,
         } = input;
         // The retained Arc forces copy-on-write on mutation. Its identity
         // detects replacements even across minimized frames or same-tick edits.
@@ -133,11 +141,7 @@ impl GameRenderer {
             .unwrap_or_else(|| Orbit::fit(bounds, size[0] as f32 / size[1] as f32));
         let (camera, settings) = view.unwrap_or((camera, config.settings));
         if view.is_none() {
-            self.camera = Some(
-                frame
-                    .native_camera
-                    .unwrap_or_else(|| camera.view(glam::Vec3::Y)),
-            );
+            self.camera = Some(frame.native_camera.unwrap_or_else(|| camera.view()));
         }
         gpu.draw_camera(
             View {
@@ -145,11 +149,9 @@ impl GameRenderer {
                 frame,
                 camera,
                 bounds,
-                environment_map: environment.map(|e| &e.0),
                 settings,
                 variant: config.variant,
                 color_set: config.color_set,
-                lights: &config.lights,
             },
             size,
             if view.is_none() {

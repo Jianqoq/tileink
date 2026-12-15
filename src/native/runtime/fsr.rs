@@ -180,12 +180,12 @@ impl Upscaler {
             image: images[i],
             kind: 2,
             format: 4,
-            size: if i == 8 { self.output } else { self.input },
+            size: if i == 3 { self.output } else { self.input },
             depth: 1,
             mips: 1,
             flags: 0,
             usage: 2,
-            state: if i == 8 || self.vulkan { 2 } else { 4 },
+            state: if i == 3 || self.vulkan { 2 } else { 4 },
         };
         let [near, far, fov, ms, ..] = frame.current.projection;
         let desc = DispatchDesc {
@@ -194,10 +194,10 @@ impl Upscaler {
                 next: ptr::null_mut(),
             },
             command,
-            color: resource(6),
-            depth: resource(2),
+            color: resource(2),
+            depth: resource(1),
             motion: resource(0),
-            output: resource(8),
+            output: resource(3),
             exposure: Resource::default(),
             reactive: Resource::default(),
             composition: Resource::default(),

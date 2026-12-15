@@ -5,7 +5,6 @@ mod context;
 pub(in crate::native) mod device;
 pub(super) mod graphics;
 mod limits;
-pub(super) mod ray;
 mod staging;
 pub(super) mod timing;
 mod upload;
@@ -63,7 +62,7 @@ impl Vulkan {
             } else {
                 0
             },
-            minor: if self.enabled.lighting.nrd { 3 } else { 1 },
+            minor: if self.enabled.ngx { 3 } else { 1 },
         }
     }
     pub fn allocate_buffer(&self, size: usize) -> Result<super::buffer::Allocation> {
@@ -75,13 +74,7 @@ impl Vulkan {
                 vk::BufferUsageFlags::STORAGE_BUFFER
                     | vk::BufferUsageFlags::UNIFORM_BUFFER
                     | vk::BufferUsageFlags::TRANSFER_SRC
-                    | vk::BufferUsageFlags::TRANSFER_DST
-                    | if self.ray_queries() {
-                        vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                            | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
-                    } else {
-                        vk::BufferUsageFlags::empty()
-                    },
+                    | vk::BufferUsageFlags::TRANSFER_DST,
                 vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )?,
         )))
@@ -175,22 +168,15 @@ impl Vulkan {
             self.compute_pipelines
                 .retain(|key, _| !key.starts_with("program:"));
         }
-        for pass in batch.passes() {
-            if !self.texture_tables
-                && pass
-                    .shader
+        if !self.texture_tables
+            && batch.passes().iter().any(|pass| {
+                pass.artifact()
                     .bindings
                     .iter()
                     .any(|b| b.kind == crate::native::shaders::BindingKind::TextureTable)
-            {
-                return Err("native Vulkan nonuniform texture indexing is unavailable".into());
-            }
-            compute_pipeline::ensure(
-                &self.device,
-                &self.properties,
-                &mut self.compute_pipelines,
-                pass,
-            )?;
+            })
+        {
+            return Err("native Vulkan nonuniform texture indexing is unavailable".into());
         }
         let frame = compute::Frame::record(
             &self.device,
@@ -198,7 +184,7 @@ impl Vulkan {
             &self.properties,
             self.family,
             batch,
-            &self.compute_pipelines,
+            &mut self.compute_pipelines,
             &mut self.frame_cache,
         )?;
         let secondary = self

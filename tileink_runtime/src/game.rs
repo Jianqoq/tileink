@@ -5,7 +5,7 @@ use bevy_app::{App, FixedUpdate};
 use bevy_asset::Assets;
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
-use bevy_tileink::{Environment, WindowScene};
+use bevy_tileink::WindowScene;
 use bevy_time::{Fixed, Time, TimePlugin};
 use bevy_transform::components::Transform;
 
@@ -90,13 +90,9 @@ impl Studio {
         world.insert_resource(WindowScene {
             model,
             settings: self.game_settings(),
-            lights: self.lights.clone(),
             color_set: self.color_set,
             variant: self.variant,
         });
-        if let Some(map) = self.environment_map.clone() {
-            world.insert_non_send(Environment(map));
-        }
         let root = app.world().resource::<WindowScene>().model.clone();
         crate::editor::partition::install(&mut app, self, root);
         if let Some(install) = self.scene.catalog().install {

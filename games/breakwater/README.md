@@ -18,6 +18,7 @@ For Vulkan use `--no-default-features --features vulkan,editor` or `--no-default
 | W / S | Throttle or walk forward and backward |
 | A / D | Turn the boat or the keeper |
 | E | Moor at the pier, light a nearby beacon or board the launch |
+| Space | Step off the pier into shallow water or return to the pier |
 | T | Advance twelve hours |
 | B | Override the weather for a minute |
 | G | Open or close Graphics |
@@ -25,13 +26,17 @@ For Vulkan use `--no-default-features --features vulkan,editor` or `--no-default
 
 Try holding W until the launch reaches the first pier. Press E and continue straight through the lane between houses. At the tower press E. Walk back along the same route to board. The camera shortens its follow distance near walls. The scene clock runs a day in twelve minutes. Cloud cover and haze change gradually. Weather controls preserve the wind vector to keep cloud advection continuous.
 
+To try wading, press Space just after mooring. Walk a few steps with W or S and press Space again before boarding. Movement stays on a narrow shelf alongside the pier. In Studio, **Render → Water** offers **Contact spray** and the experimental **Wave trains**. The default ocean uses FFT waves.
+
 ## Edit
 
 Open [game.tkproject](game.tkproject) through the project's editor to register Pilot, Ferry, Shore and Arm. Select Launch or a ferry to edit speed. The launch, keeper and articulated sleeves animate on Bevy's fixed clock. Circular shallows constrain the hull. Walking collision covers the pier, shore edge, houses and tower. Trees are decorative. Boat motion is procedural and ferries do not collide with the launch.
 
-Home port and the 48 shore anchors live in the root scene. Each anchor owns the persistent pier transform and collision. `WorldCell` streams a village from the assets directory. `CellLod` uses one of four shared skyline meshes beyond the preload distance. Its 2,400 m range covers the long diagonal from the sailing boundary. Each version shares the detailed model's random layout, seven gables, lighthouse, pier and bounds. The distant mesh simplifies trees, window geometry and the dock and omits shoreline pebbles. Matching extents keeps the fitted shadow range steady as islands switch tiers. Changing tiers keeps the old drawable until the next tier is ready. Keep persistent gameplay state on the anchor because the two tiers have different entities. Graphics budgets reserve room per placement, even when immutable proxy data is shared. They do not limit total driver memory.
+The launch samples water at the bow, stern and two sides. [Water interaction](src/water.rs) uses the latest completed GPU samples to damp vertical motion, pitch and roll. When replacing the launch, adjust those offsets, draft, contact radii and stern wake origin to fit the new hull. For different islands, update the bank radius and slope with the shoreline mesh. See [water transport measurements](../../docs/native/audits/ocean-transport.md).
 
-The deck and harbour use ray-traced shadows. The same [lighting and reconstruction controls](../../docs/native/ray-lighting.md) work in Studio and gameplay.
+Home port and the 48 shore anchors live in the root scene. Each anchor owns the persistent pier transform and collision. `WorldCell` streams a village from the assets directory. `CellLod` uses one of four shared skyline meshes beyond the preload distance. Its 2,400 m range covers the long diagonal from the sailing boundary. Each version shares the detailed model's random layout, seven gables, lighthouse, pier and bounds. The distant mesh simplifies trees, window geometry and the dock and omits shoreline pebbles. Changing tiers keeps the old drawable until the next tier is ready. Keep persistent gameplay state on the anchor because the two tiers have different entities. Graphics budgets reserve room per placement, even when immutable proxy data is shared. They do not limit total driver memory.
+
+The ocean simulation, sky and fog are independent of mesh shading. Lighting a beacon records quest progress without spawning a light.
 
 ## Rebuild assets
 

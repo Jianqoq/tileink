@@ -12,11 +12,11 @@ uint2 dimensions(SAMPLE_IMAGE img) {
     img.GetDimensions(w,h);
     return uint2(w,h);
 }
-/* LIGHTING */
+
 // The 128 records fit the minimum Vulkan uniform range.
 struct InstanceData { float4 a,b,c,d,x,y,z,data; };
 #ifdef __spirv__
-[[vk::binding(16,0)]]
+[[vk::binding(13,0)]]
 #endif
 cbuffer Instances : register(b0) { InstanceData instances[128]; };
 struct Range { uint first; };
@@ -26,11 +26,8 @@ struct Range { uint first; };
 ConstantBuffer<Range> batch : register(b1);
 SAMPLE_IMAGE pixels : register(t0);
 SAMPLE_IMAGE params : register(t1);
-SAMPLE_IMAGE sky_map : register(t2);
-SAMPLE_IMAGE shadows : register(t3);
-SAMPLE_IMAGE background : register(t4);
-SAMPLE_IMAGE camera_z : register(t5);
-SAMPLE_IMAGE previous_z : register(t6);
+SAMPLE_IMAGE camera_z : register(t2);
+SAMPLE_IMAGE previous_z : register(t3);
 struct Vertex {
     float3 position : POSITION;
     float3 normal : NORMAL;
@@ -58,8 +55,8 @@ struct Varying {
     float4 uv01 : TEXCOORD0;
     float4 uv23 : TEXCOORD1;
 };
-SAMPLE_IMAGE posed : register(t7);
-SAMPLE_IMAGE before_pose : register(t8);
+SAMPLE_IMAGE posed : register(t4);
+SAMPLE_IMAGE before_pose : register(t5);
 Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint index:SV_VertexID) {
     InstanceData draw=instances[batch.first+id];
     Varying o=(Varying)0;
@@ -95,14 +92,14 @@ Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint index:SV_VertexID) {
     o.uv23=v.uv23;
     return o;
 }
-/* BRDF */
-SAMPLE_IMAGE page0 : register(t9);
-SAMPLE_IMAGE page1 : register(t10);
-SAMPLE_IMAGE page2 : register(t11);
-SAMPLE_IMAGE page3 : register(t12);
-SAMPLE_IMAGE page4 : register(t13);
-SAMPLE_IMAGE page5 : register(t14);
-SAMPLE_IMAGE page6 : register(t15);
+
+SAMPLE_IMAGE page0 : register(t6);
+SAMPLE_IMAGE page1 : register(t7);
+SAMPLE_IMAGE page2 : register(t8);
+SAMPLE_IMAGE page3 : register(t9);
+SAMPLE_IMAGE page4 : register(t10);
+SAMPLE_IMAGE page5 : register(t11);
+SAMPLE_IMAGE page6 : register(t12);
 #define PAGES
 #define WITH_PAGES
 #define PAGE(i) page##i
@@ -116,16 +113,7 @@ SAMPLE_IMAGE page6 : register(t15);
 #define RESOLVE_DEPTH
 #endif
 /* SURFACE */
-#ifdef RECONSTRUCTION_GUIDES
-// Share coverage, texture filtering and the graph evaluation across all guides.
-float4 fragment_main(Varying v, bool front : SV_IsFrontFace,
-                     out float4 diffuse : SV_Target1, out float4 specular : SV_Target2 OUTPUT_DEPTH) : SV_Target0 {
-    RESOLVE_DEPTH
-    return surface(v,front,v.data,v.factors,pixels,params,sky_map,shadows,background,camera_z,previous_z,diffuse,specular);
-}
-#else
 float4 fragment_main(Varying v, bool front : SV_IsFrontFace OUTPUT_DEPTH) : SV_Target {
     RESOLVE_DEPTH
-    return surface(v,front,v.data,v.factors,pixels,params,sky_map,shadows,background,camera_z,previous_z);
+    return surface(v,front,v.data,v.factors,pixels,params,camera_z,previous_z);
 }
-#endif

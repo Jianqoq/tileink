@@ -8,7 +8,7 @@ float2 velocity(int2 p,Params cfg,IMAGE depth,IMAGE ids,MOTION_TABLE table,IMAGE
     if(PREVIOUS_SLOT(table,slot)==0)return float2(0,0);
     float2 size=cfg.extent.xy;
     float2 here=float2(p)+0.5f-cfg.extent.zw;
-    float4 delta=cfg.energy.w>0.0f?FETCH(warp,p):float4(0,0,0,0);
+    float4 delta=cfg.strength.x>0.0f?FETCH(warp,p):float4(0,0,0,0);
     float4 h=previous_clip(here,size,decode_depth(z),cfg.extent.zw,delta,table,slot);
     if(h.w<=0.0f||h.z<0.0f||h.z>h.w)return float2(0,0);
     float2 v=((h.xy/h.w*float2(0.5f,-0.5f)+0.5f)*size-here)*cfg.lens.z;
@@ -26,7 +26,7 @@ float4 highlight(int2 p,Params cfg,IMAGE img){
         total+=w;
         if(outside(q,cfg))continue;
         float4 c=FETCH(img,q);
-        float energy=max(c.r,max(c.g,c.b))*cfg.eye.w;
+        float energy=max(c.r,max(c.g,c.b));
         sum+=c*(w*saturate((energy-c.a)/max(energy,0.0001f)));
     }
     return sum/total;
@@ -74,5 +74,5 @@ float4 lens(int2 p,Params cfg,IMAGE img,IMAGE depth,IMAGE glow,float2 motion){
         c.rgb+=bleed.rgb;
         c.a+=saturate(bleed.a)*(1.0f-c.a);
     }
-    return layer_display(c,cfg.lens.w>0.0f,cfg.eye.w);
+    return layer_display(c);
 }

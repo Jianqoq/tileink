@@ -78,7 +78,6 @@ pub(super) fn update(
         return;
     }
     *last = Some(map);
-    // The scene's solar direction controls both the visible sky and the light.
     let layer = Overlay::new(move |c, [w, h]| paint(c, w as f64, h as f64, map));
     commands.insert_resource(layer);
 }

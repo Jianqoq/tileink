@@ -57,9 +57,7 @@ fn main() -> anyhow::Result<()> {
     wave(&mut s)?;
     s.selected = 0;
     s.game_view.camera = Some(camera(s.scene.pose(0).translation));
-    s.settings.contact = 0.006;
-    s.settings.environment = 1.05;
-    s.settings.intensity = 5.6;
+    s.settings.sky_brightness = 5.6;
     s.settings.direction = -0.85;
     s.save_scene(&file)
 }

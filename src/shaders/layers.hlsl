@@ -22,5 +22,5 @@ void accumulate_layer(uint2 p:SV_DispatchThreadID){
 void finish_layers(uint2 p:SV_DispatchThreadID){
     if(any(p>=config.data.xy))return;
     float4 rgba=layer_over(front_map.Load(int3(p,0)),back_map.Load(int3(p,0)));
-    result_map[p]=layer_display(rgba,config.data.z!=0,asfloat(config.data.w));
+    result_map[p]=layer_display(rgba);
 }

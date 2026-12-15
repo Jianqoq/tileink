@@ -7,7 +7,7 @@ use std::rc::Rc;
 /// timing is enabled.
 ///
 /// Persistent IDs are opaque and frame-local. These
-/// extents do not include allocator alignment, BLAS or driver overhead.
+/// extents do not include allocator alignment or driver overhead.
 #[derive(Clone, Debug, Default)]
 pub struct PassResources {
     pub images: u64,
@@ -30,6 +30,8 @@ mod resources;
 #[must_use = "wait explicitly to observe completion and retire this submission"]
 #[derive(Debug)]
 pub struct NativeSubmission {
+    #[cfg(tileink_native_runtime)]
+    pub(super) water: Option<Box<super::scene3d::pbr::ocean::Feedback>>,
     backend: NativeBackend,
     resources: Option<Box<PassResources>>,
     #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
@@ -131,6 +133,8 @@ impl NativeSubmission {
             resources: None,
             #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
             feedback: Vec::new(),
+            #[cfg(tileink_native_runtime)]
+            water: None,
             receipt: Some(receipt),
             completed: Rc::default(),
         }
@@ -153,6 +157,8 @@ impl NativeSubmission {
             resources: None,
             #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
             feedback: Vec::new(),
+            #[cfg(tileink_native_runtime)]
+            water: None,
             receipt: None,
             completed,
         }
@@ -189,6 +195,9 @@ impl NativeSubmission {
             #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
             for feedback in &self.feedback {
                 feedback.apply(&pixels);
+            }
+            if let Some(w) = &self.water {
+                w.apply(&pixels);
             }
             self.completed.set(true);
             Ok(pixels)

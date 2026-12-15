@@ -13,11 +13,8 @@ mod graphics;
 /// Exercise device replacement with the previous scene frame still queued.
 /// The active document may need a new atlas on import, undo and redo.
 #[test]
-fn live_device_import_undo_redo_and_reflected_light()
--> std::result::Result<(), Box<dyn std::error::Error>> {
-    use bevy_reflect::TypePath;
+fn live_device_import_undo_redo() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use glam::Vec3;
-    use tileink_runtime::editor::PointEmitter;
     let dir = tempfile::tempdir()?;
     let model = triangle(dir.path(), "live", [250, 140, 70, 255])?;
     let ctx = graphics::context()?;
@@ -46,10 +43,6 @@ fn live_device_import_undo_redo_and_reflected_light()
         ambient == pixels(&mut studio)?,
         "discrete placement inherited the previous subpixel jitter and coverage"
     );
-    studio.add_component(PointEmitter::type_path())?;
-    assert_ne!(ambient, pixels(&mut studio)?);
-    assert!(studio.undo());
-    assert_eq!(ambient, pixels(&mut studio)?);
     ctx.check_validation()?;
     Ok(())
 }

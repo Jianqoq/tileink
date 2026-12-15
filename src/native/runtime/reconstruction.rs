@@ -20,46 +20,34 @@ pub(crate) struct Device {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Camera {
-    pub view: [f32; 16],
-    pub projection: [f32; 16],
+    pub projection: [f32; 4],
     pub jitter: [f32; 2],
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
     pub current: Camera,
-    pub previous: Camera,
-    pub sun: [f32; 3],
     pub index: u32,
 }
 
-type Create = unsafe extern "C" fn(&Device, u32, u32, u32) -> *mut c_void;
 type Record = unsafe extern "C" fn(*mut c_void, &Frame, u32, u32, usize, *const u64) -> bool;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type Probe = unsafe extern "C" fn(&Device) -> *mut c_void;
-type Feature = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32) -> *mut c_void;
+type Feature = unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut c_void;
 type Features = unsafe extern "C" fn(*mut c_void) -> u32;
 type Optimal = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *mut u32) -> bool;
 
 struct Api {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     _library: libloading::Library,
-    new: Entry,
+    new: (Probe, Feature, Destroy, Features, Optimal),
     record: Record,
     destroy: Destroy,
 }
-enum Entry {
-    Nrd(Create),
-    Ngx(Probe, Feature, Destroy, Features, Optimal),
-}
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-fn load(rr: bool) -> Option<Api> {
-    let (name, key) = if rr {
-        ("tileink_rr", "TILEINK_DLSS_RR")
-    } else {
-        ("tileink_nrd", "TILEINK_NRD")
-    };
+fn load() -> Option<Api> {
+    let (name, key) = ("tileink_sr", "TILEINK_DLSS_SR");
     let path = match std::env::var_os(key) {
         Some(path) => std::path::PathBuf::from(path),
         None => std::env::current_exe()
@@ -71,7 +59,7 @@ fn load(rr: bool) -> Option<Api> {
         return None;
     }
     // SAFETY: trusted application-specified bridge. The ABI is pinned by
-    // build/nrd/abi.h. No library or runtime is loaded from the working directory.
+    // build/dlss/abi.h. No library or runtime is loaded from the working directory.
     unsafe {
         let lib = libloading::Library::new(&path)
             .map_err(|e| eprintln!("{}: {e}", path.display()))
@@ -79,40 +67,32 @@ fn load(rr: bool) -> Option<Api> {
         let version = lib
             .get::<unsafe extern "C" fn() -> u32>(format!("{name}_version").as_bytes())
             .ok()?;
-        if version() != (if rr { 3 } else { 1 }) {
+        if version() != 3 {
             return None;
         }
         Some(Api {
-            new: if rr {
-                Entry::Ngx(
-                    *lib.get(b"tileink_rr_probe").ok()?,
-                    *lib.get(b"tileink_rr_create").ok()?,
-                    *lib.get(b"tileink_rr_shutdown").ok()?,
-                    *lib.get(b"tileink_dlss_features").ok()?,
-                    *lib.get(b"tileink_dlss_size").ok()?,
-                )
-            } else {
-                Entry::Nrd(*lib.get(b"tileink_nrd_create").ok()?)
-            },
+            new: (
+                *lib.get(b"tileink_sr_probe").ok()?,
+                *lib.get(b"tileink_sr_create").ok()?,
+                *lib.get(b"tileink_sr_shutdown").ok()?,
+                *lib.get(b"tileink_dlss_features").ok()?,
+                *lib.get(b"tileink_dlss_size").ok()?,
+            ),
             record: *lib.get(format!("{name}_record").as_bytes()).ok()?,
             destroy: *lib.get(format!("{name}_destroy").as_bytes()).ok()?,
             _library: lib,
         })
     }
 }
-fn api(rr: bool) -> Option<&'static Api> {
+fn api() -> Option<&'static Api> {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     {
         use std::sync::OnceLock;
-        static NRD: OnceLock<Option<Api>> = OnceLock::new();
         static NGX: OnceLock<Option<Api>> = OnceLock::new();
-        (if rr { &NGX } else { &NRD })
-            .get_or_init(|| load(rr))
-            .as_ref()
+        NGX.get_or_init(load).as_ref()
     }
     #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
     {
-        let _ = rr;
         None
     }
 }
@@ -142,11 +122,6 @@ impl crate::NativeContext {
                 .is_some_and(|d| fsr::Upscaler::new(&d, [128, 128], [128, 128]).is_some())
         })
     }
-    /// True only if NGX reports `SuperSamplingDenoising` on this logical device.
-    #[must_use]
-    pub fn supports_dlss_ray_reconstruction(&self) -> bool {
-        self.ngx().is_some_and(|n| n.capabilities & 1 != 0)
-    }
     /// The installed Super Resolution runtime and the current device must both support SR.
     #[must_use]
     pub fn supports_dlss_super_resolution(&self) -> bool {
@@ -171,13 +146,6 @@ impl crate::NativeContext {
         }
         .then_some(input)
     }
-    /// The SDK is loaded separately and requires a compatible logical device.
-    #[must_use]
-    pub fn supports_nrd(&self) -> bool {
-        self.adapter
-            .reconstruction_device()
-            .is_some_and(|d| (d.instance == 0 || d.minor >= 3) && api(false).is_some())
-    }
     fn ngx(&self) -> Option<&Rc<Runtime>> {
         self.ngx
             .get_or_init(|| {
@@ -188,10 +156,8 @@ impl crate::NativeContext {
                     return None;
                 }
                 let device = self.adapter.reconstruction_device()?;
-                let api = api(true)?;
-                let Entry::Ngx(probe, feature, shutdown, features, optimal) = api.new else {
-                    return None;
-                };
+                let api = api()?;
+                let (probe, feature, shutdown, features, optimal) = api.new;
                 // SAFETY: the native context owns this live API device. The returned
                 // probe is destroyed before the adapter and retained by every view.
                 let handle = NonNull::new(unsafe { probe(&device) })?;
@@ -212,7 +178,6 @@ impl crate::NativeContext {
 pub(crate) struct Session {
     engine: Engine,
     pub size: [u32; 2],
-    pub mask: u32,
     pub output: [u32; 2],
 }
 enum Engine {
@@ -222,7 +187,7 @@ enum Engine {
 struct Native {
     api: &'static Api,
     handle: NonNull<c_void>,
-    runtime: Option<Rc<Runtime>>,
+    _runtime: Rc<Runtime>,
 }
 impl Session {
     pub fn fsr(ctx: &crate::NativeContext, size: [u32; 2], output: [u32; 2]) -> Option<Rc<Self>> {
@@ -232,7 +197,6 @@ impl Session {
             engine,
             size,
             output,
-            mask: 0,
         }))
     }
     pub fn dlss(
@@ -240,76 +204,19 @@ impl Session {
         size: [u32; 2],
         output: [u32; 2],
         mode: u32,
-        mask: u32,
-        preset: u32,
     ) -> Option<Rc<Self>> {
         let ngx = ctx.ngx()?;
         // SAFETY: each queue submission retains the feature and the parent NGX runtime.
-        let raw = unsafe {
-            (ngx.feature)(
-                ngx.handle.as_ptr(),
-                mask,
-                preset,
-                mode,
-                output[0],
-                output[1],
-            )
-        };
+        let raw = unsafe { (ngx.feature)(ngx.handle.as_ptr(), mode, output[0], output[1]) };
         Some(Rc::new(Self {
             engine: Engine::Native(Native {
                 api: ngx.api,
                 handle: NonNull::new(raw)?,
-                runtime: Some(Rc::clone(ngx)),
+                _runtime: Rc::clone(ngx),
             }),
             size,
-            mask,
             output,
         }))
-    }
-    pub fn new(
-        ctx: &crate::NativeContext,
-        size: [u32; 2],
-        mask: u32,
-        rr: Option<crate::scene3d::pbr::trace::RayPreset>,
-        output: [u32; 2],
-        mode: u32,
-    ) -> Option<Rc<Self>> {
-        if size.iter().any(|v| *v == 0 || *v > 65535) || !(1..=7).contains(&mask) {
-            return None;
-        }
-        if let Some(preset) = rr
-            && let Some(session) = Self::dlss(ctx, size, output, mode, mask, preset as u32)
-        {
-            return Some(session);
-        }
-        if !ctx.supports_nrd() {
-            return None;
-        }
-        let device = ctx.adapter.reconstruction_device()?;
-        let api = api(false)?;
-        let Entry::Nrd(create) = api.new else {
-            return None;
-        };
-        // SAFETY: the native context owns these handles. Session leases are
-        // held inside its queue or alongside the owning viewport's textures.
-        let handle = NonNull::new(unsafe { create(&device, size[0], size[1], mask) })?;
-        Some(Rc::new(Self {
-            engine: Engine::Native(Native {
-                api,
-                handle,
-                runtime: None,
-            }),
-            output: size,
-            size,
-            mask,
-        }))
-    }
-    /// Both standalone DLSS SR and Ray Reconstruction use the NGX image layout.
-    pub const fn uses_ngx(&self) -> bool {
-        matches!(&self.engine, Engine::Native(n) if n.runtime.is_some())
-    }
-    pub const fn single_output(&self) -> bool {
-        self.mask == 0 || self.uses_ngx()
     }
 }
 impl Drop for Native {
@@ -321,20 +228,17 @@ impl Drop for Native {
 pub(crate) struct Pass {
     pub session: Rc<Session>,
     pub frame: Frame,
-    pub images: [ResourceId; 9],
+    // Input motion, reversed depth, source color, output color.
+    pub images: [ResourceId; 4],
 }
 impl Pass {
     pub fn outputs(&self) -> &[ResourceId] {
-        &self.images[if self.session.single_output() { 8 } else { 6 }..]
+        &self.images[3..]
     }
     pub fn record(&self, command: usize, images: &[u64]) -> Result<()> {
         let s = &self.session;
         // One viewport, one recording, and at most eight in-flight leases.
-        let count = if s.uses_ngx() && cfg!(feature = "vulkan") {
-            18
-        } else {
-            9
-        };
+        let count = if cfg!(feature = "vulkan") { 8 } else { 4 };
         if Rc::strong_count(s) > 10 || images.len() < count {
             return Err("reconstruction frame budget or guide count exceeded".into());
         }

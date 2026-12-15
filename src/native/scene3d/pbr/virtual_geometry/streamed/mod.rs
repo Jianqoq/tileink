@@ -39,7 +39,7 @@ pub(in crate::native::scene3d) struct Stream {
     clusters: crate::native::runtime::buffer::Buffer,
     exact: Exact,
 }
-/// Keep one view's exact shadow / mirror uploads warm across serial waits.
+/// Keep one view's geometry uploads warm across serial waits.
 /// Only assets actually referenced in the current frame enter the next set.
 /// The page pool has a separate budget. Oversized leases stay receipt-only.
 #[derive(Default)]

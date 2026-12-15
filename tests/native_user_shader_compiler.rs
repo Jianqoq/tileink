@@ -49,26 +49,17 @@ impl NativeSource {
 mod runtime_dxc;
 
 #[test]
-fn ray_query_flags_follow_the_declared_shader_interface() -> Result<()> {
-    let mut source = NativeSource {
-        entry: "trace".into(),
+fn compute_flags_keep_precise_math_without_ray_extensions() -> Result<()> {
+    let source = NativeSource {
+        entry: "shade".into(),
         workgroup: [8, 8, 1],
         hlsl: None,
         interface_bindings: std::rc::Rc::from([]),
     };
-    let extension = "-fspv-extension=SPV_KHR_ray_query";
-    let plain = runtime_dxc::flags(&source, "spirv")?;
-    assert!(!plain.iter().any(|s| s == extension));
-    source.interface_bindings = std::rc::Rc::from([tileink::ShaderBinding {
-        slot: 0,
-        name: "geometry".into(),
-        kind: ShaderBindingKind::Acceleration,
-    }]);
     for target in ["spirv", "dxil"] {
         let flags = runtime_dxc::flags(&source, target)?;
-        assert!(flags.iter().any(|s| s == "cs_6_5"));
-        assert_eq!(flags.iter().any(|s| s == extension), target == "spirv");
         assert!(flags.iter().any(|s| s == "-Gis"));
+        assert!(!flags.iter().any(|s| s.contains("SPV_KHR_ray_query")));
     }
     Ok(())
 }

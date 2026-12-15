@@ -5,7 +5,11 @@ impl Panel {
     pub(super) fn gpu_views(&self, active: DebugView) -> Result<()> {
         self.section("GPU diagnostics")?;
         for row in [
-            &[("Lit", Lit), ("Color", Albedo), ("Normals", Normals)][..],
+            &[
+                ("Output", Color),
+                ("Base color", Albedo),
+                ("Normals", Normals),
+            ][..],
             &[
                 ("Roughness", Roughness),
                 ("Metal", Metallic),

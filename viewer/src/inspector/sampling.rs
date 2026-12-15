@@ -26,7 +26,7 @@ impl Panel {
                 },
             )?;
             p.button(row, "Sampling…", false, |p| {
-                p.render_page.set(4);
+                p.render_page.set(3);
                 p.scroll.scroll_to(0., 0.)?;
                 p.inspect()
             })
@@ -129,13 +129,11 @@ impl Panel {
         }
         use tileink::scene3d::SuperResolution as Sr;
         let support = s.reconstruction_support().unwrap_or_default();
-        let rr =
-            cfg.active_denoiser(support) == tileink_runtime::bevy_tileink::Denoiser::Reconstruction;
         for (name, modes) in [
             ("FSR", [Sr::FsrQuality, Sr::FsrBalanced, Sr::FsrPerformance]),
             ("DLSS", [Sr::Quality, Sr::Balanced, Sr::Performance]),
         ] {
-            if !support.supports(modes[0], rr) {
+            if !support.supports(modes[0]) {
                 continue;
             }
             self.group(name)?;
@@ -160,23 +158,13 @@ impl Panel {
                 Ok(())
             })?;
         }
-        if rr || cfg.upscale != Sr::Off {
+        if cfg.upscale != Sr::Off {
             self.caption(
                 &self.inspector,
                 State::new("Reconstruction overrides native AA".into()),
             )?;
         }
         self.group("Detail filtering")?;
-        self.flag("Specular AA".into(), cfg.sampling.specular, move |p, on| {
-            p.edit(|s| {
-                if game {
-                    s.game_view.sampling.specular = on
-                } else {
-                    s.settings.sampling.specular = on
-                }
-            });
-            p.inspect()
-        })?;
         self.slider(
             "Curve min px",
             cfg.sampling.curve_width,

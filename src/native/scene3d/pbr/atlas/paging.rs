@@ -2,7 +2,7 @@
 //! when decoded pixels plus both mip tails exceed the largest texture.
 //! Shared images are duplicated only across physical page boundaries.
 use super::{
-    Atlas, AtlasImage, Image, NativeContext, NativeError, NativeSubmission, energy, invalid, tail,
+    Atlas, AtlasImage, Image, NativeContext, NativeError, NativeSubmission, invalid, tail,
 };
 use crate::scene3d::pbr::{MAX_MATERIALS, Material};
 use std::{collections::BTreeSet, ops::Range};
@@ -83,7 +83,7 @@ impl Atlas {
         }
         let budget = u64::from(ctx.capabilities().max_texture_dimension.min(16384))
             .pow(2)
-            .saturating_sub(energy::TEXELS);
+            .saturating_sub(1);
         let costs = images
             .iter()
             .map(|&image| {

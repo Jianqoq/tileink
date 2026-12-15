@@ -45,9 +45,6 @@ impl Metal {
             hdr,
             ..
         } = key;
-        if key.guides {
-            return Err("DLSS guide attachments require a reconstruction device".into());
-        }
         let format = if hdr {
             MTLPixelFormat::RGBA16Float
         } else {
@@ -75,14 +72,6 @@ impl Metal {
                                     Program::Surface => "#define FIXED_MATERIAL 1",
                                     _ => "",
                                 },
-                            )
-                            .replace(
-                                "/* LIGHTING */",
-                                include_str!("../../../shaders/lighting.hlsli"),
-                            )
-                            .replace(
-                                "/* BRDF */",
-                                include_str!("../../../shaders/surface_brdf.hlsli"),
                             )
                             .replace(
                                 "/* SURFACE */",
@@ -220,13 +209,13 @@ pub(super) fn record<'a>(
         // upload. The command buffer retains both vertex streams.
         unsafe {
             for (slot, id) in pass.textures(&run).enumerate() {
-                if (7..=8).contains(&slot) {
-                    encoder.setVertexTexture_atIndex(Some(texture(id.index())), slot - 7);
+                if (4..=5).contains(&slot) {
+                    encoder.setVertexTexture_atIndex(Some(texture(id.index())), slot - 4);
                 } else {
                     encoder.setFragmentTexture_atIndex(Some(texture(id.index())), slot);
                 }
             }
-            if pass.lighting.is_some() {
+            if pass.surface_inputs.is_some() {
                 encoder.setFrontFacingWinding(MTLWinding::CounterClockwise);
             }
             for draws in run.meshes() {

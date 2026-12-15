@@ -1,12 +1,9 @@
-//! Compact into distinct per-face instance windows. The reference path
-//! submits the same ordered material list and clips each light projection.
-use crate::scene3d::{Lighting, LodChain, Mat4, Mesh, Msaa, Renderer3D, Vec3, View, pbr};
+//! Layered visibility must agree for GPU and host selection.
+use crate::scene3d::{LodChain, Mat4, Mesh, Msaa, Renderer3D, Vec3, View, pbr};
 
 #[test]
 fn gpu_visibility_matches_host_for_layered_materials() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = crate::scene3d::lifetime_tests::context()?;
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![100, 100, 100, 255])?.wait()?;
     let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
     upload.wait()?;
     let (vertices, indices) = super::tests::grid(1);
@@ -48,27 +45,16 @@ fn gpu_visibility_matches_host_for_layered_materials() -> Result<(), Box<dyn std
         instances: &instances,
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 2,
     };
-    let mut primary = Lighting::new(&env);
-    primary.samples = 1;
-    let mut light = pbr::Illumination::from(primary);
-    // The remote casters are invisible to both camera and sun. A point
-    // light can still see them and must get the same faces on either path.
-    let lights = [pbr::Light::Point {
-        position: Vec3::new(32., 0., 2.),
-        intensity: Vec3::ONE,
-        range: 8.,
-    }];
-    light.lights = &lights;
+    let scenery = pbr::Scenery::default();
     let dst = ctx.create_texture(96, 96)?;
     let mut captures = Vec::new();
     for threshold in [usize::MAX, 1] {
         let mut renderer = Renderer3D::new(&ctx);
         renderer.set_gpu_visibility_threshold(threshold);
         let stats = scene
-            .render(&mut renderer, &dst, [96; 2], View::default(), light)?
+            .render(&mut renderer, &dst, [96; 2], View::default(), scenery)?
             .wait()?;
         assert_eq!(stats.gpu_visibility, threshold == 1);
         let pixels = dst.readback()?.readback()?.pixels;
@@ -84,8 +70,6 @@ fn gpu_visibility_matches_host_for_layered_materials() -> Result<(), Box<dyn std
 fn mixed_visibility_interleaves_indirect_windows_and_virtual_pages()
 -> Result<(), Box<dyn std::error::Error>> {
     let ctx = crate::scene3d::lifetime_tests::context()?;
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![120, 120, 120, 255])?.wait()?;
     let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
     upload.wait()?;
     let (v, i) = super::tests::grid(1);
@@ -135,7 +119,6 @@ fn mixed_visibility_interleaves_indirect_windows_and_virtual_pages()
             instances: &objects,
             msaa: Msaa::Off,
             max_error_pixels: 1.,
-            contact_radius: 0.,
             max_transparent_layers: 2,
         };
         let mut captures = Vec::new();
@@ -149,7 +132,7 @@ fn mixed_visibility_interleaves_indirect_windows_and_virtual_pages()
                         &dst,
                         [128, 112],
                         View::default(),
-                        pbr::Illumination::from(Lighting::new(&env)),
+                        pbr::Scenery::default(),
                     )?
                     .wait()?;
                 assert!(stats.meshlets > 0);

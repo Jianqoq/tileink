@@ -194,46 +194,23 @@ impl<'a> LodChain<'a> {
         &self,
         model: Mat4,
         camera: Mat4,
-        shadow: Option<Mat4>,
         size: [u32; 2],
-        tolerance: f32,
-    ) -> Option<&'a Mesh> {
-        self.select_views(
-            model,
-            std::iter::once(camera)
-                .chain(shadow)
-                .map(|view| (view, size)),
-            tolerance,
-        )
-    }
-
-    /// A shared draw must meet the error budget in every visible projection.
-    /// Use the dimensions of one tile, never the display or the whole atlas.
-    pub(super) fn select_views(
-        &self,
-        model: Mat4,
-        views: impl IntoIterator<Item = (Mat4, [u32; 2])>,
         tolerance: f32,
     ) -> Option<&'a Mesh> {
         if self.stream.is_some() {
             return Some(self.original);
         }
-        let mut scales = views.into_iter().filter_map(|(view, size)| {
-            self.bounds
-                .projected_error_scale(view * model, size, self.error_axis)
-        });
-        let first = scales.next()?;
+        let scale = self
+            .bounds
+            .projected_error_scale(camera * model, size, self.error_axis)?;
         if self.levels.is_empty() || tolerance <= 0. {
             return Some(self.original);
         }
-        let scale = scales.fold(first, f32::max);
-        // Use the stricter of camera and light error. A culled camera object
-        // may still be the closest caster for a visible receiver.
         let level = self
             .levels
             .iter()
             .rev()
-            .find(|(_, error)| tolerance > 0. && scale * error <= tolerance);
+            .find(|(_, error)| scale * error <= tolerance);
         Some(level.map_or(self.original, |(mesh, _)| *mesh))
     }
 }

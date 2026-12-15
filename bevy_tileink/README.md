@@ -32,7 +32,7 @@ For embedding, install only `TileinkPlugin` and use `GameRenderer` with `GameInp
 
 ## Native meshes and animation
 
-See the [native component tests](tests/native.rs) for a minimal setup. Spawn `Mesh3d` with a Bevy mesh handle, `Transform` and optionally `Surface3d` with a handle to a Tileink `SurfaceMaterial`. Store linear material factors and texture references in `surface` and the corresponding RGBA images in `images`. The renderer also extracts hierarchical visibility, point, spot and directional lights. The active perspective `Camera3d` with the highest order takes precedence over an authored `Lens`. Orthographic projection is outside this path.
+See the [native component tests](tests/native.rs) for a minimal setup. Spawn `Mesh3d` with a Bevy mesh handle, `Transform` and optionally `Surface3d` with a handle to a Tileink `SurfaceMaterial`. Store linear material factors and texture references in `surface` and the corresponding RGBA images in `images`. The renderer extracts hierarchical visibility. Meshes display their authored base colors. The active perspective `Camera3d` with the highest order takes precedence over an authored `Lens`. Orthographic projection is outside this path.
 
 The game supplies joint transforms, `SkinnedMesh` and morph weights. The adapter extracts mesh-local joint matrices and weights. Tileink computes morph deltas, then skinning on the GPU. Each view retains its own previous pose for motion vectors. The glTF loader supports four joint influences per vertex and up to 256 morph targets.
 

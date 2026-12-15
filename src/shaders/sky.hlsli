@@ -135,63 +135,6 @@ float3 inscatter(Solar s,float3 ray){
     float3 sky=MIX(ground,(sum+secondary)*s.energy.xyz,smoothstep(-0.05f,0.0f,ray.y));
     return min(integrate_clouds(s,ray,sky),65504.0f);
 }
-float3 sky_lookup(IMAGE img,float3 d){
-    float a=abs(d.x)+abs(d.z)>1e-6f?atan2(d.z,d.x):0.0f;
-    float2 p=float2(a+PI_SKY,acos(clamp(d.y,-1.0f,1.0f)))*(256.0f/PI_SKY)-0.5f;
-    int2 b=int2(floor(p));
-    int l=(b.x+512)%512,r=(l+1)%512;
-    int t=max(b.y,0),u=min(b.y+1,255);
-    float2 f=p-floor(p);
-    return MIX(MIX(FETCH(img,int2(l,t)).rgb,FETCH(img,int2(r,t)).rgb,f.x),
-               MIX(FETCH(img,int2(l,u)).rgb,FETCH(img,int2(r,u)).rgb,f.x),f.y);
-}
-// Cosine diffuse, importance-sampled GGX lobes and correlated Smith BRDF
-// use exactly the same packing as EnvironmentMap::integrate.
-float4 convolve_sky(IMAGE img,uint2 p){
-    if(p.y<256u)return FETCH(img,p);
-    bool diffuse=p.x>=256u && p.x<320u && p.y<288u;
-    bool lut=p.x>=320u && p.x<384u && p.y<320u;
-    uint level=p.y<384u?1u:p.y<448u?2u:p.y<480u?3u:p.y<496u?4u:5u;
-    uint w=512u>>level;
-    uint2 local_px=p-uint2(0,512u-w);
-    if(diffuse){ w=64u; local_px=p-uint2(256,256); }
-    if(lut){w=64u; local_px=p-uint2(320,256);}
-    if(local_px.x>=w || (!lut && local_px.y>=w/2u))return float4(0,0,0,0);
-    float3 n=sky_direction(local_px,w);
-    float3 tangent=normalize(cross(abs(n.y)>0.999f?float3(1,0,0):float3(0,1,0),n));
-    float3 bitangent=cross(n,tangent);
-    float r=lut?(float(local_px.y)+0.5f)/64.0f:float(level)/5.0f;
-    float a2=r*r*r*r;
-    float nv=(float(local_px.x)+0.5f)/64.0f;
-    float3 sum=float3(0,0,0);
-    float weight=0.0f;
-    for(uint i=0u;i<128u;i++){
-        float u=(float(i)+0.5f)/128.0f;
-        float phi=(2.0f*PI_SKY/4294967296.0f)*float(REVERSE_BITS(i));
-        float z=diffuse?sqrt(1.0f-u):sqrt((1.0f-u)/(1.0f+(a2-1.0f)*u));
-        float2 disk=sqrt(max(0.0f,1.0f-z*z))*float2(cos(phi),sin(phi));
-        if(lut){
-            float vh=max(0.0f,sqrt(1.0f-nv*nv)*disk.x+nv*z);
-            float nl=2.0f*vh*z-nv;
-            if(nl>0.0f){
-                float g=2.0f*nl*vh/(z*(nl*sqrt(nv*nv*(1.0f-a2)+a2)+nv*sqrt(nl*nl*(1.0f-a2)+a2)));
-                float f=pow(1.0f-saturate(vh),5.0f);
-                sum.xy+=float2(1.0f-f,f)*g;
-            }
-            weight+=1.0f;
-        } else {
-            float3 dir=tangent*disk.x+bitangent*disk.y+n*z;
-            if(!diffuse)dir=dir*(2.0f*z)-n;
-            float wgt=diffuse?1.0f:saturate(dot(dir,n));
-            if(wgt>0.0f)sum+=sky_lookup(img,dir)*wgt;
-            weight+=wgt;
-        }
-    }
-    return float4(sum/max(0.00001f,weight),1);
-}
-
-// Screen-aligned rays use the unjittered camera basis. Convolution and
-// reflections retain the original spherical map and its own resolution.
 struct CloudView { Solar solar; float4 across; float4 up; float4 forward; float4 extent; };
 float4 visible_radiance(CloudView cfg,uint2 p){
     float2 ndc=(float2(p)+0.5f)/cfg.extent.xy*float2(2,-2)+float2(-1,1);

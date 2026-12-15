@@ -10,7 +10,7 @@ pub(crate) struct Commands {
     pub fence: vk::Fence,
     join: vk::Semaphore,
     pub command: vk::CommandBuffer,
-    counts: [u32; 6],
+    counts: [u32; 5],
     sets: u32,
 }
 
@@ -55,7 +55,7 @@ impl Commands {
             fence: vk::Fence::null(),
             join: vk::Semaphore::null(),
             command: vk::CommandBuffer::null(),
-            counts: [0; 6],
+            counts: [0; 5],
             sets: 0,
         };
         // SAFETY: The live device and compute queue family define owned command-pool, fence and command-buffer allocations.
@@ -76,7 +76,7 @@ impl Commands {
     }
 
     fn prepare_descriptors(&mut self, passes: &[Pass]) -> Result<()> {
-        let mut counts = [0u32; 6];
+        let mut counts = [0u32; 5];
         for pass in passes {
             for binding in pass.artifact().bindings {
                 let index = match binding.kind {
@@ -87,7 +87,6 @@ impl Commands {
                     | BindingKind::TextureTable => 2,
                     BindingKind::TextureWrite | BindingKind::TextureReadWrite => 3,
                     BindingKind::Sampler => 4,
-                    BindingKind::Acceleration => 5,
                 };
                 counts[index] = counts[index]
                     .checked_add(binding.count)
@@ -124,7 +123,6 @@ impl Commands {
             vk::DescriptorType::SAMPLED_IMAGE,
             vk::DescriptorType::STORAGE_IMAGE,
             vk::DescriptorType::SAMPLER,
-            vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         ]
         .into_iter()
         .zip(counts)

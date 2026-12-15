@@ -2,7 +2,11 @@
 // Each coefficient carries height and two horizontal displacements packed
 // into two complex transforms. No FFT normalization is needed: the initial
 // amplitude is already weighted by the area of its spectral bin.
-struct Wind {float4 spectrum; float4 state;};
+struct Wind {
+    float4 spectrum; float4 state;
+    float4 grid; float4 flow; float4 exposure;
+    float4 banks[8]; float4 boats[4]; float4 contacts[8];
+};
 float wave_size(uint band){return band==0u?256.0f:(band==1u?32.0f:4.0f);}
 uint random_bits(uint seed){
     seed^=seed>>16u;seed*=0x7feb352du;seed^=seed>>15u;

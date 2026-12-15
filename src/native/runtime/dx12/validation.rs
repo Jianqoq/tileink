@@ -106,8 +106,10 @@ pub fn assert_valid(validation: &Validation) -> Result<()> {
     };
     // SAFETY: The retained queue is live and message copies use the bounded query helper.
     unsafe {
+        // One SDK warning should not conceal a later synchronization error.
+        let mut messages = BTreeSet::new();
         for index in 0..queue.GetNumStoredMessages() {
-            let (_, severity, description) = message(queue, index)?;
+            let (id, severity, description) = message(queue, index)?;
             if severity.0 <= D3D12_MESSAGE_SEVERITY_WARNING.0
                 && !validation
                     .rejected_cache_messages
@@ -115,8 +117,15 @@ pub fn assert_valid(validation: &Validation) -> Result<()> {
                     .map_err(|_| "validation log poisoned")?
                     .contains(&index)
             {
-                return Err(format!("DX12 validation: {description}").into());
+                messages.insert(format!(
+                    "{} {}",
+                    id.0,
+                    description.trim_end_matches(char::from(0))
+                ));
             }
+        }
+        if !messages.is_empty() {
+            return Err(format!("DX12 validation: {messages:?}").into());
         }
     }
     Ok(())

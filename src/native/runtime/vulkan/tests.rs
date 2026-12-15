@@ -22,6 +22,15 @@ fn probe_pipelines_use_only_requested_compute_entries() -> Result<()> {
         source: vec![0; 4],
         destination: vec![0; 4],
     };
+    // A rejected grid must not compile a pipeline or leave work pending.
+    // Retry the same batch after restoring the real reported device limit.
+    let max_x = device.properties.limits.max_compute_work_group_count[0];
+    device.properties.limits.max_compute_work_group_count[0] = 0;
+    assert!(device.submit(&command).is_err());
+    assert!(device.compute_pipelines.is_empty());
+    assert_eq!(device.pending_count(), 0);
+    device.properties.limits.max_compute_work_group_count[0] = max_x;
+
     let ticket = device.submit(&command)?;
     assert_eq!(device.compute_pipelines.len(), 1);
     assert!(device.compute_pipelines.contains_key("clear_words"));

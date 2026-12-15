@@ -10,7 +10,6 @@ use bevy_asset::{AssetId, Assets};
 use bevy_camera::{Camera, Camera3d, Projection, visibility::Visibility};
 use bevy_ecs::{prelude::*, system::SystemParam};
 use bevy_image::Image;
-use bevy_light::{DirectionalLight, PointLight, SpotLight};
 use bevy_mesh::{Mesh, Mesh3d};
 pub use mesh::primitive;
 /// Material fields use the same linear values, texture slots and UV transforms
@@ -23,9 +22,9 @@ pub struct SurfaceMaterial {
 #[derive(Component, Clone)]
 pub struct Surface3d(pub bevy_asset::Handle<SurfaceMaterial>);
 use bevy_transform::components::GlobalTransform;
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 use std::collections::{BTreeSet, HashMap};
-use tileink::scene3d::{View, pbr::Light};
+use tileink::scene3d::View;
 
 /// Small reflected camera component for portable scenes. A native Camera3d
 /// supplied by the game takes priority over this authoring lens.
@@ -110,9 +109,6 @@ pub(crate) struct Scene<'w, 's> {
         ),
         With<Camera3d>,
     >,
-    points: Query<'w, 's, (Entity, &'static PointLight, &'static GlobalTransform)>,
-    spots: Query<'w, 's, (Entity, &'static SpotLight, &'static GlobalTransform)>,
-    suns: Query<'w, 's, (Entity, &'static DirectionalLight, &'static GlobalTransform)>,
 }
 impl Scene<'_, '_> {
     fn visible(&self, mut e: Entity) -> bool {
@@ -169,7 +165,6 @@ impl Scene<'_, '_> {
                         vertical_fov: p.fov,
                         near: p.near,
                         far: p.far,
-                        ..Default::default()
                     },
                 ))
             })
@@ -187,64 +182,9 @@ impl Scene<'_, '_> {
                             vertical_fov: l.fov_degrees.to_radians(),
                             near: l.near,
                             far: l.far,
-                            ..Default::default()
                         }
                     })
             })
-    }
-    fn lights(&self, out: &mut Vec<Light>) {
-        let mut lights = vec![];
-        for (id, l, t) in &self.points {
-            if self.visible(id) && l.range > 0. && l.intensity >= 0. {
-                let c = l.color.to_linear();
-                lights.push((
-                    id,
-                    Light::Point {
-                        position: t.translation(),
-                        range: l.range,
-                        intensity: Vec3::new(c.red, c.green, c.blue)
-                            * (l.intensity / (4. * std::f32::consts::PI)),
-                    },
-                ));
-            }
-        }
-        for (id, l, t) in &self.spots {
-            if self.visible(id)
-                && l.range > 0.
-                && l.intensity >= 0.
-                && l.inner_angle >= 0.
-                && l.outer_angle > l.inner_angle
-                && l.outer_angle < std::f32::consts::FRAC_PI_2
-            {
-                let c = l.color.to_linear();
-                lights.push((
-                    id,
-                    Light::Spot {
-                        position: t.translation(),
-                        axis: *t.forward(),
-                        inner: l.inner_angle,
-                        outer: l.outer_angle,
-                        range: l.range,
-                        intensity: Vec3::new(c.red, c.green, c.blue)
-                            * (l.intensity / (4. * std::f32::consts::PI)),
-                    },
-                ));
-            }
-        }
-        for (id, l, t) in &self.suns {
-            if self.visible(id) && l.illuminance >= 0. {
-                let c = l.color.to_linear();
-                lights.push((
-                    id,
-                    Light::Directional {
-                        toward: -*t.forward(),
-                        irradiance: Vec3::new(c.red, c.green, c.blue) * l.illuminance,
-                    },
-                ));
-            }
-        }
-        lights.sort_by_key(|l| l.0);
-        out.extend(lights.into_iter().map(|l| l.1));
     }
     fn compile(&self, cache: &mut Cache) -> SharedModel {
         let mut model = cache.base.as_deref().cloned().unwrap_or_default();
@@ -309,7 +249,6 @@ impl Scene<'_, '_> {
 }
 pub(crate) fn extract(s: Scene, mut frame: ResMut<RenderFrame>, mut cache: Local<Cache>) {
     frame.native_camera = s.camera();
-    s.lights(&mut frame.lights);
     let base = s.base.get(&s.config.model);
     let keys: BTreeSet<_> = s.objects.iter().map(|(id, m, _)| s.key(id, m)).collect();
     frame.poses.clear();

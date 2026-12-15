@@ -224,14 +224,6 @@ fn keepers_can_light_one_beacon_per_island_and_reboard() -> anyhow::Result<()> {
         tap(&mut play, KeyCode::KeyE);
         assert_eq!(status(&play), (true, 1));
     }
-    assert!(
-        !play
-            .world()
-            .unwrap()
-            .resource::<RenderFrame>()
-            .lights
-            .is_empty()
-    );
     travel(&mut play, KeyCode::KeyS, 510);
     tap(&mut play, KeyCode::KeyE);
     assert_eq!(status(&play), (false, 1));
@@ -263,5 +255,55 @@ fn slats_retain_full_geometry_and_filtered_linear_coverage() -> anyhow::Result<(
         assert!(lod.attributes.iter().all(|a| a.color[3] == 1.));
         assert!(lod.attributes.iter().any(|a| a.color[0] < 0.9));
     }
+    Ok(())
+}
+
+#[test]
+fn mooring_releases_hull_pressure_and_wading_adds_foot_contacts() -> anyhow::Result<()> {
+    use tileink_runtime::bevy_tileink::WindowScene;
+    let studio = Project::open(env!("CARGO_MANIFEST_DIR"))?
+        .load::<Game>()?
+        .activate();
+    let mut play = Playback::default();
+    assert!(play.play(&studio));
+    let count = |p: &Playback| {
+        p.world()
+            .unwrap()
+            .resource::<WindowScene>()
+            .settings
+            .ocean
+            .coast
+            .contacts
+            .iter()
+            .filter(|b| b.radius > 0.)
+            .count()
+    };
+    travel(&mut play, KeyCode::KeyW, 115);
+    assert_eq!(count(&play), 4);
+    tap(&mut play, KeyCode::KeyE);
+    assert_eq!(count(&play), 0);
+    key(&mut play, KeyCode::Space);
+    travel(&mut play, KeyCode::KeyS, 28);
+    let coast = play
+        .world()
+        .unwrap()
+        .resource::<WindowScene>()
+        .settings
+        .ocean
+        .coast;
+    for foot in &coast.contacts[..2] {
+        let dist = coast
+            .banks
+            .iter()
+            .filter(|b| b.radius > 0.)
+            .map(|b| glam::Vec2::from(foot.center).distance(b.center.into()) - b.radius)
+            .fold(f32::INFINITY, f32::min);
+        assert!(dist > 0. && dist < 1.2, "outside the wet shelf: {dist}");
+    }
+    assert_eq!(count(&play), 2);
+    release(&mut play, KeyCode::Space);
+    travel(&mut play, KeyCode::KeyW, 40);
+    tap(&mut play, KeyCode::Space);
+    assert_eq!(count(&play), 0);
     Ok(())
 }

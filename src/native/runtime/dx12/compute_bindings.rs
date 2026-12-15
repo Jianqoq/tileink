@@ -16,21 +16,6 @@ pub(super) unsafe fn write(
     unsafe {
         match binding.kind {
             BindingKind::Sampler => unreachable!("sampler descriptors use their own heap"),
-            BindingKind::Acceleration => device.CreateShaderResourceView(
-                None,
-                Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
-                    ViewDimension: D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
-                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                        RaytracingAccelerationStructure:
-                            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {
-                                Location: resource.GetGPUVirtualAddress(),
-                            },
-                    },
-                    ..Default::default()
-                }),
-                handle,
-            ),
             BindingKind::Texture | BindingKind::TextureTable => device.CreateShaderResourceView(
                 resource,
                 Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -148,7 +133,7 @@ impl RequiredStates {
         }
         for (binding, id) in &pass.bindings {
             let state = match binding.kind {
-                BindingKind::Sampler | BindingKind::Acceleration => continue,
+                BindingKind::Sampler => continue,
                 BindingKind::Uniform => D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
                 BindingKind::Read
                 | BindingKind::Texture

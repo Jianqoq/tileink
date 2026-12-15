@@ -1,3 +1,18 @@
+float3 decode_srgb(float3 c) {
+    float3 nonlinear = pow((c + 0.055f) / 1.055f, float3(2.4f,2.4f,2.4f));
+    return BLEND(c / 12.92f, nonlinear, step(float3(0.04045f,0.04045f,0.04045f), c));
+}
+float unpack_depth(float4 packed_z) {
+    return dot(round(packed_z.rgb*255.0f),float3(1,256,65536)) / 16777215.0f;
+}
+float3 unit_or(float3 v,float3 fallback) {
+    float r=dot(v,v);
+    return r>1e-18f ? v/sqrt(r) : fallback;
+}
+float3 encode_color(float3 c) {
+    c=saturate(c);
+    return BLEND(c*12.92f,1.055f*pow(c,float3(1,1,1)/2.4f)-0.055f,step(float3(1,1,1)*0.0031308f,c));
+}
 // Slots and the float table layout are defined in scene3d/pbr/material.rs.
 int wrap_coord(int i,int n,uint mode) {
     // Interior taps need no signed division. At a seam fold the negative
@@ -171,127 +186,18 @@ float3 perturb(float3 n,Basis frame,float3 tex,float scale) {
     float3 v=(tex*2.0f-1.0f)*float3(scale,scale,1);
     return unit_or(frame.t*v.x+frame.b*v.y+n*v.z,n);
 }
-float4 decode_radiance(float4 q){
-    float t=q.x-q.z;
-    return float4(max(float3(t+q.y,q.x+q.z,t-q.y),float3(0,0,0)),1.0f-saturate(q.w));
-}
 #define MAT(i) READ(params,int2(i,row))
 #define HEADER(i) READ(params,int2(i,0))
 #define MAP(i) mapped(WITH_PAGES pixels,params,v,row,i,false)
 #define COLOR_MAP(i) mapped(WITH_PAGES pixels,params,v,row,i,true)
 #define PRESENT(i) (MAT(16+(i)*4).z>0.0f)
-// The RGB24 depth alone can be several pixels off in the far field. Recover
-// eye depth using the reciprocal residual and form differences in eye-relative
-// coordinates. Inverting quantized clip Z here makes flat surfaces self-occlude.
-/* CAMERA DEPTH */
-struct DepthNeighborhood {
-    float3 step_x,step_y,sight;
-    float2 range_z;
-    float center;
-};
-float4 relative_sample(DepthNeighborhood basis,float2 offset,float4 d){
-    float z=camera_depth(d,basis.range_z);
-    float3 delta=(z-basis.center)*basis.sight+z*(basis.step_x*offset.x+basis.step_y*offset.y);
-    return float4(delta,depth_error(d,z,basis.range_z));
-}
-// Estimate near-field horizon occlusion in world units from this view's
-// current opaque depth. Empty, off-screen and distant samples never block.
-float contact(SAMPLE_IMAGE depth,LightingParams frame,DepthNeighborhood basis,float3 normal,float2 pixel,float radius){
-    float span=min(96.0f,radius/max(length(basis.step_y)*basis.center,1e-7f));
-    if(span<1.0f)return 1.0f;
-    float sum=0.0f;
-    for(int i=0;i<8;i++){
-        float phi=2.0f*PI_F*(float(i)+0.25f)/8.0f;
-        float2 dir=float2(cos(phi),sin(phi));
-        float horizon=0.0f;
-        for(int k=1;k<=3;k++){
-            int2 q=int2(floor(pixel+dir*max(1.0f,span*float(k*k)/9.0f)));
-            if(any(q<0)||any(q>=int2(frame.extent.xy)))continue;
-            float4 z=READ(depth,q);
-            if(z.a==0.0f)continue;
-            float4 tap=relative_sample(basis,float2(q)+0.5f-pixel,z);
-            float dist=length(tap.xyz);
-            float h=(dot(normal,tap.xyz)-tap.w*length(basis.sight)-0.008f*radius)/max(dist,1e-8f);
-            horizon=max(horizon,saturate(h)*(1.0f-saturate(dist/radius)));
-        }
-        sum+=horizon;
-    }
-    return saturate(1.0f-sum/8.0f);
-}
-// Analytic cosine integral over a visible horizon arc in one slice.
-float arc(float h,float n){
-    return 0.25f*(cos(n)-cos(2.0f*h-n)+2.0f*h*sin(n));
-}
-float gtao(SAMPLE_IMAGE depth,LightingParams frame,DepthNeighborhood basis,float3 n,float3 eye,float2 pixel,float radius){
-    int2 p=int2(pixel);
-    float3 pixel_x=basis.step_x*basis.center;
-    float3 pixel_y=basis.step_y*basis.center;
-    float reach=clamp(radius/max(length(pixel_x),1e-7f),1.0f,96.0f);
-    if(radius<length(pixel_x))return 1.0f;
-    float sum=0.0f,full=0.0f;
-    for(int slice=0;slice<6;slice++){
-        float a=float(slice)*0.523598776f;
-        float2 axis=float2(cos(a),sin(a));
-        float3 along=pixel_x*axis.x+pixel_y*axis.y;
-        float3 side=normalize(along-eye*dot(along,eye));
-        float2 projected=float2(dot(n,eye),dot(n,side));
-        float weight=length(projected);
-        if(weight<0.0001f)continue;
-        float angle=atan2(projected.y,max(projected.x,0.00001f));
-        for(int k=0;k<2;k++){
-            float sign_k=k==0?-1.0f:1.0f;
-            float tilt=sign_k*angle;
-            float limit=1.570796327f+tilt;
-            float horizon=cos(limit);
-            for(int i=1;i<=6;i++){
-                float t=float(i)/6.0f;
-                int2 q=p+int2(round(axis*sign_k*(1.0f+t*t*(reach-1.0f))));
-                if(any(q<0)||any(q>=int2(frame.extent.xy)))break;
-                float4 sample_z=READ(depth,q);
-                if(sample_z.a==0.0f)continue;
-                float4 tap=relative_sample(basis,float2(q)+0.5f-pixel,sample_z);
-                float3 d=tap.xyz;
-                // Rounded sample locations can fall outside the slice. A
-                // coplanar neighbor can never lift the actual horizon.
-                if(dot(d,n)<=tap.w*length(basis.sight))continue;
-                float dist=length(d);
-                if(dist<1e-6f||dist>=radius)continue;
-                float fade=1.0f-smoothstep(0.4f*radius,radius,dist);
-                float h=dot(d,eye)/dist-0.025f;
-                horizon=max(horizon,BLEND(cos(limit),h,fade));
-            }
-            sum+=weight*arc(acos(clamp(horizon,-1.0f,1.0f)),tilt);
-            full+=weight*arc(limit,tilt);
-        }
-    }
-    return full>0.0001f?saturate(sum/full):1.0f;
-}
-float4 raster_depth(uint code,float clip_w,float2 range_z) {
-    float a=1.0f;
-    if(range_z.x>0.0f){
-        // Alpha zero means empty. Use the other 255 codes to preserve
-        // sub-texel reciprocal depth for secondary rays and ambient occlusion.
-        float base=float(16777215u-code)/16777215.0f*range_z.x+range_z.y;
-        float error=(1.0f/clip_w-base)*(16777215.0f/range_z.x);
-        a=clamp(128.0f+error*8.0f,1.0f,255.0f)/255.0f;
-    }
-    return float4(float3(code&255,(code>>8)&255,code>>16)/255.0f,a);
-}
 float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,
-               SAMPLE_IMAGE sky,SAMPLE_IMAGE shadows,SAMPLE_IMAGE bg,SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z
-#ifdef RECONSTRUCTION_GUIDES
-               ,out float4 diffuse_guide,out float4 specular_guide
-#endif
+               SAMPLE_IMAGE camera_z,SAMPLE_IMAGE previous_z
                ) {
-#ifdef RECONSTRUCTION_GUIDES
-    diffuse_guide=specular_guide=float4(0,0,0,1);
-    info.y=8.0f;
-#endif
     int row=int(info.x);
     float4 factors=MAT(1);
     uint flags=uint(factors.w);
     bool back=front==(info.z<0.0f);
-    if(HEADER(97).y>0.0f)back=!back;
     if(back&&(flags&1)==0){REJECT;}
     // A matching single-sample prepass already resolved MASK holes. Skip
     // hidden surfaces before sampling any material maps or evaluating lights.
@@ -304,7 +210,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     if(factors.z<0.0f && (flags&4)==0){
         if(info.y==1.0f){
             uint z24=uint(round(saturate(v.position.z)*16777215.0f));
-            return raster_depth(z24,v.clip_w,HEADER(101).xy);
+return float4(float3(z24&255,(z24>>8)&255,z24>>16)/255.0f,1);
         }
         if(info.y==6.0f){
             uint id=uint(info.w);
@@ -312,13 +218,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         }
         if(info.y==7.0f)return v.delta/v.clip_w;
     }
-    // Normals for opaque, fixed materials depend only on normal and
-    // roughness maps. MASK, graph instructions and RR still need base color.
-    float4 base=float4(1,1,1,1);
-#if defined(FIXED_MATERIAL) && !defined(RECONSTRUCTION_GUIDES)
-    if(info.y!=8.0f || factors.z>=0.0f || (flags&4)!=0)
-#endif
-        base=MAT(0)*COLOR_MAP(0)*v.color;
+float4 base=MAT(0)*COLOR_MAP(0)*v.color;
     float alpha=(flags&4)!=0?base.a:1.0f;
     if(base.a<factors.z||alpha<=0.0f){REJECT;}
     // Transparent composites have no unique velocity. Mark them reactive.
@@ -341,23 +241,14 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         }
     }
     if(info.y==1.0f||info.y==5.0f) {
-        return raster_depth(z,v.clip_w,HEADER(101).xy);
+return float4(float3(z&255,(z>>8)&255,z>>16)/255.0f,1);
     }
-    LightingParams frame;
-    frame.inverse_camera=COLUMNS(HEADER(0),HEADER(1),HEADER(2),HEADER(3));
-    frame.shadow=COLUMNS(HEADER(4),HEADER(5),HEADER(6),HEADER(7));
-    frame.eye_exposure=HEADER(12);
-    frame.direction_bias=HEADER(13);
-    frame.intensity=HEADER(14);
-    frame.extent=uint4(HEADER(15));
-    float2 uv=v.position.xy/float2(frame.extent.xy);
+uint4 extent=uint4(HEADER(15));float2 uv=v.position.xy/float2(extent.xy);
     // Perspective interpolation supplies eye depth without inverting
-    // raster Z. The ray basis also includes jitter and planar mirroring.
+    // raster Z. The ray basis includes projection jitter.
     float2 ndc=uv*float2(2,-2)+float2(-1,1);
     float3 sight=HEADER(98).xyz*ndc.x+HEADER(99).xyz*ndc.y+HEADER(100).xyz;
-    float3 world=frame.eye_exposure.xyz+v.clip_w*sight;
-    if(HEADER(97).y>0.0f && world.y<HEADER(95).x){REJECT;}
-    float3 eye=normalize(frame.eye_exposure.xyz-world);
+float3 world=HEADER(12).xyz+v.clip_w*sight;
     float3 geom=unit_or(v.normal,float3(0,0,1));
     Basis basis0=basis(geom,world,v.tangent,PRESENT(2)?uv_for(params,v,row,2):v.uv01.xy,params,row,PRESENT(2)?2:-1);
     float3 n=PRESENT(2)?perturb(geom,basis0,MAP(2).rgb,MAT(3).x):geom;
@@ -368,8 +259,6 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
     float rough=sg?1.0f-(1.0f-factors.y)*mr.a:factors.y*mr.g;
     // Instructions are validated on the host. Register zero means that the
     // corresponding PBR channel retains its original maps and vertex factors.
-    float3 custom_emission=float3(0,0,0);
-    bool replace_emission=false;
 #ifndef FIXED_MATERIAL
     int program_size=int(MAT(12).x);
     if(program_size>0){
@@ -412,18 +301,9 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
         if(pins.x>0)base.rgb=saturate(reg[pins.x]);
         if(pins.y>0&&!sg)metal=saturate(reg[pins.y].x);
         if(pins.z>0)rough=saturate(reg[pins.z].x);
-        if(pins.w>0){
-            replace_emission=true;
-            custom_emission=max(reg[pins.w],float3(0,0,0));
-        }
     }
 #endif
-#ifdef RECONSTRUCTION_GUIDES
-    float4 guide_normal=float4(n*0.5f+0.5f,rough);
-    if((flags&2)!=0)return guide_normal;
-#else
-    if(info.y==8.0f)return float4(n*0.5f+0.5f,rough);
-    uint debug=frame.extent.w;
+uint debug=extent.w;
     if(debug==1)return float4(encode_color(base.rgb)*alpha,alpha);
     if(debug==2)return float4(n*0.5f+0.5f,1);
     if(debug==3)return float4(rough,rough,rough,1);
@@ -451,213 +331,7 @@ float4 surface(PAGES Varying v,bool front,float4 info,float3 scale,SAMPLE_IMAGE 
 #endif
         return float4(0.22f,0.24f,0.28f,1);
     }
-    if((flags&2)!=0 && debug!=6) {
-        if(info.y>=3.0f)return float4(base.rgb*alpha,alpha);
-        if(info.y==2.0f)return float4(log2(1.0f+base.rgb)/16.0f,1);
-        return float4(encode_color(base.rgb)*alpha,alpha);
-    }
-#endif
-    float nv=max(dot(n,eye),1e-4f);
-#ifndef RECONSTRUCTION_GUIDES
-    float3 l=frame.direction_bias.xyz;
-    float nl=saturate(dot(n,l));
-    float ao=1.0f+MAT(3).y*(MAP(3).r-1.0f);
-    float4x4 projection=COLUMNS(HEADER(8),HEADER(9),HEADER(10),HEADER(11));
-    // Occlusion attenuates indirect light only. A fullscreen multiply also
-    // darkens emission and double-counts shadows on direct lighting.
-    float horizon_radius=HEADER(83).y;
-    if(horizon_radius>0.0f || HEADER(16).x>0.0f){
-        DepthNeighborhood neighborhood;
-        neighborhood.step_x=HEADER(98).xyz*(2.0f/float(frame.extent.x));
-        neighborhood.step_y=HEADER(99).xyz*(-2.0f/float(frame.extent.y));
-        neighborhood.sight=sight;
-        neighborhood.range_z=HEADER(101).xy;
-        neighborhood.center=v.clip_w;
-        if(horizon_radius>0.0f)ao*=gtao(camera_z,frame,neighborhood,n,eye,v.position.xy,horizon_radius);
-        else ao*=contact(camera_z,frame,neighborhood,back?-geom:geom,v.position.xy,HEADER(16).x);
-    }
-    bool prepared=HEADER(16).y>0.0f;
-    float env=frame.intensity.w*ao;
-#endif
-    float ior=MAT(3).z;
-    float r=(ior-1.0f)/(ior+1.0f);
-    float3 spec=sg?mr.rgb*MAT(4).rgb:saturate(r*r*MAT(4).rgb*COLOR_MAP(6).rgb);
-    float transmission=MAT(8).z*MAP(15).r;
-    float diffuse_t=MAT(10).a*MAP(18).a;
-    Lobe s;
-    s.f0=BLEND(spec,base.rgb,metal);
-    s.weight=BLEND(MAT(4).a*MAP(5).a,1.0f,metal);
-    s.albedo=base.rgb*(1.0f-metal)*(1.0f-transmission)*(1.0f-diffuse_t);
-    float film_nm=BLEND(MAT(7).z,MAT(7).w,MAP(14).g);
-    s.coating=float3(film_nm>0.0f?MAT(7).x*MAP(13).r:0.0f,MAT(7).y,film_nm);
-#ifdef RECONSTRUCTION_GUIDES
-    diffuse_guide=float4(s.albedo,1);
-    specular_guide=float4(surface_f(s,nv),1);
-    return guide_normal;
-#else
-    float3 coat_n=geom;
-    if(MAT(5).x>0.0f && PRESENT(9))
-        coat_n=perturb(geom,basis(geom,world,v.tangent,uv_for(params,v,row,9),params,row,9),MAP(9).rgb,MAT(5).z);
-    if(back)coat_n=-coat_n;
-    float3 aniso=PRESENT(12)?MAP(12).rgb:float3(1,0.5f,1);
-    float strength=MAT(8).x*aniso.b;
-    float2 dir=aniso.rg*2.0f-1.0f;
-    float angle=MAT(8).y+(dot(dir,dir)>1e-8f?atan2(dir.y,dir.x):0.0f);
-    // The finite environment quadrature must not rotate with unused UVs.
-    // Match indirect_light's world-space frame for isotropic materials.
-    float3 axis=abs(n.y)<0.999f?float3(0,1,0):float3(1,0,0);
-    s.t=normalize(cross(axis,n));
-    if(strength>0.0f) {
-        float3 t=cos(angle)*basis0.t+sin(angle)*basis0.b;
-        s.t=unit_or(t-n*dot(t,n),s.t);
-    }
-    s.b=cross(n,s.t);
-    s.ay=rough*rough;
-    s.ax=BLEND(s.ay,1.0f,strength*strength);
-    float3 delta=unit_or(eye+l,n)-n;
-    s.footprint=max(1e-8f,HEADER(97).x*0.5f*max(length(DX(delta)),length(DY(delta))));
-    float er=sqrt(0.5f*(s.ax+s.ay));
-    float2 directional=ggx_energy(pixels,nv,er);
-    float avg=directional.y;
-    float3 favg=s.weight*(s.f0+(1.0f-s.f0)/21.0f);
-    float3 fms=favg*favg*avg/max(1.0f-favg*(1.0f-avg),1e-6f);
-    s.multiple=fms*(1.0f-directional.x)/max(1.0f-avg,1e-5f);
-    float3 ms=s.multiple*((1.0f-ggx_energy(pixels,nl,er).x)*nl/PI_F);
-    float shadowing=1.0f;
-    bool traced=(info.y==0.0f || info.y==3.0f) && HEADER(97).z>0.0f;
-    int2 pixel=int2(v.position.xy);
-    int2 row_step=int2(0,int(frame.extent.y));
-    uint ray_mask=traced?uint(HEADER(97).z):0u;
-    if((ray_mask&1u)!=0u){
-        int row_count=int((ray_mask>>2)&1u)+int((ray_mask>>1)&1u);
-        shadowing=READ(previous_z,pixel+row_step*row_count).x;
-        if(HEADER(97).w>0.0f)shadowing*=shadowing;
-    }
-    float3 direct=frame.intensity.xyz*shadowing;
-    float3 sum=direct*(ggx(s,n,eye,l,nl,nv)+ms);
-    float3 indirect=float3(0,0,0);
-    if(env>0.0f)indirect=env*sky_light(sky,pixels,s,n,eye,nv,frame.extent.z,er,prepared);
-    float3 bounce=indirect;
-    if((ray_mask&6u)!=0u){
-        // Replace only the fraction of the environment intercepted by
-        // geometry. Residual misses keep the existing IBL.
-        float4 diffuse_ray=float4(0,0,0,0),spec_ray=diffuse_ray;
-        if((ray_mask&2u)!=0u)spec_ray=READ(previous_z,pixel+row_step*int((ray_mask>>2)&1u));
-        if((ray_mask&4u)!=0u)diffuse_ray=READ(previous_z,pixel);
-        if(HEADER(97).w>0.0f){
-            // REBLUR returns YCoCg and normalized distance. Allow distant
-            // lighting to approach the environment as the hit leaves range.
-            if((ray_mask&2u)!=0u)spec_ray=decode_radiance(spec_ray);
-            if((ray_mask&4u)!=0u)diffuse_ray=decode_radiance(diffuse_ray);
-        }else spec_ray.w=spec_ray.w>0.0f?1.0f:0.0f;
-        float3 f=surface_f(s,nv);
-        float3 kd=s.albedo*(1.0f-f);
-        float3 replaced=(kd*diffuse_ray.w+f*spec_ray.w)/max(kd+f,float3(1.e-5f,1.e-5f,1.e-5f));
-        bounce=bounce*(1.0f-saturate(replaced))+ao*(kd*diffuse_ray.rgb+f*spec_ray.rgb);
-    }
-    if(debug==6)return display_color(float4(bounce,1),frame.eye_exposure.w);
-    sum+=bounce;
-    float retro=MAT(5).w*MAP(17).r;
-    if(retro>0.0f){
-        float3 rv=reflect(-eye,n);
-        float3 reverse_light=direct*(ggx(s,n,rv,l,nl,nv)+ms);
-        if(env>0.0f)reverse_light+=env*sky_light(sky,pixels,s,n,rv,nv,frame.extent.z,er,prepared);
-        sum=BLEND(sum,reverse_light,retro);
-    }
-    float3 emitted=MAT(2).rgb*MAT(2).w*COLOR_MAP(4).rgb;
-    if(replace_emission)emitted=custom_emission;
-    float3 energy=(1.0f-surface_f(s,nv))*(1.0f-metal);
-    float thickness=MAT(8).w*MAP(16).g;
-    float3 ray=refract(-eye,n,1.0f/max(ior,1.0f));
-    float path=thickness*length(ray*scale);
-    float3 attenuation=path>0.0f?exp(log(max(MAT(9).rgb,1e-12f))*(path*MAT(9).w)):float3(1,1,1);
-    float scatter=1.0f-exp(-path*MAT(11).w);
-    if(transmission>0.0f){
-        float3 tr=refracted(bg,sky,projection,world,ray,path,env,rough,prepared);
-        float spread=max(ior-1.0f,0.0f)*0.025f*MAT(3).w;
-        if(spread>0.0f){
-            float3 red=refract(-eye,n,1.0f/max(ior-spread,1.0f));
-            float3 blue=refract(-eye,n,1.0f/(ior+spread));
-            tr.r=refracted(bg,sky,projection,world,red,path,env,rough,prepared).r;
-            tr.b=refracted(bg,sky,projection,world,blue,path,env,rough,prepared).b;
-        }
-        sum+=energy*transmission*base.rgb*attenuation*tr*(1.0f-scatter);
-    }
-    float3 backlight=frame.intensity.xyz*(saturate(-dot(n,l))/PI_F)+env*(prepared?panorama(sky,-n,64,int2(256,256)):environment(sky,-n));
-    // Derivatives are only defined outside divergent light attenuation branches.
-    // Evaluate all material maps once and reuse their values across the lights.
-    float3 through=energy*diffuse_t*(1.0f-transmission)*MAT(10).rgb*COLOR_MAP(19).rgb;
-    sum+=through*backlight*attenuation*(1.0f-scatter);
-    sum+=energy*scatter*MAT(11).rgb*attenuation*(backlight+direct*nl/PI_F);
-    float3 sheen=MAT(6).rgb*COLOR_MAP(10).rgb;
-    float sr=MAT(6).w*MAP(11).a;
-    if(any(sheen>0.0f)){
-        float nh=saturate(dot(n,unit_or(eye+l,n)));
-        float rim=pow(1.0f-saturate(nv),5.0f)*(1.0f-0.5f*sr);
-        sum=sum*(1.0f-rim*max(max(sheen.x,sheen.y),sheen.z))+sheen*(direct*cloth(sr,nh,nv,nl)+env*rim*filtered_sky(sky,reflect(-eye,n),prepared?sr:-1.0f));
-    }
-    sum+=emitted;
-    float coat=MAT(5).x*MAP(7).r;
-    float cr=max(0.045f,MAT(5).y*MAP(8).g);
-    if(coat>0.0f){
-        float cnv=max(dot(coat_n,eye),1e-4f),cnl=saturate(dot(coat_n,l));
-        float3 f0=float3(0.04f,0.04f,0.04f),black=float3(0,0,0);
-        float a2=cr*cr*cr*cr;
-        float3 layer=cnl>0.0f?direct*direct_light(black,f0,coat_n,eye,l,cnv,cnl,a2):black;
-        if(env>0.0f){
-            if(prepared){
-                float2 ab=split_brdf(sky,cnv,cr);
-                layer+=env*filtered_sky(sky,reflect(-eye,coat_n),cr)*(f0*ab.x+ab.y);
-            }else layer+=env*indirect_light(sky,black,f0,coat_n,eye,cnv,a2,frame.extent.z);
-        }
-        sum=sum*(1.0f-coat*fresnel(f0,cnv))+coat*layer;
-    }
-    // Additional punctual sources share the primary BRDF, including the
-    // backward diffuse, retroreflective, sheen and clearcoat responses.
-    uint occluded=0u;
-    if((ray_mask&1u)!=0u && HEADER(16).z>0.0f){
-        float2 mask_bytes=READ(shadows,pixel).yz;
-        occluded=uint(mask_bytes.x)|(uint(mask_bytes.y)<<8u);
-    }
-    for(int index=0;index<int(HEADER(16).z);index++){
-        if((occluded&(1u<<uint(index)))!=0u)continue;
-        int offset=35+3*index;
-        float4 source=HEADER(offset),power=HEADER(offset+1),cone=HEADER(offset+2);
-        float3 incident=source.xyz;
-        float3 intensity=power.rgb;
-        if(source.w>0.0f){
-            float3 delta_light=source.xyz-world;
-            float dist2=dot(delta_light,delta_light);
-            if(dist2>=source.w*source.w || dist2<1e-12f)continue;
-            incident=delta_light/sqrt(dist2);
-            float d=dist2/(source.w*source.w);
-            intensity*=saturate(1.0f-d*d)/max(dist2,1e-6f);
-            if(power.w>=0.0f){
-                float angular=saturate((dot(cone.xyz,-incident)-cone.w)/(power.w-cone.w));
-                intensity*=angular*angular;
-            }
-        }
-        float cosine=saturate(dot(n,incident));
-        float3 extra=ggx(s,n,eye,incident,cosine,nv);
-        if(retro>0.0f)extra=BLEND(extra,ggx(s,n,reflect(-eye,n),incident,cosine,nv),retro);
-        extra+=s.multiple*((1.0f-ggx_energy(pixels,cosine,er).x)*cosine/PI_F);
-        float back_cosine=saturate(-dot(n,incident))/PI_F;
-        extra+=through*back_cosine*attenuation*(1.0f-scatter);
-        extra+=energy*scatter*MAT(11).rgb*attenuation*(back_cosine+cosine/PI_F);
-        if(any(sheen>0.0f)){
-            float rim=pow(1.0f-saturate(nv),5.0f)*(1.0f-0.5f*sr);
-            extra=extra*(1.0f-rim*max(max(sheen.x,sheen.y),sheen.z))+sheen*cloth(sr,saturate(dot(n,unit_or(eye+incident,n))),nv,cosine);
-        }
-        if(coat>0.0f){
-            float cnv=max(dot(coat_n,eye),1e-4f),cnl=saturate(dot(coat_n,incident));
-            float3 f0=float3(0.04f,0.04f,0.04f),black=float3(0,0,0);
-            float3 layer=cnl>0.0f?direct_light(black,f0,coat_n,eye,incident,cnv,cnl,cr*cr*cr*cr):black;
-            extra=extra*(1.0f-coat*fresnel(f0,cnv))+coat*layer;
-        }
-        sum+=intensity*extra;
-    }
-    if(info.y==2.0f)return float4(log2(1.0f+min(sum,65504.0f))/16.0f,1);
-    if(info.y>=3.0f)return float4(min(sum,65504.0f)*alpha,alpha);
-    return display_color(float4(sum,alpha),frame.eye_exposure.w);
-#endif
+// Linear base color is preserved until the final display conversion.
+if(info.y>=3.0f)return float4(base.rgb*alpha,alpha);
+return float4(encode_color(base.rgb)*alpha,alpha);
 }

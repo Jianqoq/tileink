@@ -115,18 +115,6 @@ impl Frame {
                         // every resource's kind, size, slot and write ownership.
                         unsafe {
                             match binding.kind {
-                                BindingKind::Acceleration => {
-                                    let (
-                                        pass::PassEncoder::Compute(e),
-                                        Resource::Acceleration(map),
-                                    ) = (&encoder, resource)
-                                    else {
-                                        return Err(
-                                            "ray queries require a Metal compute encoder".into()
-                                        );
-                                    };
-                                    map.bind(e, slot);
-                                }
                                 BindingKind::Uniform
                                     if matches!(resource, Resource::InlineUniform) =>
                                 {

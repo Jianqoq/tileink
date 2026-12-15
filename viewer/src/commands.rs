@@ -147,11 +147,10 @@ impl Panel {
         } else {
             dialog
                 .add_filter(
-                    "Scenes and lighting",
-                    &["tkscene", "gltf", "glb", "obj", "stl", "hdr", "exr"],
+                    "Scenes and models",
+                    &["tkscene", "gltf", "glb", "obj", "stl"],
                 )
                 .add_filter("Tileink scene", &["tkscene"])
-                .add_filter("Environment", &["hdr", "exr"])
                 .add_filter("glTF 2.0", &["gltf", "glb"])
                 .add_filter("Wavefront", &["obj"])
                 .add_filter("Stereolithography", &["stl"])
@@ -175,13 +174,8 @@ impl Panel {
             .clone();
         let id = self.request.get() + 1;
         self.request.set(id);
-        let sky = path
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case("hdr") || v.eq_ignore_ascii_case("exr"));
         self.status.set(
-            if sky {
-                "Integrating environment…"
-            } else if layer {
+            if layer {
                 "Loading scene layer…"
             } else if prefab {
                 "Loading prefab…"
@@ -196,7 +190,7 @@ impl Panel {
         std::thread::Builder::new()
             .name("scene-import".into())
             .spawn(move || {
-                let message = if prefab || (import && !sky) {
+                let message = if prefab || import {
                     let result = if layer {
                         tileink_runtime::editor::PreparedLayer::read(&path, catalog)
                             .map(Box::new)
@@ -211,10 +205,6 @@ impl Panel {
                             .map(Imported::Model)
                     };
                     Message::Imported(id, result.map_err(|e| format!("{e:#}")))
-                } else if sky {
-                    let result =
-                        tileink_runtime::asset::environment(&path).map_err(|e| format!("{e:#}"));
-                    Message::Environment(id, path, result)
                 } else {
                     Message::Loaded(
                         id,

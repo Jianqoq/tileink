@@ -153,14 +153,8 @@ fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
 fn rejected_frame_leaves_no_pending_visibility_pass() -> Result<(), NativeError> {
     let ctx = context()?;
     let mut renderer = Renderer3D::new(&ctx);
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
     let dst = ctx.create_texture(3, 4)?;
-    assert!(
-        renderer
-            .render_lit(&dst, [8, 8], View::default(), &[], Lighting::new(&env))
-            .is_err()
-    );
+    assert!(renderer.render(&dst, [8, 8], View::default(), &[]).is_err());
     assert_eq!(ctx.adapter.pending_count(), 0);
     ctx.check_validation()
 }
@@ -183,7 +177,8 @@ fn invalid_layout_preserves_scene_entry() -> Result<(), NativeError> {
     let instance = SceneInstance {
         geometry: &chain,
         model: Mat4::IDENTITY,
-        material: Material::new(&texture),
+        albedo: &texture,
+        tint: [1.; 4],
     };
     scene.set(42, instance)?;
     let revision = scene.revision();
@@ -206,8 +201,6 @@ fn invalid_layout_preserves_scene_entry() -> Result<(), NativeError> {
 fn renderer_releases_pbr_attachments_before_its_last_device_owner() -> Result<(), NativeError> {
     let ctx = context()?;
     let mut renderer = Renderer3D::new(&ctx);
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
     let dst = ctx.create_texture(8, 8)?;
     let (atlas, receipt) = pbr::Atlas::upload(&ctx, [])?;
     receipt.wait()?;
@@ -217,7 +210,6 @@ fn renderer_releases_pbr_attachments_before_its_last_device_owner() -> Result<()
         instances: &[],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     }
     .render(
@@ -225,11 +217,11 @@ fn renderer_releases_pbr_attachments_before_its_last_device_owner() -> Result<()
         &dst,
         [8, 8],
         View::default(),
-        Lighting::new(&env),
+        pbr::Scenery::default(),
     )?
     .wait()?;
     ctx.check_validation()?;
-    drop((atlas, dst, env, ctx));
+    drop((atlas, dst, ctx));
     drop(renderer);
     Ok(())
 }
@@ -251,7 +243,6 @@ fn material_warmup_is_nonblocking_shared_and_joins_before_teardown() -> Result<(
     let hdr = pbr::MaterialPipeline { hdr: true, ..key };
     assert!(!hdr.prepare(&ctx)?);
     let spec = graphics::SurfaceKey {
-        guides: false,
         size: [32, 32],
         blend: false,
         hdr: true,

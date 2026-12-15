@@ -1,7 +1,6 @@
 use super::*;
 use crate::native::runtime::compute::{Resource as Input, SamplerFilter};
 pub(super) enum Resource {
-    Acceleration(std::rc::Rc<super::super::ray::Storage>),
     InlineUniform,
     Buffer(Object<dyn MTLBuffer>),
     Texture(Object<dyn MTLTexture>),
@@ -35,7 +34,6 @@ pub(super) fn allocate(
     let mut resources = Vec::with_capacity(batch.resources().len());
     for (index, input) in batch.resources().iter().enumerate() {
         let resource = match input {
-            Input::Acceleration(map) => Resource::Acceleration(std::rc::Rc::clone(&map.native)),
             Input::Scratch(_) => return Err("GPU visibility is unavailable on Metal".into()),
             Input::Buffer(_) if inline[index] => Resource::InlineUniform,
             Input::Buffer(bytes) => Resource::Buffer(memory::upload(device, bytes)?),
@@ -141,13 +139,6 @@ pub(super) fn allocate(
         resources.push(resource);
     }
     drop(upload_encoder);
-    for input in batch.resources() {
-        if let Input::Acceleration(map) = input
-            && !map.built.get()
-        {
-            map.native.record(command)?;
-        }
-    }
     Ok(resources)
 }
 

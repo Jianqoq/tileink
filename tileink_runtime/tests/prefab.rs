@@ -54,7 +54,7 @@ fn merge_preserves_independently_added_components() -> anyhow::Result<()> {
     s.create_prefab(&p)?;
     s.instantiate_prefab(&p)?;
     s.selected = 2;
-    s.add_component(bevy_tileink::PointEmitter::type_path())?;
+    s.add_component(tileink_runtime::editor::Annotation::type_path())?;
     s.selected = 1;
     s.add_component(tileink_runtime::game::Spin::type_path())?;
     s.publish_prefab()?;

@@ -10,6 +10,8 @@ cargo run --release --manifest-path games/headland/Cargo.toml --features editor 
 cargo test --release --manifest-path games/headland/Cargo.toml --lib -- --test-threads=1
 ```
 
+Append `-- --station` to the game or editor command for the night terminal. The original trail remains the default. Walk from the covered waiting area to the open coast. The moving fixtures are animated meshes. The station also exercises character movement and streamed terrain.
+
 The default backend is DX12. Use `--no-default-features --features desktop,vulkan` for Vulkan. For Studio, use `editor,vulkan`.
 
 | Control | Action |

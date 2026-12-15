@@ -70,18 +70,18 @@ impl Pass {
             .map_or(self.shader.entry, |s| &s.entry)
     }
 }
-/// Only the procedural sky can overlap the immediately preceding shadow
+/// Only the procedural sky can overlap the immediately preceding ocean
 /// pass. Neither job consumes the other's output. Older pending users may
 /// still sample the previous sky, so a busy queue falls back to serial.
 #[derive(Default)]
 pub(crate) struct Overlap {
-    pub(crate) after_shadow: bool,
+    pub(crate) after_ocean: bool,
     pub(crate) submitted: std::cell::Cell<bool>,
 }
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 impl Overlap {
     pub(crate) const fn eligible(&self, pending: usize) -> bool {
-        self.after_shadow && pending == 1
+        self.after_ocean && pending == 1
     }
 }
 #[test]
@@ -89,7 +89,7 @@ impl Overlap {
 fn independent_sky_cannot_overtake_a_previous_frame() {
     let mut overlap = Overlap::default();
     assert!(!overlap.eligible(1));
-    overlap.after_shadow = true;
+    overlap.after_ocean = true;
     assert!(!overlap.eligible(0));
     assert!(overlap.eligible(1));
     assert!(!overlap.eligible(2));
@@ -140,14 +140,6 @@ impl ComputeBatch {
             outputs: Vec::new(),
             filter_tile_cache: HashMap::default(),
         }
-    }
-    pub(in crate::native) fn acceleration(&mut self, map: &super::ray::Acceleration) -> ResourceId {
-        let id = ResourceId {
-            owner: self.owner,
-            index: self.resources.len(),
-        };
-        self.resources.push(Resource::Acceleration(map.clone()));
-        id
     }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {
         self.push_buffer(Resource::Buffer(bytes))
@@ -312,11 +304,6 @@ impl ComputeBatch {
                 if matches!(&self.resources[id.index], Resource::TextureTable(_)) {
                     return Err("unexpected native texture table".into());
                 }
-                if (binding.kind == BindingKind::Acceleration)
-                    != matches!(self.resources[id.index], Resource::Acceleration(_))
-                {
-                    return Err("native acceleration structure kind mismatch".into());
-                }
                 if (binding.kind == BindingKind::Sampler)
                     != matches!(self.resources[id.index], Resource::Sampler(_))
                 {
@@ -383,7 +370,7 @@ impl ComputeBatch {
         self.size(id)?;
         if matches!(
             self.resources[id.index],
-            Resource::Sampler(_) | Resource::TextureTable(_) | Resource::Acceleration(_)
+            Resource::Sampler(_) | Resource::TextureTable(_)
         ) {
             return Err("descriptor-only resources have no byte readback".into());
         }

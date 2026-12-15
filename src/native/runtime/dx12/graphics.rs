@@ -22,7 +22,7 @@ pub(crate) struct Surface {
     format: DXGI_FORMAT,
     multisampled: bool,
     size: [u32; 2],
-    colors: Vec<ID3D12Resource>,
+    color: ID3D12Resource,
     _depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
@@ -266,35 +266,20 @@ impl Dx12 {
         let state = cache.get(key, || {
             compile(device, &self.gpu.cache_identity, &self.gpu.messages, key)
         })?;
-        let mut colors = vec![attachment(device, size, false, samples, format)?];
-        for _ in 1..key.colors() {
-            colors.push(attachment(
-                device,
-                size,
-                false,
-                samples,
-                DXGI_FORMAT_R16G16B16A16_FLOAT,
-            )?);
-        }
+        let color = attachment(device, size, false, samples, format)?;
         let depth = attachment(device, size, true, samples, format)?;
-        let rtv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, key.colors())?;
+        let rtv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)?;
         let dsv = heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1)?;
         // SAFETY: The view formats are implicit in the two compatible resources.
         unsafe {
-            let mut slot = rtv.GetCPUDescriptorHandleForHeapStart();
-            let step =
-                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
-            for color in &colors {
-                device.CreateRenderTargetView(color, None, slot);
-                slot.ptr += step;
-            }
+            device.CreateRenderTargetView(&color, None, rtv.GetCPUDescriptorHandleForHeapStart());
             device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
         }
         Ok(Surface {
             format,
             multisampled: samples > 1,
             size,
-            colors,
+            color,
             _depth: depth,
             rtv,
             dsv,
@@ -361,22 +346,8 @@ pub(super) fn record(
         list.SetDescriptorHeaps(&[Some(views.clone())]);
         let rtv = surface.rtv.GetCPUDescriptorHandleForHeapStart();
         let dsv = surface.dsv.GetCPUDescriptorHandleForHeapStart();
-        list.OMSetRenderTargets(
-            surface.colors.len() as u32,
-            Some(&raw const rtv),
-            true,
-            Some(&raw const dsv),
-        );
-        let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
-        for i in 0..surface.colors.len() {
-            list.ClearRenderTargetView(
-                D3D12_CPU_DESCRIPTOR_HANDLE {
-                    ptr: rtv.ptr + i * step,
-                },
-                &[0.; 4],
-                None,
-            );
-        }
+        list.OMSetRenderTargets(1, Some(&raw const rtv), true, Some(&raw const dsv));
+        list.ClearRenderTargetView(rtv, &[0.; 4], None);
         list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
             Width: width as f32,
@@ -423,7 +394,7 @@ pub(super) fn record(
                 let texture = resource.index();
                 transition(
                     texture,
-                    if slot >= 7 || slot == 0 {
+                    if slot >= 4 || slot == 0 {
                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
                             | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                     } else {
@@ -444,7 +415,11 @@ pub(super) fn record(
                         Some(&[D3D12_VERTEX_BUFFER_VIEW {
                             BufferLocation: mesh.vertex.buffer.GetGPUVirtualAddress(),
                             SizeInBytes: mesh.vertex.bytes,
-                            StrideInBytes: if pass.lighting.is_some() { 88 } else { 32 },
+                            StrideInBytes: if pass.surface_inputs.is_some() {
+                                88
+                            } else {
+                                32
+                            },
                         }]),
                     );
                     bound_vertex = Some(vertex);
@@ -484,39 +459,27 @@ pub(super) fn record(
                 linear += draws.len() as u32;
             }
         }
-        for (color, id) in surface.colors.iter().zip(pass.targets()) {
-            let target = id.index();
-            let (source, destination) = if surface.multisampled {
-                (
-                    D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
-                    D3D12_RESOURCE_STATE_RESOLVE_DEST,
-                )
-            } else {
-                (
-                    D3D12_RESOURCE_STATE_COPY_SOURCE,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                )
-            };
-            transition(target, destination);
-            buffer::transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, source);
-            if surface.multisampled {
-                list.ResolveSubresource(gpu.get(target), 0, color, 0, surface.format);
-            } else if !pass.regions.is_empty() {
-                for &[x, y, w, h] in &pass.regions {
-                    super::compute_copy::region(
-                        list,
-                        color,
-                        gpu.get(target),
-                        [x, y, 0],
-                        [x, y, 0],
-                        [w, h, 1],
-                    );
-                }
-            } else {
-                list.CopyResource(gpu.get(target), color);
-            }
-            buffer::transition(list, color, source, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        let color = &surface.color;
+        let target = pass.target.index();
+        let (source, destination) = if surface.multisampled {
+            (
+                D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                D3D12_RESOURCE_STATE_RESOLVE_DEST,
+            )
+        } else {
+            (
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )
+        };
+        transition(target, destination);
+        buffer::transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, source);
+        if surface.multisampled {
+            list.ResolveSubresource(gpu.get(target), 0, color, 0, surface.format);
+        } else {
+            list.CopyResource(gpu.get(target), color);
         }
+        buffer::transition(list, color, source, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
     Ok(Rc::new(Lease {
         _uploads: uploads,

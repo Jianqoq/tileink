@@ -17,10 +17,18 @@ use tileink_runtime::{
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
+    let station = std::env::args_os().any(|s| s == "--station");
     let path = std::env::args_os()
-        .nth(1)
+        .skip(1)
+        .find(|s| s != "--station")
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("scenes/trail.tkscene"));
+        .unwrap_or_else(|| {
+            root.join(if station {
+                "scenes/station.tkscene"
+            } else {
+                "scenes/trail.tkscene"
+            })
+        });
     ensure!(!path.exists(), "refusing to overwrite an edited level");
     std::fs::create_dir_all(root.join("scenes"))?;
     let layer = |name: &str| root.join(format!("assets/{name}.tkscene"));
@@ -55,6 +63,9 @@ fn main() -> Result<()> {
         s.selected = i;
         let at = s.scene.pose(i).translation;
         match s.scene.name(i) {
+            // The terminal occupies the trail's two southern grass strips.
+            // Leave their source data intact for the open-coast level.
+            "Marram" if station && (-24.0..=0.0).contains(&at.z) => s.scene.toggle(i),
             "Ranger" => {
                 hero = Some(i);
                 s.add_component(Ranger::type_path())?;
@@ -106,6 +117,44 @@ fn main() -> Result<()> {
         }
     }
     ensure!(anchors == 240, "incomplete forest");
+    if station {
+        use bevy_transform::components::Transform;
+        // The terminal is surveyed in the same map coordinates as the coast.
+        let first = s.scene.len();
+        s.import(tileink_runtime::editor::Import::read(
+            root.join("assets/Terminal.glb"),
+        )?)?;
+        let mut count = 0;
+        for i in first..s.scene.len() {
+            let pose = Transform::from_matrix(s.model.nodes[s.scene.object(i).source].local);
+            s.scene.set_pose(i, pose);
+            s.selected = i;
+            match s.scene.name(i) {
+                "Sea wall" | "Freight" => {
+                    let (width, depth) = if s.scene.name(i) == "Freight" {
+                        (0.46, 0.7)
+                    } else {
+                        (0.16, 8.08)
+                    };
+                    s.write_component(
+                        Footprint::type_path(),
+                        Some(json!({"width":width,"depth":depth})),
+                    )?;
+                }
+                "Swing lamp" => {
+                    let p = Pendant::at(pose.translation);
+                    s.write_component(
+                        Pendant::type_path(),
+                        Some(json!({"anchor":p.anchor.to_array(),"phase":p.phase})),
+                    )?;
+                    count += 1;
+                }
+                _ => {}
+            }
+        }
+        ensure!(count == 12, "terminal has missing fixtures");
+        s.scene.update();
+    }
     s.selected = hero.ok_or_else(|| anyhow::anyhow!("missing ranger"))?;
     let follow = camera(s.scene.pose(s.selected).translation, 0.);
     s.game_view.camera = Some(follow);
@@ -113,8 +162,7 @@ fn main() -> Result<()> {
     // Protect the follow target even when the farthest island changes.
     cfg.filter = Filter::Fsr;
     cfg.sky = true;
-    cfg.intensity = 6.5;
-    cfg.environment = 1.3;
+    cfg.sky_brightness = 6.5;
     cfg.weather = Weather {
         hour: 8.25,
         day_seconds: 480.,
@@ -126,12 +174,15 @@ fn main() -> Result<()> {
     cfg.ocean.enabled = true;
     cfg.ocean.wind_speed = 4.2;
     cfg.ocean.fetch = 2600.;
-    cfg.effects.gtao = 0.4;
     cfg.effects.volume_range = 180.;
     cfg.effects.bloom = 0.08;
     // Distances above select authored near and far layers. A second
     // per-mesh cut adds work and can decimate the ranger at grazing angles.
     cfg.lod = 0.;
+    if station {
+        cfg.weather.hour = 20.75;
+        cfg.weather.night_light = 0.075;
+    }
     s.game_view.filter = cfg.filter;
     s.game_view.effects = cfg.effects;
     s.save_scene(path)

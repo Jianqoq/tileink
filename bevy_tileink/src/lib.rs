@@ -8,31 +8,23 @@ mod particles;
 pub use particles::ParticleEmitter;
 pub mod native;
 pub use native::{Surface3d, SurfaceMaterial};
-pub use {bevy_asset, bevy_camera, bevy_image, bevy_light, bevy_math, bevy_mesh, bevy_shape};
+pub use {bevy_asset, bevy_camera, bevy_image, bevy_math, bevy_mesh, bevy_shape};
 pub mod gpu;
 pub mod render;
 mod sample;
 pub mod settings;
 pub mod ui;
 use bevy_asset::Handle;
-pub use frame::{Instance, MaterialOverride, ModelSegment, PointEmitter, RenderFrame, SceneObject};
+pub use frame::{Instance, MaterialOverride, ModelSegment, RenderFrame, SceneObject};
 pub use sample::sample;
-pub use settings::{
-    Denoiser, Filter, LightingMode, RayPreset, ReconstructionSupport, Settings, SuperResolution,
-    Weather,
-};
-use std::rc::Rc;
-use tileink::scene3d::pbr;
+pub use settings::{Filter, ReconstructionSupport, Settings, SuperResolution, Weather};
 #[derive(Resource, Default)]
 pub struct WindowScene {
     pub model: Handle<asset::SharedModel>,
     pub settings: Settings,
-    pub lights: Vec<pbr::Light>,
     pub color_set: usize,
     pub variant: Option<usize>,
 }
-/// Optional main-thread environment shared with embedded views.
-pub struct Environment(pub Rc<pbr::EnvironmentMap>);
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::prelude::*;

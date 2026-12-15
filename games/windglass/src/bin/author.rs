@@ -85,13 +85,9 @@ fn main() -> Result<()> {
     s.selected = hero.ok_or_else(|| anyhow::anyhow!("Courier not found"))?;
     let at = s.scene.pose(s.selected).translation;
     s.game_view.camera = Some(camera(at));
-    s.settings.contact = 0.003;
     s.settings.sky = true;
     s.settings.elevation = 0.62;
-    s.settings.environment = 1.5;
-    s.settings.intensity = 5.5;
-    s.settings.sun_radius = 0.014;
-    s.settings.effects.gtao = 0.45;
+    s.settings.sky_brightness = 5.5;
     s.settings.effects.fog = 0.001;
     s.game_view.effects = s.settings.effects;
     s.settings.direction = -0.85;

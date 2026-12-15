@@ -23,7 +23,6 @@ impl Pane {
         &mut self,
         ctx: &NativeContext,
         scene: &Scene3D<'_>,
-        light: Lighting<'_>,
         step: usize,
     ) -> DemoResult<SceneFrame> {
         let size = SIZES[(step / 13) % SIZES.len()];
@@ -42,7 +41,6 @@ impl Pane {
                 &self.target,
                 [0, size[1]],
                 camera,
-                light,
                 settings,
             )?;
             if !paused.submissions.is_empty() || paused.stats.surface_bytes != 0 {
@@ -50,30 +48,17 @@ impl Pane {
             }
             return Ok(paused);
         }
-        let frame = scene.render(
-            &mut self.renderer,
-            &self.target,
-            size,
-            camera,
-            light,
-            settings,
-        )?;
+        let frame = scene.render(&mut self.renderer, &self.target, size, camera, settings)?;
         if Some(frame.stats.surface_bytes) != settings.surface_budget {
             return Err("unexpected quality or storage for this budget".into());
         }
         Ok(frame)
     }
 
-    fn verify(
-        &mut self,
-        ctx: &NativeContext,
-        scene: &Scene3D<'_>,
-        light: Lighting<'_>,
-        step: usize,
-    ) -> DemoResult {
-        self.submit(ctx, scene, light, step)?.wait()?;
+    fn verify(&mut self, ctx: &NativeContext, scene: &Scene3D<'_>, step: usize) -> DemoResult {
+        self.submit(ctx, scene, step)?.wait()?;
         let mut fresh = Self::new(ctx, self.size)?;
-        fresh.submit(ctx, scene, light, step)?.wait()?;
+        fresh.submit(ctx, scene, step)?.wait()?;
         let image = self.target.readback()?.readback()?;
         if image.pixels != fresh.target.readback()?.readback()?.pixels
             || image.pixels.iter().all(|&p| p == 0)
@@ -84,20 +69,15 @@ impl Pane {
     }
 }
 
-pub fn run(
-    ctx: &NativeContext,
-    scene: &Scene3D<'_>,
-    light: Lighting<'_>,
-    cycles: usize,
-) -> DemoResult {
+pub fn run(ctx: &NativeContext, scene: &Scene3D<'_>, cycles: usize) -> DemoResult {
     let mut a = Pane::new(ctx, SIZES[0])?;
     let mut b = Pane::new(ctx, SIZES[1])?;
     let mut peak = None;
     let mut snapshots = Vec::new();
     let mut suspended = 0;
     for cycle in 0..cycles {
-        let left = a.submit(ctx, scene, light, cycle)?;
-        let right = b.submit(ctx, scene, light, cycle + 19)?;
+        let left = a.submit(ctx, scene, cycle)?;
+        let right = b.submit(ctx, scene, cycle + 19)?;
         let used = ctx.memory_usage().map(|m| m.used_bytes);
         peak = peak.max(used);
         if (cycle + 1).is_multiple_of(cycles.div_ceil(4)) || cycle + 1 == cycles {
@@ -110,8 +90,8 @@ pub fn run(
             frame.wait()?;
         }
     }
-    a.verify(ctx, scene, light, 1)?;
-    b.verify(ctx, scene, light, 22)?;
+    a.verify(ctx, scene, 1)?;
+    b.verify(ctx, scene, 22)?;
     ctx.check_validation()?;
     println!(
         "{}",

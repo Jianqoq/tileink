@@ -10,17 +10,11 @@
     "pitch": -0.09,
     "distance": 49
   },
-  "lighting": {
+  "settings": {
     "sky": true,
     "direction": 0.58,
     "elevation": 0.32,
-    "intensity": 7.6,
-    "exposure": 1.14,
-    "environment": 1.36,
     "filter": "Fsr",
-    "ray_shadows": true,
-    "contact": 0,
-    "sun_radius": 0.00465,
     "atmosphere": {
       "haze": 1.65,
       "ground": [
@@ -44,13 +38,12 @@
       ]
     },
     "effects": {
-      "gtao": 0.62,
-      "reflections": 0.95,
       "bloom": 0.07,
       "aperture": 0,
       "focus": 45,
       "shutter": 0,
       "fog": 0.0012
-    }
+    },
+    "sky_brightness": 7.6
   }
 }

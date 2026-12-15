@@ -93,8 +93,7 @@ fn main() -> Result<()> {
     // Protect the follow target even when the farthest island changes.
     cfg.filter = Filter::Fsr;
     cfg.sky = true;
-    cfg.intensity = 6.5;
-    cfg.environment = 1.3;
+    cfg.sky_brightness = 6.5;
     cfg.weather = Weather {
         hour: 9.7,
         day_seconds: 720.,
@@ -106,8 +105,6 @@ fn main() -> Result<()> {
     cfg.ocean.enabled = true;
     cfg.ocean.wind_speed = 4.2;
     cfg.ocean.fetch = 2600.;
-    cfg.effects.gtao = 0.4;
-    cfg.effects.reflections = 0.75;
     cfg.effects.bloom = 0.08;
     cfg.lod = 1.;
     s.game_view.filter = cfg.filter;

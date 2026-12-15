@@ -1,6 +1,6 @@
 use super::{Attributes, Mesh, tests::grid};
 use crate::scene3d::{
-    Lighting, LodChain, Mat4, Msaa, Renderer3D, View,
+    LodChain, Mat4, Msaa, Renderer3D, View,
     deform::{Deformer, MorphDelta, Pose},
     pbr,
 };
@@ -14,8 +14,6 @@ fn indexed_deformation_matches_camera_cut_at_intersections()
         shutter: 1.,
         ..Default::default()
     })?;
-    let env = ctx.create_texture(1, 1)?;
-    env.upload_rgba8(vec![255; 4])?.wait()?;
     let size = [96; 2];
     let dst = ctx.create_texture(size[0], size[1])?;
     let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
@@ -74,7 +72,6 @@ fn indexed_deformation_matches_camera_cut_at_intersections()
         instances: &instances,
         msaa: Msaa::Off,
         max_error_pixels: 100.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
     let stats = scene
@@ -83,7 +80,7 @@ fn indexed_deformation_matches_camera_cut_at_intersections()
             &dst,
             size,
             View::default(),
-            Lighting::new(&env),
+            pbr::Scenery::default(),
         )?
         .wait()?;
     assert!(stats.virtual_pages > 0);

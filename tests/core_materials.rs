@@ -14,7 +14,6 @@ struct Rig {
     ctx: NativeContext,
     renderer: Renderer3D,
     target: NativeTexture,
-    sky: NativeTexture,
     atlas: pbr::Atlas,
 }
 
@@ -41,7 +40,7 @@ fn spatial_supersampling_preserves_fractional_alpha_and_releases_the_large_surfa
         (Supersampling::Off, 255),
     ] {
         r.renderer.set_supersampling(mode);
-        let actual = rgba(&r.render(&materials, &draws, 0.)?, 32);
+        let actual = rgba(&r.render(&materials, &draws)?, 32);
         assert!(
             actual.iter().all(|x| x.abs_diff(expected) <= 1),
             "{mode:?}: {actual:?}"
@@ -54,70 +53,12 @@ fn spatial_supersampling_preserves_fractional_alpha_and_releases_the_large_surfa
 }
 
 #[test]
-fn moving_sun_updates_the_background_and_diffuse_ibl_without_stale_views() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let mut render = |light: Vec3, background: bool| -> Result<Vec<u32>> {
-        let materials = [Material {
-            metallic: 0.,
-            ..Default::default()
-        }];
-        let instances = [pbr::Instance {
-            motion_id: 1,
-            geometry: &chain,
-            model: Mat4::from_scale(Vec3::splat(0.4)),
-            material: 0,
-        }];
-        let scene = pbr::Scene {
-            atlas: &r.atlas,
-            materials: &materials,
-            instances: &instances,
-            msaa: Msaa::Off,
-            max_error_pixels: 0.,
-            contact_radius: 0.,
-            max_transparent_layers: 1,
-        };
-        let primary = Lighting::new(&r.sky);
-        let sky = pbr::Illumination {
-            atmosphere: Some(pbr::Atmosphere::default()),
-            background,
-            ..primary.into()
-        };
-        scene
-            .render(
-                &mut r.renderer,
-                &r.target,
-                [SIZE; 2],
-                View {
-                    light,
-                    ..Default::default()
-                },
-                sky,
-            )?
-            .wait()?;
-        Ok(r.target.readback()?.readback()?.pixels)
-    };
-    let sun = Vec3::new(-0.2, 0.2, -1.);
-    let a = render(sun, true)?;
-    let b = render(Vec3::new(0.2, 0.95, -1.), true)?;
-    assert_eq!(a[0] >> 24, 255);
-    assert_ne!(a[0], b[0]);
-    // Both lights are behind the receiver. This change must come from IBL.
-    assert_ne!(a[a.len() / 2], b[b.len() / 2]);
-    assert_eq!(render(sun, true)?, a);
-    assert_eq!(render(sun, false)?[0], 0);
-    r.ctx.check_validation()?;
-    Ok(())
-}
-#[test]
 fn cloud_background_tracks_the_view_and_releases_its_extra_attachment() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
     let chain = LodChain::new(&mesh);
     let mut render = |coverage, yaw, overlap| {
         r.renderer.set_async_sky(overlap);
-        let primary = Lighting::new(&r.sky);
         r.renderer.set_clouds(pbr::CloudLayer {
             coverage,
             ..Default::default()
@@ -134,7 +75,6 @@ fn cloud_background_tracks_the_view_and_releases_its_extra_attachment() -> Resul
             }],
             msaa: Msaa::Off,
             max_error_pixels: 0.,
-            contact_radius: 0.,
             max_transparent_layers: 1,
         };
         let frame = scene.render(
@@ -143,13 +83,12 @@ fn cloud_background_tracks_the_view_and_releases_its_extra_attachment() -> Resul
             [SIZE; 2],
             View {
                 camera: Mat4::from_rotation_y(yaw) * view.camera,
-                light: Vec3::new(coverage, 0.65, 0.3),
                 ..view
             },
-            pbr::Illumination {
+            pbr::Scenery {
                 atmosphere: Some(pbr::Atmosphere::default()),
-                background: true,
-                ..primary.into()
+                sky_direction: Vec3::new(coverage, 0.65, 0.3),
+                ..Default::default()
             },
         )?;
         let bytes = frame.stats.surface_bytes;
@@ -172,139 +111,6 @@ fn cloud_background_tracks_the_view_and_releases_its_extra_attachment() -> Resul
     Ok(())
 }
 #[test]
-fn planar_water_reflects_above_water_geometry_only_and_turns_off_cleanly() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let geometry = LodChain::new(&mesh);
-    let material = Material {
-        workflow: Workflow::Unlit,
-        color: [1., 0., 0., 1.],
-        ..Default::default()
-    };
-    let mut render = |height, enabled| -> Result<Vec<u32>> {
-        r.renderer.set_planar_reflections(enabled);
-        let scene = pbr::Scene {
-            atlas: &r.atlas,
-            materials: std::slice::from_ref(&material),
-            instances: &[pbr::Instance {
-                motion_id: 1,
-                geometry: &geometry,
-                model: Mat4::from_translation(Vec3::new(0., height, -5.))
-                    * Mat4::from_scale(Vec3::splat(0.48)),
-                material: 0,
-            }],
-            msaa: Msaa::Off,
-            max_error_pixels: 0.,
-            contact_radius: 0.,
-            max_transparent_layers: 1,
-        };
-        let rig = pbr::Illumination {
-            ocean: pbr::Ocean {
-                enabled: true,
-                wind_speed: 0.,
-                ..Default::default()
-            },
-            ..Lighting::new(&r.sky).into()
-        };
-        let view = View {
-            camera: Mat4::from_translation(Vec3::NEG_Y),
-            ..Default::default()
-        };
-        scene
-            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
-            .wait()?;
-        Ok(r.target.readback()?.readback()?.pixels)
-    };
-    let off = render(1., false)?;
-    let on = render(1., true)?;
-    let mid = (SIZE * SIZE / 2) as usize;
-    assert_eq!(off[..mid], on[..mid]);
-    let reflected = (SIZE * 55 + SIZE / 2) as usize;
-    assert!(on[reflected].to_le_bytes()[0] > off[reflected].to_le_bytes()[0]);
-    assert_eq!(off, render(1., false)?);
-    assert_eq!(render(-0.7, false)?, render(-0.7, true)?);
-    r.ctx.check_validation()?;
-    Ok(())
-}
-// No camera-visible mesh writes depth here. A secondary-only red panel
-// must still reflect on the water and block sunlight on the opposite side.
-#[test]
-fn ocean_receives_independent_ray_shadows_and_reflections_on_sky_pixels() -> Result<()> {
-    use pbr::trace;
-    let mut r = Rig::new()?;
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &[],
-        instances: &[],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 1,
-    };
-    let mesh = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
-    let mat = Material {
-        emissive: [1., 0., 0.],
-        emissive_strength: 8.,
-        ..Default::default()
-    };
-    let m =
-        Mat4::from_translation(Vec3::new(0., 1., -5.)) * Mat4::from_scale(Vec3::new(3., 0.9, 1.));
-    let world = trace::Scene::new(vec![trace::Instance::new(&mesh, m, &mat).unwrap()]);
-    let mut render = |shadows, reflections| -> Result<Vec<u32>> {
-        r.renderer.set_ray_effects(
-            &world,
-            trace::RayEffects {
-                shadows,
-                reflections,
-                ..Default::default()
-            },
-        )?;
-        let view = View {
-            light: Vec3::new(0., 1., -2.).normalize(),
-            camera: Mat4::from_translation(Vec3::NEG_Y),
-            ..Default::default()
-        };
-        let mut light = Lighting::new(&r.sky);
-        light.environment_scale = 0.;
-        let rig = pbr::Illumination {
-            ocean: pbr::Ocean {
-                enabled: true,
-                wind_speed: 0.,
-                ..Default::default()
-            },
-            ..light.into()
-        };
-        scene
-            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
-            .wait()?;
-        Ok(r.target.readback()?.readback()?.pixels)
-    };
-    let plain = render(false, false)?;
-    let spec = render(false, true)?;
-    let shade = render(true, false)?;
-    let lower = (SIZE * SIZE / 2) as usize;
-    assert_eq!(spec[..lower], plain[..lower]);
-    assert!(
-        spec[lower..]
-            .iter()
-            .zip(&plain[lower..])
-            .filter(|(a, b)| (**a & 255) > (**b & 255) + 10)
-            .count()
-            > 10
-    );
-    assert!(
-        shade[lower..]
-            .iter()
-            .zip(&plain[lower..])
-            .filter(|(a, b)| ((**a >> 8) & 255) + 3 < ((**b >> 8) & 255))
-            .count()
-            > 10
-    );
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
 fn wake_foam_tracks_stern_speed_and_rejects_invalid_sources() -> Result<()> {
     let mut r = Rig::new()?;
     let scene = pbr::Scene {
@@ -313,7 +119,6 @@ fn wake_foam_tracks_stern_speed_and_rejects_invalid_sources() -> Result<()> {
         instances: &[],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
     let mut render = |speed| -> Result<Vec<u32>> {
@@ -336,9 +141,9 @@ fn wake_foam_tracks_stern_speed_and_rejects_invalid_sources() -> Result<()> {
                 &r.target,
                 [SIZE; 2],
                 view,
-                pbr::Illumination {
+                pbr::Scenery {
                     ocean,
-                    ..Lighting::new(&r.sky).into()
+                    ..pbr::Scenery::default()
                 },
             )?
             .wait()?;
@@ -363,25 +168,18 @@ fn submerged_camera_attenuates_air_and_sees_the_surface() -> Result<()> {
         instances: &[],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
-    // Use constant radiance so sky elevation and the solar disc cannot
-    // mask a regression in the water's optical depth.
-    let (sky, upload) = pbr::EnvironmentMap::integrate([1, 1], &[[1.; 3]])?.upload(&r.ctx)?;
-    upload.wait()?;
     let mut render = |depth: f32| -> Result<Vec<u32>> {
-        let rig = pbr::Illumination {
-            environment: Some(&sky),
+        let rig = pbr::Scenery {
             ocean: pbr::Ocean {
                 enabled: true,
                 wind_speed: 0.,
                 ..Default::default()
             },
-            ..Lighting::new(&r.sky).into()
+            ..pbr::Scenery::default()
         };
         let view = View {
-            light: Vec3::new(1., 1., 0.).normalize(),
             camera: Mat4::from_rotation_x(-1.2) * Mat4::from_translation(Vec3::Y * depth),
             ..Default::default()
         };
@@ -409,6 +207,69 @@ fn submerged_camera_attenuates_air_and_sees_the_surface() -> Result<()> {
     Ok(())
 }
 
+// The camera ray at row 44 misses the submerged panel. Snell refraction
+// bends it from the surface at z = -4.69 m to the panel at z = -6.1 m.
+// At row 53 the straight ray hits the panel, but the bent ray passes below.
+#[test]
+fn ocean_screen_refraction_can_leave_the_direct_projection_of_a_submerged_panel() -> Result<()> {
+    let mut r = Rig::new()?;
+    let mesh = r.quad()?;
+    let chain = LodChain::new(&mesh);
+    let materials = [Material {
+        workflow: Workflow::Unlit,
+        color: [1., 0., 0., 1.],
+        ..Default::default()
+    }];
+    let draws = [pbr::Instance {
+        motion_id: 1,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::new(0., -1.3, -6.1))
+            * Mat4::from_scale(Vec3::new(1., 0.48, 1.)),
+        material: 0,
+    }];
+    let mut render = |visible: bool| -> Result<Vec<u32>> {
+        let scene = pbr::Scene {
+            atlas: &r.atlas,
+            materials: &materials,
+            instances: if visible { &draws } else { &[] },
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let view = View {
+            camera: Mat4::from_translation(Vec3::NEG_Y),
+            ..Default::default()
+        };
+        let light = pbr::Scenery {
+            ocean: pbr::Ocean {
+                enabled: true,
+                wind_speed: 0.,
+                absorption: [0.1; 3],
+                ..Default::default()
+            },
+            ..pbr::Scenery::default()
+        };
+        scene
+            .render(&mut r.renderer, &r.target, [SIZE; 2], view, light)?
+            .wait()?;
+        Ok(r.target.readback()?.readback()?.pixels)
+    };
+    let bare = render(false)?;
+    let panel = render(true)?;
+    let idx = |y: usize| y * SIZE as usize + 32;
+    assert!(
+        (panel[idx(44)] & 255) > (bare[idx(44)] & 255) + 40,
+        "missing refracted red panel"
+    );
+    assert_eq!(
+        panel[idx(53)],
+        bare[idx(53)],
+        "unrefracted silhouette leaked into the water"
+    );
+    r.ctx.check_validation()?;
+    Ok(())
+}
+
 // Water occludes the plate by more than the optical search distance.
 // Its presence must not change the temporal history of open sea.
 #[test]
@@ -432,20 +293,18 @@ fn moving_water_ignores_the_silhouette_of_hidden_geometry() -> Result<()> {
             instances: if covered { &items } else { &[] },
             msaa: Msaa::Off,
             max_error_pixels: 0.,
-            contact_radius: 0.,
             max_transparent_layers: 1,
         };
-        let rig = pbr::Illumination {
+        let rig = pbr::Scenery {
             ocean: pbr::Ocean {
                 enabled: true,
                 ..Default::default()
             },
-            ..Lighting::new(&r.sky).into()
+            ..pbr::Scenery::default()
         };
         for i in 0..9 {
             let view = View {
                 far: 500.,
-                light: Vec3::new(1., 1., 0.).normalize(),
                 camera: Mat4::from_translation(Vec3::new(i as f32 * 0.02, -3., 0.)),
                 ..Default::default()
             };
@@ -477,19 +336,18 @@ fn spectral_water_animates_below_the_horizon_and_seeks_back_exactly() -> Result<
         instances: &[],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
     let mut render = |time, wind_speed| -> Result<Vec<u32>> {
-        let primary = Lighting::new(&r.sky);
-        let rig = pbr::Illumination {
+        let primary = pbr::Scenery::default();
+        let rig = pbr::Scenery {
             ocean: pbr::Ocean {
                 enabled: true,
                 time,
                 wind_speed,
                 ..Default::default()
             },
-            ..primary.into()
+            ..primary
         };
         let view = View {
             camera: Mat4::from_translation(Vec3::NEG_Y * 3.),
@@ -504,6 +362,7 @@ fn spectral_water_animates_below_the_horizon_and_seeks_back_exactly() -> Result<
     let a = render(0., 9.)?;
     let b = render(1., 9.)?;
     assert_eq!(a[..mid], b[..mid]);
+    assert_eq!(a[0], 0, "water cannot force an opaque background");
     assert!(
         a[mid..]
             .iter()
@@ -521,8 +380,6 @@ fn spectral_water_animates_below_the_horizon_and_seeks_back_exactly() -> Result<
 impl Rig {
     fn new() -> Result<Self> {
         let ctx = graphics::context()?;
-        let sky = ctx.create_texture(1, 1)?;
-        sky.upload_rgba8(vec![255; 4])?.wait()?;
         let checker = (0..128 * 128)
             .flat_map(|i| {
                 let c = if ((i / 128) + (i % 128)) % 2 == 0 {
@@ -538,7 +395,6 @@ impl Rig {
         Ok(Self {
             renderer: Renderer3D::new(&ctx),
             target: ctx.create_texture(SIZE, SIZE)?,
-            sky,
             atlas,
             ctx,
         })
@@ -563,7 +419,6 @@ impl Rig {
         &mut self,
         materials: &[Material],
         instances: &[pbr::Instance<'_>],
-        radius: f32,
     ) -> Result<Vec<u32>> {
         let scene = pbr::Scene {
             atlas: &self.atlas,
@@ -571,20 +426,15 @@ impl Rig {
             instances,
             msaa: tileink::scene3d::Msaa::Off,
             max_error_pixels: 0.,
-            contact_radius: radius,
             max_transparent_layers: 8,
         };
-        let mut light = Lighting::new(&self.sky);
-        light.samples = 64;
-        light.irradiance = Vec3::ZERO;
-        light.exposure = 0.5;
         for sub in scene
             .render(
                 &mut self.renderer,
                 &self.target,
                 [SIZE; 2],
                 View::default(),
-                light,
+                pbr::Scenery::default(),
             )?
             .submissions
         {
@@ -615,9 +465,9 @@ fn crossing_alpha_faces_reverse_order_per_pixel_and_ignore_submission_order() ->
     };
     let materials = [alpha([1., 0., 0., 0.5]), alpha([0., 0., 1., 0.5])];
     let mut instances = [face(0, 0.55), face(1, -0.55)];
-    let first = r.render(&materials, &instances, 0.)?;
+    let first = r.render(&materials, &instances)?;
     instances.reverse();
-    let second = r.render(&materials, &instances, 0.)?;
+    let second = r.render(&materials, &instances)?;
     for x in [25, 39] {
         let pixel = rgba(&first, x);
         assert_eq!(pixel, rgba(&second, x));
@@ -628,39 +478,6 @@ fn crossing_alpha_faces_reverse_order_per_pixel_and_ignore_submission_order() ->
         assert!(pixel[0].max(pixel[2]).abs_diff(160) <= 1, "{pixel:?}");
         assert!(pixel[0].min(pixel[2]).abs_diff(117) <= 1, "{pixel:?}");
     }
-    Ok(())
-}
-#[test]
-fn moving_blocker_updates_nearby_contact_and_leaves_flat_surface_unchanged() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let materials = [Material {
-        metallic: 0.,
-        roughness: 1.,
-        ..Default::default()
-    }];
-    let mut instances = [
-        Mat4::IDENTITY,
-        Mat4::from_translation(Vec3::new(0.44, 0., 0.16)) * Mat4::from_scale(Vec3::splat(0.36)),
-    ]
-    .map(|model| pbr::Instance {
-        motion_id: u64::from(model != Mat4::IDENTITY),
-        geometry: &chain,
-        model,
-        material: 0,
-    });
-    let flat = r.render(&materials, &instances, 0.)?;
-    let near = r.render(&materials, &instances, 0.8)?;
-    instances[1].model = Mat4::from_translation(Vec3::X * 10.);
-    let moved = r.render(&materials, &instances, 0.8)?;
-    assert_eq!(rgba(&moved, 32), rgba(&flat, 32));
-    assert!(
-        rgba(&near, 32)[0] < rgba(&flat, 32)[0],
-        "{:?} {:?}",
-        rgba(&near, 32),
-        rgba(&flat, 32)
-    );
     Ok(())
 }
 #[test]
@@ -735,7 +552,7 @@ fn material_sampling_uses_the_authored_base_and_tail_on_mixed_pages() -> Result<
                 scale: [scale; 2],
                 rotation: 0.3,
             });
-            let rendered = r.render(&[material], &objects, 0.)?;
+            let rendered = r.render(&[material], &objects)?;
             assert_eq!(
                 rgba(&rendered, 32),
                 expected,
@@ -790,7 +607,7 @@ fn mip_footprints_repeat_across_negative_uvs_and_odd_sized_tails() -> Result<()>
                 scale: [5.2, 2.7],
                 rotation: 0.149,
             });
-            r.render(&[m], &objects, 0.)
+            r.render(&[m], &objects)
         };
         let negative = draw([-8.375, -6.25])?;
         let positive = draw([1.625, 1.75])?;
@@ -809,8 +626,7 @@ fn mip_footprints_repeat_across_negative_uvs_and_odd_sized_tails() -> Result<()>
 }
 
 #[test]
-fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_energy() -> Result<()>
-{
+fn filtered_checker_preserves_linear_average_and_white_stays_white() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
     let chain = LodChain::new(&mesh);
@@ -834,7 +650,7 @@ fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_ene
         scale: [8., 1.],
         rotation: 0.5,
     });
-    let filtered = r.render(&[m], &objects, 0.)?;
+    let filtered = r.render(&[m], &objects)?;
     for x in 19..45 {
         assert!(
             rgba(&filtered, x)[0].abs_diff(188) <= 1,
@@ -847,13 +663,8 @@ fn filtered_checker_preserves_linear_average_and_rough_white_metal_preserves_ene
             roughness,
             ..Default::default()
         };
-        let image = r.render(&[metal], &objects, 0.)?;
-        // White furnace at half exposure passed through the display fit.
-        assert!(
-            rgba(&image, 32)[0].abs_diff(206) <= 4,
-            "{roughness} {:?}",
-            rgba(&image, 32)
-        );
+        let image = r.render(&[metal], &objects)?;
+        assert_eq!(rgba(&image, 32), [255; 4]);
     }
     Ok(())
 }
@@ -864,7 +675,7 @@ fn hdr_depth_rejection_keeps_alpha_holes_and_is_order_independent() -> Result<()
     let mesh = r.quad()?;
     let chain = LodChain::new(&mesh);
     r.renderer.set_effects(pbr::Effects {
-        reflections: 0.5,
+        fog: 0.001,
         bloom: 0.05,
         ..Default::default()
     })?;
@@ -880,8 +691,8 @@ fn hdr_depth_rejection_keeps_alpha_holes_and_is_order_independent() -> Result<()
         ..Default::default()
     };
     let mut materials = [mat([0., 1., 0., 1.]), mat([1., 0., 0., 1.])];
-    let front = r.render(&materials, &[draw(0, 0.)], 0.)?;
-    let back = r.render(&materials, &[draw(1, -0.5)], 0.)?;
+    let front = r.render(&materials, &[draw(0, 0.)])?;
+    let back = r.render(&materials, &[draw(1, -0.5)])?;
     assert_ne!(front, back);
     for reversed in [true, false] {
         let mut instances = [draw(1, -0.5), draw(0, 0.)];
@@ -889,10 +700,10 @@ fn hdr_depth_rejection_keeps_alpha_holes_and_is_order_independent() -> Result<()
             instances.reverse();
         }
         materials[0].color[3] = 1.;
-        assert_eq!(front, r.render(&materials, &instances, 0.)?);
+        assert_eq!(front, r.render(&materials, &instances)?);
         materials[0].color[3] = 0.;
         materials[0].cutoff = Some(0.5);
-        assert_eq!(back, r.render(&materials, &instances, 0.)?);
+        assert_eq!(back, r.render(&materials, &instances)?);
     }
     Ok(())
 }
@@ -907,37 +718,34 @@ fn height_fog_connects_sky_to_water_and_tracks_incident_light() -> Result<()> {
         instances: &[],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 1,
     };
-    let mut draw = |fog, energy, height, ocean, background, fog_quality| -> Result<Vec<u32>> {
-        r.renderer.set_effects(pbr::Effects {
-            fog,
-            fog_quality,
-            ..Default::default()
-        })?;
-        let mut primary = Lighting::new(&r.sky);
-        primary.irradiance = Vec3::splat(energy);
-        let rig = pbr::Illumination {
-            atmosphere: Some(pbr::Atmosphere::default()),
-            background,
-            ocean: pbr::Ocean {
-                enabled: ocean,
-                wind_speed: 0.,
+    let mut draw =
+        |fog, energy, height, ocean, background: bool, fog_quality| -> Result<Vec<u32>> {
+            r.renderer.set_effects(pbr::Effects {
+                fog,
+                fog_quality,
                 ..Default::default()
-            },
-            ..primary.into()
+            })?;
+            let rig = pbr::Scenery {
+                sky_color: Vec3::splat(energy),
+                sky_direction: Vec3::new(1., 1., 0.),
+                atmosphere: background.then(pbr::Atmosphere::default),
+                ocean: pbr::Ocean {
+                    enabled: ocean,
+                    wind_speed: 0.,
+                    ..Default::default()
+                },
+            };
+            let view = View {
+                camera: Mat4::from_translation(Vec3::NEG_Y * height),
+                ..Default::default()
+            };
+            scene
+                .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
+                .wait()?;
+            Ok(r.target.readback()?.readback()?.pixels)
         };
-        let view = View {
-            camera: Mat4::from_translation(Vec3::NEG_Y * height),
-            light: Vec3::new(1., 1., 0.).normalize(),
-            ..Default::default()
-        };
-        scene
-            .render(&mut r.renderer, &r.target, [SIZE; 2], view, rig)?
-            .wait()?;
-        Ok(r.target.readback()?.readback()?.pixels)
-    };
     let sample = |image: &[u32], y: usize| {
         let [r, g, b, _] = image[y * SIZE as usize + 32].to_le_bytes();
         [r, g, b]
@@ -951,7 +759,7 @@ fn height_fog_connects_sky_to_water_and_tracks_incident_light() -> Result<()> {
     let clear = draw(0., 3., 2., true, true, pbr::FogQuality::High)?;
     let mist = draw(0.12, 3., 2., true, true, pbr::FogQuality::High)?;
     assert_ne!(sample(&clear, 29), sample(&mist, 29), "sky bypassed fog");
-    // Without shadow occluders the analytic result does not depend on the
+    // The analytic fog result does not depend on the volume grid
     // sample count. Changing quality cannot change visibility or horizon alpha.
     for quality in pbr::FogQuality::ALL {
         assert_eq!(mist, draw(0.12, 3., 2., true, true, quality)?);
@@ -995,9 +803,7 @@ fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
     };
     let mut materials = [
         Material {
-            emissive: [1., 0., 0.],
-            emissive_strength: 12.,
-            color: [0., 0., 0., 1.],
+            color: [1., 0., 0., 1.],
             ..Material::default()
         },
         Material {
@@ -1007,7 +813,7 @@ fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
         },
     ];
     let scene = || [patch(0.), backdrop()];
-    let original = r.render(&materials, &scene(), 0.)?;
+    let original = r.render(&materials, &scene())?;
     let off = pbr::Effects::default();
     assert!(
         r.renderer
@@ -1018,45 +824,30 @@ fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
             .is_err()
     );
     for effect in [
-        pbr::Effects { bloom: 0.65, ..off },
         pbr::Effects {
             aperture: 15.,
             focus: 1.,
             ..off
         },
         pbr::Effects { fog: 0.5, ..off },
-        pbr::Effects { gtao: 1., ..off },
     ] {
         r.renderer.set_effects(effect)?;
-        let after = r.render(&materials, &scene(), 0.)?;
+        let after = r.render(&materials, &scene())?;
         assert_ne!(after, original, "{effect:?}");
-        if effect.bloom > 0. {
-            assert!(rgba(&after, 42)[0] > rgba(&original, 42)[0]);
-        }
-        if effect.gtao > 0. {
-            assert!(
-                after
-                    .iter()
-                    .zip(&original)
-                    .any(|(a, b)| a.to_le_bytes()[1] < b.to_le_bytes()[1])
-            );
-        }
         assert!(after.iter().all(|p| p.to_le_bytes()[3] == 255));
     }
     r.renderer
         .set_effects(pbr::Effects { shutter: 1., ..off })?;
-    let start = r.render(&materials, &scene(), 0.)?;
-    assert_eq!(r.render(&materials, &scene(), 0.)?, start);
-    let moved = r.render(&materials, &[patch(0.32), backdrop()], 0.)?;
+    let start = r.render(&materials, &scene())?;
+    assert_eq!(r.render(&materials, &scene())?, start);
+    let moved = r.render(&materials, &[patch(0.32), backdrop()])?;
     r.renderer.reset_history();
-    let still = r.render(&materials, &[patch(0.32), backdrop()], 0.)?;
+    let still = r.render(&materials, &[patch(0.32), backdrop()])?;
     assert_ne!(moved, still);
     r.renderer.set_effects(off)?;
-    assert_eq!(r.render(&materials, &scene(), 0.)?, original);
+    assert_eq!(r.render(&materials, &scene())?, original);
     r.renderer.set_effects(pbr::Effects {
         shutter: 0.6,
-        reflections: 0.6,
-        gtao: 0.8,
         aperture: 1.5,
         bloom: 0.3,
         fog: 0.1,
@@ -1065,7 +856,7 @@ fn hdr_lens_and_atmosphere_affect_only_enabled_views() -> Result<()> {
     materials[0].blend = true;
     materials[0].color[3] = 0.35;
     for x in [0., 0.2] {
-        let image = r.render(&materials, &[patch(x), backdrop()], 0.)?;
+        let image = r.render(&materials, &[patch(x), backdrop()])?;
         assert!(rgba(&image, 32)[0] > rgba(&image, 32)[1]);
     }
     r.ctx.check_validation()?;
@@ -1122,7 +913,6 @@ fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
                 material: 0,
                 model: Mat4::from_translation(Vec3::Z * z),
             }],
-            0.,
         )
     };
     frame(&fixed, 1.2)?;
@@ -1148,62 +938,6 @@ fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
 }
 
 #[test]
-fn reflections_hit_an_elevated_emitter_but_fade_on_a_rough_surface() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let floor = Mat4::from_translation(Vec3::new(0., -0.55, 0.))
-        * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
-        * Mat4::from_scale(Vec3::splat(2.));
-    let emitter =
-        Mat4::from_translation(Vec3::new(0., 0.1, -0.4)) * Mat4::from_scale(Vec3::splat(0.45));
-    let instances = [floor, emitter]
-        .into_iter()
-        .enumerate()
-        .map(|(material, model)| pbr::Instance {
-            geometry: &chain,
-            motion_id: material as u64,
-            model,
-            material,
-        })
-        .collect::<Vec<_>>();
-    let mut materials = [
-        Material {
-            color: [0.03, 0.03, 0.03, 1.],
-            roughness: 0.04,
-            ..Material::default()
-        },
-        Material {
-            emissive: [1., 0., 0.],
-            emissive_strength: 25.,
-            ..Material::default()
-        },
-    ];
-    let mut red = Vec::new();
-    for rough in [0.04, 1.] {
-        materials[0].roughness = rough;
-        r.renderer.set_effects(pbr::Effects::default())?;
-        let before = r.render(&materials, &instances, 0.)?;
-        r.renderer.set_effects(pbr::Effects {
-            reflections: 1.,
-            ..Default::default()
-        })?;
-        let after = r.render(&materials, &instances, 0.)?;
-        red.push(
-            after
-                .iter()
-                .zip(before)
-                .skip(43 * 65)
-                .filter(|(a, b)| a.to_le_bytes()[0].saturating_sub(b.to_le_bytes()[0]) > 10)
-                .count(),
-        );
-    }
-    assert!(red[0] > 8 && red[1] == 0, "reflected footprint {red:?}");
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
 fn custom_fragment_program_computes_both_checker_values_with_fanout() -> Result<()> {
     let mut r = Rig::new()?;
     let mesh = r.quad()?;
@@ -1223,7 +957,6 @@ fn custom_fragment_program_computes_both_checker_values_with_fanout() -> Result<
             motion_id: 1,
             model: Mat4::IDENTITY,
         }],
-        0.,
     )?;
     let mut colors = [0usize; 2];
     for y in 21..44 {
@@ -1239,107 +972,6 @@ fn custom_fragment_program_computes_both_checker_values_with_fanout() -> Result<
     r.ctx.check_validation()?;
     Ok(())
 }
-#[test]
-fn occlusion_preserves_a_distant_plane_during_camera_translation() -> Result<()> {
-    let mut r = Rig::new()?;
-    let plane = r.quad()?;
-    let size = [384, 256];
-    let target = r.ctx.create_texture(size[0], size[1])?;
-    let geometry = LodChain::new(&plane);
-    let instances = [pbr::Instance {
-        motion_id: 1,
-        geometry: &geometry,
-        material: 0,
-        model: Mat4::from_translation(Vec3::new(9., 16., -35.))
-            * Mat4::from_rotation_y(0.36)
-            * Mat4::from_scale(Vec3::splat(40.)),
-    }];
-    let mut scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &[Material::default()],
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 8,
-    };
-    // On a tilted surface, neighboring texels have different camera Z but
-    // never occlude each other. Compare to the same pose under ambient light.
-    for z in [14., 14.052, 14.104] {
-        let view = View {
-            camera: Mat4::from_translation(Vec3::new(-9., -16., -z)),
-            near: 0.0005,
-            far: 300.,
-            ..View::default()
-        };
-        let mut draw = |gtao, contact| -> Result<_> {
-            scene.contact_radius = contact;
-            r.renderer.set_effects(pbr::Effects {
-                gtao,
-                ..Default::default()
-            })?;
-            let mut light = Lighting::new(&r.sky);
-            light.irradiance = Vec3::ZERO;
-            let frame = scene.render(&mut r.renderer, &target, size, view, light)?;
-            for work in frame.submissions {
-                work.wait()?;
-            }
-            Ok(target.readback()?.readback()?.pixels)
-        };
-        let baseline = draw(0., 0.)?;
-        assert!(baseline[128 * 384 + 192].to_le_bytes()[0] > 64);
-        for (gtao, contact) in [(0.45, 0.), (0., 0.65)] {
-            let result = draw(gtao, contact)?;
-            let peak = baseline
-                .iter()
-                .zip(result)
-                .map(|(a, b)| a.to_le_bytes()[0].abs_diff(b.to_le_bytes()[0]))
-                .max()
-                .unwrap();
-            assert!(
-                peak <= 2,
-                "false occlusion {peak} at eye Z={z}, GTAO={gtao}, contact={contact}"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn horizon_occlusion_cannot_dim_an_emissive_receiver() -> Result<()> {
-    let mut r = Rig::new()?;
-    let mesh = r.quad()?;
-    let chain = LodChain::new(&mesh);
-    let patch = |motion_id, scale, z| pbr::Instance {
-        motion_id,
-        geometry: &chain,
-        material: 0,
-        model: Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::splat(scale)),
-    };
-    let objects = [patch(1, 0.4, 0.), patch(2, 3., -0.35)];
-    let mats = [Material {
-        color: [0., 0., 0., 1.],
-        metallic: 1.,
-        roughness: 0.,
-        emissive: [0.4, 0.4, 0.4],
-        ..Default::default()
-    }];
-    let reference = r.render(&mats, &objects, 0.)?;
-    r.renderer.set_effects(pbr::Effects {
-        gtao: 1.,
-        ..Default::default()
-    })?;
-    let result = r.render(&mats, &objects, 0.)?;
-    let difference = result
-        .iter()
-        .zip(&reference)
-        .map(|(a, b)| a.to_le_bytes()[0].abs_diff(b.to_le_bytes()[0]))
-        .max()
-        .unwrap();
-    assert!(difference <= 1, "GTAO modulated emission by {difference}");
-    Ok(())
-}
-
 #[test]
 fn independent_residents_keep_local_image_slots_and_shared_depth() -> Result<()> {
     let mut r = Rig::new()?;
@@ -1385,7 +1017,7 @@ fn independent_residents_keep_local_image_slots_and_shared_depth() -> Result<()>
         }),
         material: index,
     };
-    let frame = r.render(&materials, &[pair(1), pair(0)], 0.)?;
+    let frame = r.render(&materials, &[pair(1), pair(0)])?;
     assert_eq!(rgba(&frame, 32), [0, 0, 255, 255]);
     assert_eq!(rgba(&frame, 17), [255, 0, 0, 255]);
     r.ctx.check_validation()?;
@@ -1408,7 +1040,7 @@ fn curve_filter_conserves_projected_width_and_respects_opaque_depth() -> Result<
         model: Mat4::IDENTITY,
         material: 0,
     }];
-    let before = r.render(&m, &inst, 0.)?;
+    let before = r.render(&m, &inst)?;
     let mut strand = curves::Strand {
         start: Vec3::new(0., -1., -0.5),
         end: Vec3::new(0., 1., -0.5),
@@ -1416,12 +1048,12 @@ fn curve_filter_conserves_projected_width_and_respects_opaque_depth() -> Result<
         color: [1., 0., 0., 1.],
     };
     r.renderer.set_curves(&[strand], 1.)?;
-    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    assert_eq!(before, r.render(&m, &inst)?);
     strand.start.z = 0.5;
     strand.end.z = 0.5;
     for min in [0., 0.75, 1., 2.] {
         r.renderer.set_curves(&[strand], min)?;
-        let image = r.render(&m, &inst, 0.)?;
+        let image = r.render(&m, &inst)?;
         let sum: u32 = (29..=35).map(|x| u32::from(rgba(&image, x)[0])).sum();
         assert!(
             sum.abs_diff(102) <= 2,
@@ -1434,12 +1066,12 @@ fn curve_filter_conserves_projected_width_and_respects_opaque_depth() -> Result<
     strand.start.z = 4.;
     strand.end.z = 5.;
     r.renderer.set_curves(&[strand], 1.)?;
-    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    assert_eq!(before, r.render(&m, &inst)?);
     strand.diameter = f32::NAN;
     assert!(r.renderer.set_curves(&[strand], 1.).is_err());
     assert!(r.renderer.set_curves(&[], -1.).is_err());
     r.renderer.set_curves(&[], 0.)?;
-    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    assert_eq!(before, r.render(&m, &inst)?);
     r.ctx.check_validation()?;
     Ok(())
 }
@@ -1460,7 +1092,7 @@ fn gpu_particles_are_seekable_depth_tested_and_leave_no_surface_on_disable() -> 
         model: Mat4::IDENTITY,
         material: 0,
     }];
-    let before = r.render(&m, &inst, 0.)?;
+    let before = r.render(&m, &inst)?;
     let mut e = particles::Emitter {
         count: 1,
         seconds: 0.,
@@ -1474,123 +1106,24 @@ fn gpu_particles_are_seekable_depth_tested_and_leave_no_surface_on_disable() -> 
         ..Default::default()
     };
     r.renderer.set_emitters(&[e])?;
-    assert_eq!(before, r.render(&m, &inst, 0.)?);
+    assert_eq!(before, r.render(&m, &inst)?);
     e.position.z = 0.4;
     r.renderer.set_emitters(&[e])?;
-    let front = r.render(&m, &inst, 0.)?;
+    let front = r.render(&m, &inst)?;
     assert!(rgba(&front, 32)[0] > 180);
-    assert_eq!(front, r.render(&m, &inst, 0.)?);
+    assert_eq!(front, r.render(&m, &inst)?);
     e.seconds = 0.5;
     r.renderer.set_emitters(&[e])?;
-    let later = r.render(&m, &inst, 0.)?;
+    let later = r.render(&m, &inst)?;
     assert_ne!(rgba(&later, 32), rgba(&front, 32));
     e.trail = 0.49;
     r.renderer.set_emitters(&[e])?;
-    let trail = r.render(&m, &inst, 0.)?;
+    let trail = r.render(&m, &inst)?;
     assert!(trail.iter().zip(later).any(|(a, b)| *a > b));
     e.radius[0] = f32::NAN;
     assert!(r.renderer.set_emitters(&[e]).is_err());
     r.renderer.set_emitters(&[])?;
-    assert_eq!(r.render(&m, &inst, 0.)?, before);
-    Ok(())
-}
-
-#[test]
-fn rr_keeps_diagonal_edges_in_focus_after_a_full_jitter_cycle() -> Result<()> {
-    use pbr::trace;
-    let mut r = Rig::new()?;
-    if !r.ctx.supports_dlss_ray_reconstruction() {
-        assert!(std::env::var_os("TILEINK_REQUIRE_RR").is_none());
-        return Ok(());
-    }
-    let plane = r.quad()?;
-    let chain = LodChain::new(&plane);
-    let mesh = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
-    let dark = Material {
-        workflow: Workflow::Unlit,
-        color: [0., 0., 0., 1.],
-        ..Default::default()
-    };
-    let materials = [Material::default(), dark];
-    let size = [640, 360];
-    let target = r.ctx.create_texture(size[0], size[1])?;
-    // Slant both dark wires so the visible portion changes at every
-    // jitter phase. Measure the edge on both axes over several periods.
-    let half = 3. * std::f32::consts::FRAC_PI_6.tan() / size[1] as f32;
-    let rotation = Mat4::from_rotation_z((1.0f32 / 8.0).atan());
-    let models = [
-        Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(3.)),
-        rotation * Mat4::from_scale(Vec3::new(half, 1., 1.)),
-        rotation * Mat4::from_scale(Vec3::new(1., half, 1.)),
-    ];
-    let instances = [0, 1, 2].map(|i| pbr::Instance {
-        motion_id: i as u64 + 1,
-        geometry: &chain,
-        model: models[i],
-        material: i.min(1),
-    });
-    let traced = trace::Scene::new(
-        instances
-            .iter()
-            .map(|i| trace::Instance::new(&mesh, i.model, &materials[i.material]).unwrap())
-            .collect(),
-    );
-    r.renderer
-        .set_ray_denoiser(trace::ReconstructionMode::Dlss(trace::RayPreset::F));
-    r.renderer.set_ray_effects(
-        &traced,
-        trace::RayEffects {
-            shadows: true,
-            ..Default::default()
-        },
-    )?;
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 8,
-    };
-    for _ in 0..32 {
-        let frame = scene.render(
-            &mut r.renderer,
-            &target,
-            size,
-            View::default(),
-            Lighting::new(&r.sky),
-        )?;
-        for work in frame.submissions {
-            work.wait()?;
-        }
-    }
-    let data = target.readback()?.readback()?;
-    for horizontal in [true, false] {
-        let mut contrast = 0;
-        let mut reference = 0;
-        for i in 32..112 {
-            let value = |j| {
-                let (x, y) = if horizontal {
-                    (320 + i, 180 - j)
-                } else {
-                    (320 + j, 180 + i)
-                };
-                u32::from(data.pixels[(y * 640 + x) as usize].to_le_bytes()[0])
-            };
-            let peak = (i / 8 - 3..=i / 8 + 3).map(value).min().unwrap();
-            let background = value(i / 8 + 5);
-            reference += background;
-            contrast += background.saturating_sub(peak);
-        }
-        // A one-pixel wire needs visible contrast after tone mapping.
-        // Reversed jitter mixes it into the bright wall on both axes.
-        assert!(
-            contrast * 6 > reference,
-            "lost diagonal on axis {horizontal}: {contrast} / {reference}"
-        );
-    }
-    r.ctx.check_validation()?;
+    assert_eq!(r.render(&m, &inst)?, before);
     Ok(())
 }
 
@@ -1618,7 +1151,6 @@ fn external_reconstruction_uses_native_output_and_one_temporal_pass() -> Result<
         }],
         msaa: Msaa::Off,
         max_error_pixels: 0.,
-        contact_radius: 0.,
         max_transparent_layers: 8,
     };
     for (size, mode) in [
@@ -1655,7 +1187,7 @@ fn external_reconstruction_uses_native_output_and_one_temporal_pass() -> Result<
                 &target,
                 size,
                 View::default(),
-                Lighting::new(&r.sky),
+                pbr::Scenery::default(),
             )?;
             let has = |name| {
                 work.submissions
@@ -1684,448 +1216,6 @@ fn external_reconstruction_uses_native_output_and_one_temporal_pass() -> Result<
             assert!(dark < 4, "{mode:?}: {dark} dark edge pixels");
         }
         r.renderer.reset_history();
-    }
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn reconstruction_resolves_per_device_and_resets_for_each_model() -> Result<()> {
-    use pbr::trace::{self, RayPreset as P, ReconstructionMode as Mode};
-    let mut r = Rig::new()?;
-    let supported = r.ctx.supports_dlss_ray_reconstruction();
-    if std::env::var_os("TILEINK_REQUIRE_RR").is_some() {
-        assert!(supported, "NGX availability failed");
-    }
-    let plane = r.quad()?;
-    let mesh = trace::Mesh::build(&Rig::vertices(), &[0, 1, 2, 0, 2, 3])?;
-    let mat = Material::default();
-    let traced = trace::Scene::new(vec![
-        trace::Instance::new(&mesh, Mat4::IDENTITY, &mat).unwrap(),
-    ]);
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: std::slice::from_ref(&mat),
-        instances: &[pbr::Instance {
-            motion_id: 1,
-            geometry: &LodChain::new(&plane),
-            model: Mat4::IDENTITY,
-            material: 0,
-        }],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 8,
-    };
-    let size = [640, 360];
-    let target = r.ctx.create_texture(size[0], size[1])?;
-    for preset in [Some(P::Auto), Some(P::D), Some(P::E), Some(P::F), None] {
-        r.renderer
-            .set_ray_denoiser(preset.map_or(Mode::Nrd, Mode::Dlss));
-        r.renderer.set_ray_effects(
-            &traced,
-            trace::RayEffects {
-                shadows: true,
-                indirect: true,
-                reflections: true,
-                ..Default::default()
-            },
-        )?;
-        let upscale = matches!(preset, Some(P::F) | None);
-        r.renderer.set_super_resolution(if upscale {
-            tileink::scene3d::SuperResolution::Quality
-        } else {
-            tileink::scene3d::SuperResolution::Off
-        });
-        let expected = if supported && let Some(model) = preset {
-            Mode::Dlss(model)
-        } else if r.ctx.supports_nrd() {
-            Mode::Nrd
-        } else {
-            Mode::Raw
-        };
-        for _ in 0..2 {
-            let frame = scene.render(
-                &mut r.renderer,
-                &target,
-                size,
-                View::default(),
-                Lighting::new(&r.sky),
-            )?;
-            let names: Vec<_> = frame
-                .submissions
-                .iter()
-                .filter_map(|work| work.pass_info().map(|v| v.0))
-                .collect();
-            assert_eq!(
-                names.contains(&"DLSS Super Resolution"),
-                upscale
-                    && r.ctx.supports_dlss_super_resolution()
-                    && !matches!(expected, Mode::Dlss(_))
-            );
-            assert_eq!(
-                names
-                    .iter()
-                    .filter(|&&name| name == "Reconstruction guides")
-                    .count(),
-                usize::from(matches!(expected, Mode::Dlss(_))),
-                "{names:?}"
-            );
-            assert!(
-                !names
-                    .iter()
-                    .any(|&name| matches!(name, "Diffuse albedo" | "Specular albedo"))
-            );
-            for work in frame.submissions {
-                work.wait()?;
-            }
-            assert_eq!(r.renderer.ray_reconstruction(), Some(expected));
-        }
-        let image = target.readback()?.readback()?;
-        assert_eq!(
-            image.pixels[0], 0,
-            "reconstruction replaced transparent background with black for {preset:?}"
-        );
-        assert!(
-            image.pixels[180 * 640 + 320].to_le_bytes()[0] > 10,
-            "blank output for {preset:?}"
-        );
-    }
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[cfg(any(feature = "dx12", feature = "vulkan"))]
-#[test]
-fn virtual_surface_ray_origin_matches_the_original_without_skipping_a_blocker() -> Result<()> {
-    use pbr::trace;
-    let mut r = Rig::new()?;
-    let indices = [0, 1, 2, 0, 2, 3];
-    let plane = Mesh::virtualized(
-        &r.ctx,
-        &Rig::vertices(),
-        &indices,
-        &[Attributes::default(); 4],
-    )?;
-    let source = trace::Mesh::build(&Rig::vertices(), &indices)?;
-    let mat = Material::default();
-    let chain = LodChain::new(&plane);
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: std::slice::from_ref(&mat),
-        instances: &[pbr::Instance {
-            motion_id: 1,
-            geometry: &chain,
-            model: Mat4::IDENTITY,
-            material: 0,
-        }],
-        msaa: Msaa::Off,
-        max_error_pixels: 1.,
-        contact_radius: 0.,
-        max_transparent_layers: 8,
-    };
-    let mut light = Lighting::new(&r.sky);
-    light.environment_scale = 0.;
-    let mut check = |gap: f32| -> Result<u8> {
-        let model = Mat4::from_translation(Vec3::Z * gap);
-        let traced = trace::Scene::new(vec![trace::Instance::new(&source, model, &mat).unwrap()]);
-        r.renderer.set_ray_effects(
-            &traced,
-            trace::RayEffects {
-                shadows: true,
-                ..Default::default()
-            },
-        )?;
-        let stats = scene
-            .render(
-                &mut r.renderer,
-                &r.target,
-                [SIZE; 2],
-                View {
-                    light: Vec3::Z,
-                    ..Default::default()
-                },
-                light,
-            )?
-            .wait()?;
-        assert!(stats.meshlets > 0 && stats.gpu_visibility);
-        let pixels = r.target.readback()?.readback()?.pixels;
-        Ok(rgba(&pixels, 32)[0])
-    };
-    let reference = check(0.)?;
-    assert!(reference > 50);
-    assert!(
-        check(0.002)?.abs_diff(reference) < 3,
-        "a subpixel proxy offset caused self-shadowing"
-    );
-    assert!(check(0.3)? < reference / 2, "distant blocker lost");
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn live_camera_paths_are_gpu_resident_and_reset_on_scene_changes() -> Result<()> {
-    use pbr::trace;
-    let mut r = Rig::new()?;
-    let vertices = [[-3., -3.], [3., -3.], [3., 3.], [-3., 3.]].map(|[x, y]| Vertex {
-        position: [x, y, 0.],
-        normal: [0., 0., 1.],
-        uv: [0.5; 2],
-    });
-    let mesh = trace::Mesh::build_shaded(&vertices, &[0, 1, 2, 0, 2, 3])?;
-    // The raster list is empty. Only primary camera rays can see this emitter.
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &[],
-        instances: &[],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 1,
-    };
-    for color in [[1., 0., 0., 1.], [1., 0., 0., 1.], [0., 1., 0., 1.]] {
-        let material = Material {
-            workflow: Workflow::Unlit,
-            color,
-            ..Default::default()
-        };
-        let paths = trace::Scene::new(vec![
-            trace::Instance::optical(&mesh, Mat4::IDENTITY, &material).unwrap(),
-        ]);
-        let light = pbr::Illumination {
-            paths: Some(&paths),
-            ..Lighting::new(&r.sky).into()
-        };
-        let frame = scene.render(
-            &mut r.renderer,
-            &r.target,
-            [SIZE; 2],
-            View::default(),
-            light,
-        )?;
-        assert!(frame.stats.shadows);
-        frame.wait()?;
-        let p = rgba(&r.target.readback()?.readback()?.pixels, 32);
-        let channel = usize::from(color[1] > 0.);
-        assert!(p[channel] > 100 && p[1 - channel] < 10, "{p:?}");
-    }
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn path_fog_uses_the_camera_hit_instead_of_the_raster_proxy() -> Result<()> {
-    use pbr::trace;
-    let mut r = Rig::new()?;
-    r.renderer.set_effects(pbr::Effects {
-        fog: 0.4,
-        ..Default::default()
-    })?;
-    let vertices = [[-3., -3.], [3., -3.], [3., 3.], [-3., 3.]].map(|[x, y]| Vertex {
-        position: [x, y, 0.],
-        normal: [0., 0., 1.],
-        uv: [0.5; 2],
-    });
-    let mesh = trace::Mesh::build_shaded(&vertices, &[0, 1, 2, 0, 2, 3])?;
-    let materials = [Material {
-        workflow: Workflow::Unlit,
-        color: [1., 0., 0., 1.],
-        ..Default::default()
-    }];
-    let paths = trace::Scene::new(vec![
-        trace::Instance::optical(&mesh, Mat4::IDENTITY, &materials[0]).unwrap(),
-    ]);
-    let proxy = r.quad()?;
-    let geometry = LodChain::new(&proxy);
-    let instances = [pbr::Instance {
-        motion_id: 1,
-        model: Mat4::from_translation(Vec3::NEG_Z),
-        geometry: &geometry,
-        material: 0,
-    }];
-    let mut render = |count| -> Result<_> {
-        let scene = pbr::Scene {
-            atlas: &r.atlas,
-            materials: &materials,
-            instances: &instances[..count],
-            msaa: Msaa::Off,
-            max_error_pixels: 0.,
-            contact_radius: 0.,
-            max_transparent_layers: 1,
-        };
-        let light = pbr::Illumination {
-            paths: Some(&paths),
-            ..Lighting::new(&r.sky).into()
-        };
-        scene
-            .render(
-                &mut r.renderer,
-                &r.target,
-                [SIZE; 2],
-                View::default(),
-                light,
-            )?
-            .wait()?;
-        Ok(rgba(&r.target.readback()?.readback()?.pixels, 32))
-    };
-    let clear = render(0)?;
-    let behind = render(1)?;
-    assert!(
-        clear[0].abs_diff(behind[0]) < 3 && clear[0] < 200,
-        "{clear:?} {behind:?}"
-    );
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn point_shadow_stops_at_the_light_and_does_not_depend_on_a_sun_map() -> Result<()> {
-    use pbr::trace;
-    let mut r = Rig::new()?;
-    let receiver = r.quad()?;
-    let geometry = LodChain::new(&receiver);
-    let instances = [pbr::Instance {
-        motion_id: 1,
-        model: Mat4::IDENTITY,
-        geometry: &geometry,
-        material: 0,
-    }];
-    let materials = [Material {
-        metallic: 0.,
-        ..Default::default()
-    }];
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 1,
-    };
-    let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| Vertex {
-        position: [x, y, 0.],
-        normal: [0., 0., 1.],
-        uv: [0.5; 2],
-    });
-    let blocker = trace::Mesh::build(&vertices, &[0, 1, 2, 0, 2, 3])?;
-    let mut primary = Lighting::new(&r.sky);
-    primary.irradiance = Vec3::ZERO;
-    primary.environment_scale = 0.;
-    let lamps = [pbr::Light::Point {
-        position: Vec3::Z,
-        intensity: Vec3::splat(5.),
-        range: 3.,
-    }];
-    let mut sample = |distance| -> Result<u8> {
-        let rays = trace::Scene::new(vec![
-            trace::Instance::new(
-                &blocker,
-                Mat4::from_translation(Vec3::Z * distance),
-                &materials[0],
-            )
-            .unwrap(),
-        ]);
-        r.renderer.set_ray_effects(
-            &rays,
-            trace::RayEffects {
-                shadows: true,
-                ..Default::default()
-            },
-        )?;
-        scene
-            .render(
-                &mut r.renderer,
-                &r.target,
-                [SIZE; 2],
-                View::default(),
-                pbr::Illumination {
-                    lights: &lamps,
-                    ..primary.into()
-                },
-            )?
-            .wait()?;
-        Ok(rgba(&r.target.readback()?.readback()?.pixels, 32)[0])
-    };
-    let blocked = sample(0.5)?;
-    let lit = sample(1.5)?;
-    assert!(blocked < 15 && lit > 100, "{blocked} {lit}");
-    r.ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn camera_paths_filter_noise_during_camera_motion_and_switch_providers() -> Result<()> {
-    use pbr::trace::{self, ReconstructionMode as Mode};
-    let mut r = Rig::new()?;
-    let size = [640, 360];
-    let target = r.ctx.create_texture(size[0], size[1])?;
-    let vertices = [[-9., -9.], [9., -9.], [9., 9.], [-9., 9.]].map(|[x, y]| Vertex {
-        position: [x, y, 0.],
-        normal: [0., 0., 1.],
-        uv: [0.5; 2],
-    });
-    let mesh = trace::Mesh::build_shaded(&vertices, &[0, 1, 2, 0, 2, 3])?;
-    let material = Material {
-        roughness: 0.6,
-        ..Default::default()
-    };
-    let paths = trace::Scene::new(vec![
-        trace::Instance::optical(&mesh, Mat4::IDENTITY, &material).unwrap(),
-    ]);
-    let scene = pbr::Scene {
-        atlas: &r.atlas,
-        materials: &[],
-        instances: &[],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        contact_radius: 0.,
-        max_transparent_layers: 1,
-    };
-    let mut modes = vec![Mode::Raw];
-    if r.ctx.supports_nrd() {
-        modes.push(Mode::Nrd);
-    }
-    if r.ctx.supports_dlss_ray_reconstruction() {
-        modes.push(Mode::Dlss(trace::RayPreset::Auto));
-    }
-    modes.push(Mode::Raw);
-    let mut baseline = None;
-    for mode in modes {
-        r.renderer.set_ray_denoiser(mode);
-        let mut view = View::default();
-        for _ in 0..8 {
-            view.camera.w_axis.x += 0.01;
-            let mut light = Lighting::new(&r.sky);
-            light.irradiance = Vec3::ZERO;
-            let rig = pbr::Illumination {
-                paths: Some(&paths),
-                ..light.into()
-            };
-            scene
-                .render(&mut r.renderer, &target, size, view, rig)?
-                .wait()?;
-            assert_eq!(r.renderer.ray_reconstruction(), Some(mode));
-        }
-        let pixels = target.readback()?.readback()?.pixels;
-        let mut delta = 0.;
-        let mut sum = 0.;
-        for y in 120..240 {
-            for x in 240..400 {
-                let i = y * 640 + x;
-                let value = |j: usize| f64::from(pixels[j].to_le_bytes()[1]);
-                delta += (value(i) - value(i + 1)).abs();
-                sum += value(i);
-            }
-        }
-        let (raw_delta, raw_sum) = *baseline.get_or_insert((delta, sum));
-        assert!(
-            sum > 0. && (sum / raw_sum - 1.).abs() < 0.15,
-            "{mode:?} {sum} vs {raw_sum}"
-        );
-        if mode != Mode::Raw {
-            assert!(delta < raw_delta * 0.6, "{mode:?} {delta} vs {raw_delta}");
-        }
     }
     r.ctx.check_validation()?;
     Ok(())

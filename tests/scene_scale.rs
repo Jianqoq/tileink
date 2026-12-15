@@ -32,7 +32,6 @@ fn sampling_memory_keeps_in_flight_work_and_cloned_contexts_usable() -> TestResu
 #[test]
 fn gpu_visibility_compacts_across_uniform_windows_without_losing_late_instances() -> TestResult {
     let ctx = graphics::context()?;
-    let env = white(&ctx)?;
     let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
     upload.wait()?;
     let vertices = [[-0.3, -0.3], [0.3, -0.3], [0., 0.3]].map(|[x, y]| Vertex {
@@ -53,7 +52,7 @@ fn gpu_visibility_compacts_across_uniform_windows_without_losing_late_instances(
         &[pbr::Attributes::default(); 3],
     )?;
     let shapes = [LodChain::new(&mesh), LodChain::new(&other)];
-    let lighting = Lighting::new(&env);
+    let scenery = pbr::Scenery::default();
     let dst = ctx.create_texture(129, 97)?;
     let mut renderer = Renderer3D::new(&ctx);
     let mut render = |many: bool| -> TestResult<_> {
@@ -80,10 +79,9 @@ fn gpu_visibility_compacts_across_uniform_windows_without_losing_late_instances(
             instances: &list,
             msaa: Msaa::Off,
             max_error_pixels: 0.,
-            contact_radius: 0.,
             max_transparent_layers: 1,
         }
-        .render(&mut renderer, &dst, [129, 97], View::default(), lighting)?
+        .render(&mut renderer, &dst, [129, 97], View::default(), scenery)?
         .wait()?;
         assert_eq!(
             stats.gpu_visibility,
@@ -132,7 +130,6 @@ fn lod_visibility_preserves_the_image_at_frustum_edges_and_across_edits() -> Tes
     let sky = white(&ctx)?;
     let mut scene = Scene3D::new(&ctx);
     let mut renderer = Renderer3D::new(&ctx);
-    let light = Lighting::new(&sky);
     let target = ctx.create_texture(128, 128)?;
     let view = View::default();
     let mut baseline = Vec::new();
@@ -144,23 +141,23 @@ fn lod_visibility_preserves_the_image_at_frustum_edges_and_across_edits() -> Tes
         (4, 19., 0.),
     ] {
         let model = Mat4::from_translation(Vec3::new(x, 0., z));
-        let material = Material::new(&sky);
         scene.set(
             id,
             SceneInstance {
                 geometry: &chain,
-                material,
+                albedo: &sky,
+                tint: [1.; 4],
                 model,
             },
         )?;
-        baseline.push(LitInstance {
-            motion_id: baseline.len() as u64,
+        baseline.push(Instance {
             mesh: &full,
-            material,
+            albedo: &sky,
+            tint: [1.; 4],
             model,
         });
     }
-    for receipt in renderer.render_lit(&target, [128, 128], view, &baseline, light)? {
+    if let Some(receipt) = renderer.render(&target, [128, 128], view, &baseline)? {
         receipt.wait()?;
     }
     let expected = target.readback()?.readback()?;
@@ -169,7 +166,7 @@ fn lod_visibility_preserves_the_image_at_frustum_edges_and_across_edits() -> Tes
         ..Default::default()
     };
     let stats = scene
-        .render(&mut renderer, &target, [128, 128], view, light, settings)?
+        .render(&mut renderer, &target, [128, 128], view, settings)?
         .wait()?;
     assert_eq!(
         (stats.culled, stats.simplified, stats.triangles),
@@ -182,7 +179,8 @@ fn lod_visibility_preserves_the_image_at_frustum_edges_and_across_edits() -> Tes
     let stamp = scene.revision();
     let invalid = SceneInstance {
         geometry: &chain,
-        material: Material::new(&sky),
+        albedo: &sky,
+        tint: [1.; 4],
         model: Mat4::ZERO,
     };
     assert!(scene.set(0, invalid).is_err());
@@ -191,13 +189,13 @@ fn lod_visibility_preserves_the_image_at_frustum_edges_and_across_edits() -> Tes
     assert!(!scene.remove(0));
     assert!(scene.revision() > stamp);
     scene
-        .render(&mut renderer, &target, [128, 128], view, light, settings)?
+        .render(&mut renderer, &target, [128, 128], view, settings)?
         .wait()?;
     assert_eq!(target.readback()?.readback()?.pixels[64 * 128 + 64], 0);
     let model = Mat4::from_scale(Vec3::new(-0.3, 0.8, 1.));
     scene.set(1, SceneInstance { model, ..invalid })?;
     scene
-        .render(&mut renderer, &target, [128, 128], view, light, settings)?
+        .render(&mut renderer, &target, [128, 128], view, settings)?
         .wait()?;
     assert_ne!(target.readback()?.readback()?.pixels[64 * 128 + 64], 0);
     ctx.check_validation()?;
@@ -281,18 +279,12 @@ fn active_surface_budget_is_enforced_per_view_and_culls_offscreen_geometry() -> 
             SceneInstance {
                 geometry: &geometry,
                 model,
-                material: Material::new(&sky),
+                albedo: &sky,
+                tint: [1.; 4],
             },
         )?;
     }
-    let view = View {
-        light: Vec3::new(2., 0., 1.),
-        ..Default::default()
-    };
-    let light = Lighting {
-        environment_scale: 0.,
-        ..Lighting::new(&sky)
-    };
+    let view = View::default();
     let mut a = Renderer3D::new(&ctx);
     let mut b = Renderer3D::new(&ctx);
     let first = ctx.create_texture(129, 129)?;
@@ -304,23 +296,21 @@ fn active_surface_budget_is_enforced_per_view_and_culls_offscreen_geometry() -> 
     budget.surface_budget = Some(0);
     assert!(
         scene
-            .render(&mut a, &first, [129, 129], view, light, budget)
+            .render(&mut a, &first, [129, 129], view, budget)
             .is_err()
     );
-    let paused = scene.render(&mut a, &first, [0, 129], view, light, budget)?;
+    let paused = scene.render(&mut a, &first, [0, 129], view, budget)?;
     assert!(paused.submissions.is_empty());
-    let frame = scene.render(&mut a, &first, [129, 129], view, light, normal)?;
+    let frame = scene.render(&mut a, &first, [129, 129], view, normal)?;
     assert_eq!(frame.stats.culled, 1);
-    assert!(!frame.stats.shadows);
     assert_eq!(frame.stats.surface_bytes, attachment_bytes([129; 2])?);
     budget.surface_budget = Some(frame.stats.surface_bytes - 1);
     assert!(
         scene
-            .render(&mut a, &first, [129, 129], view, light, budget)
+            .render(&mut a, &first, [129, 129], view, budget)
             .is_err()
     );
-    let other = scene.render(&mut b, &second, [65, 65], view, light, budget)?;
-    assert!(!other.stats.shadows);
+    let other = scene.render(&mut b, &second, [65, 65], view, budget)?;
     frame.wait()?;
     other.wait()?;
     assert!(first.readback()?.readback()?.pixels[64 * 129 + 64].to_le_bytes()[0] > 50);
@@ -331,7 +321,6 @@ fn active_surface_budget_is_enforced_per_view_and_culls_offscreen_geometry() -> 
 #[test]
 fn resident_lod_reacts_to_tolerance_and_current_occluders_on_an_odd_target() -> TestResult {
     let ctx = graphics::context()?;
-    let env = white(&ctx)?;
     let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
     upload.wait()?;
     let quad = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [0., 0.]].map(|[x, y]| Vertex {
@@ -380,7 +369,6 @@ fn resident_lod_reacts_to_tolerance_and_current_occluders_on_an_odd_target() -> 
             instances: &instances,
             msaa: Msaa::Off,
             max_error_pixels: tolerance,
-            contact_radius: 0.15,
             max_transparent_layers: 1,
         }
         .render(
@@ -388,7 +376,7 @@ fn resident_lod_reacts_to_tolerance_and_current_occluders_on_an_odd_target() -> 
             &dst,
             size,
             View::default(),
-            Lighting::new(&env),
+            pbr::Scenery::default(),
         )?
         .wait()?;
         let driven = large && cfg!(any(feature = "dx12", feature = "vulkan"));

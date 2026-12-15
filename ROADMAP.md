@@ -4,6 +4,8 @@
 
 **后续研究**　1.x 不在本次交付范围内，算法选型与验证另行安排。
 
+**3D 当前基线**　使用无光照基础色、深度与透明合成。保留水体模拟、天空、云和雾。Studio 和游戏运行时共用这条路径。重新引入光影前，先以独立场景验证每一步。
+
 **代码基线**　`0.1.2`，仓库提交 `93529ce4`
 
 **目标**　让同一套 GPU 基础设施支持高质量 2D、实时 3D 和两者的组合，应用可以只使用其中一部分。
@@ -27,28 +29,27 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 | P0 已实施 | 编辑器与独立游戏共用场景入口，支持 Play、Pause、Step、Resume、Stop。设置页管理外观、视口、预览帧率及快捷键 | [运行时](tileink_runtime/tests/game.rs) 和[播放测试](tileink_runtime/tests/playback.rs) 验证场景一致性、固定步、停止隔离及重做历史 |
 | P0 已实施 | 工程、输入、资源热重载和 Scene / Game 双视口 | [工程运行时](tileink_runtime/README.md)共用模拟和静态 GPU 资源，每个视口独立维护相机、分辨率、AA 与历史 |
 | P0 已实施 | [架构复审](docs/native/audits/studio-projects.md)、Bevy 原生组件、场景创建与层级、可信工程的 Rust 自动重编译与会话恢复 | [组件测试](bevy_tileink/tests/native.rs)、[创建与恢复测试](tileink_runtime/tests/creation.rs)覆盖原生网格、材质、相机、灯光、撤销及未保存文档 |
-| P1 光照已实施 | HDRI、预积分 IBL、多光源与主光四级阴影。编辑器可载入 HDR 和 EXR，调整补光与阴影 | [渲染验证](viewer/tests/lighting.rs) 与[精度边界](docs/native/physical-lighting.md) |
+| 3D 基线 | 无光照材质、天空、雾和水体 | [材质与背景隔离测试](tests/surface_materials.rs) |
 | P1 已实施 | 窗内停靠与浮动布局、预制体、动画预览、构建日志与终端、独立游戏目录导出 | [工作流和限制](docs/native/studio-projects.zh-CN.md)。预制体同步同一结构的值，发行目录包含启动场景与工程资源 |
-| P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节世界变换、逆绑定与形态权重。Tileink GPU 计算蒙皮矩阵，先做 Morph 再蒙皮，主视图和阴影读取同一结果，TAA 读取逐顶点历史 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
+| P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节世界变换、逆绑定与形态权重。Tileink GPU 计算蒙皮矩阵，先做 Morph 再蒙皮，颜色、深度和运动通道共用变形结果 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
 | P0 已实施 | [本轮架构复审](docs/native/audits/studio-game.md)、柔和浮层阴影与第三人称游戏 [Cloudstep](games/cloudstep/README.md) | Studio 和独立宿主共用关卡、输入与 Canvas HUD。自动回放覆盖通关、掉落重生与重新开始 |
 | P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](bevy_tileink/tests/compression.rs)。已支持 BC1–BC7、ETC2、EAC 和 ASTC LDR 原生块采样、保留源 mip、按设备能力选择 Basis 转码格式。[限制与回退](bevy_tileink/README.md) |
 | P0 已实施 | 实例合批、逐通道视锥剔除、静态模型最多三级简化、DX12 和 Vulkan 上的大批量间接绘制 | [可见性回读测试](tests/scene_scale.rs)。GPU 生成可见实例和绘制参数，大批量不透明场景由 GPU 选择 LOD，CPU 负责网格绑定。小场景及 Metal 使用直接绘制 |
 | P0 已实施 | [资源与间接绘制审查](docs/native/audits/studio-resources.md)、Canvas 游戏 UI 和可视化编辑、1 万到 10 万实例压力测试 | [交互与编辑测试](tileink_runtime/tests/ui.rs)、[分项耗时与显存](docs/native/audits/scene-stress.md) |
-| P1 已实施 | 每视口独立控制 GTAO、SSR、Bloom、景深、运动模糊和体积雾 | [处理顺序与限制](viewer/README.md#viewport-effects)、[像素回读测试](tests/core_materials.rs) |
+| P1 已实施 | 每视口独立控制 Bloom、景深、运动模糊和体积雾 | [处理顺序与限制](viewer/README.md#viewport-effects)、[像素回读测试](tests/core_materials.rs) |
 | P1 已实施 | Avian 碰撞体、刚体与角色控制，局部变换时间轴和状态切换，缩略图、多选、搜索与拖放材质 | [物理](tileink_runtime/tests/physics.rs)、[关键帧与混合](tileink_runtime/tests/timeline.rs)、[批量操作](tileink_runtime/tests/batch.rs) |
 | P2 已实施 | [Cloudstep](games/cloudstep/README.md) 第三人称游戏 | [真实输入回放](games/cloudstep/tests/game.rs)覆盖移动、脉冲战斗、受伤重试、暂停与通关。守卫使用物理查询与关键帧动画，游戏共用 Canvas 菜单和合成音效 |
 | P0 性能 | [内置 Profiler](viewer/README.md#profiler)、持久化绘制与增量上传、GPU LOD、当前帧 Hi-Z、批量姿态与动画 LOD | [双后端测量和回退边界](docs/native/audits/studio-production.md#measurements) |
 | P0 审查 | [热重载与历史、输入、动画缓存、角色控制和视口隔离](docs/native/audits/studio-production.md) | [重载](tileink_runtime/tests/reload.rs)、[视口](tileink_runtime/tests/views.rs)和[变换操作](viewer/tests/gizmo.rs)回归测试 |
 | P1 工作区 | 三面板停靠、调整尺寸、层级树折叠与右键菜单、资源缩略图网格、[可视化材质图](viewer/README.md#material-graph) | 节点编辑和自定义片元表达式共享 24 条指令的有界程序，接入预览、存档和游戏执行 |
 | P1 场景 | 异步叠加场景、嵌套预制体、按相机或角色加载世界分区 | [场景合并](tileink_runtime/tests/layers.rs)、[分区与卸载](tileink_runtime/tests/partition.rs)、[预制体](tileink_runtime/tests/prefab.rs) |
-| P1 光照 | GTAO 仅影响环境光，点光源和聚光灯阴影、局部反射探针与单次反弹漫反射烘焙 | [使用方法与精度边界](viewer/README.md#baked-lighting)、[捕获、撤销和重开](viewer/tests/lighting.rs) |
 | P2 游戏 | [Cloudstep 第二关 Moonrise](games/cloudstep/README.md)，加入冲刺、俯冲守卫、粒子、配乐和存档 | [按键回放](games/cloudstep/tests/game.rs)从第二座收集岛中断并读档，随后完成全部目标和终点 |
 | P0 已实施 | [8,227 行复审与依赖修复](docs/native/audits/studio-open-world.md)、材质图异步预热和磁盘缓存、分区独立驻留与预算、嵌套拆分与独立面板窗口 | DX12 和 Vulkan 空应用缓存时，材质图交互分别为 385 和 344 ms。最终着色仍需等待编译完成。多显示器迁移与 Metal 真机待验 |
 | P1 已实施 | [地形编辑与分块 LOD](viewer/README.md#terrain)、[状态机、混合树、事件与 IK](viewer/README.md#animation-and-physics)、[GPU 粒子和导航](viewer/README.md#particles-and-navigation) | [动态避障与行为跟踪](tileink_runtime/tests/navigation.rs)。适用于单层地形、直线拖尾和一维动画混合 |
 | P2 已实施 | [Windglass](games/windglass/README.md) 开放山谷、向导、角色动画、探索与任务 | [按键通关回放](games/windglass/tests/quest.rs)覆盖非顺序激活、重复交互、交付、暂停与重开 |
 | 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
 
-**职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机和光源。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
+**职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
 
 **接口依据**　Bevy 的[默认渲染模块](https://docs.rs/bevy/latest/bevy/render/index.html)使用 wgpu。后端接入以 [窗口句柄](https://docs.rs/bevy/latest/bevy/window/struct.RawHandleWrapper.html)、[资产系统](https://docs.rs/bevy/latest/bevy/asset/index.html)、[动画图](https://docs.rs/bevy/latest/bevy/animation/graph/struct.AnimationGraph.html)、[关节与逆绑定矩阵](https://docs.rs/bevy/latest/bevy/mesh/skinning/struct.SkinnedMesh.html)和[形态权重](https://docs.rs/bevy/latest/bevy/mesh/morph/struct.MorphWeights.html)为数据边界。集成时固定实际验证的 Bevy 版本。
 
@@ -98,7 +99,7 @@ flowchart TD
 | `tileink-graph` | Pass 依赖、资源状态、临时资源生命周期、执行计划 | 两条管线需要共享资源时 |
 | `tileink-2d` | Canvas、RetainedScene、文字、SVG、分块光栅化和滤镜 | 保留现有 2D 语义 |
 | `tileink-compositor` | 纹理采样、图层顺序、颜色转换、透明度与输出 | 优先验证 GPU 纹理输入 |
-| `tileink-3d` | 视图、实例、可见性、深度、材质、光照和后处理 | 基础图形管线可用后 |
+| `tileink-3d` | 视图、实例、可见性、深度、材质与后处理 | 基础图形管线可用后 |
 | `tileink-shader` | 着色器编译、反射、绑定验证和缓存 | 按需扩展已有工具链 |
 | `tileink-tools` | 帧分析、调试视图、离线渲染资产处理 | 随各阶段交付 |
 | `tileink-geometry` | 网格处理、LOD、Meshlet 和虚拟几何体 | 大场景测量证明有需求后 |
@@ -121,20 +122,18 @@ flowchart TD
 | 命令 | 图形、计算、复制，优先使用单队列保序 | 多队列调度、异步计算 |
 | 图形管线 | 顶点和索引输入、光栅化、深度测试、混合 | 间接绘制、Mesh Shader |
 | 同步 | 资源读写转换、宿主交接、提交后安全回收 | 跨队列依赖与并发执行 |
-| 能力查询 | 格式支持、可用队列、资源限制、时间戳 | 光追加速结构、光线查询等可选能力 |
+| 能力查询 | 格式支持、可用队列、资源限制、时间戳 | 可选的超分辨率功能 |
 
 设备能力在创建时查询。调用方明确要求的能力不可用时，返回可诊断的错误。允许降级时报告实际选择的路径。后端可以保留专用实现，例如 Metal 的分块渲染优化。
 
 ### 2.3 渲染图
 
-每个 Pass 声明它读取、写入的资源及用途。执行计划负责保序、状态转换和资源回收。以下示例展示具有阴影的 3D 视口和独立 UI 如何合成一帧。
+每个 Pass 声明它读取、写入的资源及用途。执行计划负责保序、状态转换和资源回收。以下示例展示3D 视口和独立 UI 如何合成一帧。
 
 ```mermaid
 flowchart TD
     Scene["3D 场景"] --> Cull["可见性剔除"]
-    Scene --> Shadow["阴影贴图"]
-    Cull --> Opaque["不透明物体与光照"]
-    Shadow --> Opaque
+    Cull --> Opaque["不透明网格基础色"]
     Opaque --> Tone["后处理与色调映射"]
     Canvas["2D 场景"] --> UI["透明 UI 纹理"]
     Tone --> Composite["合成"]
@@ -182,31 +181,24 @@ flowchart TD
 
 | 建议对象 | 职责 |
 | --- | --- |
-| `Scene3D` | 管理实例、光源和渲染资源引用，记录新增、修改和删除 |
+| `Scene3D` | 管理实例和渲染资源引用，记录新增、修改和删除 |
 | `View` | 相机矩阵、投影、视口、目标尺寸和每视图历史 |
 | `Mesh` / `Instance` | 分离共享几何与实例变换、包围盒、材质引用 |
 | `Material` | 材质参数、纹理、采样和透明模式 |
-| `Light` / `Environment` | 光源参数、环境贴图和环境光 |
+| `Scenery` | 天空和水面参数 |
 | `RenderSettings` | 质量策略、功能开关、资源预算与允许的降级方式 |
 
-首版用硬件光栅化和前向渲染，打通索引网格、透视相机、深度测试、纹理及方向光。用两个相交网格验证遮挡正确性，再增加物理材质、阴影和 HDR。是否采用延迟渲染、可见性缓冲或计算着色器光栅化，由目标场景的测量结果决定。
+前向渲染处理索引网格、透视相机、深度和纹理。材质的基础色、顶点色与透明度决定网格颜色。
 
-2D 的脏区算法不能直接套到 3D。相机、阴影、遮挡或间接光照变化可能影响整个视口。初期允许重绘完整 3D 视口，2D 侧只失效视口及其依赖范围。
+2D 的脏区算法不能直接套到 3D。相机、遮挡或材质变化可能影响整个视口。初期允许重绘完整 3D 视口，2D 侧只失效视口及其依赖范围。
 
-### 4.2 光追、虚拟几何体与全局光照
+### 4.2 虚拟几何
 
-当前已有稳定级联阴影、PCSS、接触阴影、大气与海面、GPU 动态探针和离线烘焙。DX12 与 Vulkan 提供硬件射线查询，支持主光阴影、反射、间接光和当前场景姿态、天空及海面的路径追踪导出。实时重建可接入 NRD，在 NGX 检测通过时还可切换 DLSS Ray Reconstruction。详情见[光照与射线查询](docs/native/ray-lighting.md)。Metal 真机验证、逐对象和逐材质筛选、逐光源光追开关留待后续。以下研究方向不改变 1.x 的选型安排。
-
-Nanite 和 Lumen 用作技术方向参考。Tileink 按通用渲染能力设计接口，保留可独立启用和降级的实现。
+3D 可见性、细节选择和几何页流送独立运行。
 
 | 方向 | Tileink 负责 | 宿主负责 | 建议起点 |
 | --- | --- | --- | --- |
-| 硬件光线追踪 | 后端能力查询、加速结构构建与更新、光线查询、阴影或反射、降噪 | 提交实例变化、参与遮罩和画质预算 | 继续验证变形网格、材质覆盖与跨设备重建质量 |
 | 虚拟几何体，参考 Nanite | 离线网格分簇与简化、运行时误差选择、剔除、渲染页驻留与缺页反馈 | 提供资产来源、I/O 服务、世界加载策略和总预算 | 先做普通 LOD、Meshlet 和间接绘制，再评估分页 |
-| 动态全局光照，参考 Lumen | 屏幕空间追踪、屏幕外场景表示、光照缓存、历史更新和降噪 | 提供几何、变换、材质、光源变化及质量目标 | 先验证动态光源、屏幕外贡献和历史失效 |
-| 虚拟阴影与时序重建 | 阴影页分配与缓存、运动矢量、历史重投影和拒绝策略 | 提供投影变化、镜头切换和分辨率策略 | 从稳定的阴影贴图和每视图历史开始 |
-
-这些方向可以并行研究。虚拟几何体不依赖硬件光追，动态全局光照也不要求先完成虚拟几何体。任何可选功能都不能提高基础 2D 的硬件门槛。
 
 ## 5. 版本路线图
 
@@ -219,11 +211,11 @@ Nanite 和 Lumen 用作技术方向参考。Tileink 按通用渲染能力设计�
 | `0.4` | 引入渲染图 | 图形、计算、复制可以共享资源，保持已有 2D 局部更新的工作量 |
 | `0.5` | 完成纹理互操作与合成 | 宿主纹理可嵌入 Canvas，UI 可叠加到动态底图，稳态无 CPU 像素往返 |
 | `0.6` | 基础 3D | 内置 3D 渲染器能在 GUI 中显示带纹理、正确遮挡和基础光照的模型 |
-| `0.7` | 物理材质与光照 | PBR、基于图像的照明、阴影、HDR 和色调映射有一致的参考场景 |
+| `0.7` | 材质与背景 | 基础色、纹理、透明合成和独立自然效果 |
 | `0.8` | GPU 驱动渲染 | 通过间接绘制、GPU 剔除、Meshlet 或 LOD 改善实测瓶颈，避免可见物体丢失 |
 | `0.9` | 大场景与稳定性 | 资源预算、长时间运行、多视图、改变尺寸和能力降级通过验证 |
 | `1.0` | 稳定公开接口 | 2D、3D、组合渲染均有独立示例、文档、兼容性说明和回归基线 |
-| `1.x` | 高级渲染 | 光追、虚拟几何体和动态全局光照分别按画质收益、资源占用和设备覆盖率决定发布 |
+| `1.x` | 高级渲染 | 后续单独选型与验证 |
 
 **1.0 的验收重点是稳定、可嵌入和可测量。** 高级渲染研究可以提前开始，发布进度独立安排。
 
@@ -234,7 +226,7 @@ Nanite 和 Lumen 用作技术方向参考。Tileink 按通用渲染能力设计�
 | 0.2 | [图表基线](docs/native/texture-exchange.md#windows-chart-results)覆盖静止、滚动、文字局部更新和背景模糊。记录 CPU、GPU、上传量、脏块和提交后的进程显存采样。 |
 | 0.3–0.5 | [原生纹理与渲染图](docs/native/texture-exchange.md)覆盖同设备生产、复制、合成、内容版本、局部失效、错误恢复与在途回收。 |
 | 0.6 | `model_viewer` 和 `canvas_material` 演示两个方向的纹理交换。深度遮挡、裁剪和尺寸切换见[视口测试](tests/viewport.rs)。 |
-| 0.7 | [材质参考场景](docs/native/physical-lighting.md)覆盖金属度、粗糙度、环境光、方向光阴影、HDR 与色调映射。四张图在两个后端的单通道最大差为 1。 |
+| 0.7 | [基础色与透明材质](docs/native/surface-materials.md) | [语义验证](tests/surface_materials.rs) |
 | 0.8 | [大场景基准](docs/native/scene-scale.md)采用 CPU 保守剔除和 LOD 选择，GPU 绘制选中的网格。528 个实例，DX12 与 Vulkan 整帧中位耗时分别下降 36% 和 55%。DX12 提交耗时 P95 上升 0.034 毫秒。 |
 | 0.9 | 每个后端完成 16,384 轮双视图压力测试，覆盖四种尺寸、暂停、恢复和预算降级。两视图恢复后均与全新渲染逐像素一致。[测量记录](docs/native/benchmarks/scene-scale-windows-2026-12-13.json)包含分阶段显存采样。 |
 | 1.0 | [兼容性与回归入口](NATIVE_API_CONTRACT.md#compatibility-and-regression-baselines)列出独立 2D、独立 3D 和组合示例。已补充中英文网站 API 文档和单线程 Release 回归测试。 |
@@ -273,7 +265,7 @@ Nanite 和 Lumen 用作技术方向参考。Tileink 按通用渲染能力设计�
 - [x] 加入顶点与索引缓冲、透视相机、深度缓冲、网格实例、基础纹理材质和方向光。
 - [x] 用反转提交顺序的相交网格验证深度遮挡，覆盖近裁剪面、视口缩放、零尺寸暂停与恢复。
 - [x] 把阶段一的纹理生产者换成内置 3D 渲染器，复用相同的 Canvas 采样与合成路径。
-- [x] 制作模型查看器示例，包含旋转模型、圆角视口、透明文字覆盖、阴影和可开关的背景模糊。
+- [x] 制作模型查看器示例，包含旋转模型、圆角视口、透明文字覆盖和可开关的背景模糊。
 - [x] 再做反向示例，把 Canvas 生成的仪表纹理贴到 3D 模型上，验证内容不变时复用。
 
 **验收**　模型旋转时 UI 可以复用，修改 UI 时不重复上传几何。相机切换、窗口缩放、资源替换后画面正确，正常渲染路径无 CPU 像素回读。
@@ -315,4 +307,3 @@ cargo test --release --no-default-features --features metal -- --test-threads=1
 
 - [Epic Games 的 Nanite 虚拟几何体说明](https://dev.epicgames.com/documentation/zh-cn/unreal-engine/nanite-virtualized-geometry-in-unreal-engine)
 - [Epic Games 的 Lumen 技术细节](https://dev.epicgames.com/documentation/zh-cn/unreal-engine/lumen-technical-details-in-unreal-engine)
-- [Microsoft 的 DXR 加速结构类型说明](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_acceleration_structure_type)

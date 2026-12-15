@@ -63,8 +63,8 @@ Use **File → Open** for glTF, GLB, OBJ with MTL or STL files. Drag to orbit an
 - Select **Move**, **Rotate** or **Scale** and drag the local handles. Each drag creates a single undo step. The grid is an editor overlay.
 - **Add component** lists registered Bevy components. Edit text, numbers, booleans and nested fields. Use JSON for collections. See the [registration example](https://github.com/Jianqoq/tileink/blob/main/viewer/README.md#component-inspector).
 - **File → Import model** adds an asset to the current scene. Find an existing instance in **Project assets** or use **+** to place another copy.
-- **Save** and **Save as** write an editor-specific `.tkscene` file with the hierarchy, transforms, material edits, lighting and output settings. Each document can reference multiple source models and a panorama. Move the model, textures and panorama with the document.
-- Choose Hybrid RT or live path tracing under **Render → Lighting → Ray tracing…**. The scene supplies sunlight, environment light and punctual lights.
+- **Save** and **Save as** store the scene hierarchy, source references, material edits and view settings in `.tkscene`.
+- Meshes use unlit base color. **Render → Sky** controls the sky background. **Render → Water** controls waves, foam and absorption. Sky and water can be toggled independently.
 
 ## Animation
 
@@ -72,7 +72,7 @@ During glTF or GLB playback, Bevy evaluates the animation graph and joint transf
 
 ## Antialiasing for each view
 
-Use a separate `Renderer3D` per view. Both can share a `NativeContext`. Select the filter before `render_lit` or `Scene3D::render`. Composite the filtered result with `Canvas::push_viewport`. Text and controls render separately.
+Use a separate `Renderer3D` per view. Both can share a `NativeContext`. Select the filter before `Scene3D::render`. Composite the filtered result with `Canvas::push_viewport`. Text and controls render separately.
 
 ```rust
 let mut left = Renderer3D::new(&context);
@@ -83,7 +83,7 @@ right.set_super_resolution(SuperResolution::Off);
 
 Open **Render → Output → Sampling…** and choose Scene or Game. **Custom** offers native FSR, DLAA, MSAA, SSAA and Off according to the device and installed providers. Native FSR and DLAA reconstruct at output resolution.
 
-To lower shading resolution, select Quality, Balanced or Perf. under FSR or DLSS. Upscaling takes precedence over native AA. DLSS RR can combine ray and resolution reconstruction in Hybrid RT. Switching modes resets the viewport history. UI stays at native resolution.
+Choose native antialiasing or FSR / DLSS upscaling in **Render → Output → Sampling…**. Availability depends on the device and installed runtime.
 
 ## Materials and variants
 
@@ -93,4 +93,4 @@ Use **Material → Vertex colors** to switch between sets when available. The de
 
 **Render → Contact radius** controls dynamic contact occlusion. Its default range is 8% of the scene radius. Only visible opaque depth contributes. Set it to zero to keep texture occlusion alone.
 
-Per-pixel depth peeling composites the nearest eight transparent layers in linear HDR before the display transform. Deeper layers are dropped. Equal depths cannot be separated. Glass refracts a screen image of the opaque scene and falls back to the environment outside the image. It cannot trace multiple interfaces. Direct FBX loading remains unsupported. See [material algorithms and limits](https://github.com/Jianqoq/tileink/blob/main/docs/native/surface-materials.md).
+Per-pixel depth peeling composites the nearest eight transparent layers in linear space.

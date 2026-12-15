@@ -4,7 +4,6 @@ pub(super) fn render_pass(
     device: &ash::Device,
     samples: vk::SampleCountFlags,
     format: vk::Format,
-    count: u32,
 ) -> Result<vk::RenderPass> {
     let color = vk::AttachmentDescription::default()
         .format(format)
@@ -20,20 +19,12 @@ pub(super) fn render_pass(
         .store_op(vk::AttachmentStoreOp::DONT_CARE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
         .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    let mut attachments = vec![color];
-    for _ in 1..count {
-        attachments.push(color.format(vk::Format::R16G16B16A16_SFLOAT));
-    }
-    attachments.push(depth);
-    let colors: Vec<_> = (0..count)
-        .map(|i| {
-            vk::AttachmentReference::default()
-                .attachment(i)
-                .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        })
-        .collect();
+    let attachments = [color, depth];
+    let colors = [vk::AttachmentReference::default()
+        .attachment(0)
+        .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
     let depth_ref = vk::AttachmentReference::default()
-        .attachment(count)
+        .attachment(1)
         .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     let subpass = vk::SubpassDescription::default()
         .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
@@ -134,9 +125,8 @@ pub(super) fn create(
         .src_color_blend_factor(vk::BlendFactor::ONE)
         .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
         .src_alpha_blend_factor(vk::BlendFactor::ONE)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA); 3];
-    let blend = vk::PipelineColorBlendStateCreateInfo::default()
-        .attachments(&targets[..key.colors() as usize]);
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)];
+    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&targets);
     let vert = module(vs)?;
     // SAFETY: The modules and descriptors live through cache lookup and compilation.
     unsafe {

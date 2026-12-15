@@ -1,6 +1,4 @@
-//! A procedural HDR environment shares the imported panorama layout. The
-//! solar disc is kept out of the convolution because its direct contribution
-//! is evaluated with shadow visibility. Both passes run on the render queue.
+//! Procedural backgrounds provide the visible sky, fog palette and water horizon.
 use super::{NativeContext, NativeError, NativeShaderBatch, NativeTexture, invalid};
 use crate::{
     ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass,
@@ -29,28 +27,6 @@ impl Atmosphere {
     pub fn valid(self) -> bool {
         (0.0..=8.0).contains(&self.haze) && self.ground.iter().all(|v| (0.0..=1.0).contains(v))
     }
-
-    /// Sea-level solar irradiance after extinction. The spherical path
-    /// through each exponential layer remains finite at the horizon.
-    #[must_use]
-    pub fn sunlight(self, elevation_sine: f32, extraterrestrial: Vec3) -> Vec3 {
-        if elevation_sine <= 0. {
-            return Vec3::ZERO;
-        }
-        let mut optical = Vec3::ZERO;
-        let d = exit_distance(elevation_sine);
-        for i in 0..32 {
-            let t = d * (i as f32 + 0.5) / 32.;
-            let h = (6360. * 6360. + t * (t + 12720. * elevation_sine)).sqrt() - 6360.;
-            optical += Vec3::new(0.0058, 0.0135, 0.0331) * (-h / 8.).exp()
-                + Vec3::splat(self.haze * 0.005 * (-h / 1.2).exp());
-        }
-        extraterrestrial * (-optical * (d / 32.)).exp() * (elevation_sine / 0.00465).min(1.)
-    }
-}
-fn exit_distance(mu: f32) -> f32 {
-    let y = 6360. * mu;
-    (y * y + 6420. * 6420. - 6360. * 6360.).sqrt() - y
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -77,13 +53,13 @@ impl Default for CloudLayer {
     }
 }
 impl crate::scene3d::Renderer3D {
-    /// Opt in to overlapping a sky refresh with the shadow atlas. The
+    /// Allow the sky refresh to overlap an independent ocean update. The
     /// renderer keeps a single ordered timeline if the device is busy or
     /// the embedding host did not provide a suitable secondary queue.
     pub const fn set_async_sky(&mut self, enabled: bool) {
         self.async_sky = enabled;
     }
-    /// The sky, diffuse environment and specular lobes see the same layer.
+    /// Controls the cloud layer in the panorama and the viewport.
     /// # Errors
     /// Rejects nonphysical dimensions and non-finite cloud parameters.
     pub fn set_clouds(&mut self, layer: CloudLayer) -> Result<(), NativeError> {
@@ -138,7 +114,7 @@ pub(super) struct Key {
     pub intensity: Vec3,
 }
 /// Camera-facing radiance is sampled on a separate grid. At a 45 degree
-/// field of view only 64 rows of the lighting panorama cover the screen.
+/// field of view only 64 rows of the panorama cover the screen.
 /// Exclude translation and subpixel reconstruction jitter from the cache key.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Window([Vec3; 3]);
@@ -163,7 +139,6 @@ struct Background {
 }
 pub(crate) struct Cache {
     background: Option<Background>,
-    radiance: NativeTexture,
     pub(super) map: NativeTexture,
     current: Option<Key>,
     pipeline: ShaderPipeline,
@@ -172,8 +147,7 @@ impl Cache {
     pub(super) fn new(ctx: &NativeContext) -> Result<Self, NativeError> {
         Ok(Self {
             background: None,
-            radiance: ctx.create_texture_format([512, 256], 1, false, F::Rgba32Float)?,
-            map: ctx.create_texture_format([512, 512], 1, false, F::Rgba32Float)?,
+            map: ctx.create_texture_format([512, 256], 1, false, F::Rgba32Float)?,
             current: None,
             pipeline: pipeline().map_err(|e| invalid(&e.to_string()))?,
         })
@@ -201,7 +175,7 @@ impl Cache {
         ctx: &NativeContext,
         key: Key,
         window: Option<Window>,
-        after_shadow: bool,
+        after_ocean: bool,
     ) -> Result<Option<crate::NativeSubmission>, NativeError> {
         let update_environment = self.current != Some(key);
         let update_view = match (window, self.background.as_ref()) {
@@ -229,7 +203,6 @@ impl Cache {
         if update_environment {
             let args = [
                 batch.buffer(bytemuck::cast_slice(&data).to_vec())?,
-                batch.overwrite_texture(&self.radiance)?,
                 batch.overwrite_texture(&self.map)?,
             ];
             batch.record(&self.pipeline, &args)?;
@@ -244,16 +217,8 @@ impl Cache {
             ];
             batch.record(&bg.pipeline, &args)?;
         }
-        let (work, overlap) = batch.submit_sky(after_shadow)?;
-        let receipt = work.measured(
-            if overlap {
-                "Sky and IBL (async)"
-            } else {
-                "Sky and IBL"
-            },
-            started,
-            0,
-        );
+        let (work, overlap) = batch.submit_sky(after_ocean)?;
+        let receipt = work.measured(if overlap { "Sky (async)" } else { "Sky" }, started, 0);
         self.current = Some(key);
         if let Some(bg) = &mut self.background {
             bg.current = window.map(|w| (key, w));
@@ -306,58 +271,40 @@ fn window_pipeline() -> Result<ShaderPipeline, crate::ShaderError> {
 }
 fn pipeline() -> Result<ShaderPipeline, crate::ShaderError> {
     let source = sources();
-    let texture = R::Texture(F::Rgba32Float);
-    let pass = |entry, slot, name, kind, y| -> Result<_, crate::ShaderError> {
-        let bindings = [
-            (slot, name, kind),
-            (2, "output_map", B::WriteTexture(F::Rgba32Float)),
-        ];
-        let kernel = ShaderKernel::new(
-            source.clone(),
-            entry,
-            [8, 8, 1],
-            bindings
-                .into_iter()
-                .map(|(slot, name, kind)| ShaderBinding {
-                    slot,
-                    name: String::from(name),
-                    kind,
-                })
-                .collect(),
-        )?;
-        Ok(ShaderPass {
-            kernel,
-            bindings: vec![(slot, slot as usize), (2, slot as usize + 1)],
-            dispatch: ShaderDispatch::Groups([64, y, 1]),
-        })
-    };
-    ShaderPipeline::new(
-        [R::Buffer, texture, texture]
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| ShaderResource::External { index, kind })
-            .collect(),
+    let kernel = ShaderKernel::new(
+        source,
+        "sky_radiance",
+        [8, 8, 1],
         vec![
-            pass("sky_radiance", 0, "solar", B::Uniform(80), 32)?,
-            pass("sky_filter", 1, "input_map", B::Texture, 64)?,
+            ShaderBinding {
+                slot: 0,
+                name: "solar".into(),
+                kind: B::Uniform(80),
+            },
+            ShaderBinding {
+                slot: 2,
+                name: "output_map".into(),
+                kind: B::WriteTexture(F::Rgba32Float),
+            },
         ],
+    )?;
+    ShaderPipeline::new(
+        vec![
+            ShaderResource::External {
+                index: 0,
+                kind: R::Buffer,
+            },
+            ShaderResource::External {
+                index: 1,
+                kind: R::Texture(F::Rgba32Float),
+            },
+        ],
+        vec![ShaderPass {
+            kernel,
+            bindings: vec![(0, 0), (2, 1)],
+            dispatch: ShaderDispatch::Groups([64, 32, 1]),
+        }],
     )
-}
-
-#[test]
-fn low_sun_warms_and_extinction_increases_with_haze() {
-    let sky = Atmosphere::default();
-    let noon = sky.sunlight(1., Vec3::ONE);
-    let low = sky.sunlight(0.06, Vec3::ONE);
-    assert!(noon.min_element() > 0.6 && noon.max_element() < 1.);
-    assert!(low.x > 2. * low.z && low.cmplt(noon).all());
-    assert!(
-        Atmosphere { haze: 3., ..sky }
-            .sunlight(0.06, Vec3::ONE)
-            .cmplt(low)
-            .all()
-    );
-    assert_eq!(sky.sunlight(-0.1, Vec3::ONE), Vec3::ZERO);
 }
 
 #[test]
@@ -441,7 +388,7 @@ fn cloudy_twilight_without_solar_power_cannot_create_energy() -> Result<(), Nati
         .map_err(NativeError::Recording)?;
     batch.readback(r).map_err(NativeError::Recording)?;
     let result = ctx.submit_compute(&batch)?.readback()?;
-    assert!(result[0].chunks_exact(16).all(|px| {
+    assert!(result[0].as_chunks::<16>().0.iter().all(|px| {
         let rgb = bytemuck::pod_read_unaligned::<[f32; 4]>(px);
         rgb[..3] == [0.; 3]
     }));

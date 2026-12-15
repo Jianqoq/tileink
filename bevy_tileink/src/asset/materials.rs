@@ -194,7 +194,6 @@ pub(super) fn read(raw: &Value, textures: &[gltf::Texture<'_>]) -> Result<Materi
         },
         blend: raw["alphaMode"] == "BLEND",
         double_sided: raw["doubleSided"] == true,
-        ray_visible: raw["extras"]["tileinkRayVisible"] != false,
         workflow: if e["KHR_materials_unlit"].is_object() {
             Workflow::Unlit
         } else if legacy {

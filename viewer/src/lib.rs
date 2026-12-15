@@ -13,7 +13,6 @@ mod inspector;
 mod interface;
 mod library;
 mod material;
-pub mod offline;
 mod panel;
 mod preferences;
 mod profiler;
@@ -41,10 +40,7 @@ use gfx_ui::{
 };
 use gfx_ui_shadcn::theme::{FONT_FAMILY, FONT_INTER};
 use panel::Panel;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 mod navigation;
 use tileink_runtime::{editor::Loaded, studio::Studio};
 
@@ -221,9 +217,6 @@ impl WidgetInit for Viewer {
             bones: Default::default(),
             land: Default::default(),
             graph: Default::default(),
-            tracing: Default::default(),
-            path_samples: Rc::new(Cell::new(32)),
-            path_bounces: Rc::new(Cell::new(6)),
             profiler: Rc::new(profiler::Profiler::new(self.perf_tools.handle())),
             dock: Default::default(),
             views: Rc::new(views::Views::new(
@@ -537,13 +530,6 @@ impl ViewerApp {
 fn desktop_window() -> WindowConfig {
     WindowConfig {
         title: "Tileink Studio · Bevy Scene Editor".into(),
-        // Only the 3D host needs optional Vulkan features at device creation.
-        // Detached inspector and utility windows keep the UI-only default.
-        device_features: Some(gfx_ui::app::DeviceFeatures {
-            ray_queries: true,
-            denoising: true,
-            ray_reconstruction: true,
-        }),
         logical_size: Some((1440, 884)),
         min_width: 1120,
         min_height: 712,
@@ -563,10 +549,8 @@ fn native_text_uses_physical_pixel_alignment() {
     assert!(desktop_window().pixel_align);
 }
 #[test]
-fn only_the_studio_viewport_requests_lighting_features() {
-    let request = desktop_window().device_features.unwrap();
-    assert!(request.ray_queries && request.denoising && request.ray_reconstruction);
-    assert_eq!(WindowConfig::default().device_features, None);
+fn studio_does_not_require_optional_ray_features() {
+    assert_eq!(desktop_window().device_features, None);
 }
 /// Entry point used by the generated, project-specific editor binary.
 pub fn run_project<G: GameProject>(project: Project) -> Result<()> {

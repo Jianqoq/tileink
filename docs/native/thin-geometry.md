@@ -1,5 +1,7 @@
 # Tidewatch 船索的 TAA 覆盖率与成本
 
+> 历史记录。本文的命令、画质设置和数据对应移除 3D 光影之前的版本。请按[当前材质说明](surface-materials.zh-CN.md)验证现有版本。
+
 Studio 新视口默认选择 TAA，开启 Thin geometry 和 Specular AA。保存过的视口沿用原来的抗锯齿模式。在 Inspector 的 Render → Output → Sampling… 中分别选择 Scene camera 和 Game camera。Performance 使用 FXAA。Quality 优先选择 TAA 与 4× MSAA，设备不支持时使用 TAA。Auto 会参考当前视口的 GPU 耗时，运动中连续 8 帧超出目标预算的 112% 时改用 FXAA，连续 32 帧低于预算的 83% 后恢复 TAA。静止时回到 TAA。Custom 可显式选择关闭、FXAA、SMAA、MSAA、TAA、混合采样或空间超采样。SSAA 2×2 和 4×4 分别在四倍和十六倍像素上着色，再在线性光下合并。它们的成本不能套用下表。
 
 ## 实测
@@ -18,8 +20,8 @@ Studio 新视口默认选择 TAA，开启 Thin geometry 和 Specular AA。保存
 ## 算法和边界
 
 - 船索是实体三角网格。被投影到不足一个像素的绳子可以在整片像素中心之间穿过。单帧的颜色与深度都可能没有记录。
-- [静态判断](../../src/native/scene3d/pbr/coverage.rs) 比较未抖动视图、几何、材质、灯光和图像版本。相同状态在 16 个抖动位置上均等累积，完成后保持这一周期的结果。运动水面按世界平面区分稳定区。骨骼变形、粒子等会限制复用。
-- [运动判断](../../src/shaders/temporal.hlsli) 检查局部深度覆盖、四个候选方向的连续性、两侧是否断开、历史物体 ID 与深度。高速移动、密集背景或整段完全漏采时，仍可能看到断点。高光滤波单独处理高频法线。
+- 静态判断 比较未抖动视图、几何、材质、灯光和图像版本。相同状态在 16 个抖动位置上均等累积，完成后保持这一周期的结果。运动水面按世界平面区分稳定区。骨骼变形、粒子等会限制复用。
+- 运动判断 检查局部深度覆盖、四个候选方向的连续性、两侧是否断开、历史物体 ID 与深度。高速移动、密集背景或整段完全漏采时，仍可能看到断点。高光滤波单独处理高频法线。
 - 显式 CurveSegment 使用解析投影宽度、深度测试和覆盖率补偿。它会分配额外的合成目标，不能将上面的测量结果用于曲线几何。Curve min px 只作用于这种数据。线段使用显示空间无光照颜色，重叠颜色按覆盖率加权，透明度按透射率累乘。
 
-[Unreal 的公开说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/thin-geometry-detection-with-temporal-super-resolution)与 [Arnold 的曲线文档](https://help.autodesk.com/cloudhelp/ENU/AR-Core/files/ac-shapes/arnold_user_guide_ac_shapes_ac_curves_html.html)提供了问题背景。这里的时域判断、采样和曲线处理为 Tileink 独立实现。SMAA 查找表另见[已有许可](../../src/shaders/smaa/LICENSE.txt)。
+[Unreal 的公开说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/thin-geometry-detection-with-temporal-super-resolution)与 [Arnold 的曲线文档](https://help.autodesk.com/cloudhelp/ENU/AR-Core/files/ac-shapes/arnold_user_guide_ac_shapes_ac_curves_html.html)提供了问题背景。这里的时域判断、采样和曲线处理为 Tileink 独立实现。SMAA 查找表另见已有许可。

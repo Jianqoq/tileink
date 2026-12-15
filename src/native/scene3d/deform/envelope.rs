@@ -1,5 +1,4 @@
-//! Conservative instance boxes for CPU broad phase only. GPU ray queries
-//! read the exact posed triangle stream, including collapsed bind faces.
+//! Conservative instance boxes for CPU broad phase only.
 use super::{MorphDelta, Pose, Vertex};
 use glam::{Mat3, Mat4, Vec3};
 

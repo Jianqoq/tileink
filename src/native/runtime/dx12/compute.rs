@@ -14,7 +14,6 @@ pub struct Frame {
     allocator: ID3D12CommandAllocator,
     buffers: Vec<ID3D12Resource>,
     pub(super) textures: Vec<super::texture_cache::Image>,
-    rays: Vec<std::rc::Rc<super::ray::Storage>>,
     pub(super) uploads: Vec<super::buffer_cache::Buffer>,
     pub(super) storage: Vec<super::buffer_cache::Buffer>,
     pub(super) tables: Option<super::compute_tables::Tables>,
@@ -87,7 +86,6 @@ impl Frame {
                 allocator,
                 buffers: Vec::new(),
                 textures: Vec::new(),
-                rays: Vec::new(),
                 uploads: Vec::new(),
                 storage: Vec::new(),
                 tables: None,
@@ -96,15 +94,6 @@ impl Frame {
             };
             if let Some(timer) = &frame.timer {
                 timer.begin(&frame.list);
-            }
-            let mut pose_reads = std::collections::HashSet::new();
-            for resource in batch.resources() {
-                if let Resource::Acceleration(map) = resource {
-                    if !map.built.get() {
-                        map.native.record(&frame.list, &mut pose_reads)?;
-                    }
-                    frame.rays.push(std::rc::Rc::clone(&map.native));
-                }
             }
             let gpu = super::compute_resources::Resources::record(
                 device,
@@ -134,14 +123,7 @@ impl Frame {
                 if matches!(resource, Resource::Scratch(_))
                     || matches!(resource, Resource::PersistentBuffer(upload) if upload.bytes.is_empty())
                 {
-                    states[index] = if !pose_reads.is_empty()
-                        && matches!(resource, Resource::PersistentBuffer(_))
-                        && pose_reads.contains(&gpu.get(index).GetGPUVirtualAddress())
-                    {
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                    } else {
-                        D3D12_RESOURCE_STATE_COMMON
-                    };
+                    states[index] = D3D12_RESOURCE_STATE_COMMON;
                 }
             }
             if let Some((id, sync)) = synchronization {
@@ -169,10 +151,10 @@ impl Frame {
                         let handles = pass.images.map(|id| {
                             let i = id.index();
                             let tex = gpu.get(i);
-                            let state = if pass.session.single_output() && id != pass.images[8] {
-                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                            } else {
+                            let state = if id == pass.images[3] {
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                            } else {
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                             };
                             if states[i] != state {
                                 buffer::transition(&frame.list, tex, states[i], state);

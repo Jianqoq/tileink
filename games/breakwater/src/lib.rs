@@ -2,6 +2,7 @@
 //! Bevy fixed time so pausing Studio also stops navigation and the ferries.
 mod island;
 mod passage;
+mod water;
 use bevy_app::{App, FixedUpdate, Plugin, PostUpdate, Startup, Update};
 use bevy_ecs::prelude::*;
 use bevy_input::{ButtonInput, keyboard::KeyCode};
@@ -60,6 +61,7 @@ impl Plugin for Game {
             "Breakwater",
         ))
         .init_resource::<Helm>()
+        .init_resource::<water::WaterFeedback>()
         .init_resource::<Expedition>()
         .init_resource::<Passage>()
         .add_systems(Startup, (init, island::locate, passage::start))
@@ -74,8 +76,8 @@ impl Plugin for Game {
             (
                 navigate.run_if(|expedition: Res<Expedition>| !expedition.ashore()),
                 island::walk,
+                water::bathymetry,
                 traffic,
-                island::visibility,
             )
                 .chain()
                 .run_if(|menu: Res<tileink_runtime::quality::MenuState>| !menu.is_open()),
@@ -87,6 +89,7 @@ pub struct Helm {
     pub yaw: f32,
     pub position: Vec2,
     velocity: f32,
+    hull: water::Floatation,
 }
 
 pub fn camera(at: Vec3, yaw: f32) -> Orbit {
@@ -131,7 +134,10 @@ fn navigate(
     mut pilot: Query<(&mut Transform, &Pilot)>,
     shores: Query<(&Transform, &Shore), Without<Pilot>>,
     mut cameras: Query<&mut Orbit>,
-    mut window: ResMut<tileink_runtime::bevy_tileink::WindowScene>,
+    (feedback, mut window): (
+        Res<water::WaterFeedback>,
+        ResMut<tileink_runtime::bevy_tileink::WindowScene>,
+    ),
 ) {
     let Ok((mut ship, pilot)) = pilot.single_mut() else {
         return;
@@ -154,11 +160,10 @@ fn navigate(
         stern: (helm.position + stern * 2.4).to_array(),
         velocity: ((helm.position - previous) / dt.max(f32::EPSILON)).to_array(),
     };
-    let phase = time.elapsed_secs() * 2.2;
-    ship.translation = Vec3::new(helm.position.x, 0.08 + phase.sin() * 0.1, helm.position.y);
-    ship.rotation = heading
-        * Quat::from_rotation_x(phase.cos() * 0.025)
-        * Quat::from_rotation_z(phase.sin() * 0.026 - turn * 0.08);
+    ship.translation = Vec3::new(helm.position.x, 0., helm.position.y);
+    ship.rotation = heading;
+    helm.hull
+        .step(*feedback, &mut window.settings.ocean, &mut ship, turn, dt);
     for mut view in &mut cameras {
         let pose = camera(ship.translation, helm.yaw);
         *view = pose;

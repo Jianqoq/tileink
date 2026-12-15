@@ -6,3 +6,4 @@ __pycache__/
 /website/node_modules
 /website/build
 /website/.docusaurus
+/nrc_session_log.txt

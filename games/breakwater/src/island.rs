@@ -1,25 +1,7 @@
 //! Persistent shore anchors own gameplay. Streaming a proxy or evicting
 //! the detailed village cannot despawn the pilot or reset a lit beacon.
 use super::*;
-use tileink_runtime::bevy_tileink::PointEmitter;
 use tileink_runtime::editor::partition::{CellState, WorldCell};
-
-#[derive(Component)]
-pub(super) struct Beacon;
-
-// Keep the quest state across the whole archipelago but only submit local
-// lights near the pilot. The renderer has a finite punctual light table.
-pub(super) fn visibility(
-    helm: Res<Helm>,
-    shores: Query<&Transform, With<Shore>>,
-    mut lamps: Query<(&ChildOf, &mut PointEmitter), With<Beacon>>,
-) {
-    for (parent, mut light) in &mut lamps {
-        light.enabled = shores
-            .get(parent.parent())
-            .is_ok_and(|t| t.translation.xz().distance_squared(helm.position) < 160. * 160.);
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Landing {
@@ -45,6 +27,8 @@ pub struct Expedition {
     island: Option<Landing>,
     local: Vec2,
     yaw: f32,
+    wading: bool,
+    step_down: bool,
     lit: std::collections::HashSet<Entity>,
     total: usize,
 }
@@ -57,8 +41,9 @@ impl Expedition {
     }
     pub(super) fn message(&self) -> String {
         match self.island {
+            Some(_) if self.wading => "Space   Return to pier".into(),
             Some(_) if self.local.distance(PIER) < 3. => {
-                "E   Board launch      /      W   Walk inland".into()
+                "E   Board launch      /      W   Walk inland      /      Space   Wade".into()
             }
             Some(i) if self.lit.contains(&i.id) => format!(
                 "Beacon lit     /     Return to pier   {:.0} m",
@@ -116,26 +101,22 @@ pub(super) fn interact(
         return;
     };
     if let Some(land) = state.island {
-        if !keys.just_pressed(KeyCode::KeyE) {
+        if keys.just_pressed(KeyCode::Space) && state.local.distance(PIER) < 4.5 {
+            state.step_down = true;
+        }
+        if !keys.just_pressed(KeyCode::KeyE) || state.wading {
             return;
         }
         if state.local.distance(PIER) < 3. {
             commands
                 .entity(keeper)
                 .insert((ChildOf(ship), Transform::from_xyz(0., 0.65, 0.12)));
+            state.step_down = false;
             state.island = None;
-        } else if state.local.distance(TOWER) < 8. && state.lit.insert(land.id) {
-            commands.spawn((
-                Beacon,
-                Transform::from_xyz(0., 28., -17.),
-                ChildOf(land.id),
-                PointEmitter {
-                    enabled: true,
-                    color: [1., 0.64, 0.21],
-                    intensity: 900.,
-                    range: 40.,
-                },
-            ));
+            state.wading = false;
+            window.settings.ocean.coast.contacts = Default::default();
+        } else if state.local.distance(TOWER) < 8. {
+            state.lit.insert(land.id);
         }
         return;
     }
@@ -156,6 +137,7 @@ pub(super) fn interact(
         helm.velocity = 0.;
         window.settings.ocean.wakes[0] = Default::default();
         state.island = Some(land);
+        window.settings.ocean.coast.contacts = Default::default();
         state.local = PIER;
         state.yaw = 0.;
         commands
@@ -185,6 +167,8 @@ pub(super) fn walk(
     time: Res<Time<Fixed>>,
     mut transforms: Query<&mut Transform>,
     mut views: Query<&mut Orbit>,
+    mut window: ResMut<tileink_runtime::bevy_tileink::WindowScene>,
+    feedback: Res<water::WaterFeedback>,
 ) {
     let (Some(land), Some(keeper)) = (state.island, state.keeper) else {
         return;
@@ -196,19 +180,78 @@ pub(super) fn walk(
     let dt = time.delta_secs();
     state.yaw += axis(KeyCode::KeyA, KeyCode::KeyD) * dt * 2.2;
     let facing = Quat::from_rotation_y(state.yaw);
-    let step = (facing * Vec3::NEG_Z).xz() * axis(KeyCode::KeyW, KeyCode::KeyS) * dt * 6.;
+    let ocean = &mut window.settings.ocean;
+    if state.step_down {
+        state.step_down = false;
+        state.wading = !state.wading;
+        // Keep the full footprint beyond the posts, inside the wet shelf.
+        state.local = if state.wading {
+            Vec2::new(3.1, 35.44)
+        } else {
+            PIER
+        };
+        state.yaw = 0.;
+    }
+    let last = pose.translation;
+    let speed = if state.wading { 2.2 } else { 6. };
+    let step = (facing * Vec3::NEG_Z).xz() * axis(KeyCode::KeyW, KeyCode::KeyS) * dt * speed;
     for delta in [Vec2::X * step.x, Vec2::Y * step.y] {
         let candidate = state.local + delta;
-        if clear(candidate) {
+        if state.wading {
+            let mut next = candidate;
+            next.x = next.x.clamp(3.1, 3.9);
+            next.y = next.y.clamp(35.40, 35.94);
+            state.local = next;
+        } else if clear(candidate) {
             state.local = candidate
         }
     }
     pose.translation = land.at(state.local);
     pose.rotation = land.rotation * facing;
+    ocean.coast.contacts = Default::default();
+    if state.wading {
+        let at = pose.translation.xz();
+        let level = feedback
+            .0
+            .filter(|f| Vec2::from(f.centers[0]).distance(at) < 0.9)
+            .map_or(ocean.level, |f| {
+                (f.water[0].height + f.water[1].height) * 0.5
+            });
+        pose.translation.y = level.clamp(ocean.level - 0.3, ocean.level + 0.3) - 0.22;
+        let velocity = (at - last.xz()) / dt.max(0.001);
+        let velocity = if velocity.length() < 4. {
+            velocity
+        } else {
+            Vec2::ZERO
+        };
+        let cycle = time.elapsed_secs() * 9.;
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let foot = pose.translation
+                + pose.rotation * Vec3::new(0.22 * side, 0., cycle.sin() * 0.16 * side);
+            ocean.coast.contacts[i] = tileink::scene3d::pbr::WaterContact {
+                center: foot.xz().to_array(),
+                radius: 0.24,
+                bottom: foot.y,
+                velocity: [
+                    velocity.x,
+                    cycle.cos() * side * velocity.length() * 0.6,
+                    velocity.y,
+                ],
+                resistance: 1.,
+            };
+        }
+    }
     for mut view in &mut views {
         view.center = pose.translation + Vec3::Y * 1.55;
         view.yaw = state.yaw + land.yaw();
         view.pitch = 0.31;
+        if state.wading {
+            view.yaw = land.yaw() + 0.52;
+            view.center.y -= 0.45;
+            view.pitch = 0.52;
+            view.distance = 4.8;
+            continue;
+        }
         // Shorten the chase arm when turning away from a house or tower.
         let back = (facing * Vec3::Z).xz() * view.pitch.cos();
         view.distance = (1..=26)

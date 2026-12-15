@@ -2,7 +2,7 @@
 //! it travels with its source files. Native resources and Entity IDs are local.
 use super::{Origin, Snapshot, assets::MountModel, scene};
 use crate::{
-    asset::{self, Model, SharedModel},
+    asset::{Model, SharedModel},
     studio::Studio,
 };
 use anyhow::{Context, Result, ensure};
@@ -10,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    rc::Rc,
 };
-use tileink::scene3d::pbr::EnvironmentMap;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +34,6 @@ pub struct Loaded {
     pub(super) source: Option<PathBuf>,
     pub(super) blank: bool,
     pub(super) snapshot: Option<Snapshot>,
-    environment: Option<EnvironmentMap>,
 }
 fn is_project(path: &Path) -> bool {
     path.extension()
@@ -115,18 +112,13 @@ impl Snapshot {
         );
         ensure!(
             (0.5..=1.5).contains(&s.scale)
-                && (0.01..=3.).contains(&s.exposure)
-                && (0.0..=3.).contains(&s.environment)
-                && (0.0..=8.).contains(&s.fill)
-                && (0.0..=12.).contains(&s.intensity)
+                && (0.0..=12.).contains(&s.sky_brightness)
                 && s.direction.is_finite()
                 && s.elevation.is_finite()
                 && s.elevation.abs() <= std::f32::consts::FRAC_PI_2
-                && (0.0..=1.0).contains(&s.sun_radius)
                 && s.atmosphere.valid()
                 && s.ocean.valid()
                 && s.sampling.valid()
-                && (0.0..=0.25).contains(&s.contact)
                 && (0.0..=20.).contains(&s.lod)
                 && s.effects.valid(),
             "invalid render settings"
@@ -153,7 +145,6 @@ impl Loaded {
                 blank: false,
                 path: None,
                 snapshot: None,
-                environment: None,
             });
         }
         let root = path.parent().context("missing project directory")?;
@@ -191,13 +182,16 @@ impl Loaded {
             imports.push(model.mount(path.read()?)?);
         }
         ensure!(
-            model.material_names == project.material_names
-                && model
-                    .nodes
-                    .iter()
-                    .map(|n| (&n.name, n.parent))
-                    .eq(project.source_nodes.iter().map(|(n, p)| (n, *p))),
-            "source hierarchy or material list changed, reopen the model to reimport"
+            model.material_names == project.material_names,
+            "source material list changed, reopen the model to reimport"
+        );
+        ensure!(
+            model
+                .nodes
+                .iter()
+                .map(|n| (&n.name, n.parent))
+                .eq(project.source_nodes.iter().map(|(n, p)| (n, *p))),
+            "source hierarchy changed, reopen the model to reimport"
         );
         // Older documents allocated a contiguous ID range per placement.
         // Never pair a missing joint with a different placement's next node.
@@ -218,12 +212,6 @@ impl Loaded {
         }
         project.scene.map_cells(|p| root.join(p))?;
         project.scene.validate(&model, &catalog)?;
-        let environment = if let Some(file) = &mut project.scene.panorama {
-            *file = root.join(&*file);
-            Some(asset::environment(file)?)
-        } else {
-            None
-        };
         Ok(Self {
             started,
             catalog,
@@ -233,7 +221,6 @@ impl Loaded {
             source,
             blank: project.blank,
             snapshot: Some(project.scene),
-            environment,
         })
     }
     pub fn activate(self) -> Studio {
@@ -251,7 +238,6 @@ impl Loaded {
         );
         if let Some(snapshot) = self.snapshot {
             studio.restore(snapshot);
-            studio.environment_map = self.environment.map(Rc::new);
             studio.focus(false);
         }
         studio
@@ -349,7 +335,6 @@ impl Studio {
         for link in &mut scene.prefabs {
             link.file = relative(&link.file)?;
         }
-        scene.panorama = scene.panorama.as_ref().map(relative).transpose()?;
         let document = Project {
             version: 2,
             blank: matches!(self.source, Origin::Blank),

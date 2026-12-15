@@ -13,7 +13,7 @@ use std::rc::Rc;
 pub enum ShaderTextureFormat {
     #[default]
     Rgba8Unorm,
-    /// Packed 10-bit RGB and 2-bit alpha, e.g. NRD octahedral normals.
+    /// Packed 10-bit RGB and 2-bit alpha.
     Rgb10a2Unorm,
     Rgba16Float,
     Rgba32Float,

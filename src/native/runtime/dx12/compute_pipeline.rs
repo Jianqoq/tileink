@@ -85,7 +85,6 @@ fn create(
                         BindingKind::Sampler => D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
                         BindingKind::Uniform => D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
                         BindingKind::Read
-                        | BindingKind::Acceleration
                         | BindingKind::Texture
                         | BindingKind::TextureArray
                         | BindingKind::TextureTable => D3D12_DESCRIPTOR_RANGE_TYPE_SRV,

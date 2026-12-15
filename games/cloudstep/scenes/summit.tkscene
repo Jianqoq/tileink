@@ -4759,10 +4759,14 @@
           1.0,
           2.25
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [3.3, 0.3, -2.1]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              3.3,
+              0.3,
+              -2.1
+            ]
+          },
           "cloudstep::Island": {}
         }
       },
@@ -4868,11 +4872,15 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [3.3, 0.3, -2.1]
-            }
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              3.3,
+              0.3,
+              -2.1
+            ]
           }
+        }
       },
       {
         "id": 64,
@@ -5652,10 +5660,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [3.3, 0.3, -2.1]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              3.3,
+              0.3,
+              -2.1
+            ]
+          },
           "cloudstep::Prism": {}
         }
       },
@@ -5709,10 +5721,14 @@
           1.0,
           2.15
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-1.4, 0.05, -4.1]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -1.4,
+              0.05,
+              -4.1
+            ]
+          },
           "cloudstep::Island": {}
         }
       },
@@ -5818,11 +5834,15 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-1.4, 0.05, -4.1]
-            }
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -1.4,
+              0.05,
+              -4.1
+            ]
           }
+        }
       },
       {
         "id": 100,
@@ -6602,10 +6622,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-1.4, 0.05, -4.1]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -1.4,
+              0.05,
+              -4.1
+            ]
+          },
           "cloudstep::Prism": {}
         }
       },
@@ -6659,10 +6683,14 @@
           1.0,
           2.25
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-4.8, 0.23, -6.6]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -4.8,
+              0.23,
+              -6.6
+            ]
+          },
           "cloudstep::Island": {}
         }
       },
@@ -6768,11 +6796,15 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-4.8, 0.23, -6.6]
-            }
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -4.8,
+              0.23,
+              -6.6
+            ]
           }
+        }
       },
       {
         "id": 136,
@@ -7552,10 +7584,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-4.8, 0.23, -6.6]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -4.8,
+              0.23,
+              -6.6
+            ]
+          },
           "cloudstep::Prism": {}
         }
       },
@@ -7609,10 +7645,14 @@
           1.0,
           2.2
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [0.55, -0.23, -8.7]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              0.55,
+              -0.23,
+              -8.7
+            ]
+          },
           "cloudstep::Island": {}
         }
       },
@@ -7718,11 +7758,15 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [0.55, -0.23, -8.7]
-            }
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              0.55,
+              -0.23,
+              -8.7
+            ]
           }
+        }
       },
       {
         "id": 172,
@@ -8502,10 +8546,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [0.55, -0.23, -8.7]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              0.55,
+              -0.23,
+              -8.7
+            ]
+          },
           "cloudstep::Prism": {}
         }
       },
@@ -8559,10 +8607,14 @@
           1.0,
           2.22
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [4.4, 0.1, -10.7]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              4.4,
+              0.1,
+              -10.7
+            ]
+          },
           "cloudstep::Island": {}
         }
       },
@@ -8668,11 +8720,15 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [4.4, 0.1, -10.7]
-            }
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              4.4,
+              0.1,
+              -10.7
+            ]
           }
+        }
       },
       {
         "id": 208,
@@ -9452,10 +9508,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [4.4, 0.1, -10.7]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              4.4,
+              0.1,
+              -10.7
+            ]
+          },
           "cloudstep::Prism": {}
         }
       },
@@ -9509,10 +9569,14 @@
           1.0,
           3.5
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [0, 0.55, -13.2]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              0,
+              0.55,
+              -13.2
+            ]
+          },
           "cloudstep::Island": {}
         }
       },
@@ -9618,11 +9682,15 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [0, 0.55, -13.2]
-            }
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              0,
+              0.55,
+              -13.2
+            ]
           }
+        }
       },
       {
         "id": 244,
@@ -10298,10 +10366,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [0, 0.55, -13.2]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              0,
+              0.55,
+              -13.2
+            ]
+          },
           "cloudstep::Summit": {}
         }
       },
@@ -23849,10 +23921,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [3.3, 0.3, -2.1]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              3.3,
+              0.3,
+              -2.1
+            ]
+          },
           "cloudstep::combat::Guard": {},
           "tileink_runtime::physics::PhysicsBody": {
             "bounce": 0.0,
@@ -24165,10 +24241,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [-4.8, 0.23, -6.6]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              -4.8,
+              0.23,
+              -6.6
+            ]
+          },
           "cloudstep::combat::Guard": {},
           "tileink_runtime::physics::PhysicsBody": {
             "bounce": 0.0,
@@ -24481,10 +24561,14 @@
           1.0,
           1.0
         ],
-          "components": {
-            "cloudstep::course::NightShift": {
-              "offset": [4.4, 0.1, -10.7]
-            },
+        "components": {
+          "cloudstep::course::NightShift": {
+            "offset": [
+              4.4,
+              0.1,
+              -10.7
+            ]
+          },
           "cloudstep::combat::Guard": {},
           "tileink_runtime::physics::PhysicsBody": {
             "bounce": 0.0,
@@ -25070,7 +25154,7 @@
         "name": "Echo arc",
         "visible": true,
         "translation": [
-          -8.742278e-8,
+          -8.742278e-08,
           0.0,
           -1.0
         ],
@@ -25078,7 +25162,7 @@
           0.0,
           1.0,
           0.0,
-          -4.371139e-8
+          -4.371139e-08
         ],
         "scale": [
           0.27,
@@ -25703,24 +25787,17 @@
     "selected": 0,
     "settings": {
       "filter": "Fsr",
-      "exposure": 1.0,
-      "environment": 1.05,
       "direction": -0.85,
-      "intensity": 5.6,
-      "ray_shadows": true,
-      "fill": 0.0,
       "scale": 1.0,
       "lod": 0.0,
-      "contact": 0.006,
       "effects": {
-        "gtao": 0.0,
-        "reflections": 0.0,
         "bloom": 0.0,
         "aperture": 0.0,
         "focus": 3.0,
         "shutter": 0.0,
         "fog": 0.0
-      }
+      },
+      "sky_brightness": 5.6
     },
     "game_view": {
       "camera": {
@@ -25738,7 +25815,6 @@
       "filter": "Fsr"
     },
     "variant": null,
-    "color_set": 0,
-    "panorama": null
+    "color_set": 0
   }
 }

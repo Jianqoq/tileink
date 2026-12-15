@@ -1,12 +1,7 @@
-//! Forward, layered PBR for assets with independent maps, transparency and
-//! transmission.
-//!
-//! Opaque radiance and camera depth are demand-driven.
-//! The simple forward and deferred paths retain their compact vertex layout.
+//! Unlit base color, material graphs, visibility, transparency and independent scenery.
 use super::{
-    AddressMode, ComputeBatch, Lighting, LodChain, Mat4, Mesh, NativeContext, NativeError,
-    NativeSubmission, NativeTexture, Renderer3D, SceneFrame, SceneStats, Vertex, View, graphics,
-    invalid, lighting::shading,
+    AddressMode, ComputeBatch, LodChain, Mat4, Mesh, NativeContext, NativeError, NativeSubmission,
+    NativeTexture, Renderer3D, SceneFrame, SceneStats, Vertex, View, graphics, invalid,
 };
 use crate::{NativeShaderBatch, ShaderTextureFormat};
 use std::rc::Rc;
@@ -23,19 +18,46 @@ pub use effects::{Effects, FogQuality};
 mod blocks;
 mod page;
 pub use blocks::BlockFormat;
-mod environment;
 pub(super) mod sky;
 pub use sky::{Atmosphere, CloudLayer};
 
-pub(super) mod ocean;
-mod planar;
-pub use ocean::{Ocean, Wake};
+pub(in crate::native) mod ocean;
+pub use ocean::{Bank, Coast, Ocean, Wake, WaterContact, WaterReadings, WaterSample};
 pub(super) mod indirect;
-mod rig;
-pub mod trace;
-pub use environment::{Environment, EnvironmentMap};
-pub use rig::{Illumination, Light};
-mod energy;
+/// Background and simulation only. Neither changes mesh colors.
+#[derive(Clone, Copy)]
+pub struct Scenery {
+    pub atmosphere: Option<Atmosphere>,
+    pub sky_direction: glam::Vec3,
+    pub sky_color: glam::Vec3,
+    pub ocean: Ocean,
+}
+impl Default for Scenery {
+    fn default() -> Self {
+        Self {
+            atmosphere: None,
+            sky_direction: glam::Vec3::Y,
+            sky_color: glam::Vec3::splat(5.),
+            ocean: Ocean::default(),
+        }
+    }
+}
+pub(super) fn camera_rays(header: &mut Row, camera: glam::Mat4) {
+    let inverse = glam::Mat3::from_cols(
+        camera.row(0).truncate(),
+        camera.row(1).truncate(),
+        camera.row(3).truncate(),
+    )
+    .transpose()
+    .inverse();
+    for (row, axis) in
+        header[98..101]
+            .iter_mut()
+            .zip([inverse.x_axis, inverse.y_axis, inverse.z_axis])
+    {
+        *row = axis.extend(0.).to_array();
+    }
+}
 mod geometry;
 pub mod graph;
 mod material;
@@ -60,8 +82,6 @@ pub struct Scene<'a> {
     pub instances: &'a [Instance<'a>],
     pub msaa: super::Msaa,
     pub max_error_pixels: f32,
-    /// World-space radius for dynamic screen-space contact occlusion. Zero disables the depth pass.
-    pub contact_radius: f32,
     /// Nearest alpha layers retained per pixel. Opaque depth is independent.
     pub max_transparent_layers: u8,
 }
@@ -73,13 +93,10 @@ pub(super) struct Targets {
     program: graphics::Program,
     size: [u32; 2],
     single: Rc<graphics::Surface>,
-    guides: Option<Rc<graphics::Surface>>,
     warp: Option<(Rc<graphics::Surface>, NativeTexture)>,
     multisample: Option<(u32, Rc<graphics::Surface>)>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     exact: virtual_geometry::streamed::Leases,
-    background: Option<NativeTexture>,
-    planar: Option<NativeTexture>,
     depth: Option<NativeTexture>,
     transparent: Option<transparency::Layers>,
     effects: Option<effects::Filters>,
@@ -93,7 +110,6 @@ fn surface(
     ctx.adapter
         .graphics_surface(
             graphics::SurfaceKey {
-                guides: false,
                 size,
                 blend: false,
                 hdr: false,
@@ -119,7 +135,6 @@ impl Targets {
         Ok(Self {
             size,
             warp: None,
-            guides: None,
             program,
             single: surface(ctx, size, 1, program)?,
             multisample: None,
@@ -128,8 +143,6 @@ impl Targets {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             stream_programs: virtual_geometry::streamed::Programs::default(),
             depth: None,
-            background: None,
-            planar: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             exact: virtual_geometry::streamed::Leases::default(),
             transparent: None,
@@ -139,18 +152,14 @@ impl Targets {
     fn prepare(
         &mut self,
         ctx: &NativeContext,
-        needs: [bool; 3],
+        needed: bool,
         samples: u32,
     ) -> Result<(), NativeError> {
-        for (slot, needed) in [&mut self.background, &mut self.depth, &mut self.planar]
-            .into_iter()
-            .zip(needs.iter().copied())
-        {
-            if !needed {
-                *slot = None;
-            } else if slot.is_none() {
-                *slot = Some(ctx.create_texture(self.size[0], self.size[1])?);
-            }
+        let slot = &mut self.depth;
+        if !needed {
+            *slot = None;
+        } else if slot.is_none() {
+            *slot = Some(ctx.create_texture(self.size[0], self.size[1])?);
         }
         if samples == 1 {
             self.multisample = None;
@@ -192,10 +201,8 @@ impl Draw<'_> {
 enum Stage {
     Color,
     Depth,
-    Normals,
     Object,
     Warp,
-    Background,
     Opaque,
     Layer(u8),
     LayerDepth(u8),
@@ -205,20 +212,18 @@ impl Stage {
         match self {
             Self::Color => 0.,
             Self::Depth => 1.,
-            Self::Background => 2.,
             Self::Opaque => 3.,
             Self::Layer(_) => 4.,
             Self::LayerDepth(_) => 5.,
             Self::Object => 6.,
             Self::Warp => 7.,
-            Self::Normals => 8.,
         }
     }
     // Object IDs override this channel in the draw encoder.
     fn auxiliary(self, single_sample_depth: bool) -> f32 {
         match self {
             Self::Layer(i) | Self::LayerDepth(i) => f32::from(i),
-            Self::Normals | Self::Opaque | Self::Color => f32::from(single_sample_depth),
+            Self::Opaque | Self::Color => f32::from(single_sample_depth),
             _ => 0.,
         }
     }
@@ -246,9 +251,7 @@ struct Frame<'a> {
     sky: &'a NativeTexture,
     cloud_view: Option<&'a NativeTexture>,
     sea: Option<&'a NativeTexture>,
-    wakes: [Wake; 4],
-    rays: Option<NativeTexture>,
-    ray_visibility: Option<NativeTexture>,
+    wave_motion: bool,
     camera: Mat4,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     lod_jitter: [f32; 2],
@@ -258,15 +261,14 @@ impl Scene<'_> {
     /// Submit a view. Reuse the renderer and atlas until resize or asset change.
     /// # Errors
     /// Rejects incompatible meshes, invalid parameters and texture feedback.
-    pub fn render<'a>(
+    pub fn render(
         &self,
         renderer: &mut Renderer3D,
         target: &NativeTexture,
         size: [u32; 2],
         view: View,
-        lighting: impl Into<Illumination<'a>>,
+        rig: Scenery,
     ) -> Result<SceneFrame, NativeError> {
-        let rig = lighting.into();
         let resolution = renderer.plan(size);
         if !resolution.active() && renderer.spatial.active() && !size.contains(&0) {
             return self.supersample(renderer, target, size, view, rig);
@@ -280,7 +282,7 @@ impl Scene<'_> {
         target: &NativeTexture,
         resolution: super::resolution::Plan,
         view: View,
-        rig: Illumination<'_>,
+        rig: Scenery,
     ) -> Result<SceneFrame, NativeError> {
         let output = resolution.output;
         let scaled = resolution.active();
@@ -291,33 +293,14 @@ impl Scene<'_> {
             let submissions = Vec::new();
             return Ok(SceneFrame { submissions, stats });
         }
-        let paths = rig
-            .paths
-            .filter(|_| renderer.debug == super::DebugView::Lit);
-        if paths.is_some() != renderer.paths.is_some() {
-            renderer.reset_history();
-        }
-        if paths.is_none() {
-            renderer.paths = None;
-        }
-        if paths.is_some() {
-            renderer.rays = None;
-        }
         let ctx = &renderer.context;
-        let mut lighting = rig.primary;
-        let sky = rig.environment.map_or(lighting.environment, |map| &map.0);
+        let sky = &self.atlas.image;
         if target.size != output
-            || !ctx.shares_device(&sky.context)
-            || sky.array
-            || (rig.environment.is_none() && sky.format != ShaderTextureFormat::Rgba8Unorm)
             || [target, &self.atlas.image].iter().any(|t| {
                 !ctx.shares_device(&t.context)
                     || t.array
                     || t.format != ShaderTextureFormat::Rgba8Unorm
             })
-            || target.aliases(sky)
-            || !self.contact_radius.is_finite()
-            || self.contact_radius < 0.
             || self.max_transparent_layers == 0
             || self.materials.len() > MAX_MATERIALS
             || !self.max_error_pixels.is_finite()
@@ -327,99 +310,68 @@ impl Scene<'_> {
                 "incompatible surface resources, count or LOD tolerance",
             ));
         }
-        let (projection, light) = view.matrices(output)?;
+        let projection = view.matrices(output)?;
         if !rig.ocean.valid() {
             return Err(invalid("invalid ocean settings"));
         }
-        let sea_visible = rig.ocean.enabled && renderer.debug == super::DebugView::Lit;
-        let atmosphere = rig
-            .atmosphere
-            .or_else(|| (sea_visible && rig.environment.is_none()).then(Atmosphere::default));
+        let sea_visible = rig.ocean.enabled && renderer.debug == super::DebugView::Color;
+        // Water needs a horizon lookup even when the sky background is transparent.
+        let atmosphere = if renderer.debug == super::DebugView::Color {
+            rig.atmosphere
+                .or_else(|| sea_visible.then(Atmosphere::default))
+        } else {
+            None
+        };
         let sky_key = atmosphere.map(|atmosphere| sky::Key {
             clouds: renderer.clouds,
             atmosphere,
-            toward: light,
-            intensity: lighting.irradiance,
+            toward: rig.sky_direction.normalize_or_zero(),
+            intensity: rig.sky_color,
         });
-        if let Some(key) = sky_key {
-            if !key.atmosphere.valid()
-                || rig.environment.is_some()
+        if let Some(key) = sky_key
+            && (!key.atmosphere.valid()
+                || !key.toward.is_normalized()
                 || key
                     .intensity
                     .to_array()
                     .iter()
-                    .any(|v| !(0.0..=65504.).contains(v))
-            {
-                return Err(invalid("invalid atmosphere or conflicting HDR environment"));
-            }
-            lighting.irradiance = key.atmosphere.sunlight(light.y, key.intensity);
-        }
-        let sky_visible = (rig.background || sea_visible)
-            && renderer.debug == super::DebugView::Lit
-            && (sky_key.is_some() || rig.environment.is_some());
-        let window = sky_key
-            .filter(|k| sky_visible && k.clouds.coverage > 0. && k.clouds.extinction > 0.)
-            .map(|_| sky::Window::new(view, size));
-        let external = if paths.is_some() {
-            renderer.paths.get_or_insert_default().configure(
-                ctx,
-                resolution,
-                renderer.ray_denoiser,
-            )?
-        } else if let Some(trace) = &mut renderer.rays
-            && renderer.debug == super::DebugView::Lit
+                    .any(|v| !(0.0..=65504.).contains(v)))
         {
-            trace.configure(ctx, resolution, renderer.ray_denoiser)?
-        } else {
-            None
-        };
-        let rr = external.is_some();
-        let temporal = rr || scaled;
-        let index = external.unwrap_or(renderer.resolution.index);
+            return Err(invalid("invalid sky parameters"));
+        }
+        let use_panorama = sky_key.is_some();
+        let show_sky = use_panorama && rig.atmosphere.is_some();
+        let window = sky_key
+            .filter(|k| show_sky && k.clouds.coverage > 0. && k.clouds.extinction > 0.)
+            .map(|_| sky::Window::new(view, size));
+        let temporal = scaled;
+        let index = renderer.resolution.index;
         let (camera, jitter) = if temporal {
             super::aa::jittered(projection, size, output, index)
         } else {
             (projection, [0.; 2])
         };
-        let uniforms = shading::uniforms(camera, view, light, lighting, size)?;
         let mut header = [[0.; 4]; WIDTH];
-        header[..4].copy_from_slice(&uniforms.inverse);
-        header[4][0] = f32::from(
-            paths.is_some() && (renderer.effects.fog > 0. || renderer.effects.volume_range > 0.),
-        );
+        header[..4].copy_from_slice(&camera.inverse().to_cols_array_2d());
         header[8..12].copy_from_slice(&camera.to_cols_array_2d());
-        planar::camera_rays(&mut header, camera);
-        if renderer.rays.is_some() || self.contact_radius > 0. || renderer.effects.gtao > 0. {
-            header[101] = [
-                view.near.recip() - view.far.recip(),
-                view.far.recip(),
-                0.,
-                0.,
-            ];
-        }
-        header[12] = uniforms.eye_exposure;
-        header[13] = uniforms.direction_bias;
-        header[14] = uniforms.intensity;
+        camera_rays(&mut header, camera);
+        header[12] = view.camera.inverse().w_axis.to_array();
         header[15] = [
             size[0] as f32,
             size[1] as f32,
-            lighting.samples as f32,
+            0.,
             renderer.debug as u32 as f32,
         ];
-        header[16] = [self.contact_radius, 0., 0., 0.];
-        header[83][1] = renderer.effects.gtao;
-        header[97][0] = f32::from(renderer.specular_filter);
         header[94] = [
-            f32::from(sky_visible),
+            f32::from(show_sky),
             if window.is_some() {
                 2.
             } else {
                 f32::from(sky_key.is_some())
             },
-            lighting.environment_scale,
-            rig.angular_radius,
+            1.,
+            0.,
         ];
-        header[16][1] = f32::from(sky_key.is_some() || rig.environment.is_some());
         header[95] = [
             rig.ocean.level,
             rig.ocean.time,
@@ -429,12 +381,6 @@ impl Scene<'_> {
         header[96] = glam::Vec3::from(rig.ocean.absorption)
             .extend(rig.ocean.direction)
             .to_array();
-        rig.encode_lights(&mut header)?;
-        let mirror = (paths.is_none()
-            && sea_visible
-            && renderer.planar_reflections
-            && header[12][1] > rig.ocean.level)
-            .then(|| planar::camera(camera, rig.ocean.level));
         let mut table = Vec::with_capacity(1 + self.materials.len());
         table.push(header);
         for (index, m) in self.materials.iter().enumerate() {
@@ -448,9 +394,7 @@ impl Scene<'_> {
             renderer.indirect_threshold,
             1,
         );
-        let mut background = false;
         let mut alpha_triangles = 0u64;
-        let mut all_unlit = true;
         let mut draws = Vec::with_capacity(self.instances.len());
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let mut stream_end = 0_u32;
@@ -475,22 +419,17 @@ impl Scene<'_> {
             let Some(mesh) = (if capacity.is_some() {
                 Some(i.geometry.original)
             } else {
-                i.geometry.select_views(
-                    i.model,
-                    std::iter::once((camera, size)).chain(mirror.map(|m| (m, size))),
-                    self.max_error_pixels,
-                )
+                i.geometry
+                    .select(i.model, camera, size, self.max_error_pixels)
             }) else {
                 stats.culled += 1;
                 continue;
             };
-            background |= m.transmission > 0.;
             stats.triangles += u64::from(mesh.count / 3);
             stats.simplified += usize::from(!std::ptr::eq(mesh, i.geometry.original));
             if m.blend {
                 alpha_triangles += u64::from(mesh.count / 3);
             }
-            all_unlit &= m.workflow == Workflow::Unlit;
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             let pages = if self.max_error_pixels > 0.
                 && !m.blend
@@ -553,12 +492,12 @@ impl Scene<'_> {
             });
         }
         let layers = alpha_triangles.min(u64::from(self.max_transparent_layers)) as u8;
-        let transparent = paths.is_none() && layers != 0 && renderer.debug == super::DebugView::Lit;
+        let transparent = layers != 0 && renderer.debug == super::DebugView::Color;
         // A dynamically indexed register array reserves per-thread scratch
         // even when the shader branch is never taken. Specialize per table.
         let graph = self.materials.iter().any(|m| m.shader.is_some());
-        let lit = renderer.debug == super::DebugView::Lit;
-        let warp = (scaled || (lit && renderer.effects.shutter > 0.))
+        let color_view = renderer.debug == super::DebugView::Color;
+        let warp = (scaled || (color_view && renderer.effects.shutter > 0.))
             && draws.iter().any(|d| d.previous.is_some());
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let visibility = stream_end != 0;
@@ -569,7 +508,10 @@ impl Scene<'_> {
             && !self.atlas.prepare_graph_for(
                 ctx,
                 self.msaa,
-                temporal || transparent || sky_visible || (lit && renderer.effects.enabled()),
+                temporal
+                    || transparent
+                    || use_panorama
+                    || (color_view && renderer.effects.enabled()),
                 warp,
                 visibility,
             )?;
@@ -594,55 +536,28 @@ impl Scene<'_> {
             .pbr
             .as_mut()
             .ok_or_else(|| invalid("missing surface targets"))?;
-        // Ray queries need normals before shaded HDR. Emit both RR guides in
-        // that prepass so no material atlas or graph is evaluated a second
-        // time for either guide. Ordinary views keep a single attachment.
-        if rr && targets.guides.is_none() {
-            targets.guides = Some(Rc::new(
-                ctx.adapter
-                    .graphics_surface(
-                        graphics::SurfaceKey {
-                            size,
-                            samples: 1,
-                            program,
-                            blend: false,
-                            hdr: false,
-                            guides: true,
-                        },
-                        &ctx.pipelines,
-                    )
-                    .map_err(NativeError::Recording)?,
-            ));
-        } else if !rr {
-            targets.guides = None;
-        }
-        let fx = if renderer.debug == super::DebugView::Lit {
+        let fx = if renderer.debug == super::DebugView::Color {
             renderer.effects
         } else {
             Effects::default()
         };
 
         let mut ids = None;
-        // Unlit and debug fragments exit before consulting any light maps.
-        // Camera depth is still needed for reprojection and alpha peeling.
-        let shading = (!all_unlit || sea_visible) && renderer.debug == super::DebugView::Lit;
-        let mut rays = renderer.rays.as_mut().filter(|_| shading || rr);
-        stats.shadows = paths.is_some() || rays.as_ref().is_some_and(|r| r.casts_shadows());
-        let particle_bytes = renderer.particles.prepare(ctx, display, lit)?;
-        let curve_bytes = renderer.curves.prepare(ctx, output, lit)?;
-        let needs = [
-            paths.is_none() && shading && background,
-            paths.is_some()
-                || scaled
-                || sky_visible
-                || rays.is_some()
-                || fx.enabled()
-                || particle_bytes > 0
-                || curve_bytes > 0
-                || (shading && (self.contact_radius > 0. || fx.gtao > 0.))
-                || transparent,
-            mirror.is_some(),
-        ];
+        renderer.particles.spray.record(
+            rig.ocean,
+            renderer.ocean.as_ref().and_then(|f| f.feedback.get()),
+        );
+        let particle_bytes = renderer.particles.prepare(ctx, display, color_view)?;
+        let curve_bytes = renderer.curves.prepare(ctx, output, color_view)?;
+        // Visibility needs current opaque depth even without post-processing.
+        let needs = capacity.is_some()
+            || stats.meshlets > 0
+            || scaled
+            || use_panorama
+            || fx.enabled()
+            || particle_bytes > 0
+            || curve_bytes > 0
+            || transparent;
         let samples = self.msaa.samples();
         let animated = warp;
         if animated && targets.warp.is_none() {
@@ -650,7 +565,6 @@ impl Scene<'_> {
                 .adapter
                 .graphics_surface(
                     graphics::SurfaceKey {
-                        guides: false,
                         size,
                         blend: false,
                         hdr: true,
@@ -673,22 +587,14 @@ impl Scene<'_> {
             .as_ref()
             .filter(|_| animated)
             .map(|(_, texture)| texture.clone());
-        let coverage = if temporal || transparent || sky_visible || fx.enabled() {
+        let coverage = if temporal || transparent || use_panorama || fx.enabled() {
             1
         } else {
             samples
         };
-        if paths.is_some() || fx.enabled() || sky_visible || temporal {
-            let key = effects::Key::new(
-                fx,
-                samples,
-                animated,
-                transparent,
-                // Fog can scatter an environment even for transparent exports.
-                // Background coverage stays independent in header[94].x.
-                sky_visible || (fx.fog > 0. && (sky_key.is_some() || rig.environment.is_some())),
-                (rr, resolution),
-            );
+        if fx.enabled() || use_panorama || temporal {
+            let key =
+                effects::Key::new(fx, samples, animated, transparent, use_panorama, resolution);
             if targets.effects.as_ref().is_none_or(|s| s.key != key) {
                 let mut filters = effects::Filters::new(ctx, size, key, program)?;
                 // A first valid pose pair or a transparent draw changes the attachments,
@@ -734,7 +640,7 @@ impl Scene<'_> {
                     .transparent
                     .as_ref()
                     .map_or(0, transparency::Layers::bytes_per_pixel)
-                + needs.iter().copied().map(u64::from).sum::<u64>() * 4
+                + u64::from(needs) * 4
                 + targets.effects.as_ref().map_or(0, effects::Filters::bytes))
             + targets
                 .effects
@@ -743,11 +649,11 @@ impl Scene<'_> {
             + particle_bytes
             + curve_bytes;
         if stats.meshlets > 0 {
-            stats.hierarchical_z = needs[1] && samples == 1;
+            stats.hierarchical_z = needs && samples == 1;
         }
         let plan = if let Some(n) = capacity.filter(|_| draws.iter().any(|d| !d.virtualized())) {
             stats.gpu_visibility = true;
-            stats.hierarchical_z = needs[1] && samples == 1;
+            stats.hierarchical_z = needs && samples == 1;
             Some(
                 renderer
                     .visibility
@@ -780,7 +686,7 @@ impl Scene<'_> {
             if renderer.ocean.is_none() {
                 renderer.ocean = Some(ocean::Field::new(ctx)?);
             }
-            sea = renderer.ocean.as_ref().map(|o| o.surface.clone());
+            sea = renderer.ocean.as_ref().map(|o| o.output(rig.ocean).clone());
             stats.surface_bytes += ocean::BYTES;
         } else {
             renderer.ocean = None;
@@ -802,14 +708,6 @@ impl Scene<'_> {
             };
             stats.surface_bytes += u64::from(size[0]) * u64::from(size[1]) * pixel_bytes;
         }
-        // The previous HDR target becomes a read-only input. Alternate both
-        // allocations before borrowing the targets for this submission.
-        if paths.is_some()
-            && let Some(cache) = renderer.paths.as_mut()
-            && let Some(filters) = targets.effects.as_mut()
-        {
-            cache.rotate(&mut filters.hdr);
-        }
         let mut frame = Frame {
             view,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -823,15 +721,25 @@ impl Scene<'_> {
             sky,
             cloud_view: cloud_view.as_ref(),
             sea: sea.as_ref(),
-            wakes: rig.ocean.wakes,
-            rays: None,
-            ray_visibility: None,
+            wave_motion: renderer
+                .ocean
+                .as_ref()
+                .is_some_and(|o| o.advances(rig.ocean)),
             camera,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             lod_jitter: jitter,
             targets,
         };
         let submissions = super::record_passes(|submissions| {
+            if let Some(o) = &mut renderer.ocean
+                && let Some(work) = o.update(
+                    ctx,
+                    rig.ocean,
+                    [frame.table[0][12][0], frame.table[0][12][2]],
+                )?
+            {
+                submissions.push(work);
+            }
             if let (Some(cache), Some(key)) = (&mut renderer.sky, sky_key)
                 && let Some(upload) = cache.update(
                     ctx,
@@ -843,14 +751,6 @@ impl Scene<'_> {
                 submissions.push(upload);
             }
             frame.sky = generated.as_ref().unwrap_or(sky);
-            if let Some(o) = &mut renderer.ocean
-                && let Some(work) = o.update(ctx, rig.ocean)?
-            {
-                submissions.push(work);
-            }
-            if let (Some(camera), Some(out)) = (mirror, &targets.planar) {
-                submissions.push(self.reflection(&mut frame, camera, out)?);
-            }
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             if let Some(target) = &targets.visible {
                 frame
@@ -867,7 +767,6 @@ impl Scene<'_> {
                 (Stage::Depth, &targets.depth),
                 (Stage::Object, &ids),
                 (Stage::Warp, &warp),
-                (Stage::Background, &targets.background),
             ] {
                 if let Some(output) = output {
                     submissions.push(self.pass(&frame, stage, output)?);
@@ -878,81 +777,8 @@ impl Scene<'_> {
             let output = renderer.particles.input().unwrap_or(resolved);
             let chain = targets.effects.as_ref();
             let color = chain.map_or(output, |t| &t.hdr);
-            let normals = chain.and_then(|e| e.normals.as_ref());
-            let guides = crate::native::runtime::reconstruction::Camera {
-                view: view.camera.to_cols_array(),
-                projection: glam::camera::rh::proj::directx::perspective(
-                    view.vertical_fov,
-                    display[0] as f32 / display[1] as f32,
-                    view.near,
-                    view.far,
-                )
-                .to_cols_array(),
-                jitter: if temporal {
-                    [-jitter[0], -jitter[1]]
-                } else {
-                    [0.; 2]
-                },
-            };
-            if let Some(trace) = rays.as_deref_mut() {
-                let own = trace.prepare(ctx, normals.is_none())?;
-                let map = normals
-                    .or(own.as_ref())
-                    .ok_or_else(|| invalid("missing ray normals"))?;
-                submissions.push(self.pass_outputs(
-                    &frame,
-                    Stage::Normals,
-                    map,
-                    trace.albedos(),
-                )?);
-                let depth = targets
-                    .depth
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing ray depth"))?;
-                if trace.casts_shadows() && (fx.fog > 0. || fx.volume_range > 0.) {
-                    frame.table[0][5] = effects::visibility_grid(size, fx);
-                }
-                let (image, work) = trace.trace(
-                    ctx,
-                    &mut frame.table[0],
-                    (depth, map, frame.sea),
-                    guides,
-                    if stats.meshlets > 0 || stats.simplified > 0 {
-                        self.max_error_pixels
-                    } else {
-                        0.
-                    },
-                )?;
-                stats.surface_bytes += trace.bytes();
-                frame.rays = Some(image);
-                frame.ray_visibility = trace.visibility();
-                submissions.push(work);
-            } else if let Some(map) = normals {
-                submissions.push(self.pass(&frame, Stage::Normals, map)?);
-            }
-            if let Some(scene) = paths {
-                let cache = renderer.paths.get_or_insert_default();
-                let mut sources = Vec::with_capacity(1 + rig.lights.len());
-                sources.push(Light::Directional {
-                    toward: light,
-                    irradiance: lighting.irradiance,
-                });
-                sources.extend_from_slice(rig.lights);
-                let (pass, bytes) =
-                    cache.draw(scene, &frame, self.atlas, &sources, color, guides)?;
-                stats.surface_bytes += bytes;
-                submissions.push(pass);
-                // The path kernel already integrates sky and water at the first hit.
-                frame.table[0][95][3] = 0.;
-                frame.table[0][94][0] = 0.;
-                all_unlit = false;
-            } else if let Some(buffers) = &targets.transparent {
-                let params = transparency::Resolve {
-                    layers,
-                    exposure: lighting.exposure,
-                    all_unlit,
-                };
-                buffers.render(self, &frame, color, params, submissions)?;
+            if let Some(buffers) = &targets.transparent {
+                buffers.render(self, &frame, color, layers, submissions)?;
             } else {
                 let stage = if chain.is_some() {
                     Stage::Opaque
@@ -970,11 +796,8 @@ impl Scene<'_> {
                     submissions,
                     effects::Settings {
                         effects: fx,
-                        all_unlit,
                         ids: ids.as_ref(),
                         jitter,
-                        rays: rays.as_deref(),
-                        paths: renderer.paths.as_ref(),
                         index,
                     },
                     output,
@@ -984,7 +807,7 @@ impl Scene<'_> {
             let display_depth = chain
                 .and_then(effects::Filters::display_depth)
                 .or(targets.depth.as_ref());
-            if particle_bytes > 0 {
+            if renderer.particles.input().is_some() {
                 let depth = display_depth.ok_or_else(|| invalid("missing particle depth"))?;
                 submissions.push(renderer.particles.draw(
                     ctx,
@@ -1026,16 +849,6 @@ impl Scene<'_> {
         stage: Stage,
         out: &NativeTexture,
     ) -> Result<NativeSubmission, NativeError> {
-        self.pass_outputs(f, stage, out, None)
-    }
-
-    fn pass_outputs(
-        &self,
-        f: &Frame<'_>,
-        stage: Stage,
-        out: &NativeTexture,
-        guides: Option<&[NativeTexture; 2]>,
-    ) -> Result<NativeSubmission, NativeError> {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let (start, mut batch, visibility, merged) = if let Some(work) = f.visibility.take() {
             (work.start, work.batch, work.feedback, true)
@@ -1049,18 +862,6 @@ impl Scene<'_> {
         let target = batch
             .import_texture_inner(out, false)
             .map_err(NativeError::Recording)?;
-        let guides = if let Some([a, b]) = guides {
-            Some([
-                batch
-                    .import_texture_inner(a, false)
-                    .map_err(NativeError::Recording)?,
-                batch
-                    .import_texture_inner(b, false)
-                    .map_err(NativeError::Recording)?,
-            ])
-        } else {
-            None
-        };
         let mut import = |t| batch.import_texture(t).map_err(NativeError::Recording);
         let mut textures = Vec::with_capacity(1 + self.atlas.segments.len());
         let mut bindings = std::collections::HashMap::new();
@@ -1079,21 +880,8 @@ impl Scene<'_> {
             }
         }
         let sky = import(f.sky)?;
-        let shading = matches!(
-            stage,
-            Stage::Color | Stage::Opaque | Stage::Background | Stage::Layer(_)
-        );
-        let ray_visibility = if shading {
-            import(f.ray_visibility.as_ref().unwrap_or(f.sky))?
-        } else {
-            sky
-        };
-        let background = if shading && stage != Stage::Background {
-            import(f.targets.background.as_ref().unwrap_or(f.sky))?
-        } else {
-            sky
-        };
-        let z = if shading || matches!(stage, Stage::LayerDepth(_) | Stage::Normals) {
+        let shading = matches!(stage, Stage::Color | Stage::Opaque | Stage::Layer(_));
+        let z = if shading || matches!(stage, Stage::LayerDepth(_)) {
             import(f.targets.depth.as_ref().unwrap_or(f.sky))?
         } else {
             sky
@@ -1102,13 +890,7 @@ impl Scene<'_> {
             Stage::Layer(i) | Stage::LayerDepth(i) => i,
             _ => 0,
         };
-        // Peeling and opaque lighting never run in the same draw. Slot 6
-        // holds the preceding depth layer or the filtered secondary rays.
-        let prior = if matches!(stage, Stage::Opaque | Stage::Color)
-            && let Some(map) = &f.rays
-        {
-            import(map)?
-        } else if layer == 0 {
+        let prior = if layer == 0 {
             sky
         } else {
             let peel = f
@@ -1144,8 +926,7 @@ impl Scene<'_> {
                 }
                 let m = &self.materials[d.index];
                 let skip = match stage {
-                    Stage::Background => m.blend || m.transmission > 0.,
-                    Stage::Depth | Stage::Normals | Stage::Opaque => m.blend,
+                    Stage::Depth | Stage::Opaque => m.blend,
                     Stage::Layer(_) | Stage::LayerDepth(_) => !m.blend,
                     Stage::Color | Stage::Object | Stage::Warp => false,
                 };
@@ -1190,13 +971,11 @@ impl Scene<'_> {
                         },
                     ],
                 ];
-                // One camera-space winner image feeds depth, IDs, guides,
-                // rigid motion and color. Mirrors and lights use different projections.
+                // Camera visibility feeds depth, IDs, rigid motion and color.
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 if let Some((base, _)) = d.stream_base
                     && let Some(s) = d.mesh.stream()
                     && let Some(target) = &f.targets.visible
-                    && !matches!(stage, Stage::Background)
                 {
                     let mut constants = constants;
                     constants[7][2] = d.sign * (3. + (base / 1024) as f32);
@@ -1227,12 +1006,7 @@ impl Scene<'_> {
                 if let Some(pages) = &d.pages
                     && matches!(
                         stage,
-                        Stage::Depth
-                            | Stage::Object
-                            | Stage::Warp
-                            | Stage::Normals
-                            | Stage::Color
-                            | Stage::Opaque
+                        Stage::Depth | Stage::Object | Stage::Warp | Stage::Color | Stage::Opaque
                     )
                 {
                     clusters.append(pages, clip, textures[d.atlas], constants, &mut draws);
@@ -1251,11 +1025,6 @@ impl Scene<'_> {
             }
         }
         let surface = match stage {
-            Stage::Normals if guides.is_some() => f
-                .targets
-                .guides
-                .as_ref()
-                .ok_or_else(|| invalid("missing reconstruction attachments"))?,
             Stage::Opaque | Stage::Layer(_) => f
                 .targets
                 .transparent
@@ -1278,14 +1047,11 @@ impl Scene<'_> {
             _ => &f.targets.single,
         };
         let mut pass = graphics::Pass {
-            guides,
             indirect: None,
             meshlet_args: None,
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            regions: Vec::new(),
             surface: Rc::clone(surface),
-            lighting: Some(graphics::Lighting {
-                inputs: [table, sky, ray_visibility, background, z, prior],
+            surface_inputs: Some(graphics::SurfaceInputs {
+                inputs: [table, z, prior],
                 pages: blocks.then_some(bindings),
             }),
             draws,
@@ -1293,7 +1059,7 @@ impl Scene<'_> {
         };
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let feedback = {
-            let hiz = matches!(stage, Stage::Normals | Stage::Color | Stage::Opaque)
+            let hiz = matches!(stage, Stage::Color | Stage::Opaque)
                 && f.targets.depth.is_some()
                 && self.msaa.samples() == 1;
             clusters
@@ -1318,14 +1084,10 @@ impl Scene<'_> {
             Stage::Depth => "Depth",
             Stage::Object => "Motion IDs",
             Stage::Warp => "Deformation motion",
-            Stage::Background if f.table[0][97][1] > 0. => "Planar reflection",
-            Stage::Background => "Refraction source",
-            Stage::Color => "Lighting",
+            Stage::Color => "Base color",
             Stage::Opaque => "Opaque HDR",
             Stage::Layer(_) => "Transparent layer",
             Stage::LayerDepth(_) => "Peel depth",
-            Stage::Normals if guides.is_some() => "Reconstruction guides",
-            Stage::Normals => "Normals",
         };
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let label = if merged {
@@ -1333,12 +1095,9 @@ impl Scene<'_> {
                 Stage::Depth => "Visibility + depth",
                 Stage::Object => "Visibility + motion IDs",
                 Stage::Warp => "Visibility + deformation motion",
-                Stage::Normals if guides.is_some() => "Visibility + reconstruction guides",
-                Stage::Normals => "Visibility + normals",
-                Stage::Background => "Visibility + refraction source",
-                Stage::Color => "Visibility + lighting",
+                Stage::Color => "Visibility + color",
                 Stage::Opaque => "Visibility + opaque HDR",
-                _ => unreachable!("shadows precede camera visibility and layers follow opaque"),
+                _ => unreachable!("layers follow opaque"),
             }
         } else {
             label

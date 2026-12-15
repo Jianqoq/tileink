@@ -1,5 +1,5 @@
 use super::device::{DemoResult, context};
-use peniko::{Color, kurbo::Rect};
+use peniko::Color;
 use std::f32::consts::PI;
 use tileink::{scene3d::*, *};
 
@@ -35,106 +35,54 @@ fn sweep(ctx: &NativeContext) -> DemoResult<Mesh> {
     Ok(Mesh::new(ctx, &vertices, &indices)?)
 }
 
-fn inputs(ctx: &NativeContext) -> DemoResult<(NativeTexture, NativeTexture)> {
+fn white(ctx: &NativeContext) -> DemoResult<NativeTexture> {
     let white = ctx.create_texture(1, 1)?;
     let mut renderer = NativeRenderer::with_context(ctx, 1, 1)?;
     renderer.set_clear_color(Color::WHITE);
     renderer
         .render_to_texture(&Canvas::new(1, 1, 1.), &white)?
         .wait()?;
-    let studio = ctx.create_texture(512, 256)?;
-    let mut c = Canvas::new(512, 256, 1.);
-    let mut paint = |rect, color| c.push_rect(rect, Radius::ZERO, color);
-    paint(Rect::new(0., 0., 512., 128.), Color::from_rgb8(74, 94, 125));
-    paint(
-        Rect::new(0., 128., 512., 256.),
-        Color::from_rgb8(34, 40, 53),
-    );
-    // Rectangular emitters reflected by the smooth conductors.
-    for x in [34., 132., 330., 430.] {
-        paint(
-            Rect::new(x, 35., x + 41., 107.),
-            Color::from_rgb8(254, 240, 214),
-        );
-    }
-    paint(
-        Rect::new(225., 75., 265., 125.),
-        Color::from_rgb8(159, 214, 255),
-    );
-    renderer.render_to_texture(&c, &studio)?.wait()?;
-    Ok((white, studio))
+    Ok(white)
 }
 
 pub fn run() -> DemoResult {
     let ctx = context()?;
-    let (white, sky) = inputs(&ctx)?;
+    let white = white(&ctx)?;
     let ball = geometry::sphere(&ctx, 96)?;
     let floor = sweep(&ctx)?;
-    let mut objects = vec![LitInstance {
-        motion_id: 0,
+    let mut objects = vec![Instance {
         mesh: &floor,
         model: Mat4::IDENTITY,
-        material: Material {
-            base_color: [0.28, 0.34, 0.42],
-            roughness: 0.88,
-            ..Material::new(&white)
-        },
+        albedo: &white,
+        tint: [0.28, 0.34, 0.42, 1.],
     }];
-    for (x, z, radius, base_color, metallic, roughness) in [
-        (-2.06, 0.03, 0.70, [0.87, 0.41, 0.17], 1., 0.23),
-        (-0.67, -0.85, 1.02, [0.76, 0.85, 0.89], 0., 0.58),
-        (1.46, -0.68, 0.98, [0.96, 0.72, 0.36], 1., 0.15),
-        (-0.43, 1.08, 0.70, [0.045, 0.47, 0.49], 0., 0.22),
-        (1.03, 1.15, 0.43, [0.66, 0.19, 0.12], 0., 0.85),
+    for (x, z, radius, [r, g, b]) in [
+        (-2.06, 0.03, 0.70, [0.87, 0.41, 0.17]),
+        (-0.67, -0.85, 1.02, [0.76, 0.85, 0.89]),
+        (1.46, -0.68, 0.98, [0.96, 0.72, 0.36]),
+        (-0.43, 1.08, 0.70, [0.045, 0.47, 0.49]),
+        (1.03, 1.15, 0.43, [0.66, 0.19, 0.12]),
     ] {
-        objects.push(LitInstance {
-            motion_id: objects.len() as u64,
+        objects.push(Instance {
             mesh: &ball,
             model: Mat4::from_translation(Vec3::new(x, radius, z))
                 * Mat4::from_scale(Vec3::splat(radius)),
-            material: Material {
-                base_color,
-                metallic,
-                roughness,
-                ..Material::new(&white)
-            },
+            albedo: &white,
+            tint: [r, g, b, 1.],
         });
     }
     let view = View {
         camera: Mat4::from_rotation_x(0.31) * Mat4::from_translation(Vec3::new(0., -3.34, -7.75)),
-        light: Vec3::new(-0.75, 1., 0.47),
         vertical_fov: 0.47,
         ..View::default()
     };
-    let mut light = Lighting::new(&sky);
-    light.environment_scale = 2.5;
-    light.irradiance = Vec3::new(3.9, 3.7, 3.4);
-    light.samples = 64;
     let mut renderer = Renderer3D::new(&ctx);
     let target = ctx.create_texture(SIZE[0], SIZE[1])?;
-    for (name, lighting) in [
-        ("studio", light),
-        (
-            "direct",
-            Lighting {
-                environment_scale: 0.,
-                ..light
-            },
-        ),
-        (
-            "highlights",
-            Lighting {
-                exposure: 0.25,
-                ..light
-            },
-        ),
-    ] {
-        for receipt in renderer.render_lit(&target, SIZE, view, &objects, lighting)? {
-            receipt.wait()?;
-        }
-        let path = format!("target/material-{name}.png");
-        target.readback()?.readback()?.save(&path)?;
-        println!("{path}");
+    if let Some(receipt) = renderer.render(&target, SIZE, view, &objects)? {
+        receipt.wait()?;
     }
+    let path = "target/material-studio.png";
+    target.readback()?.readback()?.save(path)?;
+    println!("{path}");
     Ok(())
 }

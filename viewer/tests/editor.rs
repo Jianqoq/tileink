@@ -61,17 +61,17 @@ fn slider_coalescing_stops_at_save_and_branch() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("demo.tkscene");
     let mut s = Studio::default();
-    let original = s.settings.exposure;
-    for exposure in [1.3, 1.6] {
-        s.edit(Some("Exposure"), |s| s.settings.exposure = exposure);
+    let original = s.settings.lod;
+    for lod in [1.3, 1.6] {
+        s.edit(Some("LOD"), |s| s.settings.lod = lod);
     }
     assert!(s.dirty() && s.undo());
-    assert_eq!(s.settings.exposure, original);
+    assert_eq!(s.settings.lod, original);
     assert!(!s.dirty() && s.redo());
     s.save_scene(&path)?;
-    s.edit(Some("Exposure"), |s| s.settings.exposure = 2.0);
+    s.edit(Some("LOD"), |s| s.settings.lod = 2.0);
     assert!(s.undo() && !s.dirty());
-    assert_eq!(s.settings.exposure, 1.6);
+    assert_eq!(s.settings.lod, 1.6);
     s.duplicate()?;
     s.edit(None, |s| {
         s.settings.filter = Filter::Fsr;

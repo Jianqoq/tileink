@@ -6,10 +6,8 @@
 - Explicitly round source-over to the RGBA8 grid before storing the result. This removes one-byte conversion differences between the built-in filter, the shader graph example and the graph compositor.
 - Fixed Vulkan queue selection on devices listing a compute-only family before a combined graphics and compute family. Host-imported queues keep their original family.
 - Added `Scene3D` and `LodChain` for shared geometry across views, conservative visibility and explicit pixel error bounds. Adjacent draws reuse compatible texture and mesh bindings while preserving instance order.
-- Added per-view attachment budgets, opt-in shadow fallback, optional driver memory samples and direct static RGBA8 asset uploads. The [scene scale example](docs/native/scene-scale.md) compares coverage and measures a repeated two-view resize workload.
-
-- Added optional metallic/roughness lighting with an equirectangular environment, filtered directional shadow map, RGBA16F lighting and filmic tone mapping. The [material studio](docs/native/physical-lighting.md) provides four reference views. Attribute passes overwrite all channels to prevent hidden materials leaking through dielectric surfaces.
-
+- Added per-view attachment budgets, optional driver memory samples and direct static RGBA8 asset uploads. The [scene scale example](docs/native/scene-scale.md) compares coverage and measures a repeated two-view resize workload.
+- Removed the 3D lighting system, including scene lights, shadows, ray tracing, radiance caches, denoisers and Studio controls. Meshes now use base color, textures and alpha. Water, sky, fog and upscaling operate independently. See [surface materials](docs/native/surface-materials.md) for the new rendering contract.
 - Canvas image keys can sample same-context premultiplied RGBA8 textures. Accepted GPU writes invalidate every visible reference and dependent filters. External writers can publish a version or request conservative redraw.
 - Added a single-queue render graph, source-over composition, optional GPU timings and an indexed 3D viewport. The model viewer and Canvas material examples exercise both directions of texture exchange.
 - Fixed a retained blur group losing its contents after translation. The cached plan now includes the geometry-derived sampling bounds and patches them after synchronizing the new draw records.

@@ -81,7 +81,7 @@ pub(in crate::native::scene3d) struct Tree {
 }
 impl Mesh {
     /// Build a static mesh with a paged camera representation and an exact
-    /// fallback for picking, ordered transparency, planar and shadow passes.
+    /// fallback for picking and ordered transparency.
     /// # Errors
     /// Rejects invalid vertices, indices and attributes as for `with_attributes`.
     pub fn virtualized(

@@ -16,8 +16,7 @@ pub mod ui;
 pub use assets::Import;
 pub(crate) use assets::Mount;
 mod components;
-pub use components::{Annotation, Components, PointEmitter};
-pub mod bake;
+pub use components::{Annotation, Components};
 mod layer;
 mod project;
 pub use layer::PreparedLayer;
@@ -32,10 +31,9 @@ pub use scene::{Scene, SceneObject};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
-    rc::Rc,
     time::{Duration, Instant},
 };
-use tileink::scene3d::pbr::{EnvironmentMap, Material};
+use tileink::scene3d::pbr::Material;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Factors {
@@ -88,7 +86,6 @@ struct Snapshot {
     game_view: Option<crate::views::GameView>,
     variant: Option<usize>,
     color_set: usize,
-    panorama: Option<PathBuf>,
 }
 pub(crate) enum Origin {
     Builtin,
@@ -102,7 +99,6 @@ struct Entry {
     detached: Vec<assets::Detached>,
     revision: u64,
     state: Snapshot,
-    environment: Option<Rc<EnvironmentMap>>,
 }
 #[derive(Default)]
 pub(crate) struct History {
@@ -125,7 +121,6 @@ impl Studio {
             game_view: Some(self.game_view),
             variant: self.variant,
             color_set: self.color_set,
-            panorama: self.panorama.clone(),
         }
     }
     fn restore(&mut self, state: Snapshot) {
@@ -155,7 +150,6 @@ impl Studio {
         });
         self.variant = state.variant;
         self.color_set = state.color_set;
-        self.panorama = state.panorama;
         self.bounds_world.clear();
         self.reset_history();
     }
@@ -166,7 +160,6 @@ impl Studio {
             detached: vec![],
             revision: self.history.revision,
             state: self.snapshot(),
-            environment: self.environment_map.clone(),
         }
     }
     pub fn dirty(&self) -> bool {
@@ -220,7 +213,6 @@ impl Studio {
             self.restore_terrain(i, t);
         }
         self.restore(entry.state);
-        self.environment_map = entry.environment;
         self.history.revision = entry.revision;
         self.history.last = None;
     }
@@ -254,11 +246,6 @@ impl Studio {
             self.focus(false);
         }
         true
-    }
-    pub fn set_environment(&mut self, panorama: Option<(PathBuf, EnvironmentMap)>) {
-        self.panorama = panorama.as_ref().map(|(path, _)| path.clone());
-        self.environment_map = panorama.map(|(_, map)| Rc::new(map));
-        self.reset_history();
     }
     pub fn duplicate(&mut self) -> anyhow::Result<()> {
         self.batch(&[self.selected], Batch::Duplicate).map(|_| ())

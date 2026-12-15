@@ -60,14 +60,6 @@ fn main() -> AppExit {
         },
     );
     if smoke {
-        let mut scene = app.world_mut().resource_mut::<WindowScene>();
-        let rr = std::env::var_os("TILEINK_REQUIRE_RR").is_some();
-        scene.settings.denoiser = if rr {
-            bevy_tileink::Denoiser::Reconstruction
-        } else {
-            bevy_tileink::Denoiser::Nrd
-        };
-        scene.settings.ray_shadows = rr || std::env::var_os("TILEINK_REQUIRE_NRD").is_some();
         app.add_systems(Update, verify);
     }
     app.run()
@@ -107,11 +99,8 @@ fn verify(
     if report.frames >= 10 && report.size == [640, 400] && *phase == 4 {
         // Validate the actual presentation device, which can enable fewer
         // optional features than an off-screen device on the same adapter.
-        if std::env::var_os("TILEINK_REQUIRE_NRD").is_some() {
-            assert!(support.nrd, "NRD unavailable on presentation queue");
-        }
-        if std::env::var_os("TILEINK_REQUIRE_RR").is_some() {
-            assert!(support.dlss_rr, "NGX unavailable on presentation queue");
+        if std::env::var_os("TILEINK_REQUIRE_SR").is_some() {
+            assert!(support.dlss_sr, "DLSS unavailable on presentation queue");
         }
         println!(
             "Presented {} frames after resize · {}",

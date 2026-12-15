@@ -33,7 +33,6 @@ pub(crate) enum Ink {
     Accent,
     Base(usize),
     Constant(usize, usize),
-    Light,
     Particle,
 }
 impl Ink {
@@ -45,7 +44,6 @@ impl Ink {
             Self::Base(_) => "Base color",
             Self::Constant(..) => "Node color",
             Self::Particle => "Particle color",
-            Self::Light => "Light color",
         }
     }
 }
@@ -110,9 +108,6 @@ fn scene_color(input: [u8; 4], prior: [f32; 4]) -> [f32; 4] {
         }
     })
 }
-pub(crate) fn light_path() -> &'static str {
-    <tileink_runtime::bevy_tileink::PointEmitter as bevy_reflect::TypePath>::type_path()
-}
 fn rgb_notice(text: &mut Text, p: &Panel) {
     text.text("This value uses RGB only.".to_owned())
         .family(gfx_ui_shadcn::theme::FONT_FAMILY)
@@ -174,23 +169,6 @@ impl Panel {
                     "/color",
                     json!([r, g, b]),
                 )
-            }
-            Ink::Light => {
-                let [r, g, b] = {
-                    let s = self.studio.borrow();
-                    let Some(light) = s
-                        .scene
-                        .world()
-                        .get::<tileink_runtime::bevy_tileink::PointEmitter>(
-                            s.scene.entity(s.selected),
-                        )
-                    else {
-                        return Ok(());
-                    };
-                    light.color
-                };
-                let [r, g, b, _] = scene_color(bytes, [r, g, b, 1.]);
-                self.apply_field(light_path(), "/color", json!([r, g, b]))
             }
             Ink::Fill => self.ui_write("/background", json!(bytes)),
             Ink::Text => self.ui_write("/foreground", json!(bytes)),
@@ -319,11 +297,9 @@ impl Edit {
             .flex_direction(flex_row())
             .justify_content(justify_flex_end())
             .gap(px(8.));
-        self.notice.visible(matches!(
-            ink,
-            Ink::Particle | Ink::Light | Ink::Constant(..)
-        ));
-        if matches!(ink, Ink::Particle | Ink::Light | Ink::Constant(..)) {
+        self.notice
+            .visible(matches!(ink, Ink::Particle | Ink::Constant(..)));
+        if matches!(ink, Ink::Particle | Ink::Constant(..)) {
             rgb_notice(&mut self.notice, panel);
         }
         let draft = self.picker.context();

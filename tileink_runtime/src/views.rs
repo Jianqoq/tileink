@@ -47,7 +47,7 @@ impl GameView {
                     && camera.radius > 0.
                     && camera.distance.is_finite()
                     && camera.distance > 0.
-                    && camera.view(glam::Vec3::Y).camera.is_finite(),
+                    && camera.view().camera.is_finite(),
                 "invalid game camera"
             );
         }
@@ -130,8 +130,6 @@ impl Studio {
                 bounds,
                 color_set: self.color_set,
                 variant: self.variant,
-                lights: &self.lights,
-                environment_map: self.environment_map.as_ref(),
             },
             size,
             frame.native_camera,
@@ -189,8 +187,6 @@ impl Studio {
         let bounds = gpu.bounds(&frame).unwrap_or(self.bounds);
         let settings = Settings {
             filter: Filter::Off,
-            ray_shadows: false,
-            contact: 0.,
             ..Default::default()
         };
         gpu.draw(
@@ -202,8 +198,6 @@ impl Studio {
                 bounds,
                 variant: self.variant,
                 color_set: self.color_set,
-                lights: &[],
-                environment_map: None,
             },
             [pixels, pixels],
         )

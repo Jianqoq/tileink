@@ -1,12 +1,49 @@
 {
-  "camera": { "center": [1.6, 12.4, 0], "radius": 48, "yaw": 0.98, "pitch": -0.09, "distance": 49 },
-  "lighting": {
-    "sky": true, "direction": -0.14, "elevation": 0.28, "intensity": 7.6,
-    "exposure": 1.14, "environment": 1.2, "filter": "Fsr",
-    "ray_shadows": true, "contact": 0.0,
-    "sun_radius": 0.00465,
-    "atmosphere": { "haze": 1.65, "ground": [0.045, 0.09, 0.12] },
-    "ocean": { "enabled": true, "level": 0.0, "time": 3.4, "wind_speed": 7.4, "direction": 0.7, "fetch": 9300, "choppiness": 1.2, "absorption": [0.45, 0.125, 0.085] },
-    "effects": { "gtao": 0.62, "reflections": 0.95, "bloom": 0.07, "aperture": 0.0, "focus": 45.0, "shutter": 0.0, "fog": 0.0018 }
+  "camera": {
+    "center": [
+      1.6,
+      12.4,
+      0
+    ],
+    "radius": 48,
+    "yaw": 0.98,
+    "pitch": -0.09,
+    "distance": 49
+  },
+  "settings": {
+    "sky": true,
+    "direction": -0.14,
+    "elevation": 0.28,
+    "filter": "Fsr",
+    "atmosphere": {
+      "haze": 1.65,
+      "ground": [
+        0.045,
+        0.09,
+        0.12
+      ]
+    },
+    "ocean": {
+      "enabled": true,
+      "level": 0.0,
+      "time": 3.4,
+      "wind_speed": 7.4,
+      "direction": 0.7,
+      "fetch": 9300,
+      "choppiness": 1.2,
+      "absorption": [
+        0.45,
+        0.125,
+        0.085
+      ]
+    },
+    "effects": {
+      "bloom": 0.07,
+      "aperture": 0.0,
+      "focus": 45.0,
+      "shutter": 0.0,
+      "fog": 0.0018
+    },
+    "sky_brightness": 7.6
   }
 }

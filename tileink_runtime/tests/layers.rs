@@ -1,5 +1,5 @@
 use bevy_reflect::TypePath;
-use bevy_tileink::PointEmitter;
+use tileink_runtime::editor::Annotation;
 use tileink_runtime::{
     editor::{Components, Kind, Loaded, PreparedLayer},
     studio::Studio,
@@ -12,7 +12,7 @@ fn additive_documents_isolate_sources_ids_overrides_and_prefab_links() -> anyhow
     let prefab = dir.path().join("beacon.tkprefab");
     let mut child = Studio::blank(Components::editor());
     child.create(Kind::Cube, Some(0))?;
-    child.add_component(PointEmitter::type_path())?;
+    child.add_component(Annotation::type_path())?;
     child.create_prefab(&prefab)?;
     child.model.materials[0].color[0] = 0.17;
     child.model.materials[0].shader = Some(std::sync::Arc::new(
@@ -75,7 +75,7 @@ fn placing_a_layer_again_clones_edited_entities_not_the_raw_asset_tree() -> anyh
     let path = folder.path().join("tower.tkscene");
     let mut child = Studio::blank(Components::editor());
     child.create(Kind::Cube, Some(0))?;
-    child.add_component(PointEmitter::type_path())?;
+    child.add_component(Annotation::type_path())?;
     child.save_scene(&path)?;
     let mut host = Studio::default();
     host.add_layer(PreparedLayer::read(&path, Components::editor())?)?;
@@ -90,18 +90,5 @@ fn placing_a_layer_again_clones_edited_entities_not_the_raw_asset_tree() -> anyh
     assert!(host.undo());
     host.delete_selected()?;
     assert!(host.place_asset(1).is_err());
-    Ok(())
-}
-
-#[test]
-fn fill_changes_the_exported_radiance() -> anyhow::Result<()> {
-    let mut scene = Studio::default();
-    scene.settings.intensity = 0.;
-    scene.settings.fill = 0.;
-    let integrate = |s: &mut Studio| s.prepare_export().trace([32, 32], 4, 2);
-    let black = integrate(&mut scene)?;
-    scene.settings.fill = 3.;
-    let filled = integrate(&mut scene)?;
-    assert!(filled.iter().zip(&black).any(|(a, b)| a[2] > b[2]));
     Ok(())
 }

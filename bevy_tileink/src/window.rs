@@ -13,8 +13,8 @@ use bevy_window::{PrimaryWindow, RawHandleWrapper, Window};
 use peniko::kurbo::Rect;
 use tileink::{Canvas, NativeRenderTarget, NativeRenderer, PatternSampling};
 
+pub use crate::WindowScene;
 pub use crate::render::Overlay;
-pub use crate::{Environment, WindowScene};
 #[derive(Default, Resource)]
 pub struct Presented {
     pub frames: u64,
@@ -134,10 +134,10 @@ impl Drop for Surface {
 }
 #[derive(bevy_ecs::system::SystemParam)]
 struct Inputs<'w> {
+    feedback: Option<ResMut<'w, crate::render::WaterFeedback>>,
     config: Option<Res<'w, WindowScene>>,
     frame: Res<'w, RenderFrame>,
     assets: Res<'w, Assets<SharedModel>>,
-    environment: Option<NonSend<'w, Environment>>,
     overlay: Option<Res<'w, Overlay>>,
     ui: Res<'w, crate::ui::UiFrame>,
 }
@@ -188,7 +188,6 @@ fn present(
                 model,
                 frame: &inputs.frame,
                 config: &config,
-                environment: inputs.environment.as_deref(),
             },
             inputs.overlay.as_deref(),
             &inputs.ui,
@@ -196,6 +195,9 @@ fn present(
     })();
     match result {
         Ok(stats) => {
+            if let Some(mut feedback) = inputs.feedback {
+                *feedback = output.live.as_ref().unwrap().scene.water_feedback();
+            }
             report.frames += 1;
             report.size = size;
             report.stats = stats;

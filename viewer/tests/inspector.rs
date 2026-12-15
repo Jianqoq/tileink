@@ -3,7 +3,7 @@ use bevy_ecs::prelude::Component;
 use bevy_reflect::{Reflect, TypePath};
 use serde_json::json;
 use tileink_runtime::{
-    editor::{Components, Loaded, PointEmitter},
+    editor::{Components, Loaded},
     studio::Studio,
 };
 
@@ -61,11 +61,11 @@ fn authored_data_cannot_remove_required_transform_components() {
     assert!(catalog.register::<GlobalTransform>().is_err());
 }
 #[test]
-fn invalid_light_does_not_dirty_or_change_scene() {
+fn retired_component_cannot_dirty_the_scene() {
     let mut s = Studio::default();
     assert!(
         s.write_component(
-            PointEmitter::type_path(),
+            "bevy_tileink::PointEmitter",
             Some(json!({"range":0.0,"color":[1,1,1],"intensity":1,"enabled":true}))
         )
         .is_err()

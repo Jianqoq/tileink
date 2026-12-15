@@ -1,5 +1,7 @@
 # Temporal stability in Breakwater
 
+> Historical results from before 3D lighting was removed. For the current rendering behavior and tests, see [surface materials](surface-materials.md).
+
 ## What changed
 
 1. **Depth layers.** A draw can contain several walls. The motion resolve now detects discontinuities even when the draw ID is identical. It compares projected depth with a relative tolerance and a quantization floor. The GPU regression covers a newly exposed surface, an adjacent depth in the same draw and an unrelated third depth.
@@ -20,7 +22,7 @@ The original rigid glTF primitive remains usable by ordinary readers. In its `ex
 { "extras": { "tileinkLods": [{ "mesh": 12, "error": 0.02, "axis": "Z" }] } }
 ```
 
-See [the exporter](../../games/breakwater/tools/filtered.py), [asset validation](../../bevy_tileink/src/asset/lods.rs), [projection](../../src/native/scene3d/visibility.rs) and [temporal resolve](../../src/shaders/temporal.hlsli).
+See [the exporter](../../games/breakwater/tools/filtered.py), [asset validation](../../bevy_tileink/src/asset/lods.rs), [projection](../../src/native/scene3d/visibility.rs) and temporal resolve.
 
 ## Paired measurements
 

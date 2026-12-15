@@ -106,10 +106,7 @@ fn check_document(
                 )
             })
     };
-    for path in [&data["model"], &data["scene"]["panorama"]]
-        .into_iter()
-        .filter_map(|v| v.as_str())
-    {
+    if let Some(path) = data["model"].as_str() {
         check(Path::new(path))?;
     }
     for v in data["imports"].as_array().into_iter().flatten() {

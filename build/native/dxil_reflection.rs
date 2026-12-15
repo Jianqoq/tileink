@@ -120,7 +120,6 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
         let (prefix, kind) = match resource.kind {
             Kind::Uniform => ("cb", ["cbuffer", "NA", "NA"]),
             Kind::Read => ("t", ["texture", "byte", "r/o"]),
-            Kind::Acceleration => ("t", ["texture", "i32", "ras"]),
             Kind::Write => ("u", ["UAV", "byte", "r/w"]),
             Kind::Texture | Kind::TextureTable => ("t", ["texture", "f32", "2d"]),
             Kind::TextureWrite | Kind::TextureWritePacked => ("u", ["UAV", "f32", "2d"]),

@@ -16,5 +16,5 @@ kernel void finish_layers(constant uint4& config [[buffer(0)]],
     texture2d<float,access::write> result_map [[texture(4)]],uint2 p [[thread_position_in_grid]]){
     if(any(p>=config.xy))return;
     float4 rgba=layer_over(front_map.read(p),back_map.read(p));
-    result_map.write(layer_display(rgba,config.z!=0,as_type<float>(config.w)),p);
+    result_map.write(layer_display(rgba),p);
 }
