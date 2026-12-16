@@ -4,6 +4,7 @@ use ash::vk;
 
 pub struct Arena {
     pub(super) capacities: Vec<u64>,
+    pub(super) small_uses: u8,
     device: ash::Device,
     pub buffers: Vec<vk::Buffer>,
     memory: vk::DeviceMemory,
@@ -18,6 +19,7 @@ impl Arena {
     ) -> Result<Self> {
         let mut this = Self {
             capacities: sizes.to_vec(),
+            small_uses: 0,
             device: device.clone(),
             buffers: Vec::new(),
             memory: vk::DeviceMemory::null(),

@@ -135,11 +135,11 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 - `set_materials(atlas, materials)?` 同时开启表面重建并生成 4×4 参数图集。材质变化后重新设置。这里不计算光照或降噪。
 - `inspect(Some(DebugView::Barycentrics))?` 启用单独诊断图，`inspect(None)?` 关闭。以上阶段共享一次主查询。
 
-完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，PTLAS 更新只提交变换或姿势改变的记录。普通 TLAS 在容量匹配时复用顶层存储，队列屏障保证之前的查询先完成读取。超出容量或切换布局需要重建。自动模式在收取完成结果后使用 GPU 统计，连续四次稀疏或稠密更新才切换布局。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
+完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，PTLAS 更新只提交变换或姿势改变的记录。普通 TLAS 在容量匹配时复用顶层存储，队列屏障保证之前的查询先完成读取。超出容量或切换布局需要重建。自动模式在收取完成结果后使用 GPU 统计，连续四次稠密后切到普通 TLAS。切回 PTLAS 需要连续四次稀疏且已更新至少八次，或连续八次稀疏。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
 
 配置阶段可以用 `set_packed_surfaces(true)?` 选择四平面压缩属性，或用 `request_materials` 选择四平面 `MaterialOutput::Core` 和按像素需求掩码。对大范围 UV 或精度敏感数据保留全精度。把可见性对象传给 `GpuSceneSampler::with_visibility` 后，每帧只调用采样器，`visibility()` 返回共用结果。可选 `detail_budget(Some(min))?` 使用粗糙度和法线偏差分配采样次数，不能同时指定外部预算。
 
-固定拓扑可用 `edit_transforms` 按槽提交稀疏变换。大量稀疏射线可测试 `run_queued`，GPU 按距离和方向组织活动射线，间接分派在有效比例达到 7/8 时直接使用屏幕坐标。先对照直接查询测量队列开销。
+固定拓扑可用 `edit_transforms` 按槽提交稀疏变换。大量稀疏射线可测试 `run_queued`，GPU 抽取 64 个位置，若至少 56 条射线有效且没有主轴相反的方向，就按屏幕坐标直接追踪。否则压缩射线并按长度分流，方向分散时再排序。先对照直接查询测量队列开销。
 
 每帧一次提交覆盖主射线、接收点、候选、重放、遮挡和时空复用。可将分配纹理传给 `allocation`。结果第二个平面存放可见率估计和历史年龄，`read()` 仅供调试。改变相机机位时可复用历史，切镜时递增 `generation`。
 
@@ -159,3 +159,11 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 运行 `cargo run --release --example sampling_lab -- target/sampling-dx 120`。Vulkan 使用 `cargo run --release --no-default-features --features vulkan --example sampling_lab -- target/sampling-vk 120`。然后用 `python scripts/sampling_report.py target/sampling-dx target/sampling-vk target/sampling-lab.html` 生成本地报告。采样测试中的吞吐量不代表游戏帧率。
 
 Windows 可执行 `./scripts/run_sampling_regression.ps1 -Output target/sample-base`。再指定独立的 `-Output target/sample-new -Baseline target/sample-base` 检查两个后端的误差、GPU 中位与 P95 耗时、吞吐和逻辑显存回退。HTML 另有十组稀疏路径对照，逐项测量每个开关。独立 FP64 公式、有限域穷举和大样本统计测试只验证所覆盖的分布。
+
+## 大世界与长时间回放
+
+用 `SceneOrigin::near(camera_position, 256.0)?` 选择邻近的世界原点，按场景单位选择网格间隔。初始物体和相机矩阵用 FP64 输入，分别调用 `origin.model` 和 `origin.view_projection`。GPU 动画流可用 `SceneOrigin::world_rows` 生成三行仿射数据和一行平移残差，将它们按槽位分成四个垂直排列的 RGBA32F 平面，交给 `cache.gpu_world_transforms(&rows, origin, dirty)?`。换格后全部槽位重新求值，历史失效。着色器命中位置都相对该原点。
+
+默认逐像素反馈。用 `sampler.adaptive_budget_at(Some((1, 0.4)), FeedbackRate::Quad)?` 可以改成每个 2×2 小块共享次数。每帧轮换代表像素，每条射线的随机数和可见性仍独立计算。`allocation()` 返回宽高分别除以二并向上取整的预算纹理。细小遮挡变化可能较迟反馈。
+
+在支持硬件射线查询的 Windows 设备上运行 `python scripts/query_regression.py target/query-base`，然后用 `python scripts/query_regression.py target/query-next --baseline target/query-base/summary.json` 比较。每项默认测 1003 帧，记录 FPS、GPU 中位、P95、P99、最大耗时和堆用量，保留每帧计时。按同一台设备、同一驱动和电源配置比较。吞吐量不包含光照积分、降噪和呈现。

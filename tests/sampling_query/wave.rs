@@ -13,20 +13,28 @@ fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
     let view = scene.tracked_queries(&mut cache)?;
     let mut q = GpuQueries::new(&d, [33, 19])?;
     let n = 33 * 19;
-    for stride in [1, 0, 17, 2, 1] {
+    for stride in [1, 0, 17, 2, 1, 3] {
         let mut data = vec![[0.; 4]; n];
         for i in 0..n {
             data[i][0] = i as f32 * 0.01;
-            data.push(if stride == 0 || i % stride != 0 {
-                [0.; 4]
-            } else {
-                [
-                    if i % 4 < 2 { -1.5 } else { 1.5 },
-                    0.,
-                    1.,
-                    if i % 3 == 0 { 2. } else { 0.25 },
-                ]
-            });
+            data.push(
+                if stride == 0 || (stride == 3 && i == n - 1) || (stride != 3 && i % stride != 0) {
+                    [0.; 4]
+                } else {
+                    [
+                        if stride == 3 {
+                            0.
+                        } else if i % 4 < 2 {
+                            -1.5
+                        } else {
+                            1.5
+                        },
+                        0.,
+                        1.,
+                        if i % 3 == 0 { 2. } else { 0.25 },
+                    ]
+                },
+            );
         }
         let rays = d.upload([33, 38], &data)?;
         q.run(view, &rays, 255)?.wait()?;

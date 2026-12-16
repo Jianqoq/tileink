@@ -58,6 +58,13 @@ TiConfig c=settings;
         }
 #endif
     }
+#if defined(TI_GEOMETRY_EVAL) && TI_STAGE==2
+    // The geometry-only evaluator depends on position, source face, and
+    // replay key. ti_gate matched both face IDs and the edit gate already
+    // rejected changed endpoints and revalidated moving occluders.
+    bool same_receiver=work && all(TI_LOAD(receivers,p+uint2(0,3u*size.y))==
+                                   TI_LOAD(previous,q+uint2(0,3u*size.y)));
+#endif
     TiShift a,b;
     // TI_FORWARD
     // TI_REVERSE_SHIFT

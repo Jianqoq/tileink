@@ -3,6 +3,9 @@
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -52,8 +55,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut pass = GpuVisibility::new(&d, [SIDE as u32; 2])?;
         let mut times = vec![];
         let mut wall = 0.;
-        let mut peak = 0;
-        for i in 0..37 {
+        let mut memory = timing::Memory::default();
+        let last_frame = timing::last()?;
+        for i in 0..=last_frame {
             let start = Instant::now();
             let count = if i % 2 == 1 { N - BURST } else { N };
             if i > 0 {
@@ -68,14 +72,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let view = scene.tracked_queries(&mut cache)?;
             let job = pass.run(view, PrimaryCamera::default())?;
             let ms = job.wait_with_gpu_time()?.ok_or("timestamps")?.as_secs_f64() * 1000.;
-            if i >= 6 {
+            if i >= timing::WARMUP {
                 wall += start.elapsed().as_secs_f64();
                 times.push(ms);
                 if let Some((x, y)) = start_mem.zip(ctx.memory_usage()) {
-                    peak = peak.max(y.used_bytes.saturating_sub(x.used_bytes));
+                    memory.observe(x.used_bytes, y.used_bytes);
                 }
             }
-            if i == 35 || i == 36 {
+            if i + 1 >= last_frame {
                 let out = d.read_f32(pass.hits())?;
                 for (p, r) in out[..N].iter().enumerate() {
                     let key = (SIDE - 1 - p / SIDE) * SIDE + p % SIDE;
@@ -100,13 +104,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
-        times.sort_by(f64::total_cmp);
+        let [p50, p95, p99] = timing::percentiles(&mut times);
         println!(
-            "{mode:?} fps={:.2} gpu={:.5} p95={:.5} mem={:.2} hits={N}",
-            31. / wall,
-            times[15],
-            times[29],
-            peak as f64 / 1_048_576.
+            "{mode:?} fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} mem={:.2} hits={N}",
+            times.len() as f64 / wall,
+            memory.report()
         );
     }
     Ok(())

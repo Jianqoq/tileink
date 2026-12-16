@@ -15,6 +15,21 @@ pub(super) struct Cache {
     pub(super) commands: Vec<Commands>,
 }
 
+// Bulk uploads and initial spatial sorting can leave very large temporary
+// buffers in a slot that only needs counters during animation. Wait for
+// repeated underuse so alternating large/small passes retain their arena.
+fn trim_storage(uses: &mut u8, cached: &[u64], request: &[u64]) -> bool {
+    const MIN_WASTE: u64 = 8 * 1024 * 1024;
+    let bytes = cached.iter().sum::<u64>();
+    let needed = request.iter().sum::<u64>();
+    if bytes.saturating_sub(needed) < MIN_WASTE || needed > bytes / 4 {
+        *uses = 0;
+        return false;
+    }
+    *uses += 1;
+    *uses >= 3
+}
+
 impl Cache {
     pub(super) fn acquire_commands(
         &mut self,
@@ -42,11 +57,16 @@ impl Cache {
         sizes: &[u64],
     ) -> Result<Arena> {
         // An empty batch must not consume and discard a useful completed arena.
-        let cached = if sizes.is_empty() {
+        let mut cached = if sizes.is_empty() {
             None
         } else {
             self.storage.pop()
         };
+        if let Some(arena) = &mut cached
+            && trim_storage(&mut arena.small_uses, &arena.capacities, sizes)
+        {
+            cached = None;
+        }
         let cached = match cached {
             Some(arena)
                 if arena.capacities.len() >= sizes.len()
@@ -93,6 +113,26 @@ impl Cache {
     pub(super) fn retire_storage(&mut self, arena: Arena) {
         if !arena.buffers.is_empty() {
             self.storage.push(arena);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trim_storage;
+    #[test]
+    fn sustained_underuse_releases_bulk_storage_only() {
+        let mut uses = 0;
+        for _ in 0..8 {
+            assert!(!trim_storage(&mut uses, &[64 << 20], &[4]));
+            assert!(!trim_storage(&mut uses, &[64 << 20], &[24 << 20]));
+            assert!(!trim_storage(&mut uses, &[1024], &[16]));
+        }
+        for expected in [false, false, true] {
+            assert_eq!(
+                trim_storage(&mut uses, &[64 << 20, 2048], &[16, 2048]),
+                expected
+            );
         }
     }
 }

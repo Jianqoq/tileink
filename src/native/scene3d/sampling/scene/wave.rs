@@ -8,6 +8,7 @@ use crate::{
 };
 pub(super) struct Queue {
     size: [u32; 2],
+    pilot: ShaderPipeline,
     enqueue: ShaderPipeline,
     finish: ShaderPipeline,
     trace: QueryKernel,
@@ -16,6 +17,22 @@ impl Queue {
     pub fn new(size: [u32; 2]) -> Result<Self> {
         use super::super::gpu::program;
         let tex = R::Texture(F::Rgba32Float);
+        let pilot = program(
+            ShaderSources {
+                hlsl: Some(include_str!("../../../../shaders/sampling/scene/pilot.hlsl").into()),
+                metal: None,
+            },
+            "classify_queue",
+            [8, 8],
+            &[R::Buffer, tex, R::Buffer, R::Buffer],
+            vec![
+                (0, "config", B::ReadBuffer),
+                (1, "rays", B::Texture),
+                (2, "counters", B::ReadWriteBuffer),
+                (3, "launch", B::ReadWriteBuffer),
+            ],
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
         let enqueue = program(
             ShaderSources {
                 hlsl: Some(include_str!("../../../../shaders/sampling/scene/enqueue.hlsl").into()),
@@ -50,6 +67,7 @@ impl Queue {
         .map_err(|e| invalid(&e.to_string()))?;
         Ok(Self {
             size,
+            pilot,
             enqueue,
             finish,
             trace: QueryKernel::default(),
@@ -67,14 +85,19 @@ impl Queue {
         let [w, h] = self.size;
         let config = b.buffer(bytemuck::bytes_of(&[w, h, split.to_bits(), 0]).to_vec())?;
         let input = b.import_texture(rays)?;
-        let counters = b.buffer(bytemuck::bytes_of(&[0u32, 0, w, h]).to_vec())?;
+        let counters = Res(b.batch.scratch(20).map_err(NativeError::Recording)?);
+        let launch = Res(b.batch.scratch(12).map_err(NativeError::Recording)?);
         let scratch = Res(b
             .batch
             .scratch(16 + 4 * w as usize * h as usize)
             .map_err(NativeError::Recording)?);
         let arguments = Res(b.batch.scratch(12).map_err(NativeError::Recording)?);
         let output = b.overwrite_texture(dst)?;
+        b.record(&self.pilot, &[config, input, counters, launch])?;
         b.record(&self.enqueue, &[config, input, counters, scratch, output])?;
+        b.batch
+            .indirect(launch.0, 0)
+            .map_err(NativeError::Recording)?;
         b.record(&self.finish, &[counters, scratch, arguments])?;
         let resources = scene.bind(b)?;
         let kernel = self.trace.compile(scene, self.size, false, true)?;

@@ -16,7 +16,7 @@ void append_ray(uint cls,uint index,uint total,float3 direction){
     uint first=0;
     if(WaveIsFirstLane())counters.InterlockedAdd(4*cls,count,first);
     first=WaveReadLaneFirst(first);
-    bool reverse=count>=8 && dot(direction,WaveReadLaneFirst(direction))<0;
+    bool reverse=count>=8 && counters.Load(16)==2 && dot(direction,WaveReadLaneFirst(direction))<0;
     uint back=WavePrefixCountBits(reverse);
     uint forward=WavePrefixCountBits(true)-back;
     uint slot=reverse?count-1-back:forward;

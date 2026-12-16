@@ -8,6 +8,9 @@
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -76,7 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect::<Vec<_>>();
     let phase = std::env::args().nth(5).unwrap_or_default();
-    let compact = phase == "compact";
+    let world = phase == "world";
+    let anchor = glam::DVec3::new(1e9, -1e9, 1e9);
+    let origin = SceneOrigin::near(anchor, 256.)?;
+    let compact = phase == "compact" || world;
     let resident = matches!(
         phase.as_str(),
         "cycle" | "dirty" | "resident" | "full" | "auto"
@@ -84,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !matches!(
         phase.as_str(),
         "" | "compact"
+            | "world"
             | "sparse"
             | "queue"
             | "core"
@@ -148,7 +155,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if resident {
         let stride = count.div_ceil(1024) * 1024;
         for z in [0.5036, 0.5] {
-            let mut rows = vec![[0.; 4]; stride * 3];
+            let planes = if world { 4 } else { 3 };
+            let mut rows = vec![[0.; 4]; stride * planes];
             for (i, item) in work.iter().enumerate() {
                 for j in 0..3 {
                     rows[stride * j + i] = item.model.row(j).to_array();
@@ -157,7 +165,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     rows[2 * stride + i][3] = z;
                 }
             }
-            animation.push(dev.upload([1024, (stride / 1024 * 3) as u32], &rows)?);
+            if world {
+                for (i, item) in work.iter().enumerate() {
+                    let mut m = item.model.as_dmat4();
+                    m.w_axis.z = f64::from(rows[2 * stride + i][3]);
+                    m.w_axis += anchor.extend(0.);
+                    for (j, row) in SceneOrigin::world_rows(m)?.into_iter().enumerate() {
+                        rows[stride * j + i] = row;
+                    }
+                }
+            }
+            animation.push(dev.upload([1024, (stride / 1024 * planes) as u32], &rows)?);
         }
     }
     let dirty = if phase == "dirty" {
@@ -219,18 +237,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cache.policy.tlas.mode = cache_mode;
         let mut gpu = vec![];
         let mut wall = 0.;
-        let mut peak = 0;
+        let mut memory = timing::Memory::default();
         if let Ok(s) = std::env::var("TILEINK_QUERY_BUILD_MIB") {
             cache.policy.tlas.auto_input_budget = s.parse::<u64>()? * 1_048_576;
         }
         let mut last = None;
         let mut transitions = Vec::new();
 
-        for i in 0..37 {
+        let last_frame = timing::last()?;
+        for i in 0..=last_frame {
             let start = Instant::now();
             if !resident {
                 for item in work.iter_mut().take(movers) {
-                    item.model.w_axis.z = 0.5 + i as f32 * 0.0001;
+                    item.model.w_axis.z = 0.5036 + (i % 12) as f32 * 0.0001;
                 }
             }
             let scene = pbr::Scene {
@@ -242,7 +261,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_transparent_layers: 1,
             };
             let v = if resident && i > 0 {
-                if let Some(list) = &dirty {
+                if world {
+                    cache.gpu_world_transforms(&animation[i % 2], origin, None)?
+                } else if let Some(list) = &dirty {
                     cache.gpu_dirty_transforms(&animation[i % 2], list)?
                 } else {
                     cache.gpu_transforms(
@@ -283,7 +304,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 transitions.push((prepare_ms, t));
             }
             last = Some(v.tlas_mode());
-            if i == 36
+            if i == last_frame
                 && let Some((cpu, t)) = transitions.first()
             {
                 println!(
@@ -291,22 +312,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     transitions.len()
                 );
             }
-            if cache_mode == TlasMode::Auto && i == 36 {
+            if cache_mode == TlasMode::Auto && i == last_frame {
                 println!(
                     "automatic={:?} feedback={:?}",
                     v.tlas_mode(),
                     v.motion_stats()
                 );
             }
-            if i >= 6 {
+            if i >= timing::WARMUP {
                 wall += start.elapsed().as_secs_f64();
                 gpu.push(t);
                 if let Some((a, b)) = start_bytes.zip(ctx.memory_usage()) {
-                    peak = peak.max(b.used_bytes.saturating_sub(a.used_bytes));
+                    memory.observe(a.used_bytes, b.used_bytes);
                 }
             }
-            if i == 36 {
-                gpu.sort_by(f64::total_cmp);
+            if i == last_frame {
+                let [p50, p95, p99] = timing::percentiles(&mut gpu);
                 let result = if let Some(p) = &vis {
                     p.hits()
                 } else {
@@ -318,6 +339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let out = dev.read_f32(result)?;
                 let mut hits = 0;
+                let mut error = 0f32;
                 let pixels = (w * h) as usize;
                 for (idx, raw) in out[..pixels].iter().enumerate() {
                     let hit = if primary {
@@ -337,6 +359,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } else {
                             0.5
                         };
+                        error = error.max((hit[2] - expected).abs());
                         if !hit[2].is_finite() || (hit[2] - expected).abs() > 0.00001 {
                             return Err("incorrect distance".into());
                         }
@@ -413,13 +436,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 reference = Some(out);
                 println!(
-                    "{mode:?} n={count} tris={} fps={:.2} gpu={:.5} p95={:.5} AS={:.3} mem={:.2} hits={hits} hash={hash:016x} upload={}",
+                    "{mode:?} n={count} tris={} fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} AS={:.3} mem={:.2} error={error:.9} hits={hits} hash={hash:016x} upload={}",
                     v.triangle_count(),
-                    31. / wall,
-                    gpu[15],
-                    gpu[29],
+                    gpu.len() as f64 / wall,
                     v.acceleration_bytes().total() as f64 / 1_048_576.,
-                    peak as f64 / 1_048_576.,
+                    memory.report(),
                     v.stats().upload_bytes
                 );
             }

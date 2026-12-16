@@ -6,7 +6,18 @@ use crate::native::runtime::buffer::Buffer;
 use crate::{NativeError, NativeShaderResource as Res, NativeTexture, ShaderPipeline};
 use std::rc::{Rc, Weak};
 
+/// Spatial resolution of timing feedback. Each pixel still draws independent keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FeedbackRate {
+    #[default]
+    Pixel,
+    /// One rotating representative per 2×2 quad. Saves 75% of the history
+    /// storage at even sizes. Rapid changes within a quad may be missed.
+    Quad,
+}
 pub(super) struct Budget {
+    size: [u32; 2],
+    rate: FeedbackRate,
     min: u32,
     target: f32,
     ticks: Buffer,
@@ -17,7 +28,7 @@ pub(super) struct Budget {
     last: Option<(Weak<()>, u32, u32)>,
 }
 impl Budget {
-    pub fn new(pass: &GpuVisibility, min: u32, target: f32) -> Result<Self> {
+    pub fn new(pass: &GpuVisibility, min: u32, target: f32, rate: FeedbackRate) -> Result<Self> {
         if !(1..=65536).contains(&min) || !target.is_normal() || target <= 0. {
             return Err(invalid("invalid adaptive limits"));
         }
@@ -27,8 +38,13 @@ impl Budget {
         let tick = adapter.timer().map_err(NativeError::Recording)?.tick_info();
         #[cfg(feature = "metal")]
         let tick = (0., 0);
+        let grid = if rate == FeedbackRate::Quad {
+            size.map(|v| v.div_ceil(2))
+        } else {
+            size
+        };
         let kernel = build(
-            size,
+            grid,
             &[
                 "raw_data",
                 "objects",
@@ -47,7 +63,9 @@ impl Budget {
             ticks: Buffer::new(adapter, 16).map_err(NativeError::Recording)?,
             tick,
             kernel,
-            states: [texture(d, size)?, texture(d, size)?],
+            size,
+            rate,
+            states: [texture(d, grid)?, texture(d, grid)?],
             current: 0,
             last: None,
         })
@@ -73,23 +91,31 @@ impl Budget {
             .import_buffer(&self.ticks, if self.last.is_none() { &init } else { &[] })
             .map_err(NativeError::Recording)?;
         b.batch.clock_output = Some(ticks);
-        let same = self.last.as_ref().is_some_and(|(id, n, g)| {
-            *g == f.generation
-                && n.wrapping_add(1) == f.number
-                && (id.ptr_eq(&Rc::downgrade(&scene.identity))
-                    || scene.parent.as_ref().is_some_and(|p| p.ptr_eq(id)))
-        });
-        let mut cfg = params(self.states[0].size().into());
+        let prior = self
+            .last
+            .as_ref()
+            .filter(|(_, n, g)| *g == f.generation && n.wrapping_add(1) == f.number);
+        // The edit mask belongs to an edge between snapshots. Reusing a
+        // snapshot does not repeat the change that produced it.
+        let unchanged = prior.is_some_and(|(id, _, _)| id.ptr_eq(&Rc::downgrade(&scene.identity)));
+        let adjacent =
+            prior.is_some_and(|(id, _, _)| scene.parent.as_ref().is_some_and(|p| p.ptr_eq(id)));
+        let mut cfg = params(self.size);
         cfg[0][2] = self.min;
         cfg[0][3] = f.draws;
         cfg[1] = [
             self.target.to_bits(),
             self.tick.0.to_bits(),
             self.tick.1,
-            u32::from(same),
+            u32::from(unchanged || adjacent),
         ];
         cfg[3] = [0.05f32.to_bits(), 0.85f32.to_bits(), 0, 0];
-        cfg[4] = [1, u32::from(scene.resident_motion()), 0, 0];
+        cfg[4] = [
+            1,
+            u32::from(adjacent && scene.resident_motion()),
+            u32::from(self.rate == FeedbackRate::Quad),
+            f.number,
+        ];
         let (prev, reservoir, moments) = match (old, pool, self.output()) {
             (Some(t), Some(p), Some(s)) => (
                 b.import_texture(t)?,

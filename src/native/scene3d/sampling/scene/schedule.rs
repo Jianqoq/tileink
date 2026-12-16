@@ -73,7 +73,7 @@ impl Schedule {
         } else if self.votes.signum() != vote {
             vote
         } else {
-            (self.votes + vote).clamp(-4, 4)
+            (self.votes + vote).clamp(-4, 8)
         };
         if let Some(t) = s.gpu_ms {
             self.slow = if self.baseline > 0. && t > self.baseline * 1.35 {
@@ -92,8 +92,12 @@ impl Schedule {
         let partition = initial
             && if self.last.is_none() {
                 true
-            } else if self.votes.abs() == 4 {
-                self.votes > 0
+            } else if self.votes <= -4 {
+                false
+            } else if self.votes >= 4 && (age >= 8 || self.votes >= 8) {
+                // A burst of still frames just after a switch often
+                // precedes another dense update. Amortize the rebuild.
+                true
             } else {
                 current
             };
@@ -168,6 +172,12 @@ fn hysteresis_uses_spatial_churn_and_measured_cost() {
         s.update(100, MotionStats::default());
     }
     assert!(s.decide(true, false, 100, 10).0);
+    assert!(!s.decide(true, false, 100, 4).0);
+    for _ in 0..4 {
+        s.update(100, MotionStats::default());
+    }
+    // Even a tight rebuild cap cannot starve a sustained sparse phase.
+    assert!(s.decide(true, false, 100, 0).0);
 }
 
 #[test]

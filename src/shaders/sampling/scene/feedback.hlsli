@@ -1,5 +1,11 @@
     uint2 size=settings.region.xy;
-    if(any(p>=size))return;
+    uint shift=settings.layout_info.z;
+    uint2 dst_pixel=p;
+    if(any(p>=((size+shift)>>shift)))return;
+    // Reproject in full resolution, then address the old feedback cell.
+    // Rotate the representative so a thin disocclusion isn't always skipped.
+    uint phase=settings.layout_info.w;
+    p=min((p<<shift)+uint2(phase&1u,(phase>>1)&1u)*shift,size-1u);
     uint lo=settings.region.z, hi=settings.region.w;
     uint4 policy=settings.options;
     float2 mv=TI_LOAD(receivers,p+uint2(0,2*size.y)).xy;
@@ -13,7 +19,7 @@
         uint4 t=raw_data.Load4(0);
         uint upper=(t.w-t.y-uint(t.z<t.x))&policy.z;
         float ms=(float(upper)*4294967296.0f+float(t.z-t.x))*asfloat(policy.y);
-        float4 old=TI_LOAD(moments,q);
+        float4 old=TI_LOAD(moments,uint2(q)>>shift);
         TiPool observation=ti_pool(sampled,uint2(q),size.y);
         float value=ti_luma(observation.color.xyz);
         float4 m=ti_history(float3(value,0,1),old.yz,old.z>=0.0f);
@@ -26,5 +32,5 @@
         float count=lo+round(float(hi-lo)*scale*(0.25f+0.75f*demand));
         if(all(isfinite(m)) && isfinite(count))out_state=float4(clamp(count,float(lo),float(hi)),m.xy,scale);
     }
-    TI_STORE(p,out_state);
+    TI_STORE(dst_pixel,out_state);
 }

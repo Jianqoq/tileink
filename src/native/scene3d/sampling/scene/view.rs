@@ -15,6 +15,7 @@ pub struct CameraFrame<'a> {
     pub generation: u32,
     pub draws: u32,
     pub candidates: u32,
+    /// Per-pixel counts or one count per 2×2 quad (rounded up).
     pub allocation: Option<&'a NativeTexture>,
 }
 
@@ -131,17 +132,29 @@ impl GpuSceneSampler {
     /// # Errors
     /// Incompatible allocation mode, unsupported queue or invalid target.
     pub fn adaptive_budget(&mut self, setting: Option<(u32, f32)>) -> Result<()> {
+        self.adaptive_budget_at(setting, super::FeedbackRate::Pixel)
+    }
+    /// Configure feedback storage independently of the full-resolution estimator.
+    /// Changing rate resets budget history, including on odd-sized grids.
+    /// # Errors
+    /// Same restrictions as [`Self::adaptive_budget`].
+    pub fn adaptive_budget_at(
+        &mut self,
+        setting: Option<(u32, f32)>,
+        rate: super::FeedbackRate,
+    ) -> Result<()> {
         if setting.is_some() && self.detail.is_some() {
             return Err(invalid(
                 "disable material allocation before timing feedback",
             ));
         }
         self.feedback = setting
-            .map(|(min, ms)| super::feedback::Budget::new(&self.visibility, min, ms))
+            .map(|(min, ms)| super::feedback::Budget::new(&self.visibility, min, ms, rate))
             .transpose()?;
         Ok(())
     }
     /// Last submitted allocation, mean, variance and filtered cost scale.
+    /// Quad mode returns ceil(width/2) × ceil(height/2) texels.
     #[must_use]
     pub fn allocation(&self) -> Option<&NativeTexture> {
         self.feedback.as_ref()?.output()

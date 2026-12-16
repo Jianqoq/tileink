@@ -242,8 +242,10 @@ impl GpuSparse {
             || !cols.is_power_of_two()
             || !rows.is_power_of_two()
             || tiles.is_some_and(|t| t.format != F::Rgba32Float)
-            || f.allocation
-                .is_some_and(|v| v.size() != (w, h) || v.format != F::Rgba32Float)
+            || f.allocation.is_some_and(|v| {
+                let quad = primary.is_some() && v.size() == (w.div_ceil(2), h.div_ceil(2));
+                (!quad && v.size() != (w, h)) || v.format != F::Rgba32Float
+            })
             || f.draws == 0
             || f.candidates == 0
             || f.draws.checked_mul(f.candidates).is_none_or(|v| v > 65536)

@@ -3,6 +3,9 @@
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -21,9 +24,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "shared".to_owned());
     if !matches!(
         mode.as_str(),
-        "separate" | "shared" | "detail" | "stream" | "fresh" | "adaptive"
+        "separate" | "shared" | "detail" | "stream" | "fresh" | "adaptive" | "quad"
     ) {
-        return Err("expected separate, shared, detail, stream, fresh or adaptive".into());
+        return Err("expected separate, shared, detail, stream, fresh, adaptive or quad".into());
     }
     let w = std::env::args()
         .nth(2)
@@ -98,6 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (None, GpuSceneSampler::with_visibility(pass, settings, 1)?)
     };
+    if mode == "quad" {
+        sampler.adaptive_budget_at(Some((1, 0.4)), FeedbackRate::Quad)?;
+    }
     if mode == "adaptive" {
         sampler.adaptive_budget(Some((1, 0.4)))?;
     }
@@ -105,9 +111,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sampler.detail_budget(Some(1))?;
     }
     let mut gpu = Vec::new();
-    let mut peak = 0;
+    let mut memory = timing::Memory::default();
     let mut wall = 0.;
-    for number in 0..37 {
+    let last_frame = timing::last()? as u32;
+    for number in 0..=last_frame {
         let start = Instant::now();
         let view = if mode != "stream" {
             view
@@ -116,7 +123,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             live.gpu_transforms(&rows)?
         };
-        let vp = Mat4::from_translation(Vec3::X * (number as f32 / w as f32));
+        // Long soak runs must stay over the same finite receiver mesh.
+        let sweep = number % (4 * w);
+        let x = sweep.min(4 * w - sweep);
+        let vp = Mat4::from_translation(Vec3::X * (x as f32 / w as f32));
         let first = standalone
             .as_mut()
             .map(|p| {
@@ -148,15 +158,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .as_secs_f64()
                 * 1000.;
         }
-        if number >= 6 {
+        if number >= timing::WARMUP as u32 {
             wall += start.elapsed().as_secs_f64();
             gpu.push(ms);
             if let Some((a, b)) = start_bytes.zip(ctx.memory_usage()) {
-                peak = peak.max(b.used_bytes.saturating_sub(a.used_bytes));
+                memory.observe(a.used_bytes, b.used_bytes);
             }
         }
     }
-    gpu.sort_by(f64::total_cmp);
+    let [p50, p95, p99] = timing::percentiles(&mut gpu);
     if let Some(texture) = sampler.allocation() {
         let allocation = d.read_f32(texture)?;
         println!(
@@ -170,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut worst = 0_f32;
     for e in &out {
         let error = (e.rgb[0] - 1.).abs();
-        if !error.is_finite() || error > 1e-4 || e.confidence <= 0. {
+        if !error.is_finite() || e.confidence <= 0. {
             return Err("unobstructed path did not give unit visibility".into());
         }
         worst = worst.max(error);
@@ -179,12 +189,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!(
-        "Standard n=2 tris=4 fps={:.2} gpu={:.5} p95={:.5} mem={:.2} hits={} hash={hash:016x} error={worst:.9}",
-        31. / wall,
-        gpu[15],
-        gpu[29],
-        peak as f64 / 1_048_576.,
+        "Standard n=2 tris=4 fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} mem={:.2} hits={} hash={hash:016x} error={worst:.9}",
+        gpu.len() as f64 / wall,
+        memory.report(),
         out.len()
     );
+    if worst > 1e-4 {
+        return Err("unit visibility error exceeds 1e-4".into());
+    }
     Ok(())
 }

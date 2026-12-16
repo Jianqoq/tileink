@@ -11,6 +11,7 @@ pub(super) struct Stream {
     pub(super) schedule: Rc<std::cell::Cell<super::schedule::Schedule>>,
     pub(super) output: std::cell::Cell<Option<usize>>,
     rows: NativeTexture,
+    origin: Option<super::SceneOrigin>,
     dirty: Option<NativeTexture>,
     // During ordinary TLAS operation the last assignment can remain dormant.
     dormant: Option<u32>,
@@ -72,7 +73,13 @@ fn plan(v: &QueryView, settings: super::BuildPolicy) -> Result<Plan> {
         && v.allocation.2 == policy
         && saved == Some(policy.group_size)
         && (schedule.get().sample.long_moves as usize) * 5 <= v.keys.len();
-    let reuse_grouping = partition && v.map.partition.is_none() && retain;
+    // Rebuilding a native PTLAS at its age limit does not change slot
+    // membership. Reuse the GPU mapping for local motion. Drift, policy
+    // changes and the first assignment still require a spatial sort.
+    let reuse_grouping = partition
+        && retain
+        && reuse
+        && (v.map.partition.is_none() || schedule.get().sample.long_moves == 0);
     let same = v.map.partition.as_ref().map(|g| g.size) == partition.then_some(policy.group_size);
     let within_refit_limit = v.refits < settings.max_refits;
     let mut build = Build {
@@ -111,7 +118,7 @@ impl QueryCache {
     /// # Errors
     /// Missing baseline, incompatible device/format, pending build, or missing pose input.
     pub fn gpu_transforms(&mut self, rows: &NativeTexture) -> Result<&QueryView> {
-        self.animate(rows, None)
+        self.animate(rows, None, None)
     }
     /// Update from a GPU-produced list of dirty hit slots. Each RGBA32F texel's
     /// X is an integer slot, with negative values for padding. Duplicates and
@@ -124,12 +131,27 @@ impl QueryCache {
         rows: &NativeTexture,
         slots: &NativeTexture,
     ) -> Result<&QueryView> {
-        self.animate(rows, Some(slots))
+        self.animate(rows, Some(slots), None)
+    }
+    /// Consume resident high/low world transforms. Supply four planes in
+    /// slot order (see [`super::SceneOrigin::world_rows`]). The first scene
+    /// must use the same local origin. A cell change revisits every slot
+    /// and invalidates temporal history, even with a sparse dirty list.
+    /// # Errors
+    /// Requires an initialized scene and valid device-owned textures.
+    pub fn gpu_world_transforms(
+        &mut self,
+        rows: &NativeTexture,
+        origin: super::SceneOrigin,
+        dirty: Option<&NativeTexture>,
+    ) -> Result<&QueryView> {
+        self.animate(rows, dirty, Some(origin))
     }
     fn animate(
         &mut self,
         rows: &NativeTexture,
         dirty: Option<&NativeTexture>,
+        origin: Option<super::SceneOrigin>,
     ) -> Result<&QueryView> {
         let v = self
             .view
@@ -137,13 +159,22 @@ impl QueryCache {
             .filter(|v| v.map.built.get())
             .ok_or_else(|| invalid("submit a scene before GPU animation"))?;
         let (w, h) = rows.size();
+        let old = v.motion.as_ref().and_then(|m| m.origin);
+        if old.is_some() && origin.is_none() {
+            return Err(invalid(
+                "resubmit local scene when leaving world coordinates",
+            ));
+        }
+        let rebase = old != origin;
+        let extra = origin.map(|o| o.constants(old)).transpose()?;
+        let planes = if origin.is_some() { 4 } else { 3 };
         if !rows.context.adapter.same_device(&v.map.adapter)
             || rows.format != F::Rgba32Float
             || rows.array
-            || !h.is_multiple_of(3)
-            || (w as usize) * (h as usize / 3) < v.keys.len()
+            || !h.is_multiple_of(planes)
+            || (w as usize) * (h as usize / planes as usize) < v.keys.len()
         {
-            return Err(invalid("expected three affine rows per instance"));
+            return Err(invalid("invalid affine stream extent or format"));
         }
         if dirty.is_some_and(|t| {
             t.array || t.format != F::Rgba32Float || !t.context.adapter.same_device(&v.map.adapter)
@@ -193,6 +224,9 @@ impl QueryCache {
             operation as u32,
             v.revision.wrapping_add(1),
         ];
+        if let Some(words) = extra {
+            header.extend(words);
+        }
         if build.meshes.iter().any(|m| m.pose.is_some()) {
             header.extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
@@ -204,7 +238,8 @@ impl QueryCache {
             m.refresh = false;
         }
         // A changed skeleton can affect instances absent from a transform list.
-        let dirty = dirty.filter(|_| build.refit && v.revision != u32::MAX && !refreshed);
+        let dirty =
+            dirty.filter(|_| !rebase && build.refit && v.revision != u32::MAX && !refreshed);
         v.stats.instance_writes = dirty.map_or_else(
             || v.capacity(),
             |t| {
@@ -219,6 +254,7 @@ impl QueryCache {
             output: std::cell::Cell::default(),
             schedule,
             rows: rows.clone(),
+            origin,
             dirty: dirty.cloned(),
             dormant,
             reuse_grouping,
@@ -228,8 +264,8 @@ impl QueryCache {
         v.map = map;
         v.refits = if build.refit { v.refits + 1 } else { 0 };
         v.revision = v.revision.wrapping_add(1);
-        v.parent = (v.revision != 0).then(|| Rc::downgrade(&v.identity));
-        v.geometry_parent = Some(Rc::downgrade(&v.identity));
+        v.parent = (!rebase && v.revision != 0).then(|| Rc::downgrade(&v.identity));
+        v.geometry_parent = (!rebase).then(|| Rc::downgrade(&v.identity));
         v.identity = Rc::new(());
         v.patches.clear();
         // Only the first submission of this snapshot clears the change bits.
@@ -291,6 +327,9 @@ impl Stream {
         }
         if v.endpoints != 0 {
             source.push_str("#define HISTORY_GATE 1\n");
+        }
+        if self.origin.is_some() {
+            source.push_str("#define WORLD_STREAM 1\n");
         }
         if let Some(t) = &self.dirty {
             source.push_str("#define DIRTY 1\n");

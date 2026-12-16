@@ -7,6 +7,9 @@ mod foliage;
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -140,9 +143,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
     sampler.adaptive_budget(Some((1, 6.)))?;
     let mut times = vec![];
-    let mut peak = 0;
+    let trace = std::env::var_os("TILEINK_QUERY_TRACE").is_some();
+    let mut costs = Vec::new();
+    let mut memory = timing::Memory::default();
     let mut wall = 0.;
-    for frame in 0..37 {
+    let last_frame = timing::last()? as u32;
+    for frame in 0..=last_frame {
         let start = std::time::Instant::now();
         let swing = if frame % 2 == 0 { 1. } else { -1. };
         let sway = wind.evaluate(
@@ -192,22 +198,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )?;
         let mut ms = 0.;
-        for j in [sway, walk, job] {
+        let mut pose_ms = 0.;
+        for (index, j) in [sway, walk, job].into_iter().enumerate() {
             ms += j
                 .wait_with_gpu_time()?
                 .ok_or("missing timestamps")?
                 .as_secs_f64()
                 * 1000.;
+            if index == 1 {
+                pose_ms = ms;
+            }
         }
-        if frame >= 6 {
+        if trace {
+            costs.push((
+                frame,
+                pose_ms,
+                ms - pose_ms,
+                v.stats().update,
+                v.tlas_mode(),
+            ));
+            if matches!(frame, 0 | 6) {
+                println!("frame={frame} {:?}", v.acceleration_bytes());
+            }
+        }
+        if frame >= timing::WARMUP as u32 {
             wall += start.elapsed().as_secs_f64();
             times.push(ms);
             if let Some((a, b)) = mem.zip(ctx.memory_usage()) {
-                peak = peak.max(b.used_bytes.saturating_sub(a.used_bytes));
+                memory.observe(a.used_bytes, b.used_bytes);
             }
         }
     }
-    times.sort_by(f64::total_cmp);
+    for (frame, pose, query, update, layout) in costs {
+        println!(
+            "frame={frame} pose={pose:.6} query={query:.6} update={update:?} layout={layout:?}"
+        );
+    }
+    let [p50, p95, p99] = timing::percentiles(&mut times);
     let out = d.read_f32(sampler.receivers().ok_or("missing primary")?)?;
     let estimates = sampler.read()?;
     let (mut trees, mut body, mut hash) = (0, 0, 0u64);
@@ -257,11 +284,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         hash = hash.wrapping_mul(16_777_619) ^ u64::from(slot.to_bits()) ^ i as u64;
     }
     println!(
-        "{mode:?} fps={:.2} gpu={:.5} p95={:.5} mem={:.2} trees={trees} actor={body} hash={hash:016x} error={err:.9} velocity={velocity:.6}",
-        31. / wall,
-        times[15],
-        times[29],
-        peak as f64 / 1_048_576.
+        "{mode:?} fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} mem={:.2} trees={trees} actor={body} hash={hash:016x} error={err:.9} velocity={velocity:.6}",
+        times.len() as f64 / wall,
+        memory.report()
     );
     if trees == 0 || body == 0 || err > 1e-5 || velocity > 0.002 {
         return Err("incorrect primary or motion".into());

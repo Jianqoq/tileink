@@ -7,6 +7,9 @@ mod foliage;
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -78,9 +81,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut vis = GpuVisibility::new(&d, [w, h])?;
         vis.enable_motion();
         let mut gpu = vec![];
-        let mut peak = 0;
+        let mut memory = timing::Memory::default();
         let mut wall = 0.;
-        for frame in 0..37 {
+        let last_frame = timing::last()?;
+        for frame in 0..=last_frame {
             let start = Instant::now();
             let swing = if frame % 2 == 0 { 1. } else { -1. };
             let pose = Pose {
@@ -105,15 +109,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for j in [deform, job] {
                 time += j.wait_with_gpu_time()?.ok_or("no timestamp")?.as_secs_f64() * 1000.;
             }
-            if frame >= 6 {
+            if frame >= timing::WARMUP {
                 wall += start.elapsed().as_secs_f64();
                 gpu.push(time);
                 if let Some((a, b)) = mem.zip(ctx.memory_usage()) {
-                    peak = peak.max(b.used_bytes.saturating_sub(a.used_bytes));
+                    memory.observe(a.used_bytes, b.used_bytes);
                 }
             }
         }
-        gpu.sort_by(f64::total_cmp);
+        let [p50, p95, p99] = timing::percentiles(&mut gpu);
         let out = d.read_f32(vis.hits())?;
         let pixels = (w * h) as usize;
         let mut hits = 0;
@@ -146,13 +150,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         println!(
-            "{mode:?} n={} tris={} fps={:.2} gpu={:.5} p95={:.5} mem={:.2} hits={hits} hash={hash:016x} error={err:.9} velocity={velocity:.7}",
+            "{mode:?} n={} tris={} fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} mem={:.2} hits={hits} hash={hash:016x} error={err:.9} velocity={velocity:.7}",
             side * side,
             side * side * 128,
-            31. / wall,
-            gpu[15],
-            gpu[29],
-            peak as f64 / 1_048_576.
+            gpu.len() as f64 / wall,
+            memory.report()
         );
         if hits == 0
             || err > 1e-5

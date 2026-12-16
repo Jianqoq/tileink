@@ -114,17 +114,35 @@ struct TiHit{
     uint obj;
     uint prim;
 };
-// Ignore a numerical re-hit of the source face, including its shared
-// edges. A disconnected face must still occlude even at large coordinates.
-bool ti_self(uint2 id,uint2 source,float t,float2 bary,float3 origin) {
-    if(id.x!=source.x)return false;
-    if(id.y==source.y)return true;
-    float3 b=float3(1.0f-bary.x-bary.y,bary);
-    if(min(b.x,min(b.y,b.z))>2e-6f || t>max(1e-6f,8e-7f*length(origin)))return false;
+// Only vertices with nonzero barycentric weight must be shared.
+bool ti_shared(uint slot,uint3 ids,float3 b,uint prim){
+    uint3 s=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*prim);
+    return (b.x<=2e-6f||any(ids.x==s))&&(b.y<=2e-6f||any(ids.y==s))&&(b.z<=2e-6f||any(ids.z==s));
+}
+
+// Test both endpoints against one candidate. A disconnected triangle must
+// still block the ray even when both of its neighbours belong to the mesh.
+bool ti_self(uint2 id,float2 uv,uint2 from_id,float dist,float3 origin,
+             uint2 to_id,float remaining,float3 target){
+    bool from=id.x==from_id.x, to=id.x==to_id.x;
+    if(!from && !to)return false;
+    if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
+    float3 b=float3(1.0f-uv.x-uv.y,uv);
+    if(min(b.x,min(b.y,b.z))>2e-6f)return false;
     uint slot=uint(ti_table(objects,1u+id.x*5u).x)*3u+1u;
-    uint3 s=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*source.y);
-    uint3 a=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*id.y);
-    return (b.x<=2e-6f||any(a.x==s))&&(b.y<=2e-6f||any(a.y==s))&&(b.z<=2e-6f||any(a.z==s));
+    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*id.y);
+    if(from)from=ti_shared(slot,ids,b,from_id.y);
+    if(to)to=ti_shared(slot,ids,b,to_id.y);
+    if(!from && !to)return false;
+    if(from && dist<=max(1e-6f,8e-7f*length(origin)))return true;
+    if(to && remaining<=max(1e-6f,8e-7f*length(target)))return true;
+
+    // The shared edge can be near zero even on a very large triangle.
+    // Bound its reconstruction error once, independent of ray length.
+    float3 a,e,f;
+    ti_triangle_edges(id.x,id.y,a,e,f);
+    float tolerance=8e-7f*max(length(e),max(length(f),length(e-f)));
+    return (from && dist<=tolerance)||(to && remaining<=tolerance);
 }
 bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
     h=(TiHit)0;
@@ -133,8 +151,11 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(scene_as,source.x==0xffffffffu?RAY_FLAG_NONE:RAY_FLAG_FORCE_NON_OPAQUE,mask,ray);
     while(q.Proceed()){
-        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE && !ti_self(uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex()),source,q.CandidateTriangleRayT(),q.CandidateTriangleBarycentrics(),o) && ti_coverage(q.CandidateInstanceID(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics(),true)>0.0f)
-            q.CommitNonOpaqueTriangleHit();
+        if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
+        float2 uv=q.CandidateTriangleBarycentrics();
+        if(ti_self(id,uv,source,q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
+        if(ti_coverage(id.x,id.y,uv,true)>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
     h.obj=q.CommittedInstanceID();
@@ -144,7 +165,17 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
     h.uv=q.CommittedTriangleBarycentrics();
     float3 a,e,f;
     ti_triangle_edges(h.obj,h.prim,a,e,f);
-    float3 n=normalize(cross(e,f));
+    // Squaring a valid cross product can overflow even for an ordinary
+    // unit triangle under a large affine scale. Preserve the common path.
+    float3 area=cross(e,f);
+    float norm2=dot(area,area);
+    if(!(norm2>=1.17549435e-38f && isfinite(norm2))){
+        e/=max(abs(e.x),max(abs(e.y),abs(e.z)));
+        f/=max(abs(f.x),max(abs(f.y),abs(f.z)));
+        area=cross(e,f);
+        area/=max(abs(area.x),max(abs(area.y),abs(area.z)));
+    }
+    float3 n=normalize(area);
     h.normal=dot(n,d)>0.0f?-n:n;
     return true;
 }
@@ -167,9 +198,12 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     while(q.Proceed()){
         if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){
             uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
-            if(all(id==to_id)||ti_self(id,from_id,q.CandidateTriangleRayT()*length(v),q.CandidateTriangleBarycentrics(),a))continue;
-            if(q.CandidateTriangleRayT()<=lo||q.CandidateTriangleRayT()>=hi)continue;
-            tr*=1.0f-ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),false);
+            float t=q.CandidateTriangleRayT();
+            if(t<=lo||t>=hi)continue;
+            float2 uv=q.CandidateTriangleBarycentrics();
+            float scale=length(v);
+            if(ti_self(id,uv,from_id,t*scale,a,to_id,(hi-t)*scale,a+hi*v))continue;
+            tr*=1.0f-ti_coverage(id.x,id.y,uv,false);
             if(tr==0.0f)q.CommitNonOpaqueTriangleHit();
         }
     }

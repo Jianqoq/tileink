@@ -4,6 +4,9 @@
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -86,10 +89,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut times = Vec::new();
         let mut wall = 0.;
-        let mut peak = 0;
-        for frame in 0..37 {
+        let mut memory = timing::Memory::default();
+        let last_frame = timing::last()?;
+        for frame in 0..=last_frame {
             let now = std::time::Instant::now();
-            scene.set(0, item(0, 0.5 + frame as f32 * 0.0001))?;
+            scene.set(0, item(0, 0.5036 + (frame % 12) as f32 * 0.0001))?;
             let v = scene.tracked_queries(&mut cache)?;
             let t = queries
                 .run(v, &rays, 255)?
@@ -97,15 +101,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("no GPU time")?
                 .as_secs_f64()
                 * 1000.;
-            if frame >= 6 {
+            if frame >= timing::WARMUP {
                 wall += now.elapsed().as_secs_f64();
                 times.push(t);
                 if let Some((a, b)) = mem.zip(ctx.memory_usage()) {
-                    peak = peak.max(b.used_bytes.saturating_sub(a.used_bytes));
+                    memory.observe(a.used_bytes, b.used_bytes);
                 }
             }
-            if frame == 36 {
-                times.sort_by(f64::total_cmp);
+            if frame == last_frame {
+                let [p50, p95, p99] = timing::percentiles(&mut times);
                 let out = dev.read_f32(queries.texture())?;
                 // Store all three planes for exact comparisons outside the timed loop.
                 if reference.is_none()
@@ -137,13 +141,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 reference = Some(out);
                 println!(
-                    "{mode:?} n=100 tris={} fps={:.2} gpu={:.5} p95={:.5} AS={:.3} mem={:.2} hits={} hash={hash:016x} upload={} error={error:.9}",
+                    "{mode:?} n=100 tris={} fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} AS={:.3} mem={:.2} hits={} hash={hash:016x} upload={} error={error:.9}",
                     v.triangle_count(),
-                    31. / wall,
-                    times[15],
-                    times[29],
+                    times.len() as f64 / wall,
                     v.acceleration_bytes().total() as f64 / 1_048_576.,
-                    peak as f64 / 1_048_576.,
+                    memory.report(),
                     w * h,
                     v.stats().upload_bytes
                 );

@@ -258,8 +258,8 @@ fn automatic_dense_updates_change_layout_and_preserve_hits() -> Result<()> {
     pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
         .wait()?;
     let mut allocation = None;
-    for i in 0..20 {
-        let phase = i % 10;
+    for i in 0..32 {
+        let phase = i % 16;
         let z = if phase < 5 {
             0.25 + phase as f32 / 16.
         } else {
@@ -272,7 +272,7 @@ fn automatic_dense_updates_change_layout_and_preserve_hits() -> Result<()> {
         let view = cache.gpu_transforms(&rows)?;
         assert_eq!(
             view.tlas_mode(),
-            if (4..9).contains(&phase) {
+            if (4..13).contains(&phase) {
                 TlasMode::Standard
             } else {
                 TlasMode::Partitioned
@@ -285,7 +285,7 @@ fn automatic_dense_updates_change_layout_and_preserve_hits() -> Result<()> {
             view.stats().partitions_touched_upper_bound,
             view.partition_count() as usize
         );
-        if phase == 4 || phase == 9 {
+        if phase == 4 || phase == 13 {
             assert_eq!(view.stats().update, Update::Rebuild);
             assert!(view.stats().top_reused);
             assert!(view.stats().scratch_reused);
@@ -471,5 +471,95 @@ fn large_streamed_batch_stays_incremental() -> Result<()> {
     assert_eq!(v.instance_id(COUNT as u32), None);
     pass.run(v, PrimaryCamera::default())?.wait()?;
     assert_eq!(d.read_f32(pass.hits())?[0][3], 0.5);
+    Ok(())
+}
+
+#[test]
+fn age_rebuild_keeps_stationary_slots_and_moving_neighbors() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5, 0.9])?;
+    let mut cache = QueryCache::new(&d);
+    cache.policy.tlas.auto_min_instances = 1;
+    cache.policy.max_refits = 1;
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+        .wait()?;
+    for (i, z) in [0.9, 0.9, 0.4, 0.8, 0.8, 0.3].into_iter().enumerate() {
+        let rows = d.upload(
+            [2, 3],
+            &[
+                [1., 0., 0., 0.],
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.5],
+                [0., 0., 1., z],
+            ],
+        )?;
+        let view = cache.gpu_transforms(&rows)?;
+        pass.run(view, PrimaryCamera::default())?.wait()?;
+        if i % 2 == 1 {
+            assert_eq!(view.stats().update, Update::Rebuild);
+        }
+        assert_eq!(d.read_f32(pass.hits())?[0][3], z.min(0.5));
+    }
+    Ok(())
+}
+
+#[test]
+fn split_world_stream_rebases_without_losing_local_depth() -> Result<()> {
+    use glam::{DMat4, DVec3};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let base = DVec3::new(1e9, -1e9, 1e9);
+    let origin = SceneOrigin::near(base, 16.)?;
+    assert!(SceneOrigin::near(base, 0.).is_err());
+    assert!(SceneOrigin::world_rows(DMat4::ZERO).is_err());
+    let model = DMat4::from_translation(base + DVec3::Z * 0.5);
+    assert_eq!(origin.model(model)?.w_axis.z, 0.5);
+    let next = SceneOrigin::near(base + DVec3::X * 16., 16.)?;
+    let src = layers(&ctx, &chain, &tex, &[0.5])?;
+    let pad = d.upload([1, 1], &[[-1.; 4]])?;
+    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
+        if mode == TlasMode::Partitioned && !d.supports_partitioned_queries() {
+            continue;
+        }
+        let mut cache = QueryCache::new(&d);
+        cache.policy.tlas.mode = mode;
+        let mut pass = GpuVisibility::new(&d, [1, 1])?;
+        pass.run(src.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+            .wait()?;
+        assert!(cache.gpu_world_transforms(&pad, origin, None).is_err());
+        for (i, cell) in [origin, origin, next, origin].into_iter().enumerate() {
+            let world = DMat4::from_translation(base + DVec3::Z * 0.501);
+            let mut data = SceneOrigin::world_rows(world)?;
+            if i == 3 {
+                data[0][0] = f32::NAN;
+            }
+            let rows = d.upload([1, 4], &data)?;
+            let view = cache.gpu_world_transforms(&rows, cell, (i > 0).then_some(&pad))?;
+            let vp = cell.view_projection(DMat4::from_translation(-base))?;
+            pass.run(
+                view,
+                PrimaryCamera {
+                    view_projection: vp,
+                    ..Default::default()
+                },
+            )?
+            .wait()?;
+            let out = d.read_f32(pass.hits())?;
+            assert!((out[0][3] - 0.501).abs() < 1e-6, "{i}: {out:?}");
+            assert_eq!(out[3][0], (base.x - cell.center().x) as f32);
+        }
+    }
     Ok(())
 }

@@ -6,11 +6,8 @@ RWByteAddressBuffer arguments : register(u2);
 void finish_queue(uint lane:SV_GroupIndex) {
     if(lane!=0) return;
     uint2 counts=counters.Load2(0);
-    // When compaction can save less than one lane in eight, preserve
-    // screen coherence and skip all index reads during traversal.
     uint2 size=counters.Load2(8);
-    uint n=size.x*size.y;
-    if(counts.x+counts.y>=n-n/8) {
+    if(counters.Load(16)==0) {
         queue.Store4(0,uint4(0,0,0,0));
         arguments.Store3(0,uint3((size+7)/8,1));
         return;

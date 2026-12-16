@@ -1,3 +1,4 @@
+#define TI_GEOMETRY_EVAL 1
 // Geometry-only transport. Each uniform replay key is measured against
 // normalized key space. A sample is a connectivity test, never radiance.
 float3 ti_anchor(TiConfig cfg,uint key,uint depth,float3 u,out uint2 id,out float coverage){
@@ -8,7 +9,9 @@ float3 ti_anchor(TiConfig cfg,uint key,uint depth,float3 u,out uint2 id,out floa
     uint r=ti_words(addr,0u,false).x;
     [loop]for(uint i=1u;r<threshold;i++)r=ti_pcg(addr.point_key+i);
     uint k=r%header.y;
-    uint lo=0u,hi=header.x;
+    // At least one endpoint exists and the final prefix equals the
+    // selectable count. Search the closed interval without rechecking it.
+    uint lo=0u,hi=header.x-1u;
     while(lo<hi){
         uint mid=(lo+hi)>>1u;
         if(k<uint(ti_table(objects,1u+5u*mid).z))hi=mid;

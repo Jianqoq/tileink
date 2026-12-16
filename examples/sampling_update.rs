@@ -3,6 +3,9 @@
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
+#[cfg(tileink_native_runtime)]
+#[path = "query_support/timing.rs"]
+mod timing;
 #[cfg(not(tileink_native_runtime))]
 fn main() {}
 #[cfg(tileink_native_runtime)]
@@ -28,8 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dirty = d.upload([1, 512], &flags)?;
     let mut times = Vec::new();
     let mut wall = 0.;
-    let mut peak = 0;
-    for i in 0..37 {
+    let mut memory = timing::Memory::default();
+    let last_frame = timing::last()?;
+    for i in 0..=last_frame {
         let src = if i % 2 == 0 { &b } else { &a };
         let start = Instant::now();
         let job = if masked && i > 0 {
@@ -42,11 +46,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("missing GPU time")?
             .as_secs_f64()
             * 1000.;
-        if i >= 6 {
+        if i >= timing::WARMUP {
             wall += start.elapsed().as_secs_f64();
             times.push(t);
             if let Some((x, y)) = initial.zip(ctx.memory_usage()) {
-                peak = peak.max(y.used_bytes.saturating_sub(x.used_bytes));
+                memory.observe(x.used_bytes, y.used_bytes);
             }
         }
     }
@@ -63,13 +67,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hash = hash.wrapping_mul(16_777_619) ^ u64::from(v.to_bits());
         }
     }
-    times.sort_by(f64::total_cmp);
+    let [p50, p95, p99] = timing::percentiles(&mut times);
     println!(
-        "fps={:.2} gpu={:.5} p95={:.5} mem={:.2} hash={hash:x} pmf_error={error:e}",
-        31. / wall,
-        times[15],
-        times[29],
-        peak as f64 / 1_048_576.
+        "fps={:.2} gpu={p50:.5} p95={p95:.5} p99={p99:.5} mem={:.2} hash={hash:x} pmf_error={error:e}",
+        times.len() as f64 / wall,
+        memory.report()
     );
     Ok(())
 }

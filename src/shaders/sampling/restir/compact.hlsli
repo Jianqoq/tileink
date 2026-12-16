@@ -7,6 +7,10 @@
     uint prefix=source.sig.w>0.0f?uint(source.sig.w)-1u:length;
     if(c.options.y==0u)prefix=0u;
     bool accepted=work&&source.record.x>0.0f;
+#if defined(TI_GEOMETRY_EVAL) && TI_STAGE==2
+    bool cached=accepted && same_receiver;
+    accepted=accepted && !cached;
+#endif
     float4 state=float4(0,0,0,0);
     TiConfig local_cfg=c;
     local_cfg.region.w-=TI_BACK;
@@ -44,6 +48,9 @@
 #endif
     TiPath v=ti_path(float3(0,0,0),0.0f,0u,false,0u);
     if(accepted)v=ti_checked(local_cfg,ti_evaluate(local_cfg,TI_MAP,TI_TO,key,prefix,state),key);
+#if defined(TI_GEOMETRY_EVAL) && TI_STAGE==2
+    if(cached){v.hit=source.hit;v.sig=source.sig;}
+#endif
     TI_SHIFT=ti_change(source,source.hit,v.hit,source.sig,v.sig);
 }
 #if TI_COMPACT

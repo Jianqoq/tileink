@@ -86,9 +86,28 @@ void update_slot(uint3 group,uint thread) {
 #endif
     uint w,h;
     rows.GetDimensions(w,h);
-    int3 p=int3(i%w,i/w,0), step=int3(0,h/3,0);
+#ifdef WORLD_STREAM
+    const uint planes=4, pose_offset=64;
+#else
+    const uint planes=3, pose_offset=16;
+#endif
+    int3 p=int3(i%w,i/w,0), step=int3(0,h/planes,0);
     float4 a=rows.Load(p), b=rows.Load(p+step), d=rows.Load(p+step*2);
     uint4 oldA=read_row(base),oldB=read_row(base+16),oldD=read_row(base+32);
+#ifdef WORLD_STREAM
+    // Do not reassociate this as (high + low) - origin. At large
+    // coordinates the local translation would disappear before subtraction.
+    precise float3 delta=float3(a.w,b.w,d.w)-asfloat(config.Load3(16));
+    precise float3 tail=rows.Load(p+3*step).xyz-asfloat(config.Load3(32));
+    precise float3 position=delta+tail;
+    a.w=position.x;b.w=position.y;d.w=position.z;
+    if(!valid_affine(a,b,d)){
+        // Invalid producers keep their last *world* placement on a cell change.
+        float3 shift=asfloat(config.Load3(48));
+        a=asfloat(oldA);b=asfloat(oldB);d=asfloat(oldD);
+        a.w+=shift.x;b.w+=shift.y;d.w+=shift.z;
+    }
+#endif
     bool valid=valid_affine(a,b,d);
     // A translation built from a negative axis may contain signed zeros.
     // They do not change geometry or invalidate the endpoint distribution.
@@ -97,7 +116,7 @@ void update_slot(uint3 group,uint thread) {
     uint4 descriptor=read_row(base-16);
     if(asfloat(descriptor.w)<0){
         uint slot=uint(asfloat(descriptor.x));
-        posed=config.Load(16+4*slot)!=0;
+        posed=config.Load(pose_offset+4*slot)!=0;
     }
     // Invalid matrices retain the last good rows, even after a layout switch.
     uint4 r0=moved?asuint(a):oldA, r1=moved?asuint(b):oldB, r2=moved?asuint(d):oldD;
@@ -124,6 +143,11 @@ void update_slot(uint3 group,uint thread) {
             write_row(base,r0);
             write_row(base+16,r1);
             write_row(base+32,r2);
+        } else if(mode==0u) {
+            // A pose refresh refits its BLAS in place. The ordinary TLAS
+            // reads the unchanged address from the retained descriptor.
+            // PTLAS still needs an explicit write to update its bounds.
+            return;
         }
     } else if(mode!=REBUILD) return;
 
@@ -132,13 +156,20 @@ void update_slot(uint3 group,uint thread) {
     uint part=0, record=i;
     if(mode==COMPACT) {
         part=assignment.Load(4*i);
+        // Reserve one contiguous range per live subgroup. Use the active
+        // mask here, after dirty-slot validation, not a fixed wave width.
+        uint count=WaveActiveCountBits(true);
+        uint start=0;
+        if(WaveIsFirstLane()){
 #ifdef __spirv__
-        InterlockedAdd(output_records[1].y,1,record);
-        if(record==0)output_records[0].x=1;
+            InterlockedAdd(output_records[1].y,count,start);
+            if(start==0)output_records[0].x=1;
 #else
-        output_records.InterlockedAdd(12,1,record);
-        if(record==0)output_records.Store(0,1);
+            output_records.InterlockedAdd(12,count,start);
+            if(start==0)output_records.Store(0,1);
 #endif
+        }
+        record=WaveReadLaneFirst(start)+WavePrefixCountBits(true);
     }
     write_instance(meta,r0,r1,r2,mode==COMPACT,part,record);
 }
