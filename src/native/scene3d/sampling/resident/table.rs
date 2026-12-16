@@ -20,11 +20,20 @@ pub struct GpuDistribution {
     size: [u32; 2],
     kind: Table,
     prefix: Option<ShaderPipeline>,
+    grid: Option<GridScan>,
     scratch: Vec<NativeTexture>,
     finish: ShaderPipeline,
     table: NativeTexture,
     ready: bool,
     checks: Vec<(ShaderPipeline, NativeTexture)>,
+}
+
+// A conditional grid only consumes the last column of the vertical scan.
+// Retain the horizontal prefixes and scan that column in two narrow images.
+struct GridScan {
+    masked: ShaderPipeline,
+    vertical: ShaderPipeline,
+    columns: [NativeTexture; 2],
 }
 
 impl GpuDistribution {
@@ -59,6 +68,28 @@ impl GpuDistribution {
                 include_str!("../../../../shaders/sampling/prefix.hlsli"),
             )?)
         };
+        let grid = if kind == Table::Grid {
+            let column = [h, 1];
+            Some(GridScan {
+                masked: build(
+                    size,
+                    &["weights", "changed_rows"],
+                    "#define TI_DIRTY_ROWS 1\n",
+                    "",
+                    include_str!("../../../../shaders/sampling/prefix.hlsli"),
+                )?,
+                vertical: build(
+                    column,
+                    &["weights"],
+                    "",
+                    "",
+                    include_str!("../../../../shaders/sampling/column.hlsli"),
+                )?,
+                columns: [texture(d, column)?, texture(d, column)?],
+            })
+        } else {
+            None
+        };
         let (dispatch, shared) = if mode == 2 {
             (
                 [1, 1],
@@ -73,7 +104,11 @@ impl GpuDistribution {
         );
         let finish = build(
             dispatch,
-            &["weights"],
+            if grid.is_some() {
+                &["weights", "marginal"]
+            } else {
+                &["weights"]
+            },
             &extra,
             shared,
             include_str!("../../../../shaders/sampling/build.hlsli"),
@@ -98,6 +133,7 @@ impl GpuDistribution {
         }
         Ok(Self {
             checks,
+            grid,
             device: d.clone(),
             size,
             kind,
@@ -132,25 +168,56 @@ impl GpuDistribution {
     /// # Errors
     /// Texture mismatch or device failure.
     pub fn update(&mut self, image: &NativeTexture) -> Result<NativeSubmission> {
+        self.refresh(image, None)
+    }
+    /// Rebuild only flagged horizontal prefixes of an initialized Grid.
+    /// A GPU mask of size [1,height] uses nonzero X for a changed row.
+    /// All probabilities and validity flags are renormalized on the device.
+    /// # Errors
+    /// Wrong kind, missing full update, invalid texture or device failure.
+    pub fn update_rows(
+        &mut self,
+        image: &NativeTexture,
+        changed: &NativeTexture,
+    ) -> Result<NativeSubmission> {
+        if self.grid.is_none() || !self.ready || changed.size() != (1, self.size[1]) {
+            return Err(invalid("expected an initialized grid and a per-row mask"));
+        }
+        self.refresh(image, Some(changed))
+    }
+    fn refresh(
+        &mut self,
+        image: &NativeTexture,
+        changed: Option<&NativeTexture>,
+    ) -> Result<NativeSubmission> {
         if image.size() != self.size.into() {
             return Err(invalid("distribution image size"));
         }
         let mut b = NativeShaderBatch::new(&self.device.context);
         let mut src = b.import_texture(image)?;
         let mut data = params(self.size);
+        let mask = changed.map(|m| b.import_texture(m)).transpose()?;
         if let Some(k) = &self.prefix {
-            let targets = [
-                b.overwrite_texture(&self.scratch[0])?,
-                b.overwrite_texture(&self.scratch[1])?,
-            ];
+            let mut access = |t| {
+                if mask.is_some() {
+                    b.import_texture(t)
+                } else {
+                    b.overwrite_texture(t)
+                }
+            };
+            let targets = [access(&self.scratch[0])?, access(&self.scratch[1])?];
             let mut pass = 0;
-            for axis in 0..2 {
+            for axis in 0..if self.grid.is_some() { 1 } else { 2 } {
                 let mut stride = u32::from(axis != 0);
                 while stride < self.size[axis] {
                     data[1] = [stride, axis as u32, 0, 0];
                     let cfg = b.buffer(bytemuck::bytes_of(&data).to_vec())?;
                     let dst = targets[pass % 2];
-                    b.record(k, &[cfg, src, dst])?;
+                    if let (Some(mask), Some(g)) = (mask, &self.grid) {
+                        b.record(&g.masked, &[cfg, src, mask, dst])?;
+                    } else {
+                        b.record(k, &[cfg, src, dst])?;
+                    }
                     src = dst;
                     pass += 1;
                     stride = (2 * stride).max(1);
@@ -165,7 +232,26 @@ impl GpuDistribution {
         data[1] = [self.table.size().0, self.table.size().1, depth, 0];
         let cfg = b.buffer(bytemuck::bytes_of(&data).to_vec())?;
         let dst = b.overwrite_texture(&self.table)?;
-        b.record(&self.finish, &[cfg, src, dst])?;
+        if let Some(grid) = &self.grid {
+            let columns = [
+                b.overwrite_texture(&grid.columns[0])?,
+                b.overwrite_texture(&grid.columns[1])?,
+            ];
+            let mut input = src;
+            let mut stride = 0;
+            let mut index = 0;
+            while stride < self.size[1] {
+                data[1] = [stride, 0, 0, 0];
+                let scan = b.buffer(bytemuck::bytes_of(&data).to_vec())?;
+                b.record(&grid.vertical, &[scan, input, columns[index]])?;
+                input = columns[index];
+                index ^= 1;
+                stride = (2 * stride).max(1);
+            }
+            b.record(&self.finish, &[cfg, src, input, dst])?;
+        } else {
+            b.record(&self.finish, &[cfg, src, dst])?;
+        }
         let mut prev = dst;
         let mut extent = self.table.size();
         for (kernel, out) in &self.checks {

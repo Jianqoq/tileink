@@ -375,10 +375,26 @@ impl Frame {
                     buffer::transition(&frame.list, gpu.get(id), states[id], final_state);
                 }
             }
-            (frame.buffers, frame.uploads, frame.storage) = gpu.into_owners();
             if let Some(timer) = &frame.timer {
                 timer.end(&frame.list);
+                if let Some(id) = batch.clock_output {
+                    let dst = gpu.get(id.index());
+                    buffer::transition(
+                        &frame.list,
+                        dst,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    );
+                    timer.resolve(&frame.list, dst);
+                    buffer::transition(
+                        &frame.list,
+                        dst,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_COMMON,
+                    );
+                }
             }
+            (frame.buffers, frame.uploads, frame.storage) = gpu.into_owners();
             frame.list.Close()?;
 
             Ok(frame)

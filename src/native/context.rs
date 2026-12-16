@@ -175,7 +175,7 @@ impl NativeContext {
         batch: &super::runtime::compute::ComputeBatch,
     ) -> Result<super::NativeSubmission, NativeError> {
         use crate::native::runtime::adapter::SubmitError;
-        if self.timing {
+        if self.timing || batch.clock_output.is_some() {
             let timer = self.adapter.timer().map_err(NativeError::Recording)?;
             batch
                 .timer

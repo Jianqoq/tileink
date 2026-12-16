@@ -77,7 +77,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>();
     let phase = std::env::args().nth(5).unwrap_or_default();
     let compact = phase == "compact";
-    let resident = matches!(phase.as_str(), "resident" | "full" | "auto") || compact;
+    let resident = matches!(
+        phase.as_str(),
+        "cycle" | "dirty" | "resident" | "full" | "auto"
+    ) || compact;
     if !matches!(
         phase.as_str(),
         "" | "compact"
@@ -88,6 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | "auto"
             | "edits"
             | "resident"
+            | "dirty"
+            | "cycle"
             | "primary"
             | "surface"
             | "material"
@@ -155,6 +160,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             animation.push(dev.upload([1024, (stride / 1024 * 3) as u32], &rows)?);
         }
     }
+    let dirty = if phase == "dirty" {
+        let width = movers.clamp(1, 1024);
+        let height = movers.max(1).div_ceil(width);
+        let list: Vec<_> = (0..width * height)
+            .map(|i| [if i < movers { i as f32 } else { -1. }, 0., 0., 0.])
+            .collect();
+        Some(dev.upload([width as u32, height as u32], &list)?)
+    } else {
+        None
+    };
     let mut vis = primary
         .then(|| GpuVisibility::new(&dev, [w, h]))
         .transpose()?;
@@ -205,6 +220,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut gpu = vec![];
         let mut wall = 0.;
         let mut peak = 0;
+        if let Ok(s) = std::env::var("TILEINK_QUERY_BUILD_MIB") {
+            cache.policy.tlas.auto_input_budget = s.parse::<u64>()? * 1_048_576;
+        }
+        let mut last = None;
+        let mut transitions = Vec::new();
+
         for i in 0..37 {
             let start = Instant::now();
             if !resident {
@@ -221,7 +242,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_transparent_layers: 1,
             };
             let v = if resident && i > 0 {
-                cache.gpu_transforms(&animation[i % 2])?
+                if let Some(list) = &dirty {
+                    cache.gpu_dirty_transforms(&animation[i % 2], list)?
+                } else {
+                    cache.gpu_transforms(
+                        &animation[if phase == "cycle" && i % 12 >= 6 {
+                            0
+                        } else {
+                            i % 2
+                        }],
+                    )?
+                }
             } else if phase == "edits" && i > 0 {
                 cache.edit_transforms(
                     work.iter()
@@ -232,6 +263,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 scene.queries(&mut cache, |_| QueryFlags::default())?
             };
+            let prepare_ms = start.elapsed().as_secs_f64() * 1000.;
             let job = if let Some(p) = &mut vis {
                 p.run(v, PrimaryCamera::default())?
             } else {
@@ -247,6 +279,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("missing timestamps")?
                 .as_secs_f64()
                 * 1000.;
+            if last == Some(TlasMode::Standard) && v.tlas_mode() == TlasMode::Partitioned {
+                transitions.push((prepare_ms, t));
+            }
+            last = Some(v.tlas_mode());
+            if i == 36
+                && let Some((cpu, t)) = transitions.first()
+            {
+                println!(
+                    "returns={} first_cpu={cpu:.5} first_gpu={t:.5}",
+                    transitions.len()
+                );
+            }
             if cache_mode == TlasMode::Auto && i == 36 {
                 println!(
                     "automatic={:?} feedback={:?}",

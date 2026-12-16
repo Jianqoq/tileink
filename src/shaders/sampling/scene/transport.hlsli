@@ -16,12 +16,12 @@ float3 ti_anchor(TiConfig cfg,uint key,uint depth,float3 u,out uint2 id,out floa
     }
     uint3 range=uint3(ti_table(objects,1u+5u*lo).xyz);
     uint prim=k-(range.z-range.y);
-    float3 a,b,c;
+    float3 a,e,f;
     id=uint2(lo,prim);
-    ti_triangle(lo,prim,a,b,c);
+    ti_triangle_edges(lo,prim,a,e,f);
     float s=sqrt(u.y);
     coverage=ti_coverage(lo,prim,float2(s*(1-u.z),s*u.z),false);
-    return lerp(a,lerp(b,c,u.z),s);
+    return a+s*lerp(e,f,u.z);
 }
 
 TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
@@ -34,9 +34,9 @@ TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw)
 // Instance, primitive, and barycentrics fit in four words and identify
 // the exact source face even after wave compaction.
 float3 ti_replay_position(float4 state){
-    float3 a,b,c;
-    ti_triangle(uint(state.x),uint(state.y),a,b,c);
-    return a+(b-a)*state.z+(c-a)*state.w;
+    float3 a,e,f;
+    ti_triangle_edges(uint(state.x),uint(state.y),a,e,f);
+    return a+(e*state.z+f*state.w);
 }
 
 TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u,float4 prior){

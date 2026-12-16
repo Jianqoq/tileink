@@ -15,13 +15,19 @@ TiConfig c=settings;
             prev=ti_previous(p,size,mv.zw);
             work=ti_gate(c,receivers,previous,p,prev);
         }
+#ifdef TI_HARDWARE
+        // 0: static. 1: geometry changed, replay visibility. 2: the proposal
+        // domain moved, so discard old paths even for unchanged receivers.
+        uint edits=c.layout_info.z==3u?objects.Load(12):uint(c.layout_info.z==2u);
+        if((edits&2u)!=0u)work=false;
+#endif
         if(work){
             q=uint2(prev);
             y=ti_pool(old_src,q,size.y);
 #ifdef TI_HARDWARE
             // An unchanged receiver can still see a newly occluded segment.
             // Re-evaluate the selected path only across adjacent scene edits.
-            if(c.layout_info.z==2u){
+            if(edits==1u){
                 work=y.record.x>0.0f;
                 if(work){
                     TiPath checked_path=ti_evaluate(c,previous,q,ti_key(y),0u,float4(0,0,0,0));

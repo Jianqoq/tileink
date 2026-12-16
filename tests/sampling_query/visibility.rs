@@ -570,3 +570,47 @@ fn constant_vertex_color_survives_surface_packing() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn distant_object_keeps_local_gradient_and_normal() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut verts = vertices();
+    for v in &mut verts {
+        v.uv = [v.position[0] / 8. + 0.5, v.position[1] / 8. + 0.5];
+    }
+    let mesh = Mesh::new(&ctx, &verts, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    pass.enable_surfaces()?;
+    pass.enable_motion();
+    let mut cache = QueryCache::new(&d);
+    let mut scene = Scene3D::new(&ctx);
+    for x in [0., 1_048_576.] {
+        let mut inst = layer(&chain, &tex, 0.5);
+        inst.model *= Mat4::from_scale(Vec3::new(0.3, 1., 1.));
+        inst.model.w_axis.x = x;
+        scene.set(1, inst)?;
+        let v = scene.tracked_queries(&mut cache)?;
+        let camera = PrimaryCamera {
+            view_projection: Mat4::from_translation(Vec3::new(-x, 0., 0.)),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            pass.run(v, camera)?.wait()?;
+        }
+        let s = d.read_f32(pass.surfaces().unwrap())?;
+        let hits = d.read_f32(pass.hits())?;
+        assert_eq!(hits[3][3], 1.);
+        assert!(hits[0][2] < -0.99);
+        assert!(hits[2][0].abs() < 1e-5);
+        assert!(
+            (s[5][0] - 0.25 / 0.3).abs() < 1e-5,
+            "x={x} gradient={:?}",
+            s[5]
+        );
+    }
+    Ok(())
+}

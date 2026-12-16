@@ -105,6 +105,9 @@ fn independent_sky_cannot_overtake_a_previous_frame() {
 pub struct ComputeBatch {
     pub(crate) overlap: Overlap,
     pub(crate) reconstruction: Option<super::reconstruction::Pass>,
+    /// Optional persistent pair of GPU ticks, resolved after the last dispatch.
+    /// Only the adaptive sampler sets it, to a dedicated 16-byte buffer.
+    pub(in crate::native) clock_output: Option<ResourceId>,
     pub(crate) timer: std::cell::OnceCell<std::rc::Rc<super::Timer>>,
     pub(crate) graphics: Option<std::rc::Rc<super::graphics::Pass>>,
     pub(crate) synchronization: Option<(ResourceId, crate::native::interop::Synchronization)>,
@@ -134,6 +137,7 @@ impl ComputeBatch {
         Self {
             synchronization: None,
             reconstruction: None,
+            clock_output: None,
             timer: std::cell::OnceCell::new(),
             graphics: None,
             overlap: Overlap::default(),

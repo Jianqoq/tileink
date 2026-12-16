@@ -67,7 +67,7 @@ impl Queue {
         let [w, h] = self.size;
         let config = b.buffer(bytemuck::bytes_of(&[w, h, split.to_bits(), 0]).to_vec())?;
         let input = b.import_texture(rays)?;
-        let counters = b.buffer(vec![0; 16])?;
+        let counters = b.buffer(bytemuck::bytes_of(&[0u32, 0, w, h]).to_vec())?;
         let scratch = Res(b
             .batch
             .scratch(16 + 4 * w as usize * h as usize)

@@ -3,7 +3,7 @@
 float4 ti_table(ByteAddressBuffer data,uint i){
     return asfloat(data.Load4(16u*i));
 }
-void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
+float3x4 ti_local_triangle(uint obj,uint prim,out float3 x,out float3 y,out float3 z){
     uint i=1u+obj*5u;
     float4 layout_info=ti_table(objects,i);
     uint slot=uint(layout_info.x)*3u;
@@ -11,9 +11,28 @@ void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
     uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
     if(layout_info.w<0)slot+=2u;
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
-    a=mul(world,float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x)),1));
-    b=mul(world,float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y)),1));
-    c=mul(world,float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.z)),1));
+    x=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x));
+    y=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y));
+    z=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.z));
+    return world;
+}
+
+// Public callbacks interpolate three world positions, including translation.
+void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
+    float3 x,y,z;
+    float3x4 world=ti_local_triangle(obj,prim,x,y,z);
+    a=mul(world,float4(x,1));
+    b=mul(world,float4(y,1));
+    c=mul(world,float4(z,1));
+}
+
+// For traversal and replay form edges before adding the world translation.
+void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f){
+    float3 x,y,z;
+    float3x4 world=ti_local_triangle(obj,prim,x,y,z);
+    a=mul(world,float4(x,1));
+    e=mul((float3x3)world,y-x);
+    f=mul((float3x3)world,z-x);
 }
 
 #ifdef TI_MASKS
@@ -123,9 +142,9 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
     h.t=q.CommittedRayT();
     h.position=o+d*h.t;
     h.uv=q.CommittedTriangleBarycentrics();
-    float3 a,b,c;
-    ti_triangle(h.obj,h.prim,a,b,c);
-    float3 n=normalize(cross(b-a,c-a));
+    float3 a,e,f;
+    ti_triangle_edges(h.obj,h.prim,a,e,f);
+    float3 n=normalize(cross(e,f));
     h.normal=dot(n,d)>0.0f?-n:n;
     return true;
 }

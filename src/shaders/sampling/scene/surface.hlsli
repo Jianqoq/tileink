@@ -4,10 +4,13 @@ float3 safe_unit(float3 v,float3 fallback){
 }
 // Intersect neighboring pixel rays with this triangle's plane by solving
 // homogeneous barycentrics. Works even for an infinite far plane.
-float2 weights_at(float2 pixel,float3 a,float3 e,float3 f,float2 fallback){
+float2 weights_at(float2 pixel,float3 origin,float3 a,float3 e,float3 f,float2 fallback){
     float2 q=(pixel/settings.region.xy-0.5f)*float2(2,-2);
     float4 h=float4(q,0,1);
     float4 r0=asfloat(TI_RAW(0)),r1=asfloat(TI_RAW(1)),r2=asfloat(TI_RAW(2)),r3=asfloat(TI_RAW(3));
+    // Subtract the instance origin in homogeneous space before evaluating
+    // pixel offsets. Both very distant neighbors can round to the same world X.
+    r0-=origin.x*r3; r1-=origin.y*r3; r2-=origin.z*r3;
     float4 v=float4(dot(r0,h),dot(r1,h),dot(r2,h),dot(r3,h));
     float3 t=v.xyz-a*v.w;
     float3 d=float3(r0.z,r1.z,r2.z)-a*r3.z;
@@ -38,7 +41,7 @@ void surface(uint2 p){
         float3 w=float3(1-id.z-id.w,id.zw);
         [unroll] for(uint i=0;i<3;i++){
             uint base=stride*tri[i],v=info.w<0?48*tri[i]:base;
-            x[i]=mul(m,asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v)))+t;
+            x[i]=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v));
             n+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v+(info.w<0?16:12)));
             uv[i]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+24)),0,0);
             other[i]=0;
@@ -54,7 +57,7 @@ void surface(uint2 p){
         // A rounded sum of three weights can drop 1 to the preceding half.
         precise float4 rgba=color[0]+id.z*(color[1]-color[0])+id.w*(color[2]-color[0]);
         result[2]=rgba;
-        float3 e=x[1]-x[0],f=x[2]-x[0];
+        float3 e=mul(m,x[1]-x[0]),f=mul(m,x[2]-x[0]);
         float orientation=determinant(m)<0?-1:1;
         float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
         n=safe_unit(mul(cofactor,n)*orientation,g);
@@ -71,7 +74,7 @@ void surface(uint2 p){
         ts=safe_unit(ts-n*dot(n,ts),normalize(cross(axis,n)));
         result[1]=float4(ts,generated?signUV*facing:sign(tangent.w)*orientation*flip);
         [unroll] for(uint j=0;j<2;j++){
-            float2 b=weights_at(float2(p)+0.5+(j?float2(0,1):float2(1,0)),x[0],e,f,id.zw)-id.zw;
+            float2 b=weights_at(float2(p)+0.5+(j?float2(0,1):float2(1,0)),t,mul(m,x[0]),e,f,id.zw)-id.zw;
             result[5+2*j]=(uv[1]-uv[0])*b.x+(uv[2]-uv[0])*b.y;
             result[6+2*j]=(other[1]-other[0])*b.x+(other[2]-other[0])*b.y;
         }

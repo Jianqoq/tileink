@@ -8,34 +8,33 @@ RWByteAddressBuffer queue : register(u3);
 [[vk::image_format("rgba32f")]]
 #endif
 RWTexture2D<float4> result : register(u4);
-groupshared uint widths[2],bases[2];
+// Lanes stay in their 8x8 screen tile. Reserve each occupied length class
+// once per wave. Dense opposing directions grow from opposite ends of that
+// reservation, sparse/coherent rays keep their native screen order.
+void append_ray(uint cls,uint index,uint total,float3 direction){
+    uint count=WaveActiveCountBits(true);
+    uint first=0;
+    if(WaveIsFirstLane())counters.InterlockedAdd(4*cls,count,first);
+    first=WaveReadLaneFirst(first);
+    bool reverse=count>=8 && dot(direction,WaveReadLaneFirst(direction))<0;
+    uint back=WavePrefixCountBits(reverse);
+    uint forward=WavePrefixCountBits(true)-back;
+    uint slot=reverse?count-1-back:forward;
+    uint i=first+slot;
+    queue.Store(16+4*(cls==0?i:total-1-i),index);
+}
 [numthreads(8,8,1)]
-void enqueue(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){
+void enqueue(uint2 p:SV_DispatchThreadID){
     uint2 size=config.Load2(0);
-    if(lane<2)widths[lane]=0;
-    GroupMemoryBarrierWithGroupSync();
-    bool valid=false;
-    uint cls=0,slot=0;
-    if(all(p<size)){
-        uint2 dy=uint2(0,size.y);
-        float4 a=rays.Load(int3(p,0)),b=rays.Load(int3(p+dy,0));
-        valid=all(isfinite(a))&&all(isfinite(b))&&dot(b.xyz,b.xyz)>0&&a.w>=0&&b.w>a.w;
-        if(valid){
-            cls=uint(b.w>asfloat(config.Load(8)));
-            InterlockedAdd(widths[cls],1,slot);
-        }else{
-            result[p]=float4(0,0,0,-1);
-            result[p+dy]=0; result[p+2*dy]=0;
-        }
+    if(any(p>=size))return;
+    uint2 dy=uint2(0,size.y);
+    float4 a=rays.Load(int3(p,0)),b=rays.Load(int3(p+dy,0));
+    if(!all(isfinite(a))||!all(isfinite(b))||dot(b.xyz,b.xyz)<=0||a.w<0||b.w<=a.w){
+        result[p]=float4(0,0,0,-1);
+        result[p+dy]=0;result[p+2*dy]=0;
+        return;
     }
-    GroupMemoryBarrierWithGroupSync();
-    if(lane<2){
-        if(widths[lane]>0) counters.InterlockedAdd(lane*4,widths[lane],bases[lane]);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if(valid){
-        uint i=bases[cls]+slot;
-        if(cls!=0)i=size.x*size.y-1-i;
-        queue.Store(16+i*4,p.x+p.y*size.x);
-    }
+    uint index=p.x+p.y*size.x;
+    [branch] if(b.w>asfloat(config.Load(8)))append_ray(1,index,size.x*size.y,b.xyz);
+    else append_ray(0,index,size.x*size.y,b.xyz);
 }

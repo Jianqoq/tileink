@@ -42,6 +42,7 @@ mod diagnostic;
 mod material;
 pub use material::MaterialOutput;
 mod detail;
+mod feedback;
 mod motion;
 mod surface;
 pub use diagnostic::DebugView;

@@ -137,7 +137,11 @@ impl<'a> Scene3D<'a> {
     fn dirty(&mut self, id: u64) {
         self.revision = self.revision.wrapping_add(1);
         if let Some((_, log)) = self.journal.get_mut() {
-            if log.len() == 4096 {
+            // A scene-sized burst should not force every reader to revisit
+            // all instances. Grow only on demand, bounded to 2 MiB of IDs.
+            // Do not truncate history just because a batch removed entries.
+            let window = (self.entries.len() / 8).clamp(4096, 262_144);
+            if log.len() >= window {
                 log.pop_front();
             }
             log.push_back(id);

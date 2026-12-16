@@ -113,6 +113,27 @@ impl Timer {
         }
         Ok(())
     }
+    pub(in crate::native) fn tick_info(&self) -> (f32, u32) {
+        (self.period * 1e-6, (self.mask >> 32) as u32)
+    }
+    pub(super) fn resolve(&self, cmd: vk::CommandBuffer, dst: vk::Buffer) -> Result<()> {
+        let page = self.page()?;
+        // SAFETY: This pair was written earlier in cmd. The frame owns both
+        // resources. WAIT orders the copy on the device, without a host fence.
+        unsafe {
+            page.device.cmd_copy_query_pool_results(
+                cmd,
+                page.handle,
+                self.first,
+                2,
+                dst,
+                0,
+                8,
+                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+            );
+        }
+        Ok(())
+    }
     pub(crate) fn elapsed(&self) -> Result<Duration> {
         let page = self.page()?;
         let mut data = [0u64; 2];

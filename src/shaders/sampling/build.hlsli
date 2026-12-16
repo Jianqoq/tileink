@@ -36,7 +36,11 @@ uint2 size=settings.region.xy;
     }
 #else
     if(any(p>=settings.options.xy))return;
+#if TI_MODE==1
+    float4 end=TI_LOAD(marginal,uint2(size.y-1u,0u));
+#else
     float4 end=TI_LOAD(weights,size-1u);
+#endif
     float4 result=float4(0,0,0,-1);
     if(end.w==0.0f&&end.y>0.0f&&isfinite(end.y)){
 #if TI_MODE==3
@@ -61,10 +65,15 @@ uint2 size=settings.region.xy;
         if(area<1.17549435e-38f)box.w=-1.0f;
         result=box;
 #else
+#if TI_MODE==1
+        float4 row=TI_LOAD(marginal,uint2(p.y,0u));
+        float before=p.y>0u?TI_LOAD(marginal,uint2(p.y-1u,0u)).y:0.0f;
+#else
         float4 row=TI_LOAD(weights,uint2(size.x-1u,p.y));
+        float before=0.0f;
+#endif
         float4 cell=TI_LOAD(weights,p);
         float prev=p.x>0u?TI_LOAD(weights,p-uint2(1,0)).x:0.0f;
-        float before=p.y>0u?TI_LOAD(weights,uint2(size.x-1u,p.y-1u)).y:0.0f;
         float x=row.x>0.0f?cell.x/row.x:0.0f;
         float y=row.y/end.y;
         float pmf=row.x>0.0f?(x-prev/row.x)*(y-before/end.y):0.0f;

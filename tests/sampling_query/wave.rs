@@ -20,7 +20,12 @@ fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
             data.push(if stride == 0 || i % stride != 0 {
                 [0.; 4]
             } else {
-                [0., 0., 1., if i % 3 == 0 { 2. } else { 0.25 }]
+                [
+                    if i % 4 < 2 { -1.5 } else { 1.5 },
+                    0.,
+                    1.,
+                    if i % 3 == 0 { 2. } else { 0.25 },
+                ]
             });
         }
         let rays = d.upload([33, 38], &data)?;

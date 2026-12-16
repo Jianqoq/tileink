@@ -323,3 +323,147 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn resident_history_checks_endpoint_changes_on_gpu() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5, -2., 3.])?;
+    let mut cache = QueryCache::new(&d);
+    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
+    sampler
+        .run(scene.queries(&mut cache, flag)?, frame(0))?
+        .wait()?;
+    for (i, (end, prop, keep)) in [
+        (-2., 3., true),
+        (-2., 4., true),
+        (-3., 4., false),
+        (-3., 4., true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rows = d.upload(
+            [3, 3],
+            &[
+                [1., 0., 0., 0.],
+                [1., 0., 0., 0.],
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.5],
+                [0., 0., 1., end],
+                [0., 0., 1., prop],
+            ],
+        )?;
+        sampler
+            .run(cache.gpu_transforms(&rows)?, frame(1 + i as u32))?
+            .wait()?;
+        let out = sampler.read()?;
+        assert!(out.iter().all(|v| (v.rgb[0] - 1.).abs() < 1e-5));
+        assert_eq!(out.iter().any(|v| v.age > 0), keep, "step {i}");
+    }
+    Ok(())
+}
+
+#[test]
+fn adaptive_cost_uses_device_timestamps_and_resets_on_camera_cuts() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    if !ctx.capabilities().gpu_timestamps {
+        return Ok(());
+    }
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, flag)?;
+    let mut sampler = GpuSceneSampler::new(&d, [32, 17], Settings::new(Strategy::Direct), 1)?;
+    for invalid in [(0, 1.), (1, 0.), (1, f32::NAN)] {
+        assert!(sampler.adaptive_budget(Some(invalid)).is_err());
+    }
+    for target in [1e-6, 10000.] {
+        sampler.adaptive_budget(Some((1, target)))?;
+        assert!(sampler.allocation().is_none());
+        for i in 0..11 {
+            sampler
+                .run(
+                    view,
+                    CameraFrame {
+                        generation: u32::from(i == 10),
+                        ..frame(i)
+                    },
+                )?
+                .wait()?;
+            let counts = d.read_f32(sampler.allocation().unwrap())?;
+            assert!(
+                counts
+                    .iter()
+                    .all(|s| (1.0..=4.0).contains(&s[0]) && s.iter().all(|v| v.is_finite()))
+            );
+            if i == 0 || i == 10 {
+                assert!(counts.iter().all(|s| s[0] == 4. && s[2] < 0.));
+            }
+            if i == 9 {
+                let expected = if target < 1. { 0. } else { 1. };
+                assert!(counts.iter().all(|s| s[3] == expected), "{:?}", counts[0]);
+            }
+        }
+    }
+    sampler.adaptive_budget(None)?;
+    assert!(sampler.allocation().is_none());
+    Ok(())
+}
+
+#[test]
+fn triangle_callback_exposes_three_translated_positions() -> Result<()> {
+    use tileink::scene3d::sampling::restir::{GpuSparse, Inputs};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let src = layers(&ctx, &chain, &tex, &[2.])?;
+    let mut cache = QueryCache::new(&d);
+    let scene = src.queries(&mut cache, |_| flag(1))?;
+    // All three vertices lie at Z=2. Translation-free edges would produce (2,0,0).
+    let callbacks = "
+TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
+    return ti_discrete(entry);
+}
+TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u,float4 prior){
+    return (TiReplay)0;
+}
+TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
+    float3 a,b,d;
+    ti_triangle(0,0,a,b,d);
+    TiPath v=ti_path(float3(a.z,b.z,d.z),1.0f,1u,true,1u);
+    return ti_edge(v,c,0u,float4(1,1,1,1),float4(1,1,0.6f,0.6f),false,1.0f);
+}";
+    let mut gpu = GpuSparse::new_scene(&d, [1, 1], Settings::new(Strategy::Direct), callbacks)?;
+    let receivers = d.upload(
+        [1, 4],
+        &[[0., 0., 1., 1.], [1., 1., 0., 0.], [0.; 4], [1.; 4]],
+    )?;
+    gpu.run_scene(Inputs {
+        number: 0,
+        generation: 0,
+        receivers: &receivers,
+        proposals: scene,
+        draws: 1,
+        candidates: 1,
+        allocation: None,
+    })?
+    .wait()?;
+    let value = gpu.read()?[0].rgb;
+    assert!(value.iter().all(|v| (*v - 2.).abs() < 1e-5), "{value:?}");
+    Ok(())
+}

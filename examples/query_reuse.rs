@@ -19,8 +19,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "shared".to_owned());
-    if !matches!(mode.as_str(), "separate" | "shared" | "detail") {
-        return Err("expected separate, shared or detail".into());
+    if !matches!(
+        mode.as_str(),
+        "separate" | "shared" | "detail" | "stream" | "fresh" | "adaptive"
+    ) {
+        return Err("expected separate, shared, detail, stream, fresh or adaptive".into());
     }
     let w = std::env::args()
         .nth(2)
@@ -28,6 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(16..=4096).contains(&w) {
         return Err("invalid width".into());
     }
+    let draws = std::env::args()
+        .nth(3)
+        .map_or(Ok(2), |s| s.parse::<u32>())?;
     let size = [w, w * 9 / 16];
     let mut ctx = graphics::context()?;
     ctx.set_gpu_timing(true)?;
@@ -55,10 +61,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     let mut cache = QueryCache::new(&d);
-    let view = source.queries(&mut cache, |id| QueryFlags {
+    let mut live = QueryCache::new(&d);
+    let flags = |id| QueryFlags {
         endpoints: id == 1,
         mask: 1,
-    })?;
+    };
+    let view = source.queries(&mut cache, flags)?;
+    let rows = d.upload(
+        [2, 3],
+        &[
+            [1., 0., 0., 0.],
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.5],
+            [0., 0., 1., -2.],
+        ],
+    )?;
     let (atlas, up) = pbr::Atlas::upload(&ctx, [])?;
     up.wait()?;
     let mut pass = GpuVisibility::new(&d, size)?;
@@ -70,12 +89,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         MaterialOutput::Core,
         None,
     )?;
-    let settings = Settings::new(Strategy::Direct);
+    let mut settings = Settings::new(Strategy::Direct);
+    if mode == "fresh" {
+        settings.history_limit = 0;
+    }
     let (mut standalone, mut sampler) = if mode == "separate" {
         (Some(pass), GpuSceneSampler::new(&d, size, settings, 1)?)
     } else {
         (None, GpuSceneSampler::with_visibility(pass, settings, 1)?)
     };
+    if mode == "adaptive" {
+        sampler.adaptive_budget(Some((1, 0.4)))?;
+    }
     if mode == "detail" {
         sampler.detail_budget(Some(1))?;
     }
@@ -84,6 +109,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut wall = 0.;
     for number in 0..37 {
         let start = Instant::now();
+        let view = if mode != "stream" {
+            view
+        } else if number == 0 {
+            source.queries(&mut live, flags)?
+        } else {
+            live.gpu_transforms(&rows)?
+        };
         let vp = Mat4::from_translation(Vec3::X * (number as f32 / w as f32));
         let first = standalone
             .as_mut()
@@ -103,7 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 view_projection: vp,
                 generation: 0,
                 number,
-                draws: 2,
+                draws,
                 candidates: 1,
                 allocation: None,
             },
@@ -125,7 +157,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     gpu.sort_by(f64::total_cmp);
+    if let Some(texture) = sampler.allocation() {
+        let allocation = d.read_f32(texture)?;
+        println!(
+            "draws={:.3}",
+            allocation.iter().map(|a| f64::from(a[0])).sum::<f64>() / allocation.len() as f64
+        );
+    }
     let out = sampler.read()?;
+    println!("aged={}", out.iter().filter(|v| v.age > 0).count());
     let mut hash = 0_u64;
     let mut worst = 0_f32;
     for e in &out {

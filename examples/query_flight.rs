@@ -1,0 +1,270 @@
+//! Mixed residency test. One million independently placed plants share a
+//! wind-deformed mesh. A separate articulated rig crosses a fast moving view.
+//! The tagged plane behind the camera is the only geometric sampling target.
+#[cfg(tileink_native_runtime)]
+#[path = "query_canopy/foliage.rs"]
+mod foliage;
+#[cfg(tileink_native_runtime)]
+#[path = "../tests/support/graphics.rs"]
+mod graphics;
+#[cfg(not(tileink_native_runtime))]
+fn main() {}
+#[cfg(tileink_native_runtime)]
+use tileink::scene3d::{
+    deform::{Deformer, Influence, Pose},
+    sampling::{
+        SamplingDevice,
+        restir::{Settings, Strategy},
+        scene::*,
+    },
+    *,
+};
+#[cfg(tileink_native_runtime)]
+const N: usize = 1_000_000;
+
+#[cfg(tileink_native_runtime)]
+fn rig() -> (Vec<Vertex>, Vec<u32>, Vec<Influence>) {
+    let mut vertices = vec![];
+    let mut indices = vec![];
+    let mut joints = vec![];
+    for (i, (x, y, w, h, bone)) in [
+        (0., 0., 0.09, 0.14, 0),
+        (0., 0.22, 0.06, 0.06, 0),
+        (-0.15, 0., 0.03, 0.13, 1),
+        (0.15, 0., 0.03, 0.13, 2),
+        (-0.05, -0.28, 0.028, 0.135, 2),
+        (0.05, -0.28, 0.028, 0.135, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for [dx, dy] in [[-w, -h], [w, -h], [w, h], [-w, h]] {
+            vertices.push(Vertex {
+                position: [x + dx, y + dy, 0.],
+                normal: [0., 0., 1.],
+                uv: [0.; 2],
+            });
+            joints.push(Influence {
+                joints: [bone, 0, 0, 0],
+                weights: [1., 0., 0., 0.],
+            });
+        }
+        indices.extend([0, 1, 2, 2, 3, 0].map(|v| v + 4 * i as u32));
+    }
+    (vertices, indices, joints)
+}
+
+#[cfg(tileink_native_runtime)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut ctx = graphics::context()?;
+    ctx.set_gpu_timing(true)?;
+    let mem = ctx.memory_usage();
+    let d = SamplingDevice::new(&ctx);
+    let mode = match std::env::args().nth(1).as_deref() {
+        Some("ptlas") => TlasMode::Partitioned,
+        Some("tlas") => TlasMode::Standard,
+        Some("auto") | None => TlasMode::Auto,
+        _ => return Err("expected tlas, ptlas or auto".into()),
+    };
+    let (trees, tri, skin, deltas) = foliage::build();
+    let forest = Mesh::new(&ctx, &trees, &tri)?;
+    let (wind, upload) = Deformer::upload(
+        &ctx,
+        &trees,
+        &vec![pbr::Attributes::default(); trees.len()],
+        &skin,
+        &deltas,
+    )?;
+    upload.wait()?;
+    let leaves = wind.stream()?;
+    let plants = LodChain::new(&forest).with_stream(&leaves, None)?;
+    let (body, faces, joints) = rig();
+    let actor = Mesh::new(&ctx, &body, &faces)?;
+    let (skeleton, upload) = Deformer::upload(
+        &ctx,
+        &body,
+        &vec![pbr::Attributes::default(); body.len()],
+        &joints,
+        &[],
+    )?;
+    upload.wait()?;
+    let pose = skeleton.stream()?;
+    let character = LodChain::new(&actor).with_stream(&pose, None)?;
+    let plane = Mesh::new(
+        &ctx,
+        &[[-3., -3.], [3., -3.], [3., 3.], [-3., 3.]].map(|[x, y]| Vertex {
+            position: [x, y, 0.],
+            normal: [0., 0., 1.],
+            uv: [0.; 2],
+        }),
+        &[0, 1, 2, 2, 3, 0],
+    )?;
+    let endpoint = LodChain::new(&plane);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut scene = Scene3D::new(&ctx);
+    let stride = (N + 2).div_ceil(1024) * 1024;
+    let mut rows = vec![[0.; 4]; 3 * stride];
+    for i in 0..N + 2 {
+        let (geometry, model) = match i {
+            N => (&character, Mat4::from_translation(Vec3::Z * 0.25)),
+            i if i > N => (&endpoint, Mat4::from_translation(-Vec3::Z)),
+            _ => {
+                let center = Vec3::new((i % 1000) as f32 + 0.5, (i / 1000) as f32 + 0.5, 0.)
+                    * 0.002
+                    - Vec3::new(1., 1., -0.5);
+                (
+                    &plants,
+                    Mat4::from_translation(center) * Mat4::from_scale(Vec3::splat(0.002)),
+                )
+            }
+        };
+        scene.set(
+            i as u64,
+            SceneInstance {
+                geometry,
+                model,
+                albedo: &tex,
+                tint: [1.; 4],
+            },
+        )?;
+        for j in 0..3 {
+            rows[i + j * stride] = model.row(j).to_array();
+        }
+    }
+    let transforms = d.upload([1024, (stride / 1024 * 3) as u32], &rows)?;
+    let mut cache = QueryCache::new(&d);
+    cache.policy.tlas.mode = mode;
+    let size = [1920, 1080];
+    let mut vis = GpuVisibility::new(&d, size)?;
+    vis.set_packed_surfaces(true)?;
+    let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
+    sampler.adaptive_budget(Some((1, 6.)))?;
+    let mut times = vec![];
+    let mut peak = 0;
+    let mut wall = 0.;
+    for frame in 0..37 {
+        let start = std::time::Instant::now();
+        let swing = if frame % 2 == 0 { 1. } else { -1. };
+        let sway = wind.evaluate(
+            &Pose {
+                joints: vec![
+                    Mat4::IDENTITY,
+                    Mat4::from_translation(Vec3::X * (swing * 0.04)),
+                ],
+                inverse_bind: vec![Mat4::IDENTITY; 2],
+                inverse_mesh: Mat4::IDENTITY,
+                weights: vec![swing],
+            },
+            &leaves,
+        )?;
+        let shift = Vec3::X * (swing * 0.01);
+        let walk = skeleton.evaluate(
+            &Pose {
+                joints: vec![
+                    Mat4::IDENTITY,
+                    Mat4::from_translation(shift),
+                    Mat4::from_translation(-shift),
+                ],
+                inverse_bind: vec![Mat4::IDENTITY; 3],
+                inverse_mesh: Mat4::IDENTITY,
+                weights: vec![],
+            },
+            &pose,
+        )?;
+        let v = if frame == 0 {
+            scene.queries(&mut cache, |i| QueryFlags {
+                mask: 1,
+                endpoints: i == N as u64 + 1,
+            })?
+        } else {
+            cache.gpu_transforms(&transforms)?
+        };
+        let x = [0., -0.25, 0., 0.25][frame as usize % 4];
+        let job = sampler.run(
+            v,
+            CameraFrame {
+                number: frame,
+                generation: 0,
+                view_projection: Mat4::from_translation(Vec3::X * x),
+                draws: 2,
+                candidates: 1,
+                allocation: None,
+            },
+        )?;
+        let mut ms = 0.;
+        for j in [sway, walk, job] {
+            ms += j
+                .wait_with_gpu_time()?
+                .ok_or("missing timestamps")?
+                .as_secs_f64()
+                * 1000.;
+        }
+        if frame >= 6 {
+            wall += start.elapsed().as_secs_f64();
+            times.push(ms);
+            if let Some((a, b)) = mem.zip(ctx.memory_usage()) {
+                peak = peak.max(b.used_bytes.saturating_sub(a.used_bytes));
+            }
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let out = d.read_f32(sampler.receivers().ok_or("missing primary")?)?;
+    let estimates = sampler.read()?;
+    let (mut trees, mut body, mut hash) = (0, 0, 0u64);
+    let mut err = 0f32;
+    let mut velocity = 0f32;
+    let pixels = estimates.len();
+    for (i, s) in estimates.iter().enumerate() {
+        if out[i + 3 * pixels][3] == 0. {
+            continue;
+        }
+        let [slot, prim, u, v] = out[i + pixels];
+        let p = prim as u32;
+        let (depth, dx, dy) = if slot == N as f32 && p < 12 {
+            body += 1;
+            (
+                0.25,
+                [0., 0., -0.01, 0.01, 0.01, -0.01][p as usize / 2] * 1920.,
+                0.,
+            )
+        } else if slot < N as f32 && p < 128 {
+            trees += 1;
+            let tip = if p.is_multiple_of(2) {
+                0.4 * u + v
+            } else {
+                1. - 0.6 * u - v
+            };
+            (
+                0.5 + 0.002 * (p / 2) as f32 / 128.,
+                -tip * 0.04 * 0.002 * 1920.,
+                0.02 * 0.002 * 1080.,
+            )
+        } else {
+            return Err("invalid hit".into());
+        };
+        let mv = out[i + 2 * pixels];
+        if !out[i][3].is_finite()
+            || !mv[0].is_finite()
+            || !mv[1].is_finite()
+            || !s.rgb.iter().all(|v| v.is_finite() && *v >= 0.)
+        {
+            return Err("invalid reconstruction".into());
+        }
+        err = err.max((out[i][3] - depth).abs());
+        velocity = velocity
+            .max((mv[0] - 240. - dx).abs())
+            .max((mv[1] - dy).abs());
+        hash = hash.wrapping_mul(16_777_619) ^ u64::from(slot.to_bits()) ^ i as u64;
+    }
+    println!(
+        "{mode:?} fps={:.2} gpu={:.5} p95={:.5} mem={:.2} trees={trees} actor={body} hash={hash:016x} error={err:.9} velocity={velocity:.6}",
+        31. / wall,
+        times[15],
+        times[29],
+        peak as f64 / 1_048_576.
+    );
+    if trees == 0 || body == 0 || err > 1e-5 || velocity > 0.002 {
+        return Err("incorrect primary or motion".into());
+    }
+    Ok(())
+}

@@ -139,11 +139,18 @@ After the initial submission, fixed-topology scenes can supply three RGBA32F pla
 
 Use `set_packed_surfaces(true)?` for four packed attribute planes. Keep full precision for high UV repeats. `request_materials` supports a per-pixel mask and the four-plane `MaterialOutput::Core`. Pass the configured visibility object to `GpuSceneSampler::with_visibility` and run only the sampler. Its `visibility()` exposes the same results. Optional `detail_budget(Some(min))?` allocates trials by roughness and normal deviation and excludes an external allocation.
 
-Use `edit_transforms` for sparse fixed-topology edits by slot. `run_queued` compacts valid rays on the GPU into two distance classes and launches both in a single indirect dispatch. Compare its cost with direct dispatch before enabling it.
+Use `edit_transforms` for sparse fixed-topology edits by slot. `run_queued` groups active rays on the GPU by distance and direction. Indirect traversal uses screen coordinates when at least seven eighths of rays are active. Compare its cost with direct dispatch before enabling it.
 
 One submission covers primary rays, receivers, proposals, replay, occlusion and spatiotemporal reuse. Pass an optional GPU allocation texture through `allocation`. The second output plane holds estimated visibility and history age. Reserve `read()` for diagnostics. Increment `generation` on camera cuts.
 
 The geometric estimator connects to triangles of instances marked `endpoints`, replaying uniform directions for intermediate segments. Triangles are two-sided. Material queries use MASK cutoffs and a BLEND threshold for closest hits (default 0.5). Terminal anchors use alpha coverage. Connection segments and `GpuQueries::transmittance` multiply 1 − α across blended intersections. Direct, indirect, path and enhanced modes use one, two, fixed and mixed segment counts respectively. Use `GpuQueries` for independent rays or `GpuSparse::new_scene` and `run_scene` for custom sampling. These interfaces perform no lighting integration or denoising.
+
+### Incremental updates and time budgets
+
+- After the initial submission, call `cache.gpu_dirty_transforms(&rows, &slots)?` with the full three-plane transform image and a second RGBA32F image. Supply every changed zero-based hit slot in X. Negative values pad the list. The GPU processes duplicates once. A layout rebuild, version wrap or pose update may still read all transforms. Resubmit the scene when topology changes.
+- `cache.policy.tlas.auto_input_budget` caps PTLAS input bytes in Auto mode. The default has no cap. Budget acceleration structures and scratch buffers separately. Returning to PTLAS can reuse a spatial mapping if slots, capacity and grouping remain compatible and movement is limited. The native structure still needs a rebuild.
+- After a full Grid `update`, use `GpuDistribution::update_rows` with the full weights and a 1 × height mask. Nonzero X marks a changed row. The GPU refreshes those horizontal prefixes, then updates all probabilities and validity flags.
+- `sampler.adaptive_budget(Some((1, 0.4)))?` sets a one-draw floor and a soft 0.4 ms target. `CameraFrame::draws` caps each pixel. The GPU uses prior submission timestamps, reprojected variance, confidence and motion. A camera cut or invalid history restores the ceiling. `sampler.allocation()` exposes count, mean, variance and scale. Pass `None` to disable. This mode requires GPU timestamps and excludes `detail_budget` and external allocation textures.
 
 ## Measure
 

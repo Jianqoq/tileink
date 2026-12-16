@@ -360,8 +360,8 @@ impl Adapter {
             Device::Metal(_) => return Err("inline ray queries unavailable".into()),
         };
         let regroup = data.partition.as_ref().is_some_and(|g| !g.updating(data));
-        // Keep the slot map dormant in ordinary mode. Switching back always
-        // reruns grouping before consuming it, even at identical capacities.
+        // The resident scheduler can retain an unchanged slot mapping while
+        // the native structure is ordinary. A switch still needs a full build.
         let mut assignment = data
             .reuse
             .as_ref()

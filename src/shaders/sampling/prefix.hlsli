@@ -1,4 +1,7 @@
 if(any(p>=settings.region.xy))return;
+#ifdef TI_DIRTY_ROWS
+    if(TI_LOAD(changed_rows,uint2(0,p.y)).x==0.0f)return;
+#endif
     uint stride=settings.options.x;
     float4 v=TI_LOAD(weights,p);
     if(stride==0u){

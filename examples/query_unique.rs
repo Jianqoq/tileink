@@ -107,6 +107,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if frame == 36 {
                 times.sort_by(f64::total_cmp);
                 let out = dev.read_f32(queries.texture())?;
+                // Store all three planes for exact comparisons outside the timed loop.
+                if reference.is_none()
+                    && let Some(path) = std::env::var_os("TILEINK_QUERY_CAPTURE")
+                {
+                    std::fs::write(path, bytemuck::cast_slice(&out))?;
+                }
                 let mut error = 0_f32;
                 for (hit, ray) in out[..(w * h) as usize].iter().zip(&data) {
                     let index = ray[0].floor() + 10. * ray[1].floor();

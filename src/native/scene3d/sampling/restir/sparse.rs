@@ -62,7 +62,7 @@ pub struct GpuSparse {
     duplicates: Option<NativeTexture>,
     pools: Vec<NativeTexture>,
     selected: usize,
-    last: Option<(Stamp, NativeTexture)>,
+    last: Option<(Stamp, Option<NativeTexture>)>,
 }
 
 impl GpuSparse {
@@ -269,6 +269,15 @@ impl GpuSparse {
         };
         let resources = resources.as_slice();
         let s = self.settings;
+        // Hardware paths have no tile bank. Encode how temporal eligibility
+        // is checked in the unused bank-height word of the uniform.
+        let history = if !adjacent {
+            rows
+        } else if scene.is_some_and(QueryView::resident_motion) {
+            3
+        } else {
+            2
+        };
         let params = |round| {
             uniform(
                 s,
@@ -277,7 +286,7 @@ impl GpuSparse {
                     ..current
                 },
                 round,
-                [1, cols, if adjacent { 2 } else { rows }, f.candidates],
+                [1, cols, history, f.candidates],
             )
         };
         let cfg = b.buffer(params(0))?;
@@ -325,7 +334,7 @@ impl GpuSparse {
         let other = (start + 1) % self.pools.len();
         let mut selected = start;
         let mut src = a;
-        if let (Some((_, previous)), Some(k)) = (old, &self.temporal) {
+        if let (Some((_, Some(previous))), Some(k)) = (old, &self.temporal) {
             let prev = b.import_texture(previous)?;
             let old_pool = b.import_texture(&self.pools[self.selected])?;
             let dst = b.overwrite_texture(&self.pools[other])?;
@@ -370,7 +379,11 @@ impl GpuSparse {
         };
         self.snapshot = snapshot;
         self.selected = selected;
-        self.last = Some((current, f.receivers.clone()));
+        // A spatial-only sampler must not pin a full extra visibility buffer.
+        self.last = Some((
+            current,
+            self.temporal.is_some().then(|| f.receivers.clone()),
+        ));
         Ok(job)
     }
     /// # Errors

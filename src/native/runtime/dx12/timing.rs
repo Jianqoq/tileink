@@ -79,6 +79,16 @@ impl Drop for Timer {
     }
 }
 impl Timer {
+    pub(in crate::native) fn tick_info(&self) -> (f32, u32) {
+        (1000. / self.frequency as f32, u32::MAX)
+    }
+    pub(super) fn resolve(&self, list: &ID3D12GraphicsCommandList, dst: &ID3D12Resource) {
+        // SAFETY: end has closed both queries. The destination is in COPY_DEST
+        // and the frame retains both resources until the queue retires.
+        unsafe {
+            list.ResolveQueryData(&self.pair.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, dst, 0);
+        }
+    }
     pub(super) fn begin(&self, list: &ID3D12GraphicsCommandList) {
         // SAFETY: The frame retains both slots until queue completion.
         unsafe {

@@ -583,6 +583,25 @@ impl Frame {
             }
             if let Some(timer) = &this.timer {
                 timer.end(command)?;
+                if let Some(id) = batch.clock_output {
+                    barrier(
+                        device,
+                        command,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::AccessFlags::SHADER_READ,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                    );
+                    timer.resolve(command, gpu[id.index()].buffer())?;
+                    barrier(
+                        device,
+                        command,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::SHADER_READ,
+                    );
+                }
             }
             device.end_command_buffer(command)?;
         }

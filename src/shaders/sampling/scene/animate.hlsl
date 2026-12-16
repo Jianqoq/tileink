@@ -25,29 +25,74 @@ RWByteAddressBuffer output_records : register(u5);
 RWByteAddressBuffer metrics : register(u6);
 groupshared uint changed, farMoves, occupied;
 #endif
+#ifdef DIRTY
+Texture2D<float4> dirty : register(t7);
+#endif
+#ifdef HISTORY_GATE
+groupshared uint edits;
+#endif
 // TI_INSTANCE_WRITER
 
 // Match the four modes in Stream. Reuse the same pipeline on a layout
 // change. Only a new Morton assignment needs a separate emission pass.
 static const uint REBUILD=1, COMPACT=2, REGROUP=3;
 
+// Most transforms are well inside the safe range. Only extreme inputs
+// need the full inverse check used by the host scene validator.
+bool valid_affine(float4 a,float4 b,float4 d) {
+    float3 x=cross(b.xyz,d.xyz);
+    float det=dot(a.xyz,x);
+    if(!all(isfinite(a)) || !all(isfinite(b)) || !all(isfinite(d)) || !isfinite(det) || det==0) return false;
+    if(abs(det)>1e-8 && all(max(abs(a),max(abs(b),abs(d)))<1e8)) return true;
+    float3 y=cross(d.xyz,a.xyz), z=cross(a.xyz,b.xyz);
+    x/=det; y/=det; z/=det;
+    return all(isfinite(x)) && all(isfinite(y)) && all(isfinite(z)) && all(isfinite(x*a.w+y*b.w+z*d.w));
+}
+
 void update_slot(uint3 group,uint thread) {
     uint i=(group.x+65535*group.y)*64+thread;
     uint4 c=config.Load4(0);
     uint mode=c.z;
+#ifdef DIRTY
+    uint dw,dh;
+    dirty.GetDimensions(dw,dh);
+    if(i>=dw*dh) return;
+    float id=dirty.Load(int3(i%dw,i/dw,0)).x;
+    if(!isfinite(id) || id<0 || id>=float(c.x) || id!=floor(id))return;
+    i=uint(id);
+    // Last word is independent of the history revision in .x. Only the
+    // winning lane may access transform rows or append a native PTLAS record.
+    uint stamp;
+#ifdef __spirv__
+    InterlockedExchange(table[5+5*i].w,c.w,stamp);
+#else
+    table.InterlockedExchange(92+80*i,c.w,stamp);
+#endif
+    if(stamp==c.w)return;
+#endif
     if(i>=c.x) {
         if(mode==REBUILD && i<c.y) write_spare(packet.Load4(16+16*i),false,0,i);
         return;
     }
     uint base=32+80*i;
+#ifndef DIRTY
+    if(c.w==0) {
+#ifdef __spirv__
+        table[5+5*i].w=0;
+#else
+        table.Store(base+60,0);
+#endif
+    }
+#endif
     uint w,h;
     rows.GetDimensions(w,h);
     int3 p=int3(i%w,i/w,0), step=int3(0,h/3,0);
     float4 a=rows.Load(p), b=rows.Load(p+step), d=rows.Load(p+step*2);
     uint4 oldA=read_row(base),oldB=read_row(base+16),oldD=read_row(base+32);
-    float det=dot(a.xyz,cross(b.xyz,d.xyz));
-    bool valid=all(isfinite(a)) && all(isfinite(b)) && all(isfinite(d)) && isfinite(det) && det!=0;
-    bool moved=valid && !(all(oldA==asuint(a)) && all(oldB==asuint(b)) && all(oldD==asuint(d)));
+    bool valid=valid_affine(a,b,d);
+    // A translation built from a negative axis may contain signed zeros.
+    // They do not change geometry or invalidate the endpoint distribution.
+    bool moved=valid && !(all(asfloat(oldA)==a) && all(asfloat(oldB)==b) && all(asfloat(oldD)==d));
     bool posed=false;
     uint4 descriptor=read_row(base-16);
     if(asfloat(descriptor.w)<0){
@@ -58,6 +103,12 @@ void update_slot(uint3 group,uint thread) {
     uint4 r0=moved?asuint(a):oldA, r1=moved?asuint(b):oldB, r2=moved?asuint(d):oldD;
     if(moved || posed) {
         mark(base+48,c.w);
+#ifdef HISTORY_GATE
+        // The prefix grows only on a selectable endpoint object.
+        uint prior=0;
+        if(i!=0)prior=read_row(base-96).z;
+        InterlockedOr(edits,descriptor.z==prior?1u:2u);
+#endif
 #ifdef METRICS
         float3 prev=asfloat(uint3(oldA.w,oldB.w,oldD.w));
         // Count each instance once, even when pose and transform both changed.
@@ -98,7 +149,21 @@ void animate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     if(thread==0){changed=0;farMoves=0;occupied=0;}
     GroupMemoryBarrierWithGroupSync();
 #endif
+#ifdef HISTORY_GATE
+    if(thread==0)edits=0;
+    GroupMemoryBarrierWithGroupSync();
+#endif
     update_slot(group,thread);
+#ifdef HISTORY_GATE
+    GroupMemoryBarrierWithGroupSync();
+    if(thread==0 && edits!=0){
+#ifdef __spirv__
+        InterlockedOr(table[0].w,edits);
+#else
+        table.InterlockedOr(12,edits);
+#endif
+    }
+#endif
 #ifdef METRICS
     GroupMemoryBarrierWithGroupSync();
     if(thread==0 && changed!=0) {

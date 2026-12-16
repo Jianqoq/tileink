@@ -24,6 +24,7 @@ pub struct GpuSceneSampler {
     visibility: GpuVisibility,
     detail: Option<super::detail::Budget>,
     sparse: GpuSparse,
+    feedback: Option<super::feedback::Budget>,
 }
 impl GpuSceneSampler {
     /// Direct requires one segment, indirect two. Path uses the specified
@@ -58,6 +59,7 @@ impl GpuSceneSampler {
         Ok(Self {
             visibility,
             detail: None,
+            feedback: None,
             sparse,
         })
     }
@@ -81,10 +83,29 @@ impl GpuSceneSampler {
             generation: f.generation.into(),
             ..Default::default()
         };
+        // Keep the prior receiver image alive while recording this update.
+        let previous = self
+            .feedback
+            .as_ref()
+            .and_then(|g| g.output())
+            .map(|_| self.visibility.hits().clone());
         let (mut frame, receivers, rotate) = self.visibility.record(scene, camera)?;
-        let allocation = match &self.detail {
-            Some(budget) => Some(budget.record(&mut frame.batch, &self.visibility, f.draws)?),
-            None => f.allocation,
+        let allocation = if let Some(g) = &self.feedback {
+            if f.allocation.is_some() {
+                return Err(invalid("cannot combine allocation sources"));
+            }
+            Some(g.record(
+                &mut frame,
+                scene,
+                f,
+                previous.as_ref(),
+                self.sparse.texture(),
+            )?)
+        } else {
+            match &self.detail {
+                Some(budget) => Some(budget.record(&mut frame.batch, &self.visibility, f.draws)?),
+                None => f.allocation,
+            }
         };
         let job = self.sparse.run_camera(
             Inputs {
@@ -98,9 +119,34 @@ impl GpuSceneSampler {
             },
             frame,
         )?;
+        if let Some(g) = &mut self.feedback {
+            g.publish(scene, f);
+        }
         self.visibility.publish(scene, camera, rotate);
         Ok(job)
     }
+    /// Use previous GPU timestamps and reprojected visibility statistics to
+    /// choose draws between a floor and the frame maximum. None disables it.
+    /// The target covers the sampler submission, including primary visibility.
+    /// # Errors
+    /// Incompatible allocation mode, unsupported queue or invalid target.
+    pub fn adaptive_budget(&mut self, setting: Option<(u32, f32)>) -> Result<()> {
+        if setting.is_some() && self.detail.is_some() {
+            return Err(invalid(
+                "disable material allocation before timing feedback",
+            ));
+        }
+        self.feedback = setting
+            .map(|(min, ms)| super::feedback::Budget::new(&self.visibility, min, ms))
+            .transpose()?;
+        Ok(())
+    }
+    /// Last submitted allocation, mean, variance and filtered cost scale.
+    #[must_use]
+    pub fn allocation(&self) -> Option<&NativeTexture> {
+        self.feedback.as_ref()?.output()
+    }
+
     /// Access the same primary outputs consumed by the sampler.
     #[must_use]
     pub const fn visibility(&self) -> &GpuVisibility {
@@ -112,6 +158,11 @@ impl GpuSceneSampler {
     /// # Errors
     /// Requires evaluated materials and a nonzero floor.
     pub fn detail_budget(&mut self, min: Option<u32>) -> Result<()> {
+        if min.is_some() && self.feedback.is_some() {
+            return Err(invalid(
+                "disable timing feedback before material allocation",
+            ));
+        }
         self.detail = min
             .map(|m| super::detail::Budget::new(&self.visibility, m))
             .transpose()?;

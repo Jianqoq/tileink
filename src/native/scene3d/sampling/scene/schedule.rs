@@ -13,7 +13,7 @@ pub struct MotionStats {
 }
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Schedule {
-    last: u32,
+    last: Option<u32>,
     pub sample: MotionStats,
     votes: i8,
     baseline: f32,
@@ -38,10 +38,13 @@ impl Feedback {
         };
         let r: [u32; 4] = bytemuck::pod_read_unaligned(bytes);
         let mut value = self.state.get();
-        if value.last != 0 && (self.revision.wrapping_sub(value.last) as i32) <= 0 {
+        if value
+            .last
+            .is_some_and(|last| (self.revision.wrapping_sub(last) as i32) <= 0)
+        {
             return;
         }
-        value.last = self.revision;
+        value.last = Some(self.revision);
         value.update(
             self.count,
             MotionStats {
@@ -87,7 +90,7 @@ impl Schedule {
     }
     pub fn decide(self, initial: bool, current: bool, n: u32, age: u32) -> (bool, bool) {
         let partition = initial
-            && if self.last == 0 {
+            && if self.last.is_none() {
                 true
             } else if self.votes.abs() == 4 {
                 self.votes > 0
@@ -95,7 +98,14 @@ impl Schedule {
                 current
             };
         let drift = self.sample.long_moves as f32 / n as f32;
-        (partition, age >= 8 && (drift > 0.2 || self.slow >= 3))
+        (
+            partition,
+            age >= 8
+                && (drift > 0.2
+                    || (self.slow >= 3
+                        && self.sample.changed != 0
+                        && self.sample.changed as f32 / n as f32 <= 0.4)),
+        )
     }
 }
 impl QueryView {
@@ -103,7 +113,7 @@ impl QueryView {
     #[must_use]
     pub fn motion_stats(&self) -> Option<MotionStats> {
         let s = self.motion.as_ref()?.schedule.get();
-        (s.last != 0).then_some(s.sample)
+        s.last.map(|_| s.sample)
     }
     pub(in crate::native::scene3d::sampling) fn submit(
         &self,
@@ -131,7 +141,7 @@ impl QueryView {
 #[test]
 fn hysteresis_uses_spatial_churn_and_measured_cost() {
     let mut s = Schedule {
-        last: 1,
+        last: Some(1),
         ..Default::default()
     };
     s.update(
@@ -158,4 +168,28 @@ fn hysteresis_uses_spatial_churn_and_measured_cost() {
         s.update(100, MotionStats::default());
     }
     assert!(s.decide(true, false, 100, 10).0);
+}
+
+#[test]
+fn feedback_survives_wrap_and_late_retirement() {
+    let state = Rc::new(Cell::new(Schedule::default()));
+    for (revision, changed, expected) in [
+        (u32::MAX - 1, 1, 1),
+        (0, 2, 2),
+        (u32::MAX, 3, 2),
+        (0, 4, 2),
+        (1, 5, 5),
+    ] {
+        let report = Feedback {
+            state: Rc::clone(&state),
+            revision,
+            count: 10,
+            output: 0,
+        };
+        report.apply(
+            &[bytemuck::cast_slice(&[changed, 0u32, 1, 0]).to_vec()],
+            None,
+        );
+        assert_eq!(state.get().sample.changed, expected);
+    }
 }

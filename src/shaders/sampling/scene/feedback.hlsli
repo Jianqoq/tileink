@@ -1,0 +1,30 @@
+    uint2 size=settings.region.xy;
+    if(any(p>=size))return;
+    uint lo=settings.region.z, hi=settings.region.w;
+    uint4 policy=settings.options;
+    float2 mv=TI_LOAD(receivers,p+uint2(0,2*size.y)).xy;
+    int2 q=ti_previous(p,size,mv);
+    bool valid=policy.w!=0 && all(isfinite(mv)) && ti_gate(settings,receivers,past,p,q);
+    if(settings.layout_info.y!=0 && (objects.Load(12)&2u)!=0)valid=false;
+    float4 out_state=float4(hi,0,-1,1);
+    if(valid){
+        // Subtract as integers before conversion. Vulkan may expose fewer
+        // than 64 timestamp bits, so mask the high word after the borrow.
+        uint4 t=raw_data.Load4(0);
+        uint upper=(t.w-t.y-uint(t.z<t.x))&policy.z;
+        float ms=(float(upper)*4294967296.0f+float(t.z-t.x))*asfloat(policy.y);
+        float4 old=TI_LOAD(moments,q);
+        TiPool observation=ti_pool(sampled,uint2(q),size.y);
+        float value=ti_luma(observation.color.xyz);
+        float4 m=ti_history(float3(value,0,1),old.yz,old.z>=0.0f);
+        float confidence=max(1.0f,observation.record.y);
+        float demand=saturate(2.0f*sqrt(max(m.y,0.0f))+m.w+length(mv)*0.08f+rsqrt(confidence));
+        float gain=ms>0?clamp(asfloat(policy.x)/ms,0.5f,1.5f):1.0f;
+        float scale=clamp(old.w+0.25f*(gain-1.0f),0.0f,1.0f);
+        // Stable pixels can shed work first. Uncertain and fast-moving
+        // surfaces approach the full ceiling when there is time to spare.
+        float count=lo+round(float(hi-lo)*scale*(0.25f+0.75f*demand));
+        if(all(isfinite(m)) && isfinite(count))out_state=float4(clamp(count,float(lo),float(hi)),m.xy,scale);
+    }
+    TI_STORE(p,out_state);
+}

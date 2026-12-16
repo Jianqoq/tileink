@@ -168,3 +168,36 @@ fn validation_reduces_multiple_workgroups_including_the_last_cell() -> Result<()
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn dirty_rows_match_full_normalization_and_recover_validity() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    for size in [[7, 5], [1, 3], [9, 1]] {
+        let [w, h] = size;
+        let mut grid = GpuDistribution::new(&d, size, Table::Grid)?;
+        let mut reference = GpuDistribution::new(&d, size, Table::Grid)?;
+        let mut values = vec![[1.; 4]; (w * h) as usize];
+        let initial = d.upload(size, &values)?;
+        assert!(grid.update_rows(&initial, &initial).is_err());
+        grid.update(&initial)?.wait()?;
+        for (y, v) in [(h - 1, 0.), (0, -1.), (0, 1.), (h / 2, 5.)] {
+            values[(y * w) as usize][0] = v;
+            let image = d.upload(size, &values)?;
+            let mut mask = vec![[0.; 4]; h as usize];
+            mask[y as usize][0] = 1.;
+            let flags = d.upload([1, h], &mask)?;
+            grid.update_rows(&image, &flags)?.wait()?;
+            reference.update(&image)?.wait()?;
+            assert_eq!(
+                d.read_f32(grid.output().unwrap())?,
+                d.read_f32(reference.output().unwrap())?
+            );
+            assert_eq!(
+                d.read_f32(grid.validity().unwrap())?,
+                d.read_f32(reference.validity().unwrap())?
+            );
+        }
+    }
+    Ok(())
+}

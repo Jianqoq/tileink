@@ -21,6 +21,9 @@ pub struct TlasPolicy {
     pub group_size: u32,
     /// Minimum active count for automatic partitioning. Spare capacity does not count.
     pub auto_min_instances: usize,
+    /// Cap the per-slot PTLAS input (104-byte records, 4-byte grouping and
+    /// 32-byte header). Native AS and driver scratch are accounted separately.
+    pub auto_input_budget: u64,
 }
 impl Default for TlasPolicy {
     fn default() -> Self {
@@ -28,6 +31,7 @@ impl Default for TlasPolicy {
             mode: TlasMode::Auto,
             group_size: 256,
             auto_min_instances: 524_288,
+            auto_input_budget: u64::MAX,
         }
     }
 }
@@ -36,7 +40,9 @@ impl TlasPolicy {
         let supported = limit != 0 && (capacity as u32).div_ceil(self.group_size) <= limit;
         match self.mode {
             TlasMode::Standard => Ok(false),
-            TlasMode::Auto => Ok(supported && active >= self.auto_min_instances),
+            TlasMode::Auto => Ok(supported
+                && active >= self.auto_min_instances
+                && 32 + 108 * capacity as u64 <= self.auto_input_budget),
             TlasMode::Partitioned if !supported => Err(invalid(
                 "native PTLAS unavailable or partition count exceeds device limit",
             )),
@@ -169,6 +175,9 @@ mod tests {
             ..TlasPolicy::default()
         };
         assert!(!p.select(99, 128, 4)?);
+        p.auto_input_budget = 32 + 128 * 108 - 1;
+        assert!(!p.select(100, 128, 4)?);
+        p.auto_input_budget += 1;
         assert!(p.select(100, 128, 4)?);
         assert!(!p.select(100, 129, 4)?);
         assert!(!p.select(100, 128, 0)?);

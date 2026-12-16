@@ -11,9 +11,98 @@ pub(super) struct Stream {
     pub(super) schedule: Rc<std::cell::Cell<super::schedule::Schedule>>,
     pub(super) output: std::cell::Cell<Option<usize>>,
     rows: NativeTexture,
+    dirty: Option<NativeTexture>,
+    // During ordinary TLAS operation the last assignment can remain dormant.
+    dormant: Option<u32>,
+    pub(super) reuse_grouping: bool,
     header: Vec<u32>,
     pub(super) layout: Rc<Buffer>,
 }
+// ABI shared with animate.hlsl. Only rebuilds repopulate spare records.
+#[repr(u32)]
+enum Operation {
+    Refit = 0,
+    Rebuild = 1,
+    Compact = 2,
+    Regroup = 3,
+}
+impl QueryView {
+    pub(in crate::native::scene3d::sampling) const fn resident_motion(&self) -> bool {
+        self.motion.is_some()
+    }
+}
+
+struct Plan {
+    build: Build,
+    schedule: Rc<std::cell::Cell<super::schedule::Schedule>>,
+    dormant: Option<u32>,
+    reuse_grouping: bool,
+}
+
+// Decide native layout and spatial-map validity together, before mutating the view.
+fn plan(v: &QueryView, settings: super::BuildPolicy) -> Result<Plan> {
+    let reuse = v.motion.is_some();
+    let policy = settings.tlas;
+    let automatic = policy.mode == super::TlasMode::Auto;
+    let eligible = policy.select(v.keys.len(), v.capacity(), v.map.adapter.partition_limit())?;
+    let schedule = v
+        .motion
+        .as_ref()
+        .filter(|_| v.allocation.2 == policy)
+        .map(|m| Rc::clone(&m.schedule))
+        .unwrap_or_default();
+    let (partition, drift) = if automatic {
+        schedule.get().decide(
+            eligible,
+            v.map.partition.is_some(),
+            v.keys.len() as u32,
+            v.refits,
+        )
+    } else {
+        (eligible, false)
+    };
+    // Slots are fixed in a resident stream. Every former partition still
+    // fits even after movement. Regroup if locality has likely degraded.
+    let previous = v.motion.as_ref().and_then(|m| m.dormant);
+    let saved = v.map.partition.as_ref().map(|g| g.size).or(previous);
+    let retain = automatic
+        && eligible
+        && !drift
+        && v.map.assignment.is_some()
+        && v.allocation.2 == policy
+        && saved == Some(policy.group_size)
+        && (schedule.get().sample.long_moves as usize) * 5 <= v.keys.len();
+    let reuse_grouping = partition && v.map.partition.is_none() && retain;
+    let same = v.map.partition.as_ref().map(|g| g.size) == partition.then_some(policy.group_size);
+    let within_refit_limit = v.refits < settings.max_refits;
+    let mut build = Build {
+        resident: reuse,
+        switchable: automatic && eligible,
+        partition: None,
+        reuse: Some(v.map.clone()),
+        meshes: v.next_inputs(),
+        instances: Vec::new(),
+        count: v.capacity(),
+        refit: same && !drift && within_refit_limit,
+    };
+    if !reuse {
+        super::top::rebuild(&mut build, &v.keys, v.keys.len(), 0);
+    }
+    if build.refit {
+        build.inherit_partitions();
+    } else if partition {
+        build.partition = Some(Rc::new(
+            crate::native::runtime::ray::partition::Groups::new(v.capacity(), policy.group_size),
+        ));
+    }
+    Ok(Plan {
+        build,
+        schedule,
+        dormant: (!partition && retain).then_some(policy.group_size),
+        reuse_grouping,
+    })
+}
+
 impl QueryCache {
     /// Select a dense, GPU-produced affine transform stream for the last submitted
     /// view. Three vertically stacked RGBA32F planes in hit-slot order, row major.
@@ -22,6 +111,26 @@ impl QueryCache {
     /// # Errors
     /// Missing baseline, incompatible device/format, pending build, or missing pose input.
     pub fn gpu_transforms(&mut self, rows: &NativeTexture) -> Result<&QueryView> {
+        self.animate(rows, None)
+    }
+    /// Update from a GPU-produced list of dirty hit slots. Each RGBA32F texel's
+    /// X is an integer slot, with negative values for padding. Duplicates and
+    /// invalid indices are harmless. Rows remain authoritative for all slots:
+    /// a full build, pose refresh or revision wrap can visit the entire stream.
+    /// # Errors
+    /// As for `gpu_transforms`, or a list from another device or format.
+    pub fn gpu_dirty_transforms(
+        &mut self,
+        rows: &NativeTexture,
+        slots: &NativeTexture,
+    ) -> Result<&QueryView> {
+        self.animate(rows, Some(slots))
+    }
+    fn animate(
+        &mut self,
+        rows: &NativeTexture,
+        dirty: Option<&NativeTexture>,
+    ) -> Result<&QueryView> {
         let v = self
             .view
             .as_mut()
@@ -36,56 +145,26 @@ impl QueryCache {
         {
             return Err(invalid("expected three affine rows per instance"));
         }
+        if dirty.is_some_and(|t| {
+            t.array || t.format != F::Rgba32Float || !t.context.adapter.same_device(&v.map.adapter)
+        }) {
+            return Err(invalid(
+                "expected a 2D RGBA32F dirty list on the scene device",
+            ));
+        }
         self.policy.validate()?;
         if self.policy.min_capacity > v.capacity() {
             return Err(invalid("resubmit scene when growing a resident stream"));
         }
-        let reuse = v.motion.is_some();
+        let Plan {
+            build,
+            schedule,
+            dormant,
+            reuse_grouping,
+        } = plan(v, self.policy)?;
+        let partition = build.partition.is_some();
         let policy = self.policy.tlas;
         let automatic = policy.mode == super::TlasMode::Auto;
-        let eligible =
-            policy.select(v.keys.len(), v.capacity(), v.map.adapter.partition_limit())?;
-        let schedule = v
-            .motion
-            .as_ref()
-            .filter(|_| v.allocation.2 == policy)
-            .map(|m| Rc::clone(&m.schedule))
-            .unwrap_or_default();
-        let (partition, drift) = if automatic {
-            schedule.get().decide(
-                eligible,
-                v.map.partition.is_some(),
-                v.keys.len() as u32,
-                v.refits,
-            )
-        } else {
-            (eligible, false)
-        };
-        let same =
-            v.map.partition.as_ref().map(|g| g.size) == partition.then_some(policy.group_size);
-        let mut build = Build {
-            resident: reuse,
-            switchable: automatic && eligible,
-            partition: None,
-            reuse: Some(v.map.clone()),
-            meshes: v.next_inputs(),
-            instances: Vec::new(),
-            count: v.capacity(),
-            refit: same && !drift && v.refits < self.policy.max_refits,
-        };
-        if !reuse {
-            super::top::rebuild(&mut build, &v.keys, v.keys.len(), 0);
-        }
-        if build.refit {
-            build.inherit_partitions();
-        } else if partition {
-            build.partition = Some(Rc::new(
-                crate::native::runtime::ray::partition::Groups::new(
-                    v.capacity(),
-                    policy.group_size,
-                ),
-            ));
-        }
         let layout = if let Some(m) = &v.motion {
             Rc::clone(&m.layout)
         } else {
@@ -103,15 +182,15 @@ impl QueryCache {
         // A refit preserves native slot storage. A switched or rebuilt TLAS
         // needs every record, even unchanged slots and unused capacity.
         let operation = match (partition, build.refit) {
-            (false, true) => 0,
-            (false, false) => 1,
-            (true, true) => 2,
-            (true, false) => 3,
+            (false, true) => Operation::Refit,
+            (false, false) => Operation::Rebuild,
+            (true, true) => Operation::Compact,
+            (true, false) => Operation::Regroup,
         };
         let mut header = vec![
             v.keys.len() as u32,
             v.capacity() as u32,
-            operation,
+            operation as u32,
             v.revision.wrapping_add(1),
         ];
         if build.meshes.iter().any(|m| m.pose.is_some()) {
@@ -119,27 +198,46 @@ impl QueryCache {
         }
         v.stats = SceneStats::prepared(&map, &build, 4 * header.len());
         v.stats.upload_bytes += usize::from(automatic) * 16;
+        let refreshed = build.meshes.iter().any(|m| m.refresh);
         v.inputs = build.meshes;
         for m in &mut v.inputs {
             m.refresh = false;
         }
-        v.stats.instance_writes = v.capacity();
-        v.stats.partitions_touched_upper_bound = v.partition_count() as usize;
+        // A changed skeleton can affect instances absent from a transform list.
+        let dirty = dirty.filter(|_| build.refit && v.revision != u32::MAX && !refreshed);
+        v.stats.instance_writes = dirty.map_or_else(
+            || v.capacity(),
+            |t| {
+                let (w, h) = t.size();
+                v.keys.len().min(w as usize * h as usize)
+            },
+        );
+        v.stats.partitions_touched_upper_bound =
+            map.partition.as_ref().map_or(0, |g| g.count as usize);
         v.allocation.2 = policy;
         v.motion = Some(Stream {
             output: std::cell::Cell::default(),
             schedule,
             rows: rows.clone(),
+            dirty: dirty.cloned(),
+            dormant,
+            reuse_grouping,
             header,
             layout,
         });
         v.map = map;
         v.refits = if build.refit { v.refits + 1 } else { 0 };
         v.revision = v.revision.wrapping_add(1);
-        v.parent = (v.endpoints == 0 && v.revision != 0).then(|| Rc::downgrade(&v.identity));
+        v.parent = (v.revision != 0).then(|| Rc::downgrade(&v.identity));
         v.geometry_parent = Some(Rc::downgrade(&v.identity));
         v.identity = Rc::new(());
         v.patches.clear();
+        // Only the first submission of this snapshot clears the change bits.
+        // No CPU readback is needed before the temporal pass.
+        if v.endpoints != 0 {
+            v.patches.push((12, vec![0; 4]));
+            v.stats.upload_bytes += 4;
+        }
         Ok(v)
     }
 }
@@ -152,7 +250,17 @@ impl Stream {
     ) -> Result<()> {
         let meta = b.buffer(bytemuck::cast_slice(&self.header).to_vec())?;
         let input = b.import_texture(&self.rows)?;
-        let groups = (v.capacity() as u32).div_ceil(64);
+        let groups = self
+            .dirty
+            .as_ref()
+            .map_or_else(
+                || v.capacity() as u32,
+                |t| {
+                    let (w, h) = t.size();
+                    w * h
+                },
+            )
+            .div_ceil(64);
         let mut kinds = vec![
             R::Buffer,
             R::Texture(F::Rgba32Float),
@@ -180,6 +288,15 @@ impl Stream {
             args.push(stats);
             kinds.push(R::Buffer);
             slots.push((6, "metrics", B::ReadWriteBuffer));
+        }
+        if v.endpoints != 0 {
+            source.push_str("#define HISTORY_GATE 1\n");
+        }
+        if let Some(t) = &self.dirty {
+            source.push_str("#define DIRTY 1\n");
+            args.push(b.import_texture(t)?);
+            kinds.push(R::Texture(F::Rgba32Float));
+            slots.push((7, "dirty", B::Texture));
         }
         source.push_str(&super::prepare::with_writer(include_str!(
             "../../../../shaders/sampling/scene/animate.hlsl"
