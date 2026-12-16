@@ -1,5 +1,5 @@
 float4 attribute_at(uint2 p,uint i){
-    return geo.Load(int3(p+uint2(i%3,i/3)*settings.region.xy,0));
+    return read_attr(geo,p,i,settings.region.xy);
 }
 float3 perturb_normal(float3 n,float4 t,float3 tex,float scale){
     float3 dir=(2*tex-1)*float3(scale,scale,1);
@@ -12,21 +12,35 @@ void evaluate_material(uint2 p){
     float4 pos=visibility.Load(int3(p+uint2(0,3*size.y),0));
     uint slot=uint(visibility.Load(int3(p+uint2(0,size.y),0)).x);
     uint row=objects.Load(88+80*slot);
-    if(pos.w>0 && row<TI_RAW(0).y){
+    bool work=pos.w>0 && row<TI_RAW(0).y;
+#ifdef DEMAND
+    work=work && demand.Load(int3(p,0)).x>0;
+#endif
+    [branch] if(work){
         Varying v;
         v.uv01=attribute_at(p,3);v.uv23=attribute_at(p,4);
         v.dx01=attribute_at(p,5);v.dx23=attribute_at(p,6);
         v.dy01=attribute_at(p,7);v.dy23=attribute_at(p,8);
+        #ifdef CORE_ONLY
+        [unroll]for(uint j=0;j<4;j++)values[j]=read_image(0,int2(j,row));
+#else
         [unroll]for(uint j=0;j<12;j++)values[j]=read_image(0,int2(j,row));
+#endif
         float4 tex[20];
         bool sg=(uint(values[1].w)&8)!=0;
+        #ifdef CORE_ONLY
+        [unroll]for(int j=0;j<3;j++){
+#else
         [loop]for(int j=0;j<20;j++){
+#endif
             bool color=j==0||(j==1&&sg)||j==4||j==6||j==10||j==19;
             tex[j]=mapped(0,0,0,v,row,j,color);
         }
         float3 n=attribute_at(p,0).xyz;
         float4 t=attribute_at(p,1);
+#ifndef CORE_ONLY
         values[13]=float4(read_image(0,int2(52,row)).z>0?perturb_normal(n,t,tex[9].xyz,values[5].z):n,1);
+#endif
         if(read_image(0,int2(24,row)).z>0)n=perturb_normal(n,t,tex[2].xyz,values[3].x);
         float4 base=values[0]*attribute_at(p,2)*tex[0];
         float metal=sg?0:values[1].x*tex[1].b;
@@ -34,6 +48,7 @@ void evaluate_material(uint2 p){
         EvaluatedGraph g=eval_graph(0,v,row,base,metal,rough,sg,pos.xyz,n);
         values[0]=g.base;
         values[1].xy=float2(g.metal,g.rough);
+#ifndef CORE_ONLY
         values[2].xyz*=tex[4].xyz;
         values[3].y=lerp(1,tex[3].x,values[3].y);
         values[4]*=float4(sg?tex[1].rgb:tex[6].rgb,tex[5].a);
@@ -45,9 +60,17 @@ void evaluate_material(uint2 p){
         if(read_image(0,int2(64,row)).z>0)values[8].y+=atan2(tex[12].g*2-1,tex[12].r*2-1);
         values[8].zw*=float2(tex[15].r,tex[16].g);
         values[10]*=float4(tex[19].rgb,tex[18].a);
+#endif
         values[12]=float4(n,1);
         values[14]=float4(row,slot,attribute_at(p,0).w,1);
         values[15]=t;
     }
+#ifdef CORE_ONLY
+    dst[p]=values[0];
+    dst[p+uint2(size.x,0)]=values[1];
+    dst[p+uint2(0,size.y)]=values[12];
+    dst[p+size]=values[14];
+#else
     [unroll]for(uint k=0;k<16;k++)dst[p+uint2(k%4,k/4)*size]=values[k];
+#endif
 }

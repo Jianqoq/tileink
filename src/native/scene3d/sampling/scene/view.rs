@@ -1,10 +1,7 @@
 //! An independent sampling pass. Camera, random keys, visibility and replay
 //! feed the next pass on the queue without CPU readback or a path catalog.
-use super::super::{
-    resident::texture,
-    restir::{Estimate, GpuSparse, Inputs, Settings, Strategy},
-};
-use super::{QueryKernel, QueryView, Result, SamplingDevice, invalid};
+use super::super::restir::{Estimate, GpuSparse, Inputs, Settings, Strategy};
+use super::{GpuVisibility, PrimaryCamera, QueryView, Result, SamplingDevice, invalid};
 use crate::{NativeSubmission, NativeTexture};
 use glam::Mat4;
 
@@ -24,12 +21,8 @@ pub struct CameraFrame<'a> {
 /// Sample the fraction of open geometric paths to tagged triangles.
 /// There is no lighting or material weighting in this estimator.
 pub struct GpuSceneSampler {
-    primary: QueryKernel,
-    size: [u32; 2],
-    receivers: [NativeTexture; 2],
-    current: usize,
-    last: Option<Mat4>,
-    generation: Option<u32>,
+    visibility: GpuVisibility,
+    detail: Option<super::detail::Budget>,
     sparse: GpuSparse,
 }
 impl GpuSceneSampler {
@@ -38,6 +31,19 @@ impl GpuSceneSampler {
     /// # Errors
     /// Rejects unavailable hardware, invalid segment count, grid or settings.
     pub fn new(d: &SamplingDevice, size: [u32; 2], s: Settings, segments: u8) -> Result<Self> {
+        Self::with_visibility(GpuVisibility::new(d, size)?, s, segments)
+    }
+    /// Share one primary ray, transform history and material evaluation across
+    /// visibility, diagnostics and sampling, even with a nonuniform draw budget.
+    /// # Errors
+    /// Rejects invalid segment counts or reservoir settings.
+    pub fn with_visibility(
+        mut visibility: GpuVisibility,
+        s: Settings,
+        segments: u8,
+    ) -> Result<Self> {
+        visibility.enable_motion();
+        let (d, size) = visibility.extent();
         if segments == 0
             || matches!(s.strategy, Strategy::Direct) && segments != 1
             || matches!(s.strategy, Strategy::Indirect) && segments != 2
@@ -49,14 +55,9 @@ impl GpuSceneSampler {
             include_str!("../../../../shaders/sampling/scene/transport.hlsli")
         );
         let sparse = GpuSparse::new_scene(d, size, s, &callbacks)?;
-        let grid = [size[0], size[1] * 4];
         Ok(Self {
-            primary: QueryKernel::default(),
-            size,
-            receivers: [texture(d, grid)?, texture(d, grid)?],
-            current: 0,
-            last: None,
-            generation: None,
+            visibility,
+            detail: None,
             sparse,
         })
     }
@@ -65,38 +66,61 @@ impl GpuSceneSampler {
     /// # Errors
     /// Requires an endpoint, finite projection, valid budget and compatible device.
     pub fn run(&mut self, scene: &QueryView, f: CameraFrame<'_>) -> Result<NativeSubmission> {
-        let vp = f.view_projection;
         if scene.endpoints == 0 {
             return Err(invalid("missing scene endpoints"));
         }
-        let matrices = super::visibility::matrices(
-            vp,
-            self.last.filter(|_| self.generation == Some(f.generation)),
-        )?;
-        let next = 1 - self.current;
-        let receivers = &self.receivers[next];
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|b| b.min > f.draws || f.allocation.is_some())
+        {
+            return Err(invalid("detail allocation conflicts with frame budget"));
+        }
+        let camera = PrimaryCamera {
+            view_projection: f.view_projection,
+            generation: f.generation.into(),
+            ..Default::default()
+        };
+        let (mut frame, receivers, rotate) = self.visibility.record(scene, camera)?;
+        let allocation = match &self.detail {
+            Some(budget) => Some(budget.record(&mut frame.batch, &self.visibility, f.draws)?),
+            None => f.allocation,
+        };
         let job = self.sparse.run_camera(
             Inputs {
                 number: f.number,
                 generation: f.generation,
-                receivers,
+                receivers: &receivers,
                 proposals: scene,
                 draws: f.draws,
                 candidates: f.candidates,
-                allocation: f.allocation,
+                allocation,
             },
-            self.primary.get(scene, self.size, true)?,
-            bytemuck::bytes_of(&matrices),
+            frame,
         )?;
-        self.current = next;
-        self.last = Some(vp);
-        self.generation = Some(f.generation);
+        self.visibility.publish(scene, camera, rotate);
         Ok(job)
+    }
+    /// Access the same primary outputs consumed by the sampler.
+    #[must_use]
+    pub const fn visibility(&self) -> &GpuVisibility {
+        &self.visibility
+    }
+    /// Optional heuristic for allocating draws between a floor and the frame
+    /// maximum. The geometric visibility estimator and its PDF are unchanged.
+    /// Pass None to resume constant or externally supplied allocations.
+    /// # Errors
+    /// Requires evaluated materials and a nonzero floor.
+    pub fn detail_budget(&mut self, min: Option<u32>) -> Result<()> {
+        self.detail = min
+            .map(|m| super::detail::Budget::new(&self.visibility, m))
+            .transpose()?;
+        Ok(())
     }
     /// Normal/depth, instance/primitive/barycentrics, motion and world position/validity.
     #[must_use]
     pub fn receivers(&self) -> Option<&NativeTexture> {
-        self.last.map(|_| &self.receivers[self.current])
+        self.texture().map(|_| self.visibility.hits())
     }
     /// The four-plane GPU reservoir. The second plane holds visibility and age.
     #[must_use]

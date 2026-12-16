@@ -34,6 +34,7 @@ pub struct Pass {
     #[cfg(feature = "vulkan")]
     pub partition_key: Option<String>,
     pub initialization: Option<ResourceId>,
+    pub(crate) dispatch_args: Option<(ResourceId, u64)>,
     pub shader: &'static NativeShaderArtifact,
     pub(crate) native_source: Option<std::rc::Rc<super::program_shader::NativeSource>>,
     pub bindings: Vec<(Binding, ResourceId)>,
@@ -393,11 +394,40 @@ let partition_key=ordered.iter().any(|(binding,id)|binding.kind==BindingKind::Ac
             #[cfg(feature = "vulkan")]
             partition_key,
             initialization: None,
+            dispatch_args: None,
             shader,
             native_source,
             bindings: ordered,
             grid,
         });
+        Ok(())
+    }
+    /// Restricted to internal producers. Argument storage must be populated by
+    /// an earlier compute pass, never a packed uniform or a simultaneous UAV.
+    pub(in crate::native) fn indirect(&mut self, id: ResourceId, offset: u64) -> Result<()> {
+        if !offset.is_multiple_of(4)
+            || offset
+                .checked_add(12)
+                .is_none_or(|end| end > self.size(id).unwrap_or(0) as u64)
+            || !matches!(self.resources[id.index], Resource::Scratch(_))
+        {
+            return Err("invalid indirect dispatch range".into());
+        }
+        let (last, prior) = self
+            .passes
+            .split_last_mut()
+            .ok_or("missing indirect consumer")?;
+        if last.bindings.iter().any(|(_, r)| *r == id)
+            || last.dispatch_args.is_some()
+            || !prior.iter().any(|p| {
+                p.bindings
+                    .iter()
+                    .any(|(b, r)| *r == id && b.kind.writable())
+            })
+        {
+            return Err("missing or aliased dispatch producer".into());
+        }
+        last.dispatch_args = Some((id, offset));
         Ok(())
     }
     pub fn readback(&mut self, id: ResourceId) -> Result<usize> {

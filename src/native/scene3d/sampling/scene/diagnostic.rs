@@ -52,7 +52,11 @@ impl Diagnostic {
         let pipe = super::super::gpu::program(
             ShaderSources {
                 hlsl: Some(
-                    include_str!("../../../../shaders/sampling/scene/diagnostic.hlsl").into(),
+                    concat!(
+                        include_str!("../../../../shaders/sampling/scene/packing.hlsli"),
+                        include_str!("../../../../shaders/sampling/scene/diagnostic.hlsl")
+                    )
+                    .into(),
                 ),
                 metal: None,
             },
@@ -84,9 +88,19 @@ impl Diagnostic {
         surface: Option<&NativeTexture>,
         material: Option<&NativeTexture>,
     ) -> Result<()> {
-        let partition = scene.map.assignment.as_ref();
+        let partition = scene
+            .map
+            .partition
+            .as_ref()
+            .and(scene.map.assignment.as_ref());
         let config = b.buffer(
-            bytemuck::bytes_of(&[self.view as u32, u32::from(partition.is_some()), 0, 0]).to_vec(),
+            bytemuck::bytes_of(&[
+                self.view as u32,
+                u32::from(partition.is_some()),
+                u32::from(material.is_some_and(|m| m.size().0 == 2 * self.image.size().0)),
+                0,
+            ])
+            .to_vec(),
         )?;
         let groups = if let Some(p) = partition {
             Res(b.batch.read_buffer(p).map_err(NativeError::Recording)?)

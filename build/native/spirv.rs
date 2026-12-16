@@ -321,12 +321,29 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                 .types
                 .get(&array)
                 .ok_or_else(|| invalid("SPIR-V byte buffer array"))?;
+            require(ty.0 == 29 && ty.1.len() == 1, "SPIR-V storage array")?;
+            let elem = r
+                .types
+                .get(&ty.1[0])
+                .ok_or_else(|| invalid("SPIR-V storage element"))?;
+            let stride = if is_uint(elem) {
+                4
+            } else {
+                // Runtime UAVs can address uint2/uint4 rows. Require their exact
+                // packed stride. Built-in shaders and raw SRVs stay scalar.
+                require(
+                    optional
+                        && resource.kind == Kind::Write
+                        && elem.0 == 23
+                        && elem.1.len() == 2
+                        && matches!(elem.1[1], 2 | 4)
+                        && r.types.get(&elem.1[0]).is_some_and(is_uint),
+                    "SPIR-V byte buffer uint array",
+                )?;
+                elem.1[1] * 4
+            };
             require(
-                ty.0 == 29 && ty.1.len() == 1 && r.types.get(&ty.1[0]).is_some_and(is_uint),
-                "SPIR-V byte buffer uint array",
-            )?;
-            require(
-                r.decorations.get(&(array, 6)).map(Vec::as_slice) == Some(&[4]),
+                r.decorations.get(&(array, 6)).map(Vec::as_slice) == Some(&[stride]),
                 "SPIR-V byte buffer stride",
             )?;
         }

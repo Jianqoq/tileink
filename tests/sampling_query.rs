@@ -563,3 +563,73 @@ fn gpu_rows_update_resident_instances_and_return_to_host() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "sampling_query/wave.rs"]
+mod wave;
+
+#[test]
+fn shared_visibility_preserves_results_and_limits_material_draws() -> Result<()> {
+    use tileink::scene3d::pbr;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let source = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
+    let mut cache = QueryCache::new(&d);
+    let view = source.queries(&mut cache, flag)?;
+    let (atlas, up) = pbr::Atlas::upload(&ctx, [])?;
+    up.wait()?;
+    let settings = Settings {
+        history_limit: 0,
+        spatial_passes: 0,
+        ..Settings::new(Strategy::Direct)
+    };
+    let mut plain = GpuSceneSampler::new(&d, [13, 7], settings, 1)?;
+    assert!(plain.detail_budget(Some(1)).is_err());
+    plain.run(view, frame(0))?.wait()?;
+    let expected = d.read_f32(plain.receivers().unwrap())?;
+    for (packed, output, roughness, count) in [
+        (false, MaterialOutput::Full, 1., 1.),
+        (true, MaterialOutput::Core, 0., 4.),
+        (true, MaterialOutput::Core, 0.5, 3.),
+    ] {
+        let mut vis = GpuVisibility::new(&d, [13, 7])?;
+        vis.set_packed_surfaces(packed)?;
+        vis.request_materials(
+            &atlas,
+            &[pbr::Material {
+                roughness,
+                ..Default::default()
+            }],
+            output,
+            None,
+        )?;
+        let mut pass = GpuSceneSampler::with_visibility(vis, settings, 1)?;
+        assert!(pass.detail_budget(Some(0)).is_err());
+        pass.detail_budget(Some(1))?;
+        let other = d.upload([13, 7], &[[2.; 4]; 91])?;
+        assert!(
+            pass.run(
+                view,
+                CameraFrame {
+                    allocation: Some(&other),
+                    ..frame(0)
+                }
+            )
+            .is_err()
+        );
+        assert!(pass.receivers().is_none());
+        pass.run(view, frame(0))?.wait()?;
+        assert_eq!(expected, d.read_f32(pass.visibility().hits())?);
+        for est in pass.read()? {
+            assert_eq!(est.confidence, count);
+            assert!((est.rgb[0] - 1.).abs() < 1e-5);
+        }
+        pass.detail_budget(None)?;
+        pass.run(view, frame(1))?.wait()?;
+        assert!(pass.read()?.iter().all(|v| v.confidence == 4.));
+    }
+    Ok(())
+}

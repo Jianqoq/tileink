@@ -109,7 +109,7 @@ pub(in crate::native::scene3d::sampling) fn indexed_kernel(
                 B::TextureTable(descriptors.masks),
             ),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "raw_data" | "objects" => (R::Buffer, B::ReadBuffer),
+            "raw_data" | "objects" | "worklist" => (R::Buffer, B::ReadBuffer),
             "deltas" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };

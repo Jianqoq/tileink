@@ -4,7 +4,7 @@ if(any(p>=settings.region.xy))return;
     TiHit hit=(TiHit)0;
     float status=-1.0f;
     if(all(isfinite(a))&&all(isfinite(b))&&dot(b.xyz,b.xyz)>0.0f&&a.w>=0.0f&&b.w>a.w){
-        if(settings.region.w!=0u){
+        if((settings.region.w&1u)!=0u){
             uint2 none=uint2(0xffffffffu,0xffffffffu);
             float tr=ti_transmittance(a.xyz,b.xyz,a.w,b.w,none,none,settings.region.z);
             TI_STORE(p,float4(tr,tr,tr,1));

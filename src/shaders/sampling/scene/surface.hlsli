@@ -11,7 +11,11 @@ float2 weights_at(float2 pixel,float3 a,float3 e,float3 f,float2 fallback){
     float4 v=float4(dot(r0,h),dot(r1,h),dot(r2,h),dot(r3,h));
     float3 t=v.xyz-a*v.w;
     float3 d=float3(r0.z,r1.z,r2.z)-a*r3.z;
-    float det=dot(cross(e,f),d);
+    // Cramer numerators contain the homogeneous weight as well. Divide it
+    // out before differencing. An infinite far plane may have v.w == 0.
+    float3 plane=cross(e,f);
+    float det=dot(plane,d)*v.w-dot(plane,t)*r3.z;
+    if(det==0) return fallback;
     float2 uv=float2(dot(cross(t,f),d),dot(cross(e,t),d))/det;
     return all(isfinite(uv))?uv:fallback;
 }
@@ -30,7 +34,7 @@ void surface(uint2 p){
         uint3 tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
         uint stream=info.w<0?slot+2:slot;
         float3 x[3],n=0;
-        float4 tangent=0,uv[3],other[3];
+        float4 tangent=0,uv[3],other[3],color[3];
         float3 w=float3(1-id.z-id.w,id.zw);
         [unroll] for(uint i=0;i<3;i++){
             uint base=stride*tri[i],v=info.w<0?48*tri[i]:base;
@@ -40,12 +44,16 @@ void surface(uint2 p){
             other[i]=0;
             if(stride>32){
                 tangent+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v+32));
-                result[2]+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+48));
+                color[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+48));
                 uv[i].zw=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+64));
                 other[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+72));
-            }else result[2]=1;
+            }else color[i]=1;
             result[3]+=uv[i]*w[i]; result[4]+=other[i]*w[i];
         }
+        // Interpolate differences so constant color and opacity remain exact.
+        // A rounded sum of three weights can drop 1 to the preceding half.
+        precise float4 rgba=color[0]+id.z*(color[1]-color[0])+id.w*(color[2]-color[0]);
+        result[2]=rgba;
         float3 e=x[1]-x[0],f=x[2]-x[0];
         float orientation=determinant(m)<0?-1:1;
         float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
@@ -68,5 +76,10 @@ void surface(uint2 p){
             result[6+2*j]=(other[1]-other[0])*b.x+(other[2]-other[0])*b.y;
         }
     }
+#ifdef PACKED
+    dst[p]=asfloat(uint4(pack_unit(result[0]),pack_unit(result[1]),pack_pairs(result[2])));
+    [unroll] for(uint k=1;k<4;k++)dst[p+uint2(k%2,k/2)*size]=asfloat(uint4(pack_pairs(result[1+2*k]),pack_pairs(result[2+2*k])));
+#else
     [unroll] for(uint k=0;k<9;k++)dst[p+uint2(k%3,k/3)*size]=result[k];
+#endif
 }

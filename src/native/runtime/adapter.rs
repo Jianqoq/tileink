@@ -360,17 +360,18 @@ impl Adapter {
             Device::Metal(_) => return Err("inline ray queries unavailable".into()),
         };
         let regroup = data.partition.as_ref().is_some_and(|g| !g.updating(data));
-        let assignment = if regroup {
+        // Keep the slot map dormant in ordinary mode. Switching back always
+        // reruns grouping before consuming it, even at identical capacities.
+        let mut assignment = data
+            .reuse
+            .as_ref()
+            .filter(|v| (data.switchable || data.partition.is_some()) && v.count == data.count)
+            .and_then(|v| v.assignment.clone());
+        if regroup && assignment.is_none() {
             let buf = super::buffer::Buffer::new(self, data.count * 4)?;
-            // The grouping dispatch fully overwrites the private allocation
-            // before its first read, even when the first submission is retried.
             buf.state.initialized.set(true);
-            Some(buf)
-        } else if data.partition.is_some() {
-            data.reuse.as_ref().and_then(|v| v.assignment.clone())
-        } else {
-            None
-        };
+            assignment = Some(buf);
+        }
         Ok(super::ray::Acceleration {
             assignment,
             regroup,

@@ -5,7 +5,16 @@ use crate::native::runtime::buffer::Buffer;
 use crate::{
     NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline, scene3d::pbr,
 };
+/// Full retains all 16 tiles. Core evaluates only base, metal/rough,
+/// perturbed normal and identity. A positive red channel requests work.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum MaterialOutput {
+    #[default]
+    Full,
+    Core,
+}
 pub(super) struct Evaluation {
+    mask: Option<NativeTexture>,
     pub image: NativeTexture,
     table: Buffer,
     data: Vec<u8>,
@@ -18,11 +27,22 @@ impl Evaluation {
         size: [u32; 2],
         atlas: &pbr::Atlas,
         materials: &[pbr::Material],
+        output: MaterialOutput,
+        mask: Option<&NativeTexture>,
     ) -> Result<Self> {
+        let tiles = if output == MaterialOutput::Core { 2 } else { 4 };
+        if mask.is_some_and(|m| {
+            m.size() != (size[0], size[1])
+                || m.array
+                || m.format != crate::ShaderTextureFormat::Rgba32Float
+                || !m.context.shares_device(&device.context)
+        }) {
+            return Err(invalid("invalid material demand mask"));
+        }
         if materials.is_empty()
             || size
                 .iter()
-                .any(|v| *v > device.context.capabilities().max_texture_dimension / 4)
+                .any(|v| *v > device.context.capabilities().max_texture_dimension / tiles)
         {
             return Err(invalid("invalid material grid or empty palette"));
         }
@@ -41,8 +61,9 @@ impl Evaluation {
         }
         let table =
             Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?;
-        let code = super::super::resident::prelude(concat!(
+        let mut code = super::super::resident::prelude(concat!(
             "\n// TI_SCENE_FUNCTIONS\n",
+            include_str!("../../../../shaders/sampling/scene/packing.hlsli"),
             include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
             "\n",
             include_str!("../../../../shaders/surface.hlsli"),
@@ -50,6 +71,13 @@ impl Evaluation {
             include_str!("../../../../shaders/sampling/scene/material.hlsli")
         ));
         let mut inputs = vec!["raw_data", "visibility", "geo", "objects"];
+        if tiles == 2 {
+            code.insert_str(0, "#define CORE_ONLY 1\n");
+        }
+        if mask.is_some() {
+            inputs.push("demand");
+            code.insert_str(0, "#define DEMAND 1\n");
+        }
         if !images.is_empty() {
             inputs.push("opacity_maps");
         }
@@ -65,7 +93,8 @@ impl Evaluation {
             },
         )?;
         Ok(Self {
-            image: super::super::resident::texture(device, size.map(|n| n * 4))?,
+            mask: mask.cloned(),
+            image: super::super::resident::texture(device, size.map(|n| n * tiles))?,
             table,
             data,
             images,
@@ -90,6 +119,9 @@ impl Evaluation {
             .import_buffer(&self.table, &init)
             .map_err(NativeError::Recording)?);
         let mut args = vec![config, table, hits, surface, objects];
+        if let Some(m) = &self.mask {
+            args.push(b.import_texture(m)?);
+        }
         if !self.images.is_empty() {
             let pages = self
                 .images

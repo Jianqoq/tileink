@@ -31,6 +31,8 @@ mod resources;
 #[derive(Debug)]
 pub struct NativeSubmission {
     #[cfg(tileink_native_runtime)]
+    pub(super) query: Option<Box<super::scene3d::sampling::scene::schedule::Feedback>>,
+    #[cfg(tileink_native_runtime)]
     pub(super) water: Option<Box<super::scene3d::pbr::ocean::Feedback>>,
     backend: NativeBackend,
     resources: Option<Box<PassResources>>,
@@ -135,6 +137,7 @@ impl NativeSubmission {
             feedback: Vec::new(),
             #[cfg(tileink_native_runtime)]
             water: None,
+            query: None,
             receipt: Some(receipt),
             completed: Rc::default(),
         }
@@ -159,6 +162,7 @@ impl NativeSubmission {
             feedback: Vec::new(),
             #[cfg(tileink_native_runtime)]
             water: None,
+            query: None,
             receipt: None,
             completed,
         }
@@ -198,6 +202,14 @@ impl NativeSubmission {
             }
             if let Some(w) = &self.water {
                 w.apply(&pixels);
+            }
+            if let Some(query) = &self.query {
+                let time = self
+                    .receipt
+                    .as_ref()
+                    .and_then(|r| r.timer.as_ref())
+                    .and_then(|t| t.elapsed().ok());
+                query.apply(&pixels, time);
             }
             self.completed.set(true);
             Ok(pixels)

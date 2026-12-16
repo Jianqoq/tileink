@@ -2,7 +2,7 @@
 //! is needed by consumers of the visibility buffer.
 use super::super::resident::{params, texture};
 use super::{QueryKernel, QueryView, Result, SamplingDevice, invalid};
-use crate::{NativeShaderBatch, NativeSubmission, NativeTexture};
+use crate::{NativeShaderBatch, NativeShaderResource, NativeSubmission, NativeTexture};
 use glam::Mat4;
 use std::rc::{Rc, Weak};
 
@@ -44,13 +44,25 @@ pub struct GpuVisibility {
     size: [u32; 2],
     kernel: QueryKernel,
     hits: NativeTexture,
+    spare: Option<NativeTexture>,
     debug: Option<super::diagnostic::Diagnostic>,
     motion: Option<super::motion::History>,
     material: Option<super::material::Evaluation>,
     surface: Option<super::surface::Surfaces>,
     last: Option<(PrimaryCamera, Weak<()>)>,
 }
+/// Pending visibility and its scene bindings belong to the same command batch.
+/// Publish history only after all downstream passes have submitted successfully.
+pub(in crate::native::scene3d::sampling) struct Recorded {
+    pub batch: NativeShaderBatch,
+    pub resources: Vec<NativeShaderResource>,
+    pub hits: NativeShaderResource,
+}
 impl GpuVisibility {
+    pub(super) const fn extent(&self) -> (&SamplingDevice, [u32; 2]) {
+        (&self.device, self.size)
+    }
+
     /// # Errors
     /// Unsupported ray query device, empty or oversized grid.
     pub fn new(d: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
@@ -68,6 +80,7 @@ impl GpuVisibility {
             size,
             kernel: QueryKernel::default(),
             hits: texture(d, [w, h * 4])?,
+            spare: None,
             last: None,
         })
     }
@@ -107,12 +120,32 @@ impl GpuVisibility {
         atlas: &crate::scene3d::pbr::Atlas,
         materials: &[crate::scene3d::pbr::Material],
     ) -> Result<()> {
-        let m = super::material::Evaluation::new(&self.device, self.size, atlas, materials)?;
+        self.request_materials(atlas, materials, super::MaterialOutput::Full, None)
+    }
+    /// A resident demand texture can be overwritten by the producer each frame.
+    /// Unrequested pixels and misses are cleared, including after a mask change.
+    /// # Errors
+    /// Rejects invalid material data, foreign devices and mismatched masks.
+    pub fn request_materials(
+        &mut self,
+        atlas: &crate::scene3d::pbr::Atlas,
+        materials: &[crate::scene3d::pbr::Material],
+        output: super::MaterialOutput,
+        mask: Option<&NativeTexture>,
+    ) -> Result<()> {
+        let m = super::material::Evaluation::new(
+            &self.device,
+            self.size,
+            atlas,
+            materials,
+            output,
+            mask,
+        )?;
         self.enable_surfaces()?;
         self.material = Some(m);
         Ok(())
     }
-    /// Sixteen RGBA32F tiles in a 4 by 4 atlas, documented in the sampling guide.
+    /// Full 4 by 4 atlas or Core 2 by 2 subset (full indices 0,1,12,14).
     #[must_use]
     pub fn materials(&self) -> Option<&NativeTexture> {
         self.material.as_ref().map(|v| &v.image)
@@ -122,11 +155,30 @@ impl GpuVisibility {
     /// The device must support a 3 by 3 atlas of the output extent.
     pub fn enable_surfaces(&mut self) -> Result<()> {
         if self.surface.is_none() {
-            self.surface = Some(super::surface::Surfaces::new(&self.device, self.size)?);
+            self.surface = Some(super::surface::Surfaces::new(
+                &self.device,
+                self.size,
+                false,
+            )?);
         }
         Ok(())
     }
-    /// Nine tiles, row major. Normal + front sign, tangent + handedness, color,
+    /// Select a 2x2 packed atlas or restore full precision. The primary
+    /// hit, positions and motion always retain their original precision.
+    /// # Errors
+    /// Fails if the selected atlas exceeds the device extent.
+    pub fn set_packed_surfaces(&mut self, packed: bool) -> Result<()> {
+        let w = self.size[0].saturating_mul(if packed { 2 } else { 3 });
+        if self.surfaces().is_none_or(|t| t.size().0 != w) {
+            self.surface = Some(super::surface::Surfaces::new(
+                &self.device,
+                self.size,
+                packed,
+            )?);
+        }
+        Ok(())
+    }
+    /// Nine tiles in full precision or four packed tiles, row major. Normal + front sign, tangent + handedness, color,
     /// UV01, UV23, ddx UV01/23 and ddy UV01/23. Misses are zeroed.
     #[must_use]
     pub fn surfaces(&self) -> Option<&NativeTexture> {
@@ -142,6 +194,16 @@ impl GpuVisibility {
     /// # Errors
     /// Invalid camera, stale pose, foreign device, or command recording failure.
     pub fn run(&mut self, scene: &QueryView, camera: PrimaryCamera) -> Result<NativeSubmission> {
+        let (frame, _, rotate) = self.record(scene, camera)?;
+        let job = scene.submit(frame.batch)?;
+        self.publish(scene, camera, rotate);
+        Ok(job)
+    }
+    pub(super) fn record(
+        &mut self,
+        scene: &QueryView,
+        camera: PrimaryCamera,
+    ) -> Result<(Recorded, NativeTexture, bool)> {
         let last = self.last.as_ref().filter(|(p, k)| {
             p.generation == camera.generation
                 && p.mask == camera.mask
@@ -171,7 +233,24 @@ impl GpuVisibility {
         ];
         let resources = scene.bind(&mut b)?;
         args.extend_from_slice(&resources);
-        let hits = b.overwrite_texture(&self.hits)?;
+        // A downstream consumer (including spatial/temporal reuse) can retain
+        // the last output. Rotate only when needed and publish on success.
+        let rotate = Rc::strong_count(&self.hits.state) > 1;
+        let target = if rotate {
+            if self
+                .spare
+                .as_ref()
+                .is_none_or(|t| Rc::strong_count(&t.state) > 1)
+            {
+                self.spare = Some(texture(&self.device, [self.size[0], self.size[1] * 4])?);
+            }
+            self.spare
+                .as_ref()
+                .ok_or_else(|| invalid("missing visibility buffer"))?
+        } else {
+            &self.hits
+        };
+        let hits = b.overwrite_texture(target)?;
         args.push(hits);
         b.record(self.kernel.get(scene, self.size, true)?, &args)?;
         if let Some(motion) = &mut self.motion {
@@ -206,11 +285,23 @@ impl GpuVisibility {
                 self.materials(),
             )?;
         }
-        let job = b.submit()?;
+        Ok((
+            Recorded {
+                batch: b,
+                resources,
+                hits,
+            },
+            target.clone(),
+            rotate,
+        ))
+    }
+    pub(super) fn publish(&mut self, scene: &QueryView, camera: PrimaryCamera, rotate: bool) {
+        if rotate && let Some(next) = &mut self.spare {
+            std::mem::swap(&mut self.hits, next);
+        }
         if let Some(m) = &mut self.motion {
             m.publish(scene);
         }
         self.last = Some((camera, Rc::downgrade(&scene.identity)));
-        Ok(job)
     }
 }

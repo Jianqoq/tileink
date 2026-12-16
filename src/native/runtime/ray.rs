@@ -66,6 +66,9 @@ pub(in crate::native) struct Build {
     /// Sorted writes into the resident TLAS descriptor array.
     pub instances: Vec<Placement>,
     pub resident: bool,
+    /// Eligible GPU streams can change layout after motion feedback. Reserve
+    /// shared capacity on stream entry, never a second resident structure.
+    pub switchable: bool,
     pub count: usize,
     pub refit: bool,
 }
@@ -110,11 +113,79 @@ pub(crate) struct Acceleration {
     pub adapter: Adapter,
 }
 
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) struct TopPlan {
+    pub top: u64,
+    pub records: u64,
+    pub scratch: u64,
+    pub reserve: u64,
+}
 /// The transform is already in the scene table. Only submit changed IDs,
 /// traversal flags, and a device address. The GPU writes native descriptors.
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 impl Build {
-    pub(super) const fn writes(&self) -> usize {
+    /// A reused allocation does not imply that an update is legal. A layout
+    /// change always emits all records and uses a null build source.
+    pub(super) fn reusable_top(&self) -> Option<&Native> {
+        self.reuse
+            .as_ref()
+            .filter(|a| {
+                a.count == self.count
+                    && (a.partition.is_some() == self.partition.is_some()
+                        || (self.switchable && !self.refit))
+            })
+            .map(|a| &*a.native)
+    }
+    /// The ordinary descriptor format and build flags are fixed. A previous
+    /// sizing result stays valid across motion updates at equal capacity.
+    pub(super) fn standard_sizes(&self, query: impl FnOnce() -> [u64; 2]) -> [u64; 2] {
+        if self.partition.is_some() && !self.switchable {
+            return [0; 2];
+        }
+        self.reusable_top()
+            .map(|s| s.standard)
+            .filter(|s| s[0] != 0)
+            .unwrap_or_else(query)
+    }
+    /// Size mutually exclusive layouts together. PTLAS needs more input,
+    /// conventional TLAS can need more scratch. Only the active pair lives
+    /// in this range and both regions are rewritten after every switch.
+    pub(super) fn top_plan(
+        &self,
+        standard: [u64; 2],
+        partitioned: Option<[u64; 2]>,
+        bottom_scratch: u64,
+        alignment: u64,
+    ) -> TopPlan {
+        let slots = self.count as u64;
+        let records = slots * 64;
+        let scratch = standard[1].max(bottom_scratch);
+        let Some([bytes, work]) = partitioned else {
+            return TopPlan {
+                top: standard[0],
+                records,
+                scratch,
+                reserve: 0,
+            };
+        };
+        let mut plan = TopPlan {
+            top: bytes,
+            records: 32 + self.writes() as u64 * 104,
+            scratch: work.max(bottom_scratch),
+            reserve: 0,
+        };
+        if self.switchable {
+            if !self.refit {
+                plan.top = plan.top.max(standard[0]);
+            }
+            // Input and scratch are adjacent. The boundary may move, never
+            // the slot count. Do not multiply spare BLAS space per layout.
+            plan.reserve = (records.next_multiple_of(alignment) + scratch)
+                .max((32 + slots * 104).next_multiple_of(alignment) + plan.scratch);
+        }
+        plan
+    }
+    const fn writes(&self) -> usize {
         if self.resident {
             self.count
         } else {
@@ -136,6 +207,33 @@ impl Build {
             })
             .collect()
     }
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn shared_top_reserves_the_larger_pair_and_keeps_blas_scratch() {
+    let mut build = Build {
+        count: 100,
+        resident: true,
+        switchable: true,
+        refit: false,
+        instances: vec![],
+        meshes: vec![],
+        reuse: None,
+        partition: None,
+    };
+    let p = build.top_plan([20000, 8192], Some([16000, 512]), 1024, 256);
+    assert_eq!(
+        (p.top, p.records, p.scratch, p.reserve),
+        (20000, 10432, 1024, 6400 + 8192)
+    );
+    let q = build.top_plan([1000, 128], Some([16000, 512]), 16384, 256);
+    assert_eq!((q.top, q.scratch, q.reserve), (16000, 16384, 10496 + 16384));
+    build.switchable = false;
+    let m = build.top_plan([20000, 8192], Some([16000, 512]), 0, 256);
+    assert_eq!(
+        (m.top, m.records, m.scratch, m.reserve),
+        (16000, 10432, 512, 0)
+    );
 }
 #[test]
 fn every_mesh_needs_three_bindings() {

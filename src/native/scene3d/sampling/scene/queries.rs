@@ -6,6 +6,7 @@ pub struct GpuQueries {
     d: SamplingDevice,
     size: [u32; 2],
     kernel: QueryKernel,
+    wave: Option<super::wave::Queue>,
     dst: NativeTexture,
 }
 impl GpuQueries {
@@ -23,6 +24,7 @@ impl GpuQueries {
             d: d.clone(),
             size,
             kernel: QueryKernel::default(),
+            wave: None,
             dst: texture(d, [w, h * 3])?,
         })
     }
@@ -71,7 +73,37 @@ impl GpuQueries {
         args.extend(scene.bind(&mut b)?);
         args.push(b.overwrite_texture(&self.dst)?);
         b.record(self.kernel.get(scene, self.size, false)?, &args)?;
-        b.submit()
+        scene.submit(b)
+    }
+    /// Compact active rays, classifying them by the upper ray parameter.
+    /// Zero directions and invalid intervals represent terminated paths.
+    /// Output layout and inactive sentinels match the direct query. Both
+    /// classes dispatch indirectly and scatter back to the source pixel.
+    /// # Errors
+    /// Invalid threshold, incompatible rays, or failed native submission.
+    pub fn run_queued(
+        &mut self,
+        scene: &QueryView,
+        rays: &NativeTexture,
+        mask: u8,
+        split: f32,
+    ) -> Result<NativeSubmission> {
+        if !split.is_finite()
+            || split <= 0.
+            || rays.size() != (self.size[0], 2 * self.size[1])
+            || rays.format != ShaderTextureFormat::Rgba32Float
+        {
+            return Err(invalid("invalid wavefront input"));
+        }
+        if self.wave.is_none() {
+            self.wave = Some(super::wave::Queue::new(self.size)?);
+        }
+        let mut batch = NativeShaderBatch::new(&self.d.context);
+        self.wave
+            .as_mut()
+            .ok_or_else(|| invalid("missing wavefront"))?
+            .record(&mut batch, scene, rays, &self.dst, mask, split)?;
+        scene.submit(batch)
     }
     /// Planes hold (one-based instance, one-based primitive, t, hit status),
     /// facing world normal and barycentric UV. Status is -1 for invalid rays.

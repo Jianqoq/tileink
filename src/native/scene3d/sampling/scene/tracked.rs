@@ -103,3 +103,55 @@ impl Scene3D<'_> {
         Ok(v)
     }
 }
+
+impl QueryCache {
+    /// Apply just the changed hit slots of the last submitted rigid scene.
+    /// Slot numbers are local to this snapshot. Use scene.queries after
+    /// membership, material, mesh or policy changes. No callback or O(N) scan.
+    /// # Errors
+    /// Rejects stale layouts, animated or streamed scenes, repeated slots,
+    /// invalid transforms and changes made before the last submission.
+    pub fn edit_transforms(
+        &mut self,
+        changes: impl IntoIterator<Item = (usize, glam::Mat4)>,
+    ) -> Result<&QueryView> {
+        self.policy.validate()?;
+        let v = self
+            .view
+            .as_mut()
+            .filter(|v| {
+                v.map.built.get()
+                    && v.motion.is_none()
+                    && v.allocation
+                        == (
+                            self.policy.growth,
+                            self.policy.min_capacity,
+                            self.policy.tlas,
+                        )
+                    && v.pages.is_empty()
+                    && v.inputs.iter().all(|m| m.pose.is_none())
+                    && self.lod.is_none()
+            })
+            .ok_or_else(|| invalid("submit rigid scene before slot edits"))?;
+        self.edits.clear();
+        for (slot, model) in changes {
+            let mut key = *v
+                .keys
+                .get(slot)
+                .ok_or_else(|| invalid("unknown query slot"))?;
+            super::update::validate(model)?;
+            key.model = model;
+            self.edits.push((slot, key));
+        }
+        self.edits.sort_unstable_by_key(|e| e.0);
+        if self.edits.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(invalid("duplicate query slot"));
+        }
+        let checked = self.edits.len();
+        self.edits.retain(|(i, k)| v.keys[*i].model != k.model);
+        v.patch(&self.device, &self.edits, self.policy)?;
+        v.stats.checked_instances = checked;
+        self.cursor = None;
+        Ok(v)
+    }
+}

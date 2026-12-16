@@ -1,6 +1,6 @@
 //! 100 independently indexed 1000x500 quad grids. Each slope is distinct.
 //! This measures resident triangles, not the instance multiplier. Use a
-//! smaller even grid width on low-memory devices. No per-frame mesh upload.
+//! smaller even grid width on low-memory devices. Argument 2 controls raster width.
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
@@ -52,7 +52,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tint: [1.; 4],
         model: Mat4::from_translation(Vec3::new((i % 10) as f32, (i / 10) as f32, z)),
     };
-    let (w, h) = (640, 360);
+    let w = std::env::args()
+        .nth(2)
+        .map_or(Ok(640), |s| s.parse::<u32>())?;
+    if !(16..=4096).contains(&w) {
+        return Err("invalid width".into());
+    }
+    let h = w * 9 / 16;
     let mut data = (0..w * h)
         .map(|i| {
             [

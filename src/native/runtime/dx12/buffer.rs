@@ -1,6 +1,22 @@
 use super::Result;
 use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+pub(super) fn description(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
+    D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: flags,
+        ..Default::default()
+    }
+}
 pub fn create(
     device: &ID3D12Device,
     size: usize,
@@ -11,20 +27,7 @@ pub fn create(
 ) -> Result<ID3D12Resource> {
     // SAFETY: The buffer descriptor uses the checked allocation size and a live device; the output COM resource is retained by its owner.
     unsafe {
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: size as u64,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: flags,
-            ..Default::default()
-        };
+        let desc = description(size as u64, flags);
         let properties = D3D12_HEAP_PROPERTIES {
             Type: heap,
             CreationNodeMask: 1,

@@ -1,9 +1,10 @@
 //! Buffer compute layouts and lazily cached native SPIR-V pipelines.
 use super::super::{Result, pipeline_cache};
 pub(super) mod cache;
+use super::super::program_shader::dxc;
 use crate::native::shaders::BindingKind;
 use ash::vk;
-use std::{collections::BTreeMap, ffi::CString};
+use std::{collections::BTreeMap, ffi::CString, sync::Arc};
 
 #[allow(
     clippy::struct_field_names,
@@ -14,6 +15,9 @@ pub struct Pipeline {
     pub bindings: vk::DescriptorSetLayout,
     pub layout: vk::PipelineLayout,
     pub pipeline: vk::Pipeline,
+    // Switching the acceleration descriptor changes the pipeline layout,
+    // but does not change the compiled and validated SPIR-V module.
+    ray_code: Option<Arc<dxc::Compiled>>,
 }
 pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
     match kind {
@@ -34,9 +38,35 @@ pub fn ensure(
     properties: &vk::PhysicalDeviceProperties,
     pipelines: &mut BTreeMap<String, Pipeline>,
     pass: &crate::native::runtime::compute::Pass,
+    resources: &[crate::native::runtime::compute::Resource],
+) -> Result<()> {
+    use crate::native::runtime::compute::Resource;
+    let partitioned = pass.partition_key.is_some();
+    ensure_variant(device, properties, pipelines, pass, pass.key(), partitioned)?;
+    // Vulkan assigns different descriptor types to PTLAS and TLAS. Prepare
+    // the second layout on entry to automatic animation, reusing the SPIR-V.
+    if partitioned
+        && let Some(source) = &pass.native_source
+        && !pipelines.contains_key(&source.key)
+        && pass.bindings.iter().any(|(_, id)| {
+            matches!(&resources[id.index()], Resource::Acceleration(m)
+                if m.native.ops().is_some_and(|ops| ops.switchable))
+        })
+    {
+        ensure_variant(device, properties, pipelines, pass, &source.key, false)?;
+    }
+    Ok(())
+}
+fn ensure_variant(
+    device: &ash::Device,
+    properties: &vk::PhysicalDeviceProperties,
+    pipelines: &mut BTreeMap<String, Pipeline>,
+    pass: &crate::native::runtime::compute::Pass,
+    pipeline_key: &str,
+    partitioned: bool,
 ) -> Result<()> {
     let entry = pass.entry();
-    if pipelines.contains_key(pass.key()) {
+    if pipelines.contains_key(pipeline_key) {
         return Ok(());
     }
     let artifact = if pass.native_source.is_some() {
@@ -48,11 +78,27 @@ pub fn ensure(
             .ok_or("missing native SPIR-V compute artifact")?
             .to_owned()
     };
-    let compiled = pass
-        .native_source
-        .as_ref()
-        .map(|source| crate::native::runtime::program_shader::dxc::compile(source, "spirv"))
-        .transpose()?;
+    let ray = artifact
+        .bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Acceleration);
+    let compiled = if let Some(source) = &pass.native_source {
+        let other = if !ray {
+            None
+        } else if partitioned {
+            pipelines.get(&source.key)
+        } else {
+            pipelines.get(&format!("ptlas/{}", source.key))
+        };
+        Some(
+            match other.and_then(|pipeline| pipeline.ray_code.as_ref()) {
+                Some(code) => Arc::clone(code),
+                None => Arc::new(dxc::compile(source, "spirv")?),
+            },
+        )
+    } else {
+        None
+    };
     let (bytes, key) = compiled
         .as_ref()
         .map_or((artifact.bytes, artifact.cache_key), |s| {
@@ -71,6 +117,7 @@ pub fn ensure(
             bindings: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
+            ray_code: if ray { compiled.clone() } else { None },
         };
         let bindings: Vec<_> = artifact
             .bindings
@@ -78,13 +125,11 @@ pub fn ensure(
             .map(|b| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(b.slot)
-                    .descriptor_type(
-                        if b.kind == BindingKind::Acceleration && pass.partition_key.is_some() {
-                            super::ray::partition::TYPE
-                        } else {
-                            descriptor(b.kind)
-                        },
-                    )
+                    .descriptor_type(if b.kind == BindingKind::Acceleration && partitioned {
+                        super::ray::partition::TYPE
+                    } else {
+                        descriptor(b.kind)
+                    })
                     .descriptor_count(b.count)
                     .stage_flags(vk::ShaderStageFlags::COMPUTE)
             })
@@ -114,7 +159,11 @@ pub fn ensure(
             device,
             properties,
             key,
-            b"native-compute-buffer-table-v1",
+            if partitioned {
+                b"native-compute-ptlas-table-v1"
+            } else {
+                b"native-compute-buffer-table-v1"
+            },
             |cache| {
                 device.create_compute_pipelines(
                     cache,
@@ -127,7 +176,7 @@ pub fn ensure(
         );
         device.destroy_shader_module(shader, None);
         result.pipeline = cached?.0;
-        pipelines.insert(pass.key().to_owned(), result);
+        pipelines.insert(pipeline_key.to_owned(), result);
         Ok(())
     }
 }

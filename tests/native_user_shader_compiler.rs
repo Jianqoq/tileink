@@ -136,3 +136,44 @@ fn dynamic_user_interface_preserves_names_slots_precision_and_workgroup() {
 
 #[path = "native_user_shader_compiler/process.rs"]
 mod process;
+
+// The Vulkan instance writer uses pairs for the 104-byte PTLAS records
+// and four words for the aligned object table. Validate the actual DXC
+// layouts, and reject padded triples and reinterpretation as floats.
+#[cfg(all(feature = "vulkan", target_os = "windows"))]
+#[test]
+fn spirv_storage_rows_require_tightly_packed_uint_vectors() -> Result<()> {
+    for (ty, allowed) in [
+        ("uint2", true),
+        ("uint4", true),
+        ("uint3", false),
+        ("float4", false),
+    ] {
+        let source = NativeSource {
+            entry: "write_row".into(),
+            interface_bindings: std::rc::Rc::from([tileink::ShaderBinding {
+                name: "rows".into(),
+                slot: 0,
+                kind: ShaderBindingKind::ReadWriteBuffer,
+            }]),
+            workgroup: [8, 8, 1],
+            hlsl: Some(format!(
+                "RWStructuredBuffer<{ty}> rows : register(u0);
+                [numthreads(8,8,1)] void write_row(uint i : SV_GroupIndex) {{ rows[i]=({ty})i; }}"
+            )),
+        };
+        let result = runtime_dxc::compile(&source, "spirv");
+        if allowed {
+            result?;
+        } else {
+            let Err(error) = result else {
+                panic!("accepted {ty}")
+            };
+            assert!(
+                error.to_string().contains("SPIR-V byte buffer uint array"),
+                "{ty} {error}"
+            );
+        }
+    }
+    Ok(())
+}

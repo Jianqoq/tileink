@@ -1,7 +1,7 @@
 //! NVIDIA's shipping D3D12 PTLAS interface. Only the system driver is
 //! loaded, once per process. Capabilities are queried per logical device.
 use super::*;
-use crate::native::runtime::ray::partition::{Groups, command};
+use crate::native::runtime::ray::partition::Groups;
 use libloading::os::windows::Library;
 use std::{ffi::c_void, sync::OnceLock};
 type Ptr = *mut c_void;
@@ -78,9 +78,11 @@ impl Dx12 {
         }
     }
 }
-pub(super) fn sizes(device: &ID3D12Device5, g: &Groups) -> Result<[u64; 2]> {
+// NVAPI uses its own flag values, distinct from the DXR build flags.
+const PREFER_FAST_BUILD: u32 = 2;
+fn sizes(device: &ID3D12Device5, g: &Groups) -> Result<[u64; 2]> {
     let api = api().ok_or("NVAPI PTLAS unavailable")?;
-    let inputs = g.inputs(1);
+    let inputs = g.inputs(PREFER_FAST_BUILD);
     let mut sizes = [0u64; 2];
     let args = Prebuild {
         version: version::<Prebuild>(),
@@ -96,9 +98,7 @@ pub(super) fn sizes(device: &ID3D12Device5, g: &Groups) -> Result<[u64; 2]> {
 }
 pub(super) struct Ops {
     inputs: [u32; 5],
-    pub(super) records: ID3D12Resource,
-    pub(super) writes: usize,
-    header: ID3D12Resource,
+    pub(super) sizes: [u64; 2],
     update: bool,
 }
 pub(super) fn address(r: &ID3D12Resource) -> u64 {
@@ -107,29 +107,31 @@ pub(super) fn address(r: &ID3D12Resource) -> u64 {
 }
 impl Ops {
     pub(super) fn new(
+        device: &ID3D12Device5,
         g: &Groups,
         b: &Build,
-        records: ID3D12Resource,
-        upload: impl Fn(&[u8]) -> Result<ID3D12Resource>,
+        old: Option<&Self>,
     ) -> Result<Self> {
-        let header = upload(bytemuck::bytes_of(&command(address(&records), b.writes())))?;
+        let inputs = g.inputs(PREFER_FAST_BUILD);
+        let sizes = match old.filter(|o| o.inputs == inputs) {
+            Some(prev) => prev.sizes,
+            None => sizes(device, g)?,
+        };
         Ok(Self {
-            inputs: g.inputs(1),
-            records,
-            writes: b.writes(),
-            header,
+            inputs,
+            sizes,
             update: g.updating(b),
         })
     }
     pub(super) fn record(&self, list: &ID3D12GraphicsCommandList4, s: &Storage) -> Result<()> {
         let api = api().ok_or("missing NVAPI PTLAS")?;
         let dst = address(&s.top);
-        let count = address(&self.header);
+        let count = address(&s.work.records);
         let desc = Desc {
             inputs: self.inputs,
             src: if self.update { dst } else { 0 },
             dst,
-            scratch: address(&s.scratch),
+            scratch: address(&s.work.scratch),
             count,
             ops: count + 8,
         };
@@ -138,7 +140,7 @@ impl Ops {
             desc: &raw const desc,
         };
         // SAFETY: the queue serializes in-place updates. The frame owns both
-        // upload buffers, scratch, destination and referenced BLAS until retirement.
+        // command and record storage, scratch, destination and referenced BLAS.
         let result = unsafe { (api.run)(list.as_raw(), &raw const args) };
         if result != 0 {
             return Err(format!("NVAPI PTLAS recording failed ({result})").into());

@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 mod compact;
 mod partition;
 mod pose;
+mod workspace;
 use compact::Report;
 use pose::Pose;
 use windows::{
@@ -24,17 +25,15 @@ pub(crate) struct Storage {
     report: RefCell<Option<Report>>,
     compact: RefCell<Vec<(usize, Rc<Bottom>)>>,
     pub(super) meshes: Vec<std::rc::Rc<super::graphics::Geometry>>,
-    // A clone holds only the previous TLAS allocation, avoiding a chain of old frames.
-    source: Option<ID3D12Resource>,
-    instances: Option<ID3D12Resource>,
+    pub(super) work: workspace::Workspace,
     ops: Option<partition::Ops>,
     pub(in crate::native) metadata: Vec<[u32; 4]>,
     refit: bool,
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
+    pub(in crate::native::runtime) standard: [u64; 2],
     geometry: Vec<(usize, Geometry)>,
     count: u32,
-    scratch: ID3D12Resource,
 }
 fn blas(g: &Geometry, posed: bool) -> Inputs {
     Inputs {
@@ -50,12 +49,11 @@ fn blas(g: &Geometry, posed: bool) -> Inputs {
         Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: g },
     }
 }
-fn tlas(buf: &ID3D12Resource, n: u32) -> Inputs {
-    // SAFETY: the instance allocation remains live until queue retirement.
-    let addr = unsafe { buf.GetGPUVirtualAddress() };
+// Match Vulkan's smaller fast-build layout on frequently updated top levels.
+fn tlas(addr: u64, n: u32) -> Inputs {
     Inputs {
         Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
             | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
         NumDescs: n,
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
@@ -93,16 +91,6 @@ impl Dx12 {
     pub(in crate::native::runtime) fn acceleration(&self, data: &Build) -> Result<Storage> {
         let device = &self.gpu.device;
         let dxr: ID3D12Device5 = device.cast()?;
-        let upload = |bytes: &[u8]| {
-            buffer::create(
-                device,
-                bytes.len(),
-                D3D12_HEAP_TYPE_UPLOAD,
-                D3D12_RESOURCE_STATE_GENERIC_READ,
-                D3D12_RESOURCE_FLAG_NONE,
-                Some(bytes),
-            )
-        };
         let allocate = |size: u64, state| {
             buffer::create(
                 device,
@@ -114,17 +102,15 @@ impl Dx12 {
             )
         };
         let mut max_scratch = 0;
-        let mut target = |input: &Inputs| -> Result<_> {
+        let prebuild = |input: &Inputs| {
             let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-            // SAFETY: input refers to one live geometry or the packed instances below.
+            // SAFETY: the prebuild query ignores the instance data address.
             unsafe { dxr.GetRaytracingAccelerationStructurePrebuildInfo(input, &raw mut info) };
-            max_scratch = max_scratch
-                .max(info.ScratchDataSizeInBytes)
-                .max(info.UpdateScratchDataSizeInBytes);
-            allocate(
+            [
                 info.ResultDataMaxSizeInBytes,
-                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-            )
+                info.ScratchDataSizeInBytes
+                    .max(info.UpdateScratchDataSizeInBytes),
+            ]
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
         let mut geometry = Vec::new();
@@ -187,78 +173,43 @@ impl Dx12 {
                     },
                 },
             };
+            let [size, scratch] = prebuild(&blas(&g, poses[i].is_some()));
+            max_scratch = max_scratch.max(scratch);
             if let Some((old, slot)) = previous {
                 bottom.push(Rc::clone(&old.bottom[slot]));
             } else {
-                let handle = target(&blas(&g, poses[i].is_some()))?;
-                // SAFETY: the device returned a live BLAS resource.
-                let size = unsafe { handle.GetDesc().Width };
+                let handle =
+                    allocate(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
                 bottom.push(Bottom::new(handle, size));
             }
             geometry.push((i, g));
         }
         let count = data.count as u32;
-        let matching =
-            prior.filter(|s| s.count == count && s.ops.is_some() == data.partition.is_some());
         let metadata = data.metadata(|m| partition::address(&bottom[m].handle));
-        let (top, source, instances, ops, top_reused) = if let Some(groups) = &data.partition {
-            let [bytes, scratch] = partition::sizes(&dxr, groups)?;
-            max_scratch = max_scratch.max(scratch);
-            let old = matching.filter(|s| s.bytes()[0] >= bytes);
-            let top = match old {
-                Some(s) => s.top.clone(),
-                None => allocate(
-                    bytes,
-                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                )?,
-            };
-            // Reuse a matching GPU-written command array. Command lists finish
-            // the preceding read before the next transition to UAV.
-            let records = if let Some(previous) = matching
-                .and_then(|s| s.ops.as_ref())
-                .filter(|ops| ops.writes == data.writes())
-            {
-                previous.records.clone()
-            } else {
-                allocate(data.writes() as u64 * 104, D3D12_RESOURCE_STATE_COMMON)?
-            };
-            let ops = partition::Ops::new(groups, data, records, upload)?;
-            (top, None, None, Some(ops), old.is_some())
-        } else {
-            let instances = match matching.and_then(|s| s.instances.as_ref()) {
-                Some(input) => input.clone(),
-                None => buffer::create(
-                    device,
-                    data.count * 64,
-                    D3D12_HEAP_TYPE_DEFAULT,
-                    D3D12_RESOURCE_STATE_COMMON,
-                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                    None,
-                )?,
-            };
-            let spare = matching.and_then(|s| s.source.as_ref());
-            let top = match spare {
-                Some(old) => old.clone(),
-                None => target(&tlas(&instances, count))?,
-            };
-            (
-                top,
-                matching.map(|s| s.top.clone()),
-                Some(instances),
-                None,
-                spare.is_some(),
-            )
+        let previous = data.reusable_top();
+        let standard = data.standard_sizes(|| prebuild(&tlas(0, count)));
+        let ops = data
+            .partition
+            .as_ref()
+            .map(|g| partition::Ops::new(&dxr, g, data, previous.and_then(|s| s.ops.as_ref())))
+            .transpose()?;
+        let plan = data.top_plan(
+            standard,
+            ops.as_ref().map(|o| o.sizes),
+            max_scratch,
+            workspace::ALIGN,
+        );
+        let (work, scratch_reused) =
+            workspace::Workspace::new(device, &plan, previous.map(|s| &s.work))?;
+        let old = previous.filter(|s| s.bytes()[0] >= plan.top);
+        let top = match old {
+            Some(s) => s.top.clone(),
+            None => allocate(
+                plan.top,
+                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            )?,
         };
-        // A rotated TLAS has exactly the original descriptor count and flags.
-        // Its predecessor's scratch was sized for both build and update.
-        let warm = prior.filter(|s| {
-            // SAFETY: previous frame retains this resource.
-            unsafe { s.scratch.GetDesc().Width >= max_scratch }
-        });
-        let scratch = match warm {
-            Some(s) => s.scratch.clone(),
-            None => allocate(max_scratch, D3D12_RESOURCE_STATE_COMMON)?,
-        };
+        let top_reused = old.is_some();
         let report = Report::new(
             device,
             geometry
@@ -272,8 +223,9 @@ impl Dx12 {
             compact: RefCell::new(compact),
             top,
             top_reused,
+            standard,
             ops,
-            scratch_reused: warm.is_some(),
+            scratch_reused,
             refit: data.refit,
             metadata,
             bottom,
@@ -282,37 +234,38 @@ impl Dx12 {
                 .iter()
                 .map(|m| std::rc::Rc::clone(&m.geometry))
                 .collect(),
-            source,
-            instances,
+            work,
             geometry,
             count,
-            scratch,
         })
     }
 }
 impl Storage {
-    pub(in crate::native) fn descriptors(&self) -> Option<super::super::buffer::Allocation> {
-        self.instances
-            .as_ref()
-            .or_else(|| self.ops.as_ref().map(|o| &o.records))
-            .cloned()
-            .map(super::super::buffer::Allocation::Dx12)
+    pub(in crate::native) fn partition_header(
+        &self,
+        count: usize,
+        compact: bool,
+    ) -> Option<[u32; 8]> {
+        self.ops.as_ref().map(|_| {
+            super::super::ray::partition::command(
+                partition::address(&self.work.records) + 32,
+                count,
+                compact,
+            )
+        })
+    }
+    pub(in crate::native) fn descriptors(&self) -> super::super::buffer::Allocation {
+        super::super::buffer::Allocation::Dx12(self.work.records.clone())
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         // SAFETY: storage owns all queried resources.
         let size = |r: &ID3D12Resource| unsafe { r.GetDesc().Width };
-        [
-            size(&self.top) + self.source.as_ref().map_or(0, size),
-            self.instances
-                .as_ref()
-                .or_else(|| self.ops.as_ref().map(|o| &o.records))
-                .map_or(0, size),
-            size(&self.scratch),
-        ]
+        let [records, scratch] = self.work.sizes();
+        [size(&self.top), records, scratch]
     }
     pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) -> Result<()> {
         let dxr: ID3D12GraphicsCommandList4 = list.cast()?;
-        // Queue ordering protects the alternate TLAS and shared scratch even
+        // Queue ordering protects the in-place TLAS and shared scratch even
         // with several recorded frames in flight. Writes are only recorded
         // here, never published from the CPU before a successful submit.
         if self.top_reused {
@@ -322,7 +275,7 @@ impl Storage {
         // state is requested. Make the scratch UAV dependency explicit.
         buffer::transition(
             list,
-            &self.scratch,
+            &self.work.scratch,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         );
@@ -339,7 +292,7 @@ impl Storage {
                         Inputs: inputs,
                         SourceAccelerationStructureData: source
                             .map_or(0, |s| s.GetGPUVirtualAddress()),
-                        ScratchAccelerationStructureData: self.scratch.GetGPUVirtualAddress(),
+                        ScratchAccelerationStructureData: self.work.scratch.GetGPUVirtualAddress(),
                     },
                     None,
                 );
@@ -358,17 +311,17 @@ impl Storage {
                 dst,
                 posed.filter(|p| p.previous && self.refit).map(|_| dst),
             );
-            buffer::uav_barrier(list, &self.scratch);
+            buffer::uav_barrier(list, &self.work.scratch);
         }
         self.compact_commands(list, &dxr);
         if let Some(ops) = &self.ops {
             ops.record(&dxr, self)?;
             buffer::uav_barrier(list, &self.top);
-        } else if let Some(input) = &self.instances {
+        } else {
             build(
-                tlas(input, self.count),
+                tlas(partition::address(&self.work.records), self.count),
                 &self.top,
-                self.source.as_ref().filter(|_| self.refit),
+                self.refit.then_some(&self.top),
             );
         }
         Ok(())

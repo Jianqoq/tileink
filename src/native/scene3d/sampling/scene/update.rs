@@ -17,6 +17,7 @@ pub struct SceneStats {
     pub checked_instances: usize,
     pub mesh_builds: usize,
     pub mesh_refits: usize,
+    /// Upper bound for GPU-compacted writes, exact for host edits.
     pub instance_writes: usize,
     /// Exact for full builds and single writes. A bound for sparse batches,
     /// since reading partition IDs would serialize CPU and GPU every frame.
@@ -207,6 +208,7 @@ impl QueryView {
         let meshes = self.next_inputs();
         let mut build = Build {
             resident: false,
+            switchable: false,
             partition: None,
             reuse: Some(self.map.clone()),
             meshes,

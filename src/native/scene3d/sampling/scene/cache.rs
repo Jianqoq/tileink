@@ -64,6 +64,7 @@ impl Scene3D<'_> {
                 .iter()
                 .map(|(&id, i)| (id, i.geometry, i.model, 0)),
             Opacity::default(),
+            1,
             flags,
         )
     }
@@ -78,18 +79,12 @@ impl pbr::Scene<'_> {
         cache: &'s mut QueryCache,
         flags: impl Fn(u64) -> QueryFlags,
     ) -> Result<&'s QueryView> {
-        if self
-            .instances
-            .iter()
-            .any(|i| i.material >= self.materials.len())
-        {
-            return Err(invalid("missing query material"));
-        }
         cache.prepare(
             self.instances
                 .iter()
                 .map(|i| (i.motion_id, i.geometry, i.model, i.material)),
             Opacity::new(self, cache.blend_cutoff)?,
+            self.materials.len(),
             flags,
         )
     }
@@ -114,18 +109,19 @@ impl QueryCache {
         &mut self,
         entries: impl Iterator<Item = Entry<'a>> + Clone,
         opacity: Opacity,
+        material_count: usize,
         flags: impl Fn(u64) -> QueryFlags,
     ) -> Result<&QueryView> {
         self.policy.validate()?;
         self.cursor = None;
-        if self.view.as_ref().is_some_and(|v| v.motion.is_some()) {
-            self.view = None;
-        }
         if let Some(lod) = self.lod {
             lod.validate()?;
             let mut choices = Vec::new();
             let mut visited = rustc_hash::FxHashMap::default();
             for entry in entries {
+                if entry.3 >= material_count {
+                    return Err(invalid("missing query material"));
+                }
                 let policy = flags(entry.0);
                 if policy.mask == 0 {
                     continue;
@@ -141,6 +137,7 @@ impl QueryCache {
                     .map(|(e, m, p, f)| (*e, p.as_deref().unwrap_or(*m), *f)),
                 |_, f| f,
                 opacity,
+                material_count,
             )?;
             view.pages = choices.into_iter().filter_map(|(_, _, p, _)| p).collect();
             return Ok(view);
@@ -149,6 +146,7 @@ impl QueryCache {
             entries.map(|e| (e, e.1.original, QueryFlags::default())),
             |id, _| flags(id),
             opacity,
+            material_count,
         )?;
         view.pages.clear();
         Ok(view)
@@ -158,6 +156,7 @@ impl QueryCache {
         entries: impl Iterator<Item = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags)> + Clone,
         flags: impl Fn(u64, QueryFlags) -> QueryFlags,
         opacity: Opacity,
+        material_count: usize,
     ) -> Result<&mut QueryView> {
         let d = &self.device;
         if !d.supports_ray_queries() {
@@ -167,11 +166,15 @@ impl QueryCache {
         // policy once even when we must rebuild the GPU instance table.
         self.policies.clear();
         self.edits.clear();
-        let old = self.view.as_mut();
+        // A rejected CPU edit must leave the last GPU snapshot usable.
+        let old = self.view.as_mut().filter(|v| v.motion.is_none());
         let mut stable = old.as_deref().is_some_and(|v| v.opacity == opacity);
         let mut active = 0;
         let mut batch = super::membership::Batch::default();
         for ((id, chain, model, material), mesh, policy) in entries.clone() {
+            if material >= material_count {
+                return Err(invalid("missing query material"));
+            }
             let policy = flags(id, policy);
             self.policies.push(policy);
             if policy.mask == 0 {
@@ -267,7 +270,7 @@ impl QueryCache {
             });
             self.view = Some(super::compile::compile(
                 d,
-                old.filter(|v| v.map.built.get()),
+                old.filter(|v| v.motion.is_none() && v.map.built.get()),
                 selected,
                 active,
                 self.policy,

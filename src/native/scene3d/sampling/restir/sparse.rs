@@ -49,7 +49,6 @@ impl<'a> From<&'a QueryView> for Source<'a> {
 
 pub struct GpuSparse {
     descriptors: super::super::scene::Layout,
-    motion: super::super::scene::motion::History,
     snapshot: Option<std::rc::Weak<()>>,
     device: SamplingDevice,
     size: [u32; 2],
@@ -129,7 +128,6 @@ impl GpuSparse {
         let mut result = Self {
             descriptors,
             snapshot: None,
-            motion: super::super::scene::motion::History::default(),
             device: d.clone(),
             size,
             settings: s,
@@ -203,16 +201,15 @@ impl GpuSparse {
     pub(in crate::native::scene3d::sampling) fn run_camera(
         &mut self,
         f: Inputs<'_, &QueryView>,
-        pipeline: &ShaderPipeline,
-        camera: &[u8],
+        frame: super::super::scene::visibility::Recorded,
     ) -> Result<NativeSubmission> {
-        self.dispatch(f, Some((pipeline, camera)))
+        self.dispatch(f, Some(frame))
     }
 
     fn dispatch<'a>(
         &mut self,
         f: Inputs<'a, impl Into<Source<'a>>>,
-        primary: Option<(&ShaderPipeline, &[u8])>,
+        primary: Option<super::super::scene::visibility::Recorded>,
     ) -> Result<NativeSubmission> {
         let [w, h] = self.size;
         let (tiles, scene) = match f.proposals.into() {
@@ -259,43 +256,18 @@ impl GpuSparse {
             frame: f.number,
             generation: f.generation,
         };
-        let mut b = NativeShaderBatch::new(&self.device.context);
-        let resources = scene.map(|s| s.bind(&mut b)).transpose()?;
-        let resources = resources.as_ref().map_or(&[][..], |r| r.as_slice());
-        // Record primary rays in the same batch. This shares the acceleration
-        // binding, orders dependent accesses and publishes a frame atomically.
-        let receivers = if let Some((pipeline, camera)) = primary {
-            let dst = b.overwrite_texture(f.receivers)?;
-            let mut data = camera.to_vec();
-            let revision = if adjacent {
-                scene.map_or(0, |q| q.revision)
-            } else {
-                0
-            };
-            data.extend_from_slice(bytemuck::bytes_of(&[revision, 255, 0, 0]));
-            let mut args = vec![
-                b.buffer(bytemuck::bytes_of(&super::super::resident::params(self.size)).to_vec())?,
-                b.buffer(data)?,
-            ];
-            args.extend_from_slice(resources);
-            args.push(dst);
-            b.record(pipeline, &args)?;
-            if let Some(s) = scene {
-                self.motion.record(
-                    &mut b,
-                    &self.device,
-                    s,
-                    self.size,
-                    &[args[0], args[1], resources[1], resources[2], dst],
-                    self.last
-                        .as_ref()
-                        .is_some_and(|(stamp, _)| current.follows(*stamp)),
-                )?;
-            }
-            dst
+        let (mut b, resources, receivers) = if let Some(frame) = primary {
+            (frame.batch, frame.resources, frame.hits)
         } else {
-            b.import_texture(f.receivers)?
+            let mut b = NativeShaderBatch::new(&self.device.context);
+            let resources = scene
+                .map(|s| s.bind(&mut b))
+                .transpose()?
+                .unwrap_or_default();
+            let receivers = b.import_texture(f.receivers)?;
+            (b, resources, receivers)
         };
+        let resources = resources.as_slice();
         let s = self.settings;
         let params = |round| {
             uniform(
@@ -391,12 +363,11 @@ impl GpuSparse {
         if let (Some(k), Some(output)) = (&self.score, dup) {
             b.record(k, &[cfg, src, output])?;
         }
-        let job = b.submit()?;
-        if primary.is_some()
-            && let Some(s) = scene
-        {
-            self.motion.publish(s);
-        }
+        let job = if let Some(v) = scene {
+            v.submit(b)?
+        } else {
+            b.submit()?
+        };
         self.snapshot = snapshot;
         self.selected = selected;
         self.last = Some((current, f.receivers.clone()));

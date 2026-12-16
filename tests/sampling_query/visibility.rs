@@ -163,6 +163,15 @@ fn material_maps_distinguish_linear_data_from_srgb_and_obey_slot_changes() -> Re
             assert!((out[1][0] - 0.4).abs() < 0.0001);
             assert!((out[1][1] - 32. / 255.).abs() < 0.0001);
             assert_eq!(out[8][2], 0.25);
+            for request in [1., 0., 1.] {
+                let mask = d.upload([1, 1], &[[request, 0., 0., 0.]])?;
+                pass.request_materials(&atlas, &materials, MaterialOutput::Core, Some(&mask))?;
+                pass.run(view, PrimaryCamera::default())?.wait()?;
+                let core = d.read_f32(pass.materials().unwrap())?;
+                for (k, full) in [0, 1, 12, 14].into_iter().enumerate() {
+                    assert_eq!(core[k], if request > 0. { out[full] } else { [0.; 4] });
+                }
+            }
         }
     }
     Ok(())
@@ -199,6 +208,7 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
     let mut source = Scene3D::new(&ctx);
     for dense in [false, true] {
         let mut cache = QueryCache::new(&d);
+        cache.policy.tlas.mode = TlasMode::Auto;
         let mut v = GpuVisibility::new(&d, [8, 2])?;
         v.enable_motion();
         for (i, (x, morph, joint, generation, expected)) in [
@@ -242,6 +252,13 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
                 },
             )?
             .wait()?;
+            if dense && i > 0 {
+                assert_eq!(
+                    view.motion_stats().unwrap().changed,
+                    1,
+                    "pose-only changes must count once at step {i}"
+                );
+            }
             let out = d.read_f32(v.hits())?;
             assert!(
                 (out[35][0] - expected).abs() < 1e-4,
@@ -313,6 +330,243 @@ fn odd_grid_projection_matches_float_reciprocal_pixel_centers() -> Result<()> {
         let expected = (x as f32 + 0.5) * (2. / 811.) - 1.;
         assert!((h[0] - expected).abs() <= f32::EPSILON);
         assert_eq!(h[3], 1.);
+    }
+    Ok(())
+}
+
+#[test]
+fn audit_perspective_uv_is_invariant_to_projection_scale() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut vertices = vertices();
+    for v in &mut vertices {
+        v.uv = [v.position[0] / 8. + 0.5, v.position[1] / 8. + 0.5];
+    }
+    let mesh = Mesh::new(&ctx, &vertices, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[2.])?;
+    let mut cache = QueryCache::new(&d);
+    let v = scene.tracked_queries(&mut cache)?;
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    pass.enable_surfaces()?;
+    for scale in [1., 2.] {
+        let projection = glam::camera::lh::proj::directx::perspective_infinite_reverse(
+            std::f32::consts::FRAC_PI_2,
+            1.,
+            0.1,
+        );
+        pass.run(
+            v,
+            PrimaryCamera {
+                view_projection: projection * scale,
+                reverse_z: true,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+        let s = d.read_f32(pass.surfaces().unwrap())?;
+        assert!(
+            (s[5][0] - 0.5).abs() < 1e-5 && (s[7][1] + 0.5).abs() < 1e-5,
+            "{:?}",
+            &s[5..]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn audit_bad_cpu_update_keeps_gpu_scene() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    let rows = d.upload(
+        [1, 3],
+        &[[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.75]],
+    )?;
+    pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+        .wait()?;
+    pass.run(cache.gpu_transforms(&rows)?, PrimaryCamera::default())?
+        .wait()?;
+    assert!(
+        Scene3D::new(&ctx)
+            .queries(&mut cache, |_| QueryFlags::default())
+            .is_err()
+    );
+    pass.run(cache.gpu_transforms(&rows)?, PrimaryCamera::default())?
+        .wait()?;
+    assert_eq!(d.read_f32(pass.hits())?[0][3], 0.75);
+    Ok(())
+}
+
+#[test]
+fn audit_previous_receivers_survive_a_camera_change() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let v = scene.tracked_queries(&mut cache)?;
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    pass.run(v, PrimaryCamera::default())?.wait()?;
+    let previous = pass.hits().clone();
+    pass.run(
+        v,
+        PrimaryCamera {
+            view_projection: Mat4::from_translation(Vec3::X * 10.),
+            ..Default::default()
+        },
+    )?
+    .wait()?;
+    assert_eq!(d.read_f32(pass.hits())?[3][3], 0.);
+    assert_eq!(d.read_f32(&previous)?[3][3], 1.);
+    Ok(())
+}
+
+#[test]
+fn sparse_rigid_edits_are_atomic_and_reconcile_with_journal() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5, 0.7])?;
+    let mut cache = QueryCache::new(&d);
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+        .wait()?;
+    let t = Mat4::from_translation(Vec3::Z * 0.25);
+    assert!(cache.edit_transforms([(1, t), (1, t)]).is_err());
+    assert!(cache.edit_transforms([(0, t), (2, t)]).is_err());
+    assert!(cache.edit_transforms([(1, Mat4::ZERO)]).is_err());
+    pass.run(cache.edit_transforms([])?, PrimaryCamera::default())?
+        .wait()?;
+    assert_eq!(d.read_f32(pass.hits())?[0][3], 0.5);
+    pass.run(cache.edit_transforms([(1, t)])?, PrimaryCamera::default())?
+        .wait()?;
+    assert_eq!(d.read_f32(pass.hits())?[0][3], 0.25);
+    pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+        .wait()?;
+    assert_eq!(d.read_f32(pass.hits())?[0][3], 0.5);
+    Ok(())
+}
+
+#[test]
+fn packed_attributes_preserve_normals_uv_and_materials() -> Result<()> {
+    use tileink::scene3d::pbr;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut verts = vertices();
+    for x in &mut verts {
+        x.normal = [0.3, -0.5, 0.8];
+        x.uv = [x.position[0] * 0.1 + 0.37, x.position[1] * 0.1 + 0.61];
+    }
+    let mesh = Mesh::new(&ctx, &verts, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let view = scene.tracked_queries(&mut cache)?;
+    let mut pass = GpuVisibility::new(&d, [3, 3])?;
+    let (atlas, t) = pbr::Atlas::upload(&ctx, [])?;
+    t.wait()?;
+    pass.set_materials(&atlas, &[pbr::Material::default()])?;
+    for diagnostic in [
+        DebugView::Uv,
+        DebugView::Footprint,
+        DebugView::ShadingNormal,
+        DebugView::Tangent,
+    ] {
+        pass.inspect(Some(diagnostic))?;
+        let mut read = |packed| -> Result<Vec<[f32; 4]>> {
+            pass.set_packed_surfaces(packed)?;
+            pass.run(view, PrimaryCamera::default())?.wait()?;
+            let mut r = d.read_f32(pass.debug_texture().unwrap())?;
+            r.extend(d.read_f32(pass.materials().unwrap())?);
+            Ok(r)
+        };
+        let full = read(false)?;
+        let compact = read(true)?;
+        for (a, b) in full.iter().flatten().zip(compact.iter().flatten()) {
+            assert!((a - b).abs() < 0.0005, "{a} vs {b}");
+        }
+    }
+    pass.run(
+        view,
+        PrimaryCamera {
+            mask: 0,
+            ..Default::default()
+        },
+    )?
+    .wait()?;
+    let out = d.read_f32(pass.surfaces().unwrap())?;
+    assert_eq!(out, vec![[0.; 4]; 36]);
+    Ok(())
+}
+
+// Barycentric roundoff must not turn white into the preceding half-float
+// or reduce full opacity on constant vertex colors.
+#[test]
+fn constant_vertex_color_survives_surface_packing() -> Result<()> {
+    use tileink::scene3d::pbr;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let verts = [[-0.94, -0.87], [0.87, -0.9], [0.11, 0.93]].map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0., 0.],
+    });
+    let mesh = Mesh::with_attributes(&ctx, &verts, &[0, 1, 2], &[pbr::Attributes::default(); 3])?;
+    let chain = LodChain::new(&mesh);
+    let mut cache = QueryCache::new(&d);
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let materials = [pbr::Material::default()];
+    let scene = pbr::Scene {
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::Z * 0.5),
+            material: 0,
+            motion_id: 1,
+        }],
+        materials: &materials,
+        atlas: &atlas,
+        msaa: tileink::scene3d::Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let (w, h) = (97, 67);
+    let mut pass = GpuVisibility::new(&d, [w, h])?;
+    pass.request_materials(&atlas, &materials, MaterialOutput::Core, None)?;
+    for packed in [true, false] {
+        pass.set_packed_surfaces(packed)?;
+        pass.run(view, PrimaryCamera::default())?.wait()?;
+        let out = d.read_f32(pass.materials().unwrap())?;
+        let mut tested = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * 2 * w + x) as usize;
+                if out[i + ((2 * h + 1) * w) as usize][3] > 0. {
+                    assert_eq!(out[i], [1.; 4], "pixel {x},{y}, packed={packed}");
+                    tested += 1;
+                }
+            }
+        }
+        assert!(tested > 1000);
     }
     Ok(())
 }

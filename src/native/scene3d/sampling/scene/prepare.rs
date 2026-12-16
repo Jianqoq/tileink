@@ -14,13 +14,10 @@ impl QueryView {
         if records.is_empty() && stream.is_none() {
             return Ok(None);
         }
-        if let Some(m) = stream {
-            m.apply(self, b, objects)?;
-        }
         let partitioned = self.map.partition.is_some();
         let n = stream.map_or(records.len(), |_| self.capacity()) as u32;
         let bytes = if partitioned {
-            n as usize * 104
+            32 + n as usize * 104
         } else {
             self.capacity() * 64
         };
@@ -29,18 +26,19 @@ impl QueryView {
         let dest = Buffer {
             adapter: self.map.adapter.clone(),
             state: Rc::new(State {
-                allocation: self
-                    .map
-                    .native
-                    .descriptors()
-                    .ok_or_else(|| invalid("missing scene build input"))?,
+                allocation: self.map.native.descriptors(),
                 size: u32::try_from(bytes).map_err(|_| invalid("scene build input too large"))?,
                 initialized: Cell::new(true),
             }),
         };
+        // Counter and WRITE_INSTANCE arguments share the native allocation.
+        // Reset before dispatch. An unchanged frame leaves the op count at zero.
+        let compact = partitioned && stream.is_some() && !self.map.regroup;
+        let header = self.map.native.partition_header(n as usize, compact);
+        let init = header.as_ref().map(|v| (0, bytemuck::bytes_of(v)));
         let dst = Res(b
             .batch
-            .import_buffer(&dest, &[])
+            .import_buffer(&dest, init.as_slice())
             .map_err(NativeError::Recording)?);
         let mut bytes = Vec::with_capacity(16 + 16 * records.len());
         bytes.extend_from_slice(bytemuck::bytes_of(&[n, u32::from(partitioned), 0, 0]));
@@ -58,6 +56,19 @@ impl QueryView {
         } else {
             b.buffer(bytes)?
         };
+        if let Some(m) = stream {
+            // A retained partition map can be used immediately. A fresh map
+            // must be assigned *after* the updated transforms are visible.
+            let assignment = if compact {
+                self.group(b, objects)?
+            } else {
+                packet
+            };
+            m.apply(self, b, [objects, packet, assignment, dst])?;
+            if !self.map.regroup {
+                return Ok(Some(dst));
+            }
+        }
         let groups = n.div_ceil(64);
         let mut kinds = vec![R::Buffer; 3];
         let mut slots = vec![
@@ -74,9 +85,9 @@ impl QueryView {
             slots.push((3, "assignment", B::ReadBuffer));
             args.push(indices);
         }
-        source.push_str(include_str!(
+        source.push_str(&with_writer(include_str!(
             "../../../../shaders/sampling/scene/prepare.hlsl"
-        ));
+        )));
         let pipeline = program(
             ShaderSources {
                 hlsl: Some(source),
@@ -91,4 +102,11 @@ impl QueryView {
         b.record(&pipeline, &args)?;
         Ok(Some(dst))
     }
+}
+
+pub(super) fn with_writer(src: &str) -> String {
+    src.replace(
+        "// TI_INSTANCE_WRITER",
+        include_str!("../../../../shaders/sampling/scene/record.hlsli"),
+    )
 }

@@ -119,7 +119,9 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 
 绘制和查询共享索引网格。先提交骨骼或形态变形，再准备查询视图。用 `view.instance_id(hit)` 还原场景 ID，槽位可能变化。遮罩为零会排除实例。`Scene3D::tracked_queries` 可按改动日志更新默认策略下的刚体。带回调的接口会逐一检查实例。`RayLod` 可限制距离、误差和页预算，磁盘缺页时在后台读入，期间继续用完整粗层。需要精确拓扑时先轮询 `mesh.prefetch_exact()?`，直接请求未预取的原网格可能等待磁盘。
 
-每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构。默认 `TlasMode::Auto` 在设备支持、有效实例至少 524,288 个且分区数未超限时使用 PTLAS。可调整 `auto_min_instances` 和 `group_size`（默认 256）。`Standard` 固定普通 TLAS。`Partitioned` 要求 DX12 的 NVAPI 或 Vulkan 的 NV 分区扩展，不支持时返回错误。用 `device.supports_partitioned_queries()` 检查能力，`view.tlas_mode()` 查看实际选择，`view.stats().partitions_touched` 查看更新范围，`view.acceleration_bytes().total()` 查看保留的加速结构及工作缓冲字节数。
+每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构。默认 `TlasMode::Auto` 在设备支持、有效实例至少 524,288 个且分区数未超限时使用 PTLAS。可调整 `auto_min_instances` 和 `group_size`（默认 256）。`Standard` 固定普通 TLAS。`Partitioned` 要求 DX12 的 NVAPI 或 Vulkan 的 NV 分区扩展，不支持时返回错误。用 `device.supports_partitioned_queries()` 检查能力，`view.tlas_mode()` 查看实际选择，`view.stats().partitions_touched_upper_bound` 查看更新范围，`view.acceleration_bytes().total()` 查看保留的加速结构及工作缓冲字节数。
+
+自动模式为两种布局共用一份顶层存储。临时缓冲紧接实例输入，切换时按新布局重新划分空间。容量相同且空间足够时，`top_reused` 和 `scratch_reused` 可在 `Update::Rebuild` 时同时为真。这样会多保留一部分显存。持续全量移动可选择 `Standard`，大场景仅少数实例移动可选择 `Partitioned`，更新比例变化较大可保留 `Auto`。手动模式不会自动切换。
 
 两种结构共享 BLAS。增删一批刚体时可以复用空槽，只上传受影响的实例。PTLAS 在完整构建时按 Morton 码分组，在容量内增量更新。大量实例同时移动时建议实测两种模式。
 
@@ -133,7 +135,11 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 - `set_materials(atlas, materials)?` 同时开启表面重建并生成 4×4 参数图集。材质变化后重新设置。这里不计算光照或降噪。
 - `inspect(Some(DebugView::Barycentrics))?` 启用单独诊断图，`inspect(None)?` 关闭。以上阶段共享一次主查询。
 
-完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，密集流仍会提交全部构建记录。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
+完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，PTLAS 更新只提交变换或姿势改变的记录。普通 TLAS 在容量匹配时复用顶层存储，队列屏障保证之前的查询先完成读取。超出容量或切换布局需要重建。自动模式在收取完成结果后使用 GPU 统计，连续四次稀疏或稠密更新才切换布局。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
+
+配置阶段可以用 `set_packed_surfaces(true)?` 选择四平面压缩属性，或用 `request_materials` 选择四平面 `MaterialOutput::Core` 和按像素需求掩码。对大范围 UV 或精度敏感数据保留全精度。把可见性对象传给 `GpuSceneSampler::with_visibility` 后，每帧只调用采样器，`visibility()` 返回共用结果。可选 `detail_budget(Some(min))?` 使用粗糙度和法线偏差分配采样次数，不能同时指定外部预算。
+
+固定拓扑可用 `edit_transforms` 按槽提交稀疏变换。大量稀疏射线可测试 `run_queued`，GPU 按距离将活动射线分成两组，以一次间接分派处理两组。先对照直接查询测量队列开销。
 
 每帧一次提交覆盖主射线、接收点、候选、重放、遮挡和时空复用。可将分配纹理传给 `allocation`。结果第二个平面存放可见率估计和历史年龄，`read()` 仅供调试。改变相机机位时可复用历史，切镜时递增 `generation`。
 

@@ -32,7 +32,7 @@ impl Default for TlasPolicy {
     }
 }
 impl TlasPolicy {
-    fn select(self, active: usize, capacity: usize, limit: u32) -> Result<bool> {
+    pub(super) fn select(self, active: usize, capacity: usize, limit: u32) -> Result<bool> {
         let supported = limit != 0 && (capacity as u32).div_ceil(self.group_size) <= limit;
         match self.mode {
             TlasMode::Standard => Ok(false),
@@ -51,7 +51,7 @@ impl SamplingDevice {
     }
 }
 /// Size of retained native AS resources, excluding allocator rounding, host
-/// staging and shared vertex/index/pose buffers. Both TLAS slots are counted.
+/// staging and shared vertex/index/pose buffers. Includes spare capacity shared across automatic layout changes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AccelerationBytes {
     pub top: u64,
@@ -112,6 +112,7 @@ pub(super) fn plan(
 ) -> Result<()> {
     let partitioned =
         policy.select(keys.len(), build.count, d.context.adapter.partition_limit())?;
+    build.switchable = partitioned && policy.mode == TlasMode::Auto;
     let matching = old.is_some_and(|v| {
         v.capacity() == build.count
             && (v.map.partition.is_some() == partitioned)

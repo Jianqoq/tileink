@@ -179,7 +179,7 @@ fn material_only_edits_keep_history_and_policy_changes_invalidate_it() -> Result
 }
 
 #[test]
-fn sparse_moves_rotate_targets_and_do_not_resend_static_instances() -> Result<()> {
+fn sparse_moves_update_one_tlas_and_preserve_inflight_hits() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -189,7 +189,10 @@ fn sparse_moves_rotate_targets_and_do_not_resend_static_instances() -> Result<()
     let mut source = layers(&ctx, &chain, &image, &[7.; 64])?;
     let mut cache = QueryCache::new(&d);
     let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
-    let mut q = GpuQueries::new(&d, [1, 1])?;
+    let mut pending = Vec::new();
+    let mut first_top = None;
+    cache.policy.tlas.mode = TlasMode::Standard;
+    cache.policy.max_refits = 3;
     for i in 0..10 {
         source.set(7, layer(&chain, &image, 1. + i as f32 * 0.25))?;
         let v = source.queries(&mut cache, flag)?;
@@ -198,12 +201,23 @@ fn sparse_moves_rotate_targets_and_do_not_resend_static_instances() -> Result<()
         assert_eq!(stats.mesh_builds, usize::from(i == 0));
         if i > 0 {
             assert!(stats.scratch_reused);
-            assert_eq!(stats.top_reused, i >= 2);
+            assert!(stats.top_reused);
             assert!(stats.upload_bytes < 256);
         }
-        let _job = q.run(v, &rays, 255)?;
+        let bytes = v.acceleration_bytes().top;
+        assert_eq!(*first_top.get_or_insert(bytes), bytes);
+        let mut q = GpuQueries::new(&d, [1, 1])?;
+        let job = q.run(v, &rays, 255)?;
+        pending.push((job, q));
     }
-    assert_eq!(d.read_f32(q.texture())?[0], [8., 1., 3.25, 1.]);
+    // Read in reverse order to catch overwrites before the previous query.
+    for (i, (job, q)) in pending.into_iter().enumerate().rev() {
+        job.wait()?;
+        assert_eq!(
+            d.read_f32(q.texture())?[0],
+            [8., 1., 1. + i as f32 * 0.25, 1.]
+        );
+    }
     let view = source.queries(&mut cache, flag)?;
     assert_eq!(view.stats().upload_bytes, 0);
     assert_eq!(view.stats().update, Update::Unchanged);

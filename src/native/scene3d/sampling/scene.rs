@@ -21,6 +21,8 @@ impl Layout {
     }
 }
 mod animate;
+pub(in crate::native) mod schedule;
+pub use schedule::MotionStats;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod group;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -38,13 +40,16 @@ mod update;
 pub use update::{BuildPolicy, SceneStats, Update};
 mod diagnostic;
 mod material;
-pub(super) mod motion;
+pub use material::MaterialOutput;
+mod detail;
+mod motion;
 mod surface;
 pub use diagnostic::DebugView;
-mod visibility;
+pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 mod queries;
 mod view;
+mod wave;
 pub use cache::{QueryCache, QueryFlags};
 pub use queries::GpuQueries;
 pub use view::{CameraFrame, GpuSceneSampler};
@@ -175,6 +180,15 @@ impl SamplingDevice {
 struct QueryKernel(Option<(Layout, ShaderPipeline)>);
 impl QueryKernel {
     fn get(&mut self, scene: &QueryView, size: [u32; 2], primary: bool) -> Result<&ShaderPipeline> {
+        self.compile(scene, size, primary, false)
+    }
+    fn compile(
+        &mut self,
+        scene: &QueryView,
+        size: [u32; 2],
+        primary: bool,
+        queued: bool,
+    ) -> Result<&ShaderPipeline> {
         if self
             .0
             .as_ref()
@@ -196,6 +210,17 @@ impl QueryKernel {
             };
             let header = super::resident::prelude(&format!("{QUERY}\n{extra}"));
             let mut inputs = vec![input];
+            let queued_body;
+            let body = if queued {
+                inputs.push("worklist");
+                queued_body = format!(
+                    "{}\n{body}",
+                    include_str!("../../../shaders/sampling/scene/dequeue.hlsli")
+                );
+                &queued_body
+            } else {
+                body
+            };
             inputs.extend(INPUTS);
             if n.masks > 0 {
                 inputs.push("opacity_maps");

@@ -127,6 +127,7 @@ impl QueryCache {
         }
         let mut build = Build {
             resident: false,
+            switchable: false,
             partition: None,
             reuse: Some(view.map.clone()),
             meshes,

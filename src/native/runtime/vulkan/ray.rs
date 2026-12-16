@@ -3,13 +3,13 @@
 use super::{
     Result, Vulkan,
     compute_memory::{Arena, align},
-    upload::Upload,
 };
 use crate::native::runtime::ray::{Bottom, Build};
 use std::cell::RefCell;
 mod compact;
 pub(super) mod partition;
 mod pose;
+mod workspace;
 use ash::{khr, vk};
 use compact::Report;
 use pose::Pose;
@@ -55,7 +55,7 @@ type Api = khr::acceleration_structure::Device;
 pub(in crate::native) struct Level {
     api: Api,
     handle: vk::AccelerationStructureKHR,
-    arena: Arena,
+    arena: Rc<Arena>,
     kind: Kind,
     dynamic: bool,
     geometry: Geometry,
@@ -70,30 +70,37 @@ impl Drop for Level {
         }
     }
 }
+enum Top {
+    Standard(Rc<Level>),
+    Partitioned(partition::Ops),
+}
 pub(crate) struct Storage {
     pub(super) poses: Vec<Option<Pose>>,
-    top: Option<Rc<Level>>,
-    pub(super) ops: Option<partition::Ops>,
+    top: Top,
     pub(in crate::native) bottom: Vec<Rc<Bottom>>,
     report: RefCell<Option<Report>>,
     compact: RefCell<Vec<(usize, Rc<Bottom>)>>,
     pub(super) meshes: Vec<Rc<super::graphics::Geometry>>,
     build_meshes: Vec<usize>,
-    source: Option<Rc<Level>>,
-    instances: Option<Rc<Arena>>,
+    work: workspace::Workspace,
     pub(in crate::native) metadata: Vec<[u32; 4]>,
     refit: bool,
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
-    workspace: Rc<Arena>,
-    scratch: u64,
+    pub(in crate::native::runtime) standard: [u64; 2],
 }
 fn info(
     kind: Kind,
     dynamic: bool,
     g: &Geometry,
 ) -> vk::AccelerationStructureBuildGeometryInfoKHR<'_> {
-    let mut flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE;
+    // Dynamic top levels are built or refitted every frame. Keep the
+    // smaller fast-build layout for them, retaining fast-trace for meshes.
+    let mut flags = if kind == Kind::TOP_LEVEL {
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
+    } else {
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
+    };
     if kind == Kind::TOP_LEVEL || dynamic {
         flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
     } else {
@@ -141,43 +148,40 @@ impl Vulkan {
             return Err("native ray instance count exceeds device limit".into());
         }
         let mut max_scratch = 0;
-        let mut level =
-            |kind, geometry, count, compact: Option<u64>, dynamic: bool| -> Result<Level> {
-                let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-                // SAFETY: each level has exactly one geometry with one primitive count.
-                unsafe {
-                    api.get_acceleration_structure_build_sizes(
-                        vk::AccelerationStructureBuildTypeKHR::DEVICE,
-                        &info(kind, dynamic, &geometry),
-                        &[count],
-                        &mut sizes,
-                    );
-                }
-                max_scratch = max_scratch
-                    .max(sizes.build_scratch_size)
-                    .max(sizes.update_scratch_size);
-                let bytes = compact.unwrap_or(sizes.acceleration_structure_size);
-                let arena = allocate(
-                    bytes,
-                    U::ACCELERATION_STRUCTURE_STORAGE_KHR,
-                    M::DEVICE_LOCAL,
-                )?;
-                let create = vk::AccelerationStructureCreateInfoKHR::default()
-                    .ty(kind)
-                    .buffer(arena.buffers[0])
-                    .size(bytes);
-                // SAFETY: level owns the entire storage buffer, with offset zero.
-                let handle = unsafe { api.create_acceleration_structure(&create, None)? };
-                Ok(Level {
-                    api: api.clone(),
-                    handle,
-                    arena,
-                    kind,
-                    dynamic,
-                    geometry,
-                    count,
-                })
-            };
+        let prebuild = |kind, geometry: &Geometry, count, dynamic| {
+            let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+            // SAFETY: each level has exactly one geometry with one primitive count.
+            unsafe {
+                api.get_acceleration_structure_build_sizes(
+                    vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                    &info(kind, dynamic, geometry),
+                    &[count],
+                    &mut sizes,
+                );
+            }
+            [
+                sizes.acceleration_structure_size,
+                sizes.build_scratch_size.max(sizes.update_scratch_size),
+            ]
+        };
+        let level = |kind, geometry, count, arena: Rc<Arena>, dynamic| -> Result<Level> {
+            let bytes = arena.capacities[0];
+            let create = vk::AccelerationStructureCreateInfoKHR::default()
+                .ty(kind)
+                .buffer(arena.buffers[0])
+                .size(bytes);
+            // SAFETY: level owns the entire storage buffer, with offset zero.
+            let handle = unsafe { api.create_acceleration_structure(&create, None)? };
+            Ok(Level {
+                api: api.clone(),
+                handle,
+                arena,
+                kind,
+                dynamic,
+                geometry,
+                count,
+            })
+        };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
         let mut compact = Vec::new();
         let mut poses = Vec::new();
@@ -212,15 +216,20 @@ impl Vulkan {
             poses.push(pose);
             if let Some((old, slot)) = previous {
                 if m.refresh {
+                    let l = &old.bottom[slot].handle;
+                    let [_, work] = prebuild(l.kind, &l.geometry, l.count, l.dynamic);
+                    max_scratch = max_scratch.max(work);
                     build_meshes.push(i);
                 }
                 if let Some(n) = m.compact {
                     let src = &old.bottom[slot];
+                    let arena =
+                        allocate(n, U::ACCELERATION_STRUCTURE_STORAGE_KHR, M::DEVICE_LOCAL)?;
                     let dst = level(
                         Kind::BOTTOM_LEVEL,
                         src.handle.geometry,
                         src.handle.count,
-                        Some(n),
+                        Rc::new(arena),
                         false,
                     )?;
                     bottom.push(Bottom::new(dst, n));
@@ -260,14 +269,15 @@ impl Vulkan {
                         | vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION,
                 )
                 .geometry(vk::AccelerationStructureGeometryDataKHR { triangles });
-            let dst = level(
-                Kind::BOTTOM_LEVEL,
-                geometry,
-                count,
-                None,
-                poses[i].is_some(),
+            let dynamic = poses[i].is_some();
+            let [bytes, work] = prebuild(Kind::BOTTOM_LEVEL, &geometry, count, dynamic);
+            max_scratch = max_scratch.max(work);
+            let arena = allocate(
+                bytes,
+                U::ACCELERATION_STRUCTURE_STORAGE_KHR,
+                M::DEVICE_LOCAL,
             )?;
-            let bytes = dst.arena.capacities[0];
+            let dst = level(Kind::BOTTOM_LEVEL, geometry, count, Rc::new(arena), dynamic)?;
             bottom.push(Bottom::new(dst, bytes));
         }
         let blas_address = |mesh: usize| {
@@ -282,62 +292,60 @@ impl Vulkan {
             .map(|(i, _)| blas_address(i))
             .collect::<Vec<_>>();
         let metadata = data.metadata(|i| addresses[i]);
-        let (top, source, instances, ops, top_reused) = if let Some(groups) = &data.partition {
-            let (ops, bytes) = partition::Ops::create(self, data, groups, address)?;
-            max_scratch = max_scratch.max(bytes);
-            (None, None, None, Some(ops), groups.updating(data))
-        } else {
-            let matching = prior.filter(|s| {
-                s.top
-                    .as_ref()
-                    .is_some_and(|t| t.count as usize == data.count)
-            });
-            let instances = match matching.and_then(|s| s.instances.as_ref()) {
-                Some(old) => Rc::clone(old),
-                None => Rc::new(allocate(
-                    data.count as u64 * 64,
-                    U::STORAGE_BUFFER | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
-                    M::DEVICE_LOCAL,
-                )?),
-            };
-            let input = vk::AccelerationStructureGeometryInstancesDataKHR::default().data(
-                vk::DeviceOrHostAddressConstKHR {
-                    device_address: address(&instances),
-                },
-            );
-            let geometry = Geometry::default()
-                .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-                .geometry(vk::AccelerationStructureGeometryDataKHR { instances: input });
-            let spare = matching.and_then(|s| s.source.as_ref());
-            let top = match spare {
-                Some(old) => Rc::clone(old),
-                None => Rc::new(level(
-                    Kind::TOP_LEVEL,
-                    geometry,
-                    data.count as u32,
-                    None,
-                    false,
-                )?),
-            };
-            (
-                Some(top),
-                matching.and_then(|s| s.top.clone()),
-                Some(instances),
-                None,
-                spare.is_some(),
-            )
-        };
+        let previous = data.reusable_top();
         let alignment = u64::from(properties.min_acceleration_structure_scratch_offset_alignment);
-        let warm = prior.filter(|s| s.workspace.capacities[0] >= max_scratch + alignment);
-        let workspace = match warm {
-            Some(s) => Rc::clone(&s.workspace),
+        let count = data.count as u32;
+        let standard = data.standard_sizes(|| {
+            let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default();
+            let g = Geometry::default()
+                .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+                .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
+            prebuild(Kind::TOP_LEVEL, &g, count, false)
+        });
+        let partitioned = data
+            .partition
+            .as_ref()
+            .map(|g| partition::Plan::new(self, g, previous.and_then(Storage::ops)))
+            .transpose()?;
+        let plan = data.top_plan(
+            standard,
+            partitioned.as_ref().map(|p| [p.bytes, p.scratch]),
+            max_scratch,
+            alignment,
+        );
+        let (work, scratch_reused) =
+            workspace::Workspace::new(self, &plan, previous.map(|s| &s.work), alignment, address)?;
+        let input_address = address(&work.records);
+        let input = vk::AccelerationStructureGeometryInstancesDataKHR::default().data(
+            vk::DeviceOrHostAddressConstKHR {
+                device_address: input_address,
+            },
+        );
+        let geometry = Geometry::default()
+            .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+            .geometry(vk::AccelerationStructureGeometryDataKHR { instances: input });
+        let bytes = plan.top;
+        let old = previous.filter(|s| s.destination().capacities[0] >= bytes);
+        let top_reused = old.is_some();
+        let arena = match old {
+            Some(s) => Rc::clone(s.destination()),
             None => Rc::new(allocate(
-                max_scratch + alignment,
-                U::STORAGE_BUFFER,
+                bytes,
+                U::ACCELERATION_STRUCTURE_STORAGE_KHR | U::STORAGE_BUFFER,
                 M::DEVICE_LOCAL,
             )?),
         };
-        let offset = align(address(&workspace), alignment)?;
+        // The handle and the raw partitioned address may share backing
+        // storage across submissions, but never a source hierarchy.
+        let top = if let Some(p) = partitioned {
+            Top::Partitioned(p.bind_buffers(data, arena, input_address, address))
+        } else {
+            let top = match old.and_then(Storage::ordinary) {
+                Some(old) => Rc::clone(old),
+                None => Rc::new(level(Kind::TOP_LEVEL, geometry, count, arena, false)?),
+            };
+            Top::Standard(top)
+        };
         let report = Report::new(
             device,
             &build_meshes
@@ -350,53 +358,59 @@ impl Vulkan {
             poses,
             report: RefCell::new(report),
             compact: RefCell::new(compact),
-            source,
-            ops,
             top,
             top_reused,
-            scratch_reused: warm.is_some(),
+            standard,
+            scratch_reused,
             refit: data.refit,
             metadata,
             bottom,
             meshes: data.meshes.iter().map(|m| Rc::clone(&m.geometry)).collect(),
             build_meshes,
-            instances,
-            workspace,
-            scratch: offset,
+            work,
         })
     }
 }
 impl Storage {
-    pub(in crate::native) fn descriptors(&self) -> Option<super::super::buffer::Allocation> {
-        self.instances
-            .as_ref()
-            .or_else(|| self.ops.as_ref().map(|o| &o.records))
-            .cloned()
-            .map(super::super::buffer::Allocation::Vulkan)
+    pub(in crate::native) fn partition_header(
+        &self,
+        count: usize,
+        compact: bool,
+    ) -> Option<[u32; 8]> {
+        self.ops()
+            .map(|ops| super::super::ray::partition::command(ops.count + 32, count, compact))
+    }
+    fn destination(&self) -> &Rc<Arena> {
+        match &self.top {
+            Top::Standard(level) => &level.arena,
+            Top::Partitioned(ops) => &ops.top,
+        }
+    }
+    const fn ordinary(&self) -> Option<&Rc<Level>> {
+        match &self.top {
+            Top::Standard(level) => Some(level),
+            Top::Partitioned(_) => None,
+        }
+    }
+    pub(super) const fn ops(&self) -> Option<&partition::Ops> {
+        match &self.top {
+            Top::Standard(_) => None,
+            Top::Partitioned(ops) => Some(ops),
+        }
+    }
+    pub(in crate::native) fn descriptors(&self) -> super::super::buffer::Allocation {
+        super::super::buffer::Allocation::Vulkan(Rc::clone(&self.work.records))
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
-        let top = self
-            .top
-            .iter()
-            .chain(self.source.iter())
-            .map(|l| l.arena.capacities[0])
-            .sum::<u64>()
-            + self.ops.as_ref().map_or(0, |o| o.top.capacities[0]);
-        [
-            top,
-            self.instances
-                .as_ref()
-                .or_else(|| self.ops.as_ref().map(|o| &o.records))
-                .map_or(0, |a| a.capacities[0]),
-            self.workspace.capacities[0],
-        ]
+        let [records, work] = self.work.sizes();
+        [self.destination().capacities[0], records, work]
     }
     pub(super) fn top(&self) -> Option<vk::AccelerationStructureKHR> {
-        self.top.as_ref().map(|l| l.handle)
+        self.ordinary().map(|l| l.handle)
     }
     pub(super) fn record(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
         use vk::{AccessFlags as Access, PipelineStageFlags as Stage};
-        // Readers of a retired TLAS slot, the last scratch write and any
+        // Readers of the previous TLAS, the last scratch write and any
         // staged descriptor changes must all precede the next build.
         for &i in &self.build_meshes {
             if let Some(p) = &self.poses[i] {
@@ -408,6 +422,7 @@ impl Storage {
             .src_access_mask(Access::MEMORY_WRITE | Access::MEMORY_READ)
             .dst_access_mask(
                 Access::SHADER_READ
+                    | Access::INDIRECT_COMMAND_READ
                     | Access::ACCELERATION_STRUCTURE_READ_KHR
                     | Access::ACCELERATION_STRUCTURE_WRITE_KHR,
             );
@@ -417,7 +432,7 @@ impl Storage {
             device.cmd_pipeline_barrier(
                 cmd,
                 Stage::ALL_COMMANDS,
-                build | Stage::COMPUTE_SHADER,
+                build | Stage::COMPUTE_SHADER | Stage::DRAW_INDIRECT,
                 vk::DependencyFlags::empty(),
                 &[ready],
                 &[],
@@ -436,14 +451,13 @@ impl Storage {
             )
         });
         for (l, previous) in bottom.chain(
-            self.top
-                .as_deref()
-                .map(|t| (t, self.source.as_deref().filter(|_| self.refit))),
+            self.ordinary()
+                .map(|t| (t.as_ref(), self.refit.then_some(t.as_ref()))),
         ) {
             let mut job = info(l.kind, l.dynamic, &l.geometry)
                 .dst_acceleration_structure(l.handle)
                 .scratch_data(vk::DeviceOrHostAddressKHR {
-                    device_address: self.scratch,
+                    device_address: self.work.scratch,
                 });
             if let Some(old) = previous {
                 job = job
@@ -474,8 +488,8 @@ impl Storage {
                 );
             }
         }
-        if let Some(ops) = &self.ops {
-            ops.record(device, cmd, self.scratch);
+        if let Some(ops) = self.ops() {
+            ops.record(device, cmd, self.work.scratch);
         }
         self.report_sizes(device, cmd);
     }

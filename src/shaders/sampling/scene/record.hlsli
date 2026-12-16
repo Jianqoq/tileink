@@ -1,0 +1,38 @@
+void store_pair(uint addr,uint2 v) {
+#ifdef __spirv__
+    output_records[addr/8]=v;
+#else
+    output_records.Store2(addr,v);
+#endif
+}
+void store_record_row(uint addr,uint4 v) {
+#ifdef __spirv__
+    store_pair(addr,v.xy);
+    store_pair(addr+8,v.zw);
+#else
+    output_records.Store4(addr,v);
+#endif
+}
+// Both host edits and resident updates produce the same native ABI.
+// Each full TLAS slot is 64 bytes, each PTLAS WRITE_INSTANCE is 104 bytes.
+void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
+                    bool partitioned, uint partition, uint record) {
+    uint slot=meta.x & 0xffffff, mask=meta.x >> 24;
+    uint flags=(meta.y >> 31) << 3;
+    uint addr=partitioned ? 32+104*record : slot*64;
+    store_record_row(addr, a);
+    store_record_row(addr+16, b);
+    store_record_row(addr+32, d);
+    if(partitioned) {
+        store_record_row(addr+48, 0);
+        store_pair(addr+64, 0);
+        store_record_row(addr+72, uint4(slot,mask,0,flags));
+        store_record_row(addr+88, uint4(slot,partition,meta.zw));
+    } else {
+        store_record_row(addr+48, uint4(meta.x,flags<<24,meta.zw));
+    }
+}
+void write_spare(uint4 meta, bool partitioned, uint partition, uint record) {
+    write_instance(meta,asuint(float4(1,0,0,0)),asuint(float4(0,1,0,0)),
+                   asuint(float4(0,0,1,0)),partitioned,partition,record);
+}

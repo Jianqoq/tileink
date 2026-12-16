@@ -19,6 +19,7 @@ pub struct Frame {
     pub(super) uploads: Vec<super::buffer_cache::Buffer>,
     pub(super) storage: Vec<super::buffer_cache::Buffer>,
     pub(super) tables: Option<super::compute_tables::Tables>,
+    dispatch_signature: Option<ID3D12CommandSignature>,
     pipelines: Vec<Pipeline>,
     pub(super) readbacks: Vec<Readback>,
 }
@@ -93,6 +94,7 @@ impl Frame {
                 uploads: Vec::new(),
                 storage: Vec::new(),
                 tables: None,
+                dispatch_signature: None,
                 pipelines: Vec::new(),
                 readbacks: Vec::new(),
             };
@@ -102,6 +104,7 @@ impl Frame {
             for resource in batch.resources() {
                 if let Resource::Acceleration(map) = resource {
                     if !map.built.get() {
+                        map.native.work.activate(&frame.list);
                         let mut copies =
                             super::super::graphics::resident::Copies::new(batch.acceptance());
                         for mesh in &map.native.meshes {
@@ -165,7 +168,12 @@ impl Frame {
                         };
                         if let Some(i) = input {
                             let i = i.index();
-                            let next = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                            let next = if map.partition.is_some() {
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                                    | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
+                            } else {
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                            };
                             if states[i] != next {
                                 buffer::transition(&frame.list, gpu.get(i), states[i], next);
                                 states[i] = next;
@@ -254,9 +262,46 @@ impl Frame {
                         .list
                         .SetComputeRoot32BitConstants(root, 4, grid.as_ptr().cast(), 0);
                 }
-                frame
-                    .list
-                    .Dispatch(pass.grid[0], pass.grid[1], pass.grid[2]);
+                if let Some((id, offset)) = pass.dispatch_args {
+                    let i = id.index();
+                    let indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+                    if states[i] != indirect {
+                        buffer::transition(&frame.list, gpu.get(i), states[i], indirect);
+                        states[i] = indirect;
+                    }
+                    if frame.dispatch_signature.is_none() {
+                        let arg = D3D12_INDIRECT_ARGUMENT_DESC {
+                            Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+                            ..Default::default()
+                        };
+                        let desc = D3D12_COMMAND_SIGNATURE_DESC {
+                            ByteStride: 12,
+                            NumArgumentDescs: 1,
+                            pArgumentDescs: &raw const arg,
+                            NodeMask: 0,
+                        };
+                        device.CreateCommandSignature(
+                            &raw const desc,
+                            None,
+                            &raw mut frame.dispatch_signature,
+                        )?;
+                    }
+                    frame.list.ExecuteIndirect(
+                        frame
+                            .dispatch_signature
+                            .as_ref()
+                            .ok_or("missing dispatch signature")?,
+                        1,
+                        gpu.get(i),
+                        offset,
+                        None,
+                        0,
+                    );
+                } else {
+                    frame
+                        .list
+                        .Dispatch(pass.grid[0], pass.grid[1], pass.grid[2]);
+                }
             }
             frame.tables = Some(tables);
             if let Some(pass) = &batch.graphics {

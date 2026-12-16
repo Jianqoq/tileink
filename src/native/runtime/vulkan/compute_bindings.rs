@@ -67,7 +67,7 @@ impl Frame {
                     let GpuResource::Acceleration(map) = &gpu[id.index()] else {
                         return Err("invalid acceleration structure".into());
                     };
-                    if let Some(ops) = &map.ops {
+                    if let Some(ops) = map.ops() {
                         ops.bind(device, set, binding.slot);
                         continue;
                     }

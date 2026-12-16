@@ -1,7 +1,7 @@
 //! `VK_NV_partitioned_acceleration_structure` revision 1. ash 0.38 predates
 //! these structures, so keep the exact Vulkan ABI and command loading here.
 use super::*;
-use crate::native::runtime::ray::partition::{Groups, command};
+use crate::native::runtime::ray::partition::Groups;
 use std::ffi::c_void;
 pub(in crate::native::runtime::vulkan) const NAME: &CStr =
     c"VK_NV_partitioned_acceleration_structure";
@@ -82,13 +82,11 @@ type Sizes = unsafe extern "system" fn(
 type BuildFn = unsafe extern "system" fn(vk::CommandBuffer, *const Job);
 pub(in crate::native::runtime::vulkan) struct Ops {
     pub(super) top: Rc<Arena>,
-    pub(super) records: Rc<Arena>,
-    _header: Arena,
-    fields: [u32; 5],
-    count: u64,
+    plan: Plan,
+    pub(super) count: u64,
     dst: u64,
     update: bool,
-    run: BuildFn,
+    pub(in crate::native::runtime::vulkan) switchable: bool,
 }
 const fn input(fields: [u32; 5]) -> Input {
     Input {
@@ -97,15 +95,20 @@ const fn input(fields: [u32; 5]) -> Input {
         fields,
     }
 }
-impl Ops {
-    pub(super) fn create(
-        v: &Vulkan,
-        b: &Build,
-        g: &Groups,
-        addr: impl Fn(&Arena) -> u64,
-    ) -> Result<(Self, u64)> {
+#[derive(Clone, Copy)]
+pub(super) struct Plan {
+    pub(super) bytes: u64,
+    pub(super) scratch: u64,
+    fields: [u32; 5],
+    run: BuildFn,
+}
+impl Plan {
+    pub(super) fn new(v: &Vulkan, g: &Groups, old: Option<&Ops>) -> Result<Self> {
         let dev = &v.device;
-        let fields = g.inputs(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE.as_raw());
+        let fields = g.inputs(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD.as_raw());
+        if let Some(previous) = old.filter(|o| o.plan.fields == fields) {
+            return Ok(previous.plan);
+        }
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
         // SAFETY: pointers come from the device with this extension enabled.
         // Signatures and structure layout match the NV revision 1 entry points.
@@ -125,81 +128,37 @@ impl Ops {
         if sizes.acceleration_structure_size == 0 {
             return Err("empty Vulkan PTLAS".into());
         }
-        let allocate = |size, usage, flags| {
-            Arena::new(
-                dev,
-                &v.memory,
-                &[size],
-                usage | U::SHADER_DEVICE_ADDRESS,
-                flags,
-            )
-        };
-        let upload = |bytes: &[u8]| -> Result<Arena> {
-            let a = allocate(
-                bytes.len() as u64,
-                U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR | U::INDIRECT_BUFFER,
-                M::HOST_VISIBLE | M::HOST_COHERENT,
-            )?;
-            let mut u = Upload::new();
-            u.push(bytes, 1)?;
-            a.write(&u)?;
-            Ok(a)
-        };
-        let update = g.updating(b);
-        let top = if update {
-            Rc::clone(
-                &b.reuse
-                    .as_ref()
-                    .and_then(|s| s.native.ops.as_ref())
-                    .ok_or("missing Vulkan PTLAS source")?
-                    .top,
-            )
-        } else {
-            Rc::new(allocate(
-                sizes.acceleration_structure_size,
-                U::ACCELERATION_STRUCTURE_STORAGE_KHR | U::STORAGE_BUFFER,
-                M::DEVICE_LOCAL,
-            )?)
-        };
-        // The batch begins with an AS-read to shader-write memory barrier.
-        let bytes = (b.writes() * 104) as u64;
-        let records = if let Some(ops) = b
-            .reuse
-            .as_ref()
-            .and_then(|v| v.native.ops.as_ref())
-            .filter(|ops| ops.records.capacities[0] == bytes)
-        {
-            Rc::clone(&ops.records)
-        } else {
-            Rc::new(allocate(
-                bytes,
-                U::STORAGE_BUFFER
-                    | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
-                    | U::INDIRECT_BUFFER,
-                M::DEVICE_LOCAL,
-            )?)
-        };
-        let header = upload(bytemuck::bytes_of(&command(addr(&records), b.writes())))?;
-        Ok((
-            Self {
-                dst: addr(&top),
-                top,
-                count: addr(&header),
-                _header: header,
-                records,
-                fields,
-                update,
-                run,
-            },
-            sizes.build_scratch_size.max(sizes.update_scratch_size),
-        ))
+        Ok(Self {
+            bytes: sizes.acceleration_structure_size,
+            scratch: sizes.build_scratch_size.max(sizes.update_scratch_size),
+            fields,
+            run,
+        })
     }
+    pub(super) fn bind_buffers(
+        self,
+        b: &Build,
+        top: Rc<Arena>,
+        count: u64,
+        addr: impl Fn(&Arena) -> u64,
+    ) -> Ops {
+        Ops {
+            dst: addr(&top),
+            top,
+            count,
+            plan: self,
+            switchable: b.switchable,
+            update: b.partition.as_ref().is_some_and(|g| g.updating(b)),
+        }
+    }
+}
+impl Ops {
     pub(super) fn record(&self, device: &ash::Device, cmd: vk::CommandBuffer, scratch: u64) {
         use vk::{AccessFlags as A, PipelineStageFlags as S};
         let job = Job {
             tag: BASE + 4,
             next: std::ptr::null(),
-            input: input(self.fields),
+            input: input(self.plan.fields),
             src: if self.update { self.dst } else { 0 },
             dst: self.dst,
             scratch,
@@ -214,7 +173,7 @@ impl Ops {
         // SAFETY: the frame retains all referenced buffers. BLAS builds and
         // previous readers have been ordered before this in-place update.
         unsafe {
-            (self.run)(cmd, &raw const job);
+            (self.plan.run)(cmd, &raw const job);
             device.cmd_pipeline_barrier(
                 cmd,
                 S::ACCELERATION_STRUCTURE_BUILD_KHR,

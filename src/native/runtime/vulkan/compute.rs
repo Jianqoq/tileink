@@ -385,7 +385,13 @@ impl Frame {
             );
             // Prepare every pipeline before recording dispatches or external upscaling.
             for pass in batch.passes() {
-                super::compute_pipeline::ensure(device, properties, pipelines, pass)?;
+                super::compute_pipeline::ensure(
+                    device,
+                    properties,
+                    pipelines,
+                    pass,
+                    batch.resources(),
+                )?;
             }
             let mut dispatched = false;
             for operation in batch.commands() {
@@ -479,7 +485,19 @@ impl Frame {
                     &[set],
                     &[],
                 );
-                device.cmd_dispatch(command, pass.grid[0], pass.grid[1], pass.grid[2]);
+                if let Some((id, offset)) = pass.dispatch_args {
+                    barrier(
+                        device,
+                        command,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::DRAW_INDIRECT,
+                        vk::AccessFlags::SHADER_WRITE,
+                        vk::AccessFlags::INDIRECT_COMMAND_READ,
+                    );
+                    device.cmd_dispatch_indirect(command, gpu[id.index()].buffer(), offset);
+                } else {
+                    device.cmd_dispatch(command, pass.grid[0], pass.grid[1], pass.grid[2]);
+                }
             }
             if let Some(pass) = &batch.graphics {
                 let storage = pass.indirect.map(|id| (gpu[id.index()].buffer(), 0));

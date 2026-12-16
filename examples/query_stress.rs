@@ -1,7 +1,10 @@
 //! Reproducible, serialized query frames. Arguments: instances, triangles
 //! per prototype (a square), moving instances, width, optional cumulative stage.
+//! Select tlas, ptlas or auto in argument 6 to isolate a layout per process.
+//! For sparse and queue cases argument 7 sets the stride between active rays.
 //! Use resident for GPU-authored transforms, full for all consumer stages
-//! plus resident transforms. `TILEINK_QUERY_CAPTURE` exports raw RGBA32F planes.
+//! plus resident transforms or compact for packed attributes and core material.
+//! `TILEINK_QUERY_CAPTURE` exports raw RGBA32F planes.
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
@@ -72,35 +75,70 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ) * Mat4::from_scale(Vec3::splat(step)),
         })
         .collect::<Vec<_>>();
-    // Match the shader's multiplication by a reciprocal. Dividing per pixel
-    // can move an origin by one ULP, changing coverage on microtriangles.
-    let scale = [2. / w as f32, 2. / h as f32];
-    let mut data = (0..w * h)
-        .map(|i| {
-            [
-                ((i % w) as f32 + 0.5) * scale[0] - 1.,
-                1. - ((i / w) as f32 + 0.5) * scale[1],
-                0.,
-                0.,
-            ]
-        })
-        .collect::<Vec<_>>();
-    data.resize(data.len() * 2, [0., 0., 1., 1.]);
-    let rays = dev.upload([w, 2 * h], &data)?;
-    let mut q = GpuQueries::new(&dev, [w, h])?;
     let phase = std::env::args().nth(5).unwrap_or_default();
-    let resident = phase == "resident" || phase == "full";
+    let compact = phase == "compact";
+    let resident = matches!(phase.as_str(), "resident" | "full" | "auto") || compact;
     if !matches!(
         phase.as_str(),
-        "" | "resident" | "primary" | "surface" | "material" | "motion" | "debug" | "full"
+        "" | "compact"
+            | "sparse"
+            | "queue"
+            | "core"
+            | "packed"
+            | "auto"
+            | "edits"
+            | "resident"
+            | "primary"
+            | "surface"
+            | "material"
+            | "motion"
+            | "debug"
+            | "full"
     ) {
         return Err("unknown stage".into());
     }
     let debug = phase == "debug";
-    let motion = phase == "motion" || debug || phase == "full";
-    let material = phase == "material" || motion;
-    let surface = phase == "surface" || material;
+    let motion = phase == "motion" || debug || phase == "full" || compact;
+    let material = phase == "core" || phase == "material" || motion;
+    let surface = phase == "packed" || phase == "surface" || material;
     let primary = phase == "primary" || surface;
+    // Primary visibility generates its own rays. Keep the explicit ray
+    // texture and query output out of the measured primary workload.
+    let mut explicit = if primary {
+        None
+    } else {
+        // Match the shader's multiplication by a reciprocal. Dividing per pixel
+        // can move an origin by one ULP, changing coverage on microtriangles.
+        let scale = [2. / w as f32, 2. / h as f32];
+        let mut data = (0..w * h)
+            .map(|i| {
+                [
+                    ((i % w) as f32 + 0.5) * scale[0] - 1.,
+                    1. - ((i / w) as f32 + 0.5) * scale[1],
+                    0.,
+                    0.,
+                ]
+            })
+            .collect::<Vec<_>>();
+        data.resize(data.len() * 2, [0., 0., 1., 1.]);
+        if matches!(phase.as_str(), "sparse" | "queue") {
+            let stride = arg(7, 16)?;
+            if stride == 0 {
+                return Err("ray stride cannot be zero".into());
+            }
+            for (i, ray) in data[(w * h) as usize..].iter_mut().enumerate() {
+                if !i.is_multiple_of(stride) {
+                    ray[2] = 0.;
+                } else if (i / stride).is_multiple_of(2) {
+                    ray[3] = 2.;
+                }
+            }
+        }
+        Some((
+            GpuQueries::new(&dev, [w, h])?,
+            dev.upload([w, 2 * h], &data)?,
+        ))
+    };
     let mut animation = Vec::new();
     if resident {
         let stride = count.div_ceil(1024) * 1024;
@@ -121,10 +159,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .then(|| GpuVisibility::new(&dev, [w, h]))
         .transpose()?;
     if surface && let Some(p) = &mut vis {
-        p.enable_surfaces()?;
+        p.set_packed_surfaces(phase == "packed" || compact)?;
     }
     if material && let Some(p) = &mut vis {
-        p.set_materials(&atlas, &[pbr::Material::default()])?;
+        if phase == "core" || compact {
+            p.request_materials(
+                &atlas,
+                &[pbr::Material::default()],
+                sampling::scene::MaterialOutput::Core,
+                None,
+            )?;
+        } else {
+            p.set_materials(&atlas, &[pbr::Material::default()])?;
+        }
     }
     if motion && let Some(p) = &mut vis {
         p.enable_motion();
@@ -133,12 +180,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         p.inspect(Some(sampling::scene::DebugView::Barycentrics))?;
     }
     let mut reference = None;
-    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
+    let mut first_material = None;
+    let modes: &[_] = match std::env::args().nth(6).as_deref() {
+        Some("tlas") => &[TlasMode::Standard],
+        Some("ptlas") => &[TlasMode::Partitioned],
+        Some("auto") => &[TlasMode::Auto],
+        None => &[TlasMode::Standard, TlasMode::Partitioned],
+        _ => return Err("expected tlas, ptlas or auto".into()),
+    };
+    for &mode in modes {
         if mode == TlasMode::Partitioned && !dev.supports_partitioned_queries() {
+            if modes.len() == 1 {
+                return Err("partitioned queries unavailable".into());
+            }
             continue;
         }
         let mut cache = QueryCache::new(&dev);
-        cache.policy.tlas.mode = mode;
+        let cache_mode = if modes.len() > 1 && phase == "auto" && mode == TlasMode::Partitioned {
+            TlasMode::Auto
+        } else {
+            mode
+        };
+        cache.policy.tlas.mode = cache_mode;
         let mut gpu = vec![];
         let mut wall = 0.;
         let mut peak = 0;
@@ -159,19 +222,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let v = if resident && i > 0 {
                 cache.gpu_transforms(&animation[i % 2])?
+            } else if phase == "edits" && i > 0 {
+                cache.edit_transforms(
+                    work.iter()
+                        .take(movers)
+                        .enumerate()
+                        .map(|(slot, item)| (slot, item.model)),
+                )?
             } else {
                 scene.queries(&mut cache, |_| QueryFlags::default())?
             };
             let job = if let Some(p) = &mut vis {
                 p.run(v, PrimaryCamera::default())?
             } else {
-                q.run(v, &rays, 255)?
+                let (q, rays) = explicit.as_mut().ok_or("missing explicit rays")?;
+                if phase == "queue" {
+                    q.run_queued(v, rays, 255, 1.)?
+                } else {
+                    q.run(v, rays, 255)?
+                }
             };
             let t = job
                 .wait_with_gpu_time()?
                 .ok_or("missing timestamps")?
                 .as_secs_f64()
                 * 1000.;
+            if cache_mode == TlasMode::Auto && i == 36 {
+                println!(
+                    "automatic={:?} feedback={:?}",
+                    v.tlas_mode(),
+                    v.motion_stats()
+                );
+            }
             if i >= 6 {
                 wall += start.elapsed().as_secs_f64();
                 gpu.push(t);
@@ -181,10 +263,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if i == 36 {
                 gpu.sort_by(f64::total_cmp);
-                let out = dev.read_f32(
-                    vis.as_ref()
-                        .map_or_else(|| q.texture(), GpuVisibility::hits),
-                )?;
+                let result = if let Some(p) = &vis {
+                    p.hits()
+                } else {
+                    explicit
+                        .as_ref()
+                        .ok_or("missing explicit rays")?
+                        .0
+                        .texture()
+                };
+                let out = dev.read_f32(result)?;
                 let mut hits = 0;
                 let pixels = (w * h) as usize;
                 for (idx, raw) in out[..pixels].iter().enumerate() {
@@ -205,7 +293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } else {
                             0.5
                         };
-                        if (hit[2] - expected).abs() > 0.00001 {
+                        if !hit[2].is_finite() || (hit[2] - expected).abs() > 0.00001 {
                             return Err("incorrect distance".into());
                         }
                     }
@@ -213,26 +301,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if hits == 0 {
                     return Err("empty stress test".into());
                 }
-                if primary {
+                if motion {
                     let mut max_motion = 0_f32;
                     for idx in 0..pixels {
                         if out[idx + 3 * pixels][3] == 1. {
                             let velocity = out[idx + 2 * pixels];
-                            if motion && (!velocity[0].is_finite() || !velocity[1].is_finite()) {
+                            if !velocity[0].is_finite() || !velocity[1].is_finite() {
                                 return Err("nonfinite motion".into());
                             }
                             max_motion = max_motion.max(velocity[0].abs()).max(velocity[1].abs());
                         }
                     }
-                    if motion && max_motion > 0.001 {
+                    if max_motion > 0.001 {
                         return Err("unexpected lateral motion in orthographic camera".into());
                     }
-                    if let Some(prefix) = std::env::var_os("TILEINK_QUERY_CAPTURE") {
-                        let file = std::path::PathBuf::from(prefix)
-                            .with_extension(format!("{mode:?}.bin"));
-                        std::fs::write(file, bytemuck::cast_slice(&out))?;
-                    }
                     println!("max_xy={max_motion:.8}");
+                }
+                if primary && let Some(prefix) = std::env::var_os("TILEINK_QUERY_CAPTURE") {
+                    let file =
+                        std::path::PathBuf::from(prefix).with_extension(format!("{mode:?}.bin"));
+                    std::fs::write(file, bytemuck::cast_slice(&out))?;
                 }
                 if reference.as_ref().is_some_and(|prior| prior != &out) {
                     return Err("mismatching hit records".into());
@@ -240,6 +328,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let hash = out.iter().flatten().fold(0u64, |a, f| {
                     a.wrapping_mul(16_777_619) ^ u64::from(f.to_bits())
                 });
+                if let Some(t) = vis.as_ref().and_then(GpuVisibility::materials) {
+                    // Check every field outside the timed interval, including zeroed misses.
+                    let values = dev.read_f32(t)?;
+                    let stride = t.size().0 as usize;
+                    let tiles = stride / w as usize;
+                    let mut digest = 0u64;
+                    for (idx, pos) in out[3 * pixels..].iter().enumerate() {
+                        let i = idx / w as usize * stride + idx % w as usize;
+                        for tile in 0..tiles * tiles {
+                            let v = values[i
+                                + tile % tiles * w as usize
+                                + tile / tiles * stride * h as usize];
+                            if v.iter().any(|x| !x.is_finite()) || (pos[3] == 0. && v != [0.; 4]) {
+                                return Err("invalid material output".into());
+                            }
+                            let plane = if tiles == 2 {
+                                [0, 1, 12, 14][tile]
+                            } else {
+                                tile
+                            };
+                            if pos[3] > 0.
+                                && plane == 14
+                                && (v[3] != 1. || v[0] != 0. || v[1] != out[pixels + idx][0])
+                            {
+                                return Err("material/instance mismatch".into());
+                            }
+                            if matches!(plane, 0 | 1 | 12 | 14) {
+                                for x in v {
+                                    digest =
+                                        digest.wrapping_mul(16_777_619) ^ u64::from(x.to_bits());
+                                }
+                            }
+                        }
+                    }
+                    if first_material.replace(digest).is_some_and(|d| d != digest) {
+                        return Err("mismatching material records".into());
+                    }
+                    println!("material_hash={digest:016x}");
+                }
                 reference = Some(out);
                 println!(
                     "{mode:?} n={count} tris={} fps={:.2} gpu={:.5} p95={:.5} AS={:.3} mem={:.2} hits={hits} hash={hash:016x} upload={}",

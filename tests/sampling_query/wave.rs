@@ -1,0 +1,39 @@
+use super::*;
+
+#[test]
+fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let view = scene.tracked_queries(&mut cache)?;
+    let mut q = GpuQueries::new(&d, [33, 19])?;
+    let n = 33 * 19;
+    for stride in [1, 0, 17, 2, 1] {
+        let mut data = vec![[0.; 4]; n];
+        for i in 0..n {
+            data[i][0] = i as f32 * 0.01;
+            data.push(if stride == 0 || i % stride != 0 {
+                [0.; 4]
+            } else {
+                [0., 0., 1., if i % 3 == 0 { 2. } else { 0.25 }]
+            });
+        }
+        let rays = d.upload([33, 38], &data)?;
+        q.run(view, &rays, 255)?.wait()?;
+        let original = d.read_f32(q.texture())?;
+        assert!(q.run_queued(view, &rays, 255, f32::NAN).is_err());
+        // Cover empty first/second buckets, both partial groups and all dead.
+        for split in [0.125, 1., 4.] {
+            q.run_queued(view, &rays, 255, split)?.wait()?;
+            for (i, (a, b)) in original.iter().zip(d.read_f32(q.texture())?).enumerate() {
+                assert_eq!(*a, b, "stride {stride} split {split} sample {i}");
+            }
+        }
+    }
+    Ok(())
+}

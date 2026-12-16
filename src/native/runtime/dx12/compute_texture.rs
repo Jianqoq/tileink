@@ -242,6 +242,11 @@ pub(super) fn allocate(
             },
             Flags: if blocks.is_some() {
                 D3D12_RESOURCE_FLAG_NONE
+            } else if matches!(format, crate::ShaderTextureFormat::Rgba32Float) {
+                // Let the driver choose a render-target-capable layout for wide
+                // compute planes. UAV-only RGBA32F nearly doubled the cost of
+                // sparse visibility/material writes on RTX. Still bound as UAV/SRV.
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
             } else {
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
             },

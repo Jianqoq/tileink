@@ -39,12 +39,12 @@ impl Groups {
     }
 }
 /// One indirect operation, preceded by its count and alignment padding.
-pub(in crate::native::runtime) const fn command(addr: u64, count: usize) -> [u32; 8] {
+pub(in crate::native::runtime) fn command(addr: u64, count: usize, compact: bool) -> [u32; 8] {
     [
-        1,
+        u32::from(!compact),
         0,
         0,
-        count as u32,
+        if compact { 0 } else { count as u32 },
         addr as u32,
         (addr >> 32) as u32,
         104,
