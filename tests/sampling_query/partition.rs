@@ -76,7 +76,7 @@ fn partitioned_and_standard_hits_match_after_edits_and_mode_changes() -> Result<
         );
         if i == 1 {
             assert_eq!(b.stats().instance_writes, 1);
-            assert_eq!(b.stats().partitions_touched, 1);
+            assert_eq!(b.stats().partitions_touched_upper_bound, 1);
         }
         q.run(b, &rays, 255)?.wait()?;
         let result = d.read_f32(q.texture())?;

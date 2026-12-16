@@ -114,9 +114,20 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     int4 rect=int4(READ(params,int2(16+slot*4,row)));
     if(rect.z==0)return float4(1,1,1,1);
     uint flags=uint(READ(params,int2(18+slot*4,row)).w);
+#ifdef TI_MATERIAL
+    pixels=flags>>8;
+    layer=pixels;
+    flags&=255u;
+#endif
     float2 uv=uv_for(params,v,row,slot);
     float2 size=float2(rect.zw);
+#ifdef TI_MATERIAL
+    float4 shift=READ(params,int2(17+slot*4,row)),cfg=READ(params,int2(18+slot*4,row));
+    float2 dx=tex_derivative(v.dx01,v.dx23,shift,cfg)*size;
+    float2 dy=tex_derivative(v.dy01,v.dy23,shift,cfg)*size;
+#else
     float2 dx=DX(uv)*size, dy=DY(uv)*size;
+#endif
 #ifdef VISIBILITY_RESOLVE
     if(paged){
         dx=map_derivative(params,row,slot,dx01,dx23)*size;
@@ -161,6 +172,61 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     }
     return sum/float(count);
 }
+struct EvaluatedGraph {float4 base;float metal;float rough;};
+EvaluatedGraph eval_graph(SAMPLE_IMAGE params,Varying v,int row,float4 base,float metal,float rough,bool sg,float3 world,float3 n) {
+#define MAT(i) READ(params,int2(i,row))
+    // Instructions are validated on the host. Register zero means that the
+    // corresponding PBR channel retains its original maps and vertex factors.
+#ifndef FIXED_MATERIAL
+    int program_size=int(MAT(12).x);
+    if(program_size>0){
+        float3 reg[25];
+        reg[0]=float3(0,0,0);
+        for(int ip=1;ip<=program_size;ip++){
+            float4 instruction=MAT(95+ip);
+            int op=int(instruction.x);
+            float3 value=instruction.yzw;
+            if(op>0){
+                float3 a=reg[int(instruction.y)],b=reg[int(instruction.z)],c=reg[int(instruction.w)];
+                if(op==1)value=base.rgb;
+                else if(op==2)value=float3(v.uv01.xy,0);
+                else if(op==3)value=world;
+                else if(op==4)value=n;
+                else if(op==5)value=a+b;
+                else if(op==6)value=a-b;
+                else if(op==7)value=a*b;
+                else if(op==8)value=a*sign(b)/max(abs(b),float3(0.000001f,0.000001f,0.000001f));
+                else if(op==9)value=BLEND(a,b,c);
+                else if(op==10)value=sin(a);
+                else if(op==11)value=a-floor(a);
+                else if(op==12){
+                    float parity=floor(a.x)+floor(a.y);
+                    value=float3(1,1,1)*(parity-2*floor(parity*0.5f));
+                }else if(op==13)value=float3(1,1,1)*dot(a,b);
+                else if(op==14)value=abs(a);
+                else if(op==15)value=saturate(a);
+                else if(op==16)value=a.xxx;
+                else if(op==17)value=a.yyy;
+                else if(op==18)value=a.zzz;
+                else if(op==19){
+                    float3 t=saturate((c-a)*sign(b-a)/max(abs(b-a),float3(0.000001f,0.000001f,0.000001f)));
+                    value=t*t*(3.0f-2.0f*t);
+                }
+            }
+            reg[ip]=clamp(value,-65504.0f,65504.0f);
+        }
+        int4 pins=int4(MAT(13));
+        if(pins.x>0)base.rgb=saturate(reg[pins.x]);
+        if(pins.y>0&&!sg)metal=saturate(reg[pins.y].x);
+        if(pins.z>0)rough=saturate(reg[pins.z].x);
+    }
+#endif
+#undef MAT
+    EvaluatedGraph result;
+    result.base=base; result.metal=metal; result.rough=rough;
+    return result;
+}
+#ifndef TI_MATERIAL
 struct Basis {float3 t,b;};
 Basis basis(float3 n,float3 world,float4 tangent,float2 uv,SAMPLE_IMAGE params,int row,int slot) {
     float3 dx=DX(world),dy=DY(world);
@@ -257,52 +323,8 @@ float3 world=HEADER(12).xyz+v.clip_w*sight;
     float4 mr=mapped(WITH_PAGES pixels,params,v,row,1,sg);
     float metal=sg?0.0f:factors.x*mr.b;
     float rough=sg?1.0f-(1.0f-factors.y)*mr.a:factors.y*mr.g;
-    // Instructions are validated on the host. Register zero means that the
-    // corresponding PBR channel retains its original maps and vertex factors.
-#ifndef FIXED_MATERIAL
-    int program_size=int(MAT(12).x);
-    if(program_size>0){
-        float3 reg[25];
-        reg[0]=float3(0,0,0);
-        for(int ip=1;ip<=program_size;ip++){
-            float4 instruction=MAT(95+ip);
-            int op=int(instruction.x);
-            float3 value=instruction.yzw;
-            if(op>0){
-                float3 a=reg[int(instruction.y)],b=reg[int(instruction.z)],c=reg[int(instruction.w)];
-                if(op==1)value=base.rgb;
-                else if(op==2)value=float3(v.uv01.xy,0);
-                else if(op==3)value=world;
-                else if(op==4)value=n;
-                else if(op==5)value=a+b;
-                else if(op==6)value=a-b;
-                else if(op==7)value=a*b;
-                else if(op==8)value=a*sign(b)/max(abs(b),float3(0.000001f,0.000001f,0.000001f));
-                else if(op==9)value=BLEND(a,b,c);
-                else if(op==10)value=sin(a);
-                else if(op==11)value=a-floor(a);
-                else if(op==12){
-                    float parity=floor(a.x)+floor(a.y);
-                    value=float3(1,1,1)*(parity-2*floor(parity*0.5f));
-                }else if(op==13)value=float3(1,1,1)*dot(a,b);
-                else if(op==14)value=abs(a);
-                else if(op==15)value=saturate(a);
-                else if(op==16)value=a.xxx;
-                else if(op==17)value=a.yyy;
-                else if(op==18)value=a.zzz;
-                else if(op==19){
-                    float3 t=saturate((c-a)*sign(b-a)/max(abs(b-a),float3(0.000001f,0.000001f,0.000001f)));
-                    value=t*t*(3.0f-2.0f*t);
-                }
-            }
-            reg[ip]=clamp(value,-65504.0f,65504.0f);
-        }
-        int4 pins=int4(MAT(13));
-        if(pins.x>0)base.rgb=saturate(reg[pins.x]);
-        if(pins.y>0&&!sg)metal=saturate(reg[pins.y].x);
-        if(pins.z>0)rough=saturate(reg[pins.z].x);
-    }
-#endif
+    EvaluatedGraph resolved=eval_graph(params,v,row,base,metal,rough,sg,world,n);
+    base=resolved.base; metal=resolved.metal; rough=resolved.rough;
 uint debug=extent.w;
     if(debug==1)return float4(encode_color(base.rgb)*alpha,alpha);
     if(debug==2)return float4(n*0.5f+0.5f,1);
@@ -335,3 +357,5 @@ uint debug=extent.w;
 if(info.y>=3.0f)return float4(base.rgb*alpha,alpha);
 return float4(encode_color(base.rgb)*alpha,alpha);
 }
+
+#endif

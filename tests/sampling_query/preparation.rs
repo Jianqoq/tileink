@@ -119,6 +119,27 @@ fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
     q.run(scene.queries(&mut cache, flag)?, &rays, 255)?
         .wait()?;
     assert!(d.read_f32(q.texture())?[..3].iter().all(|r| r[3] == 1.));
+    // Multiple requests for the same level in one preparation must share
+    // the result, including the complete fallback during a cold request.
+    let entries = [1., 10000., 1.].map(|z| pbr::Instance {
+        motion_id: u64::from(z != 1.),
+        geometry: &chain,
+        material: 0,
+        model: Mat4::from_translation(Vec3::Z * z),
+    });
+    let mut entries = entries;
+    entries[2].motion_id = 2;
+    let mixed = pbr::Scene {
+        instances: &entries,
+        ..scene
+    };
+    let mut other = QueryCache::new(&d);
+    other.lod = Some(RayLod {
+        page_budget: 64 << 20,
+        error_per_meter: 0.0001,
+        ..Default::default()
+    });
+    assert!(mixed.queries(&mut other, flag)?.mesh_count() <= 2);
     assert!(!m.prefetch_exact()?);
     let start = std::time::Instant::now();
     while !m.prefetch_exact()? {
@@ -446,5 +467,40 @@ fn segment_transmittance_multiplies_each_blended_layer_once() -> Result<()> {
         }
         assert_eq!(out[4][3], -1.);
     }
+    Ok(())
+}
+
+#[test]
+fn queries_reject_missing_material_on_warm_cache() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let (atlas, up) = pbr::Atlas::upload(&ctx, [])?;
+    up.wait()?;
+    let scene = pbr::Scene {
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            motion_id: 0,
+            model: Mat4::IDENTITY,
+        }],
+        materials: &[pbr::Material::default()],
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    scene.queries(&mut cache, flag)?;
+    assert!(
+        pbr::Scene {
+            materials: &[],
+            ..scene
+        }
+        .queries(&mut cache, flag)
+        .is_err()
+    );
     Ok(())
 }

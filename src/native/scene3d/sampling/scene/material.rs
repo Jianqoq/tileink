@@ -1,0 +1,104 @@
+//! Material factors are retained independently from acceleration structures.
+//! This pass evaluates parameters only. No rays, radiance or filtering history.
+use super::{Layout, NativeError, Result, SamplingDevice, invalid};
+use crate::native::runtime::buffer::Buffer;
+use crate::{
+    NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline, scene3d::pbr,
+};
+pub(super) struct Evaluation {
+    pub image: NativeTexture,
+    table: Buffer,
+    data: Vec<u8>,
+    images: Vec<NativeTexture>,
+    kernel: ShaderPipeline,
+}
+impl Evaluation {
+    pub fn new(
+        device: &SamplingDevice,
+        size: [u32; 2],
+        atlas: &pbr::Atlas,
+        materials: &[pbr::Material],
+    ) -> Result<Self> {
+        if materials.is_empty()
+            || size
+                .iter()
+                .any(|v| *v > device.context.capabilities().max_texture_dimension / 4)
+        {
+            return Err(invalid("invalid material grid or empty palette"));
+        }
+        let mut images = Vec::new();
+        let mut data = vec![0; 16];
+        for (i, m) in materials.iter().enumerate() {
+            let row = atlas.query_material(i, m, &mut images)?;
+            data[0..4].copy_from_slice(&(row.len() as u32).to_ne_bytes());
+            data.extend_from_slice(bytemuck::cast_slice(&row));
+        }
+        data[4..8].copy_from_slice(&(materials.len() as u32).to_ne_bytes());
+        if images.len() > 14 {
+            return Err(invalid(
+                "material evaluation supports 14 distinct atlas pages",
+            ));
+        }
+        let table =
+            Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?;
+        let code = super::super::resident::prelude(concat!(
+            "\n// TI_SCENE_FUNCTIONS\n",
+            include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
+            "\n",
+            include_str!("../../../../shaders/surface.hlsli"),
+            "\n",
+            include_str!("../../../../shaders/sampling/scene/material.hlsli")
+        ));
+        let mut inputs = vec!["raw_data", "visibility", "geo", "objects"];
+        if !images.is_empty() {
+            inputs.push("opacity_maps");
+        }
+        let kernel = super::super::restir::program::indexed_kernel(
+            size,
+            &inputs,
+            &code,
+            "",
+            "if(all(p<settings.region.xy))evaluate_material(p);}",
+            Layout {
+                meshes: 0,
+                masks: images.len() as u32,
+            },
+        )?;
+        Ok(Self {
+            image: super::super::resident::texture(device, size.map(|n| n * 4))?,
+            table,
+            data,
+            images,
+            kernel,
+        })
+    }
+    pub fn record(
+        &self,
+        b: &mut NativeShaderBatch,
+        config: Res,
+        hits: Res,
+        surface: Res,
+        objects: Res,
+    ) -> Result<()> {
+        let init = if self.table.state.initialized.get() {
+            vec![]
+        } else {
+            vec![(0, self.data.as_slice())]
+        };
+        let table = Res(b
+            .batch
+            .import_buffer(&self.table, &init)
+            .map_err(NativeError::Recording)?);
+        let mut args = vec![config, table, hits, surface, objects];
+        if !self.images.is_empty() {
+            let pages = self
+                .images
+                .iter()
+                .map(|t| b.import_texture(t))
+                .collect::<Result<Vec<_>>>()?;
+            args.push(b.texture_table(&pages)?);
+        }
+        args.push(b.overwrite_texture(&self.image)?);
+        b.record(&self.kernel, &args)
+    }
+}

@@ -155,6 +155,10 @@ impl ComputeBatch {
         self.resources.push(Resource::Acceleration(map.clone()));
         id
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn build_scene(&mut self, id: ResourceId, input: Option<ResourceId>) {
+        self.commands.push(Command::BuildScene(id, input));
+    }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {
         self.push_buffer(Resource::Buffer(bytes))
     }
@@ -320,7 +324,7 @@ impl ComputeBatch {
                 }
                 let mesh_table = binding.kind == BindingKind::Read && binding.count > 1;
                 if mesh_table
-                    && !matches!(&self.resources[id.index],Resource::Acceleration(a) if a.meshes<=binding.count as usize /2)
+                    && !matches!(&self.resources[id.index],Resource::Acceleration(a) if super::ray::fits_mesh_table(a.meshes,binding.count))
                 {
                     return Err("ray mesh descriptor capacity exceeded".into());
                 }

@@ -29,6 +29,7 @@ pub struct GpuSceneSampler {
     receivers: [NativeTexture; 2],
     current: usize,
     last: Option<Mat4>,
+    generation: Option<u32>,
     sparse: GpuSparse,
 }
 impl GpuSceneSampler {
@@ -55,6 +56,7 @@ impl GpuSceneSampler {
             receivers: [texture(d, grid)?, texture(d, grid)?],
             current: 0,
             last: None,
+            generation: None,
             sparse,
         })
     }
@@ -64,17 +66,13 @@ impl GpuSceneSampler {
     /// Requires an endpoint, finite projection, valid budget and compatible device.
     pub fn run(&mut self, scene: &QueryView, f: CameraFrame<'_>) -> Result<NativeSubmission> {
         let vp = f.view_projection;
-        if scene.endpoints == 0 || !vp.is_finite() || vp.determinant() == 0. {
-            return Err(invalid("missing endpoints or invalid view projection"));
+        if scene.endpoints == 0 {
+            return Err(invalid("missing scene endpoints"));
         }
-        let inv = vp.inverse();
-        if !inv.is_finite() {
-            return Err(invalid("nonfinite inverse projection"));
-        }
-        let matrices = [
-            inv.transpose().to_cols_array_2d(),
-            self.last.unwrap_or(vp).transpose().to_cols_array_2d(),
-        ];
+        let matrices = super::visibility::matrices(
+            vp,
+            self.last.filter(|_| self.generation == Some(f.generation)),
+        )?;
         let next = 1 - self.current;
         let receivers = &self.receivers[next];
         let job = self.sparse.run_camera(
@@ -92,6 +90,7 @@ impl GpuSceneSampler {
         )?;
         self.current = next;
         self.last = Some(vp);
+        self.generation = Some(f.generation);
         Ok(job)
     }
     /// Normal/depth, instance/primitive/barycentrics, motion and world position/validity.

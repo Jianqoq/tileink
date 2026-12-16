@@ -8,21 +8,6 @@ pub(in crate::native) struct Placement {
     pub mesh: usize,
     pub mask: u8,
     pub non_opaque: bool,
-    pub transform: [[f32; 4]; 3],
-}
-impl Placement {
-    /// DXR and Vulkan both use row-major affine 3×4, a 24-bit user
-    /// index with an 8-bit visibility mask, a 24-bit SBT offset and 8 flag bits, and a GPU VA.
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(super) fn packed(&self, address: u64) -> [u32; 16] {
-        let mut words = [0u32; 16];
-        words[..12].copy_from_slice(bytemuck::cast_slice(&self.transform));
-        words[12] = self.index as u32 | (u32::from(self.mask) << 24);
-        words[13] = u32::from(self.non_opaque) << 27;
-        words[14] = address as u32;
-        words[15] = (address >> 32) as u32;
-        words
-    }
 }
 /// Each deformed vertex occupies three float4 texels: position, normal,
 /// tangent. The same posed stream is consumed by the raster vertex stage.
@@ -80,6 +65,7 @@ pub(in crate::native) struct Build {
     pub meshes: Vec<MeshInput>,
     /// Sorted writes into the resident TLAS descriptor array.
     pub instances: Vec<Placement>,
+    pub resident: bool,
     pub count: usize,
     pub refit: bool,
 }
@@ -115,6 +101,8 @@ impl Bottom {
 #[derive(Clone)]
 pub(crate) struct Acceleration {
     pub native: Rc<Native>,
+    pub(in crate::native) assignment: Option<super::buffer::Buffer>,
+    pub(in crate::native) regroup: bool,
     pub(in crate::native) partition: Option<Rc<partition::Groups>>,
     pub meshes: usize,
     pub built: Rc<Cell<bool>>,
@@ -122,19 +110,39 @@ pub(crate) struct Acceleration {
     pub adapter: Adapter,
 }
 
-/// Consecutive changed placements need only one buffer copy.
-#[cfg(any(feature = "vulkan", feature = "dx12"))]
-pub(super) fn ranges(instances: &[Placement]) -> Vec<[u64; 3]> {
-    let mut spans: Vec<[u64; 3]> = Vec::new();
-    for (src, p) in instances.iter().enumerate() {
-        let dst = 64 * p.index as u64;
-        if let Some(last) = spans.last_mut()
-            && last[1] + last[2] == dst
-        {
-            last[2] += 64;
+/// The transform is already in the scene table. Only submit changed IDs,
+/// traversal flags, and a device address. The GPU writes native descriptors.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl Build {
+    pub(super) const fn writes(&self) -> usize {
+        if self.resident {
+            self.count
         } else {
-            spans.push([64 * src as u64, dst, 64]);
+            self.instances.len()
         }
     }
-    spans
+    pub(super) fn metadata(&self, mut address: impl FnMut(usize) -> u64) -> Vec<[u32; 4]> {
+        self.instances
+            .iter()
+            .map(|p| {
+                let va = address(p.mesh);
+
+                [
+                    p.index as u32 | (u32::from(p.mask) << 24),
+                    u32::from(p.non_opaque) << 31,
+                    va as u32,
+                    (va >> 32) as u32,
+                ]
+            })
+            .collect()
+    }
+}
+#[test]
+fn every_mesh_needs_three_bindings() {
+    assert!(!fits_mesh_table(2, 4));
+    assert!(fits_mesh_table(2, 6));
+}
+
+pub(super) const fn fits_mesh_table(meshes: usize, bindings: u32) -> bool {
+    meshes <= bindings as usize / 3
 }

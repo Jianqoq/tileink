@@ -6,7 +6,7 @@ use super::{
     invalid,
     opacity::Opacity,
 };
-use crate::native::runtime::ray::{Build, MeshInput, Placement, PoseInput};
+use crate::native::runtime::ray::{Build, MeshInput, PoseInput};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -25,6 +25,7 @@ pub(super) fn compile<'a>(
         .flat_map(|v| v.inputs.iter().enumerate().map(|(i, g)| (g.identity(), i)))
         .collect::<HashMap<_, _>>();
     let mut build = Build {
+        resident: false,
         partition: None,
         reuse: reuse.map(|v| v.map.clone()),
         meshes: vec![],
@@ -110,6 +111,7 @@ pub(super) fn compile<'a>(
         let index = keys.len();
         let alpha = opacity.index(material);
         keys.push(InstanceKey {
+            material,
             alpha,
             limit: endpoints,
             id,
@@ -117,13 +119,7 @@ pub(super) fn compile<'a>(
             model,
             policy,
         });
-        build.instances.push(Placement {
-            non_opaque: alpha != 0,
-            index,
-            mesh: slot,
-            mask: policy.mask,
-            transform: [a, b, c],
-        });
+        build.instances.push(keys[index].placement(index));
         data.extend([
             [
                 slot as f32,
@@ -134,7 +130,12 @@ pub(super) fn compile<'a>(
             a,
             b,
             c,
-            [0., f32::from_bits(alpha), 0., 0.],
+            [
+                0.,
+                f32::from_bits(alpha),
+                f32::from_bits(material as u32),
+                0.,
+            ],
         ]);
     }
     data[0] = [active as f32, endpoints as f32, 0., 0.];
@@ -166,11 +167,20 @@ pub(super) fn compile<'a>(
     }
     let linear = order.iter().copied().eq(0..active);
     Ok(QueryView {
+        motion: None,
+        turnover: if build.refit {
+            reuse
+                .map_or(0, |v| v.turnover)
+                .saturating_add(build.instances.len())
+        } else {
+            0
+        },
         linear,
         ids: seen,
         references,
         identity: Rc::new(()),
         parent: None,
+        geometry_parent: None,
         opacity,
         allocation: (policy.growth, policy.min_capacity, policy.tlas),
         pages: Vec::new(),

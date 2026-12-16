@@ -123,7 +123,17 @@ Select the top level per cache with `cache.policy.tlas.mode`. The default `TlasM
 
 Both modes share BLAS and reuse vacant slots for batch edits. Full PTLAS builds group instances by Morton code. Updates keep the grouping until the next rebuild. Benchmark both modes when much of the scene moves at once.
 
-`cache.policy.growth` accepts `Growth::Exact`, `Step`, `Balanced` (default, 12.5% growth rounded up to four slots), or `Percent(100)` for doubling. Set `min_capacity` independently. Spare slots use a valid BLAS with zero visibility. Growth rebuilds the TLAS. Use `view.capacity()` and `view.stats()` to inspect updates and upload bytes. `cache.compact_static()?` schedules static BLAS copies once GPU size reports are available. Local edits invalidate moved receivers and recheck selected paths. Structural edits invalidate history.
+`cache.policy.growth` accepts `Growth::Exact`, `Step`, `Balanced` (default, 12.5% growth rounded up to four slots), or `Percent(100)` for doubling. Set `min_capacity` independently. Spare slots use a valid BLAS with zero visibility. Growth rebuilds the TLAS. Use `view.capacity()` and `view.stats()` to inspect updates and upload bytes. `cache.compact_static()?` schedules static BLAS copies once GPU size reports are available. Reprojection uses prior transforms and deformed vertices. Reuse still rechecks selected paths. Structural edits invalidate history.
+
+### Standalone primary visibility
+
+Create `GpuVisibility::new(&device, size)?` once and call `run(view, camera)` per frame. Set `PrimaryCamera::reverse_z` for reversed depth, including infinite projections. The four vertical planes of `hits()` contain normal and distance, instance and primitive indices with barycentrics, pixel motion, and world position with validity.
+
+- `enable_motion()` tracks rigid, skin and morph changes. `enable_surfaces()?` produces a 3×3 atlas of world-space frames, vertex color, four UV sets and their gradients.
+- `set_materials(atlas, materials)?` enables reconstruction and emits a 4×4 parameter atlas. Set it again after material edits. The pass excludes lighting and denoising.
+- `inspect(Some(DebugView::Barycentrics))?` selects an additional diagnostic image. Use `inspect(None)?` to release it. All stages share one primary query.
+
+After the initial submission, fixed-topology scenes can supply three RGBA32F planes of affine rows in hit-slot order through `cache.gpu_transforms(&rows)?`. Submit skin and morph updates before supplying these rows. The GPU detects changes and emits native descriptors. Dense updates still submit all build records. GPU Morton grouping can reorder instances within each cell. Sparse update statistics give an upper bound on affected partitions. The host manages topology, allocation and scheduling.
 
 One submission covers primary rays, receivers, proposals, replay, occlusion and spatiotemporal reuse. Pass an optional GPU allocation texture through `allocation`. The second output plane holds estimated visibility and history age. Reserve `read()` for diagnostics. Increment `generation` on camera cuts.
 

@@ -110,7 +110,7 @@ impl Stream {
         ctx: &NativeContext,
         tolerance: f32,
         budget: usize,
-        visited: &mut rustc_hash::FxHashSet<usize>,
+        visited: &mut rustc_hash::FxHashMap<usize, Rc<Mesh>>,
     ) -> Result<Option<Rc<Mesh>>> {
         self.store.ray_mesh(ctx, tolerance, budget, visited)
     }

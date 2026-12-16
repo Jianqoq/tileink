@@ -28,8 +28,7 @@ pub(crate) struct Storage {
     source: Option<ID3D12Resource>,
     instances: Option<ID3D12Resource>,
     ops: Option<partition::Ops>,
-    staging: Option<ID3D12Resource>,
-    ranges: Vec<[u64; 3]>,
+    pub(in crate::native) metadata: Vec<[u32; 4]>,
     refit: bool,
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
@@ -201,54 +200,55 @@ impl Dx12 {
         let count = data.count as u32;
         let matching =
             prior.filter(|s| s.count == count && s.ops.is_some() == data.partition.is_some());
-        let (top, source, instances, staging, ops, top_reused) =
-            if let Some(groups) = &data.partition {
-                let [bytes, scratch] = partition::sizes(&dxr, groups)?;
-                max_scratch = max_scratch.max(scratch);
-                let old = matching.filter(|s| s.bytes()[0] >= bytes);
-                let top = match old {
-                    Some(s) => s.top.clone(),
-                    None => allocate(
-                        bytes,
-                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                    )?,
-                };
-                let ops = partition::Ops::new(groups, data, &bottom, upload)?;
-                (top, None, None, None, Some(ops), old.is_some())
-            } else {
-                let packed = data
-                    .instances
-                    .iter()
-                    .map(|p| p.packed(partition::address(&bottom[p.mesh].handle)))
-                    .collect::<Vec<_>>();
-                let staging = (!packed.is_empty())
-                    .then(|| upload(bytemuck::cast_slice(&packed)))
-                    .transpose()?;
-                let instances = match matching.and_then(|s| s.instances.as_ref()) {
-                    Some(input) => input.clone(),
-                    None => buffer::create(
-                        device,
-                        data.count * 64,
-                        D3D12_HEAP_TYPE_DEFAULT,
-                        D3D12_RESOURCE_STATE_COMMON,
-                        D3D12_RESOURCE_FLAG_NONE,
-                        None,
-                    )?,
-                };
-                let spare = matching.and_then(|s| s.source.as_ref());
-                let top = match spare {
-                    Some(old) => old.clone(),
-                    None => target(&tlas(&instances, count))?,
-                };
-                (
-                    top,
-                    matching.map(|s| s.top.clone()),
-                    Some(instances),
-                    staging,
-                    None,
-                    spare.is_some(),
-                )
+        let metadata = data.metadata(|m| partition::address(&bottom[m].handle));
+        let (top, source, instances, ops, top_reused) = if let Some(groups) = &data.partition {
+            let [bytes, scratch] = partition::sizes(&dxr, groups)?;
+            max_scratch = max_scratch.max(scratch);
+            let old = matching.filter(|s| s.bytes()[0] >= bytes);
+            let top = match old {
+                Some(s) => s.top.clone(),
+                None => allocate(
+                    bytes,
+                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                )?,
             };
+            // Reuse a matching GPU-written command array. Command lists finish
+            // the preceding read before the next transition to UAV.
+            let records = if let Some(previous) = matching
+                .and_then(|s| s.ops.as_ref())
+                .filter(|ops| ops.writes == data.writes())
+            {
+                previous.records.clone()
+            } else {
+                allocate(data.writes() as u64 * 104, D3D12_RESOURCE_STATE_COMMON)?
+            };
+            let ops = partition::Ops::new(groups, data, records, upload)?;
+            (top, None, None, Some(ops), old.is_some())
+        } else {
+            let instances = match matching.and_then(|s| s.instances.as_ref()) {
+                Some(input) => input.clone(),
+                None => buffer::create(
+                    device,
+                    data.count * 64,
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    None,
+                )?,
+            };
+            let spare = matching.and_then(|s| s.source.as_ref());
+            let top = match spare {
+                Some(old) => old.clone(),
+                None => target(&tlas(&instances, count))?,
+            };
+            (
+                top,
+                matching.map(|s| s.top.clone()),
+                Some(instances),
+                None,
+                spare.is_some(),
+            )
+        };
         // A rotated TLAS has exactly the original descriptor count and flags.
         // Its predecessor's scratch was sized for both build and update.
         let warm = prior.filter(|s| {
@@ -275,12 +275,7 @@ impl Dx12 {
             ops,
             scratch_reused: warm.is_some(),
             refit: data.refit,
-            staging,
-            ranges: if data.partition.is_some() {
-                Vec::new()
-            } else {
-                crate::native::runtime::ray::ranges(&data.instances)
-            },
+            metadata,
             bottom,
             meshes: data
                 .meshes
@@ -296,12 +291,22 @@ impl Dx12 {
     }
 }
 impl Storage {
+    pub(in crate::native) fn descriptors(&self) -> Option<super::super::buffer::Allocation> {
+        self.instances
+            .as_ref()
+            .or_else(|| self.ops.as_ref().map(|o| &o.records))
+            .cloned()
+            .map(super::super::buffer::Allocation::Dx12)
+    }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         // SAFETY: storage owns all queried resources.
         let size = |r: &ID3D12Resource| unsafe { r.GetDesc().Width };
         [
             size(&self.top) + self.source.as_ref().map_or(0, size),
-            self.instances.as_ref().map_or(0, size),
+            self.instances
+                .as_ref()
+                .or_else(|| self.ops.as_ref().map(|o| &o.records))
+                .map_or(0, size),
             size(&self.scratch),
         ]
     }
@@ -312,26 +317,6 @@ impl Storage {
         // here, never published from the CPU before a successful submit.
         if self.top_reused {
             buffer::uav_barrier(list, &self.top);
-        }
-        if let (Some(staging), Some(input)) = (&self.staging, &self.instances) {
-            buffer::transition(
-                list,
-                input,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            );
-            for &[src, dst, len] in &self.ranges {
-                // SAFETY: adapter validated ordered indices and exact buffer length.
-                unsafe {
-                    list.CopyBufferRegion(input, dst, staging, src, len);
-                }
-            }
-            buffer::transition(
-                list,
-                input,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            );
         }
         // Default buffers start in COMMON even when a different creation
         // state is requested. Make the scratch UAV dependency explicit.

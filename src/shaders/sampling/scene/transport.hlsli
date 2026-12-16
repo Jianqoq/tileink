@@ -1,8 +1,13 @@
 // Geometry-only transport. Each uniform replay key is measured against
 // normalized key space. A sample is a connectivity test, never radiance.
-float3 ti_anchor(float3 u,out uint2 id,out float coverage){
+float3 ti_anchor(TiConfig cfg,uint key,uint depth,float3 u,out uint2 id,out float coverage){
     uint2 header=uint2(ti_table(objects,0u).xy);
-    uint k=min(header.y-1u,uint(u.x*float(header.y)));
+    // Full-word rejection avoids FP32 holes and unequal modulo bins.
+    TiAddress addr=ti_address(cfg.options.x,uint2(key,0u),0u,0u,5u,depth,0u,0u);
+    uint threshold=(0u-header.y)%header.y;
+    uint r=ti_words(addr,0u,false).x;
+    [loop]for(uint i=1u;r<threshold;i++)r=ti_pcg(addr.point_key+i);
+    uint k=r%header.y;
     uint lo=0u,hi=header.x;
     while(lo<hi){
         uint mid=(lo+hi)>>1u;
@@ -43,7 +48,8 @@ TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u
     float phi=6.28318530718f*u.y;
     float3 dir=float3(radius*cos(phi),radius*sin(phi),z);
     TiHit h;
-    r.alive=ti_closest(a,dir,ti_slop(a),3.402823466e+38f,255u,h);
+    uint2 source=uint2(depth==0u?TI_LOAD(image,p+uint2(0,c.region.y)).xy:prior.xy);
+    r.alive=ti_closest_from(a,dir,0.0f,3.402823466e+38f,255u,source,h);
     r.state=float4(h.obj,h.prim,h.uv);
     return r;
 }
@@ -65,7 +71,7 @@ TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4
     uint2 source=uint2(edges==1u?TI_LOAD(image,p+uint2(0,c.region.y)).xy:state.xy);
     uint2 endpoint;
     float coverage;
-    float3 target=ti_anchor(ti_variates(c,key,edges),endpoint,coverage);
+    float3 target=ti_anchor(c,key,edges,ti_variates(c,key,edges),endpoint,coverage);
     if(coverage>0.0f)v.hit.xyz=coverage*ti_transmittance(origin,target-origin,0.0f,1.0f,source,endpoint,255u);
     return v;
 }

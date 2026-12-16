@@ -20,6 +20,11 @@ impl Layout {
         self.meshes >= next.meshes && self.masks == next.masks
     }
 }
+mod animate;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod group;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod prepare;
 mod slots;
 pub use slots::Growth;
 mod compile;
@@ -31,6 +36,13 @@ pub use lod::RayLod;
 pub use top::{AccelerationBytes, TlasMode, TlasPolicy};
 mod update;
 pub use update::{BuildPolicy, SceneStats, Update};
+mod diagnostic;
+mod material;
+pub(super) mod motion;
+mod surface;
+pub use diagnostic::DebugView;
+mod visibility;
+pub use visibility::{GpuVisibility, PrimaryCamera};
 mod queries;
 mod view;
 pub use cache::{QueryCache, QueryFlags};
@@ -48,13 +60,16 @@ const EXACT: usize = 1 << 24;
 pub struct QueryView {
     pub(super) map: Acceleration,
     pub(super) identity: Rc<()>,
+    geometry_parent: Option<std::rc::Weak<()>>,
     pub(super) parent: Option<std::rc::Weak<()>>,
     opacity: opacity::Opacity,
+    motion: Option<animate::Stream>,
     objects: crate::native::runtime::buffer::Buffer,
     patches: Vec<(usize, Vec<u8>)>,
     stats: SceneStats,
     allocation: (Growth, usize, TlasPolicy),
     refits: u32,
+    turnover: usize,
     pub(super) revision: u32,
     inputs: Vec<crate::native::runtime::ray::MeshInput>,
     pages: Vec<Rc<super::super::Mesh>>,
@@ -128,6 +143,11 @@ impl QueryView {
             .batch
             .import_buffer(&self.objects, &updates)
             .map_err(NativeError::Recording)?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if !self.map.built.get() {
+            let input = self.prepare(b, NativeShaderResource(table))?;
+            b.batch.build_scene(map.0, input.map(|v| v.0));
+        }
         let mut out = vec![map, map, NativeShaderResource(table)];
         if !self.opacity.images.is_empty() {
             let imported = self

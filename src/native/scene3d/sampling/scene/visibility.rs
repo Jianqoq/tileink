@@ -1,0 +1,216 @@
+//! Standalone primary queries. No endpoint set, candidate budget, or reservoir
+//! is needed by consumers of the visibility buffer.
+use super::super::resident::{params, texture};
+use super::{QueryKernel, QueryView, Result, SamplingDevice, invalid};
+use crate::{NativeShaderBatch, NativeSubmission, NativeTexture};
+use glam::Mat4;
+use std::rc::{Rc, Weak};
+
+/// Use the actual projection including subpixel jitter, in [0,1] clip depth.
+#[derive(Clone, Copy)]
+pub struct PrimaryCamera {
+    pub view_projection: Mat4,
+    pub reverse_z: bool,
+    pub mask: u8,
+    /// Change on cuts, origin rebasing or incompatible camera history.
+    pub generation: u64,
+}
+impl Default for PrimaryCamera {
+    fn default() -> Self {
+        Self {
+            view_projection: Mat4::IDENTITY,
+            reverse_z: false,
+            mask: 255,
+            generation: 0,
+        }
+    }
+}
+pub(super) fn matrices(vp: Mat4, previous: Option<Mat4>) -> Result<[[[f32; 4]; 4]; 2]> {
+    if !vp.is_finite() || vp.determinant() == 0. {
+        return Err(invalid("invalid camera matrix"));
+    }
+    let inv = vp.inverse();
+    if !inv.is_finite() {
+        return Err(invalid("nonfinite inverse projection"));
+    }
+    Ok([
+        inv.transpose().to_cols_array_2d(),
+        previous.unwrap_or(vp).transpose().to_cols_array_2d(),
+    ])
+}
+
+pub struct GpuVisibility {
+    device: SamplingDevice,
+    size: [u32; 2],
+    kernel: QueryKernel,
+    hits: NativeTexture,
+    debug: Option<super::diagnostic::Diagnostic>,
+    motion: Option<super::motion::History>,
+    material: Option<super::material::Evaluation>,
+    surface: Option<super::surface::Surfaces>,
+    last: Option<(PrimaryCamera, Weak<()>)>,
+}
+impl GpuVisibility {
+    /// # Errors
+    /// Unsupported ray query device, empty or oversized grid.
+    pub fn new(d: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
+        let [w, h] = size;
+        let limit = d.context.capabilities().max_texture_dimension;
+        if !d.supports_ray_queries() || w == 0 || h == 0 || w > limit || h > limit / 4 {
+            return Err(invalid("invalid primary visibility extent"));
+        }
+        Ok(Self {
+            debug: None,
+            motion: None,
+            material: None,
+            surface: None,
+            device: d.clone(),
+            size,
+            kernel: QueryKernel::default(),
+            hits: texture(d, [w, h * 4])?,
+            last: None,
+        })
+    }
+    /// Select one diagnostic without retracing any rays. None frees its output.
+    /// # Errors
+    /// Missing prerequisite or failed allocation.
+    pub fn inspect(&mut self, view: Option<super::DebugView>) -> Result<()> {
+        let Some(view) = view else {
+            self.debug = None;
+            return Ok(());
+        };
+        view.validate(self.surfaces().is_some(), self.materials().is_some())?;
+        if let Some(v) = self.debug.as_mut() {
+            v.view = view;
+        } else {
+            self.debug = Some(super::diagnostic::Diagnostic::new(
+                &self.device,
+                self.size,
+                view,
+            )?);
+        }
+        Ok(())
+    }
+    #[must_use]
+    pub fn debug_texture(&self) -> Option<&NativeTexture> {
+        self.debug.as_ref().map(|v| &v.image)
+    }
+    /// Preserve previous transforms and posed vertex positions on the GPU.
+    pub fn enable_motion(&mut self) {
+        self.motion.get_or_insert_default();
+    }
+    /// Upload factors and index resident atlas images only when materials change.
+    /// # Errors
+    /// Invalid maps, unsupported descriptor count, or oversized result.
+    pub fn set_materials(
+        &mut self,
+        atlas: &crate::scene3d::pbr::Atlas,
+        materials: &[crate::scene3d::pbr::Material],
+    ) -> Result<()> {
+        let m = super::material::Evaluation::new(&self.device, self.size, atlas, materials)?;
+        self.enable_surfaces()?;
+        self.material = Some(m);
+        Ok(())
+    }
+    /// Sixteen RGBA32F tiles in a 4 by 4 atlas, documented in the sampling guide.
+    #[must_use]
+    pub fn materials(&self) -> Option<&NativeTexture> {
+        self.material.as_ref().map(|v| &v.image)
+    }
+    /// Schedule geometry reconstruction immediately after visibility.
+    /// # Errors
+    /// The device must support a 3 by 3 atlas of the output extent.
+    pub fn enable_surfaces(&mut self) -> Result<()> {
+        if self.surface.is_none() {
+            self.surface = Some(super::surface::Surfaces::new(&self.device, self.size)?);
+        }
+        Ok(())
+    }
+    /// Nine tiles, row major. Normal + front sign, tangent + handedness, color,
+    /// UV01, UV23, ddx UV01/23 and ddy UV01/23. Misses are zeroed.
+    #[must_use]
+    pub fn surfaces(&self) -> Option<&NativeTexture> {
+        self.surface.as_ref().map(|v| &v.image)
+    }
+    /// Four vertical RGBA32F planes. Facing world normal + distance from near
+    /// plane, zero-based slot + primitive + barycentrics, previous minus current
+    /// pixel motion, world position + hit validity.
+    #[must_use]
+    pub const fn hits(&self) -> &NativeTexture {
+        &self.hits
+    }
+    /// # Errors
+    /// Invalid camera, stale pose, foreign device, or command recording failure.
+    pub fn run(&mut self, scene: &QueryView, camera: PrimaryCamera) -> Result<NativeSubmission> {
+        let last = self.last.as_ref().filter(|(p, k)| {
+            p.generation == camera.generation
+                && p.mask == camera.mask
+                && p.reverse_z == camera.reverse_z
+                && (k.ptr_eq(&Rc::downgrade(&scene.identity))
+                    || scene.geometry_parent.as_ref().is_some_and(|v| k.ptr_eq(v)))
+        });
+        let matrices = matrices(camera.view_projection, last.map(|(p, _)| p.view_projection))?;
+        let mut raw = bytemuck::bytes_of(&matrices).to_vec();
+        let revision = if last
+            .is_some_and(|(_, k)| scene.geometry_parent.as_ref().is_some_and(|v| k.ptr_eq(v)))
+        {
+            scene.revision
+        } else {
+            0
+        };
+        raw.extend_from_slice(bytemuck::bytes_of(&[
+            revision,
+            u32::from(camera.mask),
+            u32::from(camera.reverse_z),
+            0,
+        ]));
+        let mut b = NativeShaderBatch::new(&self.device.context);
+        let mut args = vec![
+            b.buffer(bytemuck::bytes_of(&params(self.size)).to_vec())?,
+            b.buffer(raw)?,
+        ];
+        let resources = scene.bind(&mut b)?;
+        args.extend_from_slice(&resources);
+        let hits = b.overwrite_texture(&self.hits)?;
+        args.push(hits);
+        b.record(self.kernel.get(scene, self.size, true)?, &args)?;
+        if let Some(motion) = &mut self.motion {
+            motion.record(
+                &mut b,
+                &self.device,
+                scene,
+                self.size,
+                &[args[0], args[1], resources[1], resources[2], hits],
+                last.is_some(),
+            )?;
+        }
+        if let Some(s) = &mut self.surface {
+            s.record(
+                &mut b,
+                self.size,
+                scene.descriptors(),
+                &[args[0], args[1], hits, resources[1], resources[2]],
+            )?;
+            if let Some(m) = &self.material {
+                let attributes = b.import_texture(&s.image)?;
+                m.record(&mut b, args[0], hits, attributes, resources[2])?;
+            }
+        }
+        if let Some(d) = &self.debug {
+            d.record(
+                &mut b,
+                scene,
+                hits,
+                resources[2],
+                self.surfaces(),
+                self.materials(),
+            )?;
+        }
+        let job = b.submit()?;
+        if let Some(m) = &mut self.motion {
+            m.publish(scene);
+        }
+        self.last = Some((camera, Rc::downgrade(&scene.identity)));
+        Ok(job)
+    }
+}

@@ -18,6 +18,15 @@ pub struct BufferUpload {
     pub accepted: Rc<Cell<bool>>,
 }
 impl ComputeBatch {
+    /// A later consumer can read an earlier GPU producer in the same batch.
+    /// Reuse its resource ID so transitions and memory barriers stay ordered.
+    pub(crate) fn read_buffer(&mut self, buffer: &Buffer) -> Result<ResourceId> {
+        if let Some(index)=self.resources.iter().position(|r|matches!(r,Resource::PersistentBuffer(u) if Rc::ptr_eq(&u.buffer.state,&buffer.state))){
+            return Ok(ResourceId{owner:self.owner,index});
+        }
+        self.import_buffer(buffer, &[])
+    }
+
     /// Range uploads precede this batch's compute commands. A buffer is imported
     /// once so later CPU recording cannot silently replace an earlier pass's data.
     pub fn import_buffer(

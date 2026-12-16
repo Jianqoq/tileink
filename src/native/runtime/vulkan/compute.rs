@@ -297,7 +297,6 @@ impl Frame {
                             map.native.meshes.iter().map(AsRef::as_ref),
                             &mut this.mesh_copies,
                         );
-                        map.native.record(device, command);
                     }
                     continue;
                 }
@@ -392,6 +391,14 @@ impl Frame {
             for operation in batch.commands() {
                 let index = match operation {
                     crate::native::runtime::compute::Command::Dispatch(index) => *index,
+                    crate::native::runtime::compute::Command::BuildScene(id, input) => {
+                        debug_assert!(input.is_none_or(|r| r.index() < gpu.len()));
+                        let Resource::Acceleration(map) = &batch.resources()[id.index()] else {
+                            return Err("invalid build".into());
+                        };
+                        map.native.record(device, command);
+                        continue;
+                    }
                     crate::native::runtime::compute::Command::Reconstruct => {
                         use ash::vk::Handle;
                         let pass = batch

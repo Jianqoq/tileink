@@ -1,7 +1,7 @@
 //! Slot edits can reuse a fixed native capacity. Both the native
 //! descriptor changes and the matching shader records travel in the same job.
 use super::{QueryView, Result, SamplingDevice, cache::InstanceKey, invalid};
-use crate::native::runtime::ray::{Acceleration, Build, Placement};
+use crate::native::runtime::ray::{Acceleration, Build};
 use glam::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -18,7 +18,9 @@ pub struct SceneStats {
     pub mesh_builds: usize,
     pub mesh_refits: usize,
     pub instance_writes: usize,
-    pub partitions_touched: usize,
+    /// Exact for full builds and single writes. A bound for sparse batches,
+    /// since reading partition IDs would serialize CPU and GPU every frame.
+    pub partitions_touched_upper_bound: usize,
     /// Host payload, excluding command recording, alignment and initial mesh data.
     pub upload_bytes: usize,
     pub scratch_reused: bool,
@@ -50,16 +52,14 @@ impl SceneStats {
                 .filter(|x| x.previous.is_some() && x.refresh && build.refit)
                 .count(),
             instance_writes: build.instances.len(),
-            partitions_touched: build
+            partitions_touched_upper_bound: build
                 .partition
                 .as_ref()
-                .map_or(0, |p| p.touched(&build.instances)),
+                .map_or(0, |p| build.instances.len().min(p.count as usize)),
             upload_bytes: bytes
-                + if build.partition.is_some() {
-                    build.instances.len() * 104 + 32
-                } else {
-                    build.instances.len() * 64
-                },
+                + build.instances.len() * 16
+                + usize::from(!build.instances.is_empty()) * 16
+                + usize::from(build.partition.is_some()) * 32,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             scratch_reused: map.native.scratch_reused,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -82,9 +82,17 @@ pub struct BuildPolicy {
     /// Minimum descriptor count, also useful for pre-sizing a known level.
     pub min_capacity: usize,
     pub max_refits: u32,
+    /// Rebuild after this many complete populations worth of partial
+    /// changes. Counts repeated moves too, since they can also expand bounds.
+    pub turnover_limit: u32,
     pub max_changed_fraction: f32,
 }
 impl BuildPolicy {
+    pub(super) fn permits(self, age: u32, writes: usize, changes: usize, active: usize) -> bool {
+        age < self.max_refits
+            && changes as f32 <= active as f32 * self.max_changed_fraction
+            && writes.saturating_add(changes) <= active.saturating_mul(self.turnover_limit as usize)
+    }
     pub(super) fn validate(self) -> Result<()> {
         if self.tlas.group_size == 0
             || self.tlas.group_size as usize > super::EXACT
@@ -103,6 +111,7 @@ impl Default for BuildPolicy {
             tlas: super::TlasPolicy::default(),
             min_capacity: 0,
             max_refits: 96,
+            turnover_limit: 4,
             max_changed_fraction: 0.75,
         }
     }
@@ -119,6 +128,19 @@ pub(super) fn validate(model: Mat4) -> Result<()> {
     Ok(())
 }
 impl QueryView {
+    /// The BLAS input identity stays stable while pose texels advance.
+    /// Keep the old version intact until native allocation succeeds.
+    pub(super) fn next_inputs(&self) -> Vec<crate::native::runtime::ray::MeshInput> {
+        let mut meshes = self.inputs.clone();
+        for m in &mut meshes {
+            if let Some(p) = &mut m.pose {
+                m.refresh = p.changed();
+                p.version = p.image.content_version.get();
+            }
+        }
+        meshes
+    }
+
     pub(super) fn patch(
         &mut self,
         d: &SamplingDevice,
@@ -156,13 +178,7 @@ impl QueryView {
         }
         for &(index, key) in edits {
             let [a, b, c, _] = key.model.transpose().to_cols_array_2d();
-            instances.push(Placement {
-                non_opaque: key.alpha != 0,
-                index,
-                mesh: key.slot,
-                mask: key.policy.mask,
-                transform: [a, b, c],
-            });
+            instances.push(key.placement(index));
             let offset = 16 + index * 80;
             let input = &self.inputs[key.slot];
             let row = [
@@ -175,23 +191,22 @@ impl QueryView {
                 a,
                 b,
                 c,
-                [f32::from_bits(revision), f32::from_bits(key.alpha), 0., 0.],
+                [
+                    f32::from_bits(revision),
+                    f32::from_bits(key.alpha),
+                    f32::from_bits(key.material as u32),
+                    0.,
+                ],
             ];
             append(&mut patches, offset, &row);
         }
         for index in n..self.keys.len() {
             instances.push(super::slots::spare(index, self.keys[0].slot));
         }
-        let refit = self.refits < policy.max_refits
-            && instances.len() as f32 <= self.keys.len() as f32 * policy.max_changed_fraction;
-        let mut meshes = self.inputs.clone();
-        for m in &mut meshes {
-            if let Some(p) = &mut m.pose {
-                m.refresh = p.changed();
-                p.version = p.image.content_version.get();
-            }
-        }
+        let refit = policy.permits(self.refits, self.turnover, instances.len(), self.keys.len());
+        let meshes = self.next_inputs();
         let mut build = Build {
+            resident: false,
             partition: None,
             reuse: Some(self.map.clone()),
             meshes,
@@ -218,6 +233,11 @@ impl QueryView {
                 .iter()
                 .all(|(i, k)| !k.policy.endpoints && k.policy == self.keys[*i].policy))
         .then(|| std::rc::Rc::downgrade(&self.identity));
+        self.geometry_parent = (!resize
+            && edits
+                .iter()
+                .all(|(i, k)| k.id == self.keys[*i].id && k.slot == self.keys[*i].slot))
+        .then(|| std::rc::Rc::downgrade(&self.identity));
         self.identity = std::rc::Rc::new(());
         if !resize {
             for &(i, key) in edits {
@@ -230,6 +250,11 @@ impl QueryView {
         for m in &mut self.inputs {
             m.refresh = false;
         }
+        self.turnover = if refit {
+            self.turnover.saturating_add(build.instances.len())
+        } else {
+            0
+        };
         self.map = map;
         self.refits = if refit { self.refits + 1 } else { 0 };
         self.revision = revision;
@@ -245,4 +270,13 @@ pub(super) fn append(patches: &mut Vec<(usize, Vec<u8>)>, offset: usize, row: &[
     } else {
         patches.push((offset, bytemuck::cast_slice(row).to_vec()));
     }
+}
+
+#[test]
+fn cumulative_churn_prevents_unbounded_refits() {
+    let p = BuildPolicy::default();
+    assert!(p.permits(0, 0, 1, 10));
+    assert!(!p.permits(0, 0, 8, 10));
+    assert!(!p.permits(10, 40, 1, 10));
+    assert!(!p.permits(p.max_refits, 0, 0, 10));
 }

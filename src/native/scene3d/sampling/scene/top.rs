@@ -1,7 +1,7 @@
 //! Policy is per cache. Automatic selection needs a negotiated native backend
 //! and enough active instances to amortize the partition table.
 use super::{QueryView, Result, SamplingDevice, cache::InstanceKey, invalid};
-use crate::native::runtime::ray::{Build, Placement, partition::Groups};
+use crate::native::runtime::ray::{Build, partition::Groups};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,7 +85,16 @@ impl QueryView {
             let [top, instances, scratch] = self.map.native.bytes();
             AccelerationBytes {
                 top,
-                instances,
+                instances: instances
+                    + self
+                        .map
+                        .assignment
+                        .as_ref()
+                        .map_or(0, |a| u64::from(a.state.size))
+                    + self
+                        .motion
+                        .as_ref()
+                        .map_or(0, |m| u64::from(m.layout.state.size)),
                 scratch,
                 bottom: self.map.native.bottom.iter().map(|b| b.bytes).sum(),
             }
@@ -139,20 +148,12 @@ pub(super) fn rebuild(build: &mut Build, keys: &[InstanceKey], n: usize, size: u
                 if index >= n {
                     return super::slots::spare(index, keys[0].slot);
                 }
-                let k = keys[index];
-                let [a, b, c, _] = k.model.transpose().to_cols_array_2d();
-                Placement {
-                    index,
-                    mesh: k.slot,
-                    non_opaque: k.alpha != 0,
-                    mask: k.policy.mask,
-                    transform: [a, b, c],
-                }
+                keys[index].placement(index)
             })
             .collect();
     }
     if size != 0 {
-        build.partition = Some(Rc::new(Groups::new(&build.instances, size)));
+        build.partition = Some(Rc::new(Groups::new(build.count, size)));
     }
 }
 

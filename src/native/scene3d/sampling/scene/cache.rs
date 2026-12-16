@@ -34,6 +34,7 @@ pub(super) struct InstanceKey {
     pub(super) policy: QueryFlags,
     pub(super) limit: u32,
     pub(super) alpha: u32,
+    pub(super) material: usize,
 }
 
 /// Derived acceleration data and a reusable scratch array for the policy callback.
@@ -77,6 +78,13 @@ impl pbr::Scene<'_> {
         cache: &'s mut QueryCache,
         flags: impl Fn(u64) -> QueryFlags,
     ) -> Result<&'s QueryView> {
+        if self
+            .instances
+            .iter()
+            .any(|i| i.material >= self.materials.len())
+        {
+            return Err(invalid("missing query material"));
+        }
         cache.prepare(
             self.instances
                 .iter()
@@ -110,10 +118,13 @@ impl QueryCache {
     ) -> Result<&QueryView> {
         self.policy.validate()?;
         self.cursor = None;
+        if self.view.as_ref().is_some_and(|v| v.motion.is_some()) {
+            self.view = None;
+        }
         if let Some(lod) = self.lod {
             lod.validate()?;
             let mut choices = Vec::new();
-            let mut visited = rustc_hash::FxHashSet::default();
+            let mut visited = rustc_hash::FxHashMap::default();
             for entry in entries {
                 let policy = flags(entry.0);
                 if policy.mask == 0 {
@@ -180,6 +191,7 @@ impl QueryCache {
                     && mesh.holds_exact(&v.meshes[key.slot])
                 {
                     if key.policy != policy
+                        || key.material != material
                         || model != key.model
                         || v.inputs[key.slot]
                             .pose
@@ -192,6 +204,7 @@ impl QueryCache {
                             InstanceKey {
                                 model,
                                 policy,
+                                material,
                                 ..*key
                             },
                         ));
@@ -205,6 +218,7 @@ impl QueryCache {
                         .position(|(s, m)| v.inputs[s].pose.is_none() && mesh.holds_exact(m))
                 {
                     batch.add.push(InstanceKey {
+                        material,
                         id,
                         slot,
                         model,

@@ -344,11 +344,10 @@ impl Adapter {
                     || m.previous
                         .is_some_and(|i| data.reuse.as_ref().is_none_or(|a| i >= a.meshes))
             })
-            || data.instances.iter().any(|p| {
-                p.index >= data.count
-                    || p.mesh >= meshes
-                    || p.transform.iter().flatten().any(|x| !x.is_finite())
-            })
+            || data
+                .instances
+                .iter()
+                .any(|p| p.index >= data.count || p.mesh >= meshes)
         {
             return Err("unsupported device or invalid ray geometry".into());
         }
@@ -360,7 +359,21 @@ impl Adapter {
             #[cfg(feature = "metal")]
             Device::Metal(_) => return Err("inline ray queries unavailable".into()),
         };
+        let regroup = data.partition.as_ref().is_some_and(|g| !g.updating(data));
+        let assignment = if regroup {
+            let buf = super::buffer::Buffer::new(self, data.count * 4)?;
+            // The grouping dispatch fully overwrites the private allocation
+            // before its first read, even when the first submission is retried.
+            buf.state.initialized.set(true);
+            Some(buf)
+        } else if data.partition.is_some() {
+            data.reuse.as_ref().and_then(|v| v.assignment.clone())
+        } else {
+            None
+        };
         Ok(super::ray::Acceleration {
+            assignment,
+            regroup,
             native: Rc::new(native),
             partition: data.partition.clone(),
             meshes,

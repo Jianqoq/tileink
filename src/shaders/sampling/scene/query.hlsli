@@ -95,14 +95,26 @@ struct TiHit{
     uint obj;
     uint prim;
 };
-bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
+// Ignore a numerical re-hit of the source face, including its shared
+// edges. A disconnected face must still occlude even at large coordinates.
+bool ti_self(uint2 id,uint2 source,float t,float2 bary,float3 origin) {
+    if(id.x!=source.x)return false;
+    if(id.y==source.y)return true;
+    float3 b=float3(1.0f-bary.x-bary.y,bary);
+    if(min(b.x,min(b.y,b.z))>2e-6f || t>max(1e-6f,8e-7f*length(origin)))return false;
+    uint slot=uint(ti_table(objects,1u+id.x*5u).x)*3u+1u;
+    uint3 s=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*source.y);
+    uint3 a=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*id.y);
+    return (b.x<=2e-6f||any(a.x==s))&&(b.y<=2e-6f||any(a.y==s))&&(b.z<=2e-6f||any(a.z==s));
+}
+bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(scene_as,RAY_FLAG_NONE,mask,ray);
+    q.TraceRayInline(scene_as,source.x==0xffffffffu?RAY_FLAG_NONE:RAY_FLAG_FORCE_NON_OPAQUE,mask,ray);
     while(q.Proceed()){
-        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE && ti_coverage(q.CandidateInstanceID(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics(),true)>0.0f)
+        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE && !ti_self(uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex()),source,q.CandidateTriangleRayT(),q.CandidateTriangleBarycentrics(),o) && ti_coverage(q.CandidateInstanceID(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics(),true)>0.0f)
             q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
@@ -118,8 +130,8 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
     return true;
 }
 
-float ti_slop(float3 x){
-    return max(1e-6f,8.0f*1.1920929e-7f*max(max(abs(x.x),abs(x.y)),abs(x.z)));
+bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
+    return ti_closest_from(o,d,lo,hi,mask,uint2(0xffffffffu,0xffffffffu),h);
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
@@ -136,10 +148,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     while(q.Proceed()){
         if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){
             uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
-            if(all(id==from_id)||all(id==to_id))continue;
-            // A second incident face can report a small positive t on a shared
-            // edge. Restrict that tolerance to the originating instance.
-            if(id.x==from_id.x&&q.CandidateTriangleRayT()*length(v)<=ti_slop(a))continue;
+            if(all(id==to_id)||ti_self(id,from_id,q.CandidateTriangleRayT()*length(v),q.CandidateTriangleBarycentrics(),a))continue;
             if(q.CandidateTriangleRayT()<=lo||q.CandidateTriangleRayT()>=hi)continue;
             tr*=1.0f-ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),false);
             if(tr==0.0f)q.CommitNonOpaqueTriangleHit();

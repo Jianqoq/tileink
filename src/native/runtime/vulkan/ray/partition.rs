@@ -82,7 +82,7 @@ type Sizes = unsafe extern "system" fn(
 type BuildFn = unsafe extern "system" fn(vk::CommandBuffer, *const Job);
 pub(in crate::native::runtime::vulkan) struct Ops {
     pub(super) top: Rc<Arena>,
-    _records: Arena,
+    pub(super) records: Rc<Arena>,
     _header: Arena,
     fields: [u32; 5],
     count: u64,
@@ -102,7 +102,6 @@ impl Ops {
         v: &Vulkan,
         b: &Build,
         g: &Groups,
-        bottom: impl FnMut(usize) -> u64,
         addr: impl Fn(&Arena) -> u64,
     ) -> Result<(Self, u64)> {
         let dev = &v.device;
@@ -162,18 +161,32 @@ impl Ops {
                 M::DEVICE_LOCAL,
             )?)
         };
-        let records = upload(bytemuck::cast_slice(&g.writes(b, bottom)))?;
-        let header = upload(bytemuck::bytes_of(&command(
-            addr(&records),
-            b.instances.len(),
-        )))?;
+        // The batch begins with an AS-read to shader-write memory barrier.
+        let bytes = (b.writes() * 104) as u64;
+        let records = if let Some(ops) = b
+            .reuse
+            .as_ref()
+            .and_then(|v| v.native.ops.as_ref())
+            .filter(|ops| ops.records.capacities[0] == bytes)
+        {
+            Rc::clone(&ops.records)
+        } else {
+            Rc::new(allocate(
+                bytes,
+                U::STORAGE_BUFFER
+                    | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                    | U::INDIRECT_BUFFER,
+                M::DEVICE_LOCAL,
+            )?)
+        };
+        let header = upload(bytemuck::bytes_of(&command(addr(&records), b.writes())))?;
         Ok((
             Self {
                 dst: addr(&top),
                 top,
                 count: addr(&header),
                 _header: header,
-                _records: records,
+                records,
                 fields,
                 update,
                 run,

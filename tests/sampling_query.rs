@@ -1,6 +1,8 @@
 #![cfg(any(feature = "dx12", feature = "vulkan"))]
 #[path = "support/graphics.rs"]
 mod graphics;
+#[path = "sampling_query/visibility.rs"]
+mod visibility;
 use glam::{Mat4, Vec3};
 use tileink::scene3d::sampling::{
     SamplingDevice,
@@ -458,3 +460,106 @@ mod preparation;
 
 #[path = "sampling_query/partition.rs"]
 mod partition;
+
+#[test]
+fn same_instance_nearby_face_is_not_a_self_hit_at_world_offset() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let vertices2 = [
+        vertices(),
+        vertices().map(|mut v| {
+            v.position[2] -= 0.01;
+            v
+        }),
+    ]
+    .concat();
+    let pair = Mesh::new(&ctx, &vertices2, &[0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4])?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let (a, b) = (LodChain::new(&pair), LodChain::new(&mesh));
+    let tex = ctx.create_texture(1, 1)?;
+    let mut source = Scene3D::new(&ctx);
+    let mut cache = QueryCache::new(&d);
+    let mut sampler = GpuSceneSampler::new(
+        &d,
+        [9, 7],
+        Settings {
+            history_limit: 0,
+            spatial_passes: 0,
+            ..Settings::new(Strategy::Direct)
+        },
+        1,
+    )?;
+    for (i, x) in [0., 100_000.].into_iter().enumerate() {
+        for (id, chain, z) in [(0, &a, 0.005), (1, &b, -0.25)] {
+            let mut l = layer(chain, &tex, z);
+            l.model.w_axis.x = x;
+            source.set(id, l)?;
+        }
+        let v = source.queries(&mut cache, flag)?;
+        sampler
+            .run(
+                v,
+                CameraFrame {
+                    view_projection: Mat4::from_translation(-Vec3::X * x),
+                    draws: 64,
+                    ..frame(i as u32)
+                },
+            )?
+            .wait()?;
+        assert!(sampler.read()?.iter().all(|e| e.rgb[0] == 0.), "offset {x}");
+    }
+    Ok(())
+}
+
+#[test]
+fn large_endpoint_domain_keeps_unit_steps() {
+    let n = 13_700_000u32;
+    let k = 8_388_608u32;
+    let threshold = n.wrapping_neg() % n;
+    assert!(k >= threshold);
+    // Each accepted integer residue has the same number of preimages.
+    let span = (1u64 << 32) - u64::from(threshold);
+    assert_eq!(span % u64::from(n), 0);
+    assert_eq!((k + n) % n, k);
+}
+
+#[test]
+fn gpu_rows_update_resident_instances_and_return_to_host() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let albedo = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &albedo, &[3.])?;
+    let mut q = GpuQueries::new(&d, [1, 1])?;
+    let rays = d.upload([1, 2], &[[0., 0., 0., 0.], [0., 0., 1., 10.]])?;
+    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
+        if mode == TlasMode::Partitioned && !d.supports_partitioned_queries() {
+            continue;
+        }
+        let mut cache = QueryCache::new(&d);
+        cache.policy.tlas.mode = mode;
+        assert!(cache.gpu_transforms(&rays).is_err());
+        q.run(scene.tracked_queries(&mut cache)?, &rays, 255)?
+            .wait()?;
+        for z in [1., 2., 2., f32::NAN] {
+            let rows = d.upload(
+                [1, 3],
+                &[[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., z]],
+            )?;
+            let view = cache.gpu_transforms(&rows)?;
+            if z == 2. {
+                assert!(view.stats().upload_bytes <= 48);
+            }
+            q.run(view, &rays, 255)?.wait()?;
+            let result = d.read_f32(q.texture())?[0];
+            assert_eq!(result[2], if z.is_finite() { z } else { 2. });
+        }
+        q.run(scene.tracked_queries(&mut cache)?, &rays, 255)?
+            .wait()?;
+        assert_eq!(d.read_f32(q.texture())?[0][2], 3.);
+    }
+    Ok(())
+}

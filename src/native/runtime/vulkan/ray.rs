@@ -81,8 +81,7 @@ pub(crate) struct Storage {
     build_meshes: Vec<usize>,
     source: Option<Rc<Level>>,
     instances: Option<Rc<Arena>>,
-    staging: Option<Arena>,
-    copies: Vec<vk::BufferCopy>,
+    pub(in crate::native) metadata: Vec<[u32; 4]>,
     refit: bool,
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
@@ -130,17 +129,6 @@ impl Vulkan {
                     &vk::BufferDeviceAddressInfo::default().buffer(buffer.buffers[0]),
                 )
             }
-        };
-        let upload = |bytes: &[u8]| -> Result<_> {
-            let arena = allocate(
-                bytes.len() as u64,
-                U::TRANSFER_SRC,
-                M::HOST_VISIBLE | M::HOST_COHERENT,
-            )?;
-            let mut staged = Upload::new();
-            staged.push(bytes, 1)?;
-            arena.write(&staged)?;
-            Ok(arena)
         };
         let mut properties = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
         let mut limits = vk::PhysicalDeviceProperties2::default().push_next(&mut properties);
@@ -288,48 +276,27 @@ impl Vulkan {
             // SAFETY: the frame owns all bottom level structures.
             unsafe { api.get_acceleration_structure_device_address(&desc) }
         };
-        let (top, source, instances, staging, copies, ops, top_reused) = if let Some(groups) =
-            &data.partition
-        {
-            let (ops, bytes) = partition::Ops::create(self, data, groups, blas_address, address)?;
+        let addresses = bottom
+            .iter()
+            .enumerate()
+            .map(|(i, _)| blas_address(i))
+            .collect::<Vec<_>>();
+        let metadata = data.metadata(|i| addresses[i]);
+        let (top, source, instances, ops, top_reused) = if let Some(groups) = &data.partition {
+            let (ops, bytes) = partition::Ops::create(self, data, groups, address)?;
             max_scratch = max_scratch.max(bytes);
-            (
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Some(ops),
-                groups.updating(data),
-            )
+            (None, None, None, Some(ops), groups.updating(data))
         } else {
-            let packed = data
-                .instances
-                .iter()
-                .map(|p| p.packed(blas_address(p.mesh)))
-                .collect::<Vec<_>>();
             let matching = prior.filter(|s| {
                 s.top
                     .as_ref()
                     .is_some_and(|t| t.count as usize == data.count)
             });
-            let staging = (!packed.is_empty())
-                .then(|| upload(bytemuck::cast_slice(&packed)))
-                .transpose()?;
-            let copies = crate::native::runtime::ray::ranges(&data.instances)
-                .into_iter()
-                .map(|[src, dst, len]| {
-                    vk::BufferCopy::default()
-                        .src_offset(src)
-                        .dst_offset(dst)
-                        .size(len)
-                })
-                .collect();
             let instances = match matching.and_then(|s| s.instances.as_ref()) {
                 Some(old) => Rc::clone(old),
                 None => Rc::new(allocate(
                     data.count as u64 * 64,
-                    U::TRANSFER_DST | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+                    U::STORAGE_BUFFER | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
                     M::DEVICE_LOCAL,
                 )?),
             };
@@ -356,8 +323,6 @@ impl Vulkan {
                 Some(top),
                 matching.and_then(|s| s.top.clone()),
                 Some(instances),
-                staging,
-                copies,
                 None,
                 spare.is_some(),
             )
@@ -391,8 +356,7 @@ impl Vulkan {
             top_reused,
             scratch_reused: warm.is_some(),
             refit: data.refit,
-            staging,
-            copies,
+            metadata,
             bottom,
             meshes: data.meshes.iter().map(|m| Rc::clone(&m.geometry)).collect(),
             build_meshes,
@@ -403,6 +367,13 @@ impl Vulkan {
     }
 }
 impl Storage {
+    pub(in crate::native) fn descriptors(&self) -> Option<super::super::buffer::Allocation> {
+        self.instances
+            .as_ref()
+            .or_else(|| self.ops.as_ref().map(|o| &o.records))
+            .cloned()
+            .map(super::super::buffer::Allocation::Vulkan)
+    }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         let top = self
             .top
@@ -413,7 +384,10 @@ impl Storage {
             + self.ops.as_ref().map_or(0, |o| o.top.capacities[0]);
         [
             top,
-            self.instances.as_ref().map_or(0, |a| a.capacities[0]),
+            self.instances
+                .as_ref()
+                .or_else(|| self.ops.as_ref().map(|o| &o.records))
+                .map_or(0, |a| a.capacities[0]),
             self.workspace.capacities[0],
         ]
     }
@@ -440,9 +414,6 @@ impl Storage {
         // SAFETY: ordered on the same queue, the outer batch already guards
         // transfers against accesses from preceding frames.
         unsafe {
-            if let (Some(staging), Some(instances)) = (&self.staging, &self.instances) {
-                device.cmd_copy_buffer(cmd, staging.buffers[0], instances.buffers[0], &self.copies);
-            }
             device.cmd_pipeline_barrier(
                 cmd,
                 Stage::ALL_COMMANDS,

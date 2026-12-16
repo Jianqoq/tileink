@@ -347,6 +347,41 @@ impl Atlas {
     }
 }
 impl Atlas {
+    /// Reuse the raster table layout, including transformed UV sets, mip
+    /// rectangles, compressed pages and graph instructions.
+    pub(in crate::native::scene3d) fn query_material(
+        &self,
+        index: usize,
+        m: &super::Material,
+        images: &mut Vec<NativeTexture>,
+    ) -> Result<Vec<[f32; 4]>, NativeError> {
+        let page = self.at(self.slot(index));
+        let mut row = m.encode(page)?.to_vec();
+        for i in 0..m.maps.len() {
+            if m.maps[i].is_none() {
+                continue;
+            }
+            let at = 16 + 4 * i;
+            let x = row[at][0] as usize;
+            let tex = if x < 16384 {
+                &page.image
+            } else {
+                &page.pages[x & 7]
+            };
+            let slot = images
+                .iter()
+                .position(|v| std::rc::Rc::ptr_eq(&v.state, &tex.state))
+                .unwrap_or_else(|| {
+                    images.push(tex.clone());
+                    images.len() - 1
+                });
+            // The low byte carries filtering flags. The high byte selects
+            // a resident image independently for every material channel.
+            row[at + 2][3] += 256. * (slot + 1) as f32;
+        }
+        Ok(row)
+    }
+
     /// Reuse the same UV encoding and resident texture as raster alpha tests.
     pub(in crate::native::scene3d) fn opacity(
         &self,

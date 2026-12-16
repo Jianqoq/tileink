@@ -59,7 +59,6 @@ pub(super) const fn spare(index: usize, mesh: usize) -> Placement {
         index,
         mesh,
         mask: 0,
-        transform: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
     }
 }
 pub(super) fn prepare(
@@ -114,8 +113,7 @@ pub(super) fn prepare(
                 || m.previous != Some(k.slot)
         })
     });
-    build.refit = old.refits < policy.max_refits
-        && build.instances.len() as f32 <= n as f32 * policy.max_changed_fraction;
+    build.refit = policy.permits(old.refits, old.turnover, build.instances.len(), n);
     Ok((
         old.objects.clone(),
         patches,
@@ -154,6 +152,16 @@ impl Growth {
             Self::Exact => n,
         }
         .clamp(n, EXACT)
+    }
+}
+impl InstanceKey {
+    pub(super) const fn placement(self, index: usize) -> Placement {
+        Placement {
+            index,
+            mesh: self.slot,
+            mask: self.policy.mask,
+            non_opaque: self.alpha != 0,
+        }
     }
 }
 #[cfg(test)]

@@ -40,7 +40,7 @@ impl RayLod {
         self,
         chain: &'a LodChain<'a>,
         model: Mat4,
-        visited: &mut rustc_hash::FxHashSet<usize>,
+        visited: &mut rustc_hash::FxHashMap<usize, Rc<Mesh>>,
     ) -> Result<Option<Choice<'a>>> {
         super::update::validate(model)?;
         let [lo, hi] = if let Some(stream) = chain.stream {

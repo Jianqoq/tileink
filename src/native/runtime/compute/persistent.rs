@@ -131,6 +131,8 @@ impl ComputeBatch {
         }
         for command in &self.commands {
             match command {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                super::Command::BuildScene(..) => {}
                 super::Command::CopyTexture(copy) => written[copy.destination.index()] = true,
                 super::Command::Reconstruct => {
                     if let Some(pass) = &self.reconstruction {

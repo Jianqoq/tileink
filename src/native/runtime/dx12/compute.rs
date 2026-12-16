@@ -108,7 +108,6 @@ impl Frame {
                             mesh.stage(&frame.list, &mut copies);
                         }
                         frame.mesh_copies.push(std::rc::Rc::new(copies));
-                        map.native.record(&frame.list)?;
                     }
                     frame.rays.push(std::rc::Rc::clone(&map.native));
                 }
@@ -159,6 +158,21 @@ impl Frame {
                 let (pass_index, pass) = match command {
                     crate::native::runtime::compute::Command::Dispatch(index) => {
                         (*index, &batch.passes()[*index])
+                    }
+                    crate::native::runtime::compute::Command::BuildScene(id, input) => {
+                        let Resource::Acceleration(map) = &batch.resources()[id.index()] else {
+                            return Err("invalid build".into());
+                        };
+                        if let Some(i) = input {
+                            let i = i.index();
+                            let next = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                            if states[i] != next {
+                                buffer::transition(&frame.list, gpu.get(i), states[i], next);
+                                states[i] = next;
+                            }
+                        }
+                        map.native.record(&frame.list)?;
+                        continue;
                     }
                     crate::native::runtime::compute::Command::Reconstruct => {
                         use windows::core::Interface;

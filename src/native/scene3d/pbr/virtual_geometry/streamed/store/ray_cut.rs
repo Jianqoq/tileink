@@ -42,7 +42,7 @@ impl Pages {
         ctx: &NativeContext,
         tolerance: f32,
         budget: usize,
-        visited: &mut rustc_hash::FxHashSet<usize>,
+        visited: &mut rustc_hash::FxHashMap<usize, Rc<Mesh>>,
     ) -> Result<Option<Rc<Mesh>>> {
         if tolerance == 0. && budget == usize::MAX && !self.disk_backed {
             return Ok(None);
@@ -78,15 +78,18 @@ impl Pages {
         }
         // Poll once per level per scene snapshot. Instances sharing the mesh
         // must not receive different topology based on worker completion time.
+        let key = std::ptr::from_ref(&cuts[depth]) as usize;
+        if let Some(chosen) = visited.get(&key) {
+            return Ok(Some(Rc::clone(chosen)));
+        }
         for d in depth..cuts.len() {
             let cut = &cuts[d];
-            if let Some(mesh) = cut.live.borrow().upgrade() {
-                return Ok(Some(mesh));
+            let mut chosen = cut.live.borrow().upgrade();
+            if chosen.is_none() && (d == depth || d + 1 == cuts.len()) {
+                chosen = self.advance(ctx, d, cut)?;
             }
-            if (d == depth || d + 1 == cuts.len())
-                && visited.insert(std::ptr::from_ref(cut) as usize)
-                && let Some(mesh) = self.advance(ctx, d, cut)?
-            {
+            if let Some(mesh) = chosen {
+                visited.insert(key, Rc::clone(&mesh));
                 return Ok(Some(mesh));
             }
         }

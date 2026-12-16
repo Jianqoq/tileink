@@ -49,6 +49,7 @@ impl<'a> From<&'a QueryView> for Source<'a> {
 
 pub struct GpuSparse {
     descriptors: super::super::scene::Layout,
+    motion: super::super::scene::motion::History,
     snapshot: Option<std::rc::Weak<()>>,
     device: SamplingDevice,
     size: [u32; 2],
@@ -128,6 +129,7 @@ impl GpuSparse {
         let mut result = Self {
             descriptors,
             snapshot: None,
+            motion: super::super::scene::motion::History::default(),
             device: d.clone(),
             size,
             settings: s,
@@ -270,7 +272,7 @@ impl GpuSparse {
             } else {
                 0
             };
-            data.extend_from_slice(bytemuck::bytes_of(&[revision, 0, 0, 0]));
+            data.extend_from_slice(bytemuck::bytes_of(&[revision, 255, 0, 0]));
             let mut args = vec![
                 b.buffer(bytemuck::bytes_of(&super::super::resident::params(self.size)).to_vec())?,
                 b.buffer(data)?,
@@ -278,6 +280,18 @@ impl GpuSparse {
             args.extend_from_slice(resources);
             args.push(dst);
             b.record(pipeline, &args)?;
+            if let Some(s) = scene {
+                self.motion.record(
+                    &mut b,
+                    &self.device,
+                    s,
+                    self.size,
+                    &[args[0], args[1], resources[1], resources[2], dst],
+                    self.last
+                        .as_ref()
+                        .is_some_and(|(stamp, _)| current.follows(*stamp)),
+                )?;
+            }
             dst
         } else {
             b.import_texture(f.receivers)?
@@ -378,6 +392,11 @@ impl GpuSparse {
             b.record(k, &[cfg, src, output])?;
         }
         let job = b.submit()?;
+        if primary.is_some()
+            && let Some(s) = scene
+        {
+            self.motion.publish(s);
+        }
         self.snapshot = snapshot;
         self.selected = selected;
         self.last = Some((current, f.receivers.clone()));

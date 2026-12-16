@@ -96,7 +96,8 @@ pub(super) fn sizes(device: &ID3D12Device5, g: &Groups) -> Result<[u64; 2]> {
 }
 pub(super) struct Ops {
     inputs: [u32; 5],
-    _records: ID3D12Resource,
+    pub(super) records: ID3D12Resource,
+    pub(super) writes: usize,
     header: ID3D12Resource,
     update: bool,
 }
@@ -108,18 +109,14 @@ impl Ops {
     pub(super) fn new(
         g: &Groups,
         b: &Build,
-        bottom: &[Rc<Bottom>],
+        records: ID3D12Resource,
         upload: impl Fn(&[u8]) -> Result<ID3D12Resource>,
     ) -> Result<Self> {
-        let writes = g.writes(b, |m| address(&bottom[m].handle));
-        let records = upload(bytemuck::cast_slice(&writes))?;
-        let header = upload(bytemuck::bytes_of(&command(
-            address(&records),
-            b.instances.len(),
-        )))?;
+        let header = upload(bytemuck::bytes_of(&command(address(&records), b.writes())))?;
         Ok(Self {
             inputs: g.inputs(1),
-            _records: records,
+            records,
+            writes: b.writes(),
             header,
             update: g.updating(b),
         })

@@ -1,7 +1,7 @@
 //! Share submitted static BLAS between query caches on one sampling device.
 //! Weak geometry keys avoid both dangling address matches and pinning pages.
 use super::{QueryCache, Result, SamplingDevice, graphics, invalid};
-use crate::native::runtime::ray::{Acceleration, Bottom, Build, Placement};
+use crate::native::runtime::ray::{Acceleration, Bottom, Build};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -101,6 +101,9 @@ impl QueryCache {
         let Some(view) = self.view.as_mut().filter(|v| v.map.built.get()) else {
             return Ok(0);
         };
+        if view.motion.is_some() {
+            return Err(invalid("compact before GPU animation"));
+        }
         let mut meshes = view.inputs.clone();
         let mut saved = 0;
         for (m, b) in meshes.iter_mut().zip(&view.map.native.bottom) {
@@ -117,21 +120,13 @@ impl QueryCache {
             .iter()
             .enumerate()
             .filter(|(_, k)| meshes[k.slot].compact.is_some())
-            .map(|(index, k)| {
-                let [a, b, c, _] = k.model.transpose().to_cols_array_2d();
-                Placement {
-                    non_opaque: k.alpha != 0,
-                    index,
-                    mesh: k.slot,
-                    mask: k.policy.mask,
-                    transform: [a, b, c],
-                }
-            })
+            .map(|(index, k)| k.placement(index))
             .collect();
         if meshes[view.keys[0].slot].compact.is_some() {
             instances.extend(super::slots::padding(&view.keys, view.capacity()));
         }
         let mut build = Build {
+            resident: false,
             partition: None,
             reuse: Some(view.map.clone()),
             meshes,
@@ -151,6 +146,7 @@ impl QueryCache {
         view.map = map;
         view.patches.clear();
         view.refits = 0;
+        view.turnover = 0;
         Ok(saved)
     }
 }

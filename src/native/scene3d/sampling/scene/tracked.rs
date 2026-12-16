@@ -67,6 +67,7 @@ impl Scene3D<'_> {
                     .position(|m| item.geometry.original.holds_exact(m))
                 {
                     batch.add.push(super::cache::InstanceKey {
+                        material: 0,
                         id,
                         slot,
                         model: item.model,
