@@ -298,6 +298,77 @@ impl Adapter {
             Device::Metal(_) => None,
         }
     }
+    pub(in crate::native) fn ray_queries(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.ray_queries(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.ray_queries(),
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => false,
+        }
+    }
+    pub(in crate::native) fn partition_limit(&self) -> u32 {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.partition_limit(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.enabled.partition_limit,
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => 0,
+        }
+    }
+    pub(in crate::native) fn acceleration(
+        &self,
+        data: &super::ray::Build,
+    ) -> Result<super::ray::Acceleration> {
+        let meshes = data.meshes.len();
+        if data
+            .reuse
+            .as_ref()
+            .is_some_and(|a| !a.adapter.same_device(self) || !a.built.get())
+        {
+            return Err("invalid ray geometry reuse".into());
+        }
+        if !self.ray_queries()
+            || meshes == 0
+            || data.count == 0
+            || data.count > 0x100_0000
+            || data.instances.windows(2).any(|p| p[0].index >= p[1].index)
+            || ((data.instances.len() != data.count || data.refit)
+                && data.reuse.as_ref().is_none_or(|a| a.count != data.count))
+            || data.meshes.iter().any(|m| {
+                m.vertices == 0
+                    || m.indices == 0
+                    || !m.indices.is_multiple_of(3)
+                    || m.previous
+                        .is_some_and(|i| data.reuse.as_ref().is_none_or(|a| i >= a.meshes))
+            })
+            || data.instances.iter().any(|p| {
+                p.index >= data.count
+                    || p.mesh >= meshes
+                    || p.transform.iter().flatten().any(|x| !x.is_finite())
+            })
+        {
+            return Err("unsupported device or invalid ray geometry".into());
+        }
+        let native = match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.acceleration(data)?,
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.acceleration(data)?,
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => return Err("inline ray queries unavailable".into()),
+        };
+        Ok(super::ray::Acceleration {
+            native: Rc::new(native),
+            partition: data.partition.clone(),
+            meshes,
+            count: data.count,
+            built: Rc::default(),
+            adapter: self.clone(),
+        })
+    }
     #[cfg(feature = "vulkan")]
     pub fn import_vulkan_texture(
         &self,
@@ -373,6 +444,13 @@ impl Adapter {
         batch: &super::compute::ComputeBatch,
     ) -> std::result::Result<Receipt, SubmitError> {
         for resource in batch.resources() {
+            if let super::compute::Resource::Acceleration(map) = resource
+                && !self.same_device(&map.adapter)
+            {
+                return Err(SubmitError::Rejected(
+                    "foreign acceleration structure".into(),
+                ));
+            }
             if let super::compute::Resource::PersistentBuffer(upload) = resource
                 && !self.same_device(&upload.buffer.adapter)
             {

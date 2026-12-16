@@ -4,6 +4,7 @@ mod bindings;
 use super::super::compute::Resource;
 use super::compute_texture::Image;
 enum GpuResource {
+    Acceleration(std::rc::Rc<super::ray::Storage>),
     TextureTable,
     Buffer(vk::Buffer),
     Sampler(std::rc::Rc<super::compute_sampler::Sampler>),
@@ -13,7 +14,7 @@ impl GpuResource {
     fn buffer(&self) -> vk::Buffer {
         match self {
             Self::Buffer(buffer) => *buffer,
-            Self::Image(_) | Self::Sampler(_) | Self::TextureTable => {
+            Self::Image(_) | Self::Sampler(_) | Self::TextureTable | Self::Acceleration(_) => {
                 unreachable!("validated buffer binding")
             }
         }
@@ -31,6 +32,7 @@ use std::collections::BTreeMap;
 pub struct Frame {
     _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
+    mesh_copies: super::super::graphics::resident::Copies<Arena>,
     pub(super) graphics: Option<super::graphics::Lease>,
     pub synchronization: Option<crate::native::interop::vulkan::TargetSynchronization>,
     device: ash::Device,
@@ -46,6 +48,14 @@ pub struct Frame {
     uniform_offsets: Vec<Option<u64>>,
 }
 impl Frame {
+    pub(super) fn retire_rays(&self) -> Result<()> {
+        for r in &self.resources {
+            if let GpuResource::Acceleration(s) = r {
+                s.retire()?;
+            }
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(super) fn image_identity(&self, index: usize) -> std::rc::Weak<Image> {
         let GpuResource::Image(image) = &self.resources[index] else {
@@ -104,6 +114,7 @@ impl Frame {
             synchronization: synchronization.map(|(_, sync)| sync.clone()),
             device: device.clone(),
             commands: frame_cache.acquire_commands(device, family, batch.passes())?,
+            mesh_copies: super::super::graphics::resident::Copies::new(batch.acceptance()),
             graphics: None,
             gpu: None,
             persistent_buffers: Vec::new(),
@@ -210,6 +221,7 @@ impl Frame {
         for (index, resource) in batch.resources().iter().enumerate() {
             this.resources.push(match resource {
                 Resource::TextureTable(_) => GpuResource::TextureTable,
+                Resource::Acceleration(map) => GpuResource::Acceleration(std::rc::Rc::clone(&map.native)),
                 Resource::PersistentBuffer(upload) => {
                     let crate::native::runtime::buffer::Allocation::Vulkan(allocation) =
                         &upload.buffer.state.allocation;
@@ -277,6 +289,18 @@ impl Frame {
             );
 
             for (i, buffer) in batch.resources().iter().enumerate() {
+                if let Resource::Acceleration(map) = buffer {
+                    if !map.built.get() {
+                        super::graphics::Geometry::stage(
+                            device,
+                            command,
+                            map.native.meshes.iter().map(AsRef::as_ref),
+                            &mut this.mesh_copies,
+                        );
+                        map.native.record(device, command);
+                    }
+                    continue;
+                }
                 if this.uniform_offsets[i].is_some()
                     || matches!(
                         buffer,

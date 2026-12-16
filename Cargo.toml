@@ -22,6 +22,7 @@ include = [
     "/src/shaders/**/*.hlsli",
     "/src/shaders/**/*.metal",
     "/src/shaders/**/*.json",
+    "/src/shaders/sampling/stbn.bin",
     "/src/shaders/smaa/*.bin",
     "/src/shaders/smaa/LICENSE.txt",
     "/build.rs",

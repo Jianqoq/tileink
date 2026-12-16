@@ -13,6 +13,43 @@ pub(crate) struct Geometry {
     vertex: Rc<Stream>,
     index: Stream,
 }
+impl Geometry {
+    pub(super) fn buffers(&self) -> [(&ID3D12Resource, u32); 2] {
+        [
+            (&self.vertex.buffer, self.vertex.bytes),
+            (&self.index.buffer, self.index.bytes),
+        ]
+    }
+    /// The first draw or AS build consumes the same pending upload.
+    pub(super) fn stage(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        uploads: &mut Copies<ID3D12Resource>,
+    ) {
+        // Whichever pass first references a shared stream records its copy.
+        // Copies rolls both streams back if command recording is abandoned.
+        for (stream, state) in [
+            (
+                self.vertex.as_ref(),
+                D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+            ),
+            (&self.index, D3D12_RESOURCE_STATE_INDEX_BUFFER),
+        ] {
+            if let Some(src) = uploads.stage(&stream.staging) {
+                // SAFETY: Matching byte sizes. The pass and upload lease retain both buffers.
+                unsafe {
+                    list.CopyResource(&stream.buffer, src);
+                }
+                buffer::transition(
+                    list,
+                    &stream.buffer,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    state | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                );
+            }
+        }
+    }
+}
 struct Stream {
     staging: Pending<ID3D12Resource>,
     buffer: ID3D12Resource,
@@ -299,23 +336,7 @@ pub(super) fn record(
     let mut uploads = Copies::new(accepted);
     for draw in &pass.draws {
         let mesh = &draw.geometry;
-        // Whichever pass first references a shared stream records its copy.
-        // Copies rolls both streams back if command recording is abandoned.
-        for (stream, state) in [
-            (
-                mesh.vertex.as_ref(),
-                D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-            ),
-            (&mesh.index, D3D12_RESOURCE_STATE_INDEX_BUFFER),
-        ] {
-            if let Some(src) = uploads.stage(&stream.staging) {
-                // SAFETY: Matching byte sizes. The pass and upload lease retain both buffers.
-                unsafe {
-                    list.CopyResource(&stream.buffer, src);
-                }
-                buffer::transition(list, &stream.buffer, D3D12_RESOURCE_STATE_COPY_DEST, state);
-            }
-        }
+        mesh.stage(list, &mut uploads);
     }
     let surface = &pass.surface;
     let [width, height] = surface.size;

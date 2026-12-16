@@ -10,7 +10,9 @@ use rustc_hash::FxHashMap;
 
 const MISSING: u32 = u32::MAX;
 type Texel = [f32; 4];
+mod ray_cut;
 struct Block {
+    depth: usize,
     data: super::Payload,
     len: usize,
     pinned: bool,
@@ -61,6 +63,7 @@ fn block(id: usize, level: usize, node: &Node, v: &[Vertex], a: &[Attributes]) -
         }
     }
     Ok(Block {
+        depth: level,
         data: codec::pack(&out, n)?,
         len: out.len(),
         pinned: node.parents == 0,
@@ -80,6 +83,8 @@ struct Residency {
     addresses: Vec<u32>,
 }
 pub(super) struct Pages {
+    disk_backed: bool,
+    cuts: std::cell::OnceCell<Vec<ray_cut::Cut>>,
     blocks: Vec<Block>,
     slots: Cell<usize>,
     max_slots: usize,
@@ -94,6 +99,7 @@ pub(super) struct Pages {
 }
 impl Pages {
     pub(super) fn spill(&mut self, writer: &mut super::disk::Writer) -> std::io::Result<()> {
+        self.disk_backed = true;
         for block in &mut self.blocks {
             if !block.pinned {
                 writer.spill(&mut block.data)?;
@@ -169,6 +175,8 @@ impl Pages {
             return Err(invalid("geometry roots exceed atlas capacity"));
         }
         Ok(Self {
+            disk_backed: false,
+            cuts: std::cell::OnceCell::new(),
             compressed: blocks.iter().map(|b| b.data.len() as u64).sum(),
             blocks,
             slots: Cell::new(slots),

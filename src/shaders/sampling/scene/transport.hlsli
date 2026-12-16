@@ -1,0 +1,71 @@
+// Geometry-only transport. Each uniform replay key is measured against
+// normalized key space. A sample is a connectivity test, never radiance.
+float3 ti_anchor(float3 u,out uint2 id,out float coverage){
+    uint2 header=uint2(ti_table(objects,0u).xy);
+    uint k=min(header.y-1u,uint(u.x*float(header.y)));
+    uint lo=0u,hi=header.x;
+    while(lo<hi){
+        uint mid=(lo+hi)>>1u;
+        if(k<uint(ti_table(objects,1u+5u*mid).z))hi=mid;
+        else lo=mid+1u;
+    }
+    uint3 range=uint3(ti_table(objects,1u+5u*lo).xyz);
+    uint prim=k-(range.z-range.y);
+    float3 a,b,c;
+    id=uint2(lo,prim);
+    ti_triangle(lo,prim,a,b,c);
+    float s=sqrt(u.y);
+    coverage=ti_coverage(lo,prim,float2(s*(1-u.z),s*u.z),false);
+    return lerp(a,lerp(b,c,u.z),s);
+}
+
+TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
+    TiCandidate x=ti_discrete(entry);
+    float4 receiver=TI_LOAD(image,p+uint2(0,3u*c.region.y));
+    x.proxy=receiver.w;
+    return x;
+}
+
+// Instance, primitive, and barycentrics fit in four words and identify
+// the exact source face even after wave compaction.
+float3 ti_replay_position(float4 state){
+    float3 a,b,c;
+    ti_triangle(uint(state.x),uint(state.y),a,b,c);
+    return a+(b-a)*state.z+(c-a)*state.w;
+}
+
+TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u,float4 prior){
+    TiReplay r;
+    float3 a=depth==0u?TI_LOAD(image,p+uint2(0,3u*c.region.y)).xyz:ti_replay_position(prior);
+    // Uniform directions avoid any dependence on a material or light model.
+    float z=2.0f*u.x-1.0f;
+    float radius=sqrt(max(0.0f,1.0f-z*z));
+    float phi=6.28318530718f*u.y;
+    float3 dir=float3(radius*cos(phi),radius*sin(phi),z);
+    TiHit h;
+    r.alive=ti_closest(a,dir,ti_slop(a),3.402823466e+38f,255u,h);
+    r.state=float4(h.obj,h.prim,h.uv);
+    return r;
+}
+
+TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
+    uint edges=TI_SEGMENTS;
+    // Enhanced samples both short and long paths, replaying the original length.
+    if(c.options.y==3u)edges=1u+ti_pcg(key)%TI_SEGMENTS;
+    TiPath v=ti_path(float3(1,1,1),0.0f,edges,true,edges);
+    // Only the terminal anchor is independent of the receiver. Earlier
+    // vertices always replay in primary sample space, with unit Jacobian.
+    v.sig.w=float(edges);
+    for(uint depth=prefix;depth+1u<edges;depth++){
+        TiReplay r=ti_trace(c,image,p,key,depth,ti_variates(c,key,depth),state);
+        if(!r.alive)return v;
+        state=r.state;
+    }
+    float3 origin=edges==1u?TI_LOAD(image,p+uint2(0,3u*c.region.y)).xyz:ti_replay_position(state);
+    uint2 source=uint2(edges==1u?TI_LOAD(image,p+uint2(0,c.region.y)).xy:state.xy);
+    uint2 endpoint;
+    float coverage;
+    float3 target=ti_anchor(ti_variates(c,key,edges),endpoint,coverage);
+    if(coverage>0.0f)v.hit.xyz=coverage*ti_transmittance(origin,target-origin,0.0f,1.0f,source,endpoint,255u);
+    return v;
+}

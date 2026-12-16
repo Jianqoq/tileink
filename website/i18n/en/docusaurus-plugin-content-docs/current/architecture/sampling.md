@@ -1,0 +1,138 @@
+---
+title: Independent sampling
+---
+
+# Independent sampling
+
+`tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. Ordinary 3D views and Studio keep their unlit output.
+
+## Address a draw
+
+Use a seed, frame, pixel, domain, bounce, dimension and index. Assign independent variables separate dimensions. A scalar is the first coordinate of a two-dimensional draw at the same address. Z++ uses a dedicated construction for three dimensions.
+
+```rust
+use tileink::scene3d::sampling::{
+    Address, Allocation, Domain, SamplingError, SamplingPlan, Sequence, Sequences,
+    distribution::Direction,
+};
+
+fn draw() -> Result<Option<[f32; 3]>, SamplingError> {
+    let routes = Sequences::default()
+        .with(Domain::Camera, Sequence::ZPlusPlus)
+        .with(Domain::Reservoir, Sequence::Pcg);
+    let plan = SamplingPlan::new(42, routes, Allocation::Fixed(8))?;
+    let frame = plan.frame(7);
+    let addr = Address::new([310, 120], Domain::ScatterDirection).at(1, 0);
+    Ok(frame.sample_2d(addr, 3)
+        .and_then(|uv| Direction::Cosine.sample(uv))
+        .map(|s| s.value))
+}
+```
+
+The default is Owen-scrambled Sobol. Choose PCG, spatiotemporal blue noise (STBN) or Z++ independently for each domain. A draw runs only its selected sequence. STBN uses three independent scalar rank masks in a 32-wide tile. Upload the immutable table once with `SamplingDevice::blue_noise` and share it across views on the same device.
+
+## Distributions and weights
+
+| Task | Interface |
+| --- | --- |
+| Disk, sphere, hemisphere and cosine sampling | `distribution::disk` and `Direction` |
+| Discrete choice | `Cdf` uses one coordinate, `AliasTable` uses two for constant-time lookup |
+| Two-dimensional weights | `Grid` selects a row and column, `Slices` samples continuous equal-mass rectangles |
+| Combine proposals | `Mis` uses balance or power weights in the same measure |
+| Stochastic termination | `roulette` returns a survival multiplier or zero |
+| Reuse candidates | `Reservoir` stores a representative and weights, `Gate` tests surface compatibility |
+
+Feed `sample_bits` to `Slices::sample` to preserve all 32 bits. Use the actual piecewise-constant area density returned by `pdf` for MIS. Re-evaluate a donor's target at each recipient. Correlated donors, different support or changed occlusion can bias reuse.
+
+## Allocation and history
+
+Fixed counts require no allocation pass. Adaptive counts use 8×8 blocks with a minimum, integer target average, maximum, exploration floor and change gain. Each block spends exactly its target times the number of active pixels. Frame stride depends on capacity, so changing the target keeps blocks disjoint.
+
+Use `budget::History` on the CPU or alternate two `GpuBudget` instances on the GPU. Start with an independent pilot. Supply current-to-previous motion in pixels. A positive W channel accepts an already validated donor. Reset on a cut, resize or skipped frame. Keep history and `TimeController` local to each view and feed the controller completed GPU timings.
+
+Rare events can be absent from a short history. Compare adaptive results against fixed counts before using them.
+
+## ReSTIR
+
+Keep one `Restir` or `GpuRestir` per view. Choose the strategy according to the integral.
+
+| Strategy | Domain |
+| --- | --- |
+| `Direct` | Direct endpoints in a common measure |
+| `Indirect` | Secondary vertex reconnection with solid angle correction |
+| `Path` | Random replay and geometric reconnection |
+| `Enhanced` | Unified direct and indirect candidates, reciprocal neighbors, dual footprints, alternate motion and duplication scores |
+
+```rust
+use tileink::scene3d::sampling::restir::{Frame, Restir, Settings, Strategy};
+
+fn estimate(input: &Frame) -> Result<(), Box<dyn std::error::Error>> {
+    let mut settings = Settings::new(Strategy::Enhanced);
+    settings.duplication = None;
+    let mut view = Restir::new(settings)?;
+    let estimates = view.run(input)?;
+    println!("{:?}", estimates[0].rgb);
+    Ok(())
+}
+```
+
+Reuse the view across consecutive frames. Increment `generation` on cuts or changes to key identity. Include path family probabilities in proposal densities and count terminated draws. Enhanced returns marginalized RGB. Applying a second contribution weight or adding a separate direct estimator would double count contributions.
+
+Use `GpuRestir` for finite catalogs and CPU comparisons. For large domains, use CPU `Restir::run_with` or GPU `GpuSparse` to evaluate 32-bit keys on demand. The application supplies proposal, replay and evaluation functions, including surface queries, visibility and densities.
+
+### GPU-resident sampling
+
+- In `resident`, build a CDF, grid, alias table or equal-mass slices from a texture using `GpuDistribution`. Alias tables support up to 1024 entries and slices support 16 levels. `GpuTiles` checks the entire distribution to catch collapsed probability intervals.
+- Pass completed timings to `GpuController`. Its output feeds `GpuBudget::controlled` directly. Use the resulting allocation map with `GpuSparse`.
+- Stack normals and depth, surface IDs, primary and alternate motion, and custom payloads vertically. Alternate two images and keep each intact until the next frame is submitted. With history, three pools storing the selected path use 192 bytes per pixel plus 16 bytes for optional duplication scoring.
+- Set `compact_replay` to queue live jobs by depth within each 8×8 group. The default uses inline replay to avoid synchronization for short paths. Disable footprint testing independently with `settings.enhancements = Enhancements::ALL.without(Enhancements::FOOTPRINTS)`. Other switches include `PAIRS`, `FORCE_NEE`, `ALTERNATE` and `MARGINALIZE`.
+
+The default Enhanced strategy shortens history for duplicated samples. This can introduce bias. Use `None` for a fixed history limit. See [ReSTIR PT Enhanced](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/).
+
+## GPU scene queries
+
+Use `device.supports_ray_queries()` to check for DXR 1.1 or Vulkan inline queries with non-uniform storage buffer indexing. Request `PresentationOptions::ray_queries` on Vulkan presentation devices. Use the existing `Scene3D` or `pbr::Scene` as `scene`. Set `target_id` to a scene ID or material instance `motion_id`. Supply finite camera matrices with clip depth from 0 to 1.
+
+```rust
+use tileink::scene3d::sampling::{
+    SamplingDevice,
+    restir::{Settings, Strategy},
+    scene::{CameraFrame, GpuSceneSampler, QueryCache, QueryFlags},
+};
+
+let device = SamplingDevice::new(&context);
+let mut cache = QueryCache::new(&device);
+let settings = Settings { compact_replay: true, ..Settings::new(Strategy::Enhanced) };
+let mut sampler = GpuSceneSampler::new(&device, [640, 360], settings, 3)?;
+for (i, view_projection) in cameras.into_iter().enumerate() {
+    let view = scene.queries(&mut cache, |id| QueryFlags {
+        endpoints: id == target_id,
+        ..QueryFlags::default()
+    })?;
+    let _job = sampler.run(view, CameraFrame {
+        view_projection, number: i as u32, generation: 0,
+        draws: 4, candidates: 1, allocation: None,
+    })?;
+    let reservoirs = sampler.texture();
+}
+```
+
+Rendering and queries share indexed geometry. Submit any skin or morph update before preparing the view. Use `view.instance_id(hit)` to resolve a hit, since slots can change. A zero mask excludes an instance. `Scene3D::tracked_queries` follows a per-cache journal for rigid geometry with default flags. The callback API evaluates each instance. `RayLod` can impose distance, error and page limits. Disk pages load in the background while a complete coarser level remains available. For exact topology, poll `mesh.prefetch_exact()?` before use. A cold exact request can wait for disk reads.
+
+Select the top level per cache with `cache.policy.tlas.mode`. The default `TlasMode::Auto` uses PTLAS on supported devices with at least 524,288 active instances and enough partitions for the reserved capacity. Tune `auto_min_instances` and `group_size` (default 256). Use `Standard` for conventional TLAS. Forcing `Partitioned` requires NVAPI on DX12 or the NV partitioned extension on Vulkan and returns an error when unavailable. Check `device.supports_partitioned_queries()`, inspect `view.tlas_mode()` and `view.stats().partitions_touched`, and read the retained acceleration and workspace buffer sizes with `view.acceleration_bytes().total()`.
+
+Both modes share BLAS and reuse vacant slots for batch edits. Full PTLAS builds group instances by Morton code. Updates keep the grouping until the next rebuild. Benchmark both modes when much of the scene moves at once.
+
+`cache.policy.growth` accepts `Growth::Exact`, `Step`, `Balanced` (default, 12.5% growth rounded up to four slots), or `Percent(100)` for doubling. Set `min_capacity` independently. Spare slots use a valid BLAS with zero visibility. Growth rebuilds the TLAS. Use `view.capacity()` and `view.stats()` to inspect updates and upload bytes. `cache.compact_static()?` schedules static BLAS copies once GPU size reports are available. Local edits invalidate moved receivers and recheck selected paths. Structural edits invalidate history.
+
+One submission covers primary rays, receivers, proposals, replay, occlusion and spatiotemporal reuse. Pass an optional GPU allocation texture through `allocation`. The second output plane holds estimated visibility and history age. Reserve `read()` for diagnostics. Increment `generation` on camera cuts.
+
+The geometric estimator connects to triangles of instances marked `endpoints`, replaying uniform directions for intermediate segments. Triangles are two-sided. Material queries use MASK cutoffs and a BLEND threshold for closest hits (default 0.5). Terminal anchors use alpha coverage. Connection segments and `GpuQueries::transmittance` multiply 1 − α across blended intersections. Direct, indirect, path and enhanced modes use one, two, fixed and mixed segment counts respectively. Use `GpuQueries` for independent rays or `GpuSparse::new_scene` and `run_scene` for custom sampling. These interfaces perform no lighting integration or denoising.
+
+## Measure
+
+The ReSTIR table compares one draw and five reuse configurations against an exact sum of four RGB candidates. Each static and moving sequence has 16 measured frames. Motion residuals use reprojected errors. The benchmark excludes scene intersection and lighting.
+
+Run `cargo run --release --example sampling_lab -- target/sampling-dx 120` and `cargo run --release --no-default-features --features vulkan --example sampling_lab -- target/sampling-vk 120`. Build a local report with `python scripts/sampling_report.py target/sampling-dx target/sampling-vk target/sampling-lab.html`. The measured throughput covers the sampling workload only.
+
+On Windows, run `./scripts/run_sampling_regression.ps1 -Output target/sample-base`. Run again with `-Output target/sample-new -Baseline target/sample-base` to compare error, GPU median and P95 times, throughput and logical memory on both backends. The HTML report includes ten sparse configurations to isolate each change. The independent FP64 formulas, enumeration and statistical checks cover the tested distributions.

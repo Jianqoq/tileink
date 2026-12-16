@@ -16,6 +16,67 @@ pub(crate) struct Geometry {
     vertex: Rc<Storage>,
     index: Rc<Storage>,
     offset: u64,
+    ray_input: bool,
+}
+impl Geometry {
+    pub(super) fn buffers(&self) -> [(&Arena, u64); 2] {
+        [(&self.vertex.arena, 0), (&self.index.arena, self.offset)]
+    }
+    pub(super) fn stage<'a>(
+        device: &ash::Device,
+        cmd: vk::CommandBuffer,
+        meshes: impl Iterator<Item = &'a Self>,
+        uploads: &mut Copies<Arena>,
+    ) {
+        // SAFETY: staged and resident allocations are retained by the recorded frame.
+        unsafe {
+            let mut copied = false;
+            let mut ray_input = false;
+            for mesh in meshes {
+                ray_input |= mesh.ray_input;
+                // A normal mesh aliases both streams. Pending consumes the upload once,
+                // even when a page draws before the source mesh has ever been bound.
+                for storage in [&mesh.vertex, &mesh.index] {
+                    if let Some(staging) = uploads.stage(&storage.staging) {
+                        device.cmd_copy_buffer(
+                            cmd,
+                            staging.buffers[0],
+                            storage.arena.buffers[0],
+                            &[vk::BufferCopy::default().size(staging.capacities[0])],
+                        );
+                        copied = true;
+                    }
+                }
+            }
+            if copied {
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::VERTEX_INPUT
+                        | if ray_input {
+                            vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR
+                                | vk::PipelineStageFlags::COMPUTE_SHADER
+                        } else {
+                            vk::PipelineStageFlags::empty()
+                        },
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::VERTEX_ATTRIBUTE_READ
+                                | vk::AccessFlags::INDEX_READ
+                                | if ray_input {
+                                    vk::AccessFlags::SHADER_READ
+                                } else {
+                                    vk::AccessFlags::empty()
+                                },
+                        )],
+                    &[],
+                    &[],
+                );
+            }
+        }
+    }
 }
 struct Storage {
     staging: Pending<Arena>,
@@ -103,12 +164,18 @@ impl Vulkan {
     pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
         let mut upload = Upload::new();
         upload.push(vertices, 4)?;
-        let offset = upload.push(indices, 4)? as u64;
+        let alignment = if self.enabled.ray_queries {
+            (self.properties.limits.min_storage_buffer_offset_alignment as usize).max(4)
+        } else {
+            4
+        };
+        let offset = upload.push(indices, alignment)? as u64;
         let vertex = self.geometry_storage(&upload)?;
         Ok(Geometry {
             index: Rc::clone(&vertex),
             vertex,
             offset,
+            ray_input: self.enabled.ray_queries,
         })
     }
     pub(crate) fn upload_indices(&self, source: &Geometry, indices: &[u8]) -> Result<Geometry> {
@@ -118,6 +185,7 @@ impl Vulkan {
             vertex: Rc::clone(&source.vertex),
             index: self.geometry_storage(&upload)?,
             offset,
+            ray_input: self.enabled.ray_queries,
         })
     }
     fn geometry_storage(&self, upload: &Upload<'_>) -> Result<Rc<Storage>> {
@@ -127,7 +195,14 @@ impl Vulkan {
             &[upload.len() as u64],
             vk::BufferUsageFlags::INDEX_BUFFER
                 | vk::BufferUsageFlags::VERTEX_BUFFER
-                | vk::BufferUsageFlags::TRANSFER_DST,
+                | vk::BufferUsageFlags::TRANSFER_DST
+                | if self.enabled.ray_queries {
+                    vk::BufferUsageFlags::STORAGE_BUFFER
+                        | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                        | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                } else {
+                    vk::BufferUsageFlags::empty()
+                },
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )?;
         let staging = Arena::new(
@@ -308,38 +383,12 @@ pub(super) fn record<'a>(
     // geometry, pipeline and descriptor handles. Draw ranges are checked at upload.
     unsafe {
         let mut uploads = Copies::new(accepted);
-        let mut copied = false;
-        for draw in &pass.draws {
-            let mesh = &draw.geometry;
-            // A normal mesh aliases both streams. Pending consumes the upload once,
-            // even when a page draws before the source mesh has ever been bound.
-            for storage in [&mesh.vertex, &mesh.index] {
-                if let Some(staging) = uploads.stage(&storage.staging) {
-                    device.cmd_copy_buffer(
-                        cmd,
-                        staging.buffers[0],
-                        storage.arena.buffers[0],
-                        &[vk::BufferCopy::default().size(staging.capacities[0])],
-                    );
-                    copied = true;
-                }
-            }
-        }
-        if copied {
-            device.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::VERTEX_INPUT,
-                vk::DependencyFlags::empty(),
-                &[vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .dst_access_mask(
-                        vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDEX_READ,
-                    )],
-                &[],
-                &[],
-            );
-        }
+        Geometry::stage(
+            device,
+            cmd,
+            pass.draws.iter().map(|d| &*d.geometry),
+            &mut uploads,
+        );
         let lease = Lease {
             _uploads: uploads,
             pass: Rc::clone(pass),

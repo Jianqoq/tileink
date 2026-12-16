@@ -18,6 +18,7 @@ pub struct Pipeline {
 pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
     match kind {
         BindingKind::Sampler => vk::DescriptorType::SAMPLER,
+        BindingKind::Acceleration => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         BindingKind::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
         BindingKind::Texture | BindingKind::TextureArray | BindingKind::TextureTable => {
             vk::DescriptorType::SAMPLED_IMAGE
@@ -77,7 +78,13 @@ pub fn ensure(
             .map(|b| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(b.slot)
-                    .descriptor_type(descriptor(b.kind))
+                    .descriptor_type(
+                        if b.kind == BindingKind::Acceleration && pass.partition_key.is_some() {
+                            super::ray::partition::TYPE
+                        } else {
+                            descriptor(b.kind)
+                        },
+                    )
                     .descriptor_count(b.count)
                     .stage_flags(vk::ShaderStageFlags::COMPUTE)
             })

@@ -346,6 +346,30 @@ impl Atlas {
         ))
     }
 }
+impl Atlas {
+    /// Reuse the same UV encoding and resident texture as raster alpha tests.
+    pub(in crate::native::scene3d) fn opacity(
+        &self,
+        index: usize,
+        material: &super::Material,
+    ) -> Result<([[f32; 4]; 4], Option<&NativeTexture>), NativeError> {
+        if material.maps[0].is_none() {
+            return Ok(([[0.; 4]; 4], None));
+        }
+        let page = self.at(self.slot(index));
+        let row = material.encode(page)?;
+        let x = row[16][0] as usize;
+        let tex = if x < 16384 {
+            Some(&page.image)
+        } else if x >= 16392 {
+            None
+        } else {
+            Some(&page.pages[x - 16384])
+        };
+        Ok(([row[16], row[17], row[18], row[19]], tex))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

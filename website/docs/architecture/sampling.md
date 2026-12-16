@@ -1,0 +1,138 @@
+---
+title: 独立采样
+---
+
+# 独立采样
+
+`tileink::scene3d::sampling` 负责决定取多少样本、从哪里取、每个样本的概率和权重。仅创建计划不会提交 GPU 任务。常规 3D 视口和 Studio 保持原来的无光照行为。
+
+## 用地址取样
+
+一次取样由种子、帧号、像素、用途、反弹层、维度和样本序号确定。把需要独立的随机变量放到不同维度。标量与二维取样的第一坐标相同，复用时直接取二维结果。Z++ 的三维点使用独立的三维构造。
+
+```rust
+use tileink::scene3d::sampling::{
+    Address, Allocation, Domain, SamplingError, SamplingPlan, Sequence, Sequences,
+    distribution::Direction,
+};
+
+fn draw() -> Result<Option<[f32; 3]>, SamplingError> {
+    let routes = Sequences::default()
+        .with(Domain::Camera, Sequence::ZPlusPlus)
+        .with(Domain::Reservoir, Sequence::Pcg);
+    let plan = SamplingPlan::new(42, routes, Allocation::Fixed(8))?;
+    let frame = plan.frame(7);
+    let addr = Address::new([310, 120], Domain::ScatterDirection).at(1, 0);
+    Ok(frame.sample_2d(addr, 3)
+        .and_then(|uv| Direction::Cosine.sample(uv))
+        .map(|s| s.value))
+}
+```
+
+默认序列为 Owen 扰动的 Sobol。还可按用途选择 PCG、时空蓝噪声 STBN 或 Z++。同一次取样只运行所选序列。STBN 使用三张独立的标量秩掩码，适合小样本数，固定平铺周期为 32。使用前通过 `SamplingDevice::blue_noise` 上传，多个视口可以共享同一设备的不可变表。
+
+## 选择分布和权重
+
+| 需求 | 接口 |
+| --- | --- |
+| 取圆盘、球面、半球或余弦方向 | `distribution::disk`、`Direction` |
+| 按权重选一项 | `Cdf` 用一维查找，`AliasTable` 用二维常数时间查找 |
+| 二维权重图 | `Grid` 先选行再选列，`Slices` 用等质量矩形连续取样 |
+| 合并不同策略 | `Mis` 在同一测度下计算平衡或幂启发式权重 |
+| 随机终止 | `roulette` 返回存活补偿系数，终止时返回零 |
+| 复用候选 | `Reservoir` 维护权重和代表样本，`Gate` 检查表面兼容性 |
+
+`Slices::sample` 直接接收 `sample_bits` 的 32 位结果。它返回矩形内部的实际面积密度。计算 MIS 时，应反查同一分布的 `pdf`。合并候选要在接收点重算目标函数。重复来源、支持集不同或遮挡变化可能引入偏差。
+
+## 预算与历史
+
+固定模式不需要分配缓冲。自适应模式按 8×8 块分配，边界只统计有效像素。开发者设置最小值、目标均值、最大值、探索下限和变化增益。块内预算总数等于有效像素数乘目标均值。容量决定帧间地址跨度，调整目标不会让两帧共用地址。
+
+CPU 可用 `budget::History`，GPU 可使用 `GpuBudget` 的两个实例交替读写。首帧使用独立的先导样本。后续提供从当前像素指向上帧的像素位移。运动纹理的 W 通道大于零表示通过了接收面的验证。镜头切换、视图重建或不连续帧必须重新开始。各个视口独立持有历史和 `TimeController`，只向控制器提供已完成的 GPU 耗时。
+
+低样本数下，历史可能从未命中稀有亮点。自适应分配对此没有误差保证。建议以固定模式作对照。
+
+## ReSTIR 路径复用
+
+每个视口独立持有 `Restir` 或 `GpuRestir`。策略使用相同的帧、表面和候选接口，选择时先确定要估计的积分。
+
+| 策略 | 适用范围 |
+| --- | --- |
+| `Direct` | 同一端点测度的直接贡献 |
+| `Indirect` | 次级顶点重连，按立体角变化校正 |
+| `Path` | 随机重放与几何重连 |
+| `Enhanced` | 直接与间接路径同池，互选邻居、双向足迹、双运动矢量及重复分数 |
+
+```rust
+use tileink::scene3d::sampling::restir::{Frame, Restir, Settings, Strategy};
+
+fn estimate(input: &Frame) -> Result<(), Box<dyn std::error::Error>> {
+    let mut settings = Settings::new(Strategy::Enhanced);
+    settings.duplication = None;
+    let mut view = Restir::new(settings)?;
+    let estimates = view.run(input)?;
+    println!("{:?}", estimates[0].rgb);
+    Ok(())
+}
+```
+
+连续帧要复用同一个视图实例，切换相机或重新分配候选标识时更新 `generation`。候选密度应包含选中路径类别的概率，随机终止也要计入次数。增强版的 RGB 已按各候选的贡献合成。不要再乘一次样本权重或叠加独立的直接光估计。
+
+小型可枚举候选表可用 `GpuRestir` 与 CPU 逐像素核对。大候选域用 CPU 的 `Restir::run_with` 或 GPU 的 `GpuSparse`，按需计算 32 位 key 对应的路径。接入方提供生成、重放和求值函数，处理实际场景求交、可见性和概率。
+
+### GPU 常驻模式
+
+- 在 `resident` 中用 `GpuDistribution` 从纹理权重构建 CDF、二维网格、别名表或等质量切片。别名表最多 1024 项，切片最多 16 层。`GpuTiles` 用整表有效标记拒绝概率丢失的候选池。
+- `GpuController` 接收已完成的时间，再把目标直接传给 `GpuBudget::controlled`。分配图可以交给 `GpuSparse`。
+- 纹理按高度堆叠单位法线与深度、表面标识、两组运动向量和自定义数据。动态场景交替使用两张纹理，直到下一帧提交前保留前一张。路径候选只保存当前代表，开启时间历史时每像素三个池共 192 字节，重复评分另占 16 字节。
+- `compact_replay` 可在每个 8×8 组内按深度压缩未完成的任务。短路径上同步成本可能超过收益，默认逐线程重放。`settings.enhancements = Enhancements::ALL.without(Enhancements::FOOTPRINTS)` 可单独停用足迹判定。其他开关包括 `PAIRS`、`FORCE_NEE`、`ALTERNATE` 和 `MARGINALIZE`。
+
+默认增强策略根据样本复制情况缩短历史，有偏差风险。设为 `None` 可关闭此项并固定历史上限。更多原理见 [ReSTIR PT Enhanced 论文](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/)。
+
+## GPU 场景查询
+
+用 `device.supports_ray_queries()` 检查 DXR 1.1 或 Vulkan 内联射线查询能力。Vulkan 还需要存储缓冲区数组的非统一索引，呈现设备需请求 `PresentationOptions::ray_queries`。示例中的 `scene` 就是绘制时使用的 `Scene3D` 或 `pbr::Scene`，`target_id` 是目标实例的场景 ID 或 `motion_id`。相机需使用有限远平面，裁剪深度为 0 到 1。
+
+```rust
+use tileink::scene3d::sampling::{
+    SamplingDevice,
+    restir::{Settings, Strategy},
+    scene::{CameraFrame, GpuSceneSampler, QueryCache, QueryFlags},
+};
+
+let device = SamplingDevice::new(&context);
+let mut cache = QueryCache::new(&device);
+let settings = Settings { compact_replay: true, ..Settings::new(Strategy::Enhanced) };
+let mut sampler = GpuSceneSampler::new(&device, [640, 360], settings, 3)?;
+for (i, view_projection) in cameras.into_iter().enumerate() {
+    let view = scene.queries(&mut cache, |id| QueryFlags {
+        endpoints: id == target_id,
+        ..QueryFlags::default()
+    })?;
+    let _job = sampler.run(view, CameraFrame {
+        view_projection, number: i as u32, generation: 0,
+        draws: 4, candidates: 1, allocation: None,
+    })?;
+    let reservoirs = sampler.texture();
+}
+```
+
+绘制和查询共享索引网格。先提交骨骼或形态变形，再准备查询视图。用 `view.instance_id(hit)` 还原场景 ID，槽位可能变化。遮罩为零会排除实例。`Scene3D::tracked_queries` 可按改动日志更新默认策略下的刚体。带回调的接口会逐一检查实例。`RayLod` 可限制距离、误差和页预算，磁盘缺页时在后台读入，期间继续用完整粗层。需要精确拓扑时先轮询 `mesh.prefetch_exact()?`，直接请求未预取的原网格可能等待磁盘。
+
+每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构。默认 `TlasMode::Auto` 在设备支持、有效实例至少 524,288 个且分区数未超限时使用 PTLAS。可调整 `auto_min_instances` 和 `group_size`（默认 256）。`Standard` 固定普通 TLAS。`Partitioned` 要求 DX12 的 NVAPI 或 Vulkan 的 NV 分区扩展，不支持时返回错误。用 `device.supports_partitioned_queries()` 检查能力，`view.tlas_mode()` 查看实际选择，`view.stats().partitions_touched` 查看更新范围，`view.acceleration_bytes().total()` 查看保留的加速结构及工作缓冲字节数。
+
+两种结构共享 BLAS。增删一批刚体时可以复用空槽，只上传受影响的实例。PTLAS 在完整构建时按 Morton 码分组，在容量内增量更新。大量实例同时移动时建议实测两种模式。
+
+`cache.policy.growth` 可选 `Growth::Exact`、`Step`、`Balanced`（默认增长 12.5%，向上对齐 4 个槽位）或 `Percent(100)`（翻倍）。`min_capacity` 单独设置最低容量。预留槽引用有效 BLAS 并设置零遮罩，扩容时重建 TLAS。用 `view.capacity()` 和 `view.stats()` 查看容量、更新类型与上传量。GPU 大小报告就绪后可用 `cache.compact_static()?` 安排静态 BLAS 压缩。移动接收面丢弃历史，未移动区域复查已选路径，结构变化会重置历史。
+
+每帧一次提交覆盖主射线、接收点、候选、重放、遮挡和时空复用。可将分配纹理传给 `allocation`。结果第二个平面存放可见率估计和历史年龄，`read()` 仅供调试。改变相机机位时可复用历史，切镜时递增 `generation`。
+
+内置估计器把标有 `endpoints` 的实例三角形作为连接目标，按均匀方向重放中间线段，双面求交，材质场景支持 MASK 裁切。BLEND 的最近命中阈值默认为 0.5，终点按覆盖率加权，连接线段和 `GpuQueries::transmittance` 逐层累乘 1 − α。直接、间接、路径、增强四种配置分别使用一段、两段、固定段数和混合段数。独立查询可用 `GpuQueries`。自定义采样可用 `GpuSparse::new_scene` 和 `run_scene`。这些接口只计算几何采样，不给场景添加光照或降噪。
+
+## 独立验证
+
+报告的 ReSTIR 表使用四个可精确求和的 RGB 候选，比较单次抽样和五种复用配置。静止和移动各录 16 帧，运动残差按重投影对齐。独立测试不包含真实场景的求交或光照计算。
+
+运行 `cargo run --release --example sampling_lab -- target/sampling-dx 120`。Vulkan 使用 `cargo run --release --no-default-features --features vulkan --example sampling_lab -- target/sampling-vk 120`。然后用 `python scripts/sampling_report.py target/sampling-dx target/sampling-vk target/sampling-lab.html` 生成本地报告。采样测试中的吞吐量不代表游戏帧率。
+
+Windows 可执行 `./scripts/run_sampling_regression.ps1 -Output target/sample-base`。再指定独立的 `-Output target/sample-new -Baseline target/sample-base` 检查两个后端的误差、GPU 中位与 P95 耗时、吞吐和逻辑显存回退。HTML 另有十组稀疏路径对照，逐项测量每个开关。独立 FP64 公式、有限域穷举和大样本统计测试只验证所覆盖的分布。

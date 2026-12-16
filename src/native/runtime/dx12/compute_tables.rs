@@ -259,7 +259,34 @@ impl Page {
             }
             for (binding, id) in &pass.bindings {
                 let index = id.index();
-                if let Resource::TextureTable(images) = &inputs[index] {
+                if binding.count > 1
+                    && let Resource::Acceleration(map) = &inputs[index]
+                {
+                    let table = self
+                        .resources
+                        .as_mut()
+                        .expect("geometry table has a descriptor heap");
+                    // Fill unused entries in the last power-of-two bucket with valid views.
+                    for i in 0..binding.count as usize {
+                        let index = (i / 3).min(map.meshes - 1);
+                        let mesh = &map.native.meshes[index];
+                        let (buffer, len) = if i % 3 == 2
+                            && let Some(p) = &map.native.poses[index]
+                        {
+                            (&p.vertices, p.bytes)
+                        } else {
+                            mesh.buffers()[usize::from(i % 3 == 1)]
+                        };
+                        super::compute_bindings::write(
+                            device,
+                            binding,
+                            buffer,
+                            0,
+                            len / 4,
+                            table.allocate(),
+                        );
+                    }
+                } else if let Resource::TextureTable(images) = &inputs[index] {
                     for image in images {
                         super::compute_bindings::write(
                             device,

@@ -93,6 +93,10 @@ impl Resources {
                     this.handles.push(None);
                     continue;
                 }
+                if let Resource::Acceleration(map) = input {
+                    this.handles.push(Some(map.native.top.clone()));
+                    continue;
+                }
                 if let Resource::PersistentBuffer(input) = input {
                     let crate::native::runtime::buffer::Allocation::Dx12(resource) =
                         &input.buffer.state.allocation;

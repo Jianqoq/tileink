@@ -92,8 +92,9 @@ impl SceneFrame {
 /// tie-break order of coplanar draws. Multiple viewports may borrow the scene.
 pub struct Scene3D<'a> {
     context: NativeContext,
-    entries: BTreeMap<u64, SceneInstance<'a>>,
+    pub(super) entries: BTreeMap<u64, SceneInstance<'a>>,
     revision: u64,
+    journal: std::cell::OnceCell<(std::rc::Rc<()>, std::collections::VecDeque<u64>)>,
 }
 impl<'a> Scene3D<'a> {
     #[must_use]
@@ -102,6 +103,7 @@ impl<'a> Scene3D<'a> {
             context: context.clone(),
             entries: BTreeMap::new(),
             revision: 0,
+            journal: std::cell::OnceCell::new(),
         }
     }
 
@@ -120,16 +122,29 @@ impl<'a> Scene3D<'a> {
             return Err(invalid("invalid scene asset or instance transform"));
         }
         self.entries.insert(id, instance);
-        self.revision = self.revision.wrapping_add(1);
+        self.dirty(id);
         Ok(())
     }
 
     pub fn remove(&mut self, id: u64) -> bool {
         let removed = self.entries.remove(&id).is_some();
         if removed {
-            self.revision = self.revision.wrapping_add(1);
+            self.dirty(id);
         }
         removed
+    }
+    // Readers have independent cursors. A slow reader simply rescans on overflow.
+    fn dirty(&mut self, id: u64) {
+        self.revision = self.revision.wrapping_add(1);
+        if let Some((_, log)) = self.journal.get_mut() {
+            if log.len() == 4096 {
+                log.pop_front();
+            }
+            log.push_back(id);
+        }
+    }
+    pub(super) fn journal(&self) -> &(std::rc::Rc<()>, std::collections::VecDeque<u64>) {
+        self.journal.get_or_init(Default::default)
     }
     #[must_use]
     pub const fn revision(&self) -> u64 {

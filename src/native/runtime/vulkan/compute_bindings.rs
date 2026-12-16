@@ -30,6 +30,59 @@ impl Frame {
                             .1,
                     )
                 };
+                if binding.kind == BindingKind::Read && binding.count > 1 {
+                    let id = id.ok_or("missing geometry table")?;
+                    let GpuResource::Acceleration(map) = &gpu[id.index()] else {
+                        return Err("invalid geometry table".into());
+                    };
+                    let views: Vec<_> = (0..binding.count as usize)
+                        .map(|i| {
+                            let index = (i / 3).min(map.meshes.len() - 1);
+                            let mesh = &map.meshes[index];
+                            let (arena, offset) = if i % 3 == 2
+                                && let Some(p) = &map.poses[index]
+                            {
+                                (&*p.vertices, 0)
+                            } else {
+                                mesh.buffers()[usize::from(i % 3 == 1)]
+                            };
+                            vk::DescriptorBufferInfo::default()
+                                .buffer(arena.buffers[0])
+                                .offset(offset)
+                                .range(arena.capacities[0] - offset)
+                        })
+                        .collect();
+                    device.update_descriptor_sets(
+                        &[vk::WriteDescriptorSet::default()
+                            .dst_set(set)
+                            .dst_binding(binding.slot)
+                            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                            .buffer_info(&views)],
+                        &[],
+                    );
+                    continue;
+                }
+                if binding.kind == BindingKind::Acceleration {
+                    let id = id.ok_or("missing acceleration structure")?;
+                    let GpuResource::Acceleration(map) = &gpu[id.index()] else {
+                        return Err("invalid acceleration structure".into());
+                    };
+                    if let Some(ops) = &map.ops {
+                        ops.bind(device, set, binding.slot);
+                        continue;
+                    }
+                    let handles = [map.top().ok_or("missing top level")?];
+                    let mut descriptor = vk::WriteDescriptorSetAccelerationStructureKHR::default()
+                        .acceleration_structures(&handles);
+                    let write = vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(binding.slot)
+                        .descriptor_count(1)
+                        .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
+                        .push_next(&mut descriptor);
+                    device.update_descriptor_sets(&[write], &[]);
+                    continue;
+                }
                 if binding.kind == BindingKind::TextureTable {
                     let id = id.expect(
                         "Validated bindings and upload planning provide this reflected resource",

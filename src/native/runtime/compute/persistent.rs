@@ -115,6 +115,9 @@ impl ComputeBatch {
     pub fn confirm_submission(&self) {
         self.accepted.set(true);
         for resource in &self.resources {
+            if let Resource::Acceleration(map) = resource {
+                map.built.set(true);
+            }
             if let Resource::PersistentBuffer(upload) = resource {
                 upload.buffer.state.initialized.set(true);
                 upload.accepted.set(true);

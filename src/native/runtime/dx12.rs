@@ -3,6 +3,7 @@ mod context;
 mod creation;
 mod debug;
 pub(super) mod graphics;
+pub(super) mod ray;
 mod retirement;
 mod staging;
 mod storage;
@@ -264,6 +265,9 @@ impl Dx12 {
             self.retirement = Retirement::Idle;
         }
         let mut work = self.gpu.pending.take_completed(ticket, completed)?;
+        for ray in &work.rays {
+            ray.retire()?;
+        }
         let result = if copy {
             work.readback()
         } else {

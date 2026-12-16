@@ -8,6 +8,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Read,
+    Acceleration,
     Write,
     Uniform,
     Texture,
@@ -91,6 +92,7 @@ impl Interface {
                     Kind::TextureArray => 5,
                     Kind::Sampler => 6,
                     Kind::TextureTable => 7,
+                    Kind::Acceleration => 8,
                 },
             );
             word(&mut out, r.size);
@@ -154,8 +156,14 @@ fn validate_inner(abi: &Interface, raw_uniforms: bool) -> io::Result<()> {
         if !identifier(name) || r.binding > 31 || !slots.insert(r.binding) {
             return Err(invalid("invalid resource binding"));
         }
+        // The indexed ray view exposes vertex/index buffer pairs at the end of the SRV range.
+        let geometry_table = raw_uniforms
+            && r.kind == Kind::Read
+            && r.binding == 30
+            && r.count >= 2
+            && r.count.is_power_of_two();
         if r.count == 0
-            || (r.kind != Kind::TextureTable && r.count != 1)
+            || (r.kind != Kind::TextureTable && r.count != 1 && !geometry_table)
             || r.binding.checked_add(r.count).is_none()
         {
             return Err(invalid("invalid descriptor count"));
@@ -185,7 +193,7 @@ fn validate_inner(abi: &Interface, raw_uniforms: bool) -> io::Result<()> {
                 return Err(invalid("invalid uniform size"));
             }
         } else if !(match r.kind {
-            Kind::Sampler => r.size == 0,
+            Kind::Sampler | Kind::Acceleration => r.size == 0,
             Kind::TextureWrite => matches!(r.size, 4 | 8 | 16),
             _ => r.size == 4,
         }) || !r.fields.is_empty()
@@ -209,7 +217,11 @@ fn validate_inner(abi: &Interface, raw_uniforms: bool) -> io::Result<()> {
     // DX12 arrays occupy a register range, unlike Vulkan's single array binding.
     // Reject overlapping ranges at the source interface, before either backend builds a layout.
     let register_class = |kind| match kind {
-        Kind::Read | Kind::Texture | Kind::TextureArray | Kind::TextureTable => 0,
+        Kind::Read
+        | Kind::Texture
+        | Kind::TextureArray
+        | Kind::TextureTable
+        | Kind::Acceleration => 0,
         Kind::Write | Kind::TextureWrite | Kind::TextureWritePacked => 1,
         Kind::Uniform => 2,
         Kind::Sampler => 3,
@@ -250,6 +262,7 @@ pub fn binding_declarations(abi: &Interface, entry: &str) -> io::Result<String> 
         .map(|(_, r)| {
             let kind = match r.kind {
                 Kind::Read => "Read",
+                Kind::Acceleration => "Acceleration",
                 Kind::Write => "Write",
                 Kind::Uniform => "Uniform",
                 Kind::Texture => "Texture",

@@ -1,0 +1,416 @@
+//! Persistent, sparse `ReSTIR`. Uploads only small uniform blocks per frame.
+//! The receiver image (including any transport payload) must remain intact
+//! until the next frame has been submitted. Alternate images for animation.
+use super::super::scene::QueryView;
+use super::super::{super::invalid, SamplingDevice, gpu, resident::texture};
+use super::{
+    Enhancements, Estimate, Settings,
+    config::Stamp,
+    device::{pattern_texture, uniform},
+    program::Stage,
+    transport::Operation,
+};
+use crate::{
+    NativeError, NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline,
+    ShaderTextureFormat as F,
+};
+type Result<T> = std::result::Result<T, NativeError>;
+
+#[derive(Clone, Copy)]
+pub struct Inputs<'a, T = &'a NativeTexture> {
+    pub number: u32,
+    pub generation: u32,
+    /// Stacked RGBA32F planes of normal/depth, split surface ID, motion
+    /// (XY primary and ZW alternate), then application-defined data.
+    pub receivers: &'a NativeTexture,
+    /// A power-of-two tile bank, or a query scene for on-device key generation.
+    pub proposals: T,
+    /// Number of draws or a hard limit when using an allocation map.
+    pub draws: u32,
+    /// Number of proxy tests per draw, including zero contributions.
+    pub candidates: u32,
+    pub allocation: Option<&'a NativeTexture>,
+}
+
+enum Source<'a> {
+    Tiles(&'a NativeTexture),
+    Scene(&'a QueryView),
+}
+impl<'a> From<&'a NativeTexture> for Source<'a> {
+    fn from(t: &'a NativeTexture) -> Self {
+        Self::Tiles(t)
+    }
+}
+impl<'a> From<&'a QueryView> for Source<'a> {
+    fn from(t: &'a QueryView) -> Self {
+        Self::Scene(t)
+    }
+}
+
+pub struct GpuSparse {
+    descriptors: super::super::scene::Layout,
+    snapshot: Option<std::rc::Weak<()>>,
+    device: SamplingDevice,
+    size: [u32; 2],
+    settings: Settings,
+    callbacks: String,
+    generate: [Option<ShaderPipeline>; 2],
+    temporal: Option<ShaderPipeline>,
+    spatial: Option<ShaderPipeline>,
+    score: Option<ShaderPipeline>,
+    pattern: Option<NativeTexture>,
+    duplicates: Option<NativeTexture>,
+    pools: Vec<NativeTexture>,
+    selected: usize,
+    last: Option<(Stamp, NativeTexture)>,
+}
+
+impl GpuSparse {
+    /// Supply shared shader definitions for `ti_propose`, `ti_trace` and
+    /// `ti_evaluate`. See docs/native/sampling.md for their contracts.
+    /// # Errors
+    /// Rejects invalid extent, settings, resource allocation or kernel.
+    pub fn new(d: &SamplingDevice, size: [u32; 2], s: Settings, callbacks: &str) -> Result<Self> {
+        Self::build(
+            d,
+            size,
+            s,
+            callbacks,
+            super::super::scene::Layout::default(),
+        )
+    }
+    /// Inline hardware query transport. Callbacks receive a fresh uniform
+    /// 32-bit key per candidate and may use the bound triangle query helpers.
+    /// # Errors
+    /// Device must support inline queries. Kernel and resource errors propagate.
+    pub fn new_scene(
+        d: &SamplingDevice,
+        size: [u32; 2],
+        s: Settings,
+        callbacks: &str,
+    ) -> Result<Self> {
+        if !d.supports_ray_queries() {
+            return Err(invalid("inline ray queries unavailable"));
+        }
+        Self::build(
+            d,
+            size,
+            s,
+            callbacks,
+            super::super::scene::Layout {
+                meshes: 2,
+                masks: 0,
+            },
+        )
+    }
+    fn build(
+        d: &SamplingDevice,
+        size: [u32; 2],
+        s: Settings,
+        callbacks: &str,
+        descriptors: super::super::scene::Layout,
+    ) -> Result<Self> {
+        s.validate().map_err(|e| invalid(&e.to_string()))?;
+        let [w, h] = size;
+        let limit = d.context.capabilities().max_texture_dimension;
+        if size.contains(&0)
+            || w > limit
+            || h > limit / 4
+            || w.checked_mul(h).is_none_or(|x| x > 1 << 24)
+            || callbacks.trim().is_empty()
+        {
+            return Err(invalid("invalid sparse grid or missing transport"));
+        }
+        let history = s.history_limit > 0;
+        let dup = history && s.duplication.is_some();
+        let spatial = s.spatial_passes > 0;
+        let count = if history { 3 } else { 1 + usize::from(spatial) };
+        let mut result = Self {
+            descriptors,
+            snapshot: None,
+            device: d.clone(),
+            size,
+            settings: s,
+            callbacks: callbacks.to_owned(),
+            generate: Default::default(),
+            temporal: None,
+            spatial: None,
+            score: dup.then(|| Stage::Duplication.build(size)).transpose()?,
+            pattern: pattern_texture(d, s)?,
+            duplicates: dup.then(|| texture(d, size)).transpose()?,
+            pools: std::iter::repeat_with(|| texture(d, [w, h * 4]))
+                .take(count)
+                .collect::<Result<_>>()?,
+            selected: 0,
+            last: None,
+        };
+        result.prepare_reuse(descriptors)?;
+        Ok(result)
+    }
+    fn prepare_reuse(&mut self, descriptors: super::super::scene::Layout) -> Result<()> {
+        let s = self.settings;
+        let build =
+            |op: Operation| op.build(self.size, &self.callbacks, s.compact_replay, descriptors);
+        let temporal = (s.history_limit > 0)
+            .then(|| build(Operation::History(self.duplicates.is_some())))
+            .transpose()?;
+        let spatial = (s.spatial_passes > 0)
+            .then(|| build(Operation::Neighbor(s.uses(Enhancements::PAIRS))))
+            .transpose()?;
+        self.temporal = temporal;
+        self.spatial = spatial;
+        self.generate = Default::default();
+        self.descriptors = descriptors;
+        Ok(())
+    }
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+    /// Four stacked planes. The second holds estimated RGB and age.
+    #[must_use]
+    pub fn texture(&self) -> Option<&NativeTexture> {
+        self.last.as_ref().map(|_| &self.pools[self.selected])
+    }
+    /// Logical persistent bytes excluding caller-owned input images.
+    #[must_use]
+    pub fn texture_bytes(&self) -> u64 {
+        let [w, h] = self.size;
+        let masks = self
+            .pattern
+            .as_ref()
+            .map_or(0, |m| u64::from(m.size().0) * u64::from(m.size().1) * 4);
+        u64::from(w)
+            * u64::from(h)
+            * (64 * self.pools.len() as u64 + 16 * u64::from(self.duplicates.is_some()))
+            + masks
+    }
+
+    /// # Errors
+    /// Incompatible input shapes or failure to compile or submit native work.
+    pub fn run(&mut self, f: Inputs<'_>) -> Result<NativeSubmission> {
+        self.dispatch(f, None)
+    }
+
+    /// Dispatch a scene kernel. Replacing the scene snapshot discards its history.
+    /// # Errors
+    /// Input shape, device ownership or shader submission failed.
+    pub fn run_scene(&mut self, f: Inputs<'_, &QueryView>) -> Result<NativeSubmission> {
+        self.dispatch(f, None)
+    }
+
+    pub(in crate::native::scene3d::sampling) fn run_camera(
+        &mut self,
+        f: Inputs<'_, &QueryView>,
+        pipeline: &ShaderPipeline,
+        camera: &[u8],
+    ) -> Result<NativeSubmission> {
+        self.dispatch(f, Some((pipeline, camera)))
+    }
+
+    fn dispatch<'a>(
+        &mut self,
+        f: Inputs<'a, impl Into<Source<'a>>>,
+        primary: Option<(&ShaderPipeline, &[u8])>,
+    ) -> Result<NativeSubmission> {
+        let [w, h] = self.size;
+        let (tiles, scene) = match f.proposals.into() {
+            Source::Tiles(t) if self.descriptors.meshes == 0 => (Some(t), None),
+            Source::Scene(q) if self.descriptors.meshes != 0 => (None, Some(q)),
+            _ => return Err(invalid("proposal source does not match sampling kernel")),
+        };
+        if let Some(q) = scene
+            && !self.descriptors.supports(q.descriptors())
+        {
+            self.prepare_reuse(q.descriptors())?;
+        }
+        let (cols, rows) = tiles.map_or((1, 1), NativeTexture::size);
+        let snapshot = scene.map(|q| std::rc::Rc::downgrade(&q.identity));
+        // Only built-in camera transport can validate a previous path against
+        // an edited scene. Custom callbacks keep strict snapshot identity.
+        let adjacent = primary.is_some()
+            && scene
+                .and_then(|q| q.parent.as_ref())
+                .zip(self.snapshot.as_ref())
+                .is_some_and(|(a, b)| a.ptr_eq(b));
+        let same_scene = match (&snapshot, &self.snapshot) {
+            (Some(a), Some(b)) => adjacent || a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if f.receivers.size().0 != w
+            || f.receivers.size().1 < h * 3
+            || f.receivers.format != F::Rgba32Float
+            || !cols.is_power_of_two()
+            || !rows.is_power_of_two()
+            || tiles.is_some_and(|t| t.format != F::Rgba32Float)
+            || f.allocation
+                .is_some_and(|v| v.size() != (w, h) || v.format != F::Rgba32Float)
+            || f.draws == 0
+            || f.candidates == 0
+            || f.draws.checked_mul(f.candidates).is_none_or(|v| v > 65536)
+        {
+            return Err(invalid("invalid GPU receiver field, bank or budget"));
+        }
+        let current = Stamp {
+            size: self.size,
+            keys: 0,
+            frame: f.number,
+            generation: f.generation,
+        };
+        let mut b = NativeShaderBatch::new(&self.device.context);
+        let resources = scene.map(|s| s.bind(&mut b)).transpose()?;
+        let resources = resources.as_ref().map_or(&[][..], |r| r.as_slice());
+        // Record primary rays in the same batch. This shares the acceleration
+        // binding, orders dependent accesses and publishes a frame atomically.
+        let receivers = if let Some((pipeline, camera)) = primary {
+            let dst = b.overwrite_texture(f.receivers)?;
+            let mut data = camera.to_vec();
+            let revision = if adjacent {
+                scene.map_or(0, |q| q.revision)
+            } else {
+                0
+            };
+            data.extend_from_slice(bytemuck::bytes_of(&[revision, 0, 0, 0]));
+            let mut args = vec![
+                b.buffer(bytemuck::bytes_of(&super::super::resident::params(self.size)).to_vec())?,
+                b.buffer(data)?,
+            ];
+            args.extend_from_slice(resources);
+            args.push(dst);
+            b.record(pipeline, &args)?;
+            dst
+        } else {
+            b.import_texture(f.receivers)?
+        };
+        let s = self.settings;
+        let params = |round| {
+            uniform(
+                s,
+                Stamp {
+                    keys: f.draws,
+                    ..current
+                },
+                round,
+                [1, cols, if adjacent { 2 } else { rows }, f.candidates],
+            )
+        };
+        let cfg = b.buffer(params(0))?;
+        let start = (self.selected + 1) % self.pools.len();
+        let a = b.overwrite_texture(&self.pools[start])?;
+        let mut args = vec![cfg, receivers];
+        if let Some(t) = tiles {
+            args.push(b.import_texture(t)?);
+        }
+        if let Some(m) = f.allocation {
+            args.push(b.import_texture(m)?);
+        }
+        args.extend_from_slice(resources);
+        args.push(a);
+        let allocated = f.allocation.is_some();
+        let init = &mut self.generate[usize::from(allocated)];
+        if init.is_none() {
+            *init = Some(Operation::Generate(allocated).build(
+                self.size,
+                &self.callbacks,
+                s.compact_replay,
+                self.descriptors,
+            )?);
+        }
+        b.record(
+            init.as_ref()
+                .ok_or_else(|| invalid("missing sparse pipeline"))?,
+            &args,
+        )?;
+        let old = self
+            .last
+            .as_ref()
+            .filter(|(stamp, _)| same_scene && current.follows(*stamp) && self.temporal.is_some());
+        let dup = self
+            .duplicates
+            .as_ref()
+            .map(|d| {
+                if old.is_some() {
+                    b.import_texture(d)
+                } else {
+                    b.overwrite_texture(d)
+                }
+            })
+            .transpose()?;
+        let other = (start + 1) % self.pools.len();
+        let mut selected = start;
+        let mut src = a;
+        if let (Some((_, previous)), Some(k)) = (old, &self.temporal) {
+            let prev = b.import_texture(previous)?;
+            let old_pool = b.import_texture(&self.pools[self.selected])?;
+            let dst = b.overwrite_texture(&self.pools[other])?;
+            let mut bindings = vec![cfg, receivers, a, prev, old_pool];
+            bindings.extend(dup);
+            bindings.extend_from_slice(resources);
+            bindings.push(dst);
+            b.record(k, &bindings)?;
+            src = dst;
+            selected = other;
+        }
+        if let Some(k) = &self.spatial {
+            let mask = self
+                .pattern
+                .as_ref()
+                .map(|v| b.import_texture(v))
+                .transpose()?;
+            let alt = if selected == other {
+                src
+            } else {
+                b.overwrite_texture(&self.pools[other])?
+            };
+            for i in 0..s.spatial_passes {
+                let config = if i == 0 { cfg } else { b.buffer(params(i))? };
+                selected = if selected == start { other } else { start };
+                let dst = if selected == start { a } else { alt };
+                let mut bindings = vec![config, receivers, src];
+                bindings.extend(mask);
+                bindings.extend_from_slice(resources);
+                bindings.push(dst);
+                b.record(k, &bindings)?;
+                src = dst;
+            }
+        }
+        if let (Some(k), Some(output)) = (&self.score, dup) {
+            b.record(k, &[cfg, src, output])?;
+        }
+        let job = b.submit()?;
+        self.snapshot = snapshot;
+        self.selected = selected;
+        self.last = Some((current, f.receivers.clone()));
+        Ok(job)
+    }
+    /// # Errors
+    /// Diagnostic readback before submission or failed transfer.
+    pub fn read(&self) -> Result<Vec<Estimate>> {
+        let image = self
+            .texture()
+            .ok_or_else(|| invalid("missing sparse output"))?;
+        let data = gpu::read(&self.device, image)?;
+        let scores = self
+            .duplicates
+            .as_ref()
+            .map(|v| gpu::read(&self.device, v))
+            .transpose()?;
+        let n = data.len() / 4;
+        Ok((0..n)
+            .map(|i| {
+                let r = data[i];
+                let rgb = data[n + i];
+                let hi = (data[3 * n + i][1] as u32) >> 1;
+                Estimate {
+                    key: (r[0] as u32).checked_sub(1).map(|lo| lo | (hi << 16)),
+                    confidence: r[1],
+                    weight: r[2],
+                    origin: r[3] as u32,
+                    age: rgb[3] as u32,
+                    rgb: [rgb[0], rgb[1], rgb[2]],
+                    duplication: scores.as_ref().map_or(0., |v| v[i][0]),
+                }
+            })
+            .collect())
+    }
+}

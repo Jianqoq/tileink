@@ -5,6 +5,7 @@ mod context;
 pub(in crate::native) mod device;
 pub(super) mod graphics;
 mod limits;
+pub(super) mod ray;
 mod staging;
 pub(super) mod timing;
 mod upload;
@@ -334,6 +335,7 @@ impl Vulkan {
             }
         }
         let work = self.pending.take_completed(ticket, ticket.serial())?;
+        work.retire_rays()?;
         let result = if copy {
             work.readback()
         } else {

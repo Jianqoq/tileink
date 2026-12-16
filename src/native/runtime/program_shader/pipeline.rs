@@ -81,7 +81,8 @@ pub(crate) fn record_bindings(
                     Resource::Buffer(_) | Resource::Scratch(_) | Resource::PersistentBuffer(_),
                     K::Buffer,
                 )
-                | (Resource::Sampler(_), K::Sampler) => true,
+                | (Resource::Sampler(_), K::Sampler)
+                | (Resource::Acceleration(_), K::Acceleration) => true,
                 (Resource::Texture(t), K::Texture(f)) => !t.array && t.format == *f,
                 (Resource::Texture(t), K::TextureArray) => t.array,
                 (Resource::TextureTable(t), K::TextureTable(n)) => t.len() == *n as usize,

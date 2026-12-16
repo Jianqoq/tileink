@@ -14,6 +14,8 @@ pub struct Frame {
     allocator: ID3D12CommandAllocator,
     buffers: Vec<ID3D12Resource>,
     pub(super) textures: Vec<super::texture_cache::Image>,
+    mesh_copies: Vec<std::rc::Rc<super::super::graphics::resident::Copies<ID3D12Resource>>>,
+    pub(super) rays: Vec<std::rc::Rc<super::ray::Storage>>,
     pub(super) uploads: Vec<super::buffer_cache::Buffer>,
     pub(super) storage: Vec<super::buffer_cache::Buffer>,
     pub(super) tables: Option<super::compute_tables::Tables>,
@@ -86,6 +88,8 @@ impl Frame {
                 allocator,
                 buffers: Vec::new(),
                 textures: Vec::new(),
+                mesh_copies: vec![],
+                rays: Vec::new(),
                 uploads: Vec::new(),
                 storage: Vec::new(),
                 tables: None,
@@ -94,6 +98,20 @@ impl Frame {
             };
             if let Some(timer) = &frame.timer {
                 timer.begin(&frame.list);
+            }
+            for resource in batch.resources() {
+                if let Resource::Acceleration(map) = resource {
+                    if !map.built.get() {
+                        let mut copies =
+                            super::super::graphics::resident::Copies::new(batch.acceptance());
+                        for mesh in &map.native.meshes {
+                            mesh.stage(&frame.list, &mut copies);
+                        }
+                        frame.mesh_copies.push(std::rc::Rc::new(copies));
+                        map.native.record(&frame.list)?;
+                    }
+                    frame.rays.push(std::rc::Rc::clone(&map.native));
+                }
             }
             let gpu = super::compute_resources::Resources::record(
                 device,

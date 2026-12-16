@@ -31,6 +31,8 @@ mod resource;
 pub(crate) mod uniforms;
 pub use resource::{Resource, SamplerFilter, Texture};
 pub struct Pass {
+    #[cfg(feature = "vulkan")]
+    pub partition_key: Option<String>,
     pub initialization: Option<ResourceId>,
     pub shader: &'static NativeShaderArtifact,
     pub(crate) native_source: Option<std::rc::Rc<super::program_shader::NativeSource>>,
@@ -60,6 +62,10 @@ impl Pass {
         artifact
     }
     pub(crate) fn key(&self) -> &str {
+        #[cfg(feature = "vulkan")]
+        if let Some(key) = &self.partition_key {
+            return key;
+        }
         self.native_source
             .as_ref()
             .map_or(self.shader.entry, |source| source.key.as_str())
@@ -140,6 +146,14 @@ impl ComputeBatch {
             outputs: Vec::new(),
             filter_tile_cache: HashMap::default(),
         }
+    }
+    pub(in crate::native) fn acceleration(&mut self, map: &super::ray::Acceleration) -> ResourceId {
+        let id = ResourceId {
+            owner: self.owner,
+            index: self.resources.len(),
+        };
+        self.resources.push(Resource::Acceleration(map.clone()));
+        id
     }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {
         self.push_buffer(Resource::Buffer(bytes))
@@ -304,6 +318,17 @@ impl ComputeBatch {
                 if matches!(&self.resources[id.index], Resource::TextureTable(_)) {
                     return Err("unexpected native texture table".into());
                 }
+                let mesh_table = binding.kind == BindingKind::Read && binding.count > 1;
+                if mesh_table
+                    && !matches!(&self.resources[id.index],Resource::Acceleration(a) if a.meshes<=binding.count as usize /2)
+                {
+                    return Err("ray mesh descriptor capacity exceeded".into());
+                }
+                if (binding.kind == BindingKind::Acceleration || mesh_table)
+                    != matches!(self.resources[id.index], Resource::Acceleration(_))
+                {
+                    return Err("native acceleration structure kind mismatch".into());
+                }
                 if (binding.kind == BindingKind::Sampler)
                     != matches!(self.resources[id.index], Resource::Sampler(_))
                 {
@@ -357,7 +382,12 @@ impl ComputeBatch {
             return Ok(());
         }
         self.commands.push(Command::Dispatch(self.passes.len()));
+        #[cfg(feature="vulkan")]
+let partition_key=ordered.iter().any(|(binding,id)|binding.kind==BindingKind::Acceleration && matches!(&self.resources[id.index],Resource::Acceleration(m) if m.partition.is_some()))
+.then(||format!("ptlas/{}",native_source.as_ref().map_or(shader.entry,|s|s.key.as_str())));
         self.passes.push(Pass {
+            #[cfg(feature = "vulkan")]
+            partition_key,
             initialization: None,
             shader,
             native_source,
@@ -370,7 +400,7 @@ impl ComputeBatch {
         self.size(id)?;
         if matches!(
             self.resources[id.index],
-            Resource::Sampler(_) | Resource::TextureTable(_)
+            Resource::Sampler(_) | Resource::TextureTable(_) | Resource::Acceleration(_)
         ) {
             return Err("descriptor-only resources have no byte readback".into());
         }

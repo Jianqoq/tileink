@@ -65,9 +65,7 @@ pub struct PresentationOptions {
     pub queue_count: u32,
     /// Require `EXT_swapchain_maintenance1` for explicit presentation retirement.
     pub swapchain_maintenance: bool,
-    // gfx_ui b19a0c3 still constructs all three fields. They are ignored
-    // and never request device features or allocate resources.
-    #[doc(hidden)]
+    /// Request inline hardware queries when the physical device supports them.
     pub ray_queries: bool,
     #[doc(hidden)]
     pub denoising: bool,

@@ -1,0 +1,170 @@
+#[path = "support/graphics.rs"]
+mod graphics;
+use tileink::scene3d::sampling::{distribution::*, resident::*, *};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn device_tables_conserve_mass_and_reject_empty_maps() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let weights = [1., 2., 0., 3., 4., 2.];
+    let pixels = weights.map(|v| [v, 0., 0., 1.]);
+    for kind in [Table::Cdf, Table::Alias, Table::Grid, Table::Slices(3)] {
+        let size = if matches!(kind, Table::Grid | Table::Slices(_)) {
+            [3, 2]
+        } else {
+            [6, 1]
+        };
+        let mut table = GpuDistribution::new(&d, size, kind)?;
+        assert!(table.output().is_none());
+        let image = d.upload(size, &pixels)?;
+        table.update(&image)?.wait()?;
+        let out = d.read_f32(table.output().unwrap())?;
+        if kind == Table::Slices(3) {
+            let reference = Slices::new([3, 2], &weights, 3)?;
+            for (a, b) in out.iter().zip(reference.data()) {
+                for k in 0..4 {
+                    assert!((a[k] - b[k]).abs() < 0.0001, "{a:?} {b:?}");
+                }
+            }
+        } else {
+            let mut reconstructed = [0.; 6];
+            for (i, p) in out.iter().enumerate() {
+                assert!(
+                    p[3] > 0. && (p[2] - weights[i] / 12.).abs() < 1e-5,
+                    "{kind:?} {out:?}"
+                );
+                if kind == Table::Alias {
+                    reconstructed[i] += p[0] / 6.;
+                    reconstructed[p[1] as usize] += (1. - p[0]) / 6.;
+                }
+            }
+            if kind == Table::Alias {
+                assert!(
+                    reconstructed
+                        .iter()
+                        .zip(weights)
+                        .all(|(a, b)| (*a - b / 12.).abs() < 1e-6)
+                );
+            }
+        }
+        let mut tiles = GpuTiles::new(&d, 16, 64)?;
+        tiles.generate(&table, 951, 9)?.wait()?;
+        let proposals = d.read_f32(tiles.output().unwrap())?;
+        let rng = Sampler::new(951, Sequences::uniform(Sequence::Pcg), 1)?.frame(9);
+        let alias = AliasTable::new(&weights)?;
+        let grid = Grid::new([3, 2], &weights)?;
+        let cdf = Cdf::new(&weights)?;
+        for (i, p) in proposals.iter().enumerate() {
+            assert!(p[2] > 0. && p[3] > 0.);
+            let uv = rng
+                .sample_2d(
+                    Address::new([(i / 64) as u32, (i % 64) as u32], Domain::LightChoice).at(0, 1),
+                    0,
+                )
+                .unwrap();
+            let key = match kind {
+                Table::Alias => alias.sample(uv).unwrap().value,
+                Table::Grid => {
+                    let [x, y] = grid.sample(uv).unwrap().value;
+                    x + 3 * y
+                }
+                Table::Cdf => cdf.sample(uv[0]).unwrap().value,
+                Table::Slices(_) => {
+                    assert!((0.0..1.).contains(&p[0]) && (0.0..1.).contains(&p[1]));
+                    continue;
+                }
+            };
+            assert_eq!(p[0] as usize, key);
+            assert!((p[2] - weights[key] / 12.).abs() < 1e-5);
+        }
+        let empty = d.upload(size, &[[0.; 4]; 6])?;
+        table.update(&empty)?.wait()?;
+        assert!(
+            d.read_f32(table.output().unwrap())?
+                .iter()
+                .all(|v| v[3] < 0.)
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn feedback_uses_completed_time_without_host_target_readback() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let obs = d.upload([5, 4], &[[0., 1., 1., 0.]; 20])?;
+    let mut budget = GpuBudget::new(&d, [5, 4])?;
+    let mut timeline = GpuController::new(&d, 4.)?;
+    let b = Adaptive {
+        min: 1,
+        target: 8,
+        max: 16,
+        ..Adaptive::default()
+    };
+    assert!(budget.controlled(b, &obs, None, &timeline).is_err());
+    for (value, target) in [(8., 6.), (0., 6.), (8., 5.)] {
+        timeline.observe(b, Some(value))?.wait()?;
+        budget.controlled(b, &obs, None, &timeline)?.wait()?;
+        let actual = budget.read()?.iter().map(|v| v[0]).sum::<f32>();
+        assert_eq!(actual, target * 20.);
+    }
+    timeline.reset();
+    timeline.observe(b, None)?.wait()?;
+    let mut next = GpuBudget::new(&d, [5, 4])?;
+    next.controlled(
+        b,
+        &obs,
+        Some((&budget, Motion::Translation([0.; 2]))),
+        &timeline,
+    )?
+    .wait()?;
+    assert_eq!(next.read()?.iter().map(|v| v[0]).sum::<f32>(), 160.);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn collapsed_positive_mass_invalidates_the_whole_bank() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let mut tiles = GpuTiles::new(&d, 1, 16)?;
+    for mode in [Table::Grid, Table::Cdf, Table::Alias] {
+        let mut table = GpuDistribution::new(&d, [2, 1], mode)?;
+        let image = d.upload([2, 1], &[[1e30; 4], [1e-20; 4]])?;
+        table.update(&image)?.wait()?;
+        tiles.generate(&table, 55, 0)?.wait()?;
+        let out = d.read_f32(tiles.output().unwrap())?;
+        assert!(
+            out.iter().all(|v| v[3] < 0.),
+            "{mode:?} silently dropped support: {:?}",
+            out[0]
+        );
+        let ok = d.upload([2, 1], &[[1.; 4]; 2])?;
+        table.update(&ok)?.wait()?;
+        tiles.generate(&table, 55, 1)?.wait()?;
+        assert!(
+            d.read_f32(tiles.output().unwrap())?
+                .iter()
+                .all(|v| v[3] > 0.)
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn validation_reduces_multiple_workgroups_including_the_last_cell() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let mut table = GpuDistribution::new(&d, [65, 65], Table::Grid)?;
+    let mut weights = vec![[1.; 4]; 65 * 65];
+    for tiny in [true, false] {
+        weights[65 * 65 - 1][0] = if tiny { 1e-19 } else { 2. };
+        table.update(&d.upload([65, 65], &weights)?)?.wait()?;
+        assert_eq!(d.read_f32(table.validity().unwrap())?[0][3] > 0., !tiny);
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

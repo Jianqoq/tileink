@@ -86,7 +86,7 @@ impl Readback {
         Ok(packed)
     }
 }
-unsafe fn copy(
+pub(super) unsafe fn copy(
     list: &ID3D12GraphicsCommandList,
     texture: &ID3D12Resource,
     transfer: &ID3D12Resource,

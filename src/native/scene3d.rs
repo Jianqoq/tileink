@@ -10,6 +10,7 @@ use std::rc::Rc;
 mod aa;
 pub mod curves;
 mod resolution;
+pub mod sampling;
 mod supersample;
 pub use resolution::SuperResolution;
 pub use supersample::Supersampling;
@@ -52,11 +53,19 @@ pub struct Mesh {
     bounds: visibility::Bounds,
     extended: bool,
     vertices: usize,
+    queryable: bool,
 }
 fn invalid(reason: &str) -> NativeError {
     NativeError::Recording(reason.into())
 }
 impl Mesh {
+    fn holds_exact(&self, geometry: &Rc<graphics::Geometry>) -> bool {
+        match &self.geometry {
+            Geometry::Fixed(g) => Rc::ptr_eq(g, geometry),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Geometry::Streamed(s) => s.holds_exact(geometry),
+        }
+    }
     fn exact(&self) -> Result<Rc<graphics::Geometry>, NativeError> {
         match &self.geometry {
             Geometry::Fixed(g) => Ok(Rc::clone(g)),
@@ -70,6 +79,14 @@ impl Mesh {
             Geometry::Fixed(_) => None,
             Geometry::Streamed(s) => Some(s),
         }
+    }
+    // Raster can tolerate zero-area faces. A uniform ray endpoint must have
+    // a defined area and normal. Check once while the indices are available.
+    fn queryable(vertices: &[Vertex], indices: &[u32]) -> bool {
+        indices.as_chunks::<3>().0.iter().all(|tri| {
+            let [a, b, c] = tri.map(|i| Vec3::from(vertices[i as usize].position));
+            (b - a).cross(c - a).try_normalize().is_some()
+        })
     }
     fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), NativeError> {
         if indices.is_empty()
@@ -126,6 +143,7 @@ impl Mesh {
             count: indices.len() as u32,
             bounds: visibility::Bounds::from_indexed(vertices, indices),
             vertices: vertices.len(),
+            queryable: Self::queryable(vertices, indices),
             extended: attributes.is_some(),
         })
     }

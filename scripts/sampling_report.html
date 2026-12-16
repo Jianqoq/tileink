@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tileink · Sampling Lab</title>
+<style>
+:root{color-scheme:dark;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#e5edf5;background:#101418}
+*{box-sizing:border-box}body{max-width:1190px;margin:auto;padding:4vw 4vw 60px}
+header,.filters,.legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+h1{font-size:clamp(26px,4vw,42px);line-height:1.2;margin:10px 0 16px;letter-spacing:-.03em}
+h2{font-size:17px;margin:30px 0 6px}p,small,label,th{color:#9eafbf}
+small,.tag{font:600 12px ui-monospace,monospace;letter-spacing:.1em;color:#63d9bf}
+.filters{margin:25px 0 15px;padding:16px 0;border-block:1px solid #38414a}
+select,button{font:inherit;border:1px solid #414d56;color:#f3f6fc;background:#1a222a;border-radius:5px;padding:6px 9px;margin-left:6px}
+button{cursor:pointer}button[aria-pressed=true]{color:#8df0d8;background:#213e3a;border-color:#357569}
+.legend{gap:18px;font-size:13px;margin-top:12px}svg{width:100%;display:block}svg text{font:15px system-ui;fill:#a8b7c4}
+.wrap{overflow:auto}table{width:100%;font-variant-numeric:tabular-nums;white-space:nowrap;border-collapse:collapse}
+td,th{text-align:right;padding:10px 11px;border-bottom:1px solid #2d3740}
+th{font-weight:500;font-size:13px}td:first-child,th:first-child{text-align:left;padding-left:0}
+tr:hover{background:#1a222a}.note{font-size:13px;max-width:85ch}
+strong{color:#63d9bf}details{border:1px solid #68452f;background:#261f1b;color:#ffcf91;padding:10px 14px}
+summary{cursor:pointer}pre{overflow:auto;font-size:12px}
+</style>
+<header><small>TILEINK / SAMPLING LAB</small></header>
+<h1>采样误差与 GPU 开销</h1>
+<!--STATUS-->
+<p>五种已知积分 · 静止与每帧平移一像素 · 每组 16 帧</p>
+<div class="filters">
+<div><button aria-pressed="true" id="dx">DX12</button><button aria-pressed="false" id="vk">Vulkan</button></div>
+<label>信号<select id="signal"><option value="all">全部</option><option value="checker">棋盘格</option><option value="line">细线</option><option value="power">窄高光</option><option value="triangle">三角遮挡</option><option value="hdr">稀有亮点</option></select></label>
+<label>曲线<select id="metric"><option value="mae">平均绝对误差</option><option value="rmse">均方根误差</option><option value="motion_rms">运动残差</option><option value="static_rms">静止残差</option></select></label>
+</div>
+<h2 id="reuse">ReSTIR 样本复用</h2>
+<p class="note">64 × 36 像素，四个候选的精确 RGB 和作为参考，每帧每像素抽一个。静止和移动各测 16 帧。移动残差在重投影后计算，越小越稳定。顶部的后端切换也适用于此表。</p>
+<div class="wrap"><table><thead><tr><th>策略</th><th>静止偏差</th><th>静止 RMSE</th><th>静止残差</th><th>运动 RMSE</th><th>运动残差</th><th>次 / 秒</th><th>中位 μs</th><th>P95 μs</th><th>纹理 MiB</th></tr></thead><tbody id="reuseRows"></tbody></table></div>
+<p class="note">固定上限关闭了重复样本抑制。吞吐量包含校验、打包、上传和等待，GPU 时间只计队列工作，纹理列按持久资源的逻辑大小统计。测试使用已知路径数据，不含场景求交。</p>
+<h2 id="sparse">稀疏路径 · Enhanced 单项对照</h2>
+<p class="note">每行只关闭所列的功能，参照组为“全部开启”。“压缩重放”改用工作组队列。相同随机数、四项解析积分、运动和遮挡。此处反向概率和粗糙度随位置变化，五分之一的像素缺少主运动向量，和上表的路径条件不同。</p>
+<div class="wrap"><table><thead><tr><th>配置</th><th>静止偏差</th><th>静止 RMSE</th><th>静止残差</th><th>运动 RMSE</th><th>运动残差</th><th>次 / 秒</th><th>中位 μs</th><th>P95 μs</th><th>纹理 MiB</th></tr></thead><tbody id="sparseRows"></tbody></table></div>
+<p class="note">接收面和提案表已在 GPU 上，计时包含提交与等待。纹理列统计采样器自有资源。足迹判定可能拒绝更多重用，重复抑制也可能增加偏差。请同时查看误差与时间。</p>
+<h2>固定采样的收敛曲线</h2>
+<div class="legend" id="legend"></div>
+<svg id="plot" viewBox="0 0 820 260" role="img" aria-label="不同样本数量下的误差，纵轴从零开始"></svg>
+<div class="filters"><label>每像素样本数<select id="spp"><option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>64</option><option>256</option></select></label>
+<span class="note" id="hint"></span></div>
+<h2>画质</h2><div class="wrap"><table><thead><tr><th>序列</th><th>偏差</th><th>MAE</th><th>RMSE</th><th>静止残差</th><th>运动残差</th><th>低频占比</th></tr></thead><tbody id="quality"></tbody></table></div>
+<p class="note">误差使用线性数值。静止和运动残差为相邻帧误差变化的均方根，越低越稳定。低频占比只对整幅误差图计算。</p>
+<h2>GPU 性能</h2><div class="wrap"><table><thead><tr><th>序列</th><th>次 / 秒</th><th>中位 μs</th><th>P95 μs</th><th>显存观测 MiB</th><th>纹理 MiB</th></tr></thead><tbody id="perf"></tbody></table></div>
+<p class="note">640 × 360 独立计算任务，包含五种信号。每次提交后等待完成，读回在计时外。显存是进程堆的观测值，纹理列只计算当前测试的输出、历史与蓝噪声表。实际游戏还需要渲染其他内容。</p>
+<script>
+const data=/*DATA*/;
+const reuse=/*REUSE*/;
+const get=id=>document.getElementById(id);
+const series=["Pcg","OwenSobol","Stbn","ZPlusPlus"],names=["PCG","Owen Sobol","STBN","Z++"],colors=["#97afcd","#63d9bf","#f8c976","#c19df7"];
+let api=0;
+function reuseTable(id,labels){
+get(id).innerHTML=Object.entries(labels).map(([name,label])=>{
+ const r=reuse[api][name];
+ const cells=[...[r.bias,r.rmse,r.static_rms,r.motion_rmse,r.motion_rms].map(v=>v.toFixed(5)), Math.round(r.fps),(1000*r.gpu_ms_p50).toFixed(2),(1000*r.gpu_ms_p95).toFixed(2),(r.texture_bytes/1048576).toFixed(2)];
+ return "<tr><td>"+label+"</td>"+cells.map(v=>"<td>"+v+"</td>").join("")+"</tr>";
+}).join("");
+}
+function draw(){
+const labels={Initial:"仅初始采样",DI:"ReSTIR DI",GI:"ReSTIR GI",PT:"ReSTIR PT",EnhancedFixed:"Enhanced · 固定上限",Enhanced:"PT Enhanced"};
+reuseTable("reuseRows",labels);
+reuseTable("sparseRows",{Local:"仅初始采样",ReplayPT:"基础 PT",Full:"全部开启",NoPairs:"关闭互选配对",NoFootprints:"关闭足迹判定",NoForcedNEE:"关闭末端强制重连",NoAlternate:"关闭备用运动",NoRGB:"关闭 RGB 加权",NoSuppression:"关闭重复抑制",Compact:"压缩重放"});
+const signal=get("signal").value,key=get("metric").value,n=Number(get("spp").value);
+const fixed=data[api].filter(r=>r.mode==="fixed"),limit=Math.max(1e-8,...fixed.map(r=>r.quality[signal][key]))*1.08;
+const x=v=>90+Math.log2(v)*87,y=v=>218-195*v/limit;
+let chart="";
+for(let i=0;i<=4;i++){let v=limit*i/4;chart+='<path stroke="#303c48" d="M90 '+y(v)+' H786"/><text x="78" text-anchor="end" y="'+(y(v)+5)+'">'+v.toPrecision(3)+'</text>'}
+get("legend").innerHTML=series.map((s,i)=>'<span style="color:'+colors[i]+'">● '+names[i]+'</span>').join("");
+series.forEach((s,i)=>{
+let rows=fixed.filter(r=>r.seq===s),xy=r=>[x(r.spp),y(r.quality[signal][key])];
+chart+='<polyline fill="none" stroke-width="2" stroke="'+colors[i]+'" points="'+rows.map(r=>xy(r).join(",")).join(" ")+'"/>';
+for(let r of rows){
+const [a,b]=xy(r);chart+='<circle cx="'+a+'" cy="'+b+'" r="4" fill="'+colors[i]+'"><title>'+names[i]+' · '+r.spp+' spp · '+r.quality[signal][key]+'</title></circle>';
+if(!i)chart+='<text x="'+a+'" y="246" text-anchor="middle">'+r.spp+'</text>';
+}});
+get("plot").innerHTML=chart;
+get("hint").textContent=n===4?"包括平均 4 SPP 的自适应分配，单像素范围 1–16。":"选择 4 SPP 可对比自适应分配。";
+let q="",p="";
+for(let r of data[api].filter(r=>r.spp===n).sort((a,b)=>a.mode===b.mode?0:a.mode==="fixed"?-1:1)){
+const i=series.indexOf(r.seq),cells=values=>'<tr><td style="color:'+colors[i]+'">'+names[i]+(r.mode==="fixed"?"":" · 自适应")+'</td>'+values.map(v=>'<td>'+v+'</td>').join("")+'</tr>';
+let a=r.quality[signal],b=r.perf;
+q+=cells([...[a.bias,a.mae,a.rmse,a.static_rms,a.motion_rms].map(v=>v.toFixed(5)),a.low_frequency==null?"—":(100*a.low_frequency).toFixed(2)+"%"]);
+p+=cells([Math.round(b.fps),(1000*b.gpu_ms_p50).toFixed(2),(1000*b.gpu_ms_p95).toFixed(2),b.heap_observed_bytes==null?"—":(b.heap_observed_bytes/1048576).toFixed(2),((b.texture_bytes+b.table_bytes)/1048576).toFixed(2)]);
+}
+get("quality").innerHTML=q;get("perf").innerHTML=p;
+}
+["dx","vk"].forEach((id,i)=>get(id).onclick=()=>{api=i;get("dx").setAttribute("aria-pressed",String(!api));get("vk").setAttribute("aria-pressed",String(Boolean(api)));draw()});
+document.querySelectorAll("select").forEach(e=>e.onchange=draw);draw();
+</script>
+</html>

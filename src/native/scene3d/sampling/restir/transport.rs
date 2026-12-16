@@ -1,0 +1,122 @@
+//! Specialize the sampling kernels with the caller's transport operations.
+//! Both shifts use the same queue storage. Barriers cover partial groups.
+use super::{
+    super::{Sequence, shader},
+    program::indexed_kernel,
+};
+use crate::{NativeError, ShaderPipeline};
+
+const ATOMIC: &str = "
+#ifdef __METAL_VERSION__
+#define TI_RESET atomic_store_explicit(&counter,0u,memory_order_relaxed)
+#define TI_RESERVE(i) i=atomic_fetch_add_explicit(&counter,1u,memory_order_relaxed)
+#define TI_WIDTH atomic_load_explicit(&counter,memory_order_relaxed)
+#else
+#define TI_RESET counter=0u
+#define TI_RESERVE(i) InterlockedAdd(counter,1u,i)
+#define TI_WIDTH counter
+#endif
+";
+
+fn compact(forward: bool, temporal: bool) -> String {
+    let back = forward && temporal;
+    include_str!("../../../../shaders/sampling/restir/compact.hlsli")
+        .replace("TI_FROM", if forward { "x" } else { "y" })
+        .replace("TI_TO", if forward { "q" } else { "p" })
+        .replace("TI_MAP", if back { "previous" } else { "receivers" })
+        .replace("TI_BACK", if back { "1u" } else { "0u" })
+        .replace("TI_SHIFT", if forward { "a" } else { "b" })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Generate(bool),
+    History(bool),
+    Neighbor(bool),
+}
+impl Operation {
+    pub fn build(
+        self,
+        size: [u32; 2],
+        callbacks: &str,
+        compact_jobs: bool,
+        descriptors: super::super::scene::Layout,
+    ) -> Result<ShaderPipeline, NativeError> {
+        let mut inputs = vec!["receivers"];
+        let (stage, extra, allocated) = match self {
+            Self::Generate(allocated) => {
+                if descriptors.meshes == 0 {
+                    inputs.push("bank");
+                }
+                if allocated {
+                    inputs.push("allocation");
+                }
+                (1, false, allocated)
+            }
+            Self::History(dup) => {
+                inputs.extend(["src", "previous", "old_src"]);
+                if dup {
+                    inputs.push("dup_map");
+                }
+                (2, dup, false)
+            }
+            Self::Neighbor(paired) => {
+                inputs.push("src");
+                if paired {
+                    inputs.push("deltas");
+                }
+                (3, paired, false)
+            }
+        };
+        let common = format!(
+            "#define TI_COMPACT {}\n#define TI_SPARSE 1\n#define TI_STAGE {stage}\n#define TI_EXTRA {}\n#define TI_ALLOCATED {}\n",
+            u8::from(compact_jobs),
+            u8::from(extra),
+            u8::from(allocated)
+        );
+        let scene = if descriptors.meshes > 0 {
+            inputs.extend(super::super::scene::INPUTS);
+            if descriptors.masks > 0 {
+                inputs.push("opacity_maps");
+            }
+            super::super::scene::QUERY
+        } else {
+            ""
+        };
+        let prelude = [
+            &common,
+            &Sequence::Pcg.shader_library(),
+            shader::HISTORY,
+            shader::REUSE,
+            shader::GRIS,
+            shader::IMPORTANCE,
+            include_str!("../../../../shaders/sampling/restir/records.hlsli"),
+            include_str!("../../../../shaders/sampling/restir/resample.hlsli"),
+            include_str!("../../../../shaders/sampling/restir/live.hlsli"),
+            scene,
+            callbacks,
+            ATOMIC,
+        ]
+        .join("\n");
+        if stage == 1 {
+            indexed_kernel(
+                size,
+                &inputs,
+                &prelude,
+                "",
+                include_str!("../../../../shaders/sampling/restir/generate.hlsli"),
+                descriptors,
+            )
+        } else {
+            let body = include_str!("../../../../shaders/sampling/restir/exchange.hlsli")
+                .replace("// TI_FORWARD", &compact(true, stage == 2))
+                .replace("// TI_REVERSE_SHIFT", &compact(false, stage == 2));
+            let groups = if compact_jobs {
+                "counter\nuint4 jobs[64];\nfloat4 states[64];\nuint success[64];"
+            } else {
+                ""
+            };
+            indexed_kernel(size, &inputs, &prelude, groups, &body, descriptors)
+        }
+    }
+}

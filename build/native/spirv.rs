@@ -77,7 +77,7 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                 r.member_decorations
                     .insert((*id, *member, *decoration), value.to_vec());
             }
-            (21 | 22 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 32, [id, value @ ..]) => {
+            (21 | 22 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 32 | 5341, [id, value @ ..]) => {
                 r.types.insert(*id, (opcode, value.to_vec()));
             }
             (43, [_ty, id, value]) => {
@@ -148,6 +148,18 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             .types
             .get(&pointer)
             .ok_or_else(|| invalid("SPIR-V pointer type"))?;
+        if resource.kind == Kind::Acceleration {
+            require(
+                *op == 32
+                    && args.len() == 2
+                    && args[0] == 0
+                    && r.types
+                        .get(&args[1])
+                        .is_some_and(|ty| ty.0 == 5341 && ty.1.is_empty()),
+                "SPIR-V acceleration structure",
+            )?;
+            continue;
+        }
         if resource.kind == Kind::Sampler {
             require(
                 *op == 32 && args.len() == 2 && args[0] == 0,
@@ -161,6 +173,24 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             )?;
             continue;
         }
+        let descriptor_type = |ty| -> io::Result<u32> {
+            if resource.count == 1 && resource.kind != Kind::TextureTable {
+                return Ok(ty);
+            }
+            let array = r
+                .types
+                .get(&ty)
+                .ok_or_else(|| invalid("SPIR-V descriptor array"))?;
+            require(
+                array.0 == 28 && array.1.len() == 2,
+                "SPIR-V descriptor array type",
+            )?;
+            require(
+                r.constants.get(&array.1[1]) == Some(&resource.count),
+                "SPIR-V descriptor array count",
+            )?;
+            Ok(array.1[0])
+        };
         if matches!(
             resource.kind,
             Kind::Texture
@@ -173,23 +203,7 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                 *op == 32 && args.len() == 2 && args[0] == 0,
                 "SPIR-V image pointer",
             )?;
-            let image_type = if resource.kind == Kind::TextureTable {
-                let array = r
-                    .types
-                    .get(&args[1])
-                    .ok_or_else(|| invalid("SPIR-V descriptor array"))?;
-                require(
-                    array.0 == 28 && array.1.len() == 2,
-                    "SPIR-V descriptor array type",
-                )?;
-                require(
-                    r.constants.get(&array.1[1]) == Some(&resource.count),
-                    "SPIR-V descriptor array count",
-                )?;
-                array.1[0]
-            } else {
-                args[1]
-            };
+            let image_type = descriptor_type(args[1])?;
             let image = r
                 .types
                 .get(&image_type)
@@ -238,7 +252,7 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             *op == 32 && args.len() == 2 && args[0] == 2,
             "SPIR-V uniform storage pointer",
         )?;
-        let structure = args[1];
+        let structure = descriptor_type(args[1])?;
         let (op, members) = r
             .types
             .get(&structure)

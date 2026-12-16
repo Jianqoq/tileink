@@ -18,7 +18,13 @@ fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family()
 /// Only capabilities actually enabled on the logical device may be used.
 /// A raw import has no proof of support for multiDrawIndirect.
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent logical device capabilities"
+)]
 pub(in crate::native) struct Enabled {
+    pub ray_queries: bool,
+    pub partition_limit: u32,
     pub ngx: bool,
     pub multi_draw: bool,
     pub fsr: bool,
@@ -131,14 +137,41 @@ pub(in crate::native) unsafe fn create(
             && address.buffer_device_address != 0
             && sync.synchronization2 != 0
             && indexing.descriptor_binding_partially_bound != 0;
+        let ray_queries = present.is_none_or(|options| options.ray_queries)
+            && (tables_ext
+                || (api >= vk::API_VERSION_1_2
+                    && instance
+                        .get_physical_device_properties(physical)
+                        .api_version
+                        >= vk::API_VERSION_1_2))
+            && indexing.shader_storage_buffer_array_non_uniform_indexing != 0
+            && super::ray::supported(instance, physical, &extensions);
+        let mut structure = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
+            .acceleration_structure(true);
+        let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        if ray_queries {
+            if tables_ext && !texture_tables {
+                table_extensions.push(ash::ext::descriptor_indexing::NAME.as_ptr());
+            }
+            table_extensions.extend(super::ray::EXTENSIONS.iter().map(|e| e.as_ptr()));
+        }
+        let (mut partition, partition_limit) = super::ray::partition::Capability::negotiate(
+            instance,
+            physical,
+            ray_queries && has(super::ray::partition::NAME),
+        );
+        if partition_limit > 0 {
+            table_extensions.push(super::ray::partition::NAME.as_ptr());
+        }
         let mut sync = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(ngx);
-        let mut address =
-            vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(ngx);
+        let mut address = vk::PhysicalDeviceBufferDeviceAddressFeatures::default()
+            .buffer_device_address(ngx || ray_queries);
         if ngx {
             table_extensions.extend(import.map(std::ffi::CStr::as_ptr));
         }
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
             .shader_sampled_image_array_non_uniform_indexing(texture_tables)
+            .shader_storage_buffer_array_non_uniform_indexing(ray_queries)
             .descriptor_binding_partially_bound(ngx);
         if fsr {
             for extension in [
@@ -181,16 +214,28 @@ pub(in crate::native) unsafe fn create(
         if maintenance_required {
             device_info = device_info.push_next(&mut maintenance);
         }
-        if texture_tables || ngx {
+        if texture_tables || ngx || ray_queries {
             device_info = device_info.push_next(&mut indexing);
         }
         if ngx {
-            device_info = device_info.push_next(&mut address).push_next(&mut sync);
+            device_info = device_info.push_next(&mut sync);
+        }
+        if ngx || ray_queries {
+            device_info = device_info.push_next(&mut address);
+        }
+        if ray_queries {
+            device_info = device_info.push_next(&mut structure).push_next(&mut query);
+        }
+        if partition_limit > 0 {
+            partition.next = device_info.p_next.cast_mut();
+            device_info.p_next = (&raw const partition).cast();
         }
         Ok((
             instance.create_device(physical, &device_info, None)?,
             texture_tables,
             Enabled {
+                ray_queries,
+                partition_limit,
                 ngx,
                 fsr,
                 multi_draw: core.multi_draw_indirect != 0,

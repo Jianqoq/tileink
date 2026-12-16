@@ -47,11 +47,16 @@ pub(super) fn interface(
     }
     for (i, b) in bindings.iter().enumerate() {
         if b.slot > 30
-            || (b.slot == 30 && !matches!(b.kind, ShaderBindingKind::TextureTable(_)))
+            || (b.slot == 30
+                && !matches!(
+                    b.kind,
+                    ShaderBindingKind::TextureTable(_) | ShaderBindingKind::GeometryTable(_)
+                ))
             || b.kind == ShaderBindingKind::Sampler && b.slot > 15
             || (b.kind == ShaderBindingKind::Config && b.slot != 0)
             || matches!(b.kind, ShaderBindingKind::Uniform(n) if n == 0 || n > 65536 || !n.is_multiple_of(4))
             || matches!(b.kind, ShaderBindingKind::TextureTable(0))
+            || matches!(b.kind, ShaderBindingKind::GeometryTable(n) if b.slot!=30||n<2||!n.is_power_of_two())
             || !identifier(&b.name)
             || bindings[..i]
                 .iter()
@@ -189,6 +194,9 @@ pub(super) fn pipeline(
                 (ShaderBindingKind::ReadBuffer | ShaderBindingKind::ReadWriteBuffer, r) => {
                     r.kind() == ShaderResourceKind::Buffer
                         && !matches!(r, ShaderResource::Config(_) | ShaderResource::Uniform(_))
+                }
+                (ShaderBindingKind::Acceleration | ShaderBindingKind::GeometryTable(_), r) => {
+                    r.kind() == ShaderResourceKind::Acceleration
                 }
                 (ShaderBindingKind::Sampler, r) => r.kind() == ShaderResourceKind::Sampler,
                 (ShaderBindingKind::TextureArray, r) => {

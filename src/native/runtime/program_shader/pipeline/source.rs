@@ -42,6 +42,8 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
                 K::TextureArray => (BindingKind::TextureArray, 4),
                 K::TextureTable(_) => (BindingKind::TextureTable, 4),
                 K::ReadBuffer => (BindingKind::Read, 4),
+                K::GeometryTable(_) => (BindingKind::Read, 0),
+                K::Acceleration => (BindingKind::Acceleration, 0),
                 K::ReadWriteBuffer => (BindingKind::Write, 4),
                 K::Texture => (BindingKind::Texture, 4),
                 K::WriteTexture(f) => (BindingKind::TextureWrite, f.bytes_per_pixel() as u32),
@@ -56,7 +58,7 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
             for n in [b.slot, kind as u32, size] {
                 hash.update(n.to_le_bytes());
             }
-            let count = if let K::TextureTable(n) = b.kind {
+            let count = if let K::TextureTable(n) | K::GeometryTable(n) = b.kind {
                 n
             } else {
                 1

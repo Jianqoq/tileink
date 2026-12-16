@@ -19,6 +19,7 @@ use std::{
 };
 mod codec;
 mod disk;
+mod exact;
 use disk::Payload;
 mod pipeline;
 mod pool;
@@ -63,6 +64,7 @@ impl Leases {
     }
 }
 struct Exact {
+    prefetch: RefCell<Option<exact::Request>>,
     live: RefCell<Weak<graphics::Geometry>>,
     vertices: Payload,
     count: usize,
@@ -103,6 +105,22 @@ impl Stream {
     pub(in crate::native::scene3d::pbr) const fn texels(&self) -> u32 {
         self.store.max_texels()
     }
+    pub(in crate::native::scene3d) fn ray_mesh(
+        &self,
+        ctx: &NativeContext,
+        tolerance: f32,
+        budget: usize,
+        visited: &mut rustc_hash::FxHashSet<usize>,
+    ) -> Result<Option<Rc<Mesh>>> {
+        self.store.ray_mesh(ctx, tolerance, budget, visited)
+    }
+    // Identity checks must never page the original mesh back in.
+    pub(in crate::native::scene3d) fn holds_exact(
+        &self,
+        geometry: &Rc<graphics::Geometry>,
+    ) -> bool {
+        self.exact.live.borrow().as_ptr() == Rc::as_ptr(geometry)
+    }
     pub(in crate::native::scene3d) fn exact(
         &self,
         ctx: &NativeContext,
@@ -111,13 +129,14 @@ impl Stream {
         if let Some(g) = data.live.borrow().upgrade() {
             return Ok(g);
         }
-        let v = meshopt::decode_vertex_buffer::<[u32; 22]>(&data.vertices.bytes()?, data.count)
-            .map_err(|e| invalid(&e.to_string()))?;
-        let i = meshopt::decode_vertex_buffer::<u32>(&data.indices.bytes()?, data.len)
-            .map_err(|e| invalid(&e.to_string()))?;
+        let request = data.prefetch.take().unwrap_or_default();
+        let (v, i) = request
+            .get_or_init(|| exact::decode(&data.vertices, data.count, &data.indices, data.len))
+            .as_ref()
+            .map_err(|e| invalid(e))?;
         let g = Rc::new(
             ctx.adapter
-                .upload_geometry(bytemuck::cast_slice(&v), bytemuck::cast_slice(&i))
+                .upload_geometry(bytemuck::cast_slice(v), bytemuck::cast_slice(i))
                 .map_err(NativeError::Recording)?,
         );
         data.live.replace(Rc::downgrade(&g));
@@ -140,6 +159,7 @@ impl Mesh {
     ) -> Result<Self> {
         Self::validate(v, i)?;
         let exact = Exact {
+            prefetch: RefCell::default(),
             live: RefCell::default(),
             vertices: encode(bytemuck::cast_slice::<_, [u32; 22]>(&pack_vertices(v, a)?))?,
             count: v.len(),
@@ -173,6 +193,7 @@ impl Mesh {
             bounds: Bounds::from_indexed(v, i),
             extended: true,
             vertices: v.len(),
+            queryable: Self::queryable(v, i),
         })
     }
 }

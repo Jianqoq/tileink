@@ -1,0 +1,149 @@
+#define TI_HARDWARE 1
+// Triangle metadata addresses use the same primitive order as BLAS builds.
+float4 ti_table(ByteAddressBuffer data,uint i){
+    return asfloat(data.Load4(16u*i));
+}
+void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
+    uint i=1u+obj*5u;
+    float4 layout_info=ti_table(objects,i);
+    uint slot=uint(layout_info.x)*3u;
+    uint stride=layout_info.w<0?48u:uint(layout_info.w);
+    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+    if(layout_info.w<0)slot+=2u;
+    float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
+    a=mul(world,float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x)),1));
+    b=mul(world,float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y)),1));
+    c=mul(world,float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.z)),1));
+}
+
+#ifdef TI_MASKS
+int ti_wrap(int i,int n,uint mode){
+    if(mode==0u)return clamp(i,0,n-1);
+    int period=mode==1u?n:2*n;
+    int x=i-period*int(floor(float(i)/float(period)));
+    return x<n?x:period-1-x;
+}
+float ti_alpha_texel(uint tex,uint4 rect,uint4 blocks,int2 p,uint mode){
+    uint2 uv=uint2(ti_wrap(p.x,int(rect.z),mode%3u),ti_wrap(p.y,int(rect.w),(mode/3u)%3u));
+    uint2 xy;
+    if(rect.x<16384u){
+        uint w,h;
+        opacity_maps[NonUniformResourceIndex(tex)].GetDimensions(w,h);
+        uint x=rect.x+uv.x+uv.y*rect.z;
+        xy=uint2(x%w,x/w+rect.y);
+    }else{
+        uint index=rect.y+uv.x/blocks.x+(uv.y/blocks.y)*((rect.z+blocks.x-1u)/blocks.x);
+        xy=uint2(index%blocks.z,index/blocks.z)*blocks.xy+uv%blocks.xy;
+    }
+    return opacity_maps[NonUniformResourceIndex(tex)].Load(int3(xy,0)).a;
+}
+float ti_alpha_map(uint tex,uint i,float2 uv){
+    uint4 rect=uint4(ti_table(objects,i+1u));
+    float4 tr=ti_table(objects,i+2u);
+    float4 scale=ti_table(objects,i+3u);
+    uint4 blocks=uint4(ti_table(objects,i+4u));
+    uv*=scale.xy;
+    uv=tr.xy+float2(tr.z*uv.x-tr.w*uv.y,tr.w*uv.x+tr.z*uv.y);
+    uint mode=uint(scale.w);
+    float2 p=uv*rect.zw;
+    if((mode/9u)%2u!=0)return ti_alpha_texel(tex,rect,blocks,int2(floor(p)),mode);
+    p-=0.5f;
+    int2 q=int2(floor(p));
+    float2 t=frac(p);
+    return lerp(lerp(ti_alpha_texel(tex,rect,blocks,q,mode),ti_alpha_texel(tex,rect,blocks,q+int2(1,0),mode),t.x),
+                lerp(ti_alpha_texel(tex,rect,blocks,q+int2(0,1),mode),ti_alpha_texel(tex,rect,blocks,q+1,mode),t.x),t.y);
+}
+#endif
+
+// Original attributes stay resident even when positions come from the pose stream.
+float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
+    uint row=1u+obj*5u;
+    uint offset=asuint(ti_table(objects,row+4u).y);
+    if(offset==0u)return 1.0f;
+    uint i=asuint(ti_table(objects,0u).z)+offset;
+    float4 m=ti_table(objects,i);
+    float4 layout_info=ti_table(objects,row);
+    uint stride=uint(abs(layout_info.w));
+    uint slot=uint(layout_info.x)*3u;
+    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+    float3 weights=float3(1.0f-bary.x-bary.y,bary);
+    float opacity=m.x;
+    if(stride>32u){
+        float alpha=0;
+        [unroll]for(uint k=0;k<3;k++)alpha+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load(stride*ids[k]+60u));
+        opacity*=alpha;
+    }
+#ifdef TI_MASKS
+    if(m.z>0){
+        uint set_id=uint(ti_table(objects,i+3u).z);
+        float2 uv=0;
+        if(set_id==0u||stride>32u){
+            uint addr=set_id==0u?24u:64u+8u*(set_id-1u);
+            [unroll]for(uint j=0;j<3;j++)uv+=weights[j]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(stride*ids[j]+addr));
+        }
+        opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
+    }
+#endif
+    return !binary && m.w>0.0f ? saturate(opacity) : (opacity>=m.y ? 1.0f : 0.0f);
+}
+
+struct TiHit{
+    float3 position;
+    float3 normal;
+    float2 uv;
+    float t;
+    uint obj;
+    uint prim;
+};
+bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
+    h=(TiHit)0;
+    RayDesc ray;
+    ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(scene_as,RAY_FLAG_NONE,mask,ray);
+    while(q.Proceed()){
+        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE && ti_coverage(q.CandidateInstanceID(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics(),true)>0.0f)
+            q.CommitNonOpaqueTriangleHit();
+    }
+    if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
+    h.obj=q.CommittedInstanceID();
+    h.prim=q.CommittedPrimitiveIndex();
+    h.t=q.CommittedRayT();
+    h.position=o+d*h.t;
+    h.uv=q.CommittedTriangleBarycentrics();
+    float3 a,b,c;
+    ti_triangle(h.obj,h.prim,a,b,c);
+    float3 n=normalize(cross(b-a,c-a));
+    h.normal=dot(n,d)>0.0f?-n:n;
+    return true;
+}
+
+float ti_slop(float3 x){
+    return max(1e-6f,8.0f*1.1920929e-7f*max(max(abs(x.x),abs(x.y)),abs(x.z)));
+}
+// The endpoints are known triangles. Discard only those primitives instead of
+// shortening the segment by a distance that can also discard thin blockers.
+float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask){
+    if(!(dot(v,v)>0.0f))return 0.0f;
+    RayDesc ray;
+    ray.Origin=a;ray.Direction=v;
+    ray.TMin=lo;ray.TMax=hi;
+    // Candidate order is unspecified. Accumulate the product, committing
+    // only at full occlusion. BLAS flags forbid duplicate primitive visits.
+    float tr=1.0f;
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(scene_as,RAY_FLAG_NONE,mask,ray);
+    while(q.Proceed()){
+        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){
+            uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
+            if(all(id==from_id)||all(id==to_id))continue;
+            // A second incident face can report a small positive t on a shared
+            // edge. Restrict that tolerance to the originating instance.
+            if(id.x==from_id.x&&q.CandidateTriangleRayT()*length(v)<=ti_slop(a))continue;
+            if(q.CandidateTriangleRayT()<=lo||q.CandidateTriangleRayT()>=hi)continue;
+            tr*=1.0f-ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),false);
+            if(tr==0.0f)q.CommitNonOpaqueTriangleHit();
+        }
+    }
+    return q.CommittedStatus()==COMMITTED_NOTHING ? tr : 0.0f;
+}

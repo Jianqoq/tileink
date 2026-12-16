@@ -1,0 +1,270 @@
+//! One compilation path for persistent scenes and borrowed material draws.
+//! A failed update leaves the last valid view and all in-flight jobs intact.
+use super::super::super::{LodChain, Scene3D, pbr};
+use super::opacity::Opacity;
+use super::{EXACT, QueryView, Result, SamplingDevice, invalid};
+use crate::native::runtime::ray::PoseInput;
+use glam::Mat4;
+use std::rc::Rc;
+
+/// Query-only policy. Returning mask zero skips an instance entirely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryFlags {
+    pub mask: u8,
+    pub endpoints: bool,
+}
+impl Default for QueryFlags {
+    fn default() -> Self {
+        Self {
+            mask: 255,
+            endpoints: false,
+        }
+    }
+}
+
+pub(super) type Entry<'a> = (u64, &'a LodChain<'a>, Mat4, usize);
+
+/// Cache key for one active placement, in hit ID order. Appearance and
+/// raster LOD are deliberately absent: neither affects triangle queries.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct InstanceKey {
+    pub(super) id: u64,
+    pub(super) slot: usize,
+    pub(super) model: Mat4,
+    pub(super) policy: QueryFlags,
+    pub(super) limit: u32,
+    pub(super) alpha: u32,
+}
+
+/// Derived acceleration data and a reusable scratch array for the policy callback.
+pub struct QueryCache {
+    pub(super) view: Option<QueryView>,
+    pub(super) device: SamplingDevice,
+    policies: Vec<QueryFlags>,
+    pub(super) cursor: Option<(std::rc::Weak<()>, u64)>,
+    pub(super) edits: Vec<(usize, InstanceKey)>,
+    pub policy: super::BuildPolicy,
+    /// Binary visibility threshold for BLEND materials. MASK uses the asset cutoff.
+    pub blend_cutoff: f32,
+    pub lod: Option<super::RayLod>,
+}
+
+impl Scene3D<'_> {
+    /// Borrow the same instance IDs, transforms and original meshes as drawing.
+    /// # Errors
+    /// Invalid, empty, foreign or unsupported geometry, or device allocation failure.
+    pub fn queries<'s>(
+        &'s self,
+        cache: &'s mut QueryCache,
+        flags: impl Fn(u64) -> QueryFlags,
+    ) -> Result<&'s QueryView> {
+        cache.prepare(
+            self.entries
+                .iter()
+                .map(|(&id, i)| (id, i.geometry, i.model, 0)),
+            Opacity::default(),
+            flags,
+        )
+    }
+}
+impl pbr::Scene<'_> {
+    /// Use the material draw list directly. A motion ID identifies the same
+    /// instance across rasterization, camera queries and frame history.
+    /// # Errors
+    /// Requires unique motion IDs and supported geometry on the cache device.
+    pub fn queries<'s>(
+        &'s self,
+        cache: &'s mut QueryCache,
+        flags: impl Fn(u64) -> QueryFlags,
+    ) -> Result<&'s QueryView> {
+        cache.prepare(
+            self.instances
+                .iter()
+                .map(|i| (i.motion_id, i.geometry, i.model, i.material)),
+            Opacity::new(self, cache.blend_cutoff)?,
+            flags,
+        )
+    }
+}
+
+impl QueryCache {
+    #[must_use]
+    pub fn new(device: &SamplingDevice) -> Self {
+        Self {
+            device: device.clone(),
+            view: None,
+            policies: vec![],
+            cursor: None,
+            edits: vec![],
+            policy: super::BuildPolicy::default(),
+            lod: None,
+            blend_cutoff: 0.5,
+        }
+    }
+
+    fn prepare<'a>(
+        &mut self,
+        entries: impl Iterator<Item = Entry<'a>> + Clone,
+        opacity: Opacity,
+        flags: impl Fn(u64) -> QueryFlags,
+    ) -> Result<&QueryView> {
+        self.policy.validate()?;
+        self.cursor = None;
+        if let Some(lod) = self.lod {
+            lod.validate()?;
+            let mut choices = Vec::new();
+            let mut visited = rustc_hash::FxHashSet::default();
+            for entry in entries {
+                let policy = flags(entry.0);
+                if policy.mask == 0 {
+                    continue;
+                }
+                let Some((mesh, page)) = lod.select(entry.1, entry.2, &mut visited)? else {
+                    continue;
+                };
+                choices.push((entry, mesh, page, policy));
+            }
+            let view = self.sync(
+                choices
+                    .iter()
+                    .map(|(e, m, p, f)| (*e, p.as_deref().unwrap_or(*m), *f)),
+                |_, f| f,
+                opacity,
+            )?;
+            view.pages = choices.into_iter().filter_map(|(_, _, p, _)| p).collect();
+            return Ok(view);
+        }
+        let view = self.sync(
+            entries.map(|e| (e, e.1.original, QueryFlags::default())),
+            |id, _| flags(id),
+            opacity,
+        )?;
+        view.pages.clear();
+        Ok(view)
+    }
+    fn sync<'a>(
+        &mut self,
+        entries: impl Iterator<Item = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags)> + Clone,
+        flags: impl Fn(u64, QueryFlags) -> QueryFlags,
+        opacity: Opacity,
+    ) -> Result<&mut QueryView> {
+        let d = &self.device;
+        if !d.supports_ray_queries() {
+            return Err(invalid("hardware ray queries unavailable"));
+        }
+        // Visit the scene once on unchanged frames. Evaluate the caller's
+        // policy once even when we must rebuild the GPU instance table.
+        self.policies.clear();
+        self.edits.clear();
+        let old = self.view.as_mut();
+        let mut stable = old.as_deref().is_some_and(|v| v.opacity == opacity);
+        let mut active = 0;
+        let mut batch = super::membership::Batch::default();
+        for ((id, chain, model, material), mesh, policy) in entries.clone() {
+            let policy = flags(id, policy);
+            self.policies.push(policy);
+            if policy.mask == 0 {
+                continue;
+            }
+            if stable && let Some(v) = old.as_deref() {
+                if let Some(index) = v.slot(active)
+                    && let Some(key) = v.keys.get(index)
+                    && key.id == id
+                    && key.alpha == opacity.index(material)
+                    && key.policy.endpoints == policy.endpoints
+                    && match (chain.stream, v.inputs[key.slot].pose.as_ref()) {
+                        (None, None) => true,
+                        (Some(s), Some(p)) => Rc::ptr_eq(&s.image.state, &p.image),
+                        _ => false,
+                    }
+                    && mesh.holds_exact(&v.meshes[key.slot])
+                {
+                    if key.policy != policy
+                        || model != key.model
+                        || v.inputs[key.slot]
+                            .pose
+                            .as_ref()
+                            .is_some_and(PoseInput::changed)
+                    {
+                        super::update::validate(model)?;
+                        self.edits.push((
+                            index,
+                            InstanceKey {
+                                model,
+                                policy,
+                                ..*key
+                            },
+                        ));
+                    }
+                } else if active >= v.keys.len()
+                    && chain.stream.is_none()
+                    && let Some(slot) = v
+                        .meshes
+                        .iter()
+                        .enumerate()
+                        .position(|(s, m)| v.inputs[s].pose.is_none() && mesh.holds_exact(m))
+                {
+                    batch.add.push(InstanceKey {
+                        id,
+                        slot,
+                        model,
+                        policy,
+                        limit: 0,
+                        alpha: opacity.index(material),
+                    });
+                } else {
+                    stable = false;
+                }
+            }
+            active += 1;
+        }
+        if active == 0 {
+            return Err(invalid("no queryable instances"));
+        }
+        if active > EXACT {
+            return Err(invalid("query ID exceeds exact range"));
+        }
+        let mut done = false;
+        if let Some(v) = old
+            && stable
+            && v.allocation
+                == (
+                    self.policy.growth,
+                    self.policy.min_capacity,
+                    self.policy.tlas,
+                )
+        {
+            if v.keys.len() == active && (v.map.built.get() || self.edits.is_empty()) {
+                self.edits.sort_unstable_by_key(|e| e.0);
+                v.patch(d, &self.edits, self.policy)?;
+                done = true;
+            } else if active != v.keys.len() {
+                if active < v.keys.len() {
+                    batch.remove.extend_from_slice(&v.order[active..]);
+                }
+                done = v.batch(d, self.policy, batch, &mut self.edits)?;
+            }
+        }
+        if !done {
+            let old = self.view.as_ref();
+            let selected = entries.enumerate().filter_map(|(i, (e, m, _))| {
+                let f = self.policies[i];
+                (f.mask != 0).then_some((e, m, f))
+            });
+            self.view = Some(super::compile::compile(
+                d,
+                old.filter(|v| v.map.built.get()),
+                selected,
+                active,
+                self.policy,
+                opacity,
+            )?);
+        }
+        let v = self
+            .view
+            .as_mut()
+            .ok_or_else(|| invalid("missing query view"))?;
+        v.stats.checked_instances = self.policies.len();
+        Ok(v)
+    }
+}

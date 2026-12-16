@@ -34,6 +34,7 @@ pub(super) fn allocate(
     let mut resources = Vec::with_capacity(batch.resources().len());
     for (index, input) in batch.resources().iter().enumerate() {
         let resource = match input {
+            Input::Acceleration(_) => return Err("inline queries require DX12 or Vulkan".into()),
             Input::Scratch(_) => return Err("GPU visibility is unavailable on Metal".into()),
             Input::Buffer(_) if inline[index] => Resource::InlineUniform,
             Input::Buffer(bytes) => Resource::Buffer(memory::upload(device, bytes)?),
