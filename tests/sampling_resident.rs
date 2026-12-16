@@ -201,3 +201,38 @@ fn dirty_rows_match_full_normalization_and_recover_validity() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn upload_is_bit_exact_with_padded_rows_and_needs_no_compute_pipeline() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    ctx.begin_pipeline_capture()?;
+    assert!(ctx.begin_pipeline_capture().is_err());
+    let pixels = std::array::from_fn::<_, 15, _>(|i| {
+        [
+            f32::from_bits(i as u32 + 1),
+            -0.,
+            f32::from_bits(0x7fc0_0001),
+            i as f32,
+        ]
+    });
+    assert!(d.upload([3, 4], &pixels).is_err());
+    let image = d.upload([3, 5], &pixels)?;
+    let plan = ctx.finish_pipeline_capture()?;
+    assert!(ctx.finish_pipeline_capture().is_err());
+    let manifest: serde_json::Value = serde_json::from_slice(&plan)?;
+    assert!(
+        manifest["kernels"]
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty),
+        "texture transfers must not trigger a pipeline compile"
+    );
+    let result = d.read_f32(&image)?;
+    assert_eq!(
+        bytemuck::cast_slice::<_, u32>(&pixels),
+        bytemuck::cast_slice::<_, u32>(&result)
+    );
+    ctx.check_validation()?;
+    Ok(())
+}

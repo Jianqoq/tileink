@@ -2,7 +2,7 @@
 
 入口在 [scene3d::sampling](../../src/native/scene3d/sampling.rs)。提供采样、复用、预算管理和独立的三角形查询。照明积分与降噪不在此模块中。现有视口不会分配采样资源。调用示例见[使用说明](../../website/docs/architecture/sampling.md)。
 
-[冷启动专项](query-cold-start.md)对照了 DX12 和 Vulkan 的编译与原生管线创建，每端每版 100 次独立启动。[本轮复核与性能对照](query-p0-followup.md)涵盖首帧、射线队列与多段历史。此前的[采样审查与性能对照](query-p0.md)覆盖启动、单段重放和自适应队列。上一轮测试见[GPU 查询稳定性与长回放](query-stability.md)，包含相机相对坐标、低预算反馈、射线队列和两端的逐项测量。
+[运行时审查与性能对照](query-runtime.md)包含跨格精度、临时显存回收、计算屏障和场景预编译。此前的[冷启动专项](query-cold-start.md)对照了 DX12 和 Vulkan 的编译与原生管线创建，每端每版 100 次独立启动。[上一轮复核与性能对照](query-p0-followup.md)涵盖首帧、射线队列与多段历史。此前的[采样审查与性能对照](query-p0.md)覆盖启动、单段重放和自适应队列。上一轮测试见[GPU 查询稳定性与长回放](query-stability.md)，包含相机相对坐标、低预算反馈、射线队列和两端的逐项测量。
 
 ## 数据流
 
@@ -147,7 +147,7 @@ let job = pass.run(view, PrimaryCamera {
 
 先提交一次常规场景，之后 `cache.gpu_transforms(&rows)` 可驱动固定拓扑实例。输入为三层竖排 RGBA32F，按零基命中槽展平，每层为仿射矩阵的一行。GPU 检查有限性、行列式与逐槽改动，保留上次有效变换并更新变化版本。首次缓存槽位元数据，之后单帧主机只需 16 字节配置，分区模式另有 32 字节间接命令头。普通 TLAS 容量匹配时复用同一块顶层存储，在同一队列内等待先前读取完成后原地更新。布局变化时仍需重建，容量增长时重新分配。变换验证与原生描述符写入合为一次派发，首次生成 PTLAS 分组时先更新对象，再按新分组写入。PTLAS 更新时只追加变换或姿势发生变化的记录，重新分组时全量提交。内置相机采样会在 GPU 记录变化类型。普通变动需要复查旧路径的几何和遮挡，采样端点变动时丢弃历史。压缩请在动画前完成。切回 CPU 场景会重新建立其变换表。
 
-大世界场景可通过 `SceneOrigin::near(camera_position, cell)?` 选择相机附近的原点。初始场景和相机分别用 `model` 和 `view_projection` 从 FP64 转换。动画输入改用 `SceneOrigin::world_rows` 的四层数据和 `cache.gpu_world_transforms(&rows, origin, dirty)?`，每次提交额外提供 32 字节原点常量。仅世界坐标流为每个活跃实例保留 24 字节的高低位绝对平移，保证连续无效输入跨格时能恢复最后的有效位置。换格时重新检查全部槽位并中断历史。
+大世界场景可通过 `SceneOrigin::near(camera_position, cell)?` 选择相机附近的原点。初始场景和相机分别用 `model` 和 `view_projection` 从 FP64 转换。动画输入改用 `SceneOrigin::world_rows` 的四层数据和 `cache.gpu_world_transforms(&rows, origin, dirty)?`，每次提交额外提供 64 字节原点常量，包含初始原点偏移的高低位，避免大范围换格时丢失相消后的分数部分。仅世界坐标流为每个活跃实例保留 24 字节的高低位绝对平移，保证连续无效输入跨格时能恢复最后的有效位置。换格时重新检查全部槽位并中断历史。
 
 CPU 持有场景拓扑、资源分配、命令录制、阈值和策略。变形网格可以在同一场景中使用 GPU 姿势流和矩阵纹理。先提交变形，再调用 `gpu_transforms`。此时每个网格另有一个 32 位姿势更新标记，实例共享同一网格的标记。采样和可见性不要求逐帧读回。分区表常驻 GPU，`partitions_touched_upper_bound` 对多槽稀疏写入给出上界。
 

@@ -32,8 +32,8 @@ pub(crate) struct NativeSource {
     pub(crate) config: bool,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(crate) interface_bindings: Rc<[crate::ShaderBinding]>,
-    metal: Option<Rc<str>>,
-    hlsl: Option<Rc<str>>,
+    pub(super) metal: Option<Rc<str>>,
+    pub(super) hlsl: Option<Rc<str>>,
 }
 impl NativeSource {
     pub(crate) fn text(&self, metal: bool) -> Result<&str> {

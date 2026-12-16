@@ -192,3 +192,22 @@ fn failed_native_batch_retains_only_previously_published_pipelines() -> Result<(
     assert_eq!(cache.len(), 4);
     Ok(())
 }
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn pipeline_eviction_counts_partitioned_programs_and_keeps_active_layouts() {
+    use super::super::compute::ComputeBatch;
+    use std::collections::BTreeMap;
+    let mut batch = ComputeBatch::new();
+    batch.preloads.push(preload("live"));
+    let mut installed = BTreeMap::from([("program:live".into(), 1), ("filter_builtin".into(), 2)]);
+    for i in 0..128 {
+        installed.insert(format!("ptlas/program:{i}"), 3);
+    }
+    batch.trim_pipelines(&mut installed, 1, &std::collections::BTreeSet::new());
+    assert_eq!(installed.len(), 130);
+    batch.trim_pipelines(&mut installed, 0, &std::collections::BTreeSet::new());
+    assert_eq!(installed.len(), 2);
+    assert_eq!(installed["program:live"], 1);
+    assert_eq!(installed["filter_builtin"], 2);
+}

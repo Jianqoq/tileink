@@ -44,6 +44,41 @@ impl Prepared<'_> {
 }
 
 impl ComputeBatch {
+    /// In-flight commands may still reference driver objects. At an idle
+    /// boundary retain the whole incoming working set, including PTLAS layouts.
+    pub(in crate::native::runtime) fn trim_pipelines<P>(
+        &self,
+        pipelines: &mut BTreeMap<String, P>,
+        pending: usize,
+        reserved: &BTreeSet<String>,
+    ) {
+        const LIMIT: usize = 128;
+        let dynamic = |key: &str| {
+            key.strip_prefix("ptlas/")
+                .unwrap_or(key)
+                .starts_with("program:")
+                && !reserved.contains(key)
+        };
+        if pending != 0
+            || pipelines.len() < LIMIT
+            || pipelines
+                .keys()
+                .filter(|key| dynamic(key))
+                .take(LIMIT)
+                .count()
+                < LIMIT
+        {
+            return;
+        }
+        let active: BTreeSet<_> = self
+            .passes
+            .iter()
+            .chain(&self.preloads)
+            .map(Pass::key)
+            .collect();
+        pipelines.retain(|key, _| !dynamic(key) || active.contains(key.as_str()));
+    }
+
     /// Deduplicate state by native layout, but bytecode by source. In particular
     /// Vulkan's two acceleration descriptor types use the same SPIR-V module.
     pub(in crate::native::runtime) fn prepare_pipelines<P>(

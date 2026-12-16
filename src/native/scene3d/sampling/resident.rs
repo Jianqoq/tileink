@@ -50,20 +50,16 @@ impl SamplingDevice {
         {
             return Err(invalid("invalid sampling texture size"));
         }
-        let kernel = build(
-            size,
-            &["raw_data"],
-            "",
-            "",
-            "if(all(p<settings.region.xy)){ TI_STORE(p,TI_F4(TI_RAW(p.x+p.y*settings.region.x))); } }",
-        )?;
+        // A row-pitched copy keeps arbitrary payload bits intact and avoids
+        // a temporary storage buffer, a copy kernel and a premature join
+        // with scene compilation during loading.
         let dst = texture(self, size)?;
-        let mut b = NativeShaderBatch::new(&self.context);
-        let cfg = b.buffer(bytemuck::bytes_of(&params(size)).to_vec())?;
-        let raw = b.buffer(bytemuck::cast_slice(values).to_vec())?;
-        let output = b.overwrite_texture(&dst)?;
-        b.record(&kernel, &[cfg, raw, output])?;
-        let _job = b.submit()?;
+        let batch = super::super::ComputeBatch::with_texture_upload(
+            &dst,
+            bytemuck::cast_slice(values).to_vec(),
+        )
+        .map_err(NativeError::Recording)?;
+        let _job = self.context.submit_compute(&batch)?;
         Ok(dst)
     }
     /// Diagnostic RGBA32F transfer.

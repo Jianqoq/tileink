@@ -19,7 +19,7 @@ fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
             data[i][0] = i as f32 * 0.01;
             data.push(
                 if stride == 0 || (stride == 3 && i == n - 1) || (stride != 3 && i % stride != 0) {
-                    [0.; 4]
+                    [0., 0., 0., if i % 2 == 0 { 1. } else { 0. }]
                 } else {
                     [
                         if stride == 3 {
@@ -39,6 +39,15 @@ fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
         let rays = d.upload([33, 38], &data)?;
         q.run(view, &rays, 255)?.wait()?;
         let original = d.read_f32(q.texture())?;
+        // Zero direction terminates a path even with a positive ray extent.
+        // Dead lanes must overwrite all three planes after a dense dispatch.
+        for i in 0..n {
+            if data[n + i][2] == 0. {
+                assert_eq!(original[i], [0., 0., 0., -1.]);
+                assert_eq!(original[i + n], [0.; 4]);
+                assert_eq!(original[i + 2 * n], [0.; 4]);
+            }
+        }
         assert!(q.run_queued(view, &rays, 255, f32::NAN).is_err());
         // Cover empty first/second buckets, both partial groups and all dead.
         for split in [0.125, 1., 4.] {

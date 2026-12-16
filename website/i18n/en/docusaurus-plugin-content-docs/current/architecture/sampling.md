@@ -172,3 +172,23 @@ Per-pixel feedback is the default. Use `sampler.adaptive_budget_at(Some((1, 0.4)
 On Windows with hardware ray queries, run `python scripts/query_regression.py target/query-base`, then `python scripts/query_regression.py target/query-next --baseline target/query-base/summary.json`. Each case measures 1003 frames by default. Logs retain individual timings, FPS, GPU median, P95, P99, maximum and heap usage. Compare runs on the same device, driver and power policy. The workloads exclude lighting integration, denoising and presentation. Use `--max-frame-ms` to check individual samples including flight warmup. Use `--max-first-gap-ms` to bound elapsed time between completion of flight frames 0 and 1, including CPU preparation. The report separates motion error from reconstructed position error.
 
 On Windows with `nvidia-smi`, use `python scripts/query_cold_start.py target/startup-study/final --baseline target/startup-study/before` for cold starts. Place `dx12/query_flight.exe` and `vulkan/query_flight.exe` under each version directory and run the script on the baseline directory first. Each launch uses a fresh process and application caches while preserving driver caches. The default is 100 launches per backend. The script checks shader digests and output signatures, then reports GPU percentiles for first frames, worst frames per launch and all frames. The runtime prepares missing pipelines in batches, verifies DXC once per batch and compiles at most six shaders concurrently. Independent native pipelines may be created in parallel and are published only after the batch succeeds.
+
+## Compiling pipelines during scene loading
+
+On DX12 and Vulkan, record a representative session on one logical device. Include animation and the chosen TLAS or PTLAS variant. The capture deduplicates dynamic kernels from accepted submissions. Precompiling these kernels does not create a scene or advance sampling history. Initial RGBA32F records use a direct texture transfer.
+
+```rust
+// During development, start recording before the first scene submission.
+ctx.begin_pipeline_capture()?;
+// Load and run the scene here.
+std::fs::write("forest.pipelines", ctx.finish_pipeline_capture()?)?;
+
+// In a subsequent process, use the same backend and a trusted manifest.
+let planned = ctx.start_pipeline_warmup(&std::fs::read("forest.pipelines")?)?;
+// Build meshes, textures and instances while the worker runs.
+let installed_now = ctx.finish_pipeline_warmup()?;
+```
+
+Manifests contain application shader source. Load only trusted build artifacts, keep separate versions for each scene and backend, and recapture after source or layout changes. The bytecode and driver caches remain device specific. One job can run per device. Using a pending layout joins the entire job. Unrelated submissions can proceed. Call `finish_pipeline_warmup` at the loading boundary to handle delays and compilation errors there. It returns the number installed by that call, or zero if already installed. DX12 validation joins immediately to isolate debug messages.
+
+For `query_flight tlas`, set `TILEINK_QUERY_PIPELINE_RECORD` to a writable file path. On the next launch unset it and point `TILEINK_QUERY_PIPELINE_MANIFEST` to the saved file. Capture a separate manifest when switching to `ptlas`.

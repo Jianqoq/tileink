@@ -156,6 +156,7 @@ impl Frame {
             )?;
             let mut required_states =
                 super::compute_bindings::RequiredStates::new(batch.resources().len());
+            let mut barriers = buffer::Barriers::default();
             for command in batch.commands() {
                 let (pass_index, pass) = match command {
                     crate::native::runtime::compute::Command::Dispatch(index) => {
@@ -239,14 +240,16 @@ impl Frame {
                     if gpu.uniform_offset(id).is_some() {
                         continue;
                     }
-                    let resource = gpu.get(id);
-                    if states[id] != state {
-                        buffer::transition(&frame.list, resource, states[id], state);
-                        states[id] = state;
-                    } else if state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
-                        buffer::uav_barrier(&frame.list, resource);
-                    }
+                    barriers.require(gpu.get(id), &mut states[id], state);
                 }
+                if let Some((id, _)) = pass.dispatch_args {
+                    barriers.require(
+                        gpu.get(id.index()),
+                        &mut states[id.index()],
+                        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                    );
+                }
+                barriers.flush(&frame.list);
                 tables.write(
                     device,
                     &frame.list,
@@ -263,11 +266,6 @@ impl Frame {
                 }
                 if let Some((id, offset)) = pass.dispatch_args {
                     let i = id.index();
-                    let indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-                    if states[i] != indirect {
-                        buffer::transition(&frame.list, gpu.get(i), states[i], indirect);
-                        states[i] = indirect;
-                    }
                     if frame.dispatch_signature.is_none() {
                         let arg = D3D12_INDIRECT_ARGUMENT_DESC {
                             Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,

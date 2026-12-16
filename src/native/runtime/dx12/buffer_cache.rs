@@ -1,10 +1,19 @@
 //! Available buffers from a fence-confirmed frame, kept separate by heap type.
 use windows::Win32::Graphics::Direct3D12::*;
 
+/// Keep small power-of-two buckets. Bulk transfers otherwise nearly double
+/// at a boundary and retain that excess across simultaneous frame owners.
+pub(super) fn capacity(size: usize) -> Option<usize> {
+    let bucket = size.checked_next_power_of_two()?;
+    let step = if size >= 8 << 20 { bucket / 16 } else { bucket };
+    size.max(1).checked_next_multiple_of(step)
+}
+
 #[derive(Clone)]
 pub(super) struct Buffer {
     pub resource: ID3D12Resource,
     capacity: u64,
+    useful: bool,
 }
 
 impl From<ID3D12Resource> for Buffer {
@@ -13,6 +22,7 @@ impl From<ID3D12Resource> for Buffer {
             // SAFETY: The retained COM resource is live; querying its immutable descriptor does not access mapped memory.
             capacity: unsafe { resource.GetDesc().Width },
             resource,
+            useful: true,
         }
     }
 }
@@ -25,10 +35,24 @@ pub(super) struct Pool {
     pub(super) frames: Vec<Vec<Buffer>>,
     idle: Vec<Buffer>,
     peak_frame_capacity: u64,
+    acquisitions: u8,
 }
 
 impl Pool {
     pub fn acquire(&mut self, count: usize) -> Available {
+        // A small dispatch can keep taking a bulk setup buffer forever.
+        // Include retired sets skipped by best fit, never in-flight resources.
+        // Two windows protect recurring large submissions during resize.
+        self.acquisitions += 1;
+        if self.acquisitions == 8 {
+            self.acquisitions = 0;
+            let keep = |b: &mut Buffer| b.capacity < 8 << 20 || std::mem::take(&mut b.useful);
+            self.idle.retain_mut(keep);
+            self.frames.retain_mut(|set| {
+                set.retain_mut(keep);
+                !set.is_empty()
+            });
+        }
         // A geometry submission can use thousands of short-lived buffers,
         // followed by post effects using just one. LIFO swaps their sets
         // every frame and overflows the spare pool. Match retired sets by
@@ -99,7 +123,11 @@ impl Available {
         let index = self
             .0
             .partition_point(|buffer| buffer.capacity < size as u64);
-        (index < self.0.len()).then(|| self.0.remove(index))
+        (index < self.0.len()).then(|| {
+            let mut buffer = self.0.remove(index);
+            buffer.useful |= size as u64 > buffer.capacity / 4;
+            buffer
+        })
     }
 }
 
@@ -147,5 +175,64 @@ impl Readbacks {
         }
         self.bytes += b.capacity;
         self.idle.push(b);
+    }
+}
+
+#[cfg(test)]
+mod memory_cache_tests {
+    use super::super::{Dx12, Result, storage};
+    use super::Pool;
+
+    #[test]
+    fn transfer_buckets_cover_requests_without_doubling_bulk_packets() {
+        for (size, bytes) in [
+            (1, 1),
+            (257, 512),
+            (1 << 23, 1 << 23),
+            ((1 << 24) + 1, 18 << 20),
+            (48_021_504, 48 << 20),
+        ] {
+            assert_eq!(super::capacity(size), Some(bytes));
+        }
+        assert_eq!(super::capacity(usize::MAX), None);
+    }
+
+    #[test]
+    #[ignore = "requires explicitly pinned physical GPU; run with --ignored"]
+    fn oversized_and_stranded_buffers_expire_but_recurring_sizes_survive() -> Result<()> {
+        const BULK: usize = 16 << 20;
+        let context = Dx12::new(&std::env::var("TILEINK_NATIVE_GPU")?)?;
+        let mut pool = Pool::default();
+        let submit = |pool: &mut Pool, sizes: &[usize]| -> Result<()> {
+            let mut free = pool.acquire(sizes.len());
+            let buffers = sizes
+                .iter()
+                .map(|&size| storage::prepare(&context.gpu.device, size, &mut free))
+                .collect::<Result<Vec<_>>>()?;
+            pool.release_unused(free);
+            pool.retire(buffers);
+            Ok(())
+        };
+        // A smaller batch reuses one reservation, leaving the other idle.
+        submit(&mut pool, &[BULK, BULK])?;
+        for i in 0..96 {
+            submit(&mut pool, &[if i % 8 == 0 { BULK } else { 256 }])?;
+            assert!(
+                pool.frames
+                    .last()
+                    .is_some_and(|v| v[0].capacity >= BULK as u64)
+            );
+        }
+        assert!(pool.idle.iter().all(|b| b.capacity < BULK as u64));
+        for _ in 0..96 {
+            submit(&mut pool, &[256])?;
+        }
+        assert!(
+            pool.frames
+                .iter()
+                .flatten()
+                .all(|b| b.capacity < BULK as u64)
+        );
+        Ok(())
     }
 }

@@ -1,9 +1,13 @@
 if(any(p>=settings.region.xy))return;
     uint2 step_y=uint2(0,settings.region.y);
-    float4 a=TI_LOAD(rays,p),b=TI_LOAD(rays,p+step_y);
+    // Read directions first. Inactive lanes share one cache line rather
+    // than fetching the entire origin plane on sparse ray grids.
+    float4 b=TI_LOAD(rays,p+step_y);
+    bool active=all(isfinite(b))&&dot(b.xyz,b.xyz)>0.0f&&b.w>0.0f;
+    float4 a=TI_LOAD(rays,active?p:uint2(0,0));
     TiHit hit=(TiHit)0;
     float status=-1.0f;
-    if(all(isfinite(a))&&all(isfinite(b))&&dot(b.xyz,b.xyz)>0.0f&&a.w>=0.0f&&b.w>a.w){
+    if(active&&all(isfinite(a))&&a.w>=0.0f&&b.w>a.w){
         if((settings.region.w&1u)!=0u){
             uint2 none=uint2(0xffffffffu,0xffffffffu);
             float tr=ti_transmittance(a.xyz,b.xyz,a.w,b.w,none,none,settings.region.z);

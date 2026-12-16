@@ -14,7 +14,7 @@ mod timing;
 fn main() {}
 #[cfg(tileink_native_runtime)]
 use tileink::scene3d::{
-    deform::{Deformer, Influence, Pose},
+    deform::{self, Deformer, Influence, Pose},
     sampling::{
         SamplingDevice,
         restir::{Settings, Strategy},
@@ -68,6 +68,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("tlas") | None => TlasMode::Standard,
         _ => return Err("expected tlas or ptlas".into()),
     };
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let capture = std::env::var_os("TILEINK_QUERY_PIPELINE_RECORD");
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if capture.is_some() {
+        ctx.begin_pipeline_capture()?;
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let warmup = std::env::var_os("TILEINK_QUERY_PIPELINE_MANIFEST");
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if let Some(path) = &warmup {
+        let count = ctx.start_pipeline_warmup(&std::fs::read(path)?)?;
+        println!("precompile={count}");
+    }
     let (trees, tri, skin, deltas) = foliage::build();
     let forest = Mesh::new(&ctx, &trees, &tri)?;
     let (wind, upload) = Deformer::upload(
@@ -148,36 +161,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut memory = timing::Memory::default();
     let mut wall = 0.;
     let last_frame = timing::last()? as u32;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if warmup.is_some() {
+        let boundary = std::time::Instant::now();
+        let installed = ctx.finish_pipeline_warmup()?;
+        println!(
+            "precompile_at_boundary={installed} wait_us={}",
+            boundary.elapsed().as_micros()
+        );
+    }
     let start_clock = std::time::Instant::now();
     for frame in 0..=last_frame {
         let start = std::time::Instant::now();
         let swing = if frame % 2 == 0 { 1. } else { -1. };
-        let sway = wind.evaluate(
-            &Pose {
-                joints: vec![
-                    Mat4::IDENTITY,
-                    Mat4::from_translation(Vec3::X * (swing * 0.04)),
-                ],
-                inverse_bind: vec![Mat4::IDENTITY; 2],
-                inverse_mesh: Mat4::IDENTITY,
-                weights: vec![swing],
-            },
-            &leaves,
-        )?;
+        let foliage_pose = Pose {
+            joints: vec![
+                Mat4::IDENTITY,
+                Mat4::from_translation(Vec3::X * (swing * 0.04)),
+            ],
+            inverse_bind: vec![Mat4::IDENTITY; 2],
+            inverse_mesh: Mat4::IDENTITY,
+            weights: vec![swing],
+        };
         let shift = Vec3::X * (swing * 0.01);
-        let walk = skeleton.evaluate(
-            &Pose {
-                joints: vec![
-                    Mat4::IDENTITY,
-                    Mat4::from_translation(shift),
-                    Mat4::from_translation(-shift),
-                ],
-                inverse_bind: vec![Mat4::IDENTITY; 3],
-                inverse_mesh: Mat4::IDENTITY,
-                weights: vec![],
+        let actor_pose = Pose {
+            joints: vec![
+                Mat4::IDENTITY,
+                Mat4::from_translation(shift),
+                Mat4::from_translation(-shift),
+            ],
+            inverse_bind: vec![Mat4::IDENTITY; 3],
+            inverse_mesh: Mat4::IDENTITY,
+            weights: vec![],
+        };
+        // Both palettes and both deformations can run side by side. The
+        // scene build must still observe the two completed vertex streams.
+        let poses = deform::evaluate_batch(&[
+            deform::Binding {
+                deformer: &wind,
+                pose: &foliage_pose,
+                output: &leaves,
             },
-            &pose,
-        )?;
+            deform::Binding {
+                deformer: &skeleton,
+                pose: &actor_pose,
+                output: &pose,
+            },
+        ])?;
         let v = if frame == 0 {
             scene.queries(&mut cache, |i| QueryFlags {
                 mask: 1,
@@ -200,13 +230,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         let mut ms = 0.;
         let mut pose_ms = 0.;
-        for (index, j) in [sway, walk, job].into_iter().enumerate() {
+        for (index, j) in [poses, job].into_iter().enumerate() {
             ms += j
                 .wait_with_gpu_time()?
                 .ok_or("missing timestamps")?
                 .as_secs_f64()
                 * 1000.;
-            if index == 1 {
+            if index == 0 {
                 pose_ms = ms;
             }
         }
@@ -234,6 +264,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 memory.observe(a.used_bytes, b.used_bytes);
             }
         }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if let Some(path) = capture {
+        std::fs::write(path, ctx.finish_pipeline_capture()?)?;
     }
     for (frame, pose, query, update, layout, elapsed, completed) in costs {
         println!(

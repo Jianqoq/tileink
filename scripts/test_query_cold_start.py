@@ -8,6 +8,21 @@ from query_cold_start import summarize, distribution, read_run, compare
 
 
 class ColdStartTests(unittest.TestCase):
+    def test_shader_binary_and_telemetry_identify_the_measured_workload(self):
+        from query_cold_start import shader_digest, check_telemetry
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            shader = path / "sample.shader"
+            for api, signature in (("dx12", b"DXBC"), ("vulkan", bytes.fromhex("03022307"))):
+                shader.write_bytes(b"TILEINKSHADER-01" + bytes(72) + signature)
+                self.assertEqual(len(shader_digest(shader, api)), 64)
+                with self.assertRaisesRegex(ValueError, "backend"):
+                    shader_digest(shader, "vulkan" if api == "dx12" else "dx12")
+            csv = path / "device.csv"
+            csv.write_text("2026/01/01 00:00:00.000, 123, 400, P5, 0, 0, 100, 1.0\\n")
+            with self.assertRaisesRegex(ValueError, "telemetry"):
+                check_telemetry(csv, 1000, 1200)
+
     def test_nearest_rank_and_strict_limit(self):
         result = distribution(range(1, 101), 95)
         self.assertEqual([result[k] for k in ("median", "p95", "p99", "max")], [50, 95, 99, 100])
@@ -40,7 +55,8 @@ class ColdStartTests(unittest.TestCase):
         manifest = {"count": 100, "idle": 6, "fields": "clock"}
         before = dict(manifest=manifest, output=("hash",), dx12=section, vulkan=section)
         compare(before, before)
-        for changed in (dict(manifest=dict(manifest, idle=5)), dict(output=("changed",)),
+        for changed in (dict(manifest=dict(manifest, idle=5)),
+                        dict(manifest=dict(manifest, gpu="different GPU")), dict(output=("changed",)),
                         dict(dx12=dict(section, shaders=["changed"])),
                         dict(vulkan=dict(section, pipeline_count=2))):
             with self.assertRaises(ValueError):

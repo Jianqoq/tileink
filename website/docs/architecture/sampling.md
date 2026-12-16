@@ -172,3 +172,24 @@ Windows 可执行 `./scripts/run_sampling_regression.ps1 -Output target/sample-b
 在支持硬件射线查询的 Windows 设备上运行 `python scripts/query_regression.py target/query-base`，然后用 `python scripts/query_regression.py target/query-next --baseline target/query-base/summary.json` 比较。每项默认测 1003 帧，记录 FPS、GPU 中位、P95、P99、最大耗时和堆用量，保留每帧计时。按同一台设备、同一驱动和电源配置比较。吞吐量不包含光照积分、降噪和呈现。加上 `--max-frame-ms` 可检查单帧上限，包括飞行场景的预热帧。`--max-first-gap-ms` 单独限制飞行场景第 0 帧和第 1 帧完成时间的间隔，包含 CPU 准备。报告分别列出运动与重建位置误差。
 
 在有 `nvidia-smi` 的 Windows 机器上，可用 `python scripts/query_cold_start.py target/startup-study/final --baseline target/startup-study/before` 检查冷启动。两个目录各需预先放置 `dx12/query_flight.exe` 和 `vulkan/query_flight.exe`，基线目录先独立运行同一脚本生成数据。每次用独立的应用缓存和新进程，保留驱动缓存。默认每端 100 次，报告首帧、每次最慢帧和全部帧的 GPU 分位数，并检查着色器摘要和计算结果。运行时按批准备缺失管线，同一批只验证一次 DXC，最多并行编译六个着色器。独立原生管线可并行创建，全部成功后再发布。
+
+## 加载场景时预编译
+
+DX12 和 Vulkan 可以在资源加载时编译接下来要用的动态计算管线。采集时在同一设备上执行完整的代表性场景，包含动画和打算使用的 TLAS 或 PTLAS。只记录成功提交的动态内核，重复布局只收录一次。预编译不创建场景、不推进采样历史。RGBA32F 初始数据直接通过纹理传输上传。
+
+```rust
+// 开发时，在第一笔场景提交之前开始采集。
+ctx.begin_pipeline_capture()?;
+// 按正常流程加载和运行场景。
+let manifest = ctx.finish_pipeline_capture()?;
+std::fs::write("forest.pipelines", manifest)?;
+
+// 之后的进程在创建同后端设备后加载可信清单。
+let planned = ctx.start_pipeline_warmup(&std::fs::read("forest.pipelines")?)?;
+// 同时在主线程创建网格、纹理和实例。
+let installed_now = ctx.finish_pipeline_warmup()?;
+```
+
+清单含应用提供的着色器源码。仅加载自己构建或验证过的清单，按后端和场景版本管理，着色器或布局变化时重新采集。清单和设备的字节码、驱动管线缓存分开存放。每台逻辑设备只允许一项预热任务。首次用到尚未就绪的管线会等待整批完成，其他提交仍可继续。主动调用 `finish_pipeline_warmup` 可以将等待和编译错误留在加载阶段。该调用返回本次安装的数量，已提前安装时为零。DX12 验证模式会立即等待以隔离调试消息。
+
+使用 `query_flight tlas` 复测时先设置 `TILEINK_QUERY_PIPELINE_RECORD` 为可写文件名。下一次启动时取消该变量，将 `TILEINK_QUERY_PIPELINE_MANIFEST` 设为同一文件。若修改为 `ptlas`，请另存一份清单。

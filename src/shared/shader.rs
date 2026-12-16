@@ -18,6 +18,10 @@ use std::{fmt, rc::Rc};
 /// Complete source files for the backends the application supports.
 /// Includes must be resolved by the application before submission.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    any(feature = "dx12", feature = "vulkan"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ShaderSources {
     pub metal: Option<String>,
     pub hlsl: Option<String>,

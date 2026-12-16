@@ -299,6 +299,7 @@ impl Vulkan {
                 pending: Pending::new(),
                 frame_cache: frame_cache::Cache::default(),
                 properties,
+                warmup: super::super::warmup::Warmup::default(),
                 compute_pipelines: BTreeMap::new(),
                 family,
                 failed: false,
@@ -347,4 +348,21 @@ struct ContextParts {
     validation: bool,
     messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
+}
+
+impl Vulkan {
+    pub(in crate::native::runtime) fn start_warmup(
+        &mut self,
+        plan: super::super::warmup::Manifest,
+    ) -> Result<usize> {
+        let device = self.device.clone();
+        let properties = self.properties;
+        self.warmup
+            .start(plan, &self.compute_pipelines, move |batch, out| {
+                compute_pipeline::prepare(&device, &properties, out, batch)
+            })
+    }
+    pub(in crate::native::runtime) fn finish_warmup(&mut self) -> Result<usize> {
+        self.warmup.finish(&mut self.compute_pipelines)
+    }
 }

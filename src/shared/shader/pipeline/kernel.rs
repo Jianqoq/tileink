@@ -3,6 +3,10 @@ use super::{ShaderError, ShaderSources, ShaderTextureFormat, validate};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    any(feature = "dx12", feature = "vulkan"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum ShaderBindingKind {
     Config,
     /// Arbitrary native constant block; byte size is checked by reflection.
@@ -37,6 +41,10 @@ impl ShaderBindingKind {
 /// Metal uses the matching buffer/texture/sampler index. Slots are unique across
 /// namespaces for portability; 0..=29 is the common Metal resource slot range.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    any(feature = "dx12", feature = "vulkan"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ShaderBinding {
     pub name: String,
     pub slot: u32,

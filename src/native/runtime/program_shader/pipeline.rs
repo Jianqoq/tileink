@@ -19,31 +19,45 @@ pub(in crate::native) fn prewarm(
     pipeline: &ShaderPipeline,
     partitioned: bool,
 ) {
+    for pass in pipeline.passes.iter() {
+        preload(batch, &pass.kernel, partitioned);
+    }
+}
+
+pub(in crate::native::runtime) fn preload(
+    batch: &mut ComputeBatch,
+    kernel: &ShaderKernel,
+    partitioned: bool,
+) {
     #[cfg(not(feature = "vulkan"))]
     let _ = partitioned;
-    for pass in pipeline.passes.iter() {
-        let (shader, native_source) = match &pass.kernel.code {
-            ShaderKernelCode::Source { .. } => (&layout::SOURCE, Some(source(&pass.kernel))),
-            ShaderKernelCode::Compiled(artifact) => (*artifact, None),
-        };
-        batch.preloads.push(crate::native::runtime::compute::Pass {
-            #[cfg(feature = "vulkan")]
-            partition_key: partitioned.then(|| {
-                format!(
-                    "ptlas/{}",
-                    native_source
-                        .as_ref()
-                        .map_or(shader.entry, |s| s.key.as_str())
-                )
-            }),
-            initialization: None,
-            dispatch_args: None,
-            shader,
-            native_source,
-            bindings: Vec::new(),
-            grid: [0; 3],
-        });
-    }
+    let (shader, native_source) = match &kernel.code {
+        ShaderKernelCode::Source { .. } => (&layout::SOURCE, Some(source(kernel))),
+        ShaderKernelCode::Compiled(artifact) => (*artifact, None),
+    };
+    batch.preloads.push(crate::native::runtime::compute::Pass {
+        #[cfg(feature = "vulkan")]
+        partition_key: (partitioned
+            && native_source
+                .as_ref()
+                .map_or(shader.bindings, |s| s.bindings.as_slice())
+                .iter()
+                .any(|b| b.kind == crate::native::shaders::BindingKind::Acceleration))
+        .then(|| {
+            format!(
+                "ptlas/{}",
+                native_source
+                    .as_ref()
+                    .map_or(shader.entry, |s| s.key.as_str())
+            )
+        }),
+        initialization: None,
+        dispatch_args: None,
+        shader,
+        native_source,
+        bindings: Vec::new(),
+        grid: [0; 3],
+    });
 }
 
 pub(crate) fn record(

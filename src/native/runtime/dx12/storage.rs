@@ -14,8 +14,7 @@ pub(super) fn prepare(
         Some(resource) => Ok(resource),
         None => buffer::create(
             device,
-            size.checked_next_power_of_two()
-                .ok_or("DX12 storage capacity overflow")?,
+            super::buffer_cache::capacity(size).ok_or("DX12 storage capacity overflow")?,
             D3D12_HEAP_TYPE_DEFAULT,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,

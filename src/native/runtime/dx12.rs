@@ -77,6 +77,7 @@ impl AsyncCompute {
     }
 }
 pub struct Dx12 {
+    warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     gpu: GpuOwners,
     event: HANDLE,
     retirement: Retirement,
@@ -157,19 +158,12 @@ impl Dx12 {
     }
     pub fn submit_compute(&mut self, batch: &super::compute::ComputeBatch) -> Result<Ticket> {
         self.retirement.wait_value()?;
-        if self.gpu.pending.len() == 0
-            && self
-                .gpu
-                .compute_pipelines
-                .keys()
-                .filter(|k| k.starts_with("program:"))
-                .count()
-                >= 128
-        {
-            self.gpu
-                .compute_pipelines
-                .retain(|key, _| !key.starts_with("program:"));
-        }
+        self.warmup.before(batch, &mut self.gpu.compute_pipelines)?;
+        batch.trim_pipelines(
+            &mut self.gpu.compute_pipelines,
+            self.gpu.pending.len(),
+            self.warmup.reserved(),
+        );
         compute_pipeline::prepare(
             &self.gpu.device,
             &self.gpu.cache_identity,
@@ -359,6 +353,7 @@ impl Dx12 {
 
 impl Drop for Dx12 {
     fn drop(&mut self) {
+        drop(std::mem::take(&mut self.warmup));
         if let Err(error) = self.wait() {
             eprintln!("native DX12 cleanup could not confirm completion: {error}");
             // Reporting is optional; preserving unknown in-flight owners is not.

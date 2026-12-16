@@ -556,3 +556,36 @@ fn invalid_initial_world_rows_preserve_the_authored_local_transform() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn untouched_world_slot_preserves_fraction_when_crossing_large_cell() -> Result<()> {
+    use glam::DVec3;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let src = layers(&ctx, &chain, &tex, &[16_777_216.])?;
+    let initial = SceneOrigin::near(DVec3::ZERO, 0.5)?;
+    let near = SceneOrigin::near(DVec3::Z * 16_777_215.5, 0.5)?;
+    let bad = d.upload([1, 4], &[[0.; 4]; 4])?;
+    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
+        if mode == TlasMode::Partitioned && !d.supports_partitioned_queries() {
+            continue;
+        }
+        let mut cache = QueryCache::new(&d);
+        cache.policy.tlas.mode = mode;
+        let mut pass = GpuVisibility::new(&d, [1, 1])?;
+        pass.run(src.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+            .wait()?;
+        for cell in [initial, near, near, initial, near] {
+            let view = cache.gpu_world_transforms(&bad, cell, None)?;
+            pass.run(view, PrimaryCamera::default())?.wait()?;
+            if cell == near {
+                assert_eq!(d.read_f32(pass.hits())?[0][3], 0.5);
+            }
+        }
+    }
+    Ok(())
+}

@@ -23,8 +23,7 @@ pub(super) fn prepare_with(
         Some(resource) => resource,
         None => buffer::create(
             device,
-            size.checked_next_power_of_two()
-                .ok_or("DX12 upload capacity overflow")?,
+            super::buffer_cache::capacity(size).ok_or("DX12 upload capacity overflow")?,
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             D3D12_RESOURCE_FLAG_NONE,

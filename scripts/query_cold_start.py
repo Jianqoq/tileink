@@ -1,5 +1,6 @@
 """Collect cold query_flight runs. One device and one fresh process at a time."""
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -17,12 +18,37 @@ FRAMES = 217
 FIELDS = "timestamp,clocks.gr,clocks.mem,pstate,utilization.gpu,utilization.memory,memory.used,power.draw"
 
 
+def shader_digest(path, api):
+    # The native cache stores a fixed header before the compiled payload.
+    payload = path.read_bytes()
+    magic = {"dx12": b"DXBC", "vulkan": bytes.fromhex("03022307")}
+    if not payload.startswith(b"TILEINKSHADER-01") or payload[88:92] != magic[api]:
+        raise ValueError(f"{path}: invalid shader or wrong backend for {api}")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def check_telemetry(path, start, end):
+    # A monitor can exit during launch or leave a truncated final line.
+    times = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            stamp, core, memory, state, *rest = map(str.strip, line.split(","))
+            if (len(rest) == 4 and core.isdigit() and memory.isdigit()
+                    and re.fullmatch("P[0-9]+", state)):
+                times.append(datetime.strptime(stamp, "%Y/%m/%d %H:%M:%S.%f").timestamp() * 1000)
+        except ValueError:
+            continue
+    if not any(start <= t <= end for t in times) or end - max(times) > 500:
+        raise ValueError(f"{path}: incomplete GPU telemetry")
+
+
 def measure(exe, folder, idle):
     folder.mkdir(parents=True)
     env = dict(os.environ, TILEINK_QUERY_TRACE="1", TILEINK_QUERY_CYCLES=str(CYCLES),
                TILEINK_NATIVE_SHADER_CACHE_DIR=str(folder / "shaders"),
                TILEINK_NATIVE_PIPELINE_CACHE_DIR=str(folder / "pipelines"))
-    for name in ("TILEINK_TEST_VALIDATION", "TILEINK_QUERY_CAPTURE"):
+    for name in ("TILEINK_TEST_VALIDATION", "TILEINK_QUERY_CAPTURE",
+                 "TILEINK_QUERY_PIPELINE_RECORD", "TILEINK_QUERY_PIPELINE_MANIFEST"):
         env.pop(name, None)
     with (folder / "device.csv").open("wb") as stats, (folder / "trace.log").open("wb") as log:
         monitor = subprocess.Popen(["nvidia-smi", "--query-gpu=" + FIELDS,
@@ -88,7 +114,8 @@ def read_run(folder, idle):
     if len(times) != FRAMES or any(abs(t - x) > 0.000002
                                    for t, x in zip(times[regression.WARMUP:], steady)):
         raise ValueError(f"{folder}: trace disagrees with frame timings")
-    row["shaders"] = [hashlib.sha256(f.read_bytes()).hexdigest() for f in shaders]
+    check_telemetry(folder / "device.csv", info["launch_ms"], info["launch_ms"] + info["wall_ms"])
+    row["shaders"] = [shader_digest(f, folder.parent.name) for f in shaders]
     row["wall_ms"] = info["wall_ms"]
     row["pipeline_count"] = len(pipelines)
     return row, times
@@ -119,6 +146,8 @@ def report(base, threshold):
 
 
 def compare(before, after):
+    if before["manifest"].get("gpu") != after["manifest"].get("gpu"):
+        raise ValueError("GPU identity or driver changed or unavailable in one capture")
     for key in ("idle", "count", "fields"):
         if before["manifest"][key] != after["manifest"][key]:
             raise ValueError(f"{key} changed between workloads")
@@ -160,7 +189,11 @@ def main():
 def capture(base, args):
     exes = {api: base / api / "query_flight.exe" for api in regression.BACKENDS}
     hashes = {api: hashlib.sha256(exe.read_bytes()).hexdigest() for api, exe in exes.items()}
-    manifest = dict(hashes=hashes, idle=args.idle, count=args.runs, fields=FIELDS)
+    devices = subprocess.check_output(["nvidia-smi", "--query-gpu=uuid,driver_version",
+                                       "--format=csv,noheader"], text=True).strip().splitlines()
+    if len(devices) != 1:
+        raise ValueError("cold-start telemetry requires one visible GPU")
+    manifest = dict(hashes=hashes, idle=args.idle, count=args.runs, fields=FIELDS, gpu=devices[0])
     path = base / "manifest.json"
     if path.exists() and json.loads(path.read_text(encoding="utf-8")) != manifest:
         raise ValueError("changed workload, use a fresh folder")

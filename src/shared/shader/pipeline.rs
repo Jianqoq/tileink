@@ -10,6 +10,10 @@ use std::rc::Rc;
 
 /// Storage precision; intermediate floats are neither clamped nor quantized to RGBA8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    any(feature = "dx12", feature = "vulkan"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum ShaderTextureFormat {
     #[default]
     Rgba8Unorm,

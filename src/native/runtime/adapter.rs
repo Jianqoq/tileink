@@ -1,6 +1,8 @@
 //! Native device ownership and submission receipts for recorded compute batches.
 #[cfg(feature = "metal")]
 mod metal;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod precompile;
 use super::{Result, submissions::Ticket};
 use crate::native::NativeBackend;
 use std::{
@@ -22,6 +24,8 @@ pub(crate) enum SubmitError {
 pub struct Adapter(Rc<Queue>);
 
 struct Queue {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    capture: RefCell<Option<super::warmup::Capture>>,
     device: RefCell<Device>,
     // Separate from the device borrow so dropping a receipt never enters a
     // backend, including while unwinding an unsuccessful frame recording.
@@ -102,6 +106,8 @@ impl Device {
 impl Adapter {
     fn new_queue(device: Device) -> Self {
         Self(Rc::new(Queue {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            capture: RefCell::default(),
             device: RefCell::new(device),
             abandoned: RefCell::default(),
         }))
@@ -493,6 +499,10 @@ impl Adapter {
         result
             .map(|ticket| {
                 batch.confirm_submission();
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                if let Some(capture) = self.0.capture.borrow_mut().as_mut() {
+                    capture.observe(batch);
+                }
                 Receipt {
                     claimed: Cell::new(false),
                     timer: batch.timer.get().cloned(),

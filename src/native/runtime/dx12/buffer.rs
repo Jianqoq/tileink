@@ -64,23 +64,8 @@ pub fn transition(
     before: D3D12_RESOURCE_STATES,
     after: D3D12_RESOURCE_STATES,
 ) {
-    // SAFETY: The caller supplies a live same-device command list, resource and actual before/after states; the temporary COM barrier reference is released once.
-    unsafe {
-        let mut barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                    pResource: ManuallyDrop::new(Some(resource.clone())),
-                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                    StateBefore: before,
-                    StateAfter: after,
-                }),
-            },
-            ..Default::default()
-        };
-        list.ResourceBarrier(std::slice::from_ref(&barrier));
-        ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
-    }
+    let mut barrier = make_transition(resource, before, after);
+    record(list, std::slice::from_mut(&mut barrier));
 }
 pub fn read(readback: &ID3D12Resource, size: usize) -> Result<Vec<u8>> {
     // SAFETY: Completion precedes readback; the retained buffer contains size readable bytes and is unmapped after copying.
@@ -100,18 +85,130 @@ pub fn read(readback: &ID3D12Resource, size: usize) -> Result<Vec<u8>> {
     }
 }
 pub fn uav_barrier(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource) {
-    // SAFETY: The resource and list belong to the same live device; the barrier reference is retained for recording and released once.
+    let mut barrier = make_uav(resource);
+    record(list, std::slice::from_mut(&mut barrier));
+}
+
+fn make_transition(
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: ManuallyDrop::new(Some(resource.clone())),
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: before,
+                StateAfter: after,
+            }),
+        },
+        ..Default::default()
+    }
+}
+
+fn make_uav(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                pResource: ManuallyDrop::new(Some(resource.clone())),
+            }),
+        },
+        ..Default::default()
+    }
+}
+
+fn record(list: &ID3D12GraphicsCommandList, barriers: &mut [D3D12_RESOURCE_BARRIER]) {
+    // SAFETY: Only the two constructors above create barriers. Each retains
+    // one live COM resource for recording. Release that union member once.
     unsafe {
-        let mut barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                    pResource: ManuallyDrop::new(Some(resource.clone())),
-                }),
-            },
-            ..Default::default()
-        };
-        list.ResourceBarrier(std::slice::from_ref(&barrier));
-        ManuallyDrop::drop(&mut (*barrier.Anonymous.UAV).pResource);
+        list.ResourceBarrier(barriers);
+    }
+    release(barriers);
+}
+
+fn release(barriers: &mut [D3D12_RESOURCE_BARRIER]) {
+    for barrier in barriers {
+        // SAFETY: The tag selects the initialized union field. The owner
+        // clears recorded entries and only drops unsubmitted ones on unwind.
+        unsafe {
+            if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION {
+                ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
+            } else {
+                ManuallyDrop::drop(&mut (*barrier.Anonymous.UAV).pResource);
+            }
+        }
+    }
+}
+
+fn dependency(
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> Option<D3D12_RESOURCE_BARRIER_TYPE> {
+    if before != after {
+        Some(D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
+    } else if after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+        Some(D3D12_RESOURCE_BARRIER_TYPE_UAV)
+    } else {
+        None
+    }
+}
+
+/// All transitions at one dispatch boundary can be issued together. Keep UAV
+/// ordering per resource so unrelated writes can still run independently.
+#[derive(Default)]
+pub(super) struct Barriers(Vec<D3D12_RESOURCE_BARRIER>);
+impl Barriers {
+    pub(super) fn require(
+        &mut self,
+        resource: &ID3D12Resource,
+        before: &mut D3D12_RESOURCE_STATES,
+        after: D3D12_RESOURCE_STATES,
+    ) {
+        if let Some(kind) = dependency(*before, after) {
+            self.0
+                .push(if kind == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION {
+                    make_transition(resource, *before, after)
+                } else {
+                    make_uav(resource)
+                });
+            *before = after;
+        }
+    }
+    pub(super) fn flush(&mut self, list: &ID3D12GraphicsCommandList) {
+        if !self.0.is_empty() {
+            record(list, &mut self.0);
+            self.0.clear();
+        }
+    }
+}
+
+impl Drop for Barriers {
+    fn drop(&mut self) {
+        release(&mut self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_uav_still_orders_writes_but_shared_reads_do_not() {
+        let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        assert_eq!(dependency(read, read), None);
+        assert_eq!(
+            dependency(write, write),
+            Some(D3D12_RESOURCE_BARRIER_TYPE_UAV)
+        );
+        for (from, to) in [(read, write), (write, read)] {
+            assert_eq!(
+                dependency(from, to),
+                Some(D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
+            );
+        }
     }
 }

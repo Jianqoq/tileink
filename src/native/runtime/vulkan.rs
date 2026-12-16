@@ -17,6 +17,7 @@ use ash::{Entry, vk};
 use std::collections::BTreeMap;
 
 pub struct Vulkan {
+    warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     graphics: GraphicsSupport,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
     entry: Entry,
@@ -158,17 +159,12 @@ impl Vulkan {
                 _ => return Err("DX12 synchronization requires a DX12 context".into()),
             }
         }
-        if self.pending.len() == 0
-            && self
-                .compute_pipelines
-                .keys()
-                .filter(|k| k.starts_with("program:"))
-                .count()
-                >= 128
-        {
-            self.compute_pipelines
-                .retain(|key, _| !key.starts_with("program:"));
-        }
+        self.warmup.before(batch, &mut self.compute_pipelines)?;
+        batch.trim_pipelines(
+            &mut self.compute_pipelines,
+            self.pending.len(),
+            self.warmup.reserved(),
+        );
         if !self.texture_tables
             && batch.passes().iter().any(|pass| {
                 pass.artifact()
@@ -394,6 +390,7 @@ impl Vulkan {
 
 impl Drop for Vulkan {
     fn drop(&mut self) {
+        drop(std::mem::take(&mut self.warmup));
         // SAFETY: Pending owners are released only after completion; failed waits quarantine the device and resources instead of destroying in-flight handles.
         unsafe {
             if !super::submissions::can_release_after_wait(self.failed, || {

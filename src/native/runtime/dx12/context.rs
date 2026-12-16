@@ -143,6 +143,7 @@ impl Dx12 {
                     cache_identity,
                 },
                 event,
+                warmup: super::super::warmup::Warmup::default(),
                 retirement: Retirement::Idle,
                 #[cfg(test)]
                 inject_signal_failure: false,
@@ -162,5 +163,29 @@ impl Dx12 {
             storage_buffer_bytes: u32::MAX,
             dispatch_dimension: D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION,
         }
+    }
+}
+
+impl Dx12 {
+    pub(in crate::native::runtime) fn start_warmup(
+        &mut self,
+        plan: super::super::warmup::Manifest,
+    ) -> Result<usize> {
+        let device = self.gpu.device.clone();
+        let identity = self.gpu.cache_identity.clone();
+        let messages = self.gpu.messages.clone();
+        let jobs = self
+            .warmup
+            .start(plan, &self.gpu.compute_pipelines, move |batch, out| {
+                compute_pipeline::prepare(&device, &identity, &messages, out, batch)
+            })?;
+        // No interleaving of debug-layer message ranges with rendering.
+        if self.gpu.messages.queue.is_some() {
+            self.finish_warmup()?;
+        }
+        Ok(jobs)
+    }
+    pub(in crate::native::runtime) fn finish_warmup(&mut self) -> Result<usize> {
+        self.warmup.finish(&mut self.gpu.compute_pipelines)
     }
 }

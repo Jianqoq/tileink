@@ -1,6 +1,8 @@
 //! One command buffer retains GPU intermediates across every pass in a batch.
 #[path = "compute_bindings.rs"]
 mod bindings;
+#[path = "compute_dependencies.rs"]
+mod dependencies;
 use super::super::compute::Resource;
 use super::compute_texture::Image;
 enum GpuResource {
@@ -387,7 +389,7 @@ impl Frame {
                     | vk::AccessFlags::UNIFORM_READ,
             );
 
-            let mut dispatched = false;
+            let mut dependencies = dependencies::Dependencies::new(batch.resources().len());
             for operation in batch.commands() {
                 let index = match operation {
                     crate::native::runtime::compute::Command::Dispatch(index) => *index,
@@ -443,22 +445,29 @@ impl Frame {
                 if batch.skip_initialization(pass) {
                     continue;
                 }
-                // Only a following dispatch needs a compute-to-compute
-                // dependency. Keep it across copies, which synchronize just
-                // their own images. Other consumers have explicit barriers.
-                if dispatched {
+                let edge = dependencies.dispatch(pass, batch.resources());
+                if edge.wait {
+                    let mut source = vk::PipelineStageFlags::COMPUTE_SHADER;
+                    let mut target = source;
+                    let mut reads = vk::AccessFlags::SHADER_READ
+                        | vk::AccessFlags::SHADER_WRITE
+                        | vk::AccessFlags::UNIFORM_READ;
+                    if edge.after_indirect {
+                        source |= vk::PipelineStageFlags::DRAW_INDIRECT;
+                    }
+                    if pass.dispatch_args.is_some() {
+                        target |= vk::PipelineStageFlags::DRAW_INDIRECT;
+                        reads |= vk::AccessFlags::INDIRECT_COMMAND_READ;
+                    }
                     barrier(
                         device,
                         command,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        source,
+                        target,
                         vk::AccessFlags::SHADER_WRITE,
-                        vk::AccessFlags::SHADER_READ
-                            | vk::AccessFlags::SHADER_WRITE
-                            | vk::AccessFlags::UNIFORM_READ,
+                        reads,
                     );
                 }
-                dispatched = true;
                 let pipeline = &pipelines[pass.key()];
                 let set = device.allocate_descriptor_sets(
                     &vk::DescriptorSetAllocateInfo::default()
@@ -480,14 +489,6 @@ impl Frame {
                     &[],
                 );
                 if let Some((id, offset)) = pass.dispatch_args {
-                    barrier(
-                        device,
-                        command,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
-                        vk::PipelineStageFlags::DRAW_INDIRECT,
-                        vk::AccessFlags::SHADER_WRITE,
-                        vk::AccessFlags::INDIRECT_COMMAND_READ,
-                    );
                     device.cmd_dispatch_indirect(command, gpu[id.index()].buffer(), offset);
                 } else {
                     device.cmd_dispatch(command, pass.grid[0], pass.grid[1], pass.grid[2]);

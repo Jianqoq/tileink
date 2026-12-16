@@ -32,13 +32,13 @@ impl SceneOrigin {
     pub const fn center(self) -> DVec3 {
         self.0
     }
-    pub(super) fn constants(self, authored: Self, first: bool) -> Result<[u32; 12]> {
+    pub(super) fn constants(self, authored: Self, first: bool) -> Result<[u32; 16]> {
         let [mut hi, lo] = split(self.0)?;
         hi[3] = f32::from_bits(u32::from(first));
-        // Subtract once in f64 instead of adding each initial f32 position
-        // to a much larger residual. Only needed until a slot becomes valid.
-        let offset = (authored.0 - self.0).as_vec3().extend(0.);
-        Ok(bytemuck::cast([hi, lo, offset.to_array()]))
+        // An untouched slot can cancel the entire high part of a distant
+        // cell shift. Keep the residual until after the GPU adds that slot.
+        let [offset, tail] = split(authored.0 - self.0)?;
+        Ok(bytemuck::cast([hi, lo, offset, tail]))
     }
     /// Convert an absolute affine matrix for initial scene preparation.
     /// # Errors
