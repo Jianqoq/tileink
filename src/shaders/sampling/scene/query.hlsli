@@ -122,8 +122,8 @@ bool ti_shared(uint slot,uint3 ids,float3 b,uint prim){
 
 // Test both endpoints against one candidate. A disconnected triangle must
 // still block the ray even when both of its neighbours belong to the mesh.
-bool ti_self(uint2 id,float2 uv,uint2 from_id,float dist,float3 origin,
-             uint2 to_id,float remaining,float3 target){
+bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
+             uint2 to_id,float3 tail,float3 target){
     bool from=id.x==from_id.x, to=id.x==to_id.x;
     if(!from && !to)return false;
     if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
@@ -134,21 +134,21 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float dist,float3 origin,
     if(from)from=ti_shared(slot,ids,b,from_id.y);
     if(to)to=ti_shared(slot,ids,b,to_id.y);
     if(!from && !to)return false;
-    if(from && dist<=max(1e-6f,8e-7f*length(origin)))return true;
-    if(to && remaining<=max(1e-6f,8e-7f*length(target)))return true;
-
-    // The shared edge can be near zero even on a very large triangle.
-    // Bound its reconstruction error once, independent of ray length.
+    // A long Y edge does not introduce a large X or Z roundoff.
+    // Compare the actual segment displacement in each component, including
+    // for non-unit rays. Only the interpolated edge contributes uncertainty.
+    float3 start=max(1e-6f,8e-7f*abs(origin));
+    float3 end=max(1e-6f,8e-7f*abs(target));
+    if((from && all(abs(delta)<=start))||(to && all(abs(tail)<=end)))return true;
     float3 a,e,f;
     ti_triangle_edges(id.x,id.y,a,e,f);
-    // Ignore the opposite vertex. On a long folded face it may be
-    // kilometres from a short shared edge and hide genuine blockers.
-    float extent=0;
-    if(b.x>2e-6f && b.y>2e-6f)extent=length(e);
-    if(b.x>2e-6f && b.z>2e-6f)extent=length(f);
-    if(b.y>2e-6f && b.z>2e-6f)extent=length(e-f);
-    float tolerance=8e-7f*extent;
-    return (from && dist<=tolerance)||(to && remaining<=tolerance);
+    float3 edge=0;
+    if(b.x>2e-6f && b.y>2e-6f)edge=e;
+    if(b.x>2e-6f && b.z>2e-6f)edge=f;
+    if(b.y>2e-6f && b.z>2e-6f)edge=e-f;
+    float3 tolerance=8e-7f*abs(edge);
+    return (from && all(abs(delta)<=max(start,tolerance)))||
+           (to && all(abs(tail)<=max(end,tolerance)));
 }
 bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
     h=(TiHit)0;
@@ -160,7 +160,7 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
         uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
         float2 uv=q.CandidateTriangleBarycentrics();
-        if(ti_self(id,uv,source,q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
+        if(ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
         if(ti_coverage(id.x,id.y,uv,true)>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
@@ -207,8 +207,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
             float t=q.CandidateTriangleRayT();
             if(t<=lo||t>=hi)continue;
             float2 uv=q.CandidateTriangleBarycentrics();
-            float scale=length(v);
-            if(ti_self(id,uv,from_id,t*scale,a,to_id,(hi-t)*scale,a+hi*v))continue;
+            if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v))continue;
             tr*=1.0f-ti_coverage(id.x,id.y,uv,false);
             if(tr==0.0f)q.CommitNonOpaqueTriangleHit();
         }

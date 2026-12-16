@@ -54,7 +54,7 @@ pub struct GpuSparse {
     size: [u32; 2],
     settings: Settings,
     callbacks: String,
-    direct_pool: bool,
+    geometry_segments: u8,
     generate: [Option<ShaderPipeline>; 2],
     temporal: Option<ShaderPipeline>,
     spatial: Option<ShaderPipeline>,
@@ -78,7 +78,7 @@ impl GpuSparse {
             s,
             callbacks,
             super::super::scene::Layout::default(),
-            false,
+            0,
         )
     }
     /// Inline hardware query transport. Callbacks receive a fresh uniform
@@ -91,14 +91,14 @@ impl GpuSparse {
         s: Settings,
         callbacks: &str,
     ) -> Result<Self> {
-        Self::scene(d, size, s, callbacks, false)
+        Self::scene(d, size, s, callbacks, 0)
     }
     pub(in super::super) fn scene(
         d: &SamplingDevice,
         size: [u32; 2],
         s: Settings,
         callbacks: &str,
-        direct_pool: bool,
+        geometry_segments: u8,
     ) -> Result<Self> {
         if !d.supports_ray_queries() {
             return Err(invalid("inline ray queries unavailable"));
@@ -112,7 +112,7 @@ impl GpuSparse {
                 meshes: 2,
                 masks: 0,
             },
-            direct_pool,
+            geometry_segments,
         )
     }
     fn build(
@@ -121,14 +121,14 @@ impl GpuSparse {
         s: Settings,
         callbacks: &str,
         descriptors: super::super::scene::Layout,
-        direct_pool: bool,
+        geometry_segments: u8,
     ) -> Result<Self> {
         s.validate().map_err(|e| invalid(&e.to_string()))?;
         let [w, h] = size;
         let limit = d.context.capabilities().max_texture_dimension;
-        // Geometry-only one-edge paths have scalar visibility, a unit
-        // Jacobian and a fixed topology. Custom callbacks retain four planes.
-        let planes = if direct_pool { 3 } else { 4 };
+        // Built-in paths have scalar visibility, unit Jacobian and one
+        // terminal anchor. Zero segments denotes a general callback.
+        let planes = if geometry_segments > 0 { 3 } else { 4 };
         if size.contains(&0)
             || w > limit
             || h > limit / planes
@@ -148,7 +148,7 @@ impl GpuSparse {
             size,
             settings: s,
             callbacks: callbacks.to_owned(),
-            direct_pool,
+            geometry_segments,
             generate: Default::default(),
             temporal: None,
             spatial: None,
@@ -172,7 +172,7 @@ impl GpuSparse {
                 &self.callbacks,
                 s.compact_replay,
                 descriptors,
-                self.direct_pool,
+                self.geometry_segments,
             )
         };
         let temporal = (s.history_limit > 0)
@@ -190,7 +190,8 @@ impl GpuSparse {
     pub fn reset(&mut self) {
         self.last = None;
     }
-    /// Four stacked planes. The second holds estimated RGB and age.
+    /// Three stacked planes for built-in paths, four for custom callbacks.
+    /// The second holds estimated RGB and age.
     #[must_use]
     pub fn texture(&self) -> Option<&NativeTexture> {
         self.last.as_ref().map(|_| &self.pools[self.selected])
@@ -205,7 +206,7 @@ impl GpuSparse {
             .map_or(0, |m| u64::from(m.size().0) * u64::from(m.size().1) * 4);
         u64::from(w)
             * u64::from(h)
-            * (if self.direct_pool { 48 } else { 64 } * self.pools.len() as u64
+            * (if self.geometry_segments > 0 { 48 } else { 64 } * self.pools.len() as u64
                 + 16 * u64::from(self.duplicates.is_some()))
             + masks
     }
@@ -336,7 +337,7 @@ impl GpuSparse {
                 &self.callbacks,
                 s.compact_replay,
                 self.descriptors,
-                self.direct_pool,
+                self.geometry_segments,
             )?);
         }
         b.record(
@@ -344,6 +345,11 @@ impl GpuSparse {
                 .ok_or_else(|| invalid("missing sparse pipeline"))?,
             &args,
         )?;
+        if self.last.is_none()
+            && let (Some(view), Some(kernel)) = (scene, &self.temporal)
+        {
+            b.prewarm(kernel, view.partition_count() != 0);
+        }
         let old = self
             .last
             .as_ref()
@@ -428,7 +434,14 @@ impl GpuSparse {
             .map(|i| {
                 let r = data[i];
                 let rgb = data[n + i];
-                let hi = (data[signature + i][1] as u32) >> 1;
+                let tag = data[signature + i][1] as u32;
+                // Multi-edge geometry packs 8 bits of length above 16 key
+                // bits. The general and one-edge formats include a NEE bit.
+                let hi = if self.geometry_segments > 1 {
+                    tag & 0xffff
+                } else {
+                    tag >> 1
+                };
                 Estimate {
                     key: (r[0] as u32).checked_sub(1).map(|lo| lo | (hi << 16)),
                     confidence: r[1],

@@ -16,6 +16,11 @@ impl ResourceId {
         self.index
     }
 }
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[path = "compute/pipelines.rs"]
+mod pipelines;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) use pipelines::Prepared;
 #[path = "compute/filter_tiles.rs"]
 mod filter_tiles;
 #[path = "compute/persistent.rs"]
@@ -117,6 +122,8 @@ pub struct ComputeBatch {
     resources: Vec<Resource>,
     imports: rustc_hash::FxHashMap<u64, ResourceId>,
     passes: Vec<Pass>,
+    // Compile-only descriptors never enter the command stream or own resources.
+    pub(super) preloads: Vec<Pass>,
     commands: Vec<Command>,
     outputs: Vec<ResourceId>,
     filter_tile_cache: rustc_hash::FxHashMap<Vec<u32>, filter_tiles::CachedFilterTiles>,
@@ -147,6 +154,7 @@ impl ComputeBatch {
             resources: Vec::new(),
             imports: rustc_hash::FxHashMap::default(),
             passes: Vec::new(),
+            preloads: Vec::new(),
             commands: Vec::new(),
             outputs: Vec::new(),
             filter_tile_cache: HashMap::default(),
@@ -452,6 +460,7 @@ let partition_key=ordered.iter().any(|(binding,id)|binding.kind==BindingKind::Ac
     pub fn resources(&self) -> &[Resource] {
         &self.resources
     }
+
     pub fn passes(&self) -> &[Pass] {
         &self.passes
     }

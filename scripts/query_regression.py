@@ -26,6 +26,9 @@ def flight_startup(log, expected):
         raise ValueError("flight: incomplete startup or frame trace")
     # Flight never requests a layout change. A rebuild may change capacity,
     # but even a single transient switch invalidates the comparison.
+    expected_layout = {"tlas": "Standard", "ptlas": "Partitioned"}[CASES["flight"].split()[1]]
+    if frames[0][4] != expected_layout:
+        raise ValueError(f"flight: expected {expected_layout}, got {frames[0][4]}")
     for index, _, _, _, mode in frames:
         if mode != frames[0][4]:
             raise ValueError(f"flight: layout changed at frame {index}")
@@ -33,7 +36,11 @@ def flight_startup(log, expected):
     samples = [(float(p) + float(q), int(i), u, layout) for i, p, q, u, layout in frames[:24]]
     worst, frame, update, layout = max(samples)
     warm, index, method, mode = max(samples[:WARMUP])
-    return dict(startup_ms=worst, startup_frame=frame, startup_update=update, startup_layout=layout,
+    elapsed = [int(t) for t in re.findall(r"elapsed_us=(\d+)", log)]
+    if elapsed and (len(elapsed) != len(frames) or any(b < a for a, b in zip(elapsed, elapsed[1:]))):
+        raise ValueError("flight: inconsistent startup clock")
+    return dict(first_gap_ms=(elapsed[1] - elapsed[0]) / 1000 if elapsed else None,
+                first_frame_ms=elapsed[0] / 1000 if elapsed else None, startup_ms=worst, startup_frame=frame, startup_update=update, startup_layout=layout,
                 startup_rebuilds=sum(u == "Rebuild" for _, _, u, _ in samples),
                 warmup_ms=warm, warmup_frame=index, warmup_update=method, warmup_layout=mode)
 
@@ -73,7 +80,7 @@ def parse(name, log, expected):
     return result
 
 
-def check(rows, baseline, slowdown, growth, max_frame_ms=None):
+def check(rows, baseline, slowdown, growth, max_frame_ms=None, max_first_gap_ms=None):
     failures = []
     for api in BACKENDS:
         for name in CASES:
@@ -82,6 +89,10 @@ def check(rows, baseline, slowdown, growth, max_frame_ms=None):
                 failures.append(f"{key}: missing result")
                 continue
             row = rows[key]
+            if name == "flight" and max_first_gap_ms is not None:
+                gap = row.get("first_gap_ms")
+                if gap is None or gap > max_first_gap_ms:
+                    failures.append(f"{key}: first completion gap {gap} ms, expected <= {max_first_gap_ms}")
             if max_frame_ms is not None and row.get("warmup_ms", 0) > max_frame_ms:
                 failures.append(f"{key}: warmup frame {row['warmup_frame']} "
                                 f"({row['warmup_update']} {row['warmup_layout']}) took {row['warmup_ms']:.3f} ms")
@@ -165,7 +176,11 @@ def main():
     parser.add_argument("--slowdown", type=float, default=0.15)
     parser.add_argument("--growth-mib", type=float, default=8.0)
     parser.add_argument("--max-frame-ms", type=float, help="GPU limit for timed samples and flight warmup")
+    parser.add_argument("--max-first-gap-ms", type=float,
+                        help="wall time limit between flight frames 0 and 1, including CPU preparation")
     args = parser.parse_args()
+    if args.max_first_gap_ms is not None and (not math.isfinite(args.max_first_gap_ms) or args.max_first_gap_ms <= 0):
+        parser.error("--max-first-gap-ms must be finite and positive")
     if args.max_frame_ms is not None and (not math.isfinite(args.max_frame_ms) or args.max_frame_ms <= 0):
         parser.error("--max-frame-ms must be finite and positive")
     if not 9 <= args.cycles <= 10000 or not all(
@@ -181,9 +196,10 @@ def main():
             parser.error("baseline is incomplete")
     args.folder.mkdir(parents=True, exist_ok=False)
     rows, failures = collect(args.folder, args.cycles)
-    failures += check(rows, baseline, args.slowdown, args.growth_mib, args.max_frame_ms)
+    failures += check(rows, baseline, args.slowdown, args.growth_mib, args.max_frame_ms, args.max_first_gap_ms)
     report = dict(cycles=args.cycles, cases=CASES, rows=rows, failures=failures,
-                  slowdown=args.slowdown, growth_mib=args.growth_mib, max_frame_ms=args.max_frame_ms)
+                  slowdown=args.slowdown, growth_mib=args.growth_mib, max_frame_ms=args.max_frame_ms,
+                  max_first_gap_ms=args.max_first_gap_ms)
     (args.folder / "summary.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     if failures:
         raise SystemExit("\n".join(failures))

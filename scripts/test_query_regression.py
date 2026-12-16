@@ -14,16 +14,35 @@ def log(count=4, frames=True):
 
 
 class Regression(unittest.TestCase):
+    def test_flight_requires_the_requested_layout_from_the_first_frame(self):
+        for mode in ("Partitioned", "Auto"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "expected Standard"):
+                parse("flight", log().replace("Standard", mode), 4)
+
     def test_flight_rejects_a_layout_change_even_after_startup(self):
         data = log(30).replace("frame=29 pose=0.1 query=0.9 update=Refit layout=Standard",
                                "frame=29 pose=0.1 query=0.9 update=Rebuild layout=Partitioned")
         with self.assertRaisesRegex(ValueError, "layout changed at frame 29"):
             flight_startup(data, 30)
 
+    def test_startup_gap_includes_host_work_after_first_submission(self):
+        trace = "".join(
+            f"frame={i} pose=0.1 query=0.9 update=Refit layout=Standard elapsed_us={n}\n"
+            for i, n in enumerate([5, 420005, 425005, 430005, 435005, 440005, 445005, 450005, 455005, 460005]))
+        row = flight_startup(trace, 4)
+        self.assertEqual(row["first_gap_ms"], 420)
+        rows = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
+        for api in BACKENDS:
+            rows[f"{api}/flight"].update(row)
+        self.assertEqual(len(check(rows, None, 0.15, 8, max_first_gap_ms=100)), 2)
+        self.assertFalse(check(rows, None, 0.15, 8, max_first_gap_ms=420))
+        with self.assertRaisesRegex(ValueError, "startup clock"):
+            flight_startup(trace.replace("420005", "1"), 4)
+
     def test_startup_gate_includes_untimed_frames(self):
         startup = "".join(
             f"frame={i} pose=0.25 query={34.75 if i == 1 else 1} "
-            f"update={'Rebuild' if i in (0, 5) else 'Refit'} layout=Partitioned\n"
+            f"update={'Rebuild' if i in (0, 5) else 'Refit'} layout=Standard\n"
             for i in range(10))
         rows = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
         row = parse("flight", startup + log(frames=False), 4)
@@ -31,7 +50,7 @@ class Regression(unittest.TestCase):
         self.assertEqual(row["p99"], 7)
         rows["dx12/flight"] = row
         self.assertEqual(check(rows, None, 0.15, 8, 10),
-                         ["dx12/flight: warmup frame 1 (Refit Partitioned) took 35.000 ms"])
+                         ["dx12/flight: warmup frame 1 (Refit Standard) took 35.000 ms"])
 
     def test_isolated_spike_is_visible_even_if_p99_is_stable(self):
         trace = [1] * 200

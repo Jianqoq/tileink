@@ -30,8 +30,8 @@ TiConfig c=settings;
             if(edits==1u){
                 work=y.record.x>0.0f;
                 if(work){
-#if TI_DIRECT_POOL
-                    TiPath checked_path=ti_reconnect(c,previous,q,ti_key(y),y.endpoint);
+#if TI_GEOMETRY_POOL
+                    TiPath checked_path=ti_walk(c,previous,q,ti_key(y),uint(y.sig.z),0u,float4(0,0,0,0),true,y.endpoint);
 #else
                     TiPath checked_path=ti_evaluate(c,previous,q,ti_key(y),0u,float4(0,0,0,0));
 #endif

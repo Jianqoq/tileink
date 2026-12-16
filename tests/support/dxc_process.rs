@@ -12,15 +12,14 @@ fn main() {
     } else {
         "compile"
     };
-    writeln!(
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(root.join("calls"))
-            .unwrap(),
-        "{operation}"
-    )
-    .unwrap();
+    // Concurrent DXC jobs share this log. Append each record in a single write.
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("calls"))
+        .unwrap()
+        .write_all(format!("{operation}\n").as_bytes())
+        .unwrap();
     let mode = fs::read_to_string(root.join("mode")).unwrap();
     match operation {
         "version" => println!("controlled DXC process fixture"),

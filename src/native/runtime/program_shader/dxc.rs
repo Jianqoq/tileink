@@ -57,9 +57,33 @@ pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> 
     Ok(flags)
 }
 
-pub(crate) fn compile(source: &NativeSource, target: &str) -> Result<Compiled> {
-    let text = source.text(false)?;
-    let entry = source.entry.as_ref();
+// Never send Rc-backed application or device state to a compiler worker.
+struct Job<'a> {
+    text: &'a str,
+    entry: &'a str,
+    flags: Vec<String>,
+    interface: abi::Interface,
+}
+
+/// Validate the compiler once per non-empty set of misses. Repeating discovery
+/// (including DLL hashing) and compiling serially can leave the GPU idle long
+/// enough to downclock between the first deformation and visibility submissions.
+/// Rediscover on the next batch so toolchain replacement still changes cache keys.
+pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<Vec<Compiled>> {
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let jobs = sources
+        .iter()
+        .map(|source| -> Result<_> {
+            Ok(Job {
+                text: source.text(false)?,
+                entry: &source.entry,
+                flags: flags(source, target)?,
+                interface: interface(source),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let user_cache = env::var_os("LOCALAPPDATA")
         .or_else(|| env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
@@ -72,14 +96,6 @@ pub(crate) fn compile(source: &NativeSource, target: &str) -> Result<Compiled> {
     );
     let explicit = env::var_os("TILEINK_NATIVE_DXC_PATH").map(PathBuf::from);
     let compiler = compiler::Dxc::discover(&toolchain::resolve(explicit, &roots)?)?;
-    let flags = flags(source, target)?;
-    let recipe = serde_json::to_vec(
-        &serde_json::json!({"compiler":compiler.identity,"flags":flags,"target":target,"entry":entry}),
-    )?;
-    let interface = interface(source);
-    let key = cache::CacheKey::new(&[&recipe, text.as_bytes(), &interface.cache_bytes()]);
-    let key_text = key.hex();
-    let work = Work::new(&key_text);
     let root = env::var_os("TILEINK_NATIVE_SHADER_CACHE_DIR").map_or_else(
         || {
             user_cache
@@ -88,19 +104,43 @@ pub(crate) fn compile(source: &NativeSource, target: &str) -> Result<Compiled> {
         },
         PathBuf::from,
     );
+    let cache = cache::ShaderCache::new(root);
+    super::jobs::run(&jobs, true, |job| {
+        compile_one(job, target, &compiler, &cache)
+    })
+}
+
+fn compile_one(
+    job: &Job<'_>,
+    target: &str,
+    compiler: &compiler::Dxc,
+    cache: &cache::ShaderCache,
+) -> Result<Compiled> {
+    let Job {
+        text,
+        entry,
+        flags,
+        interface,
+    } = job;
+    let recipe = serde_json::to_vec(
+        &serde_json::json!({"compiler":compiler.identity,"flags":flags,"target":target,"entry":entry}),
+    )?;
+    let key = cache::CacheKey::new(&[&recipe, text.as_bytes(), &interface.cache_bytes()]);
+    let key_text = key.hex();
+    let work = Work::new(&key_text);
     let validate = |bytes: &[u8]| -> std::io::Result<()> {
         compiler::validate_container(target, bytes)?;
         if target == "spirv" {
-            spirv::validate_user(bytes, entry, &interface)
+            spirv::validate_user(bytes, entry, interface)
         } else {
             dxil_reflection::validate_user(
                 &compiler.reflect_dxil(bytes, &work.0)?,
                 entry,
-                &interface,
+                interface,
             )
         }
     };
-    let artifact = cache::ShaderCache::new(root).get_or_compile(
+    let artifact = cache.get_or_compile(
         &key,
         |bytes| {
             // A verified portable artifact has the exact source/toolchain/ABI
@@ -109,7 +149,7 @@ pub(crate) fn compile(source: &NativeSource, target: &str) -> Result<Compiled> {
             Ok(true)
         },
         || {
-            let bytes = compiler.compile(text, &flags, &work.0, target)?;
+            let bytes = compiler.compile(text, flags, &work.0, target)?;
             validate(&bytes)?;
             Ok(bytes)
         },

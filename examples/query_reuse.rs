@@ -1,5 +1,6 @@
 //! Compare two consumers issuing primary rays separately vs sharing the same
-//! visibility pass. Optional detail budgeting changes trial counts only.
+//! visibility pass. Indirect / path / enhanced also exercise multi-edge
+//! history with a moving camera. Readback occurs only after timing.
 #[cfg(tileink_native_runtime)]
 #[path = "../tests/support/graphics.rs"]
 mod graphics;
@@ -22,12 +23,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "shared".to_owned());
-    if !matches!(
-        mode.as_str(),
-        "separate" | "shared" | "detail" | "stream" | "fresh" | "adaptive" | "quad"
-    ) {
-        return Err("expected separate, shared, detail, stream, fresh, adaptive or quad".into());
-    }
+    let (strategy, segments) = match mode.as_str() {
+        "separate" | "shared" | "detail" | "stream" | "fresh" | "adaptive" | "quad" => (Strategy::Direct, 1),
+        "indirect" => (Strategy::Indirect, 2),
+        "path" => (Strategy::Path, 3),
+        "enhanced" | "compact" => (Strategy::Enhanced, 4),
+        _ => return Err("expected separate, shared, detail, stream, fresh, adaptive, quad, indirect, path, enhanced or compact".into()),
+    };
     let w = std::env::args()
         .nth(2)
         .map_or(Ok(1920), |s| s.parse::<u32>())?;
@@ -66,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cache = QueryCache::new(&d);
     let mut live = QueryCache::new(&d);
     let flags = |id| QueryFlags {
-        endpoints: id == 1,
+        endpoints: id == 1 || segments > 1,
         mask: 1,
     };
     let view = source.queries(&mut cache, flags)?;
@@ -92,14 +94,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         MaterialOutput::Core,
         None,
     )?;
-    let mut settings = Settings::new(Strategy::Direct);
+    let mut settings = Settings::new(strategy);
+    settings.compact_replay = mode == "compact";
     if mode == "fresh" {
         settings.history_limit = 0;
     }
     let (mut standalone, mut sampler) = if mode == "separate" {
         (Some(pass), GpuSceneSampler::new(&d, size, settings, 1)?)
     } else {
-        (None, GpuSceneSampler::with_visibility(pass, settings, 1)?)
+        (
+            None,
+            GpuSceneSampler::with_visibility(pass, settings, segments)?,
+        )
     };
     if mode == "quad" {
         sampler.adaptive_budget_at(Some((1, 0.4)), FeedbackRate::Quad)?;
@@ -175,14 +181,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let out = sampler.read()?;
-    println!("aged={}", out.iter().filter(|v| v.age > 0).count());
+    let aged = out.iter().filter(|v| v.age > 0).count();
+    let active = out.iter().filter(|v| v.key.is_some()).count();
+    println!("aged={aged} active={active}");
+    if segments > 1 && (active == 0 || aged == 0) {
+        return Err("no surviving multi-edge paths or no history reuse".into());
+    }
     let mut hash = 0_u64;
     let mut worst = 0_f32;
     for e in &out {
-        let error = (e.rgb[0] - 1.).abs();
-        if !error.is_finite() || e.confidence <= 0. {
-            return Err("unobstructed path did not give unit visibility".into());
+        if e.rgb.into_iter().any(|x| !x.is_finite() || x < 0.)
+            || !e.confidence.is_finite()
+            || e.confidence <= 0.
+        {
+            return Err("invalid visibility or sample count".into());
         }
+        // Multi-edge visibility is stochastic. Check the scalar invariant,
+        // and include the entire replay identity and weight in comparisons.
+        let error = if segments == 1 {
+            (e.rgb[0] - 1.).abs()
+        } else {
+            for v in [
+                e.key.map_or(0, |k| u64::from(k) + 1),
+                u64::from(e.origin),
+                u64::from(e.weight.to_bits()),
+            ] {
+                hash = hash.wrapping_mul(16_777_619) ^ v;
+            }
+            (e.rgb[0] - e.rgb[1]).abs().max((e.rgb[0] - e.rgb[2]).abs())
+        };
         worst = worst.max(error);
         for v in e.rgb.into_iter().chain([e.confidence, e.age as f32]) {
             hash = hash.wrapping_mul(16_777_619) ^ u64::from(v.to_bits());
@@ -195,7 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.len()
     );
     if worst > 1e-4 {
-        return Err("unit visibility error exceeds 1e-4".into());
+        return Err("visibility error exceeds 1e-4".into());
     }
     Ok(())
 }

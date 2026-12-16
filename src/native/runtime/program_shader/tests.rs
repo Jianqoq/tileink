@@ -88,3 +88,107 @@ fn source_cache_keys_distinguish_standard_config_from_raw_constant_blocks() {
         pipeline::source(&make(K::Uniform(112))).key
     );
 }
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn preload(entry: &str) -> super::super::compute::Pass {
+    // Missing HLSL ensures that a cached module can never be silently recompiled.
+    let source = Rc::new(NativeSource {
+        key: format!("program:{entry}"),
+        entry: entry.into(),
+        bindings: vec![],
+        workgroup: [8, 8, 1],
+        #[cfg(feature = "metal")]
+        config: false,
+        interface_bindings: Rc::from([]),
+        hlsl: None,
+        metal: None,
+    });
+    super::super::compute::Pass {
+        #[cfg(feature = "vulkan")]
+        partition_key: None,
+        initialization: None,
+        dispatch_args: None,
+        native_source: Some(source),
+        bindings: vec![],
+        shader: &layout::SOURCE,
+        grid: [0; 3],
+    }
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn missing_pipeline_plan_reuses_modules_across_layouts_and_preloads() -> Result<()> {
+    use super::super::compute::ComputeBatch;
+    use std::{cell::Cell, collections::BTreeMap, sync::Arc};
+
+    let mut batch = ComputeBatch::new();
+    batch.preloads.extend([preload("ray"), preload("ray")]);
+    #[cfg(feature = "vulkan")]
+    batch.preloads.push(super::super::compute::Pass {
+        partition_key: Some("ptlas/program:ray".into()),
+        ..preload("ray")
+    });
+    let cached = Arc::new(dxc::Compiled {
+        bytes: vec![1, 2, 3],
+        key: "module".into(),
+    });
+    let calls = Cell::new(0);
+    let installed = BTreeMap::<String, Arc<dxc::Compiled>>::new();
+    let pending = batch.prepare_pipelines(&installed, "spirv", |_| {
+        calls.set(calls.get() + 1);
+        Some(Arc::clone(&cached))
+    })?;
+    assert_eq!(calls.get(), 1);
+    assert_eq!(pending.len(), 1 + usize::from(cfg!(feature = "vulkan")));
+    let mut installed = BTreeMap::new();
+    for state in pending {
+        let artifact = state.artifact();
+        assert_eq!(artifact.bytes, cached.bytes);
+        assert_eq!(artifact.cache_key, cached.key);
+        installed.insert(
+            state.key.to_owned(),
+            state.code.ok_or("missing cached shader")?,
+        );
+    }
+    assert!(
+        batch
+            .prepare_pipelines(&installed, "spirv", |_| unreachable!())?
+            .is_empty()
+    );
+    assert!(batch.commands().is_empty());
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn failed_native_batch_retains_only_previously_published_pipelines() -> Result<()> {
+    use super::super::compute::{ComputeBatch, Prepared};
+    use std::collections::BTreeMap;
+    let mut batch = ComputeBatch::new();
+    batch.preloads.extend(["one", "two", "three"].map(preload));
+    let mut cache = BTreeMap::from([(String::from("existing"), 7)]);
+    let pending = batch.prepare_pipelines(&cache, "dxil", |_| {
+        Some(std::sync::Arc::new(dxc::Compiled {
+            key: "module".into(),
+            bytes: vec![0],
+        }))
+    })?;
+    assert_eq!(pending.len(), 3);
+    for parallel in [true, false] {
+        let error = Prepared::install(&pending, &mut cache, parallel, |job| {
+            match job.artifact().entry {
+                "one" => Ok(1),
+                name => Err(name.to_owned().into()),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "two");
+        assert_eq!(cache, BTreeMap::from([(String::from("existing"), 7)]));
+    }
+    Prepared::install(&pending, &mut cache, true, |job| {
+        Ok(job.artifact().entry.len())
+    })?;
+    assert_eq!(cache["program:three"], 5);
+    assert_eq!(cache.len(), 4);
+    Ok(())
+}

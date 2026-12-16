@@ -10,6 +10,8 @@ use std::rc::Rc;
 pub(super) struct Stream {
     rows: NativeTexture,
     origin: Option<super::SceneOrigin>,
+    // Initial invalid rows have no split world translation yet.
+    authored_origin: Option<super::SceneOrigin>,
     pub(super) world_positions: Option<Rc<Buffer>>,
     dirty: Option<NativeTexture>,
     header: Vec<u32>,
@@ -115,7 +117,10 @@ impl QueryCache {
             ));
         }
         let rebase = old != origin;
-        let extra = origin.map(|o| o.constants(old.is_none())).transpose()?;
+        let authored_origin = v.motion.as_ref().and_then(|m| m.authored_origin).or(origin);
+        let extra = origin
+            .map(|o| o.constants(authored_origin.unwrap_or(o), old.is_none()))
+            .transpose()?;
         let planes = if origin.is_some() { 4 } else { 3 };
         if !rows.context.adapter.same_device(&v.map.adapter)
             || rows.format != F::Rgba32Float
@@ -206,6 +211,7 @@ impl QueryCache {
         v.allocation.2 = policy;
         v.motion = Some(Stream {
             world_positions,
+            authored_origin,
             rows: rows.clone(),
             origin,
             dirty: dirty.cloned(),
@@ -248,36 +254,11 @@ impl Stream {
                 },
             )
             .div_ceil(64);
-        let mut kinds = vec![
-            R::Buffer,
-            R::Texture(F::Rgba32Float),
-            R::Buffer,
-            R::Buffer,
-            R::Buffer,
-            R::Buffer,
-        ];
-        let mut slots = vec![
-            (0, "config", B::ReadBuffer),
-            (1, "rows", B::Texture),
-            (2, "table", B::ReadWriteBuffer),
-            (3, "packet", B::ReadBuffer),
-            (4, "assignment", B::ReadBuffer),
-            (5, "output_records", B::ReadWriteBuffer),
-        ];
         let mut args = vec![meta, input, objects, packet, assignment, output];
-        let mut source = String::new();
-        if v.endpoints != 0 {
-            source.push_str("#define HISTORY_GATE 1\n");
-        }
-
         if let Some(t) = &self.dirty {
-            source.push_str("#define DIRTY 1\n");
             args.push(b.import_texture(t)?);
-            kinds.push(R::Texture(F::Rgba32Float));
-            slots.push((7, "dirty", B::Texture));
         }
         if let Some(buffer) = &self.world_positions {
-            source.push_str("#define WORLD_STREAM 1\n");
             // The first world frame always visits all slots, including
             // invalid producers. Sparse lists are legal only thereafter.
             let resource = if self.header[7] != 0 {
@@ -286,23 +267,85 @@ impl Stream {
                 b.batch.import_buffer(buffer, &[])
             };
             args.push(Res(resource.map_err(NativeError::Recording)?));
-            kinds.push(R::Buffer);
-            slots.push((8, "world_positions", B::ReadWriteBuffer));
         }
-        source.push_str(&super::prepare::with_writer(include_str!(
-            "../../../../shaders/sampling/scene/animate.hlsl"
-        )));
-        let pipe = super::super::gpu::program(
-            ShaderSources {
-                hlsl: Some(source),
-                metal: None,
-            },
-            "animate",
-            [groups.min(65535) * 8, groups.div_ceil(65535) * 8],
-            &kinds,
-            slots,
-        )
-        .map_err(|e| invalid(&e.to_string()))?;
+        let pipe = pipeline(
+            groups,
+            v.endpoints != 0,
+            self.dirty.is_some(),
+            self.world_positions.is_some(),
+        )?;
         b.record(&pipe, &args)
     }
+}
+
+/// Descriptor variants a caller can request during scene loading.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransformStream {
+    Local,
+    LocalDirty,
+    World,
+    WorldDirty,
+}
+impl TransformStream {
+    pub(super) fn prewarm(self, b: &mut NativeShaderBatch, gate: bool) -> Result<()> {
+        let world = matches!(self, Self::World | Self::WorldDirty);
+        let dirty = matches!(self, Self::LocalDirty | Self::WorldDirty);
+        // Rebuilds, pose changes and world rebases all require the full variant.
+        if dirty {
+            b.prewarm(&pipeline(1, gate, false, world)?, false);
+        }
+        b.prewarm(&pipeline(1, gate, dirty, world)?, false);
+        Ok(())
+    }
+}
+
+fn pipeline(groups: u32, gate: bool, dirty: bool, world: bool) -> Result<crate::ShaderPipeline> {
+    let mut kinds = vec![
+        R::Buffer,
+        R::Texture(F::Rgba32Float),
+        R::Buffer,
+        R::Buffer,
+        R::Buffer,
+        R::Buffer,
+    ];
+    let mut slots = vec![
+        (0, "config", B::ReadBuffer),
+        (1, "rows", B::Texture),
+        (2, "table", B::ReadWriteBuffer),
+        (3, "packet", B::ReadBuffer),
+        (4, "assignment", B::ReadBuffer),
+        (5, "output_records", B::ReadWriteBuffer),
+    ];
+
+    let mut source = String::new();
+    if gate {
+        source.push_str("#define HISTORY_GATE 1\n");
+    }
+
+    if dirty {
+        source.push_str("#define DIRTY 1\n");
+
+        kinds.push(R::Texture(F::Rgba32Float));
+        slots.push((7, "dirty", B::Texture));
+    }
+    if world {
+        source.push_str("#define WORLD_STREAM 1\n");
+
+        kinds.push(R::Buffer);
+        slots.push((8, "world_positions", B::ReadWriteBuffer));
+    }
+    source.push_str(&super::prepare::with_writer(include_str!(
+        "../../../../shaders/sampling/scene/animate.hlsl"
+    )));
+    super::super::gpu::program(
+        ShaderSources {
+            hlsl: Some(source),
+            metal: None,
+        },
+        "animate",
+        [groups.min(65535) * 8, groups.div_ceil(65535) * 8],
+        &kinds,
+        slots,
+    )
+    .map_err(|e| invalid(&e.to_string()))
 }

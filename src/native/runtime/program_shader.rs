@@ -4,6 +4,8 @@ mod brush_invocation;
 mod brushes;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(crate) mod dxc;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) mod jobs;
 mod layout;
 pub(crate) mod pipeline;
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! per prototype (a square), moving instances, width, optional cumulative stage.
 //! Select tlas or ptlas in argument 6 to isolate a layout per process.
 //! For sparse and queue cases argument 7 sets the stride between active rays.
-//! Argument 8 can alternate sides (opposed) or vary all three axes (scatter).
+//! Argument 8 selects opposed, scatter or masked (scatter with an alpha test).
 //! Use resident for GPU-authored transforms, full for all consumer stages
 //! plus resident transforms or compact for packed attributes and core material.
 //! `TILEINK_QUERY_CAPTURE` exports raw RGBA32F planes.
@@ -115,11 +115,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // texture and query output out of the measured primary workload.
     let sparse = matches!(phase.as_str(), "sparse" | "queue");
     let stride = if sparse { arg(7, 16)? } else { 1 };
-    let (opposed, scatter) = match std::env::args().nth(8).as_deref() {
+    let pattern = std::env::args().nth(8);
+    let masked = pattern.as_deref() == Some("masked");
+    let (opposed, scatter) = match pattern.as_deref() {
         None => (false, false),
         Some("opposed") if sparse => (true, false),
-        Some("scatter") if sparse => (true, true),
-        _ => return Err("expected opposed or scatter in sparse or queue mode".into()),
+        Some("scatter" | "masked") if sparse => (true, true),
+        _ => return Err("expected opposed, scatter or masked in sparse or queue mode".into()),
     };
     if stride == 0 {
         return Err("ray stride cannot be zero".into());
@@ -260,7 +262,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let scene = pbr::Scene {
                 instances: &work,
-                materials: &[pbr::Material::default()],
+                materials: &[pbr::Material {
+                    cutoff: masked.then_some(0.5),
+                    ..Default::default()
+                }],
                 atlas: &atlas,
                 msaa: Msaa::Off,
                 max_error_pixels: 0.,

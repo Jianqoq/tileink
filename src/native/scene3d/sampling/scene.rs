@@ -21,6 +21,7 @@ impl Layout {
     }
 }
 mod animate;
+pub use animate::TransformStream;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod group;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]

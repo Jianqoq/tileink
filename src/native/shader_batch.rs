@@ -20,6 +20,9 @@ pub struct NativeShaderBatch {
     pub(crate) batch: ComputeBatch,
 }
 impl NativeShaderBatch {
+    pub(crate) fn prewarm(&mut self, pipeline: &ShaderPipeline, partitioned: bool) {
+        super::runtime::program_shader::pipeline::prewarm(&mut self.batch, pipeline, partitioned);
+    }
     #[must_use]
     pub fn new(context: &NativeContext) -> Self {
         Self {

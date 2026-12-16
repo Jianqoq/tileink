@@ -41,7 +41,7 @@ impl Operation {
         callbacks: &str,
         compact_jobs: bool,
         descriptors: super::super::scene::Layout,
-        direct_pool: bool,
+        geometry_segments: u8,
     ) -> Result<ShaderPipeline, NativeError> {
         let mut inputs = vec!["receivers"];
         let (stage, extra, allocated) = match self {
@@ -69,10 +69,9 @@ impl Operation {
                 (3, paired, false)
             }
         };
-        let compact_jobs = compact_jobs && !direct_pool;
+        let compact_jobs = compact_jobs && geometry_segments != 1;
         let common = format!(
-            "#define TI_DIRECT_POOL {}\n#define TI_COMPACT {}\n#define TI_SPARSE 1\n#define TI_STAGE {stage}\n#define TI_EXTRA {}\n#define TI_ALLOCATED {}\n",
-            u8::from(direct_pool),
+            "#define TI_GEOMETRY_POOL {geometry_segments}\n#define TI_COMPACT {}\n#define TI_SPARSE 1\n#define TI_STAGE {stage}\n#define TI_EXTRA {}\n#define TI_ALLOCATED {}\n",
             u8::from(compact_jobs),
             u8::from(extra),
             u8::from(allocated)

@@ -202,3 +202,32 @@ fn bright_receivers_keep_finite_mass() -> Result<(), Box<dyn std::error::Error>>
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn reflected_pair_pattern_wraps_across_the_zero_column() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let settings = Settings {
+        history_limit: 0,
+        ..Settings::new(Strategy::Enhanced)
+    };
+    // For seed 31 the second round reflects x about column 6 on a 62-wide
+    // tile. Pairs must stay reciprocal when the reflected coordinate is negative.
+    let mut f = frame(129, 21);
+    f.number = 5763;
+    let mut cpu = Restir::new(settings)?;
+    let reference = cpu.run(&f)?;
+    let mut gpu = GpuRestir::new(&device, settings)?;
+    for _ in 0..2 {
+        gpu.run(&f)?.wait()?;
+        for (i, (a, b)) in gpu.read()?.iter().zip(reference).enumerate() {
+            assert_eq!(
+                (a.origin, a.confidence),
+                (b.origin, b.confidence),
+                "pixel {i}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

@@ -66,7 +66,7 @@ TiConfig c=settings;
         float mass=(1.0f/float(count))*target*norm;
         float total=sum+mass;
         if(mass>0.0f&&(sum==0.0f||ti_coin(c,p,8u,s)*total<mass)){
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
             out_pool.endpoint=v.endpoint;
 #endif
             out_pool.hit=v.hit;

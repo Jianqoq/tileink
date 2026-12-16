@@ -41,12 +41,26 @@ impl NativeSource {
             .ok_or_else(|| "shader has no HLSL source".into())
     }
 }
+#[path = "../src/native/runtime/program_shader/jobs.rs"]
+mod jobs;
 #[allow(
     dead_code,
     reason = "Shared compiler helpers expose different entry points in standalone tests and backend builds."
 )]
 #[path = "../src/native/runtime/program_shader/dxc.rs"]
 mod runtime_dxc;
+
+fn compile(source: &NativeSource, target: &str) -> Result<runtime_dxc::Compiled> {
+    runtime_dxc::compile_batch(&[source], target)?
+        .pop()
+        .ok_or_else(|| "missing single artifact".into())
+}
+
+#[test]
+fn empty_batch_needs_no_toolchain() -> Result<()> {
+    assert!(runtime_dxc::compile_batch(&[], "dxil")?.is_empty());
+    Ok(())
+}
 
 #[test]
 fn compute_flags_keep_precise_math_without_ray_extensions() -> Result<()> {
@@ -72,7 +86,7 @@ fn missing_hlsl_source_is_reported_before_toolchain_discovery() {
         workgroup: [256, 1, 1],
         hlsl: None,
     };
-    match runtime_dxc::compile(&source, "dxil") {
+    match compile(&source, "dxil") {
         Err(error) => assert_eq!(error.to_string(), "shader has no HLSL source"),
         Ok(_) => panic!("missing source compiled"),
     }
@@ -162,7 +176,7 @@ fn spirv_storage_rows_require_tightly_packed_uint_vectors() -> Result<()> {
                 [numthreads(8,8,1)] void write_row(uint i : SV_GroupIndex) {{ rows[i]=({ty})i; }}"
             )),
         };
-        let result = runtime_dxc::compile(&source, "spirv");
+        let result = compile(&source, "spirv");
         if allowed {
             result?;
         } else {

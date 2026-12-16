@@ -141,12 +141,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     vis.set_packed_surfaces(true)?;
     let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
     sampler.adaptive_budget(Some((1, 6.)))?;
+    sampler.prewarm_transforms(TransformStream::Local);
     let mut times = vec![];
     let trace = std::env::var_os("TILEINK_QUERY_TRACE").is_some();
     let mut costs = Vec::new();
     let mut memory = timing::Memory::default();
     let mut wall = 0.;
     let last_frame = timing::last()? as u32;
+    let start_clock = std::time::Instant::now();
     for frame in 0..=last_frame {
         let start = std::time::Instant::now();
         let swing = if frame % 2 == 0 { 1. } else { -1. };
@@ -215,6 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ms - pose_ms,
                 v.stats().update,
                 v.tlas_mode(),
+                start_clock.elapsed().as_micros(),
                 // Match completion to external clock or power telemetry.
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?
@@ -232,9 +235,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    for (frame, pose, query, update, layout, completed) in costs {
+    for (frame, pose, query, update, layout, elapsed, completed) in costs {
         println!(
-            "frame={frame} pose={pose:.6} query={query:.6} update={update:?} layout={layout:?} completed_ms={completed}"
+            "frame={frame} pose={pose:.6} query={query:.6} update={update:?} layout={layout:?} completed_ms={completed} elapsed_us={elapsed}"
         );
     }
     let [p50, p95, p99] = timing::percentiles(&mut times);

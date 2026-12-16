@@ -1,7 +1,7 @@
 // Change of variables and pairwise GRIS. A candidate is evaluated at
 // both receivers even if its partner has zero weight.
 struct TiShift {
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
     uint2 endpoint;
 #endif
 #if TI_SPARSE
@@ -17,7 +17,7 @@ struct TiShift {
 };
 TiShift ti_change(TiPool x,float4 u,float4 z,float4 sig,float4 rev){
     TiShift v;
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
     v.endpoint=x.endpoint;
 #endif
     v.record=x.record;
@@ -62,7 +62,7 @@ TiPool ti_pair(TiConfig c,TiShift x,TiShift y,float u){
     float sum=left.w+right.w;
     float m=min(a+b,16777216.0f);
     TiPool result;
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
     result.endpoint=0;
 #endif
     result.record=float4(0,m,0,0);
@@ -74,7 +74,7 @@ TiPool ti_pair(TiConfig c,TiShift x,TiShift y,float u){
     if(sum>0.0f){
         bool take=right.w>0.0f&&(left.w==0.0f||u*sum<right.w);
 #if TI_SPARSE
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
         result.endpoint=take?y.endpoint:x.endpoint;
 #endif
         result.hit=take?y.shifted:x.hit;
@@ -100,8 +100,11 @@ int2 ti_neighbor(TiConfig c,uint2 p,uint i
     int2 sign_xy=int2((seed&1u)?-1:1,(seed&2u)?-1:1);
     bool transpose_xy=(seed&4u)!=0u;
     int n=64-2*int(round_id);
-    int2 uv=int2(transpose_xy?p.yx:p)*sign_xy+int2((seed>>4u)&4095u,(seed>>16u)&4095u);
-    uv=(uv%n+n)%n;
+    // Reduce before reflection so neither operand of % can be negative.
+    // A broken reciprocal pair can otherwise leave one output unwritten
+    // or give two threads ownership of the same pixel.
+    int2 cell=int2((transpose_xy?p.yx:p)%uint(n));
+    int2 uv=(n+cell*sign_xy+int2((seed>>4u)&4095u,(seed>>16u)&4095u))%n;
     uv.y+=int(round_id)*64;
     int2 delta=(int2(TI_LOAD(pattern,uv).xy*255.0f+0.5f)-128)*sign_xy;
     return int2(p)+(transpose_xy?delta.yx:delta);

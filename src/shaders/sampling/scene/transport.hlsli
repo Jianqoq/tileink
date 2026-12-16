@@ -69,37 +69,38 @@ float ti_segment(float3 origin,uint2 source,uint2 endpoint,float3 u){
     return coverage>0.0f?coverage*ti_transmittance(origin,target-origin,0.0f,1.0f,source,endpoint,255u):0.0f;
 }
 
-#if TI_DIRECT_POOL
-TiPath ti_reconnect(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint2 endpoint){
-    float3 origin=TI_LOAD(image,p+uint2(0,3u*c.region.y)).xyz;
-    uint2 source=uint2(TI_LOAD(image,p+uint2(0,c.region.y)).xy);
-    float t=ti_segment(origin,source,endpoint,ti_variates(c,key,1u));
-    TiPath v=ti_path(float3(1,1,1),t,1u,true,1u);
-    v.sig.w=1;
-    v.endpoint=endpoint;
-    return v;
-}
-#endif
-
-TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
-#if TI_DIRECT_POOL
-    return ti_reconnect(c,image,p,key,ti_select_anchor(c,key,1u));
-#else
-    uint edges=TI_SEGMENTS;
-    // Enhanced samples both short and long paths, replaying the original length.
-    if(c.options.y==3u)edges=1u+ti_pcg(key)%TI_SEGMENTS;
-    TiPath v=ti_path(float3(1,1,1),0.0f,edges,true,edges);
-    // Only the terminal anchor is independent of the receiver. Earlier
-    // vertices always replay in primary sample space, with unit Jacobian.
-    v.sig.w=float(edges);
-    for(uint depth=prefix;depth+1u<edges;depth++){
-        TiReplay r=ti_trace(c,image,p,key,depth,ti_variates(c,key,depth),state);
-        if(!r.alive)return v;
-        state=r.state;
-    }
+// A face ID can be reused, a visibility result cannot. Reconstruct both
+// ends in the current geometry and trace only the missing final segment.
+TiPath ti_finish(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint edges,float4 state,uint2 endpoint){
     float3 origin=edges==1u?TI_LOAD(image,p+uint2(0,3u*c.region.y)).xyz:ti_replay_position(state);
     uint2 source=uint2(edges==1u?TI_LOAD(image,p+uint2(0,c.region.y)).xy:state.xy);
-    v.hit.xyz=ti_segment(origin,source,ti_select_anchor(c,key,edges),ti_variates(c,key,edges));
-    return v;
+    float t=ti_segment(origin,source,endpoint,ti_variates(c,key,edges));
+    TiPath v=ti_path(float3(1,1,1),t,edges,true,edges);
+    v.sig.w=float(edges);
+#if TI_GEOMETRY_POOL
+    v.endpoint=endpoint;
 #endif
+    return v;
+}
+
+// Generate a new path or revalidate a reservoir after an occluder edit.
+// Failed prefixes need neither endpoint selection nor a visibility ray.
+TiPath ti_walk(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint edges,uint prefix,float4 state,bool reuse,uint2 endpoint){
+    for(uint depth=prefix;depth+1u<edges;depth++){
+        TiReplay r=ti_trace(c,image,p,key,depth,ti_variates(c,key,depth),state);
+        if(!r.alive){
+            TiPath miss=ti_path(float3(1,1,1),0.0f,edges,true,edges);
+            miss.sig.w=float(edges);
+            return miss;
+        }
+        state=r.state;
+    }
+    if(!reuse)endpoint=ti_select_anchor(c,key,edges);
+    return ti_finish(c,image,p,key,edges,state,endpoint);
+}
+
+TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
+    uint edges=TI_SEGMENTS;
+    if(c.options.y==3u)edges=1u+ti_pcg(key)%TI_SEGMENTS;
+    return ti_walk(c,image,p,key,edges,prefix,state,false,uint2(0,0));
 }

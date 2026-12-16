@@ -350,9 +350,11 @@ fn resident_history_checks_endpoint_changes_on_gpu() -> Result<()> {
     let scene = layers(&ctx, &chain, &tex, &[0.5, -2., 3.])?;
     let mut cache = QueryCache::new(&d);
     let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
+    sampler.prewarm_transforms(TransformStream::LocalDirty);
     sampler
         .run(scene.queries(&mut cache, flag)?, frame(0))?
         .wait()?;
+    assert!(sampler.read()?.iter().all(|s| s.age == 0));
     for (i, (end, prop, keep)) in [
         (-2., 3., true),
         (-2., 4., true),
@@ -443,19 +445,26 @@ fn folded_shared_edge_is_a_blocker_in_both_directions() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    // A small barycentric weight on the tall vertex is still 10 cm above
-    // the shared edge. A true intersection must survive self-hit rejection.
-    let verts = [[0., -1., 0.], [0., 1., 0.], [1., 0., 0.], [0., 0., 1e6]].map(|position| Vertex {
-        position,
-        ..vertices()[0]
-    });
-    let mesh = Mesh::new(&ctx, &verts, &[0, 1, 2, 0, 1, 3])?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let src = layers(&ctx, &chain, &tex, &[0.])?;
-    let mut cache = QueryCache::new(&d);
-    let scene = src.queries(&mut cache, |_| flag(1))?;
-    let callbacks = "
+    for half_edge in [1., 131_072.] {
+        // A small barycentric weight on the tall vertex is still 10 cm above
+        // the shared edge. A true intersection must survive self-hit rejection.
+        let verts = [
+            [0., -half_edge, 0.],
+            [0., half_edge, 0.],
+            [1., 0., 0.],
+            [0., 0., 1e6],
+        ]
+        .map(|position| Vertex {
+            position,
+            ..vertices()[0]
+        });
+        let mesh = Mesh::new(&ctx, &verts, &[0, 1, 2, 0, 1, 3])?;
+        let chain = LodChain::new(&mesh);
+        let tex = ctx.create_texture(1, 1)?;
+        let src = layers(&ctx, &chain, &tex, &[0.])?;
+        let mut cache = QueryCache::new(&d);
+        let scene = src.queries(&mut cache, |_| flag(1))?;
+        let callbacks = "
 TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
     return ti_discrete(entry);
 }
@@ -470,23 +479,24 @@ TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4
     TiPath v=ti_path(float3(x,y,1),1.0f,1u,true,1u);
     return ti_edge(v,c,0u,float4(1,1,1,1),float4(1,1,0.6f,0.6f),false,1.0f);
 }";
-    let mut gpu = GpuSparse::new_scene(&d, [1, 1], Settings::new(Strategy::Direct), callbacks)?;
-    let receivers = d.upload(
-        [1, 4],
-        &[[0., 0., 1., 1.], [1., 1., 0., 0.], [0.; 4], [1.; 4]],
-    )?;
-    gpu.run_scene(Inputs {
-        number: 0,
-        generation: 0,
-        receivers: &receivers,
-        proposals: scene,
-        draws: 1,
-        candidates: 1,
-        allocation: None,
-    })?
-    .wait()?;
-    let value = gpu.read()?[0].rgb;
-    assert_eq!(value, [0., 0., 1.]);
+        let mut gpu = GpuSparse::new_scene(&d, [1, 1], Settings::new(Strategy::Direct), callbacks)?;
+        let receivers = d.upload(
+            [1, 4],
+            &[[0., 0., 1., 1.], [1., 1., 0., 0.], [0.; 4], [1.; 4]],
+        )?;
+        gpu.run_scene(Inputs {
+            number: 0,
+            generation: 0,
+            receivers: &receivers,
+            proposals: scene,
+            draws: 1,
+            candidates: 1,
+            allocation: None,
+        })?
+        .wait()?;
+        let value = gpu.read()?[0].rgb;
+        assert_eq!(value, [0., 0., 1.], "half edge {half_edge}");
+    }
     Ok(())
 }
 

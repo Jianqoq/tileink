@@ -33,53 +33,45 @@ pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
         BindingKind::Read | BindingKind::Write => vk::DescriptorType::STORAGE_BUFFER,
     }
 }
-pub fn ensure(
+pub fn prepare(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
     pipelines: &mut BTreeMap<String, Pipeline>,
-    pass: &crate::native::runtime::compute::Pass,
+    batch: &super::super::compute::ComputeBatch,
 ) -> Result<()> {
-    let partitioned = pass.partition_key.is_some();
-    let pipeline_key = pass.key();
-    let entry = pass.entry();
-    if pipelines.contains_key(pipeline_key) {
-        return Ok(());
-    }
-    let artifact = if pass.native_source.is_some() {
-        pass.artifact()
-    } else {
-        crate::NATIVE_SHADER_ARTIFACTS
+    let pending = batch.prepare_pipelines(pipelines, "spirv", |pass| {
+        let source = pass.native_source.as_ref()?;
+        if !source
+            .bindings
             .iter()
-            .find(|a| a.format == "spirv" && a.entry == entry && !a.bindings.is_empty())
-            .ok_or("missing native SPIR-V compute artifact")?
-            .to_owned()
-    };
+            .any(|b| b.kind == BindingKind::Acceleration)
+        {
+            return None;
+        }
+        let other = if pass.partition_key.is_some() {
+            pipelines.get(&source.key)
+        } else {
+            pipelines.get(&format!("ptlas/{}", source.key))
+        }?;
+        other.ray_code.clone()
+    })?;
+    // Each worker owns its layouts, shader module and pipeline cache.
+    super::super::compute::Prepared::install(&pending, pipelines, true, |job| {
+        create(device, properties, job)
+    })
+}
+
+fn create(
+    device: &ash::Device,
+    properties: &vk::PhysicalDeviceProperties,
+    prepared: &super::super::compute::Prepared<'_>,
+) -> Result<Pipeline> {
+    let partitioned = prepared.partitioned;
+    let artifact = prepared.artifact();
     let ray = artifact
         .bindings
         .iter()
         .any(|b| b.kind == BindingKind::Acceleration);
-    let compiled = if let Some(source) = &pass.native_source {
-        let other = if !ray {
-            None
-        } else if partitioned {
-            pipelines.get(&source.key)
-        } else {
-            pipelines.get(&format!("ptlas/{}", source.key))
-        };
-        Some(
-            match other.and_then(|pipeline| pipeline.ray_code.as_ref()) {
-                Some(code) => Arc::clone(code),
-                None => Arc::new(dxc::compile(source, "spirv")?),
-            },
-        )
-    } else {
-        None
-    };
-    let (bytes, key) = compiled
-        .as_ref()
-        .map_or((artifact.bytes, artifact.cache_key), |s| {
-            (s.bytes.as_slice(), s.key.as_str())
-        });
     super::limits::descriptors(artifact.bindings, &properties.limits)?;
     super::limits::workgroup(
         artifact.workgroup,
@@ -93,7 +85,7 @@ pub fn ensure(
             bindings: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
-            ray_code: if ray { compiled.clone() } else { None },
+            ray_code: if ray { prepared.code.clone() } else { None },
         };
         let bindings: Vec<_> = artifact
             .bindings
@@ -118,8 +110,9 @@ pub fn ensure(
             &vk::PipelineLayoutCreateInfo::default().set_layouts(&[result.bindings]),
             None,
         )?;
-        let name = CString::new(entry)?;
-        let words: Vec<_> = bytes
+        let name = CString::new(artifact.entry)?;
+        let words: Vec<_> = artifact
+            .bytes
             .as_chunks::<4>()
             .0
             .iter()
@@ -134,7 +127,7 @@ pub fn ensure(
         let cached = cache::create(
             device,
             properties,
-            key,
+            artifact.cache_key,
             if partitioned {
                 b"native-compute-ptlas-table-v1"
             } else {
@@ -152,8 +145,7 @@ pub fn ensure(
         );
         device.destroy_shader_module(shader, None);
         result.pipeline = cached?.0;
-        pipelines.insert(pipeline_key.to_owned(), result);
-        Ok(())
+        Ok(result)
     }
 }
 impl Drop for Pipeline {

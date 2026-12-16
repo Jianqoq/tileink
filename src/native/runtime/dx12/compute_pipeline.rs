@@ -26,49 +26,25 @@ pub fn identity(adapter: &IDXGIAdapter1, luid: &str) -> Result<Vec<u8>> {
         )?)
     }
 }
-pub fn ensure(
+pub fn prepare(
     device: &ID3D12Device,
     identity: &[u8],
     messages: &Validation,
     pipelines: &mut BTreeMap<String, Pipeline>,
-    pass: &crate::native::runtime::compute::Pass,
+    batch: &super::super::compute::ComputeBatch,
 ) -> Result<()> {
-    let entry = pass.entry();
-    if pipelines.contains_key(pass.key()) {
-        return Ok(());
-    }
-    let shader = if pass.native_source.is_some() {
-        pass.artifact()
-    } else {
-        crate::NATIVE_SHADER_ARTIFACTS
-            .iter()
-            .find(|a| a.format == "dxil" && a.entry == entry && !a.bindings.is_empty())
-            .ok_or("native DX12 compute shader unavailable")?
-            .to_owned()
-    };
-    let compiled = pass
-        .native_source
-        .as_ref()
-        .map(|source| crate::native::runtime::program_shader::dxc::compile(source, "dxil"))
-        .transpose()?;
-    let (bytes, key) = compiled
-        .as_ref()
-        .map_or((shader.bytes, shader.cache_key), |s| {
-            (s.bytes.as_slice(), s.key.as_str())
-        });
-    pipelines.insert(
-        pass.key().to_owned(),
-        create(device, identity, messages, &shader, bytes, key)?,
-    );
-    Ok(())
+    let pending = batch.prepare_pipelines(pipelines, "dxil", |_| None)?;
+    // The debug layer attributes cache rejection by message range. Do not
+    // interleave those ranges. Normal creation only shares the D3D12 device.
+    super::super::compute::Prepared::install(&pending, pipelines, messages.queue.is_none(), |job| {
+        create(device, identity, messages, &job.artifact())
+    })
 }
 fn create(
     device: &ID3D12Device,
     identity: &[u8],
     messages: &Validation,
     shader: &ShaderArtifact<'_>,
-    shader_bytes: &[u8],
-    shader_key: &str,
 ) -> Result<Pipeline> {
     // SAFETY: Validated reflection bounds descriptor ranges and root slots; shader and descriptor arrays remain live until synchronous pipeline creation returns.
     unsafe {
@@ -162,8 +138,8 @@ fn create(
             let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: ManuallyDrop::new(Some(signature.clone())),
                 CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: shader_bytes.as_ptr().cast(),
-                    BytecodeLength: shader_bytes.len(),
+                    pShaderBytecode: shader.bytes.as_ptr().cast(),
+                    BytecodeLength: shader.bytes.len(),
                 },
                 CachedPSO: D3D12_CACHED_PIPELINE_STATE {
                     pCachedBlob: if data.is_empty() {
@@ -184,7 +160,7 @@ fn create(
         } else {
             b"native-compute-buffer-table-v1"
         };
-        let state = cached(identity, messages, shader_key, layout, build)?;
+        let state = cached(identity, messages, shader.cache_key, layout, build)?;
         Ok(Pipeline {
             signature,
             state,

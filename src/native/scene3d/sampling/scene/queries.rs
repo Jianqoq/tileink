@@ -75,8 +75,9 @@ impl GpuQueries {
         b.record(self.kernel.get(scene, self.size, false)?, &args)?;
         b.submit()
     }
-    /// Use a GPU pilot to choose direct traversal or a compact queue
-    /// classified by the upper ray parameter.
+    /// Opaque and scalar-cutoff geometry run a single direct dispatch. For scenes with
+    /// textured alpha tests the GPU estimates occupancy and direction
+    /// diversity before deciding whether to compact by upper ray parameter.
     /// Zero directions and invalid intervals represent terminated paths.
     /// Output layout and inactive sentinels match the direct query. In
     /// compact mode both classes scatter back to the source pixel.
@@ -95,6 +96,12 @@ impl GpuQueries {
             || rays.format != ShaderTextureFormat::Rgba32Float
         {
             return Err(invalid("invalid wavefront input"));
+        }
+        // Opaque hits and constant alpha tests avoid atlas fetches.
+        // For this specialization avoid the extra full-screen write, queue
+        // and indirect dispatches. No per-frame ray data leaves the GPU.
+        if scene.opacity.images.is_empty() {
+            return self.run(scene, rays, mask);
         }
         if self.wave.is_none() {
             self.wave = Some(super::wave::Queue::new(self.size)?);

@@ -23,7 +23,7 @@
         TiPool observation=ti_pool(sampled,uint2(q),size.y);
         // The rotating representative selects the reprojected block.
         // Observe the whole block, not a different signal every frame.
-        float value=ti_luma(observation.color.xyz);
+        float value;
         if(shift!=0){
             uint2 base=(uint2(q)>>1u)<<1u;
             uint2 high=min(base+1u,size-1u);
@@ -32,7 +32,7 @@
                        +TI_LOAD(sampled,uint2(base.x,high.y)+center).xyz
                        +TI_LOAD(sampled,uint2(high.x,base.y)+center).xyz;
             value=ti_luma(mean*0.25f);
-        }
+        }else value=ti_luma(observation.color.xyz);
         // One observation per frame, so use temporal EW variance. A
         // within-frame variance estimate is unavailable and must not be
         // replaced by the previous temporal variance.

@@ -105,6 +105,9 @@ impl Frame {
             #[cfg(feature = "dx12")]
             _ => return Err("DX12 synchronization requires a DX12 context".into()),
         };
+        // Finish all CPU compilation before acquiring transient resources or
+        // starting a command buffer. A failed shader leaves no recording to retire.
+        super::compute_pipeline::prepare(device, properties, pipelines, batch)?;
         let mut this = Self {
             timer: batch.timer.get().cloned(),
             _reconstruction: batch
@@ -383,10 +386,7 @@ impl Frame {
                     | vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::UNIFORM_READ,
             );
-            // Prepare every pipeline before recording dispatches or external upscaling.
-            for pass in batch.passes() {
-                super::compute_pipeline::ensure(device, properties, pipelines, pass)?;
-            }
+
             let mut dispatched = false;
             for operation in batch.commands() {
                 let index = match operation {

@@ -23,6 +23,7 @@ pub struct CameraFrame<'a> {
 /// There is no lighting or material weighting in this estimator.
 pub struct GpuSceneSampler {
     visibility: GpuVisibility,
+    prewarm: Option<super::TransformStream>,
     detail: Option<super::detail::Budget>,
     sparse: GpuSparse,
     feedback: Option<super::feedback::Budget>,
@@ -56,13 +57,20 @@ impl GpuSceneSampler {
             "#define TI_SEGMENTS {segments}u\n{}",
             include_str!("../../../../shaders/sampling/scene/transport.hlsli")
         );
-        let sparse = GpuSparse::scene(d, size, s, &callbacks, segments == 1)?;
+        let sparse = GpuSparse::scene(d, size, s, &callbacks, segments)?;
         Ok(Self {
             visibility,
+            prewarm: None,
             detail: None,
             feedback: None,
             sparse,
         })
+    }
+    /// Compile the selected animation pipeline with the next successful
+    /// submission, before its GPU work starts. This does not animate the
+    /// scene or change the selected acceleration structure.
+    pub const fn prewarm_transforms(&mut self, stream: super::TransformStream) {
+        self.prewarm = Some(stream);
     }
     /// The returned submission covers primary queries and all reuse passes
     /// on the same queue. Only diagnostic readback requires synchronization.
@@ -91,6 +99,9 @@ impl GpuSceneSampler {
             .and_then(|g| g.output())
             .map(|_| self.visibility.hits().clone());
         let (mut frame, receivers, rotate) = self.visibility.record(scene, camera)?;
+        if let Some(stream) = self.prewarm {
+            stream.prewarm(&mut frame.batch, scene.endpoints != 0)?;
+        }
         let allocation = if let Some(g) = &self.feedback {
             if f.allocation.is_some() {
                 return Err(invalid("cannot combine allocation sources"));
@@ -123,6 +134,7 @@ impl GpuSceneSampler {
         if let Some(g) = &mut self.feedback {
             g.publish(scene, f);
         }
+        self.prewarm = None;
         self.visibility.publish(scene, camera, rotate);
         Ok(job)
     }
@@ -186,8 +198,8 @@ impl GpuSceneSampler {
     pub fn receivers(&self) -> Option<&NativeTexture> {
         self.texture().map(|_| self.visibility.hits())
     }
-    /// The second plane holds visibility and age. Single-segment geometry uses
-    /// three planes, longer paths use four.
+    /// Three stacked planes for all lengths. The second holds visibility
+    /// and age. The third stores the replay signature and terminal face.
     #[must_use]
     pub fn texture(&self) -> Option<&NativeTexture> {
         self.sparse.texture()

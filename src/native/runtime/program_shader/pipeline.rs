@@ -12,6 +12,40 @@ mod builtin_tests;
 mod source;
 pub(super) use source::source;
 
+/// Request native state only. No fictitious bindings, dispatch, GPU writes
+/// or history advances are needed to prime the next frame's pipelines.
+pub(in crate::native) fn prewarm(
+    batch: &mut ComputeBatch,
+    pipeline: &ShaderPipeline,
+    partitioned: bool,
+) {
+    #[cfg(not(feature = "vulkan"))]
+    let _ = partitioned;
+    for pass in pipeline.passes.iter() {
+        let (shader, native_source) = match &pass.kernel.code {
+            ShaderKernelCode::Source { .. } => (&layout::SOURCE, Some(source(&pass.kernel))),
+            ShaderKernelCode::Compiled(artifact) => (*artifact, None),
+        };
+        batch.preloads.push(crate::native::runtime::compute::Pass {
+            #[cfg(feature = "vulkan")]
+            partition_key: partitioned.then(|| {
+                format!(
+                    "ptlas/{}",
+                    native_source
+                        .as_ref()
+                        .map_or(shader.entry, |s| s.key.as_str())
+                )
+            }),
+            initialization: None,
+            dispatch_args: None,
+            shader,
+            native_source,
+            bindings: Vec::new(),
+            grid: [0; 3],
+        });
+    }
+}
+
 pub(crate) fn record(
     batch: &mut ComputeBatch,
     pipeline: &ShaderPipeline,

@@ -1,4 +1,4 @@
-use super::{NativeSource, runtime_dxc};
+use super::{NativeSource, compile, runtime_dxc};
 use std::{fs, path::Path, process::Command, rc::Rc};
 use tileink::{ShaderBinding, ShaderBindingKind};
 
@@ -90,12 +90,9 @@ fn compiles(root: &Path) -> usize {
 }
 fn cached_error(root: &Path, mode: &str, expected: &str) {
     let source = source(SOURCE);
-    let first = runtime_dxc::compile(&source, "dxil").unwrap();
+    let first = compile(&source, "dxil").unwrap();
     fs::write(root.join("mode"), mode).unwrap();
-    let error = runtime_dxc::compile(&source, "dxil")
-        .err()
-        .unwrap()
-        .to_string();
+    let error = compile(&source, "dxil").err().unwrap().to_string();
     assert!(error.contains(expected), "{error}");
     assert_eq!(
         compiles(root),
@@ -103,7 +100,7 @@ fn cached_error(root: &Path, mode: &str, expected: &str) {
         "cached validation failure must not invoke compilation"
     );
     fs::write(root.join("mode"), "valid").unwrap();
-    let reused = runtime_dxc::compile(&source, "dxil").unwrap();
+    let reused = compile(&source, "dxil").unwrap();
     assert_eq!(first.key, reused.key);
     assert_eq!(first.bytes, reused.bytes);
     assert_eq!(compiles(root), 1);
@@ -143,13 +140,13 @@ fn compiler_library_changes_invalidate_runtime_cache_identity() {
         "compiler_library_changes_invalidate_runtime_cache_identity",
         |root| {
             let source = source(SOURCE);
-            let initial = runtime_dxc::compile(&source, "dxil").unwrap();
+            let initial = compile(&source, "dxil").unwrap();
             fs::write(root.join(compiler_library()), b"updated compiler library").unwrap();
-            let updated = runtime_dxc::compile(&source, "dxil").unwrap();
+            let updated = compile(&source, "dxil").unwrap();
             assert_ne!(initial.key, updated.key);
             assert_eq!(compiles(root), 2);
             fs::remove_file(root.join(compiler_library())).unwrap();
-            assert!(runtime_dxc::compile(&source, "dxil").is_err());
+            assert!(compile(&source, "dxil").is_err());
             assert_eq!(compiles(root), 2, "missing libraries must fail discovery");
         },
     );
@@ -163,20 +160,17 @@ fn validator_library_changes_and_presence_invalidate_runtime_cache_identity() {
             let source = source(SOURCE);
             let library = root.join(validator_library());
             fs::write(&library, b"validator identity fixture").unwrap();
-            let initial = runtime_dxc::compile(&source, "dxil").unwrap();
+            let initial = compile(&source, "dxil").unwrap();
             fs::write(&library, b"updated validator library").unwrap();
-            let updated = runtime_dxc::compile(&source, "dxil").unwrap();
+            let updated = compile(&source, "dxil").unwrap();
             assert_ne!(initial.key, updated.key);
             fs::remove_file(&library).unwrap();
-            let absent = runtime_dxc::compile(&source, "dxil").unwrap();
+            let absent = compile(&source, "dxil").unwrap();
             assert_ne!(initial.key, absent.key);
             assert_ne!(updated.key, absent.key);
             assert_eq!(compiles(root), 3);
             fs::write(&library, b"validator identity fixture").unwrap();
-            assert_eq!(
-                initial.key,
-                runtime_dxc::compile(&source, "dxil").unwrap().key
-            );
+            assert_eq!(initial.key, compile(&source, "dxil").unwrap().key);
             assert_eq!(
                 compiles(root),
                 3,
@@ -193,7 +187,7 @@ fn runtime_cache_reuses_source_identity_recovers_truncation_and_never_caches_fai
             let initial = source(SOURCE);
             fs::write(root.join("mode"), "compile-failure").unwrap();
             assert!(
-                runtime_dxc::compile(&initial, "dxil")
+                compile(&initial, "dxil")
                     .err()
                     .unwrap()
                     .to_string()
@@ -207,8 +201,8 @@ fn runtime_cache_reuses_source_identity_recovers_truncation_and_never_caches_fai
                     .is_some_and(|ext| ext == "shader")
             }));
             fs::write(root.join("mode"), "valid").unwrap();
-            let first = runtime_dxc::compile(&initial, "dxil").unwrap();
-            let cached = runtime_dxc::compile(&initial, "dxil").unwrap();
+            let first = compile(&initial, "dxil").unwrap();
+            let cached = compile(&initial, "dxil").unwrap();
             assert_eq!(first.key, cached.key);
             assert_eq!(first.bytes, cached.bytes);
             assert_eq!(compiles(root), 2);
@@ -217,12 +211,33 @@ fn runtime_cache_reuses_source_identity_recovers_truncation_and_never_caches_fai
                 b"truncated",
             )
             .unwrap();
-            runtime_dxc::compile(&initial, "dxil").unwrap();
+            compile(&initial, "dxil").unwrap();
             assert_eq!(compiles(root), 3);
-            let changed =
-                runtime_dxc::compile(&source(&format!("{SOURCE}\n// changed")), "dxil").unwrap();
+            let changed = compile(&source(&format!("{SOURCE}\n// changed")), "dxil").unwrap();
             assert_ne!(first.key, changed.key);
             assert_eq!(compiles(root), 4);
+        },
+    );
+}
+
+#[test]
+fn one_compiler_identity_per_batch_and_stable_artifact_order() {
+    in_worker(
+        "one_compiler_identity_per_batch_and_stable_artifact_order",
+        |root| {
+            let first = source(SOURCE);
+            let second = source(&format!("{SOURCE}\n// different shader"));
+            let inputs = [&first, &second];
+            let batch = runtime_dxc::compile_batch(&inputs, "dxil").unwrap();
+            let calls = fs::read_to_string(root.join("calls")).unwrap();
+            assert_eq!(calls.lines().filter(|&s| s == "version").count(), 1);
+            assert_eq!(calls.lines().filter(|&s| s == "reflect").count(), 2);
+            assert_eq!(compiles(root), 2);
+            assert_ne!(batch[0].key, batch[1].key);
+            for (shader, result) in inputs.into_iter().zip(batch) {
+                assert_eq!(compile(shader, "dxil").unwrap().key, result.key);
+            }
+            assert_eq!(compiles(root), 2);
         },
     );
 }

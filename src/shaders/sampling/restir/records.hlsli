@@ -43,7 +43,7 @@ bool ti_connect(TiConfig c,float4 e,float4 pdf,bool diffuse,float area,bool last
     return e.x>=size_limit*pdf.x*e.z&&(last||diffuse||e.x>=size_limit*pdf.y*e.y);
 }
 struct TiPool {
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
     uint2 endpoint;
 #endif
 #if TI_SPARSE
@@ -55,12 +55,18 @@ struct TiPool {
 };
 TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
     TiPool x;
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL
     // The first two planes are the public record and estimated RGB.
     // An exact face address replaces the repeated scalar and unit factors.
     float4 meta=TI_LOAD(img,p+uint2(0,2u*height));
     x.hit=float4(meta.xxx,1);
+#if TI_GEOMETRY_POOL > 1
+    uint tag=uint(meta.y);
+    float edges=float(tag>>16u);
+    x.sig=float4(edges,1u+2u*(tag&65535u),edges,edges);
+#else
     x.sig=float4(1,meta.y,1,1);
+#endif
     x.endpoint=uint2(meta.zw);
 #elif TI_SPARSE
     x.hit=TI_LOAD(img,p+uint2(0,2u*height));
@@ -70,8 +76,19 @@ TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
     x.color=TI_LOAD(img,p+uint2(0,height));
     return x;
 }
-#if TI_DIRECT_POOL
-#define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),float4(x.hit[0],x.sig.y,x.endpoint))
+#if TI_GEOMETRY_POOL
+float4 ti_metadata(TiPool x){
+#if TI_GEOMETRY_POOL > 1
+    // All geometry paths terminate at an anchor (implicit NEE bit).
+    // 8 length bits and 16 high key bits fit exactly in FP32, including
+    // variable Enhanced lengths. The low 16 remain in the public record.
+    float tag=float((uint(x.sig.z)<<16u)|(uint(x.sig.y)>>1u));
+#else
+    float tag=x.sig.y;
+#endif
+    return float4(x.hit[0],tag,x.endpoint);
+}
+#define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),ti_metadata(x))
 #elif TI_SPARSE
 #define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),x.hit); TI_STORE((p)+uint2(0,3u*c.region.y),x.sig)
 #else

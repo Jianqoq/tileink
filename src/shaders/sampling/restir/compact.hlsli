@@ -3,7 +3,7 @@
 {
     TiPool source=TI_FROM;
     uint key=source.record.x>0.0f?ti_key(source):0u;
-#if !TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL != 1
     uint length=uint(source.sig.z);
     uint prefix=source.sig.w>0.0f?uint(source.sig.w)-1u:length;
     if(c.options.y==0u)prefix=0u;
@@ -13,9 +13,9 @@
     bool cached=accepted && same_receiver;
     accepted=accepted && !cached;
 #endif
-#if TI_DIRECT_POOL
+#if TI_GEOMETRY_POOL == 1
     TiPath v=ti_path(float3(0,0,0),0.0f,0u,false,0u);
-    if(accepted)v=ti_checked(c,ti_reconnect(c,TI_MAP,TI_TO,key,source.endpoint),key);
+    if(accepted)v=ti_checked(c,ti_finish(c,TI_MAP,TI_TO,key,1u,float4(0,0,0,0),source.endpoint),key);
 #else
     float4 state=float4(0,0,0,0);
     TiConfig local_cfg=c;
@@ -53,7 +53,11 @@
     }
 #endif
     TiPath v=ti_path(float3(0,0,0),0.0f,0u,false,0u);
+#if TI_GEOMETRY_POOL
+    if(accepted)v=ti_checked(local_cfg,ti_finish(local_cfg,TI_MAP,TI_TO,key,length,state,source.endpoint),key);
+#else
     if(accepted)v=ti_checked(local_cfg,ti_evaluate(local_cfg,TI_MAP,TI_TO,key,prefix,state),key);
+#endif
 #endif
 #if defined(TI_GEOMETRY_EVAL) && TI_STAGE==2
     if(cached){v.hit=source.hit;v.sig=source.sig;}

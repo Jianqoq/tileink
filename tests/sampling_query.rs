@@ -242,6 +242,70 @@ fn resident_visibility_tracks_camera_and_invalidates_moved_occluders() -> Result
 }
 
 #[test]
+fn geometry_history_matches_four_plane_callbacks_in_motion() -> Result<()> {
+    use tileink::scene3d::sampling::restir::{GpuSparse, Inputs};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let source = layers(&ctx, &chain, &tex, &[0.5, -2., 2.])?;
+    let mut cache = QueryCache::new(&d);
+    let scene = source.queries(&mut cache, |_| flag(1))?;
+    let size = [17, 9];
+    for (strategy, edges) in [
+        (Strategy::Indirect, 2),
+        (Strategy::Path, 3),
+        (Strategy::Enhanced, 4),
+    ] {
+        let s = Settings::new(strategy);
+        let mut camera = GpuSceneSampler::new(&d, size, s, edges)?;
+        // Public callbacks retain the general RGB, Jacobian and topology.
+        // They also select the anchor afresh on every shift.
+        let code = format!(
+            "#define TI_SEGMENTS {edges}u\n{}",
+            include_str!("../src/shaders/sampling/scene/transport.hlsli")
+        );
+        let mut reference = GpuSparse::new_scene(&d, size, s, &code)?;
+        for number in 0..4 {
+            let input = CameraFrame {
+                view_projection: Mat4::from_translation(Vec3::X * (number as f32 / 17.)),
+                ..frame(number)
+            };
+            camera.run(scene, input)?.wait()?;
+            reference
+                .run_scene(Inputs {
+                    number,
+                    generation: 0,
+                    receivers: camera.receivers().unwrap(),
+                    proposals: scene,
+                    draws: input.draws,
+                    candidates: input.candidates,
+                    allocation: None,
+                })?
+                .wait()?;
+            assert_eq!(camera.texture().unwrap().size(), (17, 3 * 9));
+            assert_eq!(reference.texture().unwrap().size(), (17, 4 * 9));
+            let result = camera.read()?;
+            assert!(result.iter().any(|x| x.key.is_some_and(|k| k > 65535)));
+            for (a, b) in result.iter().zip(reference.read()?) {
+                assert_eq!(
+                    (a.key, a.age, a.origin),
+                    (b.key, b.age, b.origin),
+                    "{strategy:?} frame {number}"
+                );
+                assert_eq!(
+                    (a.rgb, a.weight, a.confidence, a.duplication),
+                    (b.rgb, b.weight, b.confidence, b.duplication)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn hardware_replay_matches_compacted_jobs_with_partial_tiles() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

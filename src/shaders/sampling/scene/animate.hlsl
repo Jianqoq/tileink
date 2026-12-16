@@ -85,7 +85,7 @@ void update_slot(uint3 group,uint thread) {
     uint w,h;
     rows.GetDimensions(w,h);
 #ifdef WORLD_STREAM
-    const uint planes=4, pose_offset=48;
+    const uint planes=4, pose_offset=64;
 #else
     const uint planes=3, pose_offset=16;
 #endif
@@ -104,8 +104,9 @@ void update_slot(uint3 group,uint thread) {
         // On the first world submission the previous local rows were
         // authored relative to this cell. Seed even an invalid producer.
         if(!valid){
-            high=center;
-            low=residual+asfloat(uint3(oldA.w,oldB.w,oldD.w));
+            // Tag untouched slots and keep the exact original local translation.
+            high=asfloat(0x7fc00000u);
+            low=asfloat(uint3(oldA.w,oldB.w,oldD.w));
         }
         world_positions.Store3(address,asuint(high));
         world_positions.Store3(address+12,asuint(low));
@@ -113,7 +114,8 @@ void update_slot(uint3 group,uint thread) {
         // Never accumulate rounded shifts from earlier, distant cells.
         high=asfloat(world_positions.Load3(address));
         low=asfloat(world_positions.Load3(address+12));
-        precise float3 held=(high-center)+(low-residual);
+        precise float3 held=asuint(high.x)==0x7fc00000u
+            ? low+asfloat(config.Load3(48)) : (high-center)+(low-residual);
         a=asfloat(oldA);b=asfloat(oldB);d=asfloat(oldD);
         a.w=held.x;b.w=held.y;d.w=held.z;
         valid=valid_affine(a,b,d);

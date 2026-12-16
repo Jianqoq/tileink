@@ -96,6 +96,10 @@ impl History {
                 &[args[0], args[1], args[2], args[3], prior, args[4]],
             )?;
         }
+        if self.previous.is_none() {
+            // This pass cannot run without history. Compile it alongside capture.
+            b.prewarm(motion, false);
+        }
         let dst = b.overwrite_texture(image)?;
         let meta = b.buffer(bytemuck::cast_slice(&table).to_vec())?;
         b.record(store, &[args[0], meta, args[2], args[3], dst])

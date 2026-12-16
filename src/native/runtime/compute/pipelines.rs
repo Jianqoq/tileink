@@ -1,0 +1,111 @@
+//! Prepare immutable shader descriptors for independent CPU compilation.
+//! Only the submitting thread owns the pipeline map and records commands.
+use super::super::program_shader::dxc::{self, Compiled};
+use super::{ComputeBatch, Pass, Result};
+use crate::native::shaders::ShaderArtifact;
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::Arc,
+};
+
+pub(in crate::native::runtime) struct Prepared<'a> {
+    pub(in crate::native::runtime) key: &'a str,
+    #[cfg(feature = "vulkan")]
+    pub(in crate::native::runtime) partitioned: bool,
+    template: ShaderArtifact<'a>,
+    pub(in crate::native::runtime) code: Option<Arc<Compiled>>,
+}
+
+impl Prepared<'_> {
+    pub(in crate::native::runtime) fn artifact(&self) -> ShaderArtifact<'_> {
+        self.code
+            .as_ref()
+            .map_or(self.template, |code| ShaderArtifact {
+                bytes: &code.bytes,
+                cache_key: &code.key,
+                ..self.template
+            })
+    }
+
+    /// Install only complete batches. Unpublished driver objects are dropped
+    /// on failure, before resource acquisition or command recording begins.
+    pub(in crate::native::runtime) fn install<P: Send>(
+        pending: &[Self],
+        pipelines: &mut BTreeMap<String, P>,
+        parallel: bool,
+        build: impl Fn(&Self) -> Result<P> + Sync,
+    ) -> Result<()> {
+        let states = super::super::program_shader::jobs::run(pending, parallel, build)?;
+        for (job, state) in pending.iter().zip(states) {
+            pipelines.insert(job.key.to_owned(), state);
+        }
+        Ok(())
+    }
+}
+
+impl ComputeBatch {
+    /// Deduplicate state by native layout, but bytecode by source. In particular
+    /// Vulkan's two acceleration descriptor types use the same SPIR-V module.
+    pub(in crate::native::runtime) fn prepare_pipelines<P>(
+        &self,
+        pipelines: &BTreeMap<String, P>,
+        format: &'static str,
+        reusable: impl Fn(&Pass) -> Option<Arc<Compiled>>,
+    ) -> Result<Vec<Prepared<'_>>> {
+        let mut layouts = BTreeSet::new();
+        let mut modules = BTreeMap::new();
+        let mut sources = Vec::new();
+        let mut pending = Vec::new();
+        for pass in self.passes.iter().chain(&self.preloads) {
+            if pipelines.contains_key(pass.key()) || !layouts.insert(pass.key()) {
+                continue;
+            }
+            pending.push(pass);
+            if let Some(source) = &pass.native_source
+                && let Entry::Vacant(slot) = modules.entry(source.key.as_str())
+            {
+                let code = reusable(pass);
+                if code.is_none() {
+                    sources.push(source.as_ref());
+                }
+                slot.insert(code);
+            }
+        }
+        let compiled = dxc::compile_batch(&sources, format)?;
+        for (source, code) in sources.into_iter().zip(compiled) {
+            modules.insert(source.key.as_str(), Some(Arc::new(code)));
+        }
+        pending
+            .into_iter()
+            .map(|pass| {
+                let (template, code) = if let Some(source) = &pass.native_source {
+                    let code = modules[source.key.as_str()]
+                        .clone()
+                        .ok_or("missing compiled shader")?;
+                    (
+                        ShaderArtifact {
+                            format,
+                            ..pass.artifact()
+                        },
+                        Some(code),
+                    )
+                } else {
+                    let builtin = crate::NATIVE_SHADER_ARTIFACTS
+                        .iter()
+                        .find(|a| {
+                            a.format == format && a.entry == pass.entry() && !a.bindings.is_empty()
+                        })
+                        .ok_or("missing native compute artifact")?;
+                    (*builtin, None)
+                };
+                Ok(Prepared {
+                    key: pass.key(),
+                    template,
+                    code,
+                    #[cfg(feature = "vulkan")]
+                    partitioned: pass.partition_key.is_some(),
+                })
+            })
+            .collect()
+    }
+}

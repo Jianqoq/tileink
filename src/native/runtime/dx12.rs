@@ -170,15 +170,13 @@ impl Dx12 {
                 .compute_pipelines
                 .retain(|key, _| !key.starts_with("program:"));
         }
-        for pass in batch.passes() {
-            compute_pipeline::ensure(
-                &self.gpu.device,
-                &self.gpu.cache_identity,
-                &self.gpu.messages,
-                &mut self.gpu.compute_pipelines,
-                pass,
-            )?;
-        }
+        compute_pipeline::prepare(
+            &self.gpu.device,
+            &self.gpu.cache_identity,
+            &self.gpu.messages,
+            &mut self.gpu.compute_pipelines,
+            batch,
+        )?;
         let secondary = batch.overlap.eligible(self.gpu.pending.len())
             && self
                 .gpu
