@@ -34,10 +34,26 @@ impl ComputeBatch {
         buffer: &Buffer,
         updates: &[(usize, &[u8])],
     ) -> Result<ResourceId> {
+        self.persistent_buffer(buffer, updates, false)
+    }
+
+    /// The producer must cover the whole allocation before the first read.
+    /// Only a successful submission publishes the resulting contents.
+    pub(crate) fn overwrite_buffer(&mut self, buffer: &Buffer) -> Result<ResourceId> {
+        self.persistent_buffer(buffer, &[], true)
+    }
+
+    fn persistent_buffer(
+        &mut self,
+        buffer: &Buffer,
+        updates: &[(usize, &[u8])],
+        overwrite: bool,
+    ) -> Result<ResourceId> {
         if self.resources.iter().any(|resource| matches!(resource, Resource::PersistentBuffer(old) if Rc::ptr_eq(&old.buffer.state, &buffer.state))) {
             return Err("persistent buffer already imported in this batch".into());
         }
-        if !(buffer.state.initialized.get()
+        if !(overwrite
+            || buffer.state.initialized.get()
             || updates.len() == 1
                 && updates[0].0 == 0
                 && updates[0].1.len() == buffer.state.size as usize)

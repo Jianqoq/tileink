@@ -385,13 +385,7 @@ impl Frame {
             );
             // Prepare every pipeline before recording dispatches or external upscaling.
             for pass in batch.passes() {
-                super::compute_pipeline::ensure(
-                    device,
-                    properties,
-                    pipelines,
-                    pass,
-                    batch.resources(),
-                )?;
+                super::compute_pipeline::ensure(device, properties, pipelines, pass)?;
             }
             let mut dispatched = false;
             for operation in batch.commands() {

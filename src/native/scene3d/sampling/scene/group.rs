@@ -15,7 +15,7 @@ impl QueryView {
             .batch
             .import_buffer(layout, &[])
             .map_err(NativeError::Recording)?);
-        if !self.map.regroup || self.motion.as_ref().is_some_and(|m| m.reuse_grouping) {
+        if !self.map.regroup {
             return Ok(result);
         }
         let groups = self

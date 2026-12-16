@@ -454,8 +454,11 @@ fn segment_transmittance_multiplies_each_blended_layer_once() -> Result<()> {
         ],
     )?;
     let mut cache = QueryCache::new(&d);
-    for threshold in [usize::MAX, 0] {
-        cache.policy.tlas.auto_min_instances = threshold;
+    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
+        if mode == TlasMode::Partitioned && !d.supports_partitioned_queries() {
+            continue;
+        }
+        cache.policy.tlas.mode = mode;
         let v = scene.queries(&mut cache, flag)?;
         q.transmittance(v, &rays, 255)?.wait()?;
         let out = d.read_f32(q.texture())?;

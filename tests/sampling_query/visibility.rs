@@ -208,7 +208,6 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
     let mut source = Scene3D::new(&ctx);
     for dense in [false, true] {
         let mut cache = QueryCache::new(&d);
-        cache.policy.tlas.mode = TlasMode::Auto;
         let mut v = GpuVisibility::new(&d, [8, 2])?;
         v.enable_motion();
         for (i, (x, morph, joint, generation, expected)) in [
@@ -252,13 +251,7 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
                 },
             )?
             .wait()?;
-            if dense && i > 0 {
-                assert_eq!(
-                    view.motion_stats().unwrap().changed,
-                    1,
-                    "pose-only changes must count once at step {i}"
-                );
-            }
+            assert_eq!(view.tlas_mode(), TlasMode::Standard);
             let out = d.read_f32(v.hits())?;
             assert!(
                 (out[35][0] - expected).abs() < 1e-4,

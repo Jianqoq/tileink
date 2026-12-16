@@ -193,12 +193,7 @@ impl Dx12 {
             .as_ref()
             .map(|g| partition::Ops::new(&dxr, g, data, previous.and_then(|s| s.ops.as_ref())))
             .transpose()?;
-        let plan = data.top_plan(
-            standard,
-            ops.as_ref().map(|o| o.sizes),
-            max_scratch,
-            workspace::ALIGN,
-        );
+        let plan = data.top_plan(standard, ops.as_ref().map(|o| o.sizes), max_scratch);
         let (work, scratch_reused) =
             workspace::Workspace::new(device, &plan, previous.map(|s| &s.work))?;
         let old = previous.filter(|s| s.bytes()[0] >= plan.top);

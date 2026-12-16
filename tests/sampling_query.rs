@@ -344,7 +344,9 @@ fn replay_in_a_closed_box_matches_the_known_measure() -> Result<()> {
     let chain = LodChain::new(&mesh);
     let tex = ctx.create_texture(1, 1)?;
     let mut cache = QueryCache::new(&d);
-    cache.policy.tlas.auto_min_instances = 1;
+    if d.supports_partitioned_queries() {
+        cache.policy.tlas.mode = TlasMode::Partitioned;
+    }
     cache.policy.tlas.group_size = 2;
     let mut source = Scene3D::new(&ctx);
     for (i, axis) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]

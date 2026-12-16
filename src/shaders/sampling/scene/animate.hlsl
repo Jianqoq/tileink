@@ -21,9 +21,8 @@ RWStructuredBuffer<uint2> output_records : register(u5);
 #else
 RWByteAddressBuffer output_records : register(u5);
 #endif
-#ifdef METRICS
-RWByteAddressBuffer metrics : register(u6);
-groupshared uint changed, farMoves, occupied;
+#ifdef WORLD_STREAM
+RWByteAddressBuffer world_positions : register(u8);
 #endif
 #ifdef DIRTY
 Texture2D<float4> dirty : register(t7);
@@ -33,8 +32,7 @@ groupshared uint edits;
 #endif
 // TI_INSTANCE_WRITER
 
-// Match the four modes in Stream. Reuse the same pipeline on a layout
-// change. Only a new Morton assignment needs a separate emission pass.
+// Match the four modes in Stream. Only a new Morton assignment needs a separate emission pass.
 static const uint REBUILD=1, COMPACT=2, REGROUP=3;
 
 // Most transforms are well inside the safe range. Only extreme inputs
@@ -87,7 +85,7 @@ void update_slot(uint3 group,uint thread) {
     uint w,h;
     rows.GetDimensions(w,h);
 #ifdef WORLD_STREAM
-    const uint planes=4, pose_offset=64;
+    const uint planes=4, pose_offset=48;
 #else
     const uint planes=3, pose_offset=16;
 #endif
@@ -95,20 +93,34 @@ void update_slot(uint3 group,uint thread) {
     float4 a=rows.Load(p), b=rows.Load(p+step), d=rows.Load(p+step*2);
     uint4 oldA=read_row(base),oldB=read_row(base+16),oldD=read_row(base+32);
 #ifdef WORLD_STREAM
-    // Do not reassociate this as (high + low) - origin. At large
-    // coordinates the local translation would disappear before subtraction.
-    precise float3 delta=float3(a.w,b.w,d.w)-asfloat(config.Load3(16));
-    precise float3 tail=rows.Load(p+3*step).xyz-asfloat(config.Load3(32));
-    precise float3 position=delta+tail;
+    float3 center=asfloat(config.Load3(16)), residual=asfloat(config.Load3(32));
+    float3 high=float3(a.w,b.w,d.w), low=rows.Load(p+3*step).xyz;
+    precise float3 position=(high-center)+(low-residual);
     a.w=position.x;b.w=position.y;d.w=position.z;
-    if(!valid_affine(a,b,d)){
-        // Invalid producers keep their last *world* placement on a cell change.
-        float3 shift=asfloat(config.Load3(48));
-        a=asfloat(oldA);b=asfloat(oldB);d=asfloat(oldD);
-        a.w+=shift.x;b.w+=shift.y;d.w+=shift.z;
-    }
-#endif
     bool valid=valid_affine(a,b,d);
+    bool first=config.Load(28)!=0;
+    uint address=24*i;
+    if(valid || first){
+        // On the first world submission the previous local rows were
+        // authored relative to this cell. Seed even an invalid producer.
+        if(!valid){
+            high=center;
+            low=residual+asfloat(uint3(oldA.w,oldB.w,oldD.w));
+        }
+        world_positions.Store3(address,asuint(high));
+        world_positions.Store3(address+12,asuint(low));
+    }else{
+        // Never accumulate rounded shifts from earlier, distant cells.
+        high=asfloat(world_positions.Load3(address));
+        low=asfloat(world_positions.Load3(address+12));
+        precise float3 held=(high-center)+(low-residual);
+        a=asfloat(oldA);b=asfloat(oldB);d=asfloat(oldD);
+        a.w=held.x;b.w=held.y;d.w=held.z;
+        valid=valid_affine(a,b,d);
+    }
+#else
+    bool valid=valid_affine(a,b,d);
+#endif
     // A translation built from a negative axis may contain signed zeros.
     // They do not change geometry or invalidate the endpoint distribution.
     bool moved=valid && !(all(asfloat(oldA)==a) && all(asfloat(oldB)==b) && all(asfloat(oldD)==d));
@@ -127,17 +139,6 @@ void update_slot(uint3 group,uint thread) {
         uint prior=0;
         if(i!=0)prior=read_row(base-96).z;
         InterlockedOr(edits,descriptor.z==prior?1u:2u);
-#endif
-#ifdef METRICS
-        float3 prev=asfloat(uint3(oldA.w,oldB.w,oldD.w));
-        // Count each instance once, even when pose and transform both changed.
-        float3 t=moved?float3(a.w,b.w,d.w):prev;
-        float span=valid?max(max(length(a.xyz),length(b.xyz)),max(length(d.xyz),1e-6f)):1;
-        uint3 cell=asuint(int3(clamp(floor(t/(span*8)),-2.0e9,2.0e9)));
-        uint bin=(cell.x*73856093u ^ cell.y*19349663u ^ cell.z*83492791u)&31;
-        InterlockedAdd(changed,1);
-        if(distance(t,prev)>span*4)InterlockedAdd(farMoves,1);
-        InterlockedOr(occupied,1u<<bin);
 #endif
         if(moved) {
             write_row(base,r0);
@@ -176,10 +177,6 @@ void update_slot(uint3 group,uint thread) {
 
 [numthreads(8,8,1)]
 void animate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
-#ifdef METRICS
-    if(thread==0){changed=0;farMoves=0;occupied=0;}
-    GroupMemoryBarrierWithGroupSync();
-#endif
 #ifdef HISTORY_GATE
     if(thread==0)edits=0;
     GroupMemoryBarrierWithGroupSync();
@@ -193,14 +190,6 @@ void animate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 #else
         table.InterlockedOr(12,edits);
 #endif
-    }
-#endif
-#ifdef METRICS
-    GroupMemoryBarrierWithGroupSync();
-    if(thread==0 && changed!=0) {
-        metrics.InterlockedAdd(0,changed);
-        metrics.InterlockedAdd(4,farMoves);
-        metrics.InterlockedOr(8,occupied);
     }
 #endif
 }

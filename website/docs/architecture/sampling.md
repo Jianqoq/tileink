@@ -119,9 +119,9 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 
 绘制和查询共享索引网格。先提交骨骼或形态变形，再准备查询视图。用 `view.instance_id(hit)` 还原场景 ID，槽位可能变化。遮罩为零会排除实例。`Scene3D::tracked_queries` 可按改动日志更新默认策略下的刚体。带回调的接口会逐一检查实例。`RayLod` 可限制距离、误差和页预算，磁盘缺页时在后台读入，期间继续用完整粗层。需要精确拓扑时先轮询 `mesh.prefetch_exact()?`，直接请求未预取的原网格可能等待磁盘。
 
-每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构。默认 `TlasMode::Auto` 在设备支持、有效实例至少 524,288 个且分区数未超限时使用 PTLAS。可调整 `auto_min_instances` 和 `group_size`（默认 256）。`Standard` 固定普通 TLAS。`Partitioned` 要求 DX12 的 NVAPI 或 Vulkan 的 NV 分区扩展，不支持时返回错误。用 `device.supports_partitioned_queries()` 检查能力，`view.tlas_mode()` 查看实际选择，`view.stats().partitions_touched_upper_bound` 查看更新范围，`view.acceleration_bytes().total()` 查看保留的加速结构及工作缓冲字节数。
+每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构，默认 `TlasMode::Standard`。需要 PTLAS 时显式指定 `TlasMode::Partitioned`，分组容量 `group_size` 默认为 256。可用 `device.supports_partitioned_queries()` 检查能力，设备不支持或分区数超限会返回错误。通过 `view.tlas_mode()`、`view.stats().partitions_touched_upper_bound` 和 `view.acceleration_bytes().total()` 检查模式、更新范围及显存。
 
-自动模式为两种布局共用一份顶层存储。临时缓冲紧接实例输入，切换时按新布局重新划分空间。容量相同且空间足够时，`top_reused` 和 `scratch_reused` 可在 `Update::Rebuild` 时同时为真。这样会多保留一部分显存。持续全量移动可选择 `Standard`，大场景仅少数实例移动可选择 `Partitioned`，更新比例变化较大可保留 `Auto`。手动模式不会自动切换。
+每个查询缓存默认使用普通 TLAS。游戏可以在加载关卡时检查设备能力，明确选择 PTLAS。只要调用方没有更改模式，实例数量、运动比例和帧时间都不会改变选择。实例更新、容量不足或达到更新次数上限时，仍可更新或重建同类型的结构。开发者显式更改模式需要完整构建，建议放在加载阶段。
 
 两种结构共享 BLAS。增删一批刚体时可以复用空槽，只上传受影响的实例。PTLAS 在完整构建时按 Morton 码分组，在容量内增量更新。大量实例同时移动时建议实测两种模式。
 
@@ -135,11 +135,13 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 - `set_materials(atlas, materials)?` 同时开启表面重建并生成 4×4 参数图集。材质变化后重新设置。这里不计算光照或降噪。
 - `inspect(Some(DebugView::Barycentrics))?` 启用单独诊断图，`inspect(None)?` 关闭。以上阶段共享一次主查询。
 
-完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，PTLAS 更新只提交变换或姿势改变的记录。普通 TLAS 在容量匹配时复用顶层存储，队列屏障保证之前的查询先完成读取。超出容量或切换布局需要重建。自动模式在收取完成结果后使用 GPU 统计，连续四次稠密后切到普通 TLAS。切回 PTLAS 需要连续四次稀疏且已更新至少八次，或连续八次稀疏。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
+完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，PTLAS 更新只提交变换或姿势改变的记录。普通 TLAS 在容量匹配时复用顶层存储，队列屏障保证之前的查询先完成读取。超出容量或切换布局需要重建。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
 
 配置阶段可以用 `set_packed_surfaces(true)?` 选择四平面压缩属性，或用 `request_materials` 选择四平面 `MaterialOutput::Core` 和按像素需求掩码。对大范围 UV 或精度敏感数据保留全精度。把可见性对象传给 `GpuSceneSampler::with_visibility` 后，每帧只调用采样器，`visibility()` 返回共用结果。可选 `detail_budget(Some(min))?` 使用粗糙度和法线偏差分配采样次数，不能同时指定外部预算。
 
-固定拓扑可用 `edit_transforms` 按槽提交稀疏变换。大量稀疏射线可测试 `run_queued`，GPU 抽取 64 个位置，若至少 56 条射线有效且没有主轴相反的方向，就按屏幕坐标直接追踪。否则压缩射线并按长度分流，方向分散时再排序。先对照直接查询测量队列开销。
+固定拓扑可用 `edit_transforms` 按槽提交稀疏变换。`run_queued` 在 GPU 上抽取 64 个位置。有效射线少于 16 条且覆盖至少三个有符号主轴时，压缩射线并按区间和方向分组。其他情况按屏幕坐标追踪。两条路径都会检查完整输入。建议与直接查询对比成本。
+
+内置单段场景采样器的每个蓄水池使用三层。第二层仍输出估计可见性和年龄，第三层缓存选中的端点编号用于重放。自定义回调和多段路径仍用四层。
 
 每帧一次提交覆盖主射线、接收点、候选、重放、遮挡和时空复用。可将分配纹理传给 `allocation`。结果第二个平面存放可见率估计和历史年龄，`read()` 仅供调试。改变相机机位时可复用历史，切镜时递增 `generation`。
 
@@ -148,7 +150,6 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 ### 增量更新和时间预算
 
 - 首次提交后可用 `cache.gpu_dirty_transforms(&rows, &slots)?`。保留完整的三层变换图，第二张 RGBA32F 纹理的 X 列出全部变化的零基实例槽。负值填充，重复索引只处理一次。布局重建、版本回绕或姿势变化时仍可能读取全表。拓扑变化时重新提交场景。
-- `cache.policy.tlas.auto_input_budget` 是 Auto 模式下 PTLAS 输入缓冲的字节上限，默认不限制。它不包含加速结构和临时存储。槽位、容量和分组策略兼容时，切回 PTLAS 可复用未明显漂移的空间映射，仍需重新构建原生结构。
 - `GpuDistribution` 的 Grid 在完整 `update` 后可调用 `update_rows(&weights, &changed)?`。标记图为 1×高度，X 非零表示重算该行。只重扫变动行的水平前缀，再对全部行重算概率与有效性。
 - `sampler.adaptive_budget(Some((1, 0.4)))?` 使用最少一次采样和 0.4 ms 软目标。上限来自 `CameraFrame::draws`。GPU 根据上次提交的时间戳、重投影后的方差、历史置信度和运动调节次数，切镜和无效历史回到上限。`sampler.allocation()` 提供次数、均值、方差和缩放。关闭时传 `None`。需要 GPU 时间戳，与 `detail_budget` 和外部分配纹理互斥。
 
@@ -162,8 +163,8 @@ Windows 可执行 `./scripts/run_sampling_regression.ps1 -Output target/sample-b
 
 ## 大世界与长时间回放
 
-用 `SceneOrigin::near(camera_position, 256.0)?` 选择邻近的世界原点，按场景单位选择网格间隔。初始物体和相机矩阵用 FP64 输入，分别调用 `origin.model` 和 `origin.view_projection`。GPU 动画流可用 `SceneOrigin::world_rows` 生成三行仿射数据和一行平移残差，将它们按槽位分成四个垂直排列的 RGBA32F 平面，交给 `cache.gpu_world_transforms(&rows, origin, dirty)?`。换格后全部槽位重新求值，历史失效。着色器命中位置都相对该原点。
+用 `SceneOrigin::near(camera_position, 256.0)?` 选择邻近的世界原点，按场景单位选择网格间隔。初始物体和相机矩阵用 FP64 输入，分别调用 `origin.model` 和 `origin.view_projection`。GPU 动画流可用 `SceneOrigin::world_rows` 生成三行仿射数据和一行平移残差，将它们按槽位分成四个垂直排列的 RGBA32F 平面，交给 `cache.gpu_world_transforms(&rows, origin, dirty)?`。换格后全部槽位重新求值，历史失效。着色器命中位置都相对该原点。世界坐标流为每个活跃实例保留 24 字节的最近有效绝对平移。
 
-默认逐像素反馈。用 `sampler.adaptive_budget_at(Some((1, 0.4)), FeedbackRate::Quad)?` 可以改成每个 2×2 小块共享次数。每帧轮换代表像素，每条射线的随机数和可见性仍独立计算。`allocation()` 返回宽高分别除以二并向上取整的预算纹理。细小遮挡变化可能较迟反馈。
+默认逐像素反馈。用 `sampler.adaptive_budget_at(Some((1, 0.4)), FeedbackRate::Quad)?` 可以改成每个 2×2 小块共享次数。重投影每帧轮换代表像素，方差跟踪整块均值，每条射线的随机数和可见性仍独立计算。`allocation()` 返回宽高分别除以二并向上取整的预算纹理。细小遮挡变化可能较迟反馈。
 
-在支持硬件射线查询的 Windows 设备上运行 `python scripts/query_regression.py target/query-base`，然后用 `python scripts/query_regression.py target/query-next --baseline target/query-base/summary.json` 比较。每项默认测 1003 帧，记录 FPS、GPU 中位、P95、P99、最大耗时和堆用量，保留每帧计时。按同一台设备、同一驱动和电源配置比较。吞吐量不包含光照积分、降噪和呈现。
+在支持硬件射线查询的 Windows 设备上运行 `python scripts/query_regression.py target/query-base`，然后用 `python scripts/query_regression.py target/query-next --baseline target/query-base/summary.json` 比较。每项默认测 1003 帧，记录 FPS、GPU 中位、P95、P99、最大耗时和堆用量，保留每帧计时。按同一台设备、同一驱动和电源配置比较。吞吐量不包含光照积分、降噪和呈现。加上 `--max-frame-ms` 可检查单帧上限，包括飞行场景的预热帧。报告分别列出运动与重建位置误差。

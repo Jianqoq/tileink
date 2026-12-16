@@ -1,5 +1,4 @@
-//! Policy is per cache. Automatic selection needs a negotiated native backend
-//! and enough active instances to amortize the partition table.
+//! The engine selects a fixed top-level layout for each query cache.
 use super::{QueryView, Result, SamplingDevice, cache::InstanceKey, invalid};
 use crate::native::runtime::ray::{Build, partition::Groups};
 use std::rc::Rc;
@@ -7,8 +6,6 @@ use std::rc::Rc;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TlasMode {
     #[default]
-    /// Use native partitions only above the configured threshold and within device limits.
-    Auto,
     /// Always use a conventional hardware TLAS.
     Standard,
     /// Require native partitions. Unsupported devices return a preparation error.
@@ -19,30 +16,22 @@ pub struct TlasPolicy {
     pub mode: TlasMode,
     /// Spatial grouping target and hard limit for an individual partition.
     pub group_size: u32,
-    /// Minimum active count for automatic partitioning. Spare capacity does not count.
-    pub auto_min_instances: usize,
-    /// Cap the per-slot PTLAS input (104-byte records, 4-byte grouping and
-    /// 32-byte header). Native AS and driver scratch are accounted separately.
-    pub auto_input_budget: u64,
 }
 impl Default for TlasPolicy {
     fn default() -> Self {
         Self {
-            mode: TlasMode::Auto,
+            mode: TlasMode::Standard,
             group_size: 256,
-            auto_min_instances: 524_288,
-            auto_input_budget: u64::MAX,
         }
     }
 }
 impl TlasPolicy {
-    pub(super) fn select(self, active: usize, capacity: usize, limit: u32) -> Result<bool> {
-        let supported = limit != 0 && (capacity as u32).div_ceil(self.group_size) <= limit;
+    pub(super) fn select(self, capacity: usize, limit: u32) -> Result<bool> {
+        let supported = limit != 0
+            && self.group_size != 0
+            && (capacity as u32).div_ceil(self.group_size) <= limit;
         match self.mode {
             TlasMode::Standard => Ok(false),
-            TlasMode::Auto => Ok(supported
-                && active >= self.auto_min_instances
-                && 32 + 108 * capacity as u64 <= self.auto_input_budget),
             TlasMode::Partitioned if !supported => Err(invalid(
                 "native PTLAS unavailable or partition count exceeds device limit",
             )),
@@ -57,7 +46,7 @@ impl SamplingDevice {
     }
 }
 /// Size of retained native AS resources, excluding allocator rounding, host
-/// staging and shared vertex/index/pose buffers. Includes spare capacity shared across automatic layout changes.
+/// staging and shared vertex/index/pose buffers.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AccelerationBytes {
     pub top: u64,
@@ -97,10 +86,12 @@ impl QueryView {
                         .assignment
                         .as_ref()
                         .map_or(0, |a| u64::from(a.state.size))
-                    + self
-                        .motion
-                        .as_ref()
-                        .map_or(0, |m| u64::from(m.layout.state.size)),
+                    + self.motion.as_ref().map_or(0, |m| {
+                        u64::from(m.layout.state.size)
+                            + m.world_positions
+                                .as_ref()
+                                .map_or(0, |b| u64::from(b.state.size))
+                    }),
                 scratch,
                 bottom: self.map.native.bottom.iter().map(|b| b.bytes).sum(),
             }
@@ -116,9 +107,7 @@ pub(super) fn plan(
     keys: &[InstanceKey],
     old: Option<&QueryView>,
 ) -> Result<()> {
-    let partitioned =
-        policy.select(keys.len(), build.count, d.context.adapter.partition_limit())?;
-    build.switchable = partitioned && policy.mode == TlasMode::Auto;
+    let partitioned = policy.select(build.count, d.context.adapter.partition_limit())?;
     let matching = old.is_some_and(|v| {
         v.capacity() == build.count
             && (v.map.partition.is_some() == partitioned)
@@ -168,25 +157,19 @@ pub(super) fn rebuild(build: &mut Build, keys: &[InstanceKey], n: usize, size: u
 mod tests {
     use super::*;
     #[test]
-    fn automatic_choice_accounts_for_capacity_and_device_limits() -> Result<()> {
+    fn selection_is_explicit_at_any_capacity() -> Result<()> {
         let mut p = TlasPolicy {
             group_size: 32,
-            auto_min_instances: 100,
             ..TlasPolicy::default()
         };
-        assert!(!p.select(99, 128, 4)?);
-        p.auto_input_budget = 32 + 128 * 108 - 1;
-        assert!(!p.select(100, 128, 4)?);
-        p.auto_input_budget += 1;
-        assert!(p.select(100, 128, 4)?);
-        assert!(!p.select(100, 129, 4)?);
-        assert!(!p.select(100, 128, 0)?);
+        assert_eq!(p.mode, TlasMode::Standard);
+        assert!(!p.select(1, 0)?);
+        assert!(!p.select(1_000_000, 100_000)?);
         p.mode = TlasMode::Partitioned;
-        assert!(p.select(1, 1, 1)?);
-        assert!(p.select(100, 129, 4).is_err());
-        assert!(p.select(100, 128, 0).is_err());
-        p.mode = TlasMode::Standard;
-        assert!(!p.select(100, 128, 4)?);
+        assert!(p.select(1, 1)?);
+        assert!(p.select(128, 4)?);
+        assert!(p.select(129, 4).is_err());
+        assert!(p.select(1, 0).is_err());
         Ok(())
     }
 }

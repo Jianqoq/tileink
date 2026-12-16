@@ -38,33 +38,9 @@ pub fn ensure(
     properties: &vk::PhysicalDeviceProperties,
     pipelines: &mut BTreeMap<String, Pipeline>,
     pass: &crate::native::runtime::compute::Pass,
-    resources: &[crate::native::runtime::compute::Resource],
 ) -> Result<()> {
-    use crate::native::runtime::compute::Resource;
     let partitioned = pass.partition_key.is_some();
-    ensure_variant(device, properties, pipelines, pass, pass.key(), partitioned)?;
-    // Vulkan assigns different descriptor types to PTLAS and TLAS. Prepare
-    // the second layout on entry to automatic animation, reusing the SPIR-V.
-    if partitioned
-        && let Some(source) = &pass.native_source
-        && !pipelines.contains_key(&source.key)
-        && pass.bindings.iter().any(|(_, id)| {
-            matches!(&resources[id.index()], Resource::Acceleration(m)
-                if m.native.ops().is_some_and(|ops| ops.switchable))
-        })
-    {
-        ensure_variant(device, properties, pipelines, pass, &source.key, false)?;
-    }
-    Ok(())
-}
-fn ensure_variant(
-    device: &ash::Device,
-    properties: &vk::PhysicalDeviceProperties,
-    pipelines: &mut BTreeMap<String, Pipeline>,
-    pass: &crate::native::runtime::compute::Pass,
-    pipeline_key: &str,
-    partitioned: bool,
-) -> Result<()> {
+    let pipeline_key = pass.key();
     let entry = pass.entry();
     if pipelines.contains_key(pipeline_key) {
         return Ok(());

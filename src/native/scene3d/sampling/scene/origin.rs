@@ -32,11 +32,10 @@ impl SceneOrigin {
     pub const fn center(self) -> DVec3 {
         self.0
     }
-    pub(super) fn constants(self, old: Option<Self>) -> Result<[u32; 12]> {
-        let [hi, lo] = split(self.0)?;
-        let delta = old.map_or(DVec3::ZERO, |v| v.0 - self.0);
-        let [shift, _] = split(delta)?;
-        Ok(bytemuck::cast([hi, lo, shift]))
+    pub(super) fn constants(self, first: bool) -> Result<[u32; 8]> {
+        let mut words: [u32; 8] = bytemuck::cast(split(self.0)?);
+        words[3] = u32::from(first);
+        Ok(words)
     }
     /// Convert an absolute affine matrix for initial scene preparation.
     /// # Errors

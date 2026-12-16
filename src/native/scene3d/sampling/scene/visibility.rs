@@ -195,7 +195,7 @@ impl GpuVisibility {
     /// Invalid camera, stale pose, foreign device, or command recording failure.
     pub fn run(&mut self, scene: &QueryView, camera: PrimaryCamera) -> Result<NativeSubmission> {
         let (frame, _, rotate) = self.record(scene, camera)?;
-        let job = scene.submit(frame.batch)?;
+        let job = frame.batch.submit()?;
         self.publish(scene, camera, rotate);
         Ok(job)
     }

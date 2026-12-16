@@ -86,7 +86,6 @@ pub(in crate::native::runtime::vulkan) struct Ops {
     pub(super) count: u64,
     dst: u64,
     update: bool,
-    pub(in crate::native::runtime::vulkan) switchable: bool,
 }
 const fn input(fields: [u32; 5]) -> Input {
     Input {
@@ -147,7 +146,6 @@ impl Plan {
             top,
             count,
             plan: self,
-            switchable: b.switchable,
             update: b.partition.as_ref().is_some_and(|g| g.updating(b)),
         }
     }

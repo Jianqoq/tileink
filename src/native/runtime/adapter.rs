@@ -360,12 +360,10 @@ impl Adapter {
             Device::Metal(_) => return Err("inline ray queries unavailable".into()),
         };
         let regroup = data.partition.as_ref().is_some_and(|g| !g.updating(data));
-        // The resident scheduler can retain an unchanged slot mapping while
-        // the native structure is ordinary. A switch still needs a full build.
         let mut assignment = data
             .reuse
             .as_ref()
-            .filter(|v| (data.switchable || data.partition.is_some()) && v.count == data.count)
+            .filter(|v| data.partition.is_some() && v.count == data.count)
             .and_then(|v| v.assignment.clone());
         if regroup && assignment.is_none() {
             let buf = super::buffer::Buffer::new(self, data.count * 4)?;

@@ -1,7 +1,13 @@
 // Portable interface to the calling transport kernel. The proposal ID
 // identifies the path across receivers and is never converted to float.
 struct TiCandidate {uint key;float pdf;float proxy;float survival;};
-struct TiPath {float4 hit;float4 sig;};
+struct TiPath {
+    float4 hit;
+    float4 sig;
+#if TI_DIRECT_POOL
+    uint2 endpoint;
+#endif
+};
 struct TiReplay {float4 state;bool alive;};
 
 TiCandidate ti_discrete(float4 entry){
@@ -14,6 +20,9 @@ TiCandidate ti_discrete(float4 entry){
 }
 TiPath ti_path(float3 rgb,float visibility,uint topology,bool nee,uint length){
     TiPath v;
+#if TI_DIRECT_POOL
+    v.endpoint=0;
+#endif
     v.hit=float4(rgb*visibility,1.0f);
     v.sig=float4(float(topology),nee?1.0f:0.0f,float(length),0);
     return v;
@@ -46,6 +55,9 @@ float3 ti_variates(TiConfig c,uint key,uint depth){
 }
 TiPool ti_zero(){
     TiPool v;
+#if TI_DIRECT_POOL
+    v.endpoint=0;
+#endif
     v.record=float4(0,0,0,0);v.color=v.record;v.sig=v.record;v.hit=v.record;
     return v;
 }

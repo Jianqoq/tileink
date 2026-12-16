@@ -141,7 +141,13 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float dist,float3 origin,
     // Bound its reconstruction error once, independent of ray length.
     float3 a,e,f;
     ti_triangle_edges(id.x,id.y,a,e,f);
-    float tolerance=8e-7f*max(length(e),max(length(f),length(e-f)));
+    // Ignore the opposite vertex. On a long folded face it may be
+    // kilometres from a short shared edge and hide genuine blockers.
+    float extent=0;
+    if(b.x>2e-6f && b.y>2e-6f)extent=length(e);
+    if(b.x>2e-6f && b.z>2e-6f)extent=length(f);
+    if(b.y>2e-6f && b.z>2e-6f)extent=length(e-f);
+    float tolerance=8e-7f*extent;
     return (from && dist<=tolerance)||(to && remaining<=tolerance);
 }
 bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){

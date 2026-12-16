@@ -65,9 +65,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let d = SamplingDevice::new(&ctx);
     let mode = match std::env::args().nth(1).as_deref() {
         Some("ptlas") => TlasMode::Partitioned,
-        Some("tlas") => TlasMode::Standard,
-        Some("auto") | None => TlasMode::Auto,
-        _ => return Err("expected tlas, ptlas or auto".into()),
+        Some("tlas") | None => TlasMode::Standard,
+        _ => return Err("expected tlas or ptlas".into()),
     };
     let (trees, tri, skin, deltas) = foliage::build();
     let forest = Mesh::new(&ctx, &trees, &tri)?;
@@ -216,6 +215,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ms - pose_ms,
                 v.stats().update,
                 v.tlas_mode(),
+                // Match completion to external clock or power telemetry.
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis(),
             ));
             if matches!(frame, 0 | 6) {
                 println!("frame={frame} {:?}", v.acceleration_bytes());
@@ -229,9 +232,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    for (frame, pose, query, update, layout) in costs {
+    for (frame, pose, query, update, layout, completed) in costs {
         println!(
-            "frame={frame} pose={pose:.6} query={query:.6} update={update:?} layout={layout:?}"
+            "frame={frame} pose={pose:.6} query={query:.6} update={update:?} layout={layout:?} completed_ms={completed}"
         );
     }
     let [p50, p95, p99] = timing::percentiles(&mut times);

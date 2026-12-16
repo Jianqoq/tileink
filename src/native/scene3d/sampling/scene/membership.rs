@@ -5,9 +5,6 @@ use super::{BuildPolicy, QueryView, Result, SamplingDevice, cache::InstanceKey, 
 impl QueryView {
     fn can_resize(&self, n: usize, policy: BuildPolicy) -> bool {
         self.map.built.get()
-            && (policy.tlas.mode != super::TlasMode::Auto
-                || (n >= policy.tlas.auto_min_instances)
-                    == (self.keys.len() >= policy.tlas.auto_min_instances))
             && n > 0
             && self.endpoints == 0
             && self.allocation == (policy.growth, policy.min_capacity, policy.tlas)

@@ -162,7 +162,20 @@ fn material_only_edits_keep_history_and_policy_changes_invalidate_it() -> Result
     sampler
         .run(scene.queries(&mut cache, policy)?, frame(1))?
         .wait()?;
-    assert!(sampler.read()?.iter().any(|v| v.age > 0));
+    let image = sampler.texture().expect("completed sample");
+    assert_eq!(image.size(), (8, 3 * 8));
+    let packed = d.read_f32(image)?;
+    let estimates = sampler.read()?;
+    assert!(estimates.iter().any(|v| v.age > 0));
+    assert!(estimates.iter().any(|v| v.key.is_some_and(|id| id > 65535)));
+    for (i, sample) in estimates.iter().enumerate() {
+        let [hit, signature, obj, prim] = packed[128 + i];
+        assert_eq!(hit, 1.);
+        assert_eq!(obj, 1.);
+        assert!(prim == 0. || prim == 1.);
+        assert_eq!(sample.key.unwrap() >> 16, signature as u32 >> 1);
+        assert_eq!(&packed[64 + i][..3], &sample.rgb);
+    }
     let view = scene.queries(&mut cache, |id| QueryFlags {
         mask: 2,
         ..policy(id)
@@ -235,7 +248,9 @@ fn compacted_mesh_survives_scene_changes_and_library_eviction() -> Result<()> {
     let tex = ctx.create_texture(1, 1)?;
     let scene = layers(&ctx, &chain, &tex, &[1.])?;
     let mut first = QueryCache::new(&d);
-    first.policy.tlas.auto_min_instances = 1;
+    if d.supports_partitioned_queries() {
+        first.policy.tlas.mode = TlasMode::Partitioned;
+    }
     let mut second = QueryCache::new(&d);
     let mut q = GpuQueries::new(&d, [1, 1])?;
     let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
@@ -295,7 +310,6 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
     scene.set(1, layer(&rest, &tex, 6.))?;
     let mut cache = QueryCache::new(&d);
     cache.policy.max_refits = 2;
-    cache.policy.tlas.auto_min_instances = 1;
     let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
     let mut q = GpuQueries::new(&d, [1, 1])?;
     assert!(scene.queries(&mut cache, flag).is_err());
@@ -314,6 +328,7 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         }
         let view = scene.queries(&mut cache, flag)?;
         assert_eq!(view.mesh_count(), 2);
+        assert_eq!(view.tlas_mode(), TlasMode::Standard);
         assert_eq!(view.stats().mesh_refits, usize::from(i != 0 && i != 3));
         if i == 2 {
             assert!(view.stats().instance_writes >= 2);
@@ -419,6 +434,59 @@ fn adaptive_cost_uses_device_timestamps_and_resets_on_camera_cuts() -> Result<()
     }
     sampler.adaptive_budget(None)?;
     assert!(sampler.allocation().is_none());
+    Ok(())
+}
+
+#[test]
+fn folded_shared_edge_is_a_blocker_in_both_directions() -> Result<()> {
+    use tileink::scene3d::sampling::restir::{GpuSparse, Inputs};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // A small barycentric weight on the tall vertex is still 10 cm above
+    // the shared edge. A true intersection must survive self-hit rejection.
+    let verts = [[0., -1., 0.], [0., 1., 0.], [1., 0., 0.], [0., 0., 1e6]].map(|position| Vertex {
+        position,
+        ..vertices()[0]
+    });
+    let mesh = Mesh::new(&ctx, &verts, &[0, 1, 2, 0, 1, 3])?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let src = layers(&ctx, &chain, &tex, &[0.])?;
+    let mut cache = QueryCache::new(&d);
+    let scene = src.queries(&mut cache, |_| flag(1))?;
+    let callbacks = "
+TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
+    return ti_discrete(entry);
+}
+TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u,float4 prior){
+    return (TiReplay)0;
+}
+TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
+    float3 a=float3(0.1,0,0), b=float3(-0.1,0,0.2);
+    uint2 face=uint2(0,0), none=uint2(~0u,~0u);
+    float x=ti_transmittance(a,b-a,0,1,face,none,255);
+    float y=ti_transmittance(b,a-b,0,1,none,face,255);
+    TiPath v=ti_path(float3(x,y,1),1.0f,1u,true,1u);
+    return ti_edge(v,c,0u,float4(1,1,1,1),float4(1,1,0.6f,0.6f),false,1.0f);
+}";
+    let mut gpu = GpuSparse::new_scene(&d, [1, 1], Settings::new(Strategy::Direct), callbacks)?;
+    let receivers = d.upload(
+        [1, 4],
+        &[[0., 0., 1., 1.], [1., 1., 0., 0.], [0.; 4], [1.; 4]],
+    )?;
+    gpu.run_scene(Inputs {
+        number: 0,
+        generation: 0,
+        receivers: &receivers,
+        proposals: scene,
+        draws: 1,
+        candidates: 1,
+        allocation: None,
+    })?
+    .wait()?;
+    let value = gpu.read()?[0].rgb;
+    assert_eq!(value, [0., 0., 1.]);
     Ok(())
 }
 
@@ -615,5 +683,47 @@ fn quad_feedback_rounds_up_and_preserves_subpixel_draws() -> Result<()> {
     }
     sampler.adaptive_budget(Some((1, 1.)))?;
     assert!(sampler.allocation().is_none());
+    Ok(())
+}
+
+#[test]
+fn quad_feedback_does_not_mistake_spatial_contrast_for_flicker() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    if !ctx.capabilities().gpu_timestamps {
+        return Ok(());
+    }
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut scene = Scene3D::new(&ctx);
+    scene.set(0, layer(&chain, &tex, 0.5))?;
+    let mut endpoint = layer(&chain, &tex, -2.);
+    endpoint.model *= Mat4::from_scale(Vec3::splat(0.01));
+    scene.set(1, endpoint)?;
+    let mut blocker = layer(&chain, &tex, -0.1);
+    blocker.model.w_axis.x = 4.;
+    scene.set(2, blocker)?;
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, flag)?;
+    let mut sampler = GpuSceneSampler::new(&d, [2, 2], Settings::new(Strategy::Direct), 1)?;
+    sampler.adaptive_budget_at(Some((1, 1.)), FeedbackRate::Quad)?;
+    for number in 0..16 {
+        sampler.run(view, frame(number))?.wait()?;
+    }
+    let hits = sampler.read()?;
+    for (i, h) in hits.iter().enumerate() {
+        assert!(
+            (h.rgb[0] - if i % 2 == 0 { 1. } else { 0. }).abs() < 1e-5,
+            "{i} {:?}",
+            h.rgb
+        );
+    }
+    let feedback = d.read_f32(sampler.allocation().unwrap())?[0];
+    assert!(
+        (feedback[1] - 0.5).abs() < 1e-5 && (0.0..1e-5).contains(&feedback[2]),
+        "{feedback:?}"
+    );
     Ok(())
 }

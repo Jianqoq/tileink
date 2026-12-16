@@ -54,6 +54,7 @@ pub struct GpuSparse {
     size: [u32; 2],
     settings: Settings,
     callbacks: String,
+    direct_pool: bool,
     generate: [Option<ShaderPipeline>; 2],
     temporal: Option<ShaderPipeline>,
     spatial: Option<ShaderPipeline>,
@@ -77,6 +78,7 @@ impl GpuSparse {
             s,
             callbacks,
             super::super::scene::Layout::default(),
+            false,
         )
     }
     /// Inline hardware query transport. Callbacks receive a fresh uniform
@@ -88,6 +90,15 @@ impl GpuSparse {
         size: [u32; 2],
         s: Settings,
         callbacks: &str,
+    ) -> Result<Self> {
+        Self::scene(d, size, s, callbacks, false)
+    }
+    pub(in super::super) fn scene(
+        d: &SamplingDevice,
+        size: [u32; 2],
+        s: Settings,
+        callbacks: &str,
+        direct_pool: bool,
     ) -> Result<Self> {
         if !d.supports_ray_queries() {
             return Err(invalid("inline ray queries unavailable"));
@@ -101,6 +112,7 @@ impl GpuSparse {
                 meshes: 2,
                 masks: 0,
             },
+            direct_pool,
         )
     }
     fn build(
@@ -109,13 +121,17 @@ impl GpuSparse {
         s: Settings,
         callbacks: &str,
         descriptors: super::super::scene::Layout,
+        direct_pool: bool,
     ) -> Result<Self> {
         s.validate().map_err(|e| invalid(&e.to_string()))?;
         let [w, h] = size;
         let limit = d.context.capabilities().max_texture_dimension;
+        // Geometry-only one-edge paths have scalar visibility, a unit
+        // Jacobian and a fixed topology. Custom callbacks retain four planes.
+        let planes = if direct_pool { 3 } else { 4 };
         if size.contains(&0)
             || w > limit
-            || h > limit / 4
+            || h > limit / planes
             || w.checked_mul(h).is_none_or(|x| x > 1 << 24)
             || callbacks.trim().is_empty()
         {
@@ -132,13 +148,14 @@ impl GpuSparse {
             size,
             settings: s,
             callbacks: callbacks.to_owned(),
+            direct_pool,
             generate: Default::default(),
             temporal: None,
             spatial: None,
             score: dup.then(|| Stage::Duplication.build(size)).transpose()?,
             pattern: pattern_texture(d, s)?,
             duplicates: dup.then(|| texture(d, size)).transpose()?,
-            pools: std::iter::repeat_with(|| texture(d, [w, h * 4]))
+            pools: std::iter::repeat_with(|| texture(d, [w, h * planes]))
                 .take(count)
                 .collect::<Result<_>>()?,
             selected: 0,
@@ -149,8 +166,15 @@ impl GpuSparse {
     }
     fn prepare_reuse(&mut self, descriptors: super::super::scene::Layout) -> Result<()> {
         let s = self.settings;
-        let build =
-            |op: Operation| op.build(self.size, &self.callbacks, s.compact_replay, descriptors);
+        let build = |op: Operation| {
+            op.build(
+                self.size,
+                &self.callbacks,
+                s.compact_replay,
+                descriptors,
+                self.direct_pool,
+            )
+        };
         let temporal = (s.history_limit > 0)
             .then(|| build(Operation::History(self.duplicates.is_some())))
             .transpose()?;
@@ -181,7 +205,8 @@ impl GpuSparse {
             .map_or(0, |m| u64::from(m.size().0) * u64::from(m.size().1) * 4);
         u64::from(w)
             * u64::from(h)
-            * (64 * self.pools.len() as u64 + 16 * u64::from(self.duplicates.is_some()))
+            * (if self.direct_pool { 48 } else { 64 } * self.pools.len() as u64
+                + 16 * u64::from(self.duplicates.is_some()))
             + masks
     }
 
@@ -311,6 +336,7 @@ impl GpuSparse {
                 &self.callbacks,
                 s.compact_replay,
                 self.descriptors,
+                self.direct_pool,
             )?);
         }
         b.record(
@@ -374,11 +400,7 @@ impl GpuSparse {
         if let (Some(k), Some(output)) = (&self.score, dup) {
             b.record(k, &[cfg, src, output])?;
         }
-        let job = if let Some(v) = scene {
-            v.submit(b)?
-        } else {
-            b.submit()?
-        };
+        let job = b.submit()?;
         self.snapshot = snapshot;
         self.selected = selected;
         // A spatial-only sampler must not pin a full extra visibility buffer.
@@ -400,12 +422,13 @@ impl GpuSparse {
             .as_ref()
             .map(|v| gpu::read(&self.device, v))
             .transpose()?;
-        let n = data.len() / 4;
+        let n = (self.size[0] * self.size[1]) as usize;
+        let signature = data.len() - n;
         Ok((0..n)
             .map(|i| {
                 let r = data[i];
                 let rgb = data[n + i];
-                let hi = (data[3 * n + i][1] as u32) >> 1;
+                let hi = (data[signature + i][1] as u32) >> 1;
                 Estimate {
                     key: (r[0] as u32).checked_sub(1).map(|lo| lo | (hi << 16)),
                     confidence: r[1],

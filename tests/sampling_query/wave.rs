@@ -50,3 +50,45 @@ fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn scattered_rays_match_direct_across_partial_workgroups() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let src = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let view = src.tracked_queries(&mut cache)?;
+    let mut q = GpuQueries::new(&d, [129, 67])?;
+    let n = 129 * 67;
+    // Exercise both ends of the compact list, repeating after a dense
+    // submission. A stale launch header must never survive a mode switch.
+    for stride in [8, 1, 8] {
+        let mut data = vec![[0.; 4]; 2 * n];
+        for i in (0..n).step_by(stride) {
+            let mut dir = [0., 0., 1., if (i / stride) % 5 == 0 { 2. } else { 1. }];
+            let axis = (i / stride) % 3;
+            dir[axis] = if (i / stride) % 2 == 0 { -2. } else { 2. };
+            data[i] = [-0.5 * dir[0], -0.5 * dir[1], 0.5 - 0.5 * dir[2], 0.];
+            data[n + i] = dir;
+        }
+        let rays = d.upload([129, 134], &data)?;
+        q.run(view, &rays, 255)?.wait()?;
+        let reference = d.read_f32(q.texture())?;
+        assert_eq!(
+            reference[..n].iter().filter(|v| v[3] == 1.).count(),
+            n.div_ceil(stride)
+        );
+        for split in [0.5, 1., 2.] {
+            q.run_queued(view, &rays, 255, split)?.wait()?;
+            let got = d.read_f32(q.texture())?;
+            for (i, (a, b)) in got.iter().zip(&reference).enumerate() {
+                assert_eq!(a, b, "split {split} lane {i}");
+            }
+        }
+    }
+    Ok(())
+}

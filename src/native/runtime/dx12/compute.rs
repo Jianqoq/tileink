@@ -104,7 +104,6 @@ impl Frame {
             for resource in batch.resources() {
                 if let Resource::Acceleration(map) = resource {
                     if !map.built.get() {
-                        map.native.work.activate(&frame.list);
                         let mut copies =
                             super::super::graphics::resident::Copies::new(batch.acceptance());
                         for mesh in &map.native.meshes {

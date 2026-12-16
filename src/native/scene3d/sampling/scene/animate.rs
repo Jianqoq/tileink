@@ -8,14 +8,10 @@ use crate::{
 };
 use std::rc::Rc;
 pub(super) struct Stream {
-    pub(super) schedule: Rc<std::cell::Cell<super::schedule::Schedule>>,
-    pub(super) output: std::cell::Cell<Option<usize>>,
     rows: NativeTexture,
     origin: Option<super::SceneOrigin>,
+    pub(super) world_positions: Option<Rc<Buffer>>,
     dirty: Option<NativeTexture>,
-    // During ordinary TLAS operation the last assignment can remain dormant.
-    dormant: Option<u32>,
-    pub(super) reuse_grouping: bool,
     header: Vec<u32>,
     pub(super) layout: Rc<Buffer>,
 }
@@ -33,64 +29,22 @@ impl QueryView {
     }
 }
 
-struct Plan {
-    build: Build,
-    schedule: Rc<std::cell::Cell<super::schedule::Schedule>>,
-    dormant: Option<u32>,
-    reuse_grouping: bool,
-}
-
-// Decide native layout and spatial-map validity together, before mutating the view.
-fn plan(v: &QueryView, settings: super::BuildPolicy) -> Result<Plan> {
+// Updates can change transforms and topology without changing the layout.
+// A different layout is built only after an explicit policy change.
+fn plan(v: &QueryView, settings: super::BuildPolicy) -> Result<Build> {
     let reuse = v.motion.is_some();
     let policy = settings.tlas;
-    let automatic = policy.mode == super::TlasMode::Auto;
-    let eligible = policy.select(v.keys.len(), v.capacity(), v.map.adapter.partition_limit())?;
-    let schedule = v
-        .motion
-        .as_ref()
-        .filter(|_| v.allocation.2 == policy)
-        .map(|m| Rc::clone(&m.schedule))
-        .unwrap_or_default();
-    let (partition, drift) = if automatic {
-        schedule.get().decide(
-            eligible,
-            v.map.partition.is_some(),
-            v.keys.len() as u32,
-            v.refits,
-        )
-    } else {
-        (eligible, false)
-    };
-    // Slots are fixed in a resident stream. Every former partition still
-    // fits even after movement. Regroup if locality has likely degraded.
-    let previous = v.motion.as_ref().and_then(|m| m.dormant);
-    let saved = v.map.partition.as_ref().map(|g| g.size).or(previous);
-    let retain = automatic
-        && eligible
-        && !drift
-        && v.map.assignment.is_some()
-        && v.allocation.2 == policy
-        && saved == Some(policy.group_size)
-        && (schedule.get().sample.long_moves as usize) * 5 <= v.keys.len();
-    // Rebuilding a native PTLAS at its age limit does not change slot
-    // membership. Reuse the GPU mapping for local motion. Drift, policy
-    // changes and the first assignment still require a spatial sort.
-    let reuse_grouping = partition
-        && retain
-        && reuse
-        && (v.map.partition.is_none() || schedule.get().sample.long_moves == 0);
+    let partition = policy.select(v.capacity(), v.map.adapter.partition_limit())?;
     let same = v.map.partition.as_ref().map(|g| g.size) == partition.then_some(policy.group_size);
     let within_refit_limit = v.refits < settings.max_refits;
     let mut build = Build {
         resident: reuse,
-        switchable: automatic && eligible,
         partition: None,
         reuse: Some(v.map.clone()),
         meshes: v.next_inputs(),
         instances: Vec::new(),
         count: v.capacity(),
-        refit: same && !drift && within_refit_limit,
+        refit: same && within_refit_limit,
     };
     if !reuse {
         super::top::rebuild(&mut build, &v.keys, v.keys.len(), 0);
@@ -102,12 +56,7 @@ fn plan(v: &QueryView, settings: super::BuildPolicy) -> Result<Plan> {
             crate::native::runtime::ray::partition::Groups::new(v.capacity(), policy.group_size),
         ));
     }
-    Ok(Plan {
-        build,
-        schedule,
-        dormant: (!partition && retain).then_some(policy.group_size),
-        reuse_grouping,
-    })
+    Ok(build)
 }
 
 impl QueryCache {
@@ -166,7 +115,7 @@ impl QueryCache {
             ));
         }
         let rebase = old != origin;
-        let extra = origin.map(|o| o.constants(old)).transpose()?;
+        let extra = origin.map(|o| o.constants(old.is_none())).transpose()?;
         let planes = if origin.is_some() { 4 } else { 3 };
         if !rows.context.adapter.same_device(&v.map.adapter)
             || rows.format != F::Rgba32Float
@@ -187,15 +136,9 @@ impl QueryCache {
         if self.policy.min_capacity > v.capacity() {
             return Err(invalid("resubmit scene when growing a resident stream"));
         }
-        let Plan {
-            build,
-            schedule,
-            dormant,
-            reuse_grouping,
-        } = plan(v, self.policy)?;
+        let build = plan(v, self.policy)?;
         let partition = build.partition.is_some();
         let policy = self.policy.tlas;
-        let automatic = policy.mode == super::TlasMode::Auto;
         let layout = if let Some(m) = &v.motion {
             Rc::clone(&m.layout)
         } else {
@@ -204,13 +147,25 @@ impl QueryCache {
                     .map_err(NativeError::Recording)?,
             )
         };
+        // Invalid producer data must survive any number of cell changes.
+        // Keep split translations on the device, only for world streams.
+        let world_positions = if origin.is_none() {
+            None
+        } else if let Some(buffer) = v.motion.as_ref().and_then(|m| m.world_positions.as_ref()) {
+            Some(Rc::clone(buffer))
+        } else {
+            Some(Rc::new(
+                Buffer::new(&v.map.adapter, 24 * v.keys.len().max(1))
+                    .map_err(NativeError::Recording)?,
+            ))
+        };
         let map = v
             .map
             .adapter
             .acceleration(&build)
             .map_err(NativeError::Recording)?;
         self.cursor = None;
-        // A refit preserves native slot storage. A switched or rebuilt TLAS
+        // A refit preserves native slot storage. A rebuilt TLAS
         // needs every record, even unchanged slots and unused capacity.
         let operation = match (partition, build.refit) {
             (false, true) => Operation::Refit,
@@ -231,7 +186,6 @@ impl QueryCache {
             header.extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
         v.stats = SceneStats::prepared(&map, &build, 4 * header.len());
-        v.stats.upload_bytes += usize::from(automatic) * 16;
         let refreshed = build.meshes.iter().any(|m| m.refresh);
         v.inputs = build.meshes;
         for m in &mut v.inputs {
@@ -251,13 +205,10 @@ impl QueryCache {
             map.partition.as_ref().map_or(0, |g| g.count as usize);
         v.allocation.2 = policy;
         v.motion = Some(Stream {
-            output: std::cell::Cell::default(),
-            schedule,
+            world_positions,
             rows: rows.clone(),
             origin,
             dirty: dirty.cloned(),
-            dormant,
-            reuse_grouping,
             header,
             layout,
         });
@@ -315,27 +266,28 @@ impl Stream {
         ];
         let mut args = vec![meta, input, objects, packet, assignment, output];
         let mut source = String::new();
-        if v.allocation.2.mode == super::TlasMode::Auto {
-            source.push_str("#define METRICS 1\n");
-            let stats = b.buffer(vec![0; 16])?;
-            self.output.set(Some(
-                b.batch.readback(stats.0).map_err(NativeError::Recording)?,
-            ));
-            args.push(stats);
-            kinds.push(R::Buffer);
-            slots.push((6, "metrics", B::ReadWriteBuffer));
-        }
         if v.endpoints != 0 {
             source.push_str("#define HISTORY_GATE 1\n");
         }
-        if self.origin.is_some() {
-            source.push_str("#define WORLD_STREAM 1\n");
-        }
+
         if let Some(t) = &self.dirty {
             source.push_str("#define DIRTY 1\n");
             args.push(b.import_texture(t)?);
             kinds.push(R::Texture(F::Rgba32Float));
             slots.push((7, "dirty", B::Texture));
+        }
+        if let Some(buffer) = &self.world_positions {
+            source.push_str("#define WORLD_STREAM 1\n");
+            // The first world frame always visits all slots, including
+            // invalid producers. Sparse lists are legal only thereafter.
+            let resource = if self.header[7] != 0 {
+                b.batch.overwrite_buffer(buffer)
+            } else {
+                b.batch.import_buffer(buffer, &[])
+            };
+            args.push(Res(resource.map_err(NativeError::Recording)?));
+            kinds.push(R::Buffer);
+            slots.push((8, "world_positions", B::ReadWriteBuffer));
         }
         source.push_str(&super::prepare::with_writer(include_str!(
             "../../../../shaders/sampling/scene/animate.hlsl"

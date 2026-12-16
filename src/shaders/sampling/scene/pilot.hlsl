@@ -2,9 +2,10 @@
 // interval again, and the compact path always scans the complete input.
 ByteAddressBuffer config : register(t0);
 Texture2D<float4> rays : register(t1);
-RWByteAddressBuffer counters : register(u2);
+RWByteAddressBuffer queue : register(u2);
 RWByteAddressBuffer launch : register(u3);
 
+RWByteAddressBuffer arguments : register(u4);
 groupshared uint live, cones;
 
 [numthreads(8,8,1)]
@@ -27,10 +28,14 @@ void classify_queue(uint lane:SV_GroupIndex) {
     }
     GroupMemoryBarrierWithGroupSync();
     if(lane==0){
-        bool sort=(cones&(cones>>3))!=0;
-        bool direct=live>=56 && !sort;
-        counters.Store4(0,uint4(0,0,size));
-        counters.Store(16,direct?0:(sort?2:1));
-        launch.Store3(0,uint3(direct?uint2(0,1):(size+7)/8,1));
+        // Split only when there are few occupied lanes and several
+        // directional cones. Two coherent streams are cheaper to traverse
+        // in screen order than to scatter and reload.
+        bool compact=live<16u && countbits(cones)>2u;
+        queue.Store4(0,uint4(0,0,0,uint(compact)));
+        uint2 grid=(size+7u)/8u;
+        uint2 empty=uint2(0,1);
+        launch.Store3(0,uint3(compact?grid:empty,1));
+        arguments.Store3(0,uint3(compact?empty:grid,1));
     }
 }

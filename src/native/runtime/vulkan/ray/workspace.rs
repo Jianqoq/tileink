@@ -1,12 +1,10 @@
-//! The logical shader binding ends at the last record. A device address
-//! past it can supply aligned scratch without exposing it to the shader.
+//! Independent record and scratch buffers for the selected top-level layout.
 use super::*;
 use crate::native::runtime::ray::TopPlan;
 
 pub(super) struct Workspace {
     pub records: Rc<Arena>,
     memory: Rc<Arena>,
-    record_bytes: u64,
     pub scratch: u64,
 }
 impl Workspace {
@@ -27,13 +25,7 @@ impl Workspace {
             )
             .map(Rc::new)
         };
-        let combined = old.filter(|s| Rc::ptr_eq(&s.records, &s.memory));
-        let reserve = if plan.reserve != 0 {
-            plan.reserve + alignment
-        } else {
-            0
-        };
-        let bytes = plan.records.max(reserve);
+        let bytes = plan.records;
         let records = match old.filter(|s| s.records.capacities[0] >= bytes) {
             Some(s) => Rc::clone(&s.records),
             None => allocate(
@@ -44,35 +36,23 @@ impl Workspace {
             )?,
         };
         let required = plan.scratch + alignment;
-        let shared = (reserve != 0 || combined.is_some())
-            && records.capacities[0] >= plan.records + required;
-        let (memory, base) = if shared {
-            (Rc::clone(&records), plan.records)
-        } else if let Some(s) =
-            old.filter(|s| !Rc::ptr_eq(&s.memory, &records) && s.memory.capacities[0] >= required)
-        {
-            (Rc::clone(&s.memory), 0)
-        } else {
-            (allocate(required, U::empty())?, 0)
+        let existing = old.filter(|s| s.memory.capacities[0] >= required);
+        let memory = match existing {
+            Some(s) => Rc::clone(&s.memory),
+            None => allocate(required, U::empty())?,
         };
-        let reused = old.is_some_and(|s| Rc::ptr_eq(&s.memory, &memory));
-        let scratch = align(address(&memory) + base, alignment)?;
+        let reused = existing.is_some();
+        let scratch = align(address(&memory), alignment)?;
         Ok((
             Self {
                 records,
                 memory,
-                record_bytes: plan.records,
                 scratch,
             },
             reused,
         ))
     }
     pub fn sizes(&self) -> [u64; 2] {
-        let total = self.memory.capacities[0];
-        if Rc::ptr_eq(&self.records, &self.memory) {
-            [self.record_bytes, total - self.record_bytes]
-        } else {
-            [self.records.capacities[0], total]
-        }
+        [self.records.capacities[0], self.memory.capacities[0]]
     }
 }

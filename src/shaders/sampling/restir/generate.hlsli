@@ -66,6 +66,9 @@ TiConfig c=settings;
         float mass=(1.0f/float(count))*target*norm;
         float total=sum+mass;
         if(mass>0.0f&&(sum==0.0f||ti_coin(c,p,8u,s)*total<mass)){
+#if TI_DIRECT_POOL
+            out_pool.endpoint=v.endpoint;
+#endif
             out_pool.hit=v.hit;
             out_pool.sig=v.sig;
             out_pool.record=float4(float((handle&65535u)+1u),0,target,float(p.x+p.y*c.region.x));

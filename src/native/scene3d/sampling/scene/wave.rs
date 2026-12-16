@@ -10,7 +10,6 @@ pub(super) struct Queue {
     size: [u32; 2],
     pilot: ShaderPipeline,
     enqueue: ShaderPipeline,
-    finish: ShaderPipeline,
     trace: QueryKernel,
 }
 impl Queue {
@@ -24,12 +23,13 @@ impl Queue {
             },
             "classify_queue",
             [8, 8],
-            &[R::Buffer, tex, R::Buffer, R::Buffer],
+            &[R::Buffer, tex, R::Buffer, R::Buffer, R::Buffer],
             vec![
                 (0, "config", B::ReadBuffer),
                 (1, "rays", B::Texture),
-                (2, "counters", B::ReadWriteBuffer),
+                (2, "queue", B::ReadWriteBuffer),
                 (3, "launch", B::ReadWriteBuffer),
+                (4, "arguments", B::ReadWriteBuffer),
             ],
         )
         .map_err(|e| invalid(&e.to_string()))?;
@@ -44,24 +44,9 @@ impl Queue {
             vec![
                 (0, "config", B::ReadBuffer),
                 (1, "rays", B::Texture),
-                (2, "counters", B::ReadWriteBuffer),
+                (2, "arguments", B::ReadWriteBuffer),
                 (3, "queue", B::ReadWriteBuffer),
                 (4, "result", B::WriteTexture(F::Rgba32Float)),
-            ],
-        )
-        .map_err(|e| invalid(&e.to_string()))?;
-        let finish = program(
-            ShaderSources {
-                hlsl: Some(include_str!("../../../../shaders/sampling/scene/dispatch.hlsl").into()),
-                metal: None,
-            },
-            "finish_queue",
-            [8, 8],
-            &[R::Buffer; 3],
-            vec![
-                (0, "counters", B::ReadBuffer),
-                (1, "queue", B::ReadWriteBuffer),
-                (2, "arguments", B::ReadWriteBuffer),
             ],
         )
         .map_err(|e| invalid(&e.to_string()))?;
@@ -69,7 +54,6 @@ impl Queue {
             size,
             pilot,
             enqueue,
-            finish,
             trace: QueryKernel::default(),
         })
     }
@@ -85,7 +69,6 @@ impl Queue {
         let [w, h] = self.size;
         let config = b.buffer(bytemuck::bytes_of(&[w, h, split.to_bits(), 0]).to_vec())?;
         let input = b.import_texture(rays)?;
-        let counters = Res(b.batch.scratch(20).map_err(NativeError::Recording)?);
         let launch = Res(b.batch.scratch(12).map_err(NativeError::Recording)?);
         let scratch = Res(b
             .batch
@@ -93,12 +76,11 @@ impl Queue {
             .map_err(NativeError::Recording)?);
         let arguments = Res(b.batch.scratch(12).map_err(NativeError::Recording)?);
         let output = b.overwrite_texture(dst)?;
-        b.record(&self.pilot, &[config, input, counters, launch])?;
-        b.record(&self.enqueue, &[config, input, counters, scratch, output])?;
+        b.record(&self.pilot, &[config, input, scratch, launch, arguments])?;
+        b.record(&self.enqueue, &[config, input, arguments, scratch, output])?;
         b.batch
             .indirect(launch.0, 0)
             .map_err(NativeError::Recording)?;
-        b.record(&self.finish, &[counters, scratch, arguments])?;
         let resources = scene.bind(b)?;
         let kernel = self.trace.compile(scene, self.size, false, true)?;
         // One indirect command. Both classes start at a group boundary.

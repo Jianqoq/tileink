@@ -73,12 +73,13 @@ impl GpuQueries {
         args.extend(scene.bind(&mut b)?);
         args.push(b.overwrite_texture(&self.dst)?);
         b.record(self.kernel.get(scene, self.size, false)?, &args)?;
-        scene.submit(b)
+        b.submit()
     }
-    /// Compact active rays, classifying them by the upper ray parameter.
+    /// Use a GPU pilot to choose direct traversal or a compact queue
+    /// classified by the upper ray parameter.
     /// Zero directions and invalid intervals represent terminated paths.
-    /// Output layout and inactive sentinels match the direct query. Both
-    /// classes dispatch indirectly and scatter back to the source pixel.
+    /// Output layout and inactive sentinels match the direct query. In
+    /// compact mode both classes scatter back to the source pixel.
     /// # Errors
     /// Invalid threshold, incompatible rays, or failed native submission.
     pub fn run_queued(
@@ -103,7 +104,7 @@ impl GpuQueries {
             .as_mut()
             .ok_or_else(|| invalid("missing wavefront"))?
             .record(&mut batch, scene, rays, &self.dst, mask, split)?;
-        scene.submit(batch)
+        batch.submit()
     }
     /// Planes hold (one-based instance, one-based primitive, t, hit status),
     /// facing world normal and barycentric UV. Status is -1 for invalid rays.

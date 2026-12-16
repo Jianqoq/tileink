@@ -21,8 +21,6 @@ impl Layout {
     }
 }
 mod animate;
-pub(in crate::native) mod schedule;
-pub use schedule::MotionStats;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod group;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]

@@ -1,21 +1,42 @@
 import unittest
 from copy import deepcopy
 
-from query_regression import BACKENDS, CASES, check, parse
+from query_regression import BACKENDS, CASES, check, flight_startup, parse
 
 
-def log():
-    return ("gpu_trace=[1.0,2.0,3.0,7.0]\n"
+def log(count=4, frames=True):
+    prefix = "".join(f"frame={i} pose=0.1 query=0.9 update=Refit layout=Standard\n"
+                     for i in range(count + 6)) if frames else ""
+    return prefix + ("gpu_trace=[1.0,2.0,3.0,7.0]\n"
             "gpu=2 p95=7 p99=7 max_ms=7 samples=4 fps=450 mem=100 start_mib=91 end_mib=93 "
-            "error=0 velocity=0.0001 max_xy=0.0001 hash=abc material_hash=fff "
+            "error=0 velocity=0.0001 position=0.0000001 hash=abc material_hash=fff "
             "actor=1 trees=20 hits=100")
 
 
 class Regression(unittest.TestCase):
+    def test_flight_rejects_a_layout_change_even_after_startup(self):
+        data = log(30).replace("frame=29 pose=0.1 query=0.9 update=Refit layout=Standard",
+                               "frame=29 pose=0.1 query=0.9 update=Rebuild layout=Partitioned")
+        with self.assertRaisesRegex(ValueError, "layout changed at frame 29"):
+            flight_startup(data, 30)
+
+    def test_startup_gate_includes_untimed_frames(self):
+        startup = "".join(
+            f"frame={i} pose=0.25 query={34.75 if i == 1 else 1} "
+            f"update={'Rebuild' if i in (0, 5) else 'Refit'} layout=Partitioned\n"
+            for i in range(10))
+        rows = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
+        row = parse("flight", startup + log(frames=False), 4)
+        self.assertEqual((row["startup_frame"], row["startup_ms"], row["startup_rebuilds"]), (1, 35, 2))
+        self.assertEqual(row["p99"], 7)
+        rows["dx12/flight"] = row
+        self.assertEqual(check(rows, None, 0.15, 8, 10),
+                         ["dx12/flight: warmup frame 1 (Refit Partitioned) took 35.000 ms"])
+
     def test_isolated_spike_is_visible_even_if_p99_is_stable(self):
         trace = [1] * 200
         trace[72] = 35
-        data = (log().replace("[1.0,2.0,3.0,7.0]", str(trace))
+        data = (log(200).replace("[1.0,2.0,3.0,7.0]", str(trace))
                 .replace("gpu=2 p95=7 p99=7 max_ms=7 samples=4",
                          "gpu=1 p95=1 p99=1 max_ms=35 samples=200"))
         rows = {f"{api}/{case}": parse(case, data, 200) for api in BACKENDS for case in CASES}
@@ -29,6 +50,11 @@ class Regression(unittest.TestCase):
         rows["vulkan/reuse"]["error"] = 0.054
         self.assertEqual(check(rows, None, 0.15, 8),
                          ["dx12/world: missing result", "vulkan/reuse: numerical error"])
+
+    def test_reject_position_error_even_with_zero_velocity(self):
+        rows = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
+        rows["vulkan/world"] = parse("world", log() + " velocity=0 position=0.2", 4)
+        self.assertEqual(check(rows, None, 0.15, 8), ["vulkan/world: numerical error"])
 
     def test_reject_incomplete_or_invalid_samples(self):
         for field in ("samples=5", "error=nan", "mem=0", "p99=3", "hits=0"):

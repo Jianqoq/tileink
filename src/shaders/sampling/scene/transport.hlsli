@@ -1,7 +1,7 @@
 #define TI_GEOMETRY_EVAL 1
 // Geometry-only transport. Each uniform replay key is measured against
 // normalized key space. A sample is a connectivity test, never radiance.
-float3 ti_anchor(TiConfig cfg,uint key,uint depth,float3 u,out uint2 id,out float coverage){
+uint2 ti_select_anchor(TiConfig cfg,uint key,uint depth){
     uint2 header=uint2(ti_table(objects,0u).xy);
     // Full-word rejection avoids FP32 holes and unequal modulo bins.
     TiAddress addr=ti_address(cfg.options.x,uint2(key,0u),0u,0u,5u,depth,0u,0u);
@@ -19,8 +19,14 @@ float3 ti_anchor(TiConfig cfg,uint key,uint depth,float3 u,out uint2 id,out floa
     }
     uint3 range=uint3(ti_table(objects,1u+5u*lo).xyz);
     uint prim=k-(range.z-range.y);
+    return uint2(lo,prim);
+}
+
+// Reconstruct the sampled point from the exact primitive and key. Never
+// reuse the previous line of sight, coverage or transformed position.
+float3 ti_anchor(uint2 id,float3 u,out float coverage){
+    uint lo=id.x,prim=id.y;
     float3 a,e,f;
-    id=uint2(lo,prim);
     ti_triangle_edges(lo,prim,a,e,f);
     float s=sqrt(u.y);
     coverage=ti_coverage(lo,prim,float2(s*(1-u.z),s*u.z),false);
@@ -57,7 +63,28 @@ TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u
     return r;
 }
 
+float ti_segment(float3 origin,uint2 source,uint2 endpoint,float3 u){
+    float coverage;
+    float3 target=ti_anchor(endpoint,u,coverage);
+    return coverage>0.0f?coverage*ti_transmittance(origin,target-origin,0.0f,1.0f,source,endpoint,255u):0.0f;
+}
+
+#if TI_DIRECT_POOL
+TiPath ti_reconnect(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint2 endpoint){
+    float3 origin=TI_LOAD(image,p+uint2(0,3u*c.region.y)).xyz;
+    uint2 source=uint2(TI_LOAD(image,p+uint2(0,c.region.y)).xy);
+    float t=ti_segment(origin,source,endpoint,ti_variates(c,key,1u));
+    TiPath v=ti_path(float3(1,1,1),t,1u,true,1u);
+    v.sig.w=1;
+    v.endpoint=endpoint;
+    return v;
+}
+#endif
+
 TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
+#if TI_DIRECT_POOL
+    return ti_reconnect(c,image,p,key,ti_select_anchor(c,key,1u));
+#else
     uint edges=TI_SEGMENTS;
     // Enhanced samples both short and long paths, replaying the original length.
     if(c.options.y==3u)edges=1u+ti_pcg(key)%TI_SEGMENTS;
@@ -72,9 +99,7 @@ TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4
     }
     float3 origin=edges==1u?TI_LOAD(image,p+uint2(0,3u*c.region.y)).xyz:ti_replay_position(state);
     uint2 source=uint2(edges==1u?TI_LOAD(image,p+uint2(0,c.region.y)).xy:state.xy);
-    uint2 endpoint;
-    float coverage;
-    float3 target=ti_anchor(c,key,edges,ti_variates(c,key,edges),endpoint,coverage);
-    if(coverage>0.0f)v.hit.xyz=coverage*ti_transmittance(origin,target-origin,0.0f,1.0f,source,endpoint,255u);
+    v.hit.xyz=ti_segment(origin,source,ti_select_anchor(c,key,edges),ti_variates(c,key,edges));
     return v;
+#endif
 }

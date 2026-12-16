@@ -1,7 +1,8 @@
 //! Reproducible, serialized query frames. Arguments: instances, triangles
 //! per prototype (a square), moving instances, width, optional cumulative stage.
-//! Select tlas, ptlas or auto in argument 6 to isolate a layout per process.
+//! Select tlas or ptlas in argument 6 to isolate a layout per process.
 //! For sparse and queue cases argument 7 sets the stride between active rays.
+//! Argument 8 can alternate sides (opposed) or vary all three axes (scatter).
 //! Use resident for GPU-authored transforms, full for all consumer stages
 //! plus resident transforms or compact for packed attributes and core material.
 //! `TILEINK_QUERY_CAPTURE` exports raw RGBA32F planes.
@@ -83,10 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let anchor = glam::DVec3::new(1e9, -1e9, 1e9);
     let origin = SceneOrigin::near(anchor, 256.)?;
     let compact = phase == "compact" || world;
-    let resident = matches!(
-        phase.as_str(),
-        "cycle" | "dirty" | "resident" | "full" | "auto"
-    ) || compact;
+    let resident = matches!(phase.as_str(), "cycle" | "dirty" | "resident" | "full") || compact;
     if !matches!(
         phase.as_str(),
         "" | "compact"
@@ -95,7 +93,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | "queue"
             | "core"
             | "packed"
-            | "auto"
             | "edits"
             | "resident"
             | "dirty"
@@ -116,6 +113,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let primary = phase == "primary" || surface;
     // Primary visibility generates its own rays. Keep the explicit ray
     // texture and query output out of the measured primary workload.
+    let sparse = matches!(phase.as_str(), "sparse" | "queue");
+    let stride = if sparse { arg(7, 16)? } else { 1 };
+    let (opposed, scatter) = match std::env::args().nth(8).as_deref() {
+        None => (false, false),
+        Some("opposed") if sparse => (true, false),
+        Some("scatter") if sparse => (true, true),
+        _ => return Err("expected opposed or scatter in sparse or queue mode".into()),
+    };
+    if stride == 0 {
+        return Err("ray stride cannot be zero".into());
+    }
+    let reverse = |i: usize| opposed && (i / stride) % 2 == 1;
     let mut explicit = if primary {
         None
     } else {
@@ -133,16 +142,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect::<Vec<_>>();
         data.resize(data.len() * 2, [0., 0., 1., 1.]);
-        if matches!(phase.as_str(), "sparse" | "queue") {
-            let stride = arg(7, 16)?;
-            if stride == 0 {
-                return Err("ray stride cannot be zero".into());
-            }
-            for (i, ray) in data[(w * h) as usize..].iter_mut().enumerate() {
+        if sparse {
+            let (origins, directions) = data.split_at_mut((w * h) as usize);
+            for (i, ray) in directions.iter_mut().enumerate() {
                 if !i.is_multiple_of(stride) {
                     ray[2] = 0.;
+                } else if reverse(i) {
+                    origins[i][2] = 1.;
+                    ray[2] = -1.;
                 } else if (i / stride).is_multiple_of(2) {
                     ray[3] = 2.;
+                }
+                if scatter && ray[2] != 0. {
+                    // Vary direction while keeping the unanimated hit point.
+                    let sign = if i / stride % 4 < 2 { -1. } else { 1. };
+                    let axis = (i / stride / 4) % 3;
+                    if axis < 2 {
+                        ray[axis] = 1.25 * sign;
+                        origins[i][axis] -= 0.5 * ray[axis];
+                    }
                 }
             }
         }
@@ -217,9 +235,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let modes: &[_] = match std::env::args().nth(6).as_deref() {
         Some("tlas") => &[TlasMode::Standard],
         Some("ptlas") => &[TlasMode::Partitioned],
-        Some("auto") => &[TlasMode::Auto],
         None => &[TlasMode::Standard, TlasMode::Partitioned],
-        _ => return Err("expected tlas, ptlas or auto".into()),
+        _ => return Err("expected tlas or ptlas".into()),
     };
     for &mode in modes {
         if mode == TlasMode::Partitioned && !dev.supports_partitioned_queries() {
@@ -229,21 +246,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         let mut cache = QueryCache::new(&dev);
-        let cache_mode = if modes.len() > 1 && phase == "auto" && mode == TlasMode::Partitioned {
-            TlasMode::Auto
-        } else {
-            mode
-        };
-        cache.policy.tlas.mode = cache_mode;
+        cache.policy.tlas.mode = mode;
         let mut gpu = vec![];
         let mut wall = 0.;
         let mut memory = timing::Memory::default();
-        if let Ok(s) = std::env::var("TILEINK_QUERY_BUILD_MIB") {
-            cache.policy.tlas.auto_input_budget = s.parse::<u64>()? * 1_048_576;
-        }
-        let mut last = None;
-        let mut transitions = Vec::new();
-
         let last_frame = timing::last()?;
         for i in 0..=last_frame {
             let start = Instant::now();
@@ -284,7 +290,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 scene.queries(&mut cache, |_| QueryFlags::default())?
             };
-            let prepare_ms = start.elapsed().as_secs_f64() * 1000.;
             let job = if let Some(p) = &mut vis {
                 p.run(v, PrimaryCamera::default())?
             } else {
@@ -300,25 +305,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("missing timestamps")?
                 .as_secs_f64()
                 * 1000.;
-            if last == Some(TlasMode::Standard) && v.tlas_mode() == TlasMode::Partitioned {
-                transitions.push((prepare_ms, t));
-            }
-            last = Some(v.tlas_mode());
-            if i == last_frame
-                && let Some((cpu, t)) = transitions.first()
-            {
-                println!(
-                    "returns={} first_cpu={cpu:.5} first_gpu={t:.5}",
-                    transitions.len()
-                );
-            }
-            if cache_mode == TlasMode::Auto && i == last_frame {
-                println!(
-                    "automatic={:?} feedback={:?}",
-                    v.tlas_mode(),
-                    v.motion_stats()
-                );
-            }
+            assert_eq!(v.tlas_mode(), mode);
             if i >= timing::WARMUP {
                 wall += start.elapsed().as_secs_f64();
                 gpu.push(t);
@@ -359,6 +346,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } else {
                             0.5
                         };
+                        let expected = if reverse(idx) {
+                            1. - expected
+                        } else {
+                            expected
+                        };
                         error = error.max((hit[2] - expected).abs());
                         if !hit[2].is_finite() || (hit[2] - expected).abs() > 0.00001 {
                             return Err("incorrect distance".into());
@@ -370,8 +362,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 if motion {
                     let mut max_motion = 0_f32;
+                    let mut position_error = 0_f64;
                     for idx in 0..pixels {
                         if out[idx + 3 * pixels][3] == 1. {
+                            // Decode the actual fourth plane independently of
+                            // the motion plane. Identity orthographic projection
+                            // maps pixel centres directly to scene coordinates.
+                            let p = out[idx + 3 * pixels];
+                            let x = (idx % w as usize) as f64;
+                            let y = (idx / w as usize) as f64;
+                            let expected = [
+                                (2. * x + 1.) / f64::from(w) - 1.,
+                                1. - (2. * y + 1.) / f64::from(h),
+                                f64::from(out[idx][3]),
+                            ];
+                            for (v, e) in p.into_iter().zip(expected) {
+                                if !v.is_finite() {
+                                    return Err("nonfinite position".into());
+                                }
+                                position_error = position_error.max((f64::from(v) - e).abs());
+                            }
                             let velocity = out[idx + 2 * pixels];
                             if !velocity[0].is_finite() || !velocity[1].is_finite() {
                                 return Err("nonfinite motion".into());
@@ -382,7 +392,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if max_motion > 0.001 {
                         return Err("unexpected lateral motion in orthographic camera".into());
                     }
-                    println!("max_xy={max_motion:.8}");
+                    println!("velocity={max_motion:.8} position={position_error:.10}");
+                    if position_error > 1e-5 {
+                        return Err("incorrect reconstructed position".into());
+                    }
                 }
                 if primary && let Some(prefix) = std::env::var_os("TILEINK_QUERY_CAPTURE") {
                     let file =

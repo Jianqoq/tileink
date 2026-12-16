@@ -2,7 +2,7 @@
 // one class, so the lists always fit into a single pixel-sized allocation.
 ByteAddressBuffer config : register(t0);
 Texture2D<float4> rays : register(t1);
-RWByteAddressBuffer counters : register(u2);
+RWByteAddressBuffer arguments : register(u2);
 RWByteAddressBuffer queue : register(u3);
 #ifdef __spirv__
 [[vk::image_format("rgba32f")]]
@@ -14,9 +14,19 @@ RWTexture2D<float4> result : register(u4);
 void append_ray(uint cls,uint index,uint total,float3 direction){
     uint count=WaveActiveCountBits(true);
     uint first=0;
-    if(WaveIsFirstLane())counters.InterlockedAdd(4*cls,count,first);
+    if(WaveIsFirstLane()){
+        queue.InterlockedAdd(4*cls,count,first);
+        // At most one new 64-ray block per reservation. Only its owner
+        // grows the indirect launch. No finalization dispatch or CPU poll.
+        if((first+count+63u)/64u>(first+63u)/64u){
+            uint block;
+            queue.InterlockedAdd(8,1,block);
+            arguments.InterlockedMax(0,min(block+1u,4096u));
+            if(block>=4096u)arguments.InterlockedMax(4,1u+block/4096u);
+        }
+    }
     first=WaveReadLaneFirst(first);
-    bool reverse=count>=8 && counters.Load(16)==2 && dot(direction,WaveReadLaneFirst(direction))<0;
+    bool reverse=count>=8 && dot(direction,WaveReadLaneFirst(direction))<0;
     uint back=WavePrefixCountBits(reverse);
     uint forward=WavePrefixCountBits(true)-back;
     uint slot=reverse?count-1-back:forward;

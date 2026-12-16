@@ -208,7 +208,6 @@ impl QueryView {
         let meshes = self.next_inputs();
         let mut build = Build {
             resident: false,
-            switchable: false,
             partition: None,
             reuse: Some(self.map.clone()),
             meshes,

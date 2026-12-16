@@ -9,7 +9,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
-    "flight": "query_flight auto",
+    "flight": "query_flight tlas",
     "local": "query_stress 100000 1 1024 1920 compact tlas",
     "world": "query_stress 100000 1 1024 1920 world tlas",
     "sparse": "query_stress 100000 1 1024 1920 queue tlas 16",
@@ -17,6 +17,25 @@ CASES = {
     "budget": "query_reuse quad 960 2",
 }
 BACKENDS = ("dx12", "vulkan")
+WARMUP = 6
+
+
+def flight_startup(log, expected):
+    frames = re.findall(r"frame=(\d+) pose=([\d.]+) query=([\d.]+) update=(\w+) layout=(\w+)", log)
+    if len(frames) != expected + WARMUP or any(int(f[0]) != i for i, f in enumerate(frames)):
+        raise ValueError("flight: incomplete startup or frame trace")
+    # Flight never requests a layout change. A rebuild may change capacity,
+    # but even a single transient switch invalidates the comparison.
+    for index, _, _, _, mode in frames:
+        if mode != frames[0][4]:
+            raise ValueError(f"flight: layout changed at frame {index}")
+    # Keep initial construction out of steady-state percentiles, not the hard limit.
+    samples = [(float(p) + float(q), int(i), u, layout) for i, p, q, u, layout in frames[:24]]
+    worst, frame, update, layout = max(samples)
+    warm, index, method, mode = max(samples[:WARMUP])
+    return dict(startup_ms=worst, startup_frame=frame, startup_update=update, startup_layout=layout,
+                startup_rebuilds=sum(u == "Rebuild" for _, _, u, _ in samples),
+                warmup_ms=warm, warmup_frame=index, warmup_update=method, warmup_layout=mode)
 
 
 def parse(name, log, expected):
@@ -31,8 +50,8 @@ def parse(name, log, expected):
     slowest = trace.index(max(trace)) + 1
     trace.sort()
     keys = ["fps", "gpu", "p95", "p99", "max_ms", "mem", "start_mib", "end_mib", "error"]
-    keys += ["velocity"] if name == "flight" else []
-    keys += ["max_xy"] if name in ("world", "local") else []
+    keys += ["velocity"] if name in ("flight", "local", "world") else []
+    keys += ["position"] if name in ("world", "local") else []
     result = {key: float(fields[key]) for key in keys}
     if not all(math.isfinite(x) and x >= 0 for x in result.values()):
         raise ValueError(f"{name}: invalid metrics")
@@ -46,6 +65,8 @@ def parse(name, log, expected):
         if result[key] <= 0:
             raise ValueError(f"{name}: empty result")
     result["slowest_sample"] = slowest
+    if name == "flight":
+        result.update(flight_startup(log, expected))
     result["hash"] = fields["hash"]
     if name in ("local", "world"):
         result["material_hash"] = fields["material_hash"]
@@ -61,9 +82,12 @@ def check(rows, baseline, slowdown, growth, max_frame_ms=None):
                 failures.append(f"{key}: missing result")
                 continue
             row = rows[key]
+            if max_frame_ms is not None and row.get("warmup_ms", 0) > max_frame_ms:
+                failures.append(f"{key}: warmup frame {row['warmup_frame']} "
+                                f"({row['warmup_update']} {row['warmup_layout']}) took {row['warmup_ms']:.3f} ms")
             if max_frame_ms is not None and row["max_ms"] > max_frame_ms:
                 failures.append(f"{key}: timed sample {row['slowest_sample']} took {row['max_ms']:.3f} ms")
-            if row["error"] > 1e-5 or row.get("velocity", 0) > 0.002 or row.get("max_xy", 0) > 0.001:
+            if row["error"] > 1e-5 or row.get("velocity", 0) > (0.002 if name == "flight" else 0.001) or row.get("position", 0) > 1e-5:
                 failures.append(f"{key}: numerical error")
             if row["end_mib"] - row["start_mib"] > growth:
                 failures.append(f"{key}: heap grew during playback")
@@ -102,7 +126,7 @@ def check(rows, baseline, slowdown, growth, max_frame_ms=None):
 
 def collect(folder, cycles):
     env = dict(os.environ, TILEINK_QUERY_CYCLES=str(cycles), TILEINK_QUERY_TRACE="1")
-    for key in ("TILEINK_QUERY_CAPTURE", "TILEINK_QUERY_BUILD_MIB", "TILEINK_TEST_VALIDATION"):
+    for key in ("TILEINK_QUERY_CAPTURE", "TILEINK_TEST_VALIDATION"):
         env.pop(key, None)
     rows, errors = {}, []
     for api in BACKENDS:
@@ -140,7 +164,7 @@ def main():
     parser.add_argument("--cycles", type=int, default=84, help="12 frames/cycle, 6 warmup frames")
     parser.add_argument("--slowdown", type=float, default=0.15)
     parser.add_argument("--growth-mib", type=float, default=8.0)
-    parser.add_argument("--max-frame-ms", type=float, help="optional hard GPU limit for each timed sample")
+    parser.add_argument("--max-frame-ms", type=float, help="GPU limit for timed samples and flight warmup")
     args = parser.parse_args()
     if args.max_frame_ms is not None and (not math.isfinite(args.max_frame_ms) or args.max_frame_ms <= 0):
         parser.error("--max-frame-ms must be finite and positive")

@@ -1,6 +1,9 @@
 // Change of variables and pairwise GRIS. A candidate is evaluated at
 // both receivers even if its partner has zero weight.
 struct TiShift {
+#if TI_DIRECT_POOL
+    uint2 endpoint;
+#endif
 #if TI_SPARSE
     float4 hit;
     float4 shifted;
@@ -14,6 +17,9 @@ struct TiShift {
 };
 TiShift ti_change(TiPool x,float4 u,float4 z,float4 sig,float4 rev){
     TiShift v;
+#if TI_DIRECT_POOL
+    v.endpoint=x.endpoint;
+#endif
     v.record=x.record;
     v.age=x.color.w;
     v.home=float4(u.xyz,ti_luma(u.xyz));
@@ -56,6 +62,9 @@ TiPool ti_pair(TiConfig c,TiShift x,TiShift y,float u){
     float sum=left.w+right.w;
     float m=min(a+b,16777216.0f);
     TiPool result;
+#if TI_DIRECT_POOL
+    result.endpoint=0;
+#endif
     result.record=float4(0,m,0,0);
     result.color=float4(0,0,0,0);
 #if TI_SPARSE
@@ -65,6 +74,9 @@ TiPool ti_pair(TiConfig c,TiShift x,TiShift y,float u){
     if(sum>0.0f){
         bool take=right.w>0.0f&&(left.w==0.0f||u*sum<right.w);
 #if TI_SPARSE
+#if TI_DIRECT_POOL
+        result.endpoint=take?y.endpoint:x.endpoint;
+#endif
         result.hit=take?y.shifted:x.hit;
         result.sig=take?y.sig:x.sig;
 #endif

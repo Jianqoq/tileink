@@ -43,6 +43,9 @@ bool ti_connect(TiConfig c,float4 e,float4 pdf,bool diffuse,float area,bool last
     return e.x>=size_limit*pdf.x*e.z&&(last||diffuse||e.x>=size_limit*pdf.y*e.y);
 }
 struct TiPool {
+#if TI_DIRECT_POOL
+    uint2 endpoint;
+#endif
 #if TI_SPARSE
     float4 hit;
     float4 sig;
@@ -52,7 +55,14 @@ struct TiPool {
 };
 TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
     TiPool x;
-#if TI_SPARSE
+#if TI_DIRECT_POOL
+    // The first two planes are the public record and estimated RGB.
+    // An exact face address replaces the repeated scalar and unit factors.
+    float4 meta=TI_LOAD(img,p+uint2(0,2u*height));
+    x.hit=float4(meta.xxx,1);
+    x.sig=float4(1,meta.y,1,1);
+    x.endpoint=uint2(meta.zw);
+#elif TI_SPARSE
     x.hit=TI_LOAD(img,p+uint2(0,2u*height));
     x.sig=TI_LOAD(img,p+uint2(0,3u*height));
 #endif
@@ -60,7 +70,9 @@ TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
     x.color=TI_LOAD(img,p+uint2(0,height));
     return x;
 }
-#if TI_SPARSE
+#if TI_DIRECT_POOL
+#define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),float4(x.hit[0],x.sig.y,x.endpoint))
+#elif TI_SPARSE
 #define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),x.hit); TI_STORE((p)+uint2(0,3u*c.region.y),x.sig)
 #else
 #define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color)

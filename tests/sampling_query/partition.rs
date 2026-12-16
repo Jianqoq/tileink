@@ -25,7 +25,7 @@ fn partitioned_and_standard_hits_match_after_edits_and_mode_changes() -> Result<
     if !available {
         assert!(scene.tracked_queries(&mut split).is_err());
         assert!(std::env::var_os("TILEINK_REQUIRE_PTLAS").is_none());
-        split.policy.tlas.mode = TlasMode::Auto;
+        split.policy.tlas.mode = TlasMode::Standard;
         assert_eq!(
             scene.tracked_queries(&mut split)?.tlas_mode(),
             TlasMode::Standard
@@ -49,17 +49,13 @@ fn partitioned_and_standard_hits_match_after_edits_and_mode_changes() -> Result<
             3 => {
                 scene.set(555, at(40., 0.25))?;
             }
-            4 => split.policy.tlas.mode = TlasMode::Standard,
-            5 => {
-                split.policy.tlas.mode = TlasMode::Auto;
-                split.policy.tlas.auto_min_instances = 100;
-            }
+            4 | 8 => split.policy.tlas.mode = TlasMode::Standard,
+            5 => split.policy.tlas.mode = TlasMode::Partitioned,
             6 => {
                 split.policy.max_refits = 0;
                 scene.set(2, at(10., 0.25))?;
             }
             7 => split.policy.min_capacity = 600,
-            8 => split.policy.tlas.auto_min_instances = 1000,
             _ => {}
         }
         let a = scene.tracked_queries(&mut normal)?;
@@ -107,7 +103,9 @@ fn partition_batch_compacts_holes_without_revisiting_unchanged_instances() -> Re
     let mut q = GpuQueries::new(&d, [1, 1])?;
     let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
     let mut cache = QueryCache::new(&d);
-    cache.policy.tlas.auto_min_instances = 1;
+    if d.supports_partitioned_queries() {
+        cache.policy.tlas.mode = TlasMode::Partitioned;
+    }
     cache.policy.tlas.group_size = 8;
     cache.policy.min_capacity = 125;
     q.run(scene.tracked_queries(&mut cache)?, &rays, 255)?
@@ -239,94 +237,51 @@ fn gpu_policy_switch_uses_live_transforms() -> Result<()> {
 }
 
 #[test]
-fn automatic_dense_updates_change_layout_and_preserve_hits() -> Result<()> {
+fn fixed_layout_survives_alternating_dense_and_static_updates() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    if !d.supports_partitioned_queries() {
-        return Ok(());
-    }
     let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
     let chain = LodChain::new(&mesh);
     let tex = ctx.create_texture(1, 1)?;
     let scene = layers(&ctx, &chain, &tex, &[0.75])?;
-    let mut cache = QueryCache::new(&d);
-    cache.policy.tlas.auto_min_instances = 1;
-    // Force different-sized input ranges and check untouched spare slots too.
-    cache.policy.min_capacity = 16_384;
-    let mut pass = GpuVisibility::new(&d, [1, 1])?;
-    pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
-        .wait()?;
-    let mut allocation = None;
-    for i in 0..32 {
-        let phase = i % 16;
-        let z = if phase < 5 {
-            0.25 + phase as f32 / 16.
-        } else {
-            0.5
-        };
-        let rows = d.upload(
-            [1, 3],
-            &[[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., z]],
-        )?;
-        let view = cache.gpu_transforms(&rows)?;
-        assert_eq!(
-            view.tlas_mode(),
-            if (4..13).contains(&phase) {
-                TlasMode::Standard
-            } else {
-                TlasMode::Partitioned
-            }
-        );
-        pass.run(view, PrimaryCamera::default())?.wait()?;
-        let bytes = view.acceleration_bytes().total();
-        assert_eq!(*allocation.get_or_insert(bytes), bytes);
-        assert_eq!(
-            view.stats().partitions_touched_upper_bound,
-            view.partition_count() as usize
-        );
-        if phase == 4 || phase == 13 {
-            assert_eq!(view.stats().update, Update::Rebuild);
-            assert!(view.stats().top_reused);
-            assert!(view.stats().scratch_reused);
+    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
+        if mode == TlasMode::Partitioned && !d.supports_partitioned_queries() {
+            continue;
         }
-        assert_eq!(view.motion_stats().unwrap().changed, u32::from(phase < 5));
-        assert_eq!(d.read_f32(pass.hits())?[0][3], z);
+        let mut cache = QueryCache::new(&d);
+        cache.policy.tlas.mode = mode;
+        // Exercise spare records without triggering an age rebuild.
+        cache.policy.min_capacity = 16_384;
+        let mut pass = GpuVisibility::new(&d, [1, 1])?;
+        pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+            .wait()?;
+        let mut allocation = None;
+        for i in 0..32 {
+            let phase = i % 16;
+            let z = if phase < 5 {
+                0.25 + phase as f32 / 16.
+            } else {
+                0.5
+            };
+            let rows = d.upload(
+                [1, 3],
+                &[[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., z]],
+            )?;
+            let view = cache.gpu_transforms(&rows)?;
+            assert_eq!(view.tlas_mode(), mode);
+            pass.run(view, PrimaryCamera::default())?.wait()?;
+            let bytes = view.acceleration_bytes().total();
+            assert_eq!(*allocation.get_or_insert(bytes), bytes);
+            assert_eq!(
+                view.stats().partitions_touched_upper_bound,
+                view.partition_count() as usize
+            );
+            assert_eq!(view.stats().update, Update::Refit);
+            assert!(view.stats().top_reused);
+            assert_eq!(d.read_f32(pass.hits())?[0][3], z);
+        }
     }
-    Ok(())
-}
-
-#[test]
-fn automatic_stream_counts_spatially_distinct_changes() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let scene = layers(&ctx, &chain, &tex, &[0.25, 0.75])?;
-    let mut cache = QueryCache::new(&d);
-    let mut pass = GpuVisibility::new(&d, [1, 1])?;
-    pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
-        .wait()?;
-    let data = d.upload(
-        [2, 3],
-        &[
-            [1., 0., 0., 8.],
-            [1., 0., 0., 16.],
-            [0., 1., 0., 0.],
-            [0., 1., 0., 0.],
-            [0., 0., 1., 0.25],
-            [0., 0., 1., 0.75],
-        ],
-    )?;
-    let view = cache.gpu_transforms(&data)?;
-    pass.run(view, PrimaryCamera::default())?.wait()?;
-    let report = view.motion_stats().unwrap();
-    assert_eq!(
-        (report.changed, report.long_moves, report.occupied_bins),
-        (2, 2, 2)
-    );
     Ok(())
 }
 
@@ -405,13 +360,12 @@ fn dirty_slot_stream_deduplicates_and_skips_padding() -> Result<()> {
         &[[-1.; 4], [1.; 4], [9.; 4], [f32::NAN; 4], [0.5; 4], [1.; 4]],
     )?;
     let pad = d.upload([1, 1], &[[-1.; 4]])?;
-    for mode in [TlasMode::Standard, TlasMode::Partitioned, TlasMode::Auto] {
+    for mode in [TlasMode::Standard, TlasMode::Partitioned] {
         if mode == TlasMode::Partitioned && !d.supports_partitioned_queries() {
             continue;
         }
         let mut cache = QueryCache::new(&d);
         cache.policy.tlas.mode = mode;
-        cache.policy.tlas.auto_min_instances = 1;
         let mut pass = GpuVisibility::new(&d, [1, 1])?;
         pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
             .wait()?;
@@ -430,12 +384,7 @@ fn dirty_slot_stream_deduplicates_and_skips_padding() -> Result<()> {
             let view = cache.gpu_dirty_transforms(&rows, slots)?;
             pass.run(view, PrimaryCamera::default())?.wait()?;
             assert!((d.read_f32(pass.hits())?[0][3] - z).abs() < 1e-6);
-            if mode == TlasMode::Auto {
-                assert_eq!(
-                    view.motion_stats().unwrap().changed,
-                    u32::from(slots.size().0 > 1)
-                );
-            }
+            assert_eq!(view.tlas_mode(), mode);
         }
     }
     Ok(())
@@ -484,7 +433,9 @@ fn age_rebuild_keeps_stationary_slots_and_moving_neighbors() -> Result<()> {
     let tex = ctx.create_texture(1, 1)?;
     let scene = layers(&ctx, &chain, &tex, &[0.5, 0.9])?;
     let mut cache = QueryCache::new(&d);
-    cache.policy.tlas.auto_min_instances = 1;
+    if d.supports_partitioned_queries() {
+        cache.policy.tlas.mode = TlasMode::Partitioned;
+    }
     cache.policy.max_refits = 1;
     let mut pass = GpuVisibility::new(&d, [1, 1])?;
     pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
@@ -539,14 +490,22 @@ fn split_world_stream_rebases_without_losing_local_depth() -> Result<()> {
         pass.run(src.tracked_queries(&mut cache)?, PrimaryCamera::default())?
             .wait()?;
         assert!(cache.gpu_world_transforms(&pad, origin, None).is_err());
-        for (i, cell) in [origin, origin, next, origin].into_iter().enumerate() {
+        let far = SceneOrigin::near(DVec3::ZERO, 16.)?;
+        for (i, cell) in [origin, origin, next, origin, far, origin]
+            .into_iter()
+            .enumerate()
+        {
             let world = DMat4::from_translation(base + DVec3::Z * 0.501);
             let mut data = SceneOrigin::world_rows(world)?;
-            if i == 3 {
+            if i >= 3 {
                 data[0][0] = f32::NAN;
             }
             let rows = d.upload([1, 4], &data)?;
             let view = cache.gpu_world_transforms(&rows, cell, (i > 0).then_some(&pad))?;
+            if cell == far {
+                pass.run(view, PrimaryCamera::default())?.wait()?;
+                continue;
+            }
             let vp = cell.view_projection(DMat4::from_translation(-base))?;
             pass.run(
                 view,

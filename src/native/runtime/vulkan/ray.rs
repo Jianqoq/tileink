@@ -311,7 +311,6 @@ impl Vulkan {
             standard,
             partitioned.as_ref().map(|p| [p.bytes, p.scratch]),
             max_scratch,
-            alignment,
         );
         let (work, scratch_reused) =
             workspace::Workspace::new(self, &plan, previous.map(|s| &s.work), alignment, address)?;

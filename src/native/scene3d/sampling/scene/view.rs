@@ -56,7 +56,7 @@ impl GpuSceneSampler {
             "#define TI_SEGMENTS {segments}u\n{}",
             include_str!("../../../../shaders/sampling/scene/transport.hlsli")
         );
-        let sparse = GpuSparse::new_scene(d, size, s, &callbacks)?;
+        let sparse = GpuSparse::scene(d, size, s, &callbacks, segments == 1)?;
         Ok(Self {
             visibility,
             detail: None,
@@ -186,7 +186,8 @@ impl GpuSceneSampler {
     pub fn receivers(&self) -> Option<&NativeTexture> {
         self.texture().map(|_| self.visibility.hits())
     }
-    /// The four-plane GPU reservoir. The second plane holds visibility and age.
+    /// The second plane holds visibility and age. Single-segment geometry uses
+    /// three planes, longer paths use four.
     #[must_use]
     pub fn texture(&self) -> Option<&NativeTexture> {
         self.sparse.texture()
