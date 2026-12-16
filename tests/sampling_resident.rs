@@ -236,3 +236,102 @@ fn upload_is_bit_exact_with_padded_rows_and_needs_no_compute_pipeline() -> Resul
     ctx.check_validation()?;
     Ok(())
 }
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn allocation_tracking_follows_owner_and_reports_aligned_bytes() -> Result<()> {
+    let ctx = graphics::context()?;
+    let tracker = ctx.track_allocations();
+    assert!(tracker.snapshot().live.is_empty());
+    let tex = ctx.create_texture(17, 19)?;
+    let cloned = tex.clone();
+    let snap = tracker.snapshot();
+    assert_eq!(snap.untracked, 0);
+    assert_eq!(snap.live.len(), 1);
+    assert_eq!(snap.live[0].extent, [17, 19, 1]);
+    assert!(snap.local_bytes >= 17 * 19 * 4);
+    assert_eq!(snap.local_bytes, snap.live[0].bytes);
+    drop(tex);
+    assert_eq!(
+        ctx.track_allocations().snapshot().live[0].id,
+        snap.live[0].id
+    );
+    drop(cloned);
+    let after = tracker.snapshot();
+    assert_eq!(after.local_bytes, 0);
+    assert_eq!(after.peak_local_bytes, snap.local_bytes);
+    assert!(after.live.is_empty());
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn reusable_grids_preserve_sparse_flags_and_float_payloads() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let input = std::array::from_fn::<_, 27, _>(|i| {
+        [
+            f32::from_bits(i as u32),
+            -0.,
+            f32::from_bits(0x7fc0_0001),
+            i as f32,
+        ]
+    });
+    assert!(d.upload_reusable([3, 8], &input).is_err());
+    let tex = d.upload_reusable([3, 9], &input)?;
+    for _ in 0..2 {
+        let read = d.read_f32(&tex)?;
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&input),
+            bytemuck::cast_slice::<_, u8>(&read)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn gpu_profile_follows_the_submission_not_the_current_context_setting() -> Result<()> {
+    let mut ctx = graphics::context()?;
+    let weights = [[1., 0., 0., 1.]; 64];
+    let run = |ctx: &tileink::NativeContext| -> Result<_> {
+        let device = SamplingDevice::new(ctx);
+        let mut table = GpuDistribution::new(&device, [64, 1], Table::Cdf)?;
+        let input = device.upload([64, 1], &weights)?;
+        let submission = table.update(&input)?;
+        Ok((submission, table))
+    };
+    let (unmarked, baseline) = run(&ctx)?;
+    ctx.set_pass_profiling(true)?;
+    let (first, profiled) = run(&ctx)?;
+    // A skipped read must not put its queries back into a busy pool.
+    drop(run(&ctx)?);
+    ctx.set_pass_profiling(false)?;
+    let (last, _) = run(&ctx)?;
+    assert!(last.wait_with_gpu_profile()?.is_none());
+    let p = first.wait_with_gpu_profile()?.expect("marked submission");
+    assert!(unmarked.wait_with_gpu_profile()?.is_none());
+    assert_eq!(p.passes.first().unwrap().name, "setup");
+    assert_eq!(p.passes.last().unwrap().name, "finish");
+    assert!(
+        p.passes
+            .iter()
+            .any(|pass| pass.grid.is_some() && pass.resources.iter().any(|r| r.write))
+    );
+    for pass in p.passes {
+        assert!(pass.elapsed <= p.elapsed);
+        assert!(pass.logical_gb_per_second().is_none_or(f64::is_finite));
+        if pass.barriers == 0 {
+            assert!(pass.synchronization.is_zero());
+        }
+        let mut ids = std::collections::HashSet::new();
+        assert!(pass.resources.iter().all(|r| ids.insert(r.index)));
+    }
+    let d = SamplingDevice::new(&ctx);
+    assert_eq!(
+        d.read_f32(baseline.output().unwrap())?,
+        d.read_f32(profiled.output().unwrap())?
+    );
+    ctx.check_validation()?;
+    Ok(())
+}

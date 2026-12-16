@@ -36,7 +36,7 @@ fn plan() -> Result<(ComputeBatch, Manifest)> {
 #[test]
 fn manifest_is_deduplicated_and_rechecks_source_identity() -> Result<()> {
     let (batch, mut manifest) = plan()?;
-    let replay = manifest.clone().batch()?;
+    let replay = Manifest::batch(manifest.clone().kernels)?;
     assert_eq!(batch.preloads[0].key(), replay.preloads[0].key());
     manifest
         .kernels
@@ -45,7 +45,7 @@ fn manifest_is_deduplicated_and_rechecks_source_identity() -> Result<()> {
         .ok_or("missing payload")?
         .sources
         .hlsl = Some("// changed".into());
-    assert!(manifest.batch().is_err());
+    assert!(Manifest::batch(manifest.kernels).is_err());
     Ok(())
 }
 
@@ -71,7 +71,7 @@ fn only_matching_work_joins_and_installs_once() -> Result<()> {
     for i in 0..128 {
         cache.insert(format!("program:unused{i}"), 0);
     }
-    ComputeBatch::new().trim_pipelines(&mut cache, 0, pending.reserved());
+    ComputeBatch::new().trim_pipelines(&mut cache, pending.reserved());
     assert_eq!(cache.len(), 1);
     assert_eq!(cache[batch.preloads[0].key()], 7);
     Ok(())
@@ -96,5 +96,121 @@ fn failed_compilation_installs_nothing_and_drop_joins_before_device_release() ->
     })?;
     drop(pending);
     assert!(finished.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[test]
+fn cached_layouts_cannot_bypass_manifest_checks() -> Result<()> {
+    let (batch, mut plan) = plan()?;
+    let key = batch.preloads[0].key().to_owned();
+    let cache = Cache::from([(key.clone(), 1u32)]);
+    let mut job = Warmup::default();
+    let mut bad = plan.kernels[&key].clone();
+    bad.sources.hlsl = Some("// replaced".into());
+    plan.kernels.insert(key, bad.clone());
+    for mixed in [false, true] {
+        if mixed {
+            plan.kernels.insert("unexpected".into(), bad.clone());
+        }
+        assert!(job.start(plan.clone(), &cache, |_, _| Ok(())).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_replacement_keeps_the_last_ready_set() -> Result<()> {
+    let (_, next) = plan()?;
+    let mut cache = Cache::from([("resident".to_owned(), 1u32)]);
+    let mut job = Warmup::default();
+    job.keys.insert("resident".into());
+    job.start(next, &cache, |_, _| Err("compile failure".into()))?;
+    assert!(job.reserved().contains("resident"));
+    assert!(job.finish(&mut cache).is_err());
+    assert_eq!(job.reserved(), &BTreeSet::from(["resident".into()]));
+    Ok(())
+}
+
+fn pair() -> Result<(ComputeBatch, Manifest)> {
+    let (first, mut plan) = plan()?;
+    let k = ShaderKernel::new(
+        ShaderSources {
+            metal: None,
+            hlsl: Some("// other".into()),
+        },
+        "slow",
+        [1; 3],
+        vec![ShaderBinding {
+            name: "result".into(),
+            slot: 0,
+            kind: Kind::ReadWriteBuffer,
+        }],
+    )?;
+    let mut second = ComputeBatch::new();
+    super::super::program_shader::pipeline::preload(&mut second, &k, false);
+    let mut capture = Capture::default();
+    capture.observe(&second);
+    plan.kernels
+        .extend(Manifest::read(&capture.encode("test")?, "test")?.kernels);
+    plan.serial = true;
+    plan.first = vec!["draw".into()];
+    Ok((first, plan))
+}
+
+#[test]
+fn priority_and_demand_do_not_wait_for_unrelated_work() -> Result<()> {
+    use std::sync::{Mutex, mpsc::channel};
+    let (first, plan) = pair()?;
+    let mut job = Warmup::default();
+    let mut cache = Cache::new();
+    let (release, gate) = channel();
+    let gate = Mutex::new(gate);
+    let (started, events) = channel();
+    job.start(plan, &cache, move |b, out| {
+        let pass = &b.preloads[0];
+        let slow = pass.artifact().entry == "slow";
+        started.send(slow)?;
+        if slow {
+            gate.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv_timeout(std::time::Duration::from_secs(5))?;
+        }
+        out.insert(pass.key().into(), 1u32);
+        Ok(())
+    })?;
+    assert!(!events.recv()?);
+    assert!(events.recv()?);
+    job.before(&first, &mut cache)?;
+    assert_eq!(cache.len(), 1);
+    assert_eq!(
+        job.progress(),
+        Some(PipelineWarmupProgress {
+            total: 2,
+            ready: 1,
+            installed: 1,
+            failed: 0
+        })
+    );
+    release.send(())?;
+    assert_eq!(job.finish(&mut cache)?, 1);
+    assert_eq!(cache.len(), 2);
+    assert!(job.progress().is_none());
+    Ok(())
+}
+
+#[test]
+fn later_failure_does_not_remove_an_in_use_pipeline() -> Result<()> {
+    let (first, plan) = pair()?;
+    let mut job = Warmup::default();
+    let mut cache = Cache::new();
+    job.start(plan, &cache, |b, out| {
+        if b.preloads[0].artifact().entry == "slow" {
+            return Err("broken shader".into());
+        }
+        out.insert(b.preloads[0].key().into(), 1u32);
+        Ok(())
+    })?;
+    job.before(&first, &mut cache)?;
+    assert!(job.finish(&mut cache).is_err());
+    assert!(cache.contains_key(first.preloads[0].key()));
     Ok(())
 }

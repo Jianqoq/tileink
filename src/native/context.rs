@@ -61,6 +61,8 @@ pub struct NativeContext {
     backend: NativeBackend,
     #[cfg(tileink_native_runtime)]
     timing: bool,
+    #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+    profile: bool,
     #[cfg(tileink_native_runtime)]
     // Cached Vulkan handles must release before the device. Queue receipts
     // retain any in-flight pipeline independently through their pass leases.
@@ -152,6 +154,21 @@ impl NativeContext {
         self.timing = enabled;
         Ok(())
     }
+    #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+    /// Enable per-command diagnostics on this handle and future clones.
+    /// Adds timestamp queries even when submission timing is off. Use only
+    /// for diagnosis because these markers can reduce GPU overlap.
+    /// # Errors
+    /// Requires a queue with timestamp support.
+    pub fn set_pass_profiling(&mut self, enabled: bool) -> Result<(), NativeError> {
+        if enabled && !self.capabilities().gpu_timestamps {
+            return Err(NativeError::Initialization(
+                "GPU timestamps unavailable".into(),
+            ));
+        }
+        self.profile = enabled;
+        Ok(())
+    }
     #[cfg(tileink_native_runtime)]
     pub(super) fn from_adapter(
         backend: NativeBackend,
@@ -166,6 +183,8 @@ impl NativeContext {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             geometry_pool: std::rc::Rc::default(),
             timing: false,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            profile: false,
         }
     }
 
@@ -175,7 +194,19 @@ impl NativeContext {
         batch: &super::runtime::compute::ComputeBatch,
     ) -> Result<super::NativeSubmission, NativeError> {
         use crate::native::runtime::adapter::SubmitError;
-        if self.timing || batch.clock_output.is_some() {
+        let timed = self.timing || batch.clock_output.is_some();
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let timed = timed || self.profile;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if self.profile {
+            let profile = super::runtime::profile::Capture::new(&self.adapter, batch)
+                .map_err(NativeError::Recording)?;
+            batch
+                .profile
+                .set(std::rc::Rc::new(profile))
+                .map_err(|_| NativeError::Recording("profiled batch already submitted".into()))?;
+        }
+        if timed {
             let timer = self.adapter.timer().map_err(NativeError::Recording)?;
             batch
                 .timer

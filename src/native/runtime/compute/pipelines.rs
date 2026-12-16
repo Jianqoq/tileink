@@ -44,12 +44,11 @@ impl Prepared<'_> {
 }
 
 impl ComputeBatch {
-    /// In-flight commands may still reference driver objects. At an idle
-    /// boundary retain the whole incoming working set, including PTLAS layouts.
+    /// Recorded frames retain the layouts they bind until retirement.
+    /// Removing a lookup never invalidates work still executing on either queue.
     pub(in crate::native::runtime) fn trim_pipelines<P>(
         &self,
         pipelines: &mut BTreeMap<String, P>,
-        pending: usize,
         reserved: &BTreeSet<String>,
     ) {
         const LIMIT: usize = 128;
@@ -59,8 +58,7 @@ impl ComputeBatch {
                 .starts_with("program:")
                 && !reserved.contains(key)
         };
-        if pending != 0
-            || pipelines.len() < LIMIT
+        if pipelines.len() < LIMIT
             || pipelines
                 .keys()
                 .filter(|key| dynamic(key))

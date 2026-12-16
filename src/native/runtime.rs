@@ -1,8 +1,12 @@
 //! Native API adapters execute shared Canvas/retained compute batches.
 pub(super) mod adapter;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub mod allocations;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(crate) mod profile;
 pub(super) mod ray;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-mod warmup;
+pub(crate) mod warmup;
 #[cfg(feature = "dx12")]
 pub(crate) use dx12::timing::Timer;
 #[cfg(feature = "vulkan")]

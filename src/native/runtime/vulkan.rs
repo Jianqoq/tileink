@@ -17,7 +17,7 @@ use ash::{Entry, vk};
 use std::collections::BTreeMap;
 
 pub struct Vulkan {
-    warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
+    pub(super) warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     graphics: GraphicsSupport,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
     entry: Entry,
@@ -160,11 +160,7 @@ impl Vulkan {
             }
         }
         self.warmup.before(batch, &mut self.compute_pipelines)?;
-        batch.trim_pipelines(
-            &mut self.compute_pipelines,
-            self.pending.len(),
-            self.warmup.reserved(),
-        );
+        batch.trim_pipelines(&mut self.compute_pipelines, self.warmup.reserved());
         if !self.texture_tables
             && batch.passes().iter().any(|pass| {
                 pass.artifact()
@@ -484,3 +480,10 @@ mod frame_cache;
 mod command_cache_tests;
 #[cfg(test)]
 mod sampler_tests;
+
+impl Vulkan {
+    pub(super) fn allocation_key(&self) -> u64 {
+        use ash::vk::Handle;
+        self.device.handle().as_raw()
+    }
+}

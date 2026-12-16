@@ -190,6 +190,16 @@ let planned = ctx.start_pipeline_warmup(&std::fs::read("forest.pipelines")?)?;
 let installed_now = ctx.finish_pipeline_warmup()?;
 ```
 
-清单含应用提供的着色器源码。仅加载自己构建或验证过的清单，按后端和场景版本管理，着色器或布局变化时重新采集。清单和设备的字节码、驱动管线缓存分开存放。每台逻辑设备只允许一项预热任务。首次用到尚未就绪的管线会等待整批完成，其他提交仍可继续。主动调用 `finish_pipeline_warmup` 可以将等待和编译错误留在加载阶段。该调用返回本次安装的数量，已提前安装时为零。DX12 验证模式会立即等待以隔离调试消息。
+清单含应用提供的着色器源码。仅加载自己构建或验证过的清单，按后端和场景版本管理，着色器或布局变化时重新采集。清单和设备的字节码、驱动管线缓存分开存放。每台逻辑设备只允许一项预热任务。首次提交优先等待本批需要的模块。其他模块可以继续在后台编译。主动调用 `finish_pipeline_warmup` 可以将等待和编译错误留在加载阶段。该调用返回本次安装的数量，已提前安装时为零。DX12 验证模式会立即等待以隔离调试消息。
+
+通过 `start_pipeline_warmup_prioritized(&bytes, &["compose_joints", "deform"])` 指定入口名或布局键的优先顺序。实际提交优先于排队任务，已经进入驱动的编译无法被抢占。`pipeline_warmup_progress()` 返回本轮需要新增的布局数、编译成功数、失败数和已安装数。成功数包含已安装项，任务结束后返回 `None`。
+
+### 采样输入和性能诊断
+
+DX12 和 Vulkan 都可使用 `SamplingDevice::upload_reusable` 加载需要反复访问的静态浮点网格。它在加载时增加一张临时图和一次计算派发。单次上传使用 `upload`，GPU 生成的输入可直接绑定。
+
+- 在创建资源前通过 `NativeContext::track_allocations()` 开始记录。`snapshot()` 包含设备上本线程跟踪到的分配、内存类型、大小、存活量和峰值。较早创建的资源、外部导入和驱动内部开销不计入。
+- 在创建采样设备前调用 `ctx.set_pass_profiling(true)?`。用 `submission.wait_with_gpu_profile()?` 在提交完成时取得时间戳、资源和派发屏障区间。逻辑带宽按绑定范围或传输量估算，不能用作硬件带宽计数。性能基线应关闭诊断。
+- 给 `query_flight` 指定 `TILEINK_QUERY_PROFILE=flight.json`，再运行 `python scripts/query_profile.py flight.json` 查看第 0 和第 6 帧的 CSV。`TILEINK_QUERY_ALLOCATIONS=memory.json` 可单独导出分配快照。
 
 使用 `query_flight tlas` 复测时先设置 `TILEINK_QUERY_PIPELINE_RECORD` 为可写文件名。下一次启动时取消该变量，将 `TILEINK_QUERY_PIPELINE_MANIFEST` 设为同一文件。若修改为 `ptlas`，请另存一份清单。

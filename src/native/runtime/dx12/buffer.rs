@@ -45,6 +45,17 @@ pub fn create(
         )?;
         let resource: ID3D12Resource =
             resource.ok_or("DX12 buffer creation returned no resource")?;
+        use crate::native::runtime::allocations::{self, AllocationKind as Kind};
+        let kind = if heap == D3D12_HEAP_TYPE_UPLOAD {
+            Kind::Upload
+        } else if heap == D3D12_HEAP_TYPE_READBACK {
+            Kind::Readback
+        } else if state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE {
+            Kind::Acceleration
+        } else {
+            Kind::Buffer
+        };
+        allocations::dx(device, &resource, &desc, kind);
         if let Some(contents) = contents {
             let mut pointer = std::ptr::null_mut();
             resource.Map(
@@ -161,6 +172,9 @@ fn dependency(
 #[derive(Default)]
 pub(super) struct Barriers(Vec<D3D12_RESOURCE_BARRIER>);
 impl Barriers {
+    pub(super) const fn len(&self) -> usize {
+        self.0.len()
+    }
     pub(super) fn require(
         &mut self,
         resource: &ID3D12Resource,

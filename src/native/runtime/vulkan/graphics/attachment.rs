@@ -4,6 +4,7 @@ pub(super) struct Attachment {
     pub image: vk::Image,
     pub view: vk::ImageView,
     memory: vk::DeviceMemory,
+    tracking: Option<crate::native::runtime::allocations::Lease>,
 }
 
 impl Attachment {
@@ -31,6 +32,7 @@ impl Attachment {
             image: vk::Image::null(),
             view: vk::ImageView::null(),
             memory: vk::DeviceMemory::null(),
+            tracking: None,
         };
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -64,6 +66,16 @@ impl Attachment {
                     .memory_type_index(index),
                 None,
             )?;
+            use crate::native::runtime::allocations::{self, AllocationKind as Kind};
+            this.tracking = allocations::vk(
+                device,
+                req.size,
+                Kind::Attachment,
+                true,
+                [size[0], size[1], 1],
+                &[],
+                &[],
+            );
             device.bind_image_memory(this.image, this.memory, 0)?;
             let range = vk::ImageSubresourceRange::default()
                 .level_count(1)

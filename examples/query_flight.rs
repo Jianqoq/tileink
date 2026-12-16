@@ -61,7 +61,34 @@ fn rig() -> (Vec<Vertex>, Vec<u32>, Vec<Influence>) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ctx = graphics::context()?;
     ctx.set_gpu_timing(true)?;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let report = std::env::var_os("TILEINK_QUERY_PROFILE");
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    ctx.set_pass_profiling(report.is_some())?;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mut captures = Vec::new();
     let mem = ctx.memory_usage();
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let track =
+        std::env::var_os("TILEINK_QUERY_ALLOCATIONS").map(|path| (path, ctx.track_allocations()));
+    // Keep diagnostic heap observations opt-in. They can perturb frame time.
+    let point = |stage: &str| {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Some((_, tracker)) = &track
+            && let Some((a, b)) = mem.zip(ctx.memory_usage())
+        {
+            let s = tracker.snapshot();
+            println!(
+                "allocation_stage={stage} driver_delta={} owned={} high={} untracked={}",
+                i128::from(b.used_bytes) - i128::from(a.used_bytes),
+                s.local_bytes,
+                s.peak_local_bytes,
+                s.untracked
+            );
+        }
+        #[cfg(feature = "metal")]
+        let _ = stage;
+    };
     let d = SamplingDevice::new(&ctx);
     let mode = match std::env::args().nth(1).as_deref() {
         Some("ptlas") => TlasMode::Partitioned,
@@ -77,8 +104,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let warmup = std::env::var_os("TILEINK_QUERY_PIPELINE_MANIFEST");
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let demand = std::env::var_os("TILEINK_QUERY_ON_DEMAND").is_some();
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     if let Some(path) = &warmup {
-        let count = ctx.start_pipeline_warmup(&std::fs::read(path)?)?;
+        let order = std::env::var("TILEINK_QUERY_PRIORITY").unwrap_or_default();
+        let first = order
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let count = ctx.start_pipeline_warmup_prioritized(&std::fs::read(path)?, &first)?;
         println!("precompile={count}");
     }
     let (trees, tri, skin, deltas) = foliage::build();
@@ -146,7 +181,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rows[i + j * stride] = model.row(j).to_array();
         }
     }
+    point("assets");
     let transforms = d.upload([1024, (stride / 1024 * 3) as u32], &rows)?;
+    point("transforms");
     let mut cache = QueryCache::new(&d);
     cache.policy.tlas.mode = mode;
     let size = [1920, 1080];
@@ -161,8 +198,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut memory = timing::Memory::default();
     let mut wall = 0.;
     let last_frame = timing::last()? as u32;
+    point("surfaces");
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    if warmup.is_some() {
+    if let Some(progress) = ctx.pipeline_warmup_progress() {
+        println!("warmup_at_boundary={progress:?}");
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if warmup.is_some() && !demand {
         let boundary = std::time::Instant::now();
         let installed = ctx.finish_pipeline_warmup()?;
         println!(
@@ -170,6 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             boundary.elapsed().as_micros()
         );
     }
+    point("compiled");
     let start_clock = std::time::Instant::now();
     for frame in 0..=last_frame {
         let start = std::time::Instant::now();
@@ -216,6 +259,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             cache.gpu_transforms(&transforms)?
         };
+        if frame == 0 {
+            point("structure");
+        }
         let x = [0., -0.25, 0., 0.25][frame as usize % 4];
         let job = sampler.run(
             v,
@@ -231,14 +277,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut ms = 0.;
         let mut pose_ms = 0.;
         for (index, j) in [poses, job].into_iter().enumerate() {
-            ms += j
-                .wait_with_gpu_time()?
-                .ok_or("missing timestamps")?
-                .as_secs_f64()
-                * 1000.;
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            let elapsed = if report.is_some() {
+                let profile = j.wait_with_gpu_profile()?.ok_or("missing GPU profile")?;
+                let elapsed = profile.elapsed;
+                if matches!(frame, 0 | 6) {
+                    captures.push((
+                        frame,
+                        if index == 0 { "poses" } else { "sampling" },
+                        profile,
+                    ));
+                }
+                elapsed
+            } else {
+                j.wait_with_gpu_time()?.ok_or("missing timestamps")?
+            };
+            #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
+            let elapsed = j.wait_with_gpu_time()?.ok_or("missing timestamps")?;
+            ms += elapsed.as_secs_f64() * 1000.;
             if index == 0 {
                 pose_ms = ms;
             }
+        }
+        if frame == 0 {
+            point("first");
+        } else if frame == 6 {
+            point("running");
         }
         if trace {
             costs.push((
@@ -264,6 +328,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 memory.observe(a.used_bytes, b.used_bytes);
             }
         }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if let Some(path) = report {
+        std::fs::write(path, serde_json::to_vec_pretty(&captures)?)?;
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if warmup.is_some() && demand {
+        println!(
+            "warmup_at_exit={:?} installed_on_finish={}",
+            ctx.pipeline_warmup_progress(),
+            ctx.finish_pipeline_warmup()?
+        );
+    }
+    point("steady");
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if let Some((path, tracker)) = track {
+        std::fs::write(path, serde_json::to_vec_pretty(&tracker.snapshot())?)?;
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     if let Some(path) = capture {

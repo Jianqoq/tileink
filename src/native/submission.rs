@@ -39,7 +39,7 @@ pub struct NativeSubmission {
     #[cfg(tileink_native_runtime)]
     pass: Option<(&'static str, std::time::Instant, std::time::Duration, usize)>,
     #[cfg(tileink_native_runtime)]
-    receipt: Option<super::runtime::adapter::Receipt>,
+    pub(super) receipt: Option<super::runtime::adapter::Receipt>,
     #[cfg(tileink_native_runtime)]
     completed: std::rc::Rc<std::cell::Cell<bool>>,
 }

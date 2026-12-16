@@ -122,6 +122,14 @@ mod backend_features;
 
 #[cfg(tileink_native_runtime)]
 pub use native::graph::{GraphPass, GraphResource, GraphStage, PassBindings, RenderGraph};
+#[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+pub use native::runtime::allocations::{
+    AllocationKind, AllocationSnapshot, NativeAllocation, NativeAllocationTracker,
+};
+#[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+pub use native::runtime::profile::{GpuPassProfile, GpuResourceUse, GpuSubmissionProfile};
+#[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
+pub use native::runtime::warmup::PipelineWarmupProgress;
 #[cfg(tileink_native_runtime)]
 pub use native::scene3d;
 #[cfg(tileink_native_runtime)]

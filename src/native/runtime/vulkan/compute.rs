@@ -32,8 +32,10 @@ use ash::vk;
 use std::collections::BTreeMap;
 
 pub struct Frame {
+    pipelines: Vec<Pipeline>,
     _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
+    profile: Option<std::rc::Rc<super::super::profile::Capture>>,
     mesh_copies: super::super::graphics::resident::Copies<Arena>,
     pub(super) graphics: Option<super::graphics::Lease>,
     pub synchronization: Option<crate::native::interop::vulkan::TargetSynchronization>,
@@ -111,7 +113,9 @@ impl Frame {
         // starting a command buffer. A failed shader leaves no recording to retire.
         super::compute_pipeline::prepare(device, properties, pipelines, batch)?;
         let mut this = Self {
+            pipelines: Vec::with_capacity(batch.passes().len()),
             timer: batch.timer.get().cloned(),
+            profile: batch.profile.get().cloned(),
             _reconstruction: batch
                 .reconstruction
                 .as_ref()
@@ -279,6 +283,10 @@ impl Frame {
             if let Some(timer) = &this.timer {
                 timer.begin(command)?;
             }
+            let profile = this.profile.as_ref();
+            if let Some(s) = profile {
+                s.setup.begin(command)?;
+            }
             // Queue order alone does not make previous shader writes/reads visible
             // to range transfers in the next batch. Cover both write and reuse hazards.
             barrier(
@@ -390,7 +398,19 @@ impl Frame {
             );
 
             let mut dependencies = dependencies::Dependencies::new(batch.resources().len());
-            for operation in batch.commands() {
+            if let Some(s) = profile {
+                s.setup.end(command)?;
+            }
+            for (step, operation) in batch.commands().iter().enumerate() {
+                let sample = profile.map(|p| &p.commands[step]);
+                if !matches!(
+                    operation,
+                    crate::native::runtime::compute::Command::Dispatch(_)
+                ) && let Some(s) = sample
+                {
+                    s.begin(command)?;
+                }
+
                 let index = match operation {
                     crate::native::runtime::compute::Command::Dispatch(index) => *index,
                     crate::native::runtime::compute::Command::BuildScene(id, input) => {
@@ -399,6 +419,9 @@ impl Frame {
                             return Err("invalid build".into());
                         };
                         map.native.record(device, command);
+                        if let Some(s) = sample {
+                            s.end(command)?;
+                        }
                         continue;
                     }
                     crate::native::runtime::compute::Command::Reconstruct => {
@@ -428,6 +451,9 @@ impl Frame {
                         synchronize();
                         pass.record(command.as_raw() as usize, &handles)?;
                         synchronize();
+                        if let Some(s) = sample {
+                            s.end(command)?;
+                        }
                         continue;
                     }
                     crate::native::runtime::compute::Command::CopyTexture(copy) => {
@@ -438,6 +464,9 @@ impl Frame {
                             unreachable!("validated copy image")
                         };
                         source.copy_to(command, destination, copy);
+                        if let Some(s) = sample {
+                            s.end(command)?;
+                        }
                         continue;
                     }
                 };
@@ -447,6 +476,9 @@ impl Frame {
                 }
                 let edge = dependencies.dispatch(pass, batch.resources());
                 if edge.wait {
+                    if let Some(s) = sample {
+                        s.before_barriers(command, 1)?;
+                    }
                     let mut source = vk::PipelineStageFlags::COMPUTE_SHADER;
                     let mut target = source;
                     let mut reads = vk::AccessFlags::SHADER_READ
@@ -467,8 +499,12 @@ impl Frame {
                         vk::AccessFlags::SHADER_WRITE,
                         reads,
                     );
+                    if let Some(s) = sample {
+                        s.after_barriers(command)?;
+                    }
                 }
                 let pipeline = &pipelines[pass.key()];
+                this.pipelines.push(std::sync::Arc::clone(pipeline));
                 let set = device.allocate_descriptor_sets(
                     &vk::DescriptorSetAllocateInfo::default()
                         .descriptor_pool(this.commands.descriptors)
@@ -488,13 +524,22 @@ impl Frame {
                     &[set],
                     &[],
                 );
+                if let Some(s) = sample {
+                    s.begin(command)?;
+                }
                 if let Some((id, offset)) = pass.dispatch_args {
                     device.cmd_dispatch_indirect(command, gpu[id.index()].buffer(), offset);
                 } else {
                     device.cmd_dispatch(command, pass.grid[0], pass.grid[1], pass.grid[2]);
                 }
+                if let Some(s) = sample {
+                    s.end(command)?;
+                }
             }
             if let Some(pass) = &batch.graphics {
+                if let Some(s) = profile.and_then(|p| p.graphics.as_ref()) {
+                    s.begin(command)?;
+                }
                 let storage = pass.indirect.map(|id| (gpu[id.index()].buffer(), 0));
                 let clusters = pass.meshlet_args.map(|id| gpu[id.index()].buffer());
                 this.graphics = Some(super::graphics::record(
@@ -521,6 +566,12 @@ impl Frame {
                         _ => unreachable!("validated graphics texture"),
                     },
                 )?);
+                if let Some(s) = profile.and_then(|p| p.graphics.as_ref()) {
+                    s.end(command)?;
+                }
+            }
+            if let Some(s) = profile {
+                s.finish.begin(command)?;
             }
             if let Some(readback) = &this.readback {
                 barrier(
@@ -575,6 +626,9 @@ impl Frame {
                         image.transition(command, vk::ImageLayout::GENERAL, image.final_layout);
                     }
                 }
+            }
+            if let Some(s) = profile {
+                s.finish.end(command)?;
             }
             if let Some(timer) = &this.timer {
                 timer.end(command)?;

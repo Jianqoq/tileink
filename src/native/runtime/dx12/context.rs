@@ -169,11 +169,12 @@ impl Dx12 {
 impl Dx12 {
     pub(in crate::native::runtime) fn start_warmup(
         &mut self,
-        plan: super::super::warmup::Manifest,
+        mut plan: super::super::warmup::Manifest,
     ) -> Result<usize> {
         let device = self.gpu.device.clone();
         let identity = self.gpu.cache_identity.clone();
         let messages = self.gpu.messages.clone();
+        plan.serial = messages.queue.is_some();
         let jobs = self
             .warmup
             .start(plan, &self.gpu.compute_pipelines, move |batch, out| {

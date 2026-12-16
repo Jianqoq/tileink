@@ -22,6 +22,19 @@ class ColdStartTests(unittest.TestCase):
             csv.write_text("2026/01/01 00:00:00.000, 123, 400, P5, 0, 0, 100, 1.0\\n")
             with self.assertRaisesRegex(ValueError, "telemetry"):
                 check_telemetry(csv, 1000, 1200)
+    def test_exit_sample_cannot_cover_a_gap_inside_the_process(self):
+        from datetime import datetime
+        from query_cold_start import check_telemetry
+        start = datetime(2026, 1, 1).timestamp() * 1000
+        with tempfile.TemporaryDirectory() as directory:
+            csv = Path(directory) / "device.csv"
+            csv.write_text("".join(
+                f"2026/01/01 00:00:{stamp}, 123, 400, P5, 0, 0, 100, 1.0\n"
+                for stamp in ("00.100", "02.050")))
+            with self.assertRaisesRegex(ValueError, "telemetry"):
+                check_telemetry(csv, start, start + 2000)
+            check_telemetry(csv, start, start + 600)
+
 
     def test_nearest_rank_and_strict_limit(self):
         result = distribution(range(1, 101), 95)

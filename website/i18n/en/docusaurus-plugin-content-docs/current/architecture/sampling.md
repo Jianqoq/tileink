@@ -189,6 +189,16 @@ let planned = ctx.start_pipeline_warmup(&std::fs::read("forest.pipelines")?)?;
 let installed_now = ctx.finish_pipeline_warmup()?;
 ```
 
-Manifests contain application shader source. Load only trusted build artifacts, keep separate versions for each scene and backend, and recapture after source or layout changes. The bytecode and driver caches remain device specific. One job can run per device. Using a pending layout joins the entire job. Unrelated submissions can proceed. Call `finish_pipeline_warmup` at the loading boundary to handle delays and compilation errors there. It returns the number installed by that call, or zero if already installed. DX12 validation joins immediately to isolate debug messages.
+Manifests contain application shader source. Load only trusted build artifacts, keep separate versions for each scene and backend, and recapture after source or layout changes. The bytecode and driver caches remain device specific. One job can run per device. A submission promotes and waits for the modules it needs. Other modules can continue compiling in the background. Call `finish_pipeline_warmup` at the loading boundary to handle delays and compilation errors there. It returns the number installed by that call, or zero if already installed. DX12 validation joins immediately to isolate debug messages.
+
+Use `start_pipeline_warmup_prioritized(&bytes, &["compose_joints", "deform"])` to prioritize entry points or layout keys. Demand overrides queued priority. Compiles already in the driver run to completion. `pipeline_warmup_progress()` reports the missing layout count at launch, successes, failures and publications. Successes include published layouts. The method returns `None` after the job ends.
+
+### Sampling inputs and profiling
+
+On DX12 and Vulkan, `SamplingDevice::upload_reusable` prepares static floating-point grids for repeated reads. It needs one temporary image and one extra dispatch during loading. Use `upload` for one-shot inputs and bind GPU-produced grids directly.
+
+- Call `NativeContext::track_allocations()` before resource creation. Its `snapshot()` reports allocation types, sizes, live usage and peak usage observed for this device on this thread. Earlier allocations, imports and private driver memory are excluded.
+- Call `ctx.set_pass_profiling(true)?` before creating the sampling device. Retrieve timestamps, bound resources and dispatch barrier intervals with `submission.wait_with_gpu_profile()?`. Logical bandwidth uses binding sizes or transfer bytes. Hardware bandwidth requires device counters. Disable diagnostics for performance baselines.
+- Run `query_flight` with `TILEINK_QUERY_PROFILE=flight.json`, then `python scripts/query_profile.py flight.json` to inspect frames 0 and 6 as CSV. Set `TILEINK_QUERY_ALLOCATIONS=memory.json` to export a separate memory snapshot.
 
 For `query_flight tlas`, set `TILEINK_QUERY_PIPELINE_RECORD` to a writable file path. On the next launch unset it and point `TILEINK_QUERY_PIPELINE_MANIFEST` to the saved file. Capture a separate manifest when switching to `ptlas`.

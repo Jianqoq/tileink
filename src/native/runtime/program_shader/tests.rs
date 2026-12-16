@@ -204,10 +204,25 @@ fn pipeline_eviction_counts_partitioned_programs_and_keeps_active_layouts() {
     for i in 0..128 {
         installed.insert(format!("ptlas/program:{i}"), 3);
     }
-    batch.trim_pipelines(&mut installed, 1, &std::collections::BTreeSet::new());
-    assert_eq!(installed.len(), 130);
-    batch.trim_pipelines(&mut installed, 0, &std::collections::BTreeSet::new());
+    batch.trim_pipelines(&mut installed, &std::collections::BTreeSet::new());
     assert_eq!(installed.len(), 2);
     assert_eq!(installed["program:live"], 1);
     assert_eq!(installed["filter_builtin"], 2);
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn continuous_submissions_can_evict_without_releasing_recorded_layouts() {
+    use super::super::compute::ComputeBatch;
+    use std::sync::Arc;
+    let mut installed: std::collections::BTreeMap<_, _> = (0..128)
+        .map(|i| (format!("program:{i}"), Arc::new(i)))
+        .collect();
+    let in_flight = std::sync::Arc::clone(&installed["program:1"]);
+    let handle = Arc::downgrade(&in_flight);
+    ComputeBatch::new().trim_pipelines(&mut installed, &std::collections::BTreeSet::new());
+    assert!(installed.is_empty());
+    assert!(handle.upgrade().is_some());
+    drop(in_flight);
+    assert!(handle.upgrade().is_none());
 }

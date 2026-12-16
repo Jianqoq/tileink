@@ -77,7 +77,7 @@ impl AsyncCompute {
     }
 }
 pub struct Dx12 {
-    warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
+    pub(super) warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     gpu: GpuOwners,
     event: HANDLE,
     retirement: Retirement,
@@ -159,11 +159,7 @@ impl Dx12 {
     pub fn submit_compute(&mut self, batch: &super::compute::ComputeBatch) -> Result<Ticket> {
         self.retirement.wait_value()?;
         self.warmup.before(batch, &mut self.gpu.compute_pipelines)?;
-        batch.trim_pipelines(
-            &mut self.gpu.compute_pipelines,
-            self.gpu.pending.len(),
-            self.warmup.reserved(),
-        );
+        batch.trim_pipelines(&mut self.gpu.compute_pipelines, self.warmup.reserved());
         compute_pipeline::prepare(
             &self.gpu.device,
             &self.gpu.cache_identity,
@@ -431,3 +427,9 @@ impl Dx12 {
 mod command_cache_tests;
 
 mod command_cache;
+
+impl Dx12 {
+    pub(super) fn allocation_key(&self) -> u64 {
+        self.gpu.device.as_raw() as u64
+    }
+}

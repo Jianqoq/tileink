@@ -62,6 +62,26 @@ impl SamplingDevice {
         let _job = self.context.submit_compute(&batch)?;
         Ok(dst)
     }
+    /// Upload a read-mostly grid once while loading a scene. Publish the
+    /// final image via GPU stores, just like a GPU producer. Some adapters
+    /// read a copy-engine destination more slowly on repeated dense queries.
+    /// This adds a temporary image and one dispatch. Prefer `upload` for
+    /// one-shot inputs and use the original texture for GPU producers.
+    /// # Errors
+    /// Invalid extent, allocation, compilation or submission failure.
+    pub fn upload_reusable(&self, size: [u32; 2], values: &[[f32; 4]]) -> Result<NativeTexture> {
+        let staging = self.upload(size, values)?;
+        let dst = texture(self, size)?;
+        let writer = build(
+            size,
+            &["uploaded"],
+            "",
+            "",
+            "if(all(p<settings.region.xy)){TI_STORE(p,TI_LOAD(uploaded,p));}}",
+        )?;
+        let _submission = step(self, &writer, &params(size), &[&staging], &dst)?;
+        Ok(dst)
+    }
     /// Diagnostic RGBA32F transfer.
     /// # Errors
     /// Wrong format or failed device readback.

@@ -38,7 +38,8 @@ def check_telemetry(path, start, end):
                 times.append(datetime.strptime(stamp, "%Y/%m/%d %H:%M:%S.%f").timestamp() * 1000)
         except ValueError:
             continue
-    if not any(start <= t <= end for t in times) or end - max(times) > 500:
+    # A sample after process exit cannot fill a gap before exit.
+    if not any(max(start, end - 500) <= t <= end for t in times):
         raise ValueError(f"{path}: incomplete GPU telemetry")
 
 

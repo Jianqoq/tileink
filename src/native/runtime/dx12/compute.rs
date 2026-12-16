@@ -8,6 +8,7 @@ pub struct Frame {
     pub(super) secondary: bool,
     _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
+    profile: Option<std::rc::Rc<super::super::profile::Capture>>,
     graphics: Option<std::rc::Rc<super::graphics::Lease>>,
     pub synchronization: Option<crate::native::interop::dx12::TargetSynchronization>,
     pub list: ID3D12GraphicsCommandList,
@@ -79,6 +80,7 @@ impl Frame {
             let mut frame = Self {
                 secondary,
                 timer: batch.timer.get().cloned(),
+                profile: batch.profile.get().cloned(),
                 _reconstruction: batch
                     .reconstruction
                     .as_ref()
@@ -100,6 +102,10 @@ impl Frame {
             };
             if let Some(timer) = &frame.timer {
                 timer.begin(&frame.list);
+            }
+            let profile = frame.profile.as_ref();
+            if let Some(s) = profile {
+                s.setup.begin(&frame.list)?;
             }
             for resource in batch.resources() {
                 if let Resource::Acceleration(map) = resource {
@@ -157,7 +163,19 @@ impl Frame {
             let mut required_states =
                 super::compute_bindings::RequiredStates::new(batch.resources().len());
             let mut barriers = buffer::Barriers::default();
-            for command in batch.commands() {
+            if let Some(s) = profile {
+                s.setup.end(&frame.list)?;
+            }
+            for (step, command) in batch.commands().iter().enumerate() {
+                let sample = profile.map(|p| &p.commands[step]);
+                if !matches!(
+                    command,
+                    crate::native::runtime::compute::Command::Dispatch(_)
+                ) && let Some(s) = sample
+                {
+                    s.begin(&frame.list)?;
+                }
+
                 let (pass_index, pass) = match command {
                     crate::native::runtime::compute::Command::Dispatch(index) => {
                         (*index, &batch.passes()[*index])
@@ -180,6 +198,9 @@ impl Frame {
                             }
                         }
                         map.native.record(&frame.list)?;
+                        if let Some(s) = sample {
+                            s.end(&frame.list)?;
+                        }
                         continue;
                     }
                     crate::native::runtime::compute::Command::Reconstruct => {
@@ -206,6 +227,9 @@ impl Frame {
                         });
                         pass.record(frame.list.as_raw() as usize, &handles)?;
                         tables.invalidate_binding();
+                        if let Some(s) = sample {
+                            s.end(&frame.list)?;
+                        }
                         continue;
                     }
                     crate::native::runtime::compute::Command::CopyTexture(copy) => {
@@ -224,6 +248,9 @@ impl Frame {
                             gpu.get(copy.destination.index()),
                             copy,
                         );
+                        if let Some(s) = sample {
+                            s.end(&frame.list)?;
+                        }
                         continue;
                     }
                 };
@@ -249,7 +276,13 @@ impl Frame {
                         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
                     );
                 }
+                if let Some(s) = sample {
+                    s.before_barriers(&frame.list, barriers.len())?;
+                }
                 barriers.flush(&frame.list);
+                if let Some(s) = sample {
+                    s.after_barriers(&frame.list)?;
+                }
                 tables.write(
                     device,
                     &frame.list,
@@ -263,6 +296,9 @@ impl Frame {
                     frame
                         .list
                         .SetComputeRoot32BitConstants(root, 4, grid.as_ptr().cast(), 0);
+                }
+                if let Some(s) = sample {
+                    s.begin(&frame.list)?;
                 }
                 if let Some((id, offset)) = pass.dispatch_args {
                     let i = id.index();
@@ -299,9 +335,15 @@ impl Frame {
                         .list
                         .Dispatch(pass.grid[0], pass.grid[1], pass.grid[2]);
                 }
+                if let Some(s) = sample {
+                    s.end(&frame.list)?;
+                }
             }
             frame.tables = Some(tables);
             if let Some(pass) = &batch.graphics {
+                if let Some(s) = profile.and_then(|p| p.graphics.as_ref()) {
+                    s.begin(&frame.list)?;
+                }
                 frame.graphics = Some(super::graphics::record(
                     device,
                     &frame.list,
@@ -310,6 +352,12 @@ impl Frame {
                     pass,
                     batch.acceptance(),
                 )?);
+                if let Some(s) = profile.and_then(|p| p.graphics.as_ref()) {
+                    s.end(&frame.list)?;
+                }
+            }
+            if let Some(s) = profile {
+                s.finish.begin(&frame.list)?;
             }
             for id in batch.outputs() {
                 let id = id.index();
@@ -372,6 +420,9 @@ impl Frame {
                     buffer::transition(&frame.list, gpu.get(id), states[id], final_state);
                 }
             }
+            if let Some(s) = profile {
+                s.finish.end(&frame.list)?;
+            }
             if let Some(timer) = &frame.timer {
                 timer.end(&frame.list);
                 if let Some(id) = batch.clock_output {
@@ -390,6 +441,9 @@ impl Frame {
                         D3D12_RESOURCE_STATE_COMMON,
                     );
                 }
+            }
+            if let Some(p) = profile {
+                p.resolve(&frame.list);
             }
             (frame.buffers, frame.uploads, frame.storage) = gpu.into_owners();
             frame.list.Close()?;

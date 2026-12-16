@@ -36,16 +36,40 @@ impl NativeContext {
     /// Start loading a trusted manifest. Returns the number of missing layouts.
     /// Never accept manifests from untrusted assets. They contain executable
     /// shader sources. Compilation overlaps scene setup. The first submission
-    /// using a pending layout automatically joins the worker. DX12 validation
+    /// using pending layouts waits only for those layouts. DX12 validation
     /// joins immediately to isolate debug messages.
     /// # Errors
     /// A worker is active, the manifest is incompatible or thread creation fails.
     pub fn start_pipeline_warmup(&self, bytes: &[u8]) -> std::result::Result<usize, NativeError> {
-        self.load_kernels(bytes).map_err(NativeError::Recording)
+        self.start_pipeline_warmup_prioritized(bytes, &[])
     }
 
-    fn load_kernels(&self, bytes: &[u8]) -> Result<usize> {
-        let plan = Manifest::read(bytes, &format!("{:?}", self.backend()))?;
+    /// Schedule matching layout keys or entry names first, in the order
+    /// given. Submission demand takes precedence over queued work.
+    /// # Errors
+    /// Same conditions as `start_pipeline_warmup`. Use trusted input only.
+    pub fn start_pipeline_warmup_prioritized(
+        &self,
+        bytes: &[u8],
+        first: &[&str],
+    ) -> std::result::Result<usize, NativeError> {
+        self.load_kernels(bytes, first)
+            .map_err(NativeError::Recording)
+    }
+
+    /// Nonblocking. Returns None after publication or if no work is pending.
+    #[must_use]
+    pub fn pipeline_warmup_progress(&self) -> Option<crate::PipelineWarmupProgress> {
+        match &*self.adapter.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.warmup.progress(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.warmup.progress(),
+        }
+    }
+    fn load_kernels(&self, bytes: &[u8], first: &[&str]) -> Result<usize> {
+        let mut plan = Manifest::read(bytes, &format!("{:?}", self.backend()))?;
+        plan.first = first.iter().map(|s| (*s).to_owned()).collect();
         plan.compatible(
             self.adapter.ray_queries(),
             self.adapter.partition_limit() != 0,
@@ -62,7 +86,7 @@ impl NativeContext {
     /// Publish completed native pipelines at the loading boundary and return
     /// the number installed now. A repeated call returns zero.
     /// # Errors
-    /// Background validation or compilation failed. No partial set is published.
+    /// Background validation or compilation failed. Layouts already used by earlier submissions remain valid. The remaining set is not partially published.
     pub fn finish_pipeline_warmup(&self) -> std::result::Result<usize, NativeError> {
         match &mut *self.adapter.0.device.borrow_mut() {
             #[cfg(feature = "dx12")]

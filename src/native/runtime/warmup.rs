@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
-    thread::JoinHandle,
 };
 
 #[cfg(test)]
 mod tests;
+mod worker;
+pub use worker::PipelineWarmupProgress;
+use worker::Worker;
 
 type Cache<P> = BTreeMap<String, P>;
 const SCHEMA: u32 = 1;
@@ -54,6 +56,8 @@ impl Capture {
             schema: SCHEMA,
             backend: backend.to_owned(),
             kernels,
+            first: Vec::new(),
+            serial: false,
         })?)
     }
 }
@@ -71,6 +75,10 @@ pub(super) struct Manifest {
     backend: String,
     schema: u32,
     kernels: BTreeMap<String, Kernel>,
+    #[serde(skip)]
+    pub(super) first: Vec<String>,
+    #[serde(skip)]
+    pub(super) serial: bool,
 }
 
 impl Manifest {
@@ -98,9 +106,9 @@ impl Manifest {
         Ok(())
     }
 
-    fn batch(self) -> Result<ComputeBatch> {
+    fn batch(kernels: impl IntoIterator<Item = (String, Kernel)>) -> Result<ComputeBatch> {
         let mut batch = ComputeBatch::new();
-        for (key, k) in self.kernels {
+        for (key, k) in kernels {
             let kernel = ShaderKernel::new(k.sources, &k.entry, k.workgroup, k.bindings)?;
             pipeline::preload(&mut batch, &kernel, key.starts_with("ptlas/"));
             if batch.preloads.last().is_none_or(|p| p.key() != key) {
@@ -110,8 +118,6 @@ impl Manifest {
         Ok(batch)
     }
 }
-
-type Worker<P> = JoinHandle<std::result::Result<Cache<P>, String>>;
 
 pub(super) struct Warmup<P> {
     keys: BTreeSet<String>,
@@ -132,7 +138,7 @@ impl<P: Send + 'static> Warmup<P> {
         &mut self,
         mut plan: Manifest,
         installed: &Cache<P>,
-        compile: impl FnOnce(&ComputeBatch, &mut Cache<P>) -> Result<()> + Send + 'static,
+        compile: impl Fn(&ComputeBatch, &mut Cache<P>) -> Result<()> + Sync + Send + 'static,
     ) -> Result<usize> {
         if self.worker.is_some() {
             return Err("a pipeline warmup is already pending".into());
@@ -140,22 +146,21 @@ impl<P: Send + 'static> Warmup<P> {
         // One explicit scene working set is protected from idle eviction.
         // Replacing the plan releases the previous reservation.
         let keys = plan.kernels.keys().cloned().collect();
-        plan.kernels.retain(|key, _| !installed.contains_key(key));
+        // A stale manifest must fail even when its old key is already live.
+        // Do not send installed native handles to the worker.
+        Manifest::batch(
+            plan.kernels
+                .extract_if(.., |key, _| installed.contains_key(key)),
+        )?;
         let missing = plan.kernels.len();
         if missing == 0 {
             self.keys = keys;
             return Ok(0);
         }
-        let worker = std::thread::Builder::new()
-            .name("tileink-precompile".into())
-            .spawn(move || {
-                let mut out = Cache::new();
-                let batch = plan.batch().map_err(|e| e.to_string())?;
-                compile(&batch, &mut out).map_err(|e| e.to_string())?;
-                Ok(out)
-            })?;
+        let mut worker = Worker::launch(plan, keys, compile)?;
+        worker.previous = std::mem::take(&mut self.keys);
+        self.keys = worker.previous.union(&worker.keys).cloned().collect();
         self.worker = Some(worker);
-        self.keys = keys;
         Ok(missing)
     }
 
@@ -163,27 +168,38 @@ impl<P: Send + 'static> Warmup<P> {
         &self.keys
     }
 
+    pub(super) fn progress(&self) -> Option<PipelineWarmupProgress> {
+        self.worker.as_ref().map(Worker::progress)
+    }
     pub(super) fn before(&mut self, batch: &ComputeBatch, installed: &mut Cache<P>) -> Result<()> {
-        if self.worker.is_some()
-            && batch
-                .passes()
-                .iter()
-                .chain(&batch.preloads)
-                .any(|p| self.keys.contains(p.key()) && !installed.contains_key(p.key()))
-        {
-            self.finish(installed)?;
+        let Some(worker) = &mut self.worker else {
+            return Ok(());
+        };
+        let wanted = batch
+            .passes()
+            .iter()
+            .chain(&batch.preloads)
+            .filter(|p| worker.remaining.contains(p.key()))
+            .map(|p| p.key().to_owned())
+            .collect::<BTreeSet<_>>();
+        if !wanted.is_empty() {
+            if wanted.len() == worker.remaining.len() {
+                self.finish(installed)?;
+            } else {
+                worker.publish(wanted, installed)?;
+            }
         }
         Ok(())
     }
 
     pub(super) fn finish(&mut self, installed: &mut Cache<P>) -> Result<usize> {
-        let Some(worker) = self.worker.take() else {
+        let Some(mut worker) = self.worker.take() else {
             return Ok(0);
         };
-        let ready = worker
-            .join()
-            .unwrap_or_else(|_| Err("pipeline worker panicked".into()))
-            .inspect_err(|_| self.keys.clear())?;
+        let keys = std::mem::take(&mut worker.keys);
+        let previous = std::mem::take(&mut worker.previous);
+        let ready = worker.finish().inspect_err(|_| self.keys = previous)?;
+        self.keys = keys;
         let before = installed.len();
         // Never replace a live layout referenced by pending command buffers.
         for (key, state) in ready {
@@ -198,7 +214,7 @@ impl<P> Drop for Warmup<P> {
         // Vulkan Device is a borrowed handle. Both device owners explicitly
         // drop this job before releasing their device, even on failed submits.
         if let Some(worker) = self.worker.take() {
-            drop(worker.join());
+            worker.join();
         }
     }
 }

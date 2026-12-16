@@ -85,18 +85,23 @@ impl Timer {
             .ok_or_else(|| "Vulkan timestamp context released".into())
     }
     pub(super) fn begin(&self, cmd: vk::CommandBuffer) -> Result<()> {
+        self.start(cmd, vk::PipelineStageFlags::TOP_OF_PIPE)
+    }
+    pub(in crate::native::runtime) fn mark_start(&self, list: vk::CommandBuffer) -> Result<()> {
+        self.start(list, vk::PipelineStageFlags::BOTTOM_OF_PIPE)
+    }
+    pub(in crate::native::runtime) fn mark_end(&self, list: vk::CommandBuffer) -> Result<()> {
+        self.end(list)
+    }
+    fn start(&self, cmd: vk::CommandBuffer, stage: vk::PipelineStageFlags) -> Result<()> {
         let page = self.page()?;
         // SAFETY: Only this timer owns the pair. Other commands using
         // the same page address disjoint query indices.
         unsafe {
             page.device
                 .cmd_reset_query_pool(cmd, page.handle, self.first, 2);
-            page.device.cmd_write_timestamp(
-                cmd,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                page.handle,
-                self.first,
-            );
+            page.device
+                .cmd_write_timestamp(cmd, stage, page.handle, self.first);
         }
         Ok(())
     }

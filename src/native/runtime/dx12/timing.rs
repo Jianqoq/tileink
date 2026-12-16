@@ -96,18 +96,39 @@ impl Timer {
         }
     }
     pub(super) fn end(&self, list: &ID3D12GraphicsCommandList) {
-        // SAFETY: Both timestamp slots have been written before resolving into the dedicated buffer.
+        self.stamp_end(list);
+        self.resolve_profile(list);
+    }
+    fn stamp_end(&self, list: &ID3D12GraphicsCommandList) {
+        // SAFETY: begin wrote slot 0. Each timer exclusively owns its pair.
         unsafe {
             list.EndQuery(&self.pair.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-            list.ResolveQueryData(
-                &self.pair.heap,
-                D3D12_QUERY_TYPE_TIMESTAMP,
-                0,
-                2,
-                &self.pair.output,
-                0,
-            );
         }
+    }
+    pub(in crate::native::runtime) fn resolve_profile(&self, list: &ID3D12GraphicsCommandList) {
+        self.resolve(list, &self.pair.output);
+    }
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Vulkan timestamp slots can expire"
+    )]
+    pub(in crate::native::runtime) fn mark_start(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+    ) -> Result<()> {
+        self.begin(list);
+        Ok(())
+    }
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Vulkan timestamp slots can expire"
+    )]
+    pub(in crate::native::runtime) fn mark_end(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+    ) -> Result<()> {
+        self.stamp_end(list);
+        Ok(())
     }
     pub(crate) fn elapsed(&self) -> Result<Duration> {
         let bytes = buffer::read(&self.pair.output, 16)?;

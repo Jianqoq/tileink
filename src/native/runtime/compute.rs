@@ -114,6 +114,8 @@ pub struct ComputeBatch {
     /// Only the adaptive sampler sets it, to a dedicated 16-byte buffer.
     pub(in crate::native) clock_output: Option<ResourceId>,
     pub(crate) timer: std::cell::OnceCell<std::rc::Rc<super::Timer>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) profile: std::cell::OnceCell<std::rc::Rc<super::profile::Capture>>,
     pub(crate) graphics: Option<std::rc::Rc<super::graphics::Pass>>,
     pub(crate) synchronization: Option<(ResourceId, crate::native::interop::Synchronization)>,
     accepted: std::rc::Rc<std::cell::Cell<bool>>,
@@ -146,6 +148,8 @@ impl ComputeBatch {
             reconstruction: None,
             clock_output: None,
             timer: std::cell::OnceCell::new(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            profile: std::cell::OnceCell::new(),
             graphics: None,
             overlap: Overlap::default(),
             accepted: std::rc::Rc::new(std::cell::Cell::new(false)),

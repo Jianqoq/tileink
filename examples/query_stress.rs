@@ -168,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some((
             GpuQueries::new(&dev, [w, h])?,
-            dev.upload([w, 2 * h], &data)?,
+            dev.upload_reusable([w, 2 * h], &data)?,
         ))
     };
     let mut animation = Vec::new();

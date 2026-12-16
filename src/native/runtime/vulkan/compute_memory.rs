@@ -8,6 +8,7 @@ pub struct Arena {
     device: ash::Device,
     pub buffers: Vec<vk::Buffer>,
     memory: vk::DeviceMemory,
+    tracking: Option<super::super::allocations::Lease>,
 }
 impl Arena {
     pub fn new(
@@ -23,6 +24,7 @@ impl Arena {
             device: device.clone(),
             buffers: Vec::new(),
             memory: vk::DeviceMemory::null(),
+            tracking: None,
         };
         if sizes.is_empty() {
             return Ok(this);
@@ -66,6 +68,23 @@ impl Arena {
                 allocation = allocation.push_next(&mut address);
             }
             this.memory = device.allocate_memory(&allocation, None)?;
+            use crate::native::runtime::allocations::{self, AllocationKind as Kind};
+            let heap = properties.memory_types[index as usize].heap_index as usize;
+            let local = properties.memory_heaps[heap]
+                .flags
+                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+            let kind = if usage.contains(vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR) {
+                Kind::Acceleration
+            } else if flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+                if usage.contains(vk::BufferUsageFlags::TRANSFER_DST) {
+                    Kind::Readback
+                } else {
+                    Kind::Upload
+                }
+            } else {
+                Kind::Buffer
+            };
+            this.tracking = allocations::vk(device, total, kind, local, [0; 3], &offsets, sizes);
             for (&buffer, &offset) in this.buffers.iter().zip(&offsets) {
                 device.bind_buffer_memory(buffer, this.memory, offset)?;
             }

@@ -10,6 +10,7 @@ pub(crate) struct Image {
     pub image: vk::Image,
     memory: vk::DeviceMemory,
     pub(super) allocation_size: u64,
+    tracking: Option<super::super::allocations::Lease>,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
     pub current_layout: std::cell::Cell<vk::ImageLayout>,
     pub final_layout: vk::ImageLayout,
@@ -47,6 +48,7 @@ impl Image {
             image: descriptor.image,
             memory: vk::DeviceMemory::null(),
             allocation_size: 0,
+            tracking: None,
             host_owner: Some(descriptor.owner),
             view: vk::ImageView::null(),
             layers: 1,
@@ -103,6 +105,7 @@ impl Image {
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
             allocation_size: 0,
+            tracking: None,
             host_owner: None,
             current_layout: std::cell::Cell::new(vk::ImageLayout::UNDEFINED),
             final_layout: vk::ImageLayout::GENERAL,
@@ -145,6 +148,16 @@ impl Image {
                     .memory_type_index(index),
                 None,
             )?;
+            use crate::native::runtime::allocations::{self, AllocationKind as Kind};
+            this.tracking = allocations::vk(
+                device,
+                requirements.size,
+                Kind::Texture,
+                true,
+                [texture.size[0], texture.size[1], texture.layers],
+                &[],
+                &[],
+            );
             device.bind_image_memory(this.image, this.memory, 0)?;
             this.view = device.create_image_view(
                 &vk::ImageViewCreateInfo::default()

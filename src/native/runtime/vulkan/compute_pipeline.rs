@@ -5,12 +5,14 @@ use super::super::program_shader::dxc;
 use crate::native::shaders::BindingKind;
 use ash::vk;
 use std::{collections::BTreeMap, ffi::CString, sync::Arc};
-
+// The cache and all frames that actually bind this state share the
+// allocation. Vulkan does not retain objects when recording a command.
+pub type Pipeline = Arc<Handles>;
 #[allow(
     clippy::struct_field_names,
     reason = "The wrapper owns a native API handle named after its Vulkan or DX12 object kind"
 )]
-pub struct Pipeline {
+pub struct Handles {
     device: ash::Device,
     pub bindings: vk::DescriptorSetLayout,
     pub layout: vk::PipelineLayout,
@@ -80,7 +82,7 @@ fn create(
     )?;
     // SAFETY: Reflection validates layouts and shader entry; live same-device handles and creation descriptors remain owned through pipeline creation.
     unsafe {
-        let mut result = Pipeline {
+        let mut result = Handles {
             device: device.clone(),
             bindings: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
@@ -145,10 +147,10 @@ fn create(
         );
         device.destroy_shader_module(shader, None);
         result.pipeline = cached?.0;
-        Ok(result)
+        Ok(Arc::new(result))
     }
 }
-impl Drop for Pipeline {
+impl Drop for Handles {
     fn drop(&mut self) {
         // SAFETY: This owner exclusively owns the pipeline and layouts; pending frames retain it until completion.
         unsafe {

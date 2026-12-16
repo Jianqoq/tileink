@@ -35,6 +35,8 @@ struct Queue {
 pub struct Receipt {
     claimed: Cell<bool>,
     pub(crate) timer: Option<Rc<super::Timer>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) profile: Option<Rc<super::profile::Capture>>,
     owner: Adapter,
     ticket: Ticket,
 }
@@ -506,6 +508,8 @@ impl Adapter {
                 Receipt {
                     claimed: Cell::new(false),
                     timer: batch.timer.get().cloned(),
+                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                    profile: batch.profile.get().cloned(),
                     owner: self.clone(),
                     ticket,
                 }
@@ -611,5 +615,21 @@ impl Adapter {
         match &mut *self.0.device.borrow_mut() {
             Device::Dx12(device) => device.inject_signal_failure_for_test(),
         }
+    }
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl crate::NativeContext {
+    /// Observe allocations created after this call. Device-local allocation
+    /// requirements and process residency are different measurements.
+    #[must_use]
+    pub fn track_allocations(&self) -> crate::NativeAllocationTracker {
+        let key = match &*self.adapter.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.allocation_key(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.allocation_key(),
+        };
+        crate::NativeAllocationTracker::new(self.adapter.clone(), key)
     }
 }

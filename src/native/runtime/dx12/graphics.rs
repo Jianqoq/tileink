@@ -172,7 +172,10 @@ fn attachment(
             &raw mut resource,
         )?;
     }
-    resource.ok_or_else(|| "missing DX12 attachment".into())
+    use crate::native::runtime::allocations::{self, AllocationKind as Kind};
+    let resource = resource.ok_or("DX12 Attachment creation returned no resource")?;
+    allocations::dx(device, &resource, &desc, Kind::Attachment);
+    Ok(resource)
 }
 fn compile(
     device: &ID3D12Device,

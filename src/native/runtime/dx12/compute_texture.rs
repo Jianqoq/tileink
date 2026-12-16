@@ -266,6 +266,9 @@ pub(super) fn allocate(
             None,
             &raw mut resource,
         )?;
-        resource.ok_or_else(|| "DX12 texture creation returned no resource".into())
+        use crate::native::runtime::allocations::{self, AllocationKind as Kind};
+        let resource = resource.ok_or("DX12 Texture creation returned no resource")?;
+        allocations::dx(device, &resource, &desc, Kind::Texture);
+        Ok(resource)
     }
 }
