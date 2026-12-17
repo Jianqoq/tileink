@@ -19,8 +19,10 @@ struct Kernels {
     store: ShaderPipeline,
     store_poses: ShaderPipeline,
 }
+// Texels are addressed with a 12-bit column in capture and reprojection.
+// Short images are one row wide, so the same mask applies without padding.
 fn extent(n: u32) -> [u32; 2] {
-    [n.min(4096), n.div_ceil(4096)]
+    [n.clamp(1, 4096), n.div_ceil(4096).max(1)]
 }
 impl History {
     pub(in crate::native::scene3d::sampling) fn publish(&mut self, scene: &QueryView) {
@@ -36,34 +38,58 @@ impl History {
             None
         }
     }
-    pub(super) fn capture(
-        &mut self,
-        b: &mut NativeShaderBatch,
-        device: &super::SamplingDevice,
+    // Put offsets beside the camera constants. Both kernels now consume
+    // one exact integer table. No dependent texture lookup or unpacking.
+    pub(super) fn append_table(
+        &self,
         scene: &QueryView,
-        [settings, meshes, objects]: [Res; 3],
-        reprojected: bool,
-    ) -> Result<()> {
-        let old = self.previous.as_ref();
-        if old.is_some_and(|p| p.ptr_eq(&Rc::downgrade(&scene.identity))) {
-            return Ok(());
+        prior: bool,
+        raw: &mut Vec<u8>,
+    ) -> Result<Option<[u32; 2]>> {
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|p| p.ptr_eq(&Rc::downgrade(&scene.identity)))
+        {
+            return Ok(None);
         }
-        let layout = scene.descriptors();
         let start = 3 * scene.keys.len() as u32;
-        let mut end = start + scene.inputs.len() as u32;
-        let mut table = vec![[start, scene.inputs.len() as u32, 0, 0]];
+        let mut end = start;
+        let base = raw.len();
+        raw.extend_from_slice(&[0; 16]);
         for m in &scene.inputs {
-            let base = end;
+            let offset = end;
             if m.pose.is_some() {
                 end = end
                     .checked_add(m.vertices)
                     .ok_or_else(|| invalid("pose history too large"))?;
             }
-            table.push([base, end, 0, 0]);
+            raw.extend_from_slice(bytemuck::bytes_of(&[offset, end, 0, 0]));
         }
-        table[0][2] = end;
+        let first = if prior && scene.placements_held() {
+            start
+        } else {
+            0
+        };
+        raw[base..base + 16].copy_from_slice(bytemuck::bytes_of(&[
+            start,
+            scene.inputs.len() as u32,
+            end,
+            first,
+        ]));
+        Ok(Some([end, first]))
+    }
+    pub(super) fn capture(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        device: &super::SamplingDevice,
+        scene: &QueryView,
+        [settings, meta, meshes, objects]: [Res; 4],
+        [end, first]: [u32; 2],
+    ) -> Result<()> {
+        let layout = scene.descriptors();
         let grid = extent(end);
-        let tail = extent(end - start);
+        let tail = extent(end - 3 * scene.keys.len() as u32);
 
         if self
             .image
@@ -113,15 +139,16 @@ impl History {
             .as_ref()
             .ok_or_else(|| invalid("no motion kernels"))?;
         // An adjacent pose-only frame keeps every affine row. Update only
-        // the per-mesh index and vertex suffix. After a cut or a skipped
+        // the vertex suffix. After a cut or a skipped
         // snapshot a complete capture restores the prefix before reuse.
-        let (dst, kernel) = if reprojected && scene.placements_held() {
-            table[0][3] = start;
+        if first == end {
+            return Ok(());
+        }
+        let (dst, kernel) = if first != 0 {
             (b.import_texture(image)?, store_poses)
         } else {
             (b.overwrite_texture(image)?, store)
         };
-        let meta = b.buffer(bytemuck::cast_slice(&table).to_vec())?;
         b.record(kernel, &[settings, meta, meshes, objects, dst])
     }
 }

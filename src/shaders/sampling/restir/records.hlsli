@@ -112,7 +112,14 @@ float4 ti_metadata(TiPool x){
 #endif
 bool ti_gate(TiConfig c,TI_IMAGE a,TI_IMAGE b,uint2 p,int2 q){
     if(any(q<int2(0,0))||any(q>=int2(c.region.xy)))return false;
-    float2 x=TI_LOAD(a,ti_plane(c,p,1u)).xy;
-    float2 y=TI_LOAD(b,ti_plane(c,uint2(q),1u)).xy;
+    // Sparse receiver planes are stacked vertically, independently of
+    // the candidate bank dimensions. Dense atlases can have many columns.
+#if TI_SPARSE
+    uint2 offset=uint2(0,c.region.y);
+#else
+    uint2 offset=ti_plane(c,uint2(0,0),1u);
+#endif
+    float2 x=TI_LOAD(a,p+offset).xy;
+    float2 y=TI_LOAD(b,uint2(q)+offset).xy;
     return all(x==y)&&ti_compatible(TI_LOAD(a,p),TI_LOAD(b,q),uint2(0,0),c.gates.xy);
 }

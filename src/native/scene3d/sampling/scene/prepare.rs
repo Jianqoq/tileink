@@ -11,7 +11,13 @@ impl QueryView {
     pub(super) fn prepare(&self, b: &mut NativeShaderBatch, objects: Res) -> Result<Option<Res>> {
         let records = &self.map.native.metadata;
         let stream = self.motion.as_ref();
-        if records.is_empty() && stream.is_none() {
+        // An ordinary TLAS can consume the existing descriptors directly.
+        // At revision wrap we must still clear per-instance dirty stamps.
+        if (records.is_empty() && stream.is_none())
+            || (self.placements_held()
+                && stream.is_some_and(|s| s.layout.is_none())
+                && self.revision != 0)
+        {
             return Ok(None);
         }
         let partitioned = self.map.partition.is_some();

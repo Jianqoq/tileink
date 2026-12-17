@@ -167,11 +167,18 @@ pub(super) fn compile<'a>(
         })
         .collect();
     let mut references = vec![0; build.meshes.len()];
+    let mut endpoint_meshes = vec![false; build.meshes.len()];
     for key in &keys {
         references[key.slot] += 1;
+        endpoint_meshes[key.slot] |= key.policy.endpoints;
     }
     let linear = order.iter().copied().eq(0..active);
     Ok(QueryView {
+        // Geometry slots keep their vertex layout through refits and pose changes.
+        extended: build
+            .meshes
+            .iter()
+            .any(|m| m.stride as usize > size_of::<Vertex>()),
         motion: None,
         turnover: if build.refit {
             reuse
@@ -183,6 +190,7 @@ pub(super) fn compile<'a>(
         linear,
         ids: seen,
         references,
+        endpoint_meshes,
         identity: Rc::new(()),
         parent: None,
         geometry_parent: None,

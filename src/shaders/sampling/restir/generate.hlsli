@@ -4,7 +4,16 @@ TiConfig c=settings;
     uint2 block=p>>3u;
     uint row=ti_pcg(ti_pcg(seed^c.region.w)^ti_pcg(block.x)^block.y)&(c.layout_info.z-1u);
     uint count=c.region.z;
-#if TI_ALLOCATED
+#ifdef TI_FEEDBACK
+    TiConfig ctrl=(TiConfig)0;
+    ctrl.region=feedback_config.Load4(0);
+    ctrl.options=feedback_config.Load4(16);
+    ctrl.gates=asfloat(feedback_config.Load4(48));
+    ctrl.layout_info=feedback_config.Load4(64);
+    float4 state=ti_feedback(ctrl,p);
+    feedback_out[p]=state;
+    count=uint(state.x);
+#elif TI_ALLOCATED
     uint2 budget_pixel=p;
 #ifdef TI_GEOMETRY_EVAL
     uint aw,ah;
@@ -16,11 +25,7 @@ TiConfig c=settings;
     TiPool out_pool=ti_zero();
     float sum=0.0f;
 #ifdef TI_GEOMETRY_EVAL
-    // A single uniform key has proposal mass and survival equal to
-    // one for any valid receiver. Retain the exact RNG address and
-    // avoid building an intermediate one-entry RIS reservoir.
-    bool single=c.layout_info.w==1u;
-    if(single && TI_LOAD(receivers,p+uint2(0,3u*c.region.y)).w<=0.0f){
+    if(TI_LOAD(receivers,p+uint2(0,3u*c.region.y)).w<=0.0f){
         out_pool.record.y=float(count);
         TI_WRITE(p,out_pool);
         return;
@@ -29,12 +34,18 @@ TiConfig c=settings;
     for(uint s=0u;s<count;s++){
         uint handle;
         float norm;
-#ifdef TI_GEOMETRY_EVAL
-        if(single){
-            handle=ti_words(ti_address(seed,p,c.region.w,0u,4u,s,0u,0u),0u,false).x;
-            norm=1.0f;
-        }else
-#endif
+#if TI_GEOMETRY_POOL
+        // Geometry proposals at a hit have unit density, proxy and survival.
+        // Select the index with the original RIS coins, then generate only
+        // its independent key. Sums through 65536 are exact in float.
+        uint selected=0u;
+        for(uint k=1u;k<c.layout_info.w;k++){
+            float u=ti_draw(ti_address(seed,p,c.region.w,0u,3u,s,2u+k,0u),0u,false).y;
+            if(u*float(k+1u)<1.0f)selected=k;
+        }
+        handle=ti_words(ti_address(seed,p,c.region.w,0u,4u,s,selected,0u),0u,false).x;
+        norm=1.0f;
+#else
         {
             TiReservoir ris=ti_empty();
             float survival=0.0f;
@@ -61,6 +72,7 @@ TiConfig c=settings;
             handle=ris.handle;
             norm=ti_normalization(ris)/survival;
         }
+#endif
         TiPath v=ti_checked(c,ti_evaluate(c,receivers,p,handle,0u,float4(0,0,0,0)),handle);
         float target=ti_luma(v.hit.xyz);
         float mass=(1.0f/float(count))*target*norm;

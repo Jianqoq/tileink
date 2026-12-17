@@ -336,6 +336,35 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         let _submit = q.run(view, &rays, 255)?;
         assert_eq!(d.read_f32(q.texture())?[0], [1., 1., 1. + 2. * k, 1.]);
     }
+    // A shared mesh can simultaneously own an endpoint and an occluder.
+    // Invalidate just the edge whose pose version changed. The next
+    // pose-only snapshot with unchanged inputs must accept history again.
+    let mut shared = layers(&ctx, &rest, &tex, &[0.5])?;
+    shared.set(1, layer(&chain, &tex, -2.))?;
+    shared.set(2, layer(&chain, &tex, 3.))?;
+    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
+    sampler
+        .run(shared.queries(&mut cache, flag)?, frame(0))?
+        .wait()?;
+    for (i, changed) in [(1, false), (2, true), (3, false)] {
+        if changed {
+            driver
+                .evaluate(
+                    &Pose {
+                        joints: vec![Mat4::IDENTITY],
+                        inverse_mesh: Mat4::IDENTITY,
+                        inverse_bind: vec![Mat4::IDENTITY],
+                        weights: vec![0.25],
+                    },
+                    &stream,
+                )?
+                .wait()?;
+        }
+        let snapshot = cache.gpu_poses()?;
+        assert_eq!(snapshot.stats().upload_bytes, 4);
+        sampler.run(snapshot, frame(i))?.wait()?;
+        assert_eq!(sampler.read()?.iter().any(|s| s.age > 0), !changed);
+    }
     Ok(())
 }
 
@@ -543,6 +572,64 @@ TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4
     .wait()?;
     let value = gpu.read()?[0].rgb;
     assert!(value.iter().all(|v| (*v - 2.).abs() < 1e-5), "{value:?}");
+    Ok(())
+}
+
+#[test]
+fn pixel_feedback_shares_the_candidate_dispatch() -> Result<()> {
+    let Some((mut ctx, _)) = device()? else {
+        return Ok(());
+    };
+    if !ctx.capabilities().gpu_timestamps {
+        return Ok(());
+    }
+    ctx.set_pass_profiling(true)?;
+    let d = SamplingDevice::new(&ctx);
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let source = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
+    let mut cache = QueryCache::new(&d);
+    let scene = source.queries(&mut cache, flag)?;
+    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
+    let mut reference = None;
+    for enabled in [false, true, false] {
+        sampler.adaptive_budget(enabled.then_some((1, 1e-6)))?;
+        let result = sampler
+            .run(scene, frame(0))?
+            .wait_with_gpu_profile()?
+            .unwrap();
+        let passes = result
+            .passes
+            .iter()
+            .filter(|p| p.grid == Some([2, 2, 1]))
+            .count();
+        assert_eq!(*reference.get_or_insert(passes), passes);
+        if enabled {
+            let first = d.read_f32(sampler.allocation().unwrap())?;
+            assert!(first.iter().all(|v| *v == [4., 0., -1., 1.]));
+            sampler.run(scene, frame(1))?.wait()?;
+            let next = d.read_f32(sampler.allocation().unwrap())?;
+            assert!(next.iter().all(|v| v[2] >= 0. && v[3] < 1.));
+        } else {
+            assert!(sampler.allocation().is_none());
+        }
+    }
+    // A generation-only sampler has a single reservoir. Its prior
+    // observation must be consumed before any generation lane writes it.
+    let mut settings = Settings::new(Strategy::Direct);
+    settings.history_limit = 0;
+    settings.spatial_passes = 0;
+    let mut single = GpuSceneSampler::new(&d, [13, 9], settings, 1)?;
+    single.adaptive_budget(Some((1, 1e-6)))?;
+    for i in 0..3 {
+        single.run(scene, frame(i))?.wait()?;
+    }
+    assert!(
+        d.read_f32(single.allocation().unwrap())?
+            .iter()
+            .all(|v| v[2] >= 0. && v[3] < 1.)
+    );
     Ok(())
 }
 

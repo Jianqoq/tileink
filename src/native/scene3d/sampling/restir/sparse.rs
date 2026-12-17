@@ -8,7 +8,7 @@ use super::{
     config::Stamp,
     device::{pattern_texture, uniform},
     program::Stage,
-    transport::Operation,
+    transport::{DrawBudget, Operation},
 };
 use crate::{
     NativeError, NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline,
@@ -55,7 +55,7 @@ pub struct GpuSparse {
     settings: Settings,
     callbacks: String,
     geometry_segments: u8,
-    generate: [Option<ShaderPipeline>; 2],
+    generate: [Option<ShaderPipeline>; 3],
     temporal: Option<ShaderPipeline>,
     spatial: Option<ShaderPipeline>,
     score: Option<ShaderPipeline>,
@@ -187,6 +187,9 @@ impl GpuSparse {
         self.descriptors = descriptors;
         Ok(())
     }
+    pub(in crate::native::scene3d::sampling) const fn rotates_reservoirs(&self) -> bool {
+        self.pools.len() > 1
+    }
     pub fn reset(&mut self) {
         self.last = None;
     }
@@ -284,6 +287,7 @@ impl GpuSparse {
             frame: f.number,
             generation: f.generation,
         };
+        let feedback = primary.as_ref().and_then(|frame| frame.feedback);
         let (mut b, resources, receivers) = if let Some(frame) = primary {
             (frame.batch, frame.resources, frame.hits)
         } else {
@@ -343,15 +347,20 @@ impl GpuSparse {
         if let Some(t) = tiles {
             args.push(b.import_texture(t)?);
         }
-        if let Some(m) = f.allocation {
+        let budget = if let Some(bindings) = feedback {
+            args.extend(bindings);
+            DrawBudget::Feedback
+        } else if let Some(m) = f.allocation {
             args.push(b.import_texture(m)?);
-        }
+            DrawBudget::Image
+        } else {
+            DrawBudget::Fixed
+        };
         args.extend_from_slice(resources);
         args.push(a);
-        let allocated = f.allocation.is_some();
-        let init = &mut self.generate[usize::from(allocated)];
+        let init = &mut self.generate[budget as usize];
         if init.is_none() {
-            *init = Some(Operation::Generate(allocated).build(
+            *init = Some(Operation::Generate(budget).build(
                 self.size,
                 &self.callbacks,
                 s.compact_replay,

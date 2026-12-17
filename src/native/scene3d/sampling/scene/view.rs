@@ -106,13 +106,13 @@ impl GpuSceneSampler {
             if f.allocation.is_some() {
                 return Err(invalid("cannot combine allocation sources"));
             }
-            Some(g.record(
+            g.record(
                 &mut frame,
                 scene,
                 f,
                 previous.as_ref(),
                 self.sparse.texture(),
-            )?)
+            )?
         } else {
             match &self.detail {
                 Some(budget) => Some(budget.record(&mut frame.batch, &self.visibility, f.draws)?),
@@ -161,7 +161,15 @@ impl GpuSceneSampler {
             ));
         }
         self.feedback = setting
-            .map(|(min, ms)| super::feedback::Budget::new(&self.visibility, min, ms, rate))
+            .map(|(min, ms)| {
+                super::feedback::Budget::new(
+                    &self.visibility,
+                    min,
+                    ms,
+                    rate,
+                    self.sparse.rotates_reservoirs(),
+                )
+            })
             .transpose()?;
         Ok(())
     }

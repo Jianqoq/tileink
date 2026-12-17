@@ -24,7 +24,13 @@ void ti_primary(uint2 p){
 #else
     float4 prev=ti_project(4u,float4(hit.position,1));
     uint change=camera.x;
-    bool moved=change!=0u&&asuint(ti_table(objects,5u+hit.obj*5u).x)==change;
+    bool moved=false;
+    if(found && change!=0u){
+        if(camera.w!=0u){
+            uint slot=uint(ti_table(objects,1u+hit.obj*5u).x);
+            moved=TI_RAW(camera.w+slot/4u)[slot%4u]!=0u;
+        }else moved=asuint(ti_table(objects,5u+hit.obj*5u).x)==change;
+    }
     if(found&&!moved&&prev.w>0.0f&&prev.z>=0.0f&&prev.z<=prev.w)
         velocity=(prev.xy/prev.w*float2(0.5f,-0.5f)+0.5f)*size-center;
 #endif

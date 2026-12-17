@@ -58,6 +58,8 @@ pub(in crate::native::scene3d::sampling) struct Recorded {
     pub batch: NativeShaderBatch,
     pub resources: Vec<NativeShaderResource>,
     pub hits: NativeShaderResource,
+    /// Optional per-pixel controller reads, followed by its destination.
+    pub feedback: Option<[NativeShaderResource; 6]>,
 }
 impl GpuVisibility {
     pub(super) const fn extent(&self) -> (&SamplingDevice, [u32; 2]) {
@@ -222,12 +224,40 @@ impl GpuVisibility {
         } else {
             0
         };
-        raw.extend_from_slice(bytemuck::bytes_of(&[
+        // A scene parent guarantees stable slots and vertex layout. Retain
+        // the old pose only until the primary query has consumed it.
+        let prior = self
+            .motion
+            .as_ref()
+            .and_then(|history| history.prior(scene, last.is_some()));
+        // Only the camera-only fallback needs the changed-mesh bitmap. The
+        // motion pass reconstructs positions from the prior pose itself.
+        let changes = if prior.is_none() && revision != 0 {
+            scene.pose_changes()
+        } else {
+            &[]
+        };
+        // The motion table follows the eight matrix rows and camera row.
+        let camera_row = raw.len();
+        raw.extend_from_slice(&[0; 16]);
+        let capture = if let Some(motion) = &self.motion {
+            motion.append_table(scene, prior.is_some(), &mut raw)?
+        } else {
+            None
+        };
+        let change_base = if changes.is_empty() {
+            0
+        } else {
+            (raw.len() / 16) as u32
+        };
+        raw[camera_row..camera_row + 16].copy_from_slice(bytemuck::bytes_of(&[
             revision,
             u32::from(camera.mask),
             u32::from(camera.reverse_z),
-            0,
+            change_base,
         ]));
+        raw.extend_from_slice(bytemuck::cast_slice(changes));
+        raw.resize(raw.len().next_multiple_of(16), 0);
         let mut b = NativeShaderBatch::new(&self.device.context);
         let mut args = vec![
             b.buffer(bytemuck::bytes_of(&params(self.size)).to_vec())?,
@@ -253,12 +283,7 @@ impl GpuVisibility {
             &self.hits
         };
         let hits = b.overwrite_texture(target)?;
-        // A scene parent guarantees stable slots and vertex layout. Retain
-        // the old pose only until the primary query has consumed it.
-        let prior = self
-            .motion
-            .as_ref()
-            .and_then(|history| history.prior(scene, last.is_some()));
+
         let kernel = if let Some(image) = prior {
             args.push(b.import_texture(image)?);
             &mut self.moving
@@ -267,8 +292,7 @@ impl GpuVisibility {
         };
         args.push(hits);
         b.record(kernel.get(scene, self.size)?, &args)?;
-        let reprojected = prior.is_some();
-        if let Some(motion) = &mut self.motion {
+        if let (Some(motion), Some(extent)) = (&mut self.motion, capture) {
             if self.last.is_none() {
                 b.prewarm(
                     self.moving.get(scene, self.size)?,
@@ -279,15 +303,15 @@ impl GpuVisibility {
                 &mut b,
                 &self.device,
                 scene,
-                [args[0], resources[1], resources[2]],
-                reprojected,
+                [args[0], args[1], resources[1], resources[2]],
+                extent,
             )?;
         }
         if let Some(s) = &mut self.surface {
             s.record(
                 &mut b,
                 self.size,
-                scene.descriptors(),
+                scene,
                 &[args[0], args[1], hits, resources[1], resources[2]],
             )?;
             if let Some(m) = &self.material {
@@ -307,6 +331,7 @@ impl GpuVisibility {
         }
         Ok((
             Recorded {
+                feedback: None,
                 batch: b,
                 resources,
                 hits,

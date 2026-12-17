@@ -25,6 +25,12 @@ class Regression(unittest.TestCase):
         self.assertEqual(row["refit"]["count"], 100)
         self.assertEqual(row["rebuild"]["maximum"], 5)
 
+    def test_profiled_partitioned_scene_cannot_silently_use_ordinary_tlas(self):
+        row = parse("flight", log().replace("Standard", "Partitioned"), 4, flight_mode="ptlas")
+        self.assertEqual(row["startup_layout"], "Partitioned")
+        with self.assertRaises(ValueError):
+            parse("flight", log(), 4, flight_mode="ptlas")
+
     def test_flight_requires_the_requested_layout_from_the_first_frame(self):
         for mode in ("Partitioned", "Auto"):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "expected Standard"):

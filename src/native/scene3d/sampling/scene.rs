@@ -83,10 +83,13 @@ pub struct QueryView {
     pages: Vec<Rc<super::super::Mesh>>,
     meshes: Vec<Rc<graphics::Geometry>>,
     keys: Vec<cache::InstanceKey>,
+    extended: bool,
     linear: bool,
     order: Vec<usize>,
     ids: std::collections::HashSet<u64>,
     references: Vec<usize>,
+    // Endpoint membership changes always recompile the proposal domain.
+    endpoint_meshes: Vec<bool>,
     endpoints: u32,
     // Inclusive physical slots. A transform update cannot change membership.
     endpoint_slots: [u32; 2],

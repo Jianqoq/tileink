@@ -22,13 +22,19 @@ pub(super) struct Budget {
     target: f32,
     ticks: Buffer,
     tick: (f32, u32),
-    kernel: ShaderPipeline,
+    standalone: Option<ShaderPipeline>,
     states: [NativeTexture; 2],
     current: usize,
     last: Option<(Weak<()>, u32, u32)>,
 }
 impl Budget {
-    pub fn new(pass: &GpuVisibility, min: u32, target: f32, rate: FeedbackRate) -> Result<Self> {
+    pub fn new(
+        pass: &GpuVisibility,
+        min: u32,
+        target: f32,
+        rate: FeedbackRate,
+        rotates: bool,
+    ) -> Result<Self> {
         if !(1..=65536).contains(&min) || !target.is_normal() || target <= 0. {
             return Err(invalid("invalid adaptive limits"));
         }
@@ -43,26 +49,33 @@ impl Budget {
         } else {
             size
         };
-        let kernel = build(
-            grid,
-            &[
-                "raw_data",
-                "objects",
-                "receivers",
-                "past",
-                "sampled",
-                "moments",
-            ],
-            "",
-            "",
-            include_str!("../../../../shaders/sampling/scene/feedback.hlsli"),
-        )?;
+        let standalone = (rate == FeedbackRate::Quad || !rotates)
+            .then(|| {
+                build(
+                    grid,
+                    &[
+                        "raw_data",
+                        "objects",
+                        "receivers",
+                        "past",
+                        "sampled",
+                        "moments",
+                    ],
+                    concat!(
+                        "\n// TI_SCENE_FUNCTIONS\n",
+                        include_str!("../../../../shaders/sampling/scene/feedback.hlsli")
+                    ),
+                    "",
+                    "if(all(p<((settings.region.xy+settings.layout_info.z)>>settings.layout_info.z)))dst[p]=ti_feedback(settings,p);}",
+                )
+            })
+            .transpose()?;
         Ok(Self {
             min,
             target,
             ticks: Buffer::new(adapter, 16).map_err(NativeError::Recording)?,
             tick,
-            kernel,
+            standalone,
             size,
             rate,
             states: [texture(d, grid)?, texture(d, grid)?],
@@ -80,7 +93,7 @@ impl Budget {
         f: CameraFrame<'_>,
         old: Option<&NativeTexture>,
         pool: Option<&NativeTexture>,
-    ) -> Result<&NativeTexture> {
+    ) -> Result<Option<&NativeTexture>> {
         if self.min > f.draws {
             return Err(invalid("adaptive floor exceeds frame ceiling"));
         }
@@ -125,18 +138,32 @@ impl Budget {
             _ => (frame.hits, frame.hits, frame.hits),
         };
         let out = &self.states[1 - self.current];
-        let args = [
-            b.buffer(bytemuck::bytes_of(&cfg).to_vec())?,
-            Res(ticks),
-            frame.resources[2],
-            frame.hits,
-            prev,
-            reservoir,
-            moments,
-            b.overwrite_texture(out)?,
-        ];
-        b.record(&self.kernel, &args)?;
-        Ok(out)
+        let config = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
+        let dst = b.overwrite_texture(out)?;
+        if let Some(kernel) = &self.standalone {
+            // Finish shared quad observations before their consumers run.
+            // A single reservoir also needs this barrier: reprojection may
+            // read a neighbor that another generation lane would overwrite.
+            b.record(
+                kernel,
+                &[
+                    config,
+                    Res(ticks),
+                    frame.resources[2],
+                    frame.hits,
+                    prev,
+                    reservoir,
+                    moments,
+                    dst,
+                ],
+            )?;
+            Ok(Some(out))
+        } else {
+            // A pixel has exactly one writer. Keep its draw count in a
+            // register while publishing moments for the following frame.
+            frame.feedback = Some([config, Res(ticks), prev, reservoir, moments, dst]);
+            Ok(None)
+        }
     }
     pub fn publish(&mut self, scene: &QueryView, f: CameraFrame<'_>) {
         self.current = 1 - self.current;

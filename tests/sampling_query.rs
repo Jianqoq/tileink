@@ -255,11 +255,13 @@ fn geometry_history_matches_four_plane_callbacks_in_motion() -> Result<()> {
     let scene = source.queries(&mut cache, |_| flag(1))?;
     let size = [17, 9];
     for (strategy, edges) in [
+        (Strategy::Direct, 1),
         (Strategy::Indirect, 2),
         (Strategy::Path, 3),
         (Strategy::Enhanced, 4),
     ] {
-        let s = Settings::new(strategy);
+        let mut s = Settings::new(strategy);
+        s.compact_replay = strategy == Strategy::Enhanced;
         let mut camera = GpuSceneSampler::new(&d, size, s, edges)?;
         // Public callbacks retain the general RGB, Jacobian and topology.
         // They also select the anchor afresh on every shift.
@@ -270,7 +272,9 @@ fn geometry_history_matches_four_plane_callbacks_in_motion() -> Result<()> {
         let mut reference = GpuSparse::new_scene(&d, size, s, &code)?;
         for number in 0..4 {
             let input = CameraFrame {
-                view_projection: Mat4::from_translation(Vec3::X * (number as f32 / 17.)),
+                // Include uncovered pixels and a partially occupied workgroup.
+                view_projection: Mat4::from_translation(Vec3::X * (4.0 + number as f32 / 17.)),
+                candidates: [1, 3, 8, 2][number as usize],
                 ..frame(number)
             };
             camera.run(scene, input)?.wait()?;

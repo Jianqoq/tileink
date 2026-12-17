@@ -36,13 +36,13 @@ def flight_tail(frames):
     return result
 
 
-def flight_startup(log, expected):
+def flight_startup(log, expected, mode=None):
     frames = re.findall(r"frame=(\d+) pose=([\d.]+) query=([\d.]+) update=(\w+) layout=(\w+)", log)
     if len(frames) != expected + WARMUP or any(int(f[0]) != i for i, f in enumerate(frames)):
         raise ValueError("flight: incomplete startup or frame trace")
     # Flight never requests a layout change. A rebuild may change capacity,
     # but even a single transient switch invalidates the comparison.
-    expected_layout = {"tlas": "Standard", "ptlas": "Partitioned"}[CASES["flight"].split()[1]]
+    expected_layout = {"tlas": "Standard", "ptlas": "Partitioned"}[mode or CASES["flight"].split()[1]]
     if frames[0][4] != expected_layout:
         raise ValueError(f"flight: expected {expected_layout}, got {frames[0][4]}")
     for index, _, _, _, mode in frames:
@@ -61,7 +61,7 @@ def flight_startup(log, expected):
                 warmup_ms=warm, warmup_frame=index, warmup_update=method, warmup_layout=mode)
 
 
-def parse(name, log, expected):
+def parse(name, log, expected, *, flight_mode=None):
     fields = dict(re.findall(r"(\w+)=(\S+)", log))
     trace = json.loads(next((line[10:] for line in log.splitlines() if line.startswith("gpu_trace=")), "[]"))
     if len(trace) != expected or int(fields["samples"]) != expected:
@@ -89,7 +89,7 @@ def parse(name, log, expected):
             raise ValueError(f"{name}: empty result")
     result["slowest_sample"] = slowest
     if name == "flight":
-        result.update(flight_startup(log, expected))
+        result.update(flight_startup(log, expected, flight_mode))
     result["hash"] = fields["hash"]
     if name in ("local", "world"):
         result["material_hash"] = fields["material_hash"]

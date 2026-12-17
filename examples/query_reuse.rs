@@ -39,6 +39,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let draws = std::env::args()
         .nth(3)
         .map_or(Ok(2), |s| s.parse::<u32>())?;
+    // Optional RIS candidate count for the replay throughput benchmark.
+    let candidates = std::env::args()
+        .nth(4)
+        .map_or(Ok(1), |s| s.parse::<u32>())?;
     let size = [w, w * 9 / 16];
     let mut ctx = graphics::context()?;
     ctx.set_gpu_timing(true)?;
@@ -152,7 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 generation: 0,
                 number,
                 draws,
-                candidates: 1,
+                candidates,
                 allocation: None,
             },
         )?;

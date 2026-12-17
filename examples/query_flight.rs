@@ -1,6 +1,7 @@
 //! Mixed residency test. One million independently placed plants share a
 //! wind-deformed mesh. A separate articulated rig crosses a fast moving view.
-//! The tagged plane behind the camera is the only geometric sampling target.
+//! The default run samples a single plane behind the camera. Pass `mixed`
+//! to test eight overlapping targets, mapped materials and visibility.
 #[cfg(tileink_native_runtime)]
 #[path = "query_canopy/foliage.rs"]
 mod foliage;
@@ -155,22 +156,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Supply "transforms" to replay the same animation with full input.
     let mut full = false;
     let mut periodic = false;
+    let mut mixed = false;
     let mut size = [1920_u32, 1080];
     for option in std::env::args().skip(2) {
         match option.as_str() {
             "transforms" => full = true,
             "periodic" => periodic = true,
+            "mixed" => mixed = true,
             "4k" => size = [3840, 2160],
-            _ => return Err("expected transforms, periodic or 4k".into()),
+            _ => return Err("expected transforms, mixed, periodic or 4k".into()),
         }
     }
     let [width, height] = size.map(|v| v as f32);
-    let stride = (N + 2).div_ceil(1024) * 1024;
+    // The mixed run covers multiple selectable owners, overlapping
+    // occluders outside the primary frustum and mapped material reads.
+    let count = N + 1 + if mixed { 8 } else { 1 };
+    let stride = count.div_ceil(1024) * 1024;
     let mut rows = full.then(|| vec![[0.; 4]; 3 * stride]);
-    for i in 0..N + 2 {
+    for i in 0..count {
         let (geometry, model) = match i {
             N => (&character, Mat4::from_translation(Vec3::Z * 0.25)),
-            i if i > N => (&endpoint, Mat4::from_translation(-Vec3::Z)),
+            i if i > N => {
+                let index = (i - N - 1) as f32;
+                (
+                    &endpoint,
+                    Mat4::from_translation(Vec3::new(index * 0.6, 0., -1. - 0.25 * index)),
+                )
+            }
             _ => {
                 let center = Vec3::new((i % 1000) as f32 + 0.5, (i / 1000) as f32 + 0.5, 0.)
                     * 0.002
@@ -211,6 +223,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut vis = GpuVisibility::new(&d, size)?;
     vis.set_packed_surfaces(true)?;
+    if mixed {
+        let (atlas, upload) = pbr::Atlas::upload(&ctx, [([1, 1], &[128u8, 64, 255, 255][..])])?;
+        upload.wait()?;
+        let map = pbr::Map {
+            image: 0,
+            uv: 0,
+            address: [AddressMode::Repeat; 2],
+            nearest: false,
+            minification: pbr::Minification::default(),
+            offset: [-1., 0.],
+            scale: [1.; 2],
+            rotation: 0.,
+        };
+        let mut material = pbr::Material {
+            metallic: 0.4,
+            roughness: 0.5,
+            ..Default::default()
+        };
+        material.maps[0] = Some(map);
+        material.maps[1] = Some(map);
+        vis.request_materials(&atlas, &[material], MaterialOutput::Core, None)?;
+    }
     let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
     sampler.adaptive_budget(Some((1, 6.)))?;
     sampler.prewarm_transforms(if full {
@@ -280,7 +314,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let v = if frame == 0 {
             scene.queries(&mut cache, |i| QueryFlags {
                 mask: 1,
-                endpoints: i == N as u64 + 1,
+                endpoints: i > N as u64,
             })?
         } else if let Some(t) = &transforms {
             cache.gpu_transforms(t)?
@@ -298,7 +332,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 generation: 0,
                 view_projection: Mat4::from_translation(Vec3::X * x),
                 draws: 2,
-                candidates: 1,
+                candidates: if mixed { 8 } else { 1 },
                 allocation: None,
             },
         )?;
@@ -390,6 +424,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut err = 0f32;
     let mut velocity = 0f32;
     let pixels = estimates.len();
+    if mixed {
+        let image = sampler
+            .visibility()
+            .materials()
+            .ok_or("missing mapped materials")?;
+        let values = d.read_f32(image)?;
+        let w = size[0] as usize;
+        let mut visible = 0;
+        let mut blocked = 0;
+        for (i, s) in estimates.iter().enumerate() {
+            let j = i / w * 2 * w + i % w;
+            let [red, _, _, alpha] = values[j];
+            let [metal, rough, ..] = values[j + w];
+            if out[i + 3 * pixels][3] == 0. {
+                if values[j] != [0.; 4] || values[j + w] != [0.; 4] {
+                    return Err("nonempty material on miss".into());
+                }
+                continue;
+            }
+            if !(alpha == 1.
+                && (red - 0.21586).abs() < 0.0001
+                && (metal - 0.4).abs() < 0.0001
+                && (rough - 32. / 255.).abs() < 0.0001)
+            {
+                return Err("invalid mixed material".into());
+            }
+            if s.key.is_some() {
+                visible += 1;
+            } else {
+                blocked += 1;
+            }
+        }
+        if visible == 0 || blocked == 0 {
+            return Err("incomplete endpoint coverage".into());
+        }
+        println!("targets=8 visible={visible} blocked={blocked}");
+    }
     for (i, s) in estimates.iter().enumerate() {
         if out[i + 3 * pixels][3] == 0. {
             continue;

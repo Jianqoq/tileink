@@ -140,7 +140,9 @@ void update_slot(uint3 group,uint thread) {
         posed=config.Load(pose_offset+4*slot)!=0;
     }
     if(moved || posed) {
+#ifndef POSES_ONLY
         mark(base+48,c.w);
+#endif
 #ifdef HISTORY_GATE
         // The prefix grows only on a selectable endpoint object.
         uint prior=0;

@@ -107,6 +107,57 @@ fn surface_reconstruction_interpolates_world_frame_color_and_uv_footprint() -> R
 }
 
 #[test]
+fn surface_layout_changes_with_equal_descriptor_counts() -> Result<()> {
+    use tileink::scene3d::pbr::{self, Attributes};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let verts = vertices();
+    let basic = Mesh::new(&ctx, &verts, QUAD)?;
+    let attr = Attributes {
+        color: [0.5, 0.25, 0., 1.],
+        extra_uv: [[1., 2.]; 3],
+        ..Default::default()
+    };
+    let extended = Mesh::with_attributes(&ctx, &verts, QUAD, &[attr; 4])?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let materials = [pbr::Material::default()];
+    let mut cache = QueryCache::new(&d);
+    let mut pass = GpuVisibility::new(&d, [1, 1])?;
+    pass.enable_surfaces()?;
+    for (mesh, expected) in [
+        (&basic, Attributes::default()),
+        (&extended, attr),
+        (&basic, Attributes::default()),
+    ] {
+        let chain = LodChain::new(mesh);
+        let scene = pbr::Scene {
+            instances: &[pbr::Instance {
+                geometry: &chain,
+                model: Mat4::from_translation(Vec3::Z * 0.5),
+                material: 0,
+                motion_id: 1,
+            }],
+            materials: &materials,
+            atlas: &atlas,
+            msaa: tileink::scene3d::Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        pass.run(
+            scene.queries(&mut cache, |_| QueryFlags::default())?,
+            PrimaryCamera::default(),
+        )?
+        .wait()?;
+        let s = d.read_f32(pass.surfaces().ok_or("no surfaces")?)?;
+        assert_eq!(s[2], expected.color);
+        assert_eq!(&s[3][2..], &expected.extra_uv[0]);
+    }
+    Ok(())
+}
+
+#[test]
 fn material_maps_distinguish_linear_data_from_srgb_and_obey_slot_changes() -> Result<()> {
     use tileink::scene3d::{AddressMode, Msaa, pbr};
     let Some((ctx, d)) = device()? else {
@@ -253,6 +304,7 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
         }
         let mut v = GpuVisibility::new(&d, [8, 2])?;
         v.enable_motion();
+        let mut camera_only = GpuVisibility::new(&d, [8, 2])?;
         for (i, (x, morph, joint, generation, expected)) in [
             (0., 0., 0., 0, 0.),
             (0.25, 0., 0., 0, -1.),
@@ -282,6 +334,7 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
             let view = if only_poses && (2..=5).contains(&i) {
                 let snapshot = cache.gpu_poses()?;
                 assert_eq!(snapshot.stats().instance_writes, 0);
+                assert_eq!(snapshot.stats().upload_bytes, 0);
                 snapshot
             } else if dense && i > 0 {
                 let rows = d.upload(
@@ -300,6 +353,15 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
                 },
             )?
             .wait()?;
+            if only_poses {
+                camera_only.run(view, PrimaryCamera::default())?.wait()?;
+                if (2..=5).contains(&i) {
+                    assert_eq!(d.read_f32(camera_only.hits())?[35][0], 1e8);
+                    // A second view of this snapshot is safe to reproject.
+                    camera_only.run(view, PrimaryCamera::default())?.wait()?;
+                    assert!(d.read_f32(camera_only.hits())?[35][0].abs() < 1e-4);
+                }
+            }
             assert_eq!(view.tlas_mode(), TlasMode::Standard);
             let out = d.read_f32(v.hits())?;
             assert!(

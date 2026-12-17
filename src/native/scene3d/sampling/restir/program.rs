@@ -122,7 +122,8 @@ pub(super) fn configured_kernel(
                 B::TextureTable(descriptors.masks),
             ),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "raw_data" | "objects" | "worklist" => (R::Buffer, B::ReadBuffer),
+            "raw_data" | "objects" | "worklist" | "feedback_config" => (R::Buffer, B::ReadBuffer),
+            "feedback_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
             "deltas" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };

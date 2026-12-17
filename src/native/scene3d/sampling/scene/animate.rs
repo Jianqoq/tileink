@@ -29,6 +29,12 @@ impl QueryView {
     pub(super) fn placements_held(&self) -> bool {
         self.motion.as_ref().is_some_and(|s| s.rows.is_none())
     }
+    pub(super) fn pose_changes(&self) -> &[u32] {
+        self.motion
+            .as_ref()
+            .filter(|m| m.rows.is_none())
+            .map_or(&[], |m| &m.header[4..])
+    }
     pub(in crate::native::scene3d::sampling) const fn resident_motion(&self) -> bool {
         self.motion.is_some()
     }
@@ -210,7 +216,14 @@ impl QueryCache {
         if build.meshes.iter().any(|m| m.pose.is_some()) {
             header.extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
-        v.stats = SceneStats::prepared(&map, &build, 4 * header.len());
+        // A held ordinary TLAS skips the animation dispatch except when
+        // clearing dirty stamps at wrap. Its header stays on the host.
+        let dispatch_bytes = if hold && v.revision != u32::MAX {
+            0
+        } else {
+            4 * header.len()
+        };
+        v.stats = SceneStats::prepared(&map, &build, dispatch_bytes);
         let refreshed = build.meshes.iter().any(|m| m.refresh);
         v.inputs = build.meshes;
         for m in &mut v.inputs {
@@ -249,10 +262,19 @@ impl QueryCache {
         v.geometry_parent = (!rebase).then(|| Rc::downgrade(&v.identity));
         v.identity = Rc::new(());
         v.patches.clear();
-        // Only the first submission of this snapshot clears the change bits.
-        // No CPU readback is needed before the temporal pass.
+        // Poses already have a per-mesh version for BLAS refresh. Fold those
+        // flags once instead of marking every instance. Endpoint edits (2)
+        // invalidate reuse, which subsumes visibility replay (1). Transform
+        // streams still OR their changes into this word on the GPU.
         if v.endpoints != 0 {
-            v.patches.push((12, vec![0; 4]));
+            let changes = v
+                .pose_changes()
+                .iter()
+                .zip(&v.endpoint_meshes)
+                .map(|(&changed, &endpoint)| changed << u32::from(endpoint))
+                .max()
+                .unwrap_or(0);
+            v.patches.push((12, changes.to_ne_bytes().to_vec()));
             v.stats.upload_bytes += 4;
         }
         Ok(v)
@@ -368,7 +390,7 @@ fn pipeline(groups: u32, gate: bool, stream: TransformStream) -> Result<crate::S
         slots.remove(1);
         source.push_str("#define POSES_ONLY 1\n");
     }
-    if gate {
+    if gate && !poses {
         source.push_str("#define HISTORY_GATE 1\n");
     }
 

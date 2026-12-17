@@ -2,8 +2,7 @@
 // back the output atlas or replace velocity in a second image-wide pass.
 #define TI_PRIOR_POSE 1
 float4 prior(uint i){
-    uint w,h;prior_pose.GetDimensions(w,h);
-    return prior_pose.Load(int3(i%w,i/w,0));
+    return prior_pose.Load(int3(i&4095u,i>>12u,0));
 }
 float2 ti_motion(uint2 p, TiHit hit){
     uint obj=hit.obj,prim=hit.prim;
@@ -11,8 +10,7 @@ float2 ti_motion(uint2 p, TiHit hit){
     uint slot=uint(info.x);
     uint3 ids=mesh_buffers[NonUniformResourceIndex(3*slot+1)].Load3(12*prim);
     float3 weights=float3(1-hit.uv.x-hit.uv.y,hit.uv);
-    uint2 pieces=uint2(prior(uint(asfloat(objects.Load(0)))*3+slot).xy);
-    uint offset=pieces.x+(pieces.y<<16);
+    uint offset=TI_RAW(10u+slot).x;
     float3 x=0;
     [unroll] for(uint k=0;k<3;k++){
         float3 vertex;

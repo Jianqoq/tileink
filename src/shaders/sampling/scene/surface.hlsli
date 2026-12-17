@@ -33,7 +33,12 @@ void surface(uint2 p){
         float4 info=asfloat(objects.Load4(addr));
         float3x3 m=float3x3(asfloat(objects.Load3(addr+16)),asfloat(objects.Load3(addr+32)),asfloat(objects.Load3(addr+48)));
         float3 t=float3(asfloat(objects.Load(addr+28)),asfloat(objects.Load(addr+44)),asfloat(objects.Load(addr+60)));
-        uint slot=uint(info.x)*3,stride=uint(abs(info.w));
+        uint slot=uint(info.x)*3;
+#ifdef TI_BASIC_VERTEX
+        const uint stride=32;
+#else
+        uint stride=uint(abs(info.w));
+#endif
         uint3 tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
         uint stream=info.w<0?slot+2:slot;
         float3 x[3],n=0;
@@ -45,12 +50,15 @@ void surface(uint2 p){
             n+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v+(info.w<0?16:12)));
             uv[i]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+24)),0,0);
             other[i]=0;
+#ifndef TI_BASIC_VERTEX
             if(stride>32){
                 tangent+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v+32));
                 color[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+48));
                 uv[i].zw=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+64));
                 other[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+72));
-            }else color[i]=1;
+            }else
+#endif
+            color[i]=1;
             result[3]+=uv[i]*w[i]; result[4]+=other[i]*w[i];
         }
         // Interpolate differences so constant color and opacity remain exact.

@@ -28,9 +28,16 @@ fn compact(forward: bool, temporal: bool) -> String {
         .replace("TI_SHIFT", if forward { "a" } else { "b" })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrawBudget {
+    Fixed,
+    Image,
+    Feedback,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
-    Generate(bool),
+    Generate(DrawBudget),
     History(bool),
     Neighbor(bool),
 }
@@ -44,29 +51,38 @@ impl Operation {
         geometry_segments: u8,
     ) -> Result<ShaderPipeline, NativeError> {
         let mut inputs = vec!["receivers"];
-        let (stage, extra, allocated) = match self {
-            Self::Generate(allocated) => {
+        let (stage, extra, budget) = match self {
+            Self::Generate(budget) => {
                 if descriptors.meshes == 0 {
                     inputs.push("bank");
                 }
-                if allocated {
-                    inputs.push("allocation");
+                match budget {
+                    DrawBudget::Image => inputs.push("allocation"),
+                    DrawBudget::Feedback => inputs.extend([
+                        "feedback_config",
+                        "raw_data",
+                        "past",
+                        "sampled",
+                        "moments",
+                        "feedback_out",
+                    ]),
+                    DrawBudget::Fixed => {}
                 }
-                (1, false, allocated)
+                (1, false, budget)
             }
             Self::History(dup) => {
                 inputs.extend(["src", "previous", "old_src"]);
                 if dup {
                     inputs.push("dup_map");
                 }
-                (2, dup, false)
+                (2, dup, DrawBudget::Fixed)
             }
             Self::Neighbor(paired) => {
                 inputs.push("src");
                 if paired {
                     inputs.push("deltas");
                 }
-                (3, paired, false)
+                (3, paired, DrawBudget::Fixed)
             }
         };
         let compact_jobs = compact_jobs && geometry_segments != 1;
@@ -74,7 +90,7 @@ impl Operation {
             "#define TI_GEOMETRY_POOL {geometry_segments}\n#define TI_COMPACT {}\n#define TI_SPARSE 1\n#define TI_STAGE {stage}\n#define TI_EXTRA {}\n#define TI_ALLOCATED {}\n",
             u8::from(compact_jobs),
             u8::from(extra),
-            u8::from(allocated)
+            u8::from(budget == DrawBudget::Image)
         );
         let scene = if descriptors.meshes > 0 {
             inputs.extend(super::super::scene::INPUTS);
@@ -86,7 +102,7 @@ impl Operation {
             ""
         };
         let prelude = [
-            &common,
+            common.as_str(),
             &Sequence::Pcg.shader_library(),
             shader::HISTORY,
             shader::REUSE,
@@ -96,6 +112,11 @@ impl Operation {
             include_str!("../../../../shaders/sampling/restir/resample.hlsli"),
             include_str!("../../../../shaders/sampling/restir/live.hlsli"),
             scene,
+            if budget == DrawBudget::Feedback {
+                include_str!("../../../../shaders/sampling/scene/feedback.hlsli")
+            } else {
+                ""
+            },
             callbacks,
             ATOMIC,
         ]
