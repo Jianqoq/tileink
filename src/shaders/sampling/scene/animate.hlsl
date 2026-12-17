@@ -34,8 +34,8 @@ groupshared uint edits;
 #endif
 // TI_INSTANCE_WRITER
 
-// Match the four modes in Stream. Only a new Morton assignment needs a separate emission pass.
-static const uint REBUILD=1, COMPACT=2, REGROUP=3;
+// These values match Operation in animate.rs. Only a new Morton assignment needs a separate emission pass.
+static const uint REBUILD=1, COMPACT=2, REGROUP=3, DENSE=4;
 
 // Most transforms are well inside the safe range. Only extreme inputs
 // need the full inverse check used by the host scene validator.
@@ -85,6 +85,13 @@ void update_slot(uint3 group,uint thread) {
     }
 #endif
 #ifdef POSES_ONLY
+    if(mode==DENSE){
+        // No amplification from reserved capacity. The current table holds
+        // the last committed GPU transform, even after a streamed edit.
+        write_instance(packet.Load4(16+16*i),read_row(base),read_row(base+16),
+            read_row(base+32),true,assignment.Load(4*i),i);
+        return;
+    }
     const uint pose_offset=16;
     const bool moved=false;
 #else

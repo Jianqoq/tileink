@@ -62,6 +62,9 @@ pub struct GpuSparse {
     pattern: Option<NativeTexture>,
     duplicates: Option<NativeTexture>,
     pools: Vec<NativeTexture>,
+    // In geometry mode temporal reuse only needs the new key, weight and
+    // exact endpoint. The final RGB/age plane lives in the public pools.
+    seeds: Option<NativeTexture>,
     selected: usize,
     last: Option<(Stamp, Option<NativeTexture>)>,
 }
@@ -110,7 +113,7 @@ impl GpuSparse {
             callbacks,
             super::super::scene::Layout {
                 meshes: 2,
-                masks: 0,
+                ..Default::default()
             },
             geometry_segments,
         )
@@ -140,7 +143,12 @@ impl GpuSparse {
         let history = s.history_limit > 0;
         let dup = history && s.duplication.is_some();
         let spatial = s.spatial_passes > 0;
-        let count = if history { 3 } else { 1 + usize::from(spatial) };
+        let compact = history && geometry_segments > 0;
+        let count = if history {
+            3 - usize::from(compact)
+        } else {
+            1 + usize::from(spatial)
+        };
         let mut result = Self {
             descriptors,
             snapshot: None,
@@ -158,6 +166,7 @@ impl GpuSparse {
             pools: std::iter::repeat_with(|| texture(d, [w, h * planes]))
                 .take(count)
                 .collect::<Result<_>>()?,
+            seeds: compact.then(|| texture(d, [w, h * 2])).transpose()?,
             selected: 0,
             last: None,
         };
@@ -210,6 +219,7 @@ impl GpuSparse {
         u64::from(w)
             * u64::from(h)
             * (if self.geometry_segments > 0 { 48 } else { 64 } * self.pools.len() as u64
+                + 32 * u64::from(self.seeds.is_some())
                 + 16 * u64::from(self.duplicates.is_some()))
             + masks
     }
@@ -342,7 +352,8 @@ impl GpuSparse {
         };
         let cfg = b.buffer(params(0))?;
         let start = (self.selected + 1) % self.pools.len();
-        let a = b.overwrite_texture(&self.pools[start])?;
+        let seeds = self.seeds.as_ref().filter(|_| bank_width == 0);
+        let a = b.overwrite_texture(seeds.unwrap_or(&self.pools[start]))?;
         let mut args = vec![cfg, receivers];
         if let Some(t) = tiles {
             args.push(b.import_texture(t)?);
@@ -393,17 +404,21 @@ impl GpuSparse {
         let other = (start + 1) % self.pools.len();
         let mut selected = start;
         let mut src = a;
+        let mut alternate = None;
         if let (Some((_, Some(previous))), Some(k)) = (old, &self.temporal) {
             let prev = b.import_texture(previous)?;
             let old_pool = b.import_texture(&self.pools[self.selected])?;
-            let dst = b.overwrite_texture(&self.pools[other])?;
+            // The temporal dispatch is the last reader of the old history.
+            // Rebind that same resource for spatial output only afterwards.
+            selected = if seeds.is_some() { start } else { other };
+            let dst = b.overwrite_texture(&self.pools[selected])?;
+            alternate = Some(if seeds.is_some() { old_pool } else { a });
             let mut bindings = vec![cfg, receivers, a, prev, old_pool];
             bindings.extend(dup);
             bindings.extend_from_slice(resources);
             bindings.push(dst);
             b.record(k, &bindings)?;
             src = dst;
-            selected = other;
         }
         if let Some(k) = &self.spatial {
             let mask = self
@@ -411,21 +426,19 @@ impl GpuSparse {
                 .as_ref()
                 .map(|v| b.import_texture(v))
                 .transpose()?;
-            let alt = if selected == other {
-                src
-            } else {
-                b.overwrite_texture(&self.pools[other])?
+            let mut dst = match alternate {
+                Some(texture) => texture,
+                None => b.overwrite_texture(&self.pools[other])?,
             };
             for i in 0..s.spatial_passes {
                 let config = if i == 0 { cfg } else { b.buffer(params(i))? };
                 selected = if selected == start { other } else { start };
-                let dst = if selected == start { a } else { alt };
                 let mut bindings = vec![config, receivers, src];
                 bindings.extend(mask);
                 bindings.extend_from_slice(resources);
                 bindings.push(dst);
                 b.record(k, &bindings)?;
-                src = dst;
+                std::mem::swap(&mut src, &mut dst);
             }
         }
         if let (Some(k), Some(output)) = (&self.score, dup) {

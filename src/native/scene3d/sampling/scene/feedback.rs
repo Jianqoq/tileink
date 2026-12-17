@@ -83,6 +83,9 @@ impl Budget {
             last: None,
         })
     }
+    pub fn matches(&self, limits: (u32, f32), rate: FeedbackRate) -> bool {
+        (self.min, self.target) == limits && self.rate == rate
+    }
     pub fn output(&self) -> Option<&NativeTexture> {
         self.last.as_ref().map(|_| &self.states[self.current])
     }

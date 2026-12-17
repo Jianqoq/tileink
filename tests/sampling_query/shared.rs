@@ -365,6 +365,38 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         sampler.run(snapshot, frame(i))?.wait()?;
         assert_eq!(sampler.read()?.iter().any(|s| s.age > 0), !changed);
     }
+    if d.supports_partitioned_queries() {
+        let dense = layers(&ctx, &chain, &tex, &[1., 2., 4.])?;
+        let mut part = QueryCache::new(&d);
+        part.policy.tlas.mode = TlasMode::Partitioned;
+        part.policy.min_capacity = 9;
+        q.run(dense.queries(&mut part, flag)?, &rays, 255)?.wait()?;
+        for (index, w) in [0.5, 0.5, 0.75].into_iter().enumerate() {
+            driver
+                .evaluate(
+                    &Pose {
+                        joints: vec![Mat4::IDENTITY],
+                        inverse_mesh: Mat4::IDENTITY,
+                        inverse_bind: vec![Mat4::IDENTITY],
+                        weights: vec![w],
+                    },
+                    &stream,
+                )?
+                .wait()?;
+            let snapshot = part.gpu_poses()?;
+            assert_eq!(
+                snapshot.stats().instance_writes,
+                if index == 1 { 0 } else { 3 }
+            );
+            q.run(snapshot, &rays, 255)?.wait()?;
+            assert_eq!(d.read_f32(q.texture())?[0][2], 1. + w);
+            if index == 0 {
+                continue;
+            }
+            q.run(part.gpu_poses()?, &rays, 255)?.wait()?;
+            assert_eq!(d.read_f32(q.texture())?[0][2], 1. + w);
+        }
+    }
     Ok(())
 }
 
@@ -439,6 +471,10 @@ fn adaptive_cost_uses_device_timestamps_and_resets_on_camera_cuts() -> Result<()
         sampler.adaptive_budget(Some((1, target)))?;
         assert!(sampler.allocation().is_none());
         for i in 0..11 {
+            sampler.adaptive_budget(Some((1, target)))?;
+            if i != 0 {
+                assert!(sampler.allocation().is_some());
+            }
             sampler
                 .run(
                     view,
@@ -456,6 +492,9 @@ fn adaptive_cost_uses_device_timestamps_and_resets_on_camera_cuts() -> Result<()
             );
             if i == 0 || i == 10 {
                 assert!(counts.iter().all(|s| s[0] == 4. && s[2] < 0.));
+            }
+            if i == 1 && target < 1. {
+                assert!(counts.iter().all(|s| s[3] == 0.8125));
             }
             if i == 9 {
                 let expected = if target < 1. { 0. } else { 1. };

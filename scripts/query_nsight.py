@@ -10,6 +10,36 @@ from contextlib import closing
 
 import query_regression as regression
 
+EXTENTS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440), "4k": (3840, 2160)}
+SCENARIOS = ("flight", "mixed", "sparse", "pressure")
+
+
+def replay(log, resolution, scenario, fixed=False):
+    """Reject logs from another camera or budget before comparing timings."""
+    lines = [s for s in log.splitlines() if s.startswith("extent=")]
+    options = [s for s in log.splitlines() if s.startswith("policy ")]
+    if options != (["policy fixed=true transforms=false periodic=false"] if fixed else []):
+        raise ValueError("incompatible workload policy")
+    w, h = EXTENTS[resolution]
+    flags = " ".join(f"{k}={str(k == scenario).lower()}" for k in SCENARIOS[1:])
+    pattern = rf"extent={w}x{h} {flags} estimates=([0-9a-f]{{16}}) selected=(\d+) draws=(\d+)"
+    match = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise ValueError("missing or mismatched flight configuration")
+    selected, draws = map(int, match.groups()[1:])
+    if selected > w * h or not (2 if fixed else 1) * w * h <= draws <= 2 * w * h:
+        raise ValueError("invalid selection count or adaptive budget")
+    return dict(estimates=match[1], selected=selected, draws=draws)
+
+
+def mismatches(row, base, exact):
+    # GPU timestamps can feed back into candidate counts. Enforce exact
+    # estimator matches only on replays with the same effective budget.
+    keys = ["trees", "actor", "hash"]
+    if exact:
+        keys.extend(("selected", "estimates", "draws"))
+    return [k for k in keys if row[k] != base[k]]
+
 
 CACHE = {
     "GR Active [Throughput %]": "active",
@@ -108,8 +138,8 @@ def systems(db, start_ms, end_ms):
     return dict(result, samples=count, busy_samples=high)
 
 
-def regressions(row, base, slowdown, points, growth):
-    failures = [k for k in ("trees", "actor", "hash") if row[k] != base[k]]
+def regressions(row, base, slowdown, points, growth, exact=False):
+    failures = mismatches(row, base, exact)
     failures += [k for k in ("gpu", "p95", "p99") if row[k] > base[k] * (1 + slowdown)]
     if row["fps"] * (1 + slowdown) < base["fps"]:
         failures.append("fps")
@@ -140,6 +170,10 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--mode", choices=("tlas", "ptlas"), default="tlas")
+    p.add_argument("--resolution", choices=EXTENTS, default="1080p")
+    p.add_argument("--scenario", choices=SCENARIOS, default="flight")
+    p.add_argument("--exact", action="store_true", help="also compare final estimates and adaptive draws")
+    p.add_argument("--fixed", action="store_true", help="require two draws per pixel and exact estimates")
     p.add_argument("--cycles", type=int, default=100)
     p.add_argument("--points", type=float, default=3, help="absolute counter regression in percentage points")
     p.add_argument("--slowdown", type=float, default=0.05)
@@ -148,7 +182,12 @@ def main():
     if not 9 <= args.cycles <= 10000 or not all(math.isfinite(t) and t >= 0 for t in
                                                  (args.slowdown, args.points, args.growth_mib)):
         p.error("invalid cycles or regression limits")
-    case = f"query_flight {args.mode}"
+    case = f"query_flight {args.mode} {args.resolution} {args.scenario}"
+    if args.fixed:
+        if args.scenario == "pressure":
+            p.error("fixed draws are incompatible with pressure")
+        case += " fixed"
+        args.exact = True
     ref = None
     if args.baseline:
         report = json.loads(args.baseline.read_text(encoding="utf-8"))
@@ -159,17 +198,18 @@ def main():
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         for api in regression.BACKENDS:
             log = Path(f"{args.logs}-{api}.log").read_text(encoding="utf-8")
+            identity = replay(log, args.resolution, args.scenario, args.fixed)
             exports = list(Path(f"{args.traces}-{api}").rglob("GPUTRACE_FRAME.xls"))
             if len(exports) != 1:
                 p.error(f"{api}: expected a single Graphics frame export")
             with exports[0].open(encoding="utf-8-sig") as f:
                 rows[api] = measure(db, log, f, args.cycles, args.mode)
+                rows[api].update(identity)
             if ref:
-                for name in regressions(rows[api], ref[api], args.slowdown, args.points, args.growth_mib):
+                for name in regressions(rows[api], ref[api], args.slowdown, args.points, args.growth_mib, args.exact):
                     failures.append(f"{api}: {name} regression")
-    for key in ("actor", "trees", "hash"):
-        if rows["dx12"][key] != rows["vulkan"][key]:
-            failures.append(f"{key}: backend mismatch")
+    for key in mismatches(rows["dx12"], rows["vulkan"], args.exact):
+        failures.append(f"{key}: backend mismatch")
     report = dict(case=case, cycles=args.cycles, rows=rows, failures=failures)
     args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     if failures:

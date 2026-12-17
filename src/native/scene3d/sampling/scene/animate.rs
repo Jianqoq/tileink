@@ -8,6 +8,7 @@ use crate::{
 };
 use std::rc::Rc;
 pub(super) struct Stream {
+    pub(super) reuse_dense: bool,
     rows: Option<NativeTexture>,
     origin: Option<super::SceneOrigin>,
     // Initial invalid rows have no split world translation yet.
@@ -24,8 +25,14 @@ enum Operation {
     Rebuild = 1,
     Compact = 2,
     Regroup = 3,
+    Dense = 4,
 }
 impl QueryView {
+    pub(super) fn dense_partition(&self) -> bool {
+        self.motion
+            .as_ref()
+            .is_some_and(|m| m.header[2] == Operation::Dense as u32)
+    }
     pub(super) fn placements_held(&self) -> bool {
         self.motion.as_ref().is_some_and(|s| s.rows.is_none())
     }
@@ -198,9 +205,33 @@ impl QueryCache {
         self.cursor = None;
         // Mode selects descriptor writes. Even a full rebuild consumes retained
         // ordinary descriptors when neither transforms nor addresses changed.
+        // Pose versions are per mesh. An accurate population estimate
+        // costs O(meshes) regardless of the number of instances. If almost
+        // every active slot changed, emit in slot order without atomics.
+        let dense = rows.is_none()
+            && partition
+            && build.refit
+            && !map.regroup
+            && !v.keys.is_empty()
+            && build
+                .meshes
+                .iter()
+                .zip(&v.references)
+                .filter(|(m, _)| m.refresh)
+                .map(|(_, count)| *count)
+                .sum::<usize>()
+                >= v.keys.len() - v.keys.len() / 16;
+        // Reissue the entire WRITE_INSTANCE list on consecutive dense
+        // pose refits. The BLAS addresses, placements and partition IDs
+        // are unchanged. A compact update destroys that ordering.
+        let reuse_dense = dense
+            && v.dense_partition()
+            && v.revision != u32::MAX
+            && map.native.metadata.is_empty();
         let operation = match (partition, hold || build.refit) {
             (false, true) => Operation::Refit,
             (false, false) => Operation::Rebuild,
+            (true, true) if dense => Operation::Dense,
             (true, true) => Operation::Compact,
             (true, false) => Operation::Regroup,
         };
@@ -216,9 +247,9 @@ impl QueryCache {
         if build.meshes.iter().any(|m| m.pose.is_some()) {
             header.extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
-        // A held ordinary TLAS skips the animation dispatch except when
-        // clearing dirty stamps at wrap. Its header stays on the host.
-        let dispatch_bytes = if hold && v.revision != u32::MAX {
+        // The animation header stays on the host when we retain descriptors.
+        // At revision wrap the GPU must still clear dirty stamps.
+        let dispatch_bytes = if (hold || reuse_dense) && v.revision != u32::MAX {
             0
         } else {
             4 * header.len()
@@ -232,8 +263,10 @@ impl QueryCache {
         // A changed skeleton can affect instances absent from a transform list.
         let dirty =
             dirty.filter(|_| !rebase && build.refit && v.revision != u32::MAX && !refreshed);
-        v.stats.instance_writes = if hold {
+        v.stats.instance_writes = if hold || reuse_dense {
             0
+        } else if dense {
+            v.keys.len()
         } else {
             dirty.map_or_else(
                 || v.capacity(),
@@ -247,6 +280,7 @@ impl QueryCache {
             map.partition.as_ref().map_or(0, |g| g.count as usize);
         v.allocation.2 = policy;
         v.motion = Some(Stream {
+            reuse_dense,
             world_positions,
             authored_origin,
             rows: rows.cloned(),

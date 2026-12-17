@@ -40,12 +40,21 @@ impl QueryView {
         // Counter and WRITE_INSTANCE arguments share the native allocation.
         // Reset before dispatch. An unchanged frame leaves the op count at zero.
         let compact = partitioned && stream.is_some() && !self.map.regroup;
-        let header = self.map.native.partition_header(n as usize, compact);
+        // Dense refits retain the partition assignment and spare records.
+        // The command count covers only the occupied prefix.
+        let header = if self.dense_partition() {
+            self.map.native.partition_header(self.keys.len(), false)
+        } else {
+            self.map.native.partition_header(n as usize, compact)
+        };
         let init = header.as_ref().map(|v| (0, bytemuck::bytes_of(v)));
         let dst = Res(b
             .batch
             .import_buffer(&dest, init.as_slice())
             .map_err(NativeError::Recording)?);
+        if stream.is_some_and(|s| s.reuse_dense) {
+            return Ok(Some(dst));
+        }
         let mut bytes = Vec::with_capacity(16 + 16 * records.len());
         bytes.extend_from_slice(bytemuck::bytes_of(&[n, u32::from(partitioned), 0, 0]));
         bytes.extend_from_slice(bytemuck::cast_slice(records));

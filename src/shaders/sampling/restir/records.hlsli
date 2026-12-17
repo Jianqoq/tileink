@@ -61,7 +61,7 @@ TiPool ti_read_pool(TI_IMAGE img,uint2 p,uint height,bool fresh){
 #if TI_GEOMETRY_POOL
     // The first two planes are the public record and estimated RGB.
     // An exact face address replaces the repeated scalar and unit factors.
-    float4 meta=TI_LOAD(img,p+uint2(0,2u*height));
+    float4 meta=TI_LOAD(img,p+uint2(0,(fresh?1u:2u)*height));
     x.hit=float4(meta.xxx,1);
 #if TI_GEOMETRY_POOL > 1
     uint tag=uint(meta.y);
@@ -101,7 +101,7 @@ float4 ti_metadata(TiPool x){
     return float4(x.hit[0],tag,x.endpoint);
 }
 #if TI_STAGE==1
-#define TI_WRITE(p,x) TI_STORE(p,x.record); if(c.layout_info.y!=0u){TI_STORE((p)+uint2(0,c.region.y),x.color);} TI_STORE((p)+uint2(0,2u*c.region.y),ti_metadata(x))
+#define TI_WRITE(p,x) TI_STORE(p,x.record); if(c.layout_info.y!=0u){TI_STORE((p)+uint2(0,c.region.y),x.color);} TI_STORE((p)+uint2(0,(c.layout_info.y==0u?1u:2u)*c.region.y),ti_metadata(x))
 #else
 #define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),ti_metadata(x))
 #endif

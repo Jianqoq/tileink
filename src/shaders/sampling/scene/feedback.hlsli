@@ -37,11 +37,20 @@ float4 ti_feedback(TiConfig cfg,uint2 p){
         // within-frame variance estimate is unavailable and must not be
         // replaced by the previous temporal variance.
         float delta=old.z>=0.0f ? value-old.y : 0.0f;
-        float mean_value=value-0.75f*delta;
-        float variance=0.75f*(max(old.z,0.0f)+0.25f*delta*delta);
-        float demand=saturate(2.0f*sqrt(variance)+abs(delta)+length(mv)*0.08f+rsqrt(confidence));
-        float gain=ms>0?clamp(asfloat(policy.x)/ms,0.5f,1.5f):1.0f;
-        float scale=clamp(old.w+0.25f*(gain-1.0f),0.0f,1.0f);
+        // A large innovation relative to the previous spread and sample
+        // count shortens the memory. Use the same weight for both moments.
+        float v=max(old.z,0.0f);
+        float uncertainty=rsqrt(confidence);
+        float alpha=delta*delta>9.0f*v+uncertainty*uncertainty ? 0.5f:0.25f;
+        float mean_value=value-(1.0f-alpha)*delta;
+        float variance=(1.0f-alpha)*(v+alpha*delta*delta);
+        float demand=saturate(2.0f*sqrt(variance)+abs(delta)+length(mv)*0.08f+uncertainty);
+        // Ignore small timestamp oscillations near the target. Shed work
+        // more quickly than we add it to avoid repeatedly overshooting.
+        float ratio=ms>0?asfloat(policy.x)/ms:1.0f;
+        float error=clamp(ratio-1.0f,-0.5f,0.5f);
+        float step=abs(error)<=0.04f?0.0f:error*(error<0?0.375f:0.25f);
+        float scale=clamp(old.w+step,0.0f,1.0f);
         // Stable pixels can shed work first. Uncertain and fast-moving
         // surfaces approach the full ceiling when there is time to spare.
         float count=lo+round(float(hi-lo)*scale*(0.25f+0.75f*demand));

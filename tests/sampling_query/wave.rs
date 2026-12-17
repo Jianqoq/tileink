@@ -77,6 +77,9 @@ fn scattered_rays_match_direct_across_partial_workgroups() -> Result<()> {
     // A rejected layer must produce misses and leave invalid lanes untouched.
     for (cutoff, opacity, mapped) in [
         (None, 1., false),
+        // Both layouts have zero mask textures but different coverage code.
+        (Some(0.5), 0., false),
+        (None, 1., false),
         (Some(0.5), 1., false),
         (Some(0.5), 0., false),
         (Some(0.5), 1., true),

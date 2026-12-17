@@ -196,6 +196,9 @@ pub(super) fn configured_kernel(
         writeln!(metal, "{msl} {name} [[{ty}({i})]],")
             .map_err(|_| invalid("shader declaration"))?;
     }
+    if descriptors.meshes != 0 && !descriptors.opacity {
+        dx.push_str("#define TI_OPAQUE_SCENE 1\n");
+    }
     dx.push_str(functions);
     dx.push('\n');
     for decl in groups.lines().filter(|s| !s.is_empty()) {

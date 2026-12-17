@@ -76,6 +76,11 @@ float ti_alpha_map(uint tex,uint i,float2 uv){
 
 // Original attributes stay resident even when positions come from the pose stream.
 float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
+#ifdef TI_OPAQUE_SCENE
+    // No instance can reference a coverage record. Keep endpoint rejection
+    // in the segment query, but remove the dependent material loads.
+    return 1.0f;
+#else
     uint row=1u+obj*5u;
     uint offset=asuint(ti_table(objects,row+4u).y);
     if(offset==0u)return 1.0f;
@@ -104,6 +109,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     }
 #endif
     return !binary && m.w>0.0f ? saturate(opacity) : (opacity>=m.y ? 1.0f : 0.0f);
+#endif
 }
 
 struct TiHit{
@@ -155,7 +161,12 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(scene_as,source.x==0xffffffffu?RAY_FLAG_NONE:RAY_FLAG_FORCE_NON_OPAQUE,mask,ray);
+#ifdef TI_OPAQUE_SCENE
+    uint primary_flags=RAY_FLAG_FORCE_OPAQUE;
+#else
+    uint primary_flags=RAY_FLAG_NONE;
+#endif
+    q.TraceRayInline(scene_as,source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE,mask,ray);
     while(q.Proceed()){
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
         uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());

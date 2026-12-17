@@ -90,6 +90,7 @@ impl Evaluation {
             Layout {
                 meshes: 0,
                 masks: images.len() as u32,
+                ..Default::default()
             },
         )?;
         Ok(Self {

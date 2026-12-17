@@ -182,6 +182,7 @@ unused_result_ok = "warn"
 verbose_file_reads = "warn"
 
 [dev-dependencies]
+gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
 tempfile = "3.23"
 env_logger = { version = "0.11", default-features = false }
 ash = "0.38"

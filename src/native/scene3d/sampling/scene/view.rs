@@ -160,6 +160,14 @@ impl GpuSceneSampler {
                 "disable material allocation before timing feedback",
             ));
         }
+        // Hosts often apply the viewport settings on every tick. Retain
+        // the previous timestamps and moments when nothing has changed.
+        if setting
+            .zip(self.feedback.as_ref())
+            .is_some_and(|(limits, prior)| prior.matches(limits, rate))
+        {
+            return Ok(());
+        }
         self.feedback = setting
             .map(|(min, ms)| {
                 super::feedback::Budget::new(

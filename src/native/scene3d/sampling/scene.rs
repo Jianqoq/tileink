@@ -14,10 +14,12 @@ mod opacity;
 pub(super) struct Layout {
     pub meshes: u32,
     pub masks: u32,
+    // Constant cutouts and vertex alpha have no texture descriptors.
+    pub opacity: bool,
 }
 impl Layout {
     pub const fn supports(self, next: Self) -> bool {
-        self.meshes >= next.meshes && self.masks == next.masks
+        self.meshes >= next.meshes && self.masks == next.masks && self.opacity == next.opacity
     }
 }
 mod animate;
@@ -140,6 +142,7 @@ impl QueryView {
         Layout {
             meshes: (3 * self.map.meshes as u32).next_power_of_two(),
             masks: self.opacity.images.len() as u32,
+            opacity: !self.opacity.rows.is_empty(),
         }
     }
     pub(super) fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {

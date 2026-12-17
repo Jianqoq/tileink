@@ -157,17 +157,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut full = false;
     let mut periodic = false;
     let mut mixed = false;
+    let mut fixed = false;
+    let mut pressure = false;
+    let mut sparse = false;
     let mut size = [1920_u32, 1080];
     for option in std::env::args().skip(2) {
         match option.as_str() {
             "transforms" => full = true,
             "periodic" => periodic = true,
             "mixed" => mixed = true,
+            "fixed" => fixed = true,
+            "pressure" => pressure = true,
+            "sparse" => sparse = true,
+            "720p" => size = [1280, 720],
+            "1440p" => size = [2560, 1440],
             "4k" => size = [3840, 2160],
-            _ => return Err("expected transforms, mixed, periodic or 4k".into()),
+            _ => {
+                return Err(
+                    "expected transforms, mixed, periodic, sparse, fixed, pressure, 720p, 1440p or 4k"
+                        .into(),
+                );
+            }
         }
     }
-    let [width, height] = size.map(|v| v as f32);
+    if fixed && pressure {
+        return Err("choose either pressure or fixed".into());
+    }
+    let zoom = if sparse { 0.25 } else { 1. };
+    let [width, height] = size.map(|v| v as f32 * zoom);
     // The mixed run covers multiple selectable owners, overlapping
     // occluders outside the primary frustum and mapped material reads.
     let count = N + 1 + if mixed { 8 } else { 1 };
@@ -246,7 +263,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vis.request_materials(&atlas, &[material], MaterialOutput::Core, None)?;
     }
     let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
-    sampler.adaptive_budget(Some((1, 6.)))?;
+    // Keep the same feedback pass for deterministic comparisons, but lock
+    // its lower and upper bounds so timestamps cannot change replay keys.
+    sampler.adaptive_budget(Some((
+        if fixed { 2 } else { 1 },
+        if pressure { 1.6 } else { 6. },
+    )))?;
     sampler.prewarm_transforms(if full {
         TransformStream::Local
     } else {
@@ -330,7 +352,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             CameraFrame {
                 number: frame,
                 generation: 0,
-                view_projection: Mat4::from_translation(Vec3::X * x),
+                view_projection: Mat4::from_translation(Vec3::X * (x * zoom))
+                    * Mat4::from_scale(Vec3::new(zoom, zoom, 1.)),
                 draws: 2,
                 candidates: if mixed { 8 } else { 1 },
                 allocation: None,
@@ -423,7 +446,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut trees, mut body, mut hash) = (0, 0, 0u64);
     let mut err = 0f32;
     let mut velocity = 0f32;
+    // Receiver IDs alone cannot detect changes to replay, weighting or
+    // budget selection. Read after the timed interval on every backend.
     let pixels = estimates.len();
+    let mut digest = 0u64;
+    let mut selected = 0usize;
+    for s in &estimates {
+        if !s.weight.is_finite()
+            || !s.confidence.is_finite()
+            || !s.rgb.iter().all(|v| v.is_finite() && *v >= 0.)
+        {
+            return Err("invalid estimator".into());
+        }
+        selected += usize::from(s.key.is_some());
+        for word in [
+            u32::from(s.key.is_some()),
+            s.key.unwrap_or_default(),
+            s.age,
+            s.origin,
+            s.weight.to_bits(),
+            s.confidence.to_bits(),
+            s.duplication.to_bits(),
+        ]
+        .into_iter()
+        .chain(s.rgb.map(f32::to_bits))
+        {
+            digest = digest.wrapping_mul(16_777_619) ^ u64::from(word);
+        }
+    }
+    let budget = d.read_f32(sampler.allocation().ok_or("missing allocation")?)?;
+    let draws = budget.iter().map(|s| s[0] as u64).sum::<u64>();
+    if fixed && draws != 2 * pixels as u64 {
+        return Err("fixed draw count changed".into());
+    }
+    if fixed || full || periodic {
+        println!("policy fixed={fixed} transforms={full} periodic={periodic}");
+    }
+    println!(
+        "extent={}x{} mixed={mixed} sparse={sparse} pressure={pressure} estimates={digest:016x} selected={selected} draws={draws}",
+        size[0], size[1]
+    );
     if mixed {
         let image = sampler
             .visibility()
@@ -461,7 +523,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("targets=8 visible={visible} blocked={blocked}");
     }
-    for (i, s) in estimates.iter().enumerate() {
+    for i in 0..pixels {
         if out[i + 3 * pixels][3] == 0. {
             continue;
         }
@@ -490,11 +552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("invalid hit".into());
         };
         let mv = out[i + 2 * pixels];
-        if !out[i][3].is_finite()
-            || !mv[0].is_finite()
-            || !mv[1].is_finite()
-            || !s.rgb.iter().all(|v| v.is_finite() && *v >= 0.)
-        {
+        if !out[i][3].is_finite() || !mv[0].is_finite() || !mv[1].is_finite() {
             return Err("invalid reconstruction".into());
         }
         err = err.max((out[i][3] - depth).abs());

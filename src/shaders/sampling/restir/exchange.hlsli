@@ -30,7 +30,11 @@ TiConfig c=settings;
             if(edits==1u){
                 work=y.record.x>0.0f;
                 if(work){
-#if TI_GEOMETRY_POOL
+#if TI_GEOMETRY_POOL == 1
+                    // A one-segment pool has no prefix to replay. Keep the
+                    // occlusion query, but eliminate all dynamic path state.
+                    TiPath checked_path=ti_finish(c,previous,q,ti_key(y),1u,float4(0,0,0,0),y.endpoint);
+#elif TI_GEOMETRY_POOL
                     TiPath checked_path=ti_walk(c,previous,q,ti_key(y),uint(y.sig.z),0u,float4(0,0,0,0),true,y.endpoint);
 #else
                     TiPath checked_path=ti_evaluate(c,previous,q,ti_key(y),0u,float4(0,0,0,0));

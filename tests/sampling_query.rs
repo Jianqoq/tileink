@@ -254,13 +254,17 @@ fn geometry_history_matches_four_plane_callbacks_in_motion() -> Result<()> {
     let mut cache = QueryCache::new(&d);
     let scene = source.queries(&mut cache, |_| flag(1))?;
     let size = [17, 9];
-    for (strategy, edges) in [
-        (Strategy::Direct, 1),
-        (Strategy::Indirect, 2),
-        (Strategy::Path, 3),
-        (Strategy::Enhanced, 4),
+    // Cover both history destinations, including resets where the
+    // compact seed image must never become public.
+    for (strategy, edges, rounds) in [
+        (Strategy::Direct, 1, 0),
+        (Strategy::Direct, 1, 1),
+        (Strategy::Indirect, 2, 2),
+        (Strategy::Path, 3, 3),
+        (Strategy::Enhanced, 4, 2),
     ] {
         let mut s = Settings::new(strategy);
+        s.spatial_passes = rounds;
         s.compact_replay = strategy == Strategy::Enhanced;
         let mut camera = GpuSceneSampler::new(&d, size, s, edges)?;
         // Public callbacks retain the general RGB, Jacobian and topology.
