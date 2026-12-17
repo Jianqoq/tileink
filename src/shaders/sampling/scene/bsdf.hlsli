@@ -61,6 +61,7 @@ float4 ti_glass_loss(float mu,float alpha,float eta){
 #endif
 struct TiLobes {
     float2 tail;
+    float residual;
     float diffuse,back,base,coat,glass,sheen;
     float2 alpha;
     float coat_alpha,eta,exponent;
@@ -114,15 +115,20 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     float scattering=max(0.0f,body-l.glass-l.base);
     l.back=scattering*saturate(m[10].w);
     l.diffuse=scattering-l.back;
-    // Importance sample the broad component by the integrated missing
-    // flux on each side. Replay needs the same proposal as the light walk,
-    // which deliberately carries no transport LUT.
+    // Select the broad lobe by missing flux, including the radiance
+    // conversion across the interface. Replay and light walks use the
+    // same analytic proposal without requiring the integration LUT.
     l.tail=0;
     if(l.glass>0 && l.thin==0u && l.eta!=1 && alpha>0){
         float a=sqrt(l.alpha.x*l.alpha.y);
-#if TI_INTEGRATE && !TI_SURFACE_ONLY && !TI_REPLAY
+#if TI_INTEGRATE && !TI_SURFACE_ONLY
         float4 loss=ti_glass_loss(saturate(dot(view,l.n)),a,l.eta);
-        float p=loss.z*l.eta*l.eta/max(1e-12f,loss.z*l.eta*l.eta+loss.w);
+        float eta2=l.eta*l.eta;
+        // Shared by NEE and continuation, including reservoir replay.
+        l.residual=loss.x/max(1e-8f,loss.z+loss.w/eta2);
+#endif
+#if TI_INTEGRATE && !TI_SURFACE_ONLY && !TI_REPLAY
+        float p=loss.z*eta2/max(1e-12f,loss.z*eta2+loss.w);
         l.tail=float2(l.glass*min(0.9f,loss.x),clamp(p,0.05f,0.95f));
 #else
         l.tail=float2(l.glass*min(0.5f,a*(l.eta>1?1.12f:0.61f)),0.5f);

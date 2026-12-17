@@ -149,7 +149,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 // dominant smooth lobe once, independent of radiance and SPP.
                 if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
 #if TI_OPTICAL
-                    ti_secondary(p,hit,l,view,m[8].z>0.5f && m[1].x<0.5f,signals);
+                    ti_secondary(p,hit,l,view,m[8].z>0.5f && m[1].x<0.5f,media,boundary,signals);
 #else
                     bool through=m[8].z>0.5f && m[1].x<0.5f;
                     float3 dir=l.thin!=0u?-view:refract(-view,l.n,l.eta);
@@ -164,13 +164,36 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
                 signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
             }
-#if TI_GUIDING
+#if TI_GUIDING || TI_PHOTONS
             float4 proposal=0;
-            if(bounce==0u)proposal=ti_guide(p,hit,l);
+            // A reservoir owns the original primary prefix. Fit proposals
+            // only to independent paths, never change a replay density.
+            // World-space photons also guide receivers behind transparent
+            // interfaces. Screen-space history belongs to the primary only.
+            if(!reused){
+#if TI_PHOTONS
+                proposal=ti_photon_guide(hit,l);
+#endif
+#if TI_GUIDING
+                if(bounce==0u && proposal.w==0)proposal=ti_guide(p,hit,l);
+#endif
+            }
 #endif
             TiConnection c=(TiConnection)0;
             float local_weight=reused&&bounce>=mode.z&&bounce<=mode.w?1-bank_weight:1;
-            if(local_weight>0)c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
+            if(local_weight>0 && settings.region.z!=0u){
+#if TI_SORTED
+                if(bounce>0){
+                    uint addr=(id+1u)*TI_RAW(3).w-32u;
+                    float4 ray=asfloat(path_state.Load4(addr)),em=TI_LOAD(direct_light,p);
+                    uint4 w=path_state.Load4(addr+16);
+                    c.ray.direction=ray.xyz;c.ray.distance_to_light=ray.w;
+                    c.ray.emission=em.xyz;c.ray.cone=em.w;
+                    c.weight=asfloat(w.x);c.mass=asfloat(w.y);c.ray.density=asfloat(w.z);c.id=w.w;
+                }else
+#endif
+                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
+            }
             if(c.weight>0){
                 float3 d=c.ray.direction;
                 TiVolume outgoing=v;
@@ -179,7 +202,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     if(ti_cross(other,boundary,hit.obj))outgoing=ti_volume(other);
                 }
                 float density=ti_bsdf_pdf(l,view,d,hit.normal);
-#if TI_GUIDING
+#if TI_GUIDING || TI_PHOTONS
                 density=ti_guided_pdf(proposal,d,density);
 #endif
                 float3 li=local_weight*ti_incident(c,density,outgoing);
@@ -191,7 +214,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             // random rotation. Correlate no other suffix dimensions.
             if(signals.split && bounce==1u && TI_RAW(5).w==3u)
                 choices.y=frac(ti_path_sample(p,domains.x,bounce,index&0x3fffffffu).y+0.25f*float(index>>30u));
-#if TI_GUIDING
+#if TI_GUIDING || TI_PHOTONS
             x=ti_guided_sample(proposal,l,hit.normal,view,pair_u,choices);
             if(bounce==0u)signals.proposal=x.dir;
 #else

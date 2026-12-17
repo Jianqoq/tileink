@@ -89,6 +89,7 @@ pub use diagnostic::DebugView;
 pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 mod paths;
+mod photons;
 mod radiance;
 mod reference;
 mod transport;

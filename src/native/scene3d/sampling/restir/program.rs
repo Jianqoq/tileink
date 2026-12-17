@@ -157,7 +157,9 @@ pub(super) fn configured_kernel(
                 R::TextureTable(descriptors.pages),
                 B::TextureTable(descriptors.pages),
             ),
-            "next_queue" | "path_state" | "launch" => (R::Buffer, B::ReadWriteBuffer),
+            "next_queue" | "path_state" | "launch" | "photon_grid" => {
+                (R::Buffer, B::ReadWriteBuffer)
+            }
             "scene_as" => (R::Acceleration, B::Acceleration),
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)

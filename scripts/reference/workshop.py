@@ -6,7 +6,7 @@ from mathutils import Vector
 materials = {}
 
 
-def finish(name, color, metal=0., rough=.45, glass=False, spec=.5):
+def finish(name, color, metal=0., rough=.45, glass=False, spec=.5, ior=1.5):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     bsdf = m.node_tree.nodes.get('Principled BSDF')
@@ -14,9 +14,9 @@ def finish(name, color, metal=0., rough=.45, glass=False, spec=.5):
     bsdf.inputs['Metallic'].default_value = metal
     bsdf.inputs['Roughness'].default_value = rough
     bsdf.inputs['Transmission Weight'].default_value = float(glass)
-    bsdf.inputs['IOR'].default_value = 1.5
+    bsdf.inputs['IOR'].default_value = ior
     bsdf.inputs['Specular IOR Level'].default_value = spec
-    materials[name] = dict(color=color, metal=metal, rough=rough, glass=glass, spec=spec*2)
+    materials[name] = dict(color=color, metal=metal, rough=rough, glass=glass, spec=spec*2, ior=ior)
     return m
 
 
@@ -89,7 +89,42 @@ def ring(name,pos,ri,ro,z,h,mat,vertical=False,n=128,bevel=.0003):
     return spindle(name,pos,[(ri,z),(ro,z),(ro,z+h),(ri,z+h)],mat,n,vertical,bevel)
 
 
-def build(scene='workshop'):
+def ripple_tank():
+    """A closed dielectric with a rippled top over a matte receiver."""
+    water = finish('Water', (.992, .998, 1.), rough=.012, glass=True, ior=1.333)
+    bed = finish('Ceramic', (.61, .68, .66), rough=.8, spec=.12)
+    block('Receiver', (0, 0, .009), (.68, .43, .018), bed)
+    nx, ny = 160, 100
+    vertices, faces = [], []
+    for j in range(ny+1):
+        for i in range(nx+1):
+            x, y = (i-nx/2)*.004, (j-ny/2)*.004
+            z = .102 + .003*sin(63*x+44*y) + .0017*cos(88*y-24*x) + .0008*sin(102*x-75*y)
+            vertices.append((x, y, z))
+            if i and j:
+                k = len(vertices)-1
+                faces.append((k-nx-2, k-nx-1, k, k-1))
+    # Keep a common rim between top and walls. Split normals only.
+    rim = [*range(nx), *(j*(nx+1)+nx for j in range(ny)),
+           *(ny*(nx+1)+i for i in range(nx,0,-1)), *(j*(nx+1) for j in range(ny,0,-1))]
+    bottom = len(vertices)
+    vertices.extend((*vertices[k][:2], .0181) for k in rim)
+    for i, k in enumerate(rim):
+        prev = (i-1) % len(rim)
+        faces.append((rim[prev], bottom+prev, bottom+i, k))
+    center = len(vertices)
+    vertices.append((0, 0, .0181))
+    faces.extend((center, bottom+(i+1)%len(rim), bottom+i) for i in range(len(rim)))
+    mesh = bpy.data.meshes.new('Ripple tank')
+    mesh.from_pydata(vertices, [], faces)
+    obj = bpy.data.objects.new('Water', mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(water)
+    for i in range(nx*ny):
+        mesh.polygons[i].use_smooth = True
+
+
+def build(scene='workshop', assets=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     materials.clear()
     steel = finish('316 satin', (.59,.63,.67),1,.235)
@@ -117,6 +152,13 @@ def build(scene='workshop'):
     for i in range(-3,4):
         for j in range(-3,2):
             block("Stone tile",(i*.31,j*.31,-.014),(.309,.309,.028),floor,.00042)
+    if assets:
+        import imported
+        imported.assemble(assets, scene)
+        return materials
+    if scene == 'water':
+        ripple_tank()
+        return materials
     if scene == 'interior':
         import industrial
         industrial.interior()

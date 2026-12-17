@@ -199,7 +199,19 @@ fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Re
     }
     tracer.path_guiding = true;
     settings.reuse = TransportReuse::Direct;
-    assert!(tracer.render(view, &hits, &lights, settings).is_err());
+    settings.rays.samples = 3;
+    for frame in 4..6 {
+        settings.frame = frame;
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        tracer.render(view, &hits, &lights, settings)?.wait()?;
+        for p in d.read_f32(tracer.output().ok_or("missing guided film")?)? {
+            assert!(
+                p.iter()
+                    .zip(materials[0].color)
+                    .all(|(x, y)| (x - y).abs() < 0.0001)
+            );
+        }
+    }
     tracer.path_guiding = false;
     settings.reuse = TransportReuse::Indirect;
     assert!(tracer.render(view, &hits, &lights, settings).is_err());
@@ -322,7 +334,14 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
     hits.run(view, PrimaryCamera::default())?.wait()?;
     let lamps = sky(&d, &[])?;
     let mut t = GpuTransport::new(&hits)?;
-    for (depth, samples, split) in [(0, 1, false), (6, 7, true), (4, 2, false)] {
+    for invalid in [-1., f32::NAN, f32::INFINITY] {
+        t.photon_radius = invalid;
+        assert!(
+            t.render(view, &hits, &lamps, TransportSettings::default())
+                .is_err()
+        );
+    }
+    for (depth, samples, split) in [(0, 1, false), (6, 7, true), (4, 2, false), (2, 3, false)] {
         let cfg = TransportSettings {
             rays: ReferenceSettings {
                 samples,
@@ -332,10 +351,17 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             ..Default::default()
         };
         t.split_signals = split;
-        t.sampling = PathSampling::Adaptive;
+        t.sampling = if depth == 2 {
+            PathSampling::BlueNoise
+        } else {
+            PathSampling::Adaptive
+        };
         t.caustic_splitting = depth == 4;
         t.caustic_branches = 4;
         t.path_guiding = depth == 4;
+        // This environment has no finite photon source. The grid must
+        // remain empty and the original sampling PDF must survive intact.
+        t.photon_radius = if depth == 2 { 0.025 } else { 0. };
         let mut render = |schedule| -> Result<Vec<[f32; 4]>> {
             t.schedule = schedule;
             t.capture_chunks(true);
@@ -343,7 +369,10 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             let chunks = t.drain_chunks().collect::<Vec<_>>();
             assert_eq!(
                 chunks.len(),
-                usize::from(depth != 0 && schedule == PathSchedule::Wavefront)
+                // Only the adaptive cases exceed the per-submission
+                // dispatch limit. Blue noise uses exactly three paths.
+                usize::from(matches!(depth, 4 | 6) && schedule != PathSchedule::Megakernel),
+                "schedule {schedule:?} depth {depth}"
             );
             for chunk in chunks {
                 chunk.wait()?;
@@ -356,12 +385,14 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             Ok(values)
         };
         let a = render(PathSchedule::Megakernel)?;
-        let b = render(PathSchedule::Wavefront)?;
-        for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
-            assert!(
-                (x - y).abs() < 0.0002 * (1. + x.abs()),
-                "{depth} {x} vs {y}"
-            );
+        for schedule in [PathSchedule::Wavefront, PathSchedule::Sorted] {
+            let b = render(schedule)?;
+            for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                assert!(
+                    (x - y).abs() < 0.0002 * (1. + x.abs()),
+                    "{depth} {x} vs {y}"
+                );
+            }
         }
     }
     Ok(())
@@ -386,11 +417,13 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
         },
         pbr::Material::default(),
     ];
-    let instances = [0, 1].map(|i| pbr::Instance {
+    // The second smooth pane is not the target. Both distance and
+    // previous-frame identity must describe the opaque object behind it.
+    let instances = [0, 1, 2].map(|i| pbr::Instance {
         motion_id: i + 1,
-        material: i as usize,
+        material: usize::from(i == 2),
         geometry: &chain,
-        model: Mat4::from_translation(Vec3::Z * (0.25 + i as f32 * 0.5)),
+        model: Mat4::from_translation(Vec3::Z * (0.25 + i as f32 * 0.25)),
     });
     let scene = pbr::Scene {
         instances: &instances,

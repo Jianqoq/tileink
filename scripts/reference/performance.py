@@ -5,6 +5,40 @@ import math
 from pathlib import Path
 
 
+def equal_cost(curve, target):
+    """Fastest measured median meeting the requested sequence RMSE.
+
+    Neither monotone convergence nor equal cost per sample is assumed.
+    Missing thresholds stay empty. Never extrapolate a high-SPP time.
+    """
+    if not math.isfinite(target) or target < 0:
+        raise ValueError('invalid error target')
+    candidates = [(point['median'], spp) for spp, point in curve.items()
+                  if point.get('rmse') is not None and 0 <= point['rmse'] <= target
+                  and point.get('median') and point['median'] > 0]
+    return min(candidates, default=(None, None))
+
+
+def export_costs(root, measurements):
+    with (root/'equal-quality.csv').open('w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['scene','api','baseline','candidate','target_spp','target_rmse',
+                    'baseline_ms','baseline_spp','candidate_ms','candidate_spp','speedup'])
+        for scene, stages in measurements.items():
+            for baseline, reference in stages.items():
+                for candidate, measured in stages.items():
+                    if candidate == baseline:
+                        continue
+                    for api, curve in reference.items():
+                        for spp, point in curve.items():
+                            target = point.get('rmse')
+                            if target is None:
+                                continue
+                            a, b = equal_cost(curve, target), equal_cost(measured[api], target)
+                            w.writerow([scene,api,baseline,candidate,spp,target,*a,*b,
+                                        a[0]/b[0] if a[0] and b[0] else None])
+
+
 def comparison(root):
     with (root / 'results.csv').open(newline='') as f:
         measurements = {}
@@ -29,7 +63,15 @@ def comparison(root):
                 raise ValueError(f'unpaired {scene}/{name}')
     if not measurements:
         raise ValueError('no complete measurements')
+    export_costs(root, measurements)
     template = Path(__file__).with_name('performance.html').read_text(encoding='utf8')
+    references = {}
+    for scene in measurements:
+        path = root.parent / ('lt9-' + scene) / 'scene.json'
+        if path.is_file():
+            meta = json.loads(path.read_text(encoding='utf8'))
+            references[scene] = [meta['width'], meta['height'], len(meta['cameras']), meta['samples']]
+    template = template.replace('/*REFERENCE*/', json.dumps(references).replace('<', r'\u003c'))
     data = json.dumps(measurements, allow_nan=False).replace('<', r'\u003c')
     (root / 'comparison.html').write_text(template.replace('/*DATA*/', data), encoding='utf8')
 

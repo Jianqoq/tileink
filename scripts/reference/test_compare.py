@@ -14,6 +14,11 @@ from sweep import convergence, sweep
 class ReferenceMetrics(unittest.TestCase):
     def test_paired_experiments_change_only_the_requested_controls(self):
         base = options('stratified')
+        self.assertEqual(export_settings('water'), ('water', []))
+        self.assertEqual(options('blue'), base | {'TRACE_SAMPLING': 'blue'})
+        self.assertEqual(options('sorted'), base | {'TRACE_SCHEDULE': 'sorted'})
+        self.assertEqual(options('photons'), base | {'TRACE_FX': 'photons'})
+        self.assertEqual(options('world-bank'), options('enhanced') | {'TRACE_GUIDING': 'on'})
         self.assertEqual(options('wave'), base | {'TRACE_SCHEDULE': 'wave'})
         self.assertEqual(options('conditional'), base | {'TRACE_LIGHTING': 'conditional'})
         self.assertEqual(options('guided'), base | {'TRACE_GUIDING': 'on'})
@@ -63,6 +68,34 @@ class ReferenceMetrics(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'different SPP'):
                 list(sweep(root, dest))
 
+    def test_report_uses_actual_spp_and_matching_reference(self):
+        from gallery import build
+        with TemporaryDirectory() as temp:
+            root = Path(temp)/'results'
+            ref = root.parent/'lt9-water'
+            ref.mkdir()
+            (ref/'scene.json').write_text(json.dumps(dict(
+                width=1280, height=720, cameras=[{}], samples=256)))
+            (ref/'cycles-0.png').touch()
+            rows = ['stage,scene,api,spp,median,rmse']
+            for stage, cost in [('raw', 3.), ('blue', 2.)]:
+                d = root/stage/'water'
+                d.mkdir(parents=True)
+                for api in ('dx12', 'vulkan'):
+                    (d/f'{api}.csv').write_text('spp\n1\n4\n')
+                    for n in (1, 4):
+                        (d/f'{api}-{n}-0.png').touch()
+                        rows.append(f'{stage},water,{api},{n},{n*cost},{1/n}')
+            (root/'results.csv').write_text('\n'.join(rows))
+            comparison(root)
+            build(root, 'lt9-')
+            self.assertIn('1280', (root/'comparison.html').read_text(encoding='utf8'))
+            self.assertIn('"blue": [1, 4]', (root/'review.html').read_text(encoding='utf8'))
+            with (root/'equal-quality.csv').open(newline='') as f:
+                costs = list(csv.DictReader(f))
+            self.assertEqual(len(costs), 8)
+            self.assertEqual(float(costs[0]['speedup']), 1.5)
+
     def test_workloads_do_not_inherit_reuse(self):
         self.assertEqual(options('gi')['TRACE_REUSE'], 'gi')
         self.assertEqual(options('rr')['TRACE_REUSE'], 'off')
@@ -79,6 +112,16 @@ class ReferenceMetrics(unittest.TestCase):
         self.assertEqual(metric(a,a[::-1])['motion_residual'],8/3)
         self.assertIsNone(metric(a[:1],a[:1])['motion_residual'])
         self.assertIsNone(metric(a*0,a)['energy_ratio'])
+
+    def test_equal_quality_uses_only_reached_measured_costs(self):
+        from performance import equal_cost
+        curve = {1: dict(median=4., rmse=.4), 2: dict(median=2., rmse=.2),
+                 4: dict(median=3., rmse=.25), 8: dict(median=None, rmse=.01)}
+        self.assertEqual(equal_cost(curve, .4), (2., 2))
+        self.assertEqual(equal_cost(curve, .2), (2., 2))
+        self.assertEqual(equal_cost(curve, .1), (None, None))
+        with self.assertRaises(ValueError):
+            equal_cost(curve, float('nan'))
 
     def test_invalid_frames_fail_closed(self):
         a = np.ones((1,3,4,3))

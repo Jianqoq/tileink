@@ -52,7 +52,7 @@ macro_rules! options {
 }
 options! {
     Mode{Off,Hybrid,Path}
-    Pattern{Independent,Stratified,Adaptive}
+    Pattern{Independent,Stratified,Adaptive,BlueNoise}
     Reuse{Off,Direct,Indirect,Path,Enhanced}
     Cache{Native,Sharc,Nrc}
     Denoise{Off,Reblur,Relax,RR}
@@ -152,6 +152,7 @@ impl Options {
                 Pattern::Independent => PathSampling::Independent,
                 Pattern::Stratified => PathSampling::Stratified,
                 Pattern::Adaptive => PathSampling::Adaptive,
+                Pattern::BlueNoise => PathSampling::BlueNoise,
             },
             reuse: match self.reuse {
                 Reuse::Off => TransportReuse::Off,

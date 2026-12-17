@@ -32,6 +32,10 @@ pub struct GpuReferenceTracer {
     pub(super) chunks: Option<Vec<NativeSubmission>>,
     pub(super) schedule: super::PathSchedule,
     reset: Option<ShaderPipeline>,
+    shadows: Option<ShaderPipeline>,
+    photons: Option<super::photons::Photons>,
+    pub(super) photon_radius: f32,
+    direct: Option<NativeTexture>,
     pub(super) sampling: super::PathSampling,
     device: SamplingDevice,
     size: [u32; 2],
@@ -54,7 +58,7 @@ pub struct GpuReferenceTracer {
 pub(super) const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
-use super::transport_kernel::{Features, Signals, kernel};
+use super::transport_kernel::{Features, Pass, Signals, kernel};
 
 impl GpuReferenceTracer {
     /// # Errors
@@ -66,6 +70,10 @@ impl GpuReferenceTracer {
             chunks: None,
             schedule: super::PathSchedule::default(),
             reset: None,
+            shadows: None,
+            photons: None,
+            photon_radius: 0.,
+            direct: None,
             device: device.clone(),
             size,
             kernel: None,
@@ -181,7 +189,8 @@ impl GpuReferenceTracer {
         } else if !self.split {
             self.guides = None;
         }
-        let wave = self.schedule == super::PathSchedule::Wavefront;
+        let wave = self.schedule != super::PathSchedule::Megakernel;
+        let sorted = self.schedule == super::PathSchedule::Sorted;
         if !matches!(self.caustics, 1 | 2 | 4) {
             return Err(invalid("caustic branches must be 1, 2 or 4"));
         }
@@ -195,8 +204,16 @@ impl GpuReferenceTracer {
         if wave && self.reset.is_none() {
             self.reset = Some(super::paths::reset_queue()?);
         }
+        let blue = sampling == super::PathSampling::BlueNoise;
+        if !self.photon_radius.is_finite() || self.photon_radius < 0. {
+            return Err(invalid("photon radius must be finite and nonnegative"));
+        }
+        let photons = self.photon_radius > 0. && options.max_bounces > 0;
         let features = Features {
+            photons,
+            blue,
             wave,
+            sorted,
             guided: self.guiding,
             optical: self.optical,
             signals: if cache {
@@ -214,7 +231,26 @@ impl GpuReferenceTracer {
             .as_ref()
             .is_none_or(|(l, f, _)| *f != features || !l.supports(layout))
         {
-            self.kernel = Some((layout, features, kernel(size, layout, features)?));
+            let step = kernel(size, layout, features, Pass::Integrate)?;
+            let emission = if photons {
+                Some(super::photons::Photons::new(
+                    device,
+                    size,
+                    kernel(size, layout, features, Pass::Emit)?,
+                )?)
+            } else {
+                None
+            };
+            self.shadows = sorted
+                .then(|| kernel(size, layout, features, Pass::Shadow))
+                .transpose()?;
+            self.photons = emission;
+            self.kernel = Some((layout, features, step));
+        }
+        if sorted && self.direct.is_none() {
+            self.direct = Some(resident::texture(device, size)?);
+        } else if !sorted {
+            self.direct = None;
         }
         let step = &self
             .kernel
@@ -234,6 +270,7 @@ impl GpuReferenceTracer {
         }
         // A reservoir estimator has no single light-tree proposal density.
         // Retain complementary conditional weights throughout replay.
+        raw[17][3] = self.photon_radius.to_bits();
         raw[17][0] = u32::from(self.joint_mis && input.bank.is_none());
         if self.guiding {
             if self.field.is_none() {
@@ -337,6 +374,7 @@ impl GpuReferenceTracer {
         cfg[0] = [size[0], size[1], set.active, frame];
         cfg[1] = [sampler.seed, sampler.bits, ROUTES.packed(), 0];
         let stride = 144
+            + 32 * u32::from(sorted)
             + 64 * u32::from(palette.has_solids)
             + 48 * u32::from(layout.pages > 0)
             + 112 * u32::from(self.split || self.guiding)
@@ -379,6 +417,11 @@ impl GpuReferenceTracer {
             ];
             let mut geometry = scene.bind(&mut b)?;
             palette.append(&mut b, &mut geometry)?;
+            let mask = if blue {
+                Some(b.import_texture(device.blue_noise()?)?)
+            } else {
+                None
+            };
             let hits = b.import_texture(input.raster.unwrap_or_else(|| primary.hits()))?;
             let bank = if let Some((texture, ..)) = input.bank {
                 b.import_texture(texture)?
@@ -459,11 +502,17 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
+            let direct = self
+                .direct
+                .as_ref()
+                .map(|d| b.overwrite_texture(d))
+                .transpose()?;
             let queue = if wave {
-                Some(super::wavefront::Queue::new(&mut b, size, stride)?)
+                Some(super::wavefront::Queue::new(&mut b, size, stride, sorted)?)
             } else {
                 None
             };
+            let mut photon_inputs = None;
             for _ in 0..if wave {
                 (64 / (options.max_bounces + 2)).max(1)
             } else {
@@ -480,6 +529,21 @@ impl GpuReferenceTracer {
                 args.extend(shared);
                 args.push(prev);
                 args.extend([hits, bank]);
+                args.extend(mask);
+                let base = args.len();
+                if let Some(map) = &self.photons {
+                    if photon_inputs.is_none() {
+                        photon_inputs = Some(map.prepare(
+                            &mut b,
+                            bytemuck::bytes_of(&cfg),
+                            &args,
+                            &geometry,
+                        )?);
+                    }
+                    if let Some(inputs) = photon_inputs {
+                        args.extend(inputs);
+                    }
+                }
                 if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
@@ -503,10 +567,27 @@ impl GpuReferenceTracer {
                         args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                         args.truncate(tail);
                         queue.bind(&mut b, reset, depth, shared[3], &mut args)?;
+                        let packet = args.len();
+                        if sorted {
+                            args.push(sky);
+                        }
                         args.extend_from_slice(&geometry);
                         args.push(images[slot]);
+                        if depth > 0
+                            && depth <= options.max_bounces
+                            && set.active != 0
+                            && let (Some(shadows), Some(direct)) = (&self.shadows, direct)
+                        {
+                            let mut shadow_args = args[..base].to_vec();
+                            shadow_args.extend([args[tail], args[tail + 3]]);
+                            shadow_args.extend_from_slice(&geometry);
+                            shadow_args.push(direct);
+                            b.record(shadows, &shadow_args)?;
+                            args[packet] = direct;
+                            queue.dispatch(&mut b, depth, true)?;
+                        }
                         b.record(step, &args)?;
-                        queue.dispatch(&mut b, depth)?;
+                        queue.dispatch(&mut b, depth, false)?;
                     }
                 } else {
                     args.extend_from_slice(&geometry);

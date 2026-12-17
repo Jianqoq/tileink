@@ -8,13 +8,17 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SCENES = ['interior', 'workshop', 'glass', 'automotive', 'machine', 'optics']
+SCENES = ['interior', 'workshop', 'glass', 'automotive', 'machine', 'optics', 'water']
 REUSE = ['di', 'gi', 'pt', 'enhanced']
 FILTERS = ['reblur', 'relax', 'rr']
 STAGES = ['independent', 'stratified', 'adaptive2', 'raw', 'split', 'control',
           'caustics', *REUSE, 'sharc', 'nrc', *FILTERS]
 INDUSTRIAL = ('interior', 'glass', 'automotive', 'machine')
 EXPERIMENTS = {
+    'photons': dict(TRACE_FX='photons'),
+    'world-bank': dict(TRACE_GUIDING='on', TRACE_REUSE='enhanced', TRACE_FX='enhanced'),
+    'blue': dict(TRACE_SAMPLING='blue'),
+    'sorted': dict(TRACE_SCHEDULE='sorted'),
     'wave': dict(TRACE_SCHEDULE='wave'),
     'guided': dict(TRACE_GUIDING='on'),
     'conditional': dict(TRACE_LIGHTING='conditional'),
@@ -59,8 +63,19 @@ def main():
     p.add_argument('--scenes', nargs='+', choices=[*SCENES, 'frosted', *('detail-'+s for s in INDUSTRIAL)],
                    default=SCENES)
     p.add_argument('--stages', nargs='+', choices=[*STAGES, *EXPERIMENTS], default=['independent', 'stratified'])
+    p.add_argument('--assets', type=Path, help='local directory of Khronos GLBs, industrial layouts only')
+    p.add_argument('--width', type=int, default=360)
+    p.add_argument('--height', type=int)
+    p.add_argument('--samples', type=int, default=1024, help='Cycles samples')
+    p.add_argument('--frames', type=int, default=8, help='matched camera count')
+    p.add_argument('--spp', nargs='+', type=int, default=[1,2,4,8,16])
+    p.add_argument('--timings', type=int, default=120)
     p.add_argument('--stress', action='store_true', help='include occluder and keyed light')
     args = p.parse_args()
+    if args.assets and any(name not in INDUSTRIAL for name in args.scenes):
+        p.error('imported layouts require --scenes automotive interior machine glass or a subset')
+    if args.spp[0] != 1 or sorted(set(args.spp)) != args.spp:
+        p.error('expected increasing SPP starting at 1')
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     dest = root / 'results'
@@ -73,16 +88,30 @@ def main():
         shutil.copy2(src / 'release/examples/reference_trace.exe', binaries[backend])
     for scene in args.scenes:
         model, extra = export_settings(scene)
-        name = ('dyn-' if args.stress else '') + scene
+        if args.assets:
+            extra.extend(['--assets', args.assets.resolve()])
+        if args.height is not None:
+            extra.extend(['--height', str(args.height)])
+        name = ('dyn-' if args.stress else '') + ('cad-' if args.assets else '') + scene
         folder = root / ('lt9-' + name)
         folder.mkdir()
         run(*blender, HERE/'blender_scene.py', '--', folder, '--scene', model, *extra, '--samples',
-            '1024', '--frames', '8', '--width', '360', *(['--stress'] if args.stress else []))
+            str(args.samples), '--frames', str(args.frames), '--width', str(args.width), *(['--stress'] if args.stress else []))
         run(*blender, HERE/'images.py', '--', folder)
         for stage in args.stages:
             output = dest / stage / name
-            for binary in binaries.values():
-                run(binary, folder, 'bench', output, **options(stage))
+            for api, binary in binaries.items():
+                controls = options(stage) | dict(TRACE_FRAMES=str(args.timings))
+                if args.spp == [1,2,4,8,16]:
+                    run(binary, folder, 'bench', output, **controls)
+                    continue
+                path = output/f'{api}.csv'
+                rows = []
+                for count in args.spp:
+                    run(binary, folder, 'bench', output, TRACE_SPP=str(count), **controls)
+                    header, row = path.read_text().splitlines()
+                    rows.append(row)
+                path.write_text('\n'.join([header, *rows])+'\n')
             shutil.copy2(folder/'scene.json', output)
             run(*blender, HERE/'images.py', '--', output)
     for step in ('sweep', 'performance', 'gallery'):

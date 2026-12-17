@@ -39,7 +39,26 @@ void ti_suspend(uint id,TiHit hit,bool found,float3 origin,float3 view,float3 be
     path_state.Store3(a+84,asuint(fraction));
     path_state.Store2(a+96,asuint(g.motion));
 #endif
+#if TI_SORTED
+    bool complex_lobe=false;
+    if(found){
+        uint row=objects.Load(88+80*hit.obj);
+        if(row<TI_ROWS(0).y)
+            complex_lobe=read_image(0,int2(8,row)).z>0 || read_image(0,int2(1,row)).x>0.5f;
+        if(settings.features.x<settings.features.y && settings.region.z>0){
+            uint job;
+            next_queue.InterlockedAdd(12,1,job);
+            next_queue.Store(16+4*(settings.region.x*settings.region.y+job),id);
+            if((job&63u)==0u){
+                launch.InterlockedMax(12,min(4096u,job/64u+1u));
+                launch.InterlockedMax(16,1u+job/(64u*4096u));
+            }
+        }
+    }
+    ti_enqueue(id,complex_lobe);
+#else
     ti_enqueue(id,found);
+#endif
 }
 void ti_resume(uint id,out TiHit hit,out bool found,out float3 origin,out float3 view,
     out float3 beta,out float3 sum,out float pdf,out bool atom,inout TiMedia media,out float3 receiver,out float3 receiver_n,

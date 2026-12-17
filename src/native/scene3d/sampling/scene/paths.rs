@@ -255,7 +255,7 @@ impl GpuPathSampler {
         let state = scratch(&mut b, 192 * n)?;
         let queue_bytes = 16 + n * 4;
         let queues = [scratch(&mut b, queue_bytes)?, scratch(&mut b, queue_bytes)?];
-        let launch = [scratch(&mut b, 12)?, scratch(&mut b, 12)?];
+        let launch = [scratch(&mut b, 24)?, scratch(&mut b, 24)?];
         let data = b.import_texture(&set.data)?;
         let sky = if let Some(env) = &lights.extra.environment {
             b.import_texture(&env.table)?

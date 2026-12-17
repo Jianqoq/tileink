@@ -124,9 +124,11 @@ impl Scene<'_> {
         pt.capture_chunks(true);
         pt.schedule = match env::var("TRACE_SCHEDULE").as_deref() {
             Ok("wave") => PathSchedule::Wavefront,
+            Ok("sorted") => PathSchedule::Sorted,
             Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
             _ => return Err("invalid TRACE_SCHEDULE".into()),
         };
+        pt.photon_radius = if fx == "photons" { 0.025 } else { 0. };
         pt.caustic_splitting = matches!(fx.as_str(), "caustics" | "caustics4");
         pt.caustic_branches = if fx == "caustics4" { 4 } else { 2 };
         let cache = match fx.as_str() {
@@ -157,6 +159,7 @@ impl Scene<'_> {
         pt.sampling = match env::var("TRACE_SAMPLING").as_deref() {
             Ok("stratified") => PathSampling::Stratified,
             Ok("adaptive") => PathSampling::Adaptive,
+            Ok("blue") => PathSampling::BlueNoise,
             Err(_) | Ok("independent") => PathSampling::Independent,
             _ => return Err("unknown TRACE_SAMPLING".into()),
         };

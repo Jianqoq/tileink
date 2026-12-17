@@ -9,18 +9,23 @@ pub(super) struct Queue {
     state: Res,
 }
 impl Queue {
-    pub fn new(b: &mut NativeShaderBatch, [width, height]: [u32; 2], stride: u32) -> Result<Self> {
+    pub fn new(
+        b: &mut NativeShaderBatch,
+        [width, height]: [u32; 2],
+        stride: u32,
+        sorted: bool,
+    ) -> Result<Self> {
         let n = width
             .checked_mul(height)
             .ok_or_else(|| invalid("path count overflow"))?;
         let bytes = n
             .checked_mul(stride)
             .ok_or_else(|| invalid("path arena exceeds 32-bit GPU addressing"))?;
-        let len = 16 + n as usize * 4;
+        let len = 16 + n as usize * if sorted { 8 } else { 4 };
         Ok(Self {
             state: scratch(b, bytes as usize)?,
             lists: [scratch(b, len)?, scratch(b, len)?],
-            launch: [scratch(b, 12)?, scratch(b, 12)?],
+            launch: [scratch(b, 24)?, scratch(b, 24)?],
         })
     }
     pub fn bind(
@@ -45,10 +50,13 @@ impl Queue {
         ]);
         Ok(())
     }
-    pub fn dispatch(&self, b: &mut NativeShaderBatch, depth: u32) -> Result<()> {
+    pub fn dispatch(&self, b: &mut NativeShaderBatch, depth: u32, shadow: bool) -> Result<()> {
         if depth > 0 {
             b.batch
-                .indirect(self.launch[1 - depth as usize % 2].0, 0)
+                .indirect(
+                    self.launch[1 - depth as usize % 2].0,
+                    if shadow { 12 } else { 0 },
+                )
                 .map_err(NativeError::Recording)?;
         }
         Ok(())

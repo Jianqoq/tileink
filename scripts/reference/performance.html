@@ -3,27 +3,50 @@
 <style>
 body{background:#14171b;color:#ecf1f5;font:14px system-ui;margin:3vw;font-variant-numeric:tabular-nums}
 h1{font-size:22px}h2{font-size:16px;margin-top:26px}nav,header{display:flex;flex-wrap:wrap;gap:10px;align-items:center}header h1{margin-right:auto}
-select{color:inherit;background:#252b33;padding:7px;border:1px solid #505863;border-radius:6px}
+select,input,button{color:inherit;background:#252b33;padding:7px;border:1px solid #505863;border-radius:6px}
 table{border-collapse:collapse;width:100%;white-space:nowrap}
 td,th{padding:9px;border-bottom:1px solid #343a45;text-align:right}
 th,p,small{color:#aab5c0}p{line-height:1.8;max-width:85em}
 td:first-child,th:first-child{text-align:left}tr:hover{background:#222933}
 a,b{color:#7fe4cd;font-weight:500}article{overflow:auto}small{display:block}
+.plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:16px}
+.plot{background:#1c2128;border-radius:8px;padding:12px}
+.plot svg{display:block;width:100%}
+.plot text{font:12px system-ui;fill:#bbc5d1}
+.plot span{display:inline-block;margin-right:16px}
+.plot .goal{margin:6px 0 2px;font-variant-numeric:tabular-nums}
+input{max-width:9em}
 </style>
-<header><h1>Tileink　/　性能与收敛</h1><a href="results.csv">原始数据</a><a id=watch>逐帧画面对照 ↗</a></header>
+<header><h1>Tileink　/　性能与收敛</h1><a href="results.csv">原始数据</a><a href="equal-quality.csv">同画质耗时 CSV</a><a id=watch>逐帧画面对照 ↗</a></header>
 <nav><label id=navcases>实验 <select id=cases></select></label>场景<select id=scene></select>基线<select id=before></select>对照<select id=after></select>回放采样<select id=samples></select></nav>
 <p id=detail></p>
+<nav><label>序列 RMSE 上限　<input id=limit type=number step=any min=0 inputmode=decimal></label><button type=button id=reset>跟随所选基线 SPP</button><small>横轴为 GPU 中位耗时，纵轴为序列误差。左下角更好。</small></nav>
+<div id=plots class=plots></div>
 <main></main>
-<p>每格先列基线，再列对照。FPS 为串行提交并等待完成的吞吐量，GPU 时间单位为 ms，显存为驱动报告的进程峰值，增量扣除该进程初始化时的占用。每档预热后测 120 帧，图像回读另行执行。仅限该测试分辨率，不含窗口呈现。</p>
-<p>误差基于显示变换前的线性 RGB。静帧取第 0 帧，序列取全部 8 帧。运动残差为相邻帧误差之差的平均绝对值，包含视差和遮挡变化。采样指数为 log(RMSE₁ / RMSEₙ) / log(n)。耗时指数用 GPU 中位耗时比代替 n。指数越高表示相对各自 1 SPP 的误差降得越快，耗时没有增加时不计算耗时指数。RGB 总量偏差按全序列求和。</p>
+<p>每格先列基线，再列对照。FPS 为串行提交并等待完成的吞吐量，GPU 时间单位为 ms，显存为驱动报告的进程峰值，增量扣除该进程初始化时的占用。每档预热后测量，帧数见表，图像回读另行执行。仅限该测试分辨率，不含窗口呈现。</p>
+<p>误差基于显示变换前的线性 RGB。静帧取第 0 帧，序列取全部匹配机位。运动残差为相邻帧误差之差的平均绝对值，包含视差和遮挡变化。采样指数为 log(RMSE₁ / RMSEₙ) / log(n)。耗时指数用 GPU 中位耗时比代替 n。指数越高表示相对各自 1 SPP 的误差降得越快，耗时没有增加时不计算耗时指数。RGB 总量偏差按全序列求和。</p>
+<p>同画质耗时以每一行基线的序列 RMSE 为上限，分别列出两个方案中达到该阈值的最低实测 GPU 中位耗时与 SPP。未达到用横线表示，不做外推。各场景采样档位有限，同一阈值不代表视觉效果相同。</p>
 <script>
-const data=/*DATA*/, $=id=>document.getElementById(id)
+const references=/*REFERENCE*/,data=/*DATA*/, $=id=>document.getElementById(id)
 const [scene,before,after,samples]=['scene','before','after','samples'].map($)
 // A preset is offered only for a complete measurement pair. A fresh
 // benchmark run can use any subset of these experiments.
 const experiments=[
- ['2 · 队列调度','interior','before','wave'],
- ['2 · 玻璃队列','glass','before','wave'],
+ ...[720,1080,1440,2160].map(n=>['2 · '+n+'p 原生','room'+n,'before','blue']),
+ ['3 · 时空蓝噪声','interior','before','blue'],
+ ['4 · 毛玻璃','frosted','before','fast'],
+ ['4 · 毛玻璃与蓝噪声','frosted','before','blue-fast'],
+ ['5 · 反射与折射','optics','old-rr','curve-rr'],
+ ...['reblur','relax'].map(f=>['5 · '+f,'glass','old-'+f,'curve-'+f]),
+ ...['interior','glass'].map(s=>['6 · 阴影队列 '+s,s,'wave','sorted']),
+ ['7 · 世界空间引导','interior','old-guide','world'],
+ ['7 · Enhanced 与引导','interior','bank','world-bank'],
+ ...['glass','machine','water','cad-glass'].map(s=>['8 · 光子引导 '+s,s,'fast','photons']),
+ ...['automotive','interior','glass','machine'].map(s=>['9 · 外部资产 '+s,'cad-'+s,'before','blue-final']),
+ ...(data.interior?.blue ? [] : [
+  ['2 · 队列调度','interior','before','wave'],
+  ['2 · 玻璃队列','glass','before','wave']
+ ]),
  ['2 · 原生 RR','optics','base-rr','wave-rr'],
  ['2 · 更新 MIS 后的队列','interior','final','final-wave'],
  ['3 · 粗糙透射','frosted','before','conditional'],
@@ -62,20 +85,56 @@ function preset(){
  else if(modes.stratified)before.value='stratified'
  draw()
 }
-const fields=[['fps','FPS',1],['median','GPU P50',3],['p95','P95',3],['p99','P99',3],['peak_bytes','峰值 MiB',1],['delta_mib','增量 MiB',1],['static_rmse','静帧 RMSE',5],['motion','运动残差',5],['rmse','序列 RMSE',5],['convergence','采样指数',3],['time_convergence','耗时指数',3],['energy','RGB 偏差',2]]
+const fields=[['frames','帧数',0],['fps','FPS',1],['median','GPU P50',3],['p95','P95',3],['p99','P99',3],['peak_bytes','峰值 MiB',1],['delta_mib','增量 MiB',1],['static_rmse','静帧 RMSE',5],['motion','运动残差',5],['rmse','序列 RMSE',5],['convergence','采样指数',3],['time_convergence','耗时指数',3],['energy','RGB 偏差',2]]
 function format(x,key,digits){if(x==null)return '—';if(key==='energy')return ((x-1)*100).toFixed(digits)+'%';return (x/(key==='peak_bytes'?1048576:1)).toFixed(digits)}
 function link(){
  const selected=[scene.value,before.value,after.value]
  const i=experiments.findIndex(([,s,a,b])=>s===selected[0]&&a===selected[1]&&b===selected[2])
  $('cases').value=i<0?'':String(i)
- $('watch').href='review.html#'+[scene.value,before.value,after.value,samples.value,'dx12',3].join('/') }
+ $('watch').href='review.html#'+[scene.value,before.value,after.value,samples.value,'dx12',0].join('/') }
+function matched(curve,threshold){
+ const best=Object.entries(curve).filter(([,r])=>threshold!=null&&r.rmse!=null&&r.rmse<=threshold&&r.median>0).sort((a,b)=>a[1].median-b[1].median)[0]
+ return best?best[1].median.toFixed(3)+' · '+best[0]:'—'
+}
+function plotCosts(reset){
+ const group=data[scene.value],a=group[before.value],b=group[after.value],limit=$('limit')
+ if(reset)limit.value=a.dx12[samples.value]?.rmse??''
+ const t=limit.valueAsNumber,valid=Number.isFinite(t)&&t>=0
+ const series=(curve)=>Object.entries(curve).filter(([,p])=>p.median>0&&p.rmse!=null&&p.rmse>=0)
+ const apis=['dx12','vulkan'], points=apis.flatMap(api=>series(a[api]).concat(series(b[api])))
+ if(!points.length){$('plots').replaceChildren();return}
+ const range=k=>Math.max(1e-9,...points.map(([,p])=>p[k]))
+ const ms=range('median'),err=range('rmse')
+ const x=p=>68+397*p.median/ms,y=p=>160-138*p.rmse/err
+ $('plots').replaceChildren(...apis.map(api=>{
+  const box=document.createElement('div')
+  box.className='plot'
+  const marks=[], legend=[]
+  for(const [curve,col] of [[a[api],'#aebacd'],[b[api],'#74dfc7']]){
+   const pts=series(curve)
+   if(!pts.length)continue
+   legend.push('<span style="color:'+col+'">'+(legend.length?'对照':'基线')+'　'+(valid?matched(curve,t):'—')+'</span>')
+   marks.push('<polyline fill="none" stroke="'+col+'" stroke-width="2" points="'+pts.map(([,p])=>x(p)+','+y(p)).join(' ')+'"/>')
+   for(const [n,p] of pts)marks.push('<circle cx="'+x(p)+'" cy="'+y(p)+'" r="'+(n===samples.value?5:3)+'" fill="'+col+'"><title>'+n+' SPP · '+p.median.toFixed(3)+' ms · RMSE '+p.rmse.toFixed(6)+'</title></circle>')
+   if(a===b)break
+  }
+  const goal=valid&&t<=err?'<path stroke="#dfa966" stroke-dasharray="4,5" d="M68 '+y({rmse:t})+'h397"/>':''
+  box.innerHTML='<b>'+api.toUpperCase()+'</b><svg viewBox="0 0 490 192" role="img" aria-label="序列误差随 GPU 时间变化">'+
+   '<path d="M68 22v138h397 M68 91h397" stroke="#454e59" fill="none"/><text x="3" y="26">'+err.toPrecision(3)+'</text><text x="3" y="95">'+(err/2).toPrecision(3)+'</text><text x="52" y="164">0</text><text x="68" y="182">0 ms</text><text x="465" y="182" text-anchor="end">'+ms.toFixed(2)+' ms</text>'+goal+marks.join('')+'</svg><div class="goal">达标耗时 ms · SPP　'+legend.join('')+'</div>'
+  return box
+ }))
+}
+$('limit').oninput=()=>plotCosts(false)
+$('reset').onclick=()=>plotCosts(true)
 function draw(){
  const modes=data[scene.value],a=modes[before.value],b=modes[after.value]
- const spp=Object.keys(a.dx12).filter(n=>b.dx12[n]),old=samples.value;fill(samples,spp);if(spp.includes(old))samples.value=old;link()
+ const spp=Object.keys(a.dx12).filter(n=>b.dx12[n]),old=samples.value;fill(samples,spp);if(spp.includes(old))samples.value=old;link();plotCosts(true)
  $('detail').textContent=scene.value.startsWith('dyn-')?'本页在遮挡和光源变化下独立测量。仅有一组数据时每格只列一个值。':'分量输出锁定像素中心。SHaRC 和 NRC 在画质采集前额外预热 24 帧。各降噪器独立执行，首帧没有降噪历史。'
+ const ref=references[scene.value]
+ if(ref)$('detail').textContent=ref[0]+' × '+ref[1]+'　·　'+ref[2]+' 帧　·　Cycles '+ref[3]+' SPP　　'+$('detail').textContent
  document.querySelector('main').replaceChildren(...['dx12','vulkan'].map(api=>{
  const block=document.createElement('section')
- block.innerHTML='<h2>'+api.toUpperCase()+'</h2><article><table><thead><tr><th>SPP</th>'+fields.map(f=>'<th>'+f[1]+'</th>').join('')+'</tr></thead><tbody>'+spp.map(n=>'<tr><td>'+Number(n)+'</td>'+fields.map(([k,_,digits])=>'<td>'+(a===b?'':'<small>'+format(a[api][n][k],k,digits)+'</small>')+'<b>'+format(b[api][n][k],k,digits)+'</b></td>').join('')+'</tr>').join('')+'</tbody></table></article>'
+ block.innerHTML='<h2>'+api.toUpperCase()+'</h2><article><table><thead><tr><th>SPP</th><th>同画质 ms · SPP</th>'+fields.map(f=>'<th>'+f[1]+'</th>').join('')+'</tr></thead><tbody>'+spp.map(n=>'<tr><td>'+Number(n)+'</td><td><small>'+matched(a[api],a[api][n].rmse)+'</small><b>'+matched(b[api],a[api][n].rmse)+'</b></td>'+fields.map(([k,_,digits])=>'<td>'+(a===b?'':'<small>'+format(a[api][n][k],k,digits)+'</small>')+'<b>'+format(b[api][n][k],k,digits)+'</b></td>').join('')+'</tr>').join('')+'</tbody></table></article>'
  return block
  }))
 }
@@ -86,7 +145,7 @@ function choose([s,a,b]){
  before.value=a;after.value=b;draw()
 }
 $('cases').onchange=()=>{if($('cases').value!=='')choose(experiments[$('cases').value].slice(1))}
-scene.onchange=init;after.onchange=preset;before.onchange=draw;samples.onchange=link
+scene.onchange=init;after.onchange=preset;before.onchange=draw;samples.onchange=()=>{link();plotCosts(true)}
 function restore(){choose(location.hash?location.hash.slice(1).split('/'):(experiments[0]?.slice(1)||[]))}
 window.onhashchange=restore;restore()
 </script></html>

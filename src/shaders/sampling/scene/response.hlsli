@@ -28,10 +28,9 @@ float3 ti_multiple(float3 e,float mu,float alpha,float3 favg){
 #if !TI_SURFACE_ONLY
 // Reciprocal two-sided residual. Divide transmitted radiance by eta^2
 // when normalizing flux. Thin sheets and delta interfaces have no tail.
-float ti_glass_multiple(float v,float d,float alpha,float eta){
-    float4 a=ti_glass_loss(v,alpha,eta);
-    float2 b=ti_glass_loss(abs(d),alpha,eta).xy;
-    return a.x*(d<0?b.y:b.x)*abs(d)*0.31830988618f/max(1e-8f,a.z+a.w/(eta*eta));
+float ti_glass_multiple(TiLobes l,float d,float alpha){
+    float2 b=ti_glass_loss(abs(d),alpha,l.eta).xy;
+    return l.residual*(d<0?b.y:b.x)*abs(d)*0.31830988618f;
 }
 #endif
 float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom,out float3 matte){
@@ -42,7 +41,9 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
     float3 spec=saturate(m[4].rgb*m[4].w);
     float z;
     float alpha=sqrt(l.alpha.x*l.alpha.y);
-    float3 e=ti_albedo(v.z,alpha);
+    // Pure transmission has no opaque directional albedo to integrate.
+    float3 e=0;
+    [branch]if(trans<1 || metal>0)e=ti_albedo(v.z,alpha);
     float f0=ti_glass_fresnel(1,l.eta,z);
     float3 avg=l.eta==1?0:spec*(f0+(1-f0)/21);
     // Scale the integrated dielectric Fresnel between F0 and grazing for
@@ -100,8 +101,8 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
         }
     }
 #if !TI_SURFACE_ONLY
-    if(!atom && l.tail.x>0 && dot(g,dir)*d.z>0)
-        response+=l.glass*ti_glass_multiple(v.z,d.z,alpha,l.eta)*(d.z<0?base:1);
+    if(!atom && l.residual>0 && dot(g,dir)*d.z>0)
+        response+=l.glass*ti_glass_multiple(l,d.z,alpha)*(d.z<0?base:1);
 #endif
     return response;
 }

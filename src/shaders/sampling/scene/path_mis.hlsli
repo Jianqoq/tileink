@@ -78,6 +78,23 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
         address.point_key=ti_pcg(address.point_key^0x1e1b357du);
         index-=settings.features.z;
     }
+#if TI_BLUE_PATH
+    // Shift every point of a dyadic net by the same word. Leading bits
+    // come from the STBN volume, lower bits retain per-pixel randomness.
+    // Keep a separate toroidal translation per domain and per suffix.
+    if(bounce<2u){
+        uint2 tile=p>>5u;
+        uint key=ti_pcg(address.key^(address.time_index>>5u)^(bounce>0u?branch:0u)*0x19a4c117u);
+        uint shift=ti_pcg(ti_pcg(key^tile.x)^tile.y);
+        uint3 pos=(uint3(p,address.time_index)+uint3(shift,shift>>5u,shift>>10u))&31u;
+        uint2 rank=uint2(TI_LOAD(ti_mask,uint2(pos.x,pos.y+32u*pos.z)).xy*255.0f+0.5f);
+        uint k=ti_pcg(address.point_key^address.time_index);
+        uint n=(index*(k|1u)+ti_pcg(k))&((1u<<opt.y)-1u);
+        uint b=reversebits(n);
+        uint2 delta=uint2(b,ti_pascal(b))^((rank<<24u)|(ti_scrambles(k).xy>>8u));
+        return float2(delta>>8u)*(1.0f/16777216.0f);
+    }
+#endif
     // Independently permute each 2D Sobol net. A common index (even with
     // per-dimension digital shifts) couples emitter choice to BSDF lobes.
     if(settings.features.w!=0u && domain!=TI_RAW(0).w){

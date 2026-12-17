@@ -134,14 +134,18 @@ pub enum PathSampling {
     Stratified,
     /// Redistribute a fixed total number of draws across adjacent pixels.
     Adaptive,
+    /// Owen nets with a spatiotemporal blue-noise digital shift for early vertices.
+    BlueNoise,
 }
-/// Both schedules use identical camera samples and scattering equations.
+/// All schedules use identical camera samples and scattering equations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PathSchedule {
     #[default]
     Megakernel,
     /// Compact surviving paths and launch the next bounce indirectly.
     Wavefront,
+    /// Bin continuations by material and issue batched secondary shadow queries.
+    Sorted,
 }
 #[expect(
     clippy::struct_excessive_bools,
@@ -155,6 +159,9 @@ pub struct GpuTransport {
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
+    /// Radius of the world-space photon proposal in metres. Zero disables
+    /// emission. Photon energy is never added to the camera estimator.
+    pub photon_radius: f32,
     /// Two or four independent suffixes share one pixel sample and its prefix.
     pub caustic_branches: u32,
     /// Align all paths to the visibility sample. Use projection jitter
@@ -162,8 +169,8 @@ pub struct GpuTransport {
     pub split_signals: bool,
     /// Track virtual images through smooth dielectric and metal interfaces.
     pub secondary_motion: bool,
-    /// Reproject previously sampled diffuse paths into a directional proposal.
-    /// Reservoir replay requires the original proposal and cannot use this history.
+    /// Learn a world-space diffuse direction from nearby previous receivers.
+    /// Only independent paths are guided. Reservoir replay keeps its original PDF.
     pub path_guiding: bool,
     /// Frames between cache training submissions after warmup (1..=8).
     pub cache_interval: u32,
@@ -195,6 +202,7 @@ impl GpuTransport {
             cache_history: None,
             transport_job: None,
             caustic_splitting: false,
+            photon_radius: 0.,
             caustic_branches: 2,
             split_signals: false,
             secondary_motion: true,
@@ -232,12 +240,11 @@ impl GpuTransport {
                 "a cached prefix cannot also be owned by a reservoir",
             ));
         }
-        if self.path_guiding && settings.reuse != TransportReuse::Off {
-            return Err(invalid("path guiding cannot be replayed by reservoirs"));
-        }
         self.core.split =
             (self.split_signals || cached) && settings.mode != TransportMode::Reference;
-        self.core.guiding = self.path_guiding && settings.mode != TransportMode::Reference;
+        self.core.guiding = self.path_guiding
+            && settings.mode != TransportMode::Reference
+            && (settings.reuse == TransportReuse::Off || settings.rays.samples > 1);
         self.core.optical = self.core.split && self.split_signals && self.secondary_motion;
         if cached {
             let set = lights.resolve(scene)?;
@@ -252,6 +259,11 @@ impl GpuTransport {
         } else {
             self.cache_history = None;
         }
+        self.core.photon_radius = if settings.mode == TransportMode::Reference {
+            0.
+        } else {
+            self.photon_radius
+        };
         self.core.caustics = if self.caustic_splitting && settings.mode != TransportMode::Reference
         {
             self.caustic_branches
@@ -368,6 +380,7 @@ impl GpuTransport {
         self.core.split = false;
         self.core.guiding = false;
         self.core.optical = false;
+        self.core.photon_radius = self.photon_radius;
         self.core.caustics = if self.caustic_splitting {
             self.caustic_branches
         } else {

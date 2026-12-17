@@ -7,15 +7,34 @@ float3 ti_prior_point(TiHit hit){
     return mul(ti_old_model(hit.obj),float4(ti_object_local(hit,TI_RAW(12).z),1));
 }
 float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n,
-                         float eta,float travel,bool through){
+                         float travel,bool through){
     if(TI_RAW(12).x==0)return 1e8f;
     float3 plane=ti_prior_point(primary);
     float3 prior_hit=ti_prior_point(target);
     float3 anchor;
     if(through){
         float3 relative=(prior_hit-plane)-(target.position-primary.position);
-        anchor=plane-view*(travel*eta)+relative;
-    }else anchor=prior_hit-2*n*dot(n,prior_hit-plane);
+        anchor=plane-view*travel+relative;
+    }else{
+        // Transport the smooth normal by the change of facet orientation,
+        // including skinned triangles. Reject collapsed and flipped facets.
+        if(TI_RAW(12).y!=0){
+            float3 a,e,f;
+            ti_triangle_edges(primary.obj,primary.prim,a,e,f);
+            primary.uv=0;
+            float3 b=ti_prior_point(primary);
+            primary.uv=float2(1,0);
+            float3 u=ti_prior_point(primary)-b;
+            primary.uv=float2(0,1);
+            float3 v=ti_prior_point(primary)-b;
+            float3 current=normalize(cross(e,f)),old_n=normalize(cross(u,v));
+            float cos_angle=dot(current,old_n);
+            if(!(cos_angle>0))return 1e8f;
+            float3 axis=cross(current,old_n);
+            n+=cross(axis,n)+cross(axis,cross(axis,n))/(1+cos_angle);
+        }
+        anchor=prior_hit-2*n*dot(n,prior_hit-plane);
+    }
     float4x4 vp=float4x4(asfloat(TI_RAW(13)),asfloat(TI_RAW(14)),asfloat(TI_RAW(15)),asfloat(TI_RAW(16)));
     float4 clip=mul(vp,float4(anchor,1));
     if(!(clip.w>0 && clip.z>=0 && clip.z<=clip.w))return 1e8f;
@@ -26,36 +45,70 @@ float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n
     return uv-(float2(p)+0.5f);
 }
 float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
-                     out float distance,out float identity){
+                     TiMedia media,TiInterface boundary,out float distance,out float identity){
     distance=65504;
     identity=0;
     float eta=l.thin!=0u?1:l.eta;
     float3 d=through?refract(-view,l.n,eta):reflect(-view,l.n);
     if((through?-1:1)*dot(d,hit.normal)<=0)return 1e8f;
-    TiHit guide;
-    if(!ti_closest_from(ti_depart(hit,through,l.thin==0u),d,0,65504,255u,
-                        uint2(hit.obj,hit.prim),guide))return 1e8f;
-    distance=guide.t;
-    if(through && l.thin==0u && guide.obj==hit.obj){
-        // Follow the exit instead of locking the history to the back wall.
-        float3 exit_ray=refract(d,faceforward(guide.normal,d,guide.normal),rcp(eta));
-        TiHit behind;
-        if(dot(exit_ray,exit_ray)==0 || !ti_closest_from(ti_depart(guide,true,true),
-            exit_ray,0,65504,255u,uint2(guide.obj,guide.prim),behind)){
-            distance=65504;
-            return 1e8f;
-        }
-        distance=min(65504.0f,distance+behind.t);
-        guide=behind;
+    TiHit start=hit,guide;
+    float optical=0,travel=0,ratio=1;
+    bool solid=l.thin==0u;
+    if(through){
+        if(!ti_cross(media,boundary,hit.obj))return 1e8f;
+        ratio=eta;
     }
-    identity=float(guide.obj+1u);
-    return ti_virtual_motion(p,hit,guide,view,l.n,eta,distance,through);
+    // A local parallel-layer approximation. Each segment contributes
+    // its own apparent depth. Air behind a slab must not be scaled by
+    // the entry IOR. Bound work and reject incomplete chains and TIR.
+    [loop]for(uint step=0;step<9;step++){
+        if(!ti_closest_from(ti_depart(start,through,solid),d,0,65504-travel,255u,
+                            uint2(start.obj,start.prim),guide))break;
+        travel+=guide.t;
+        optical+=ratio*guide.t;
+        if(through){
+            uint row=objects.Load(88+80*guide.obj);
+            if(row>=TI_ROWS(0).y)break;
+            float4 tr=read_image(0,int2(8,row)),mr=read_image(0,int2(1,row));
+            if(tr.z>0.5f && mr.x<0.5f && mr.y<0.3f){
+                solid=tr.w>0;
+                if(solid){
+                    float3 a,e,f;
+                    ti_triangle_edges(guide.obj,guide.prim,a,e,f);
+                    TiInterface layer=ti_boundary(media,guide.obj,dot(cross(e,f),d)<0,
+                        max(1.0f,read_image(0,int2(3,row)).z),true);
+                    if(!ti_cross(media,layer,guide.obj))break;
+                    float rel=layer.from_ior/layer.to_ior;
+                    d=refract(d,guide.normal,rel);
+                    if(dot(d,guide.normal)>=0)break;
+                    ratio*=rel;
+                }
+                start=guide;
+                continue;
+            }
+        }
+        identity=float(guide.obj+1u);
+        distance=travel;
+        float2 flow=ti_virtual_motion(p,hit,guide,view,l.n,optical,through);
+        if(through && step>0u && TI_RAW(12).x!=0){
+            // Exit direction is invariant for parallel panes. A strongly
+            // curved lens violates the virtual plane model. Fall back to
+            // receiver motion instead of smearing across unrelated pixels.
+            float bend=1-saturate(dot(-view,d));
+            float2 surface=TI_LOAD(primary_hits,p+uint2(0,2*settings.region.y)).xy;
+            if(bend>0.02f)return surface;
+            if(all(abs(flow)<65504)&&all(abs(surface)<65504))
+                flow=lerp(flow,surface,smoothstep(0.0005f,0.02f,bend));
+        }
+        return flow;
+    }
+    return 1e8f;
 }
-void ti_secondary(uint2 p,TiHit hit,TiLobes l,float3 view,bool glass,inout TiSignals g){
+void ti_secondary(uint2 p,TiHit hit,TiLobes l,float3 view,bool glass,TiMedia media,TiInterface boundary,inout TiSignals g){
     float a,b=65504,reflected,transmitted=0;
-    float2 r=ti_track_lobe(p,hit,l,view,false,a,reflected);
+    float2 r=ti_track_lobe(p,hit,l,view,false,media,boundary,a,reflected);
     float2 t=1e8f;
-    if(glass)t=ti_track_lobe(p,hit,l,view,true,b,transmitted);
+    if(glass)t=ti_track_lobe(p,hit,l,view,true,media,boundary,b,transmitted);
     bool refracted=glass && b<65504 && ti_interface_f(l,saturate(dot(view,l.n)))<0.5f;
     g.motion=refracted?t:r;
     g.specular_distance=refracted?b:a;

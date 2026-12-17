@@ -13,14 +13,21 @@ select,button{border:1px solid #50545c;padding:7px;background:#252930;color:inhe
 const [list,prefix]=/*DATA*/, $=id=>document.getElementById(id), [scene,api,spp,left,right,pos]=['scene','api','spp','left','right','pos'].map($)
 const names={sharc:'SHaRC',nrc:'NRC',raw:'独立抖动',independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'split · 未降噪',pt:'ReSTIR PT',gi:'ReSTIR GI',di:'ReSTIR DI',enhanced:'Enhanced',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态光源'}
 function fill(menu,items){menu.replaceChildren(...items.map(i=>new Option(names[i]||i,i)))}
-fill(scene,Object.keys(list));[1,2,4,8,16].forEach(n=>spp.add(new Option(n+' SPP',n)))
+fill(scene,Object.keys(list))
+function counts(old=spp.value){
+ const c=list[scene.value].counts
+ const available=c[left.value].filter(n=>c[right.value].includes(n))
+ spp.replaceChildren(...available.map(n=>new Option(n+' SPP',n)))
+ if(available.includes(+old))spp.value=old
+}
 const hash=location.hash.slice(1).split('/');let dual=false,timer
 function init(){const data=list[scene.value];pos.max=data.frames-1;[left,right].forEach(m=>fill(m,data.modes))
 if(data.modes.includes('independent'))left.value='independent'
-right.value=data.modes.includes('stratified')?'stratified':data.modes.at(-1)}
+else if(data.modes.includes('before'))left.value='before'
+right.value=['blue-final','blue-fast','blue','stratified'].find(k=>data.modes.includes(k))||data.modes.at(-1);counts()}
 if(list[hash[0]])scene.value=hash[0];else if(list.interior)scene.value='interior';init()
-;[left,right,spp,api,pos].forEach((m,i)=>{if(hash[i+1])m.value=hash[i+1]})
-function draw(){let s=scene.value,k=pos.value;document.querySelector('footer b').textContent='帧 '+k
+;[left,right,spp,api,pos].forEach((m,i)=>{if(hash[i+1]&&(m===pos||[...m.options].some(o=>o.value===hash[i+1])))m.value=hash[i+1]});counts(hash[3])
+function draw(){counts();let s=scene.value,k=pos.value;document.querySelector('footer b').textContent='帧 '+k
 $('compare').href='comparison.html#'+[s,left.value,right.value].join('/')
 document.querySelectorAll('figure').forEach((f,i)=>{let mode=i||dual?right.value:left.value, gpu=dual?['dx12','vulkan'][i]:api.value
 let url=i===2?'../'+prefix+s+'/cycles-'+k+'.png':mode+'/'+s+'/'+gpu+'-'+spp.value+'-'+k+'.png'

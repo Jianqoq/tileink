@@ -39,9 +39,14 @@ def export(scene, materials, folder):
         if np.linalg.det(world[:3,:3]) < 0:
             tri = tri[:,::-1]
         stream = np.column_stack((xyz[loops],n,uv))[tri.ravel()].astype('<f4')
-        name = obj.active_material.name
-        # A closed dielectric must retain its own instance ID.
-        groups.setdefault((name,obj.name if materials[name]['glass'] else ''),[]).append(stream)
+        # Imported objects can have several materials per mesh. Preserve
+        # triangle order within a slot and keep separate closed glass shells.
+        slot = np.empty(len(tri), 'i')
+        mesh.loop_triangles.foreach_get('material_index', slot)
+        for index in np.unique(slot):
+            name = mesh.materials[index].name
+            key = (name, obj.name if materials[name]['glass'] else '')
+            groups.setdefault(key, []).append(stream.reshape(-1,3,8)[slot == index].reshape(-1,8))
         ev.to_mesh_clear()
     out = []
     with (folder/'triangles.bin').open('wb') as data:
@@ -66,17 +71,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('folder',type=Path)
     ap.add_argument('--width',type=int,default=480)
+    ap.add_argument('--height', type=int, help='native output height, default 2/3 of width')
     ap.add_argument('--samples',type=int,default=512)
     ap.add_argument('--frames',type=int,default=1)
+    ap.add_argument('--assets', type=Path, help='Khronos glTF-Binary directory, see imported.py')
     ap.add_argument('--detail',action='store_true',help='additional physical features for the four industrial sets')
     ap.add_argument('--glass-roughness',type=float,help='override solid glass in both exports')
     ap.add_argument('--stress', action='store_true', help='foreground disocclusion and animated key light')
     ap.add_argument('--scene',choices=SCENES,default='workshop')
     ap.add_argument('--cpu',action='store_true')
     args = ap.parse_args(sys.argv[sys.argv.index('--')+1:])
+    height = args.width*2//3 if args.height is None else args.height
+    if min(args.width, height, args.samples, args.frames) < 1:
+        ap.error('resolution, samples and frames must be positive')
     out=args.folder.resolve()
     out.mkdir(exist_ok=True,parents=True)
-    materials=workshop.build(args.scene)
+    if args.assets and (args.detail or args.scene not in ('automotive','machine','glass','interior')):
+        ap.error('select a single imported industrial layout')
+    materials=workshop.build(args.scene, args.assets)
     if args.detail:
         if args.scene not in ('interior','machine','glass','automotive'):
             ap.error('detailed export requires an industrial scene')
@@ -113,7 +125,7 @@ def main():
     scene.cycles.sample_clamp_direct=0
     scene.cycles.blur_glossy=0
     scene.render.resolution_x=args.width
-    scene.render.resolution_y=args.width*2//3
+    scene.render.resolution_y=height
     scene.render.resolution_percentage=100
     scene.render.image_settings.file_format='OPEN_EXR'
     scene.render.image_settings.color_depth='32'
@@ -129,6 +141,9 @@ def main():
     for name,pos,size,rgb in [
         ('Softbox',(-.39,-.20,.68),(.65,.38),[6.,5.6,4.9]),
         ('Rim',(.46,.245,.56),(.16,.42),[4.,5.6,7.5])]:
+        if args.scene == 'water' and name == 'Softbox':
+            # Concentrate the key to resolve caustics below a ripple.
+            size, rgb = (.075, .055), [180., 168., 147.]
         bpy.ops.mesh.primitive_plane_add(size=1,location=pos)
         ob=bpy.context.object
         ob.name=name
@@ -151,6 +166,7 @@ def main():
     keys=[]
     scene.frame_end=args.frames
     eye,target = {
+        'water': ((.17, -.78, .805), (0, 0, .046)),
         'optics': ((.321,-1.048,.475),(0,.012,.143)),
         'automotive': ((.73,-.865,.385),(0,0,.137)),
         'interior': ((.205,-1.18,.321),(0,.24,.185)),
@@ -183,17 +199,23 @@ def main():
     meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
               width=args.width,height=scene.render.resolution_y,samples=args.samples,
               blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene,detail=args.detail)
+    if args.assets:
+        import imported
+        meta['assets'] = imported.sources
     (out/'scene.json').write_text(json.dumps(meta,indent=2))
     print("Exported triangles",sum(m['count'] for m in meta['meshes'])//3,flush=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(out/f'{args.scene}.blend'))
-    bpy.ops.export_scene.gltf(filepath=str(out/f'{args.scene}.glb'),export_format='GLB',
-                              export_apply=True,export_cameras=True,export_animations=False)
     for i in range(args.frames):
         scene.frame_set(i+1)
         path=out/f'cycles-{i}.exr'
         scene.render.filepath=str(path)
         bpy.ops.render.render(write_still=True)
         floats(path,out/f'cycles-{i}.rgb')
+    # The glTF exporter can switch imported KHR_materials_variants slots
+    # back to the original materials. Do not let it mutate the reference.
+    scene.frame_set(1)
+    bpy.ops.export_scene.gltf(filepath=str(out/f'{args.scene}.glb'),export_format='GLB',
+                              export_apply=True,export_cameras=True,export_animations=False)
 
 
 if __name__=='__main__':
