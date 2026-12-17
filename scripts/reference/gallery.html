@@ -7,7 +7,7 @@ select,button{border:1px solid #50545c;padding:7px;background:#252930;color:inhe
 <header><h1>Tileink　/　光照传输</h1><select id=scene></select><select id=api><option>dx12</option><option>vulkan</option></select><select id=spp></select></header>
 <nav>左图<select id=left></select>右图<select id=right></select><button id=flip>交换</button><button id=dual>双后端</button></nav>
 <main><figure><figcaption></figcaption><a target=_blank><img></a></figure><figure><figcaption></figcaption><a target=_blank><img></a></figure><figure><figcaption></figcaption><a target=_blank><img></a></figure></main>
-<footer><button id=play>播放</button><input type=range min=0 value=0 id=pos><b></b>　← → 逐帧 · 空格播放 · 点击图像看原图　<a href="comparison.html">性能与误差对照</a>　<a href="results.csv">逐项数据 CSV</a></footer>
+<footer><button id=play>播放</button><input type=range min=0 value=0 id=pos><b></b>　← → 逐帧 · 空格播放 · 点击图像看原图　<a id=compare href="comparison.html">性能与误差对照</a>　<a href="results.csv">逐项数据 CSV</a></footer>
 <p>运动误差按相邻帧色差扣除对应参考帧的变化计算。split 锁定像素中心，提供未滤波的分量。各降噪器单独运行。第 0 帧没有降噪历史。缓存先在第 0 帧预热 24 帧，其他模式直接开始。</p>
 <script>
 const [list,prefix]=/*DATA*/, $=id=>document.getElementById(id), [scene,api,spp,left,right,pos]=['scene','api','spp','left','right','pos'].map($)
@@ -21,6 +21,7 @@ right.value=data.modes.includes('stratified')?'stratified':data.modes.at(-1)}
 if(list[hash[0]])scene.value=hash[0];else if(list.interior)scene.value='interior';init()
 ;[left,right,spp,api,pos].forEach((m,i)=>{if(hash[i+1])m.value=hash[i+1]})
 function draw(){let s=scene.value,k=pos.value;document.querySelector('footer b').textContent='帧 '+k
+$('compare').href='comparison.html#'+[s,left.value,right.value].join('/')
 document.querySelectorAll('figure').forEach((f,i)=>{let mode=i||dual?right.value:left.value, gpu=dual?['dx12','vulkan'][i]:api.value
 let url=i===2?'../'+prefix+s+'/cycles-'+k+'.png':mode+'/'+s+'/'+gpu+'-'+spp.value+'-'+k+'.png'
 f.querySelector('figcaption').textContent=i===2?'Blender Cycles · '+list[s].samples+' SPP':'Tileink · '+(names[mode]||mode)+' · '+gpu+' · '+spp.value+' SPP'

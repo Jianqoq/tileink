@@ -51,6 +51,7 @@ pub struct GpuVisibility {
     spare: Option<NativeTexture>,
     debug: Option<super::diagnostic::Diagnostic>,
     motion: Option<super::motion::History>,
+    prior_camera: Option<(PrimaryCamera, bool)>,
     material: Option<super::material::Evaluation>,
     materials_ready: bool,
     surface: Option<super::surface::Surfaces>,
@@ -119,6 +120,7 @@ impl GpuVisibility {
         Ok(Self {
             debug: None,
             motion: None,
+            prior_camera: None,
             material: None,
             materials_ready: false,
             surface: None,
@@ -160,6 +162,25 @@ impl GpuVisibility {
     /// Preserve previous transforms and posed vertex positions on the GPU.
     pub fn enable_motion(&mut self) {
         self.motion.get_or_insert_default();
+    }
+    /// Keep the old pose alive through the secondary-guide pass as well.
+    pub fn enable_secondary_motion(&mut self) {
+        self.motion.get_or_insert_default().keep_pose = true;
+    }
+    pub(super) fn prior_view(&self) -> Option<(PrimaryCamera, Option<&NativeTexture>)> {
+        let (camera, changed) = self.prior_camera?;
+        let pose = if changed {
+            Some(
+                self.motion
+                    .as_ref()
+                    .filter(|m| m.keep_pose)?
+                    .spare
+                    .as_ref()?,
+            )
+        } else {
+            None
+        };
+        Some((camera, pose))
     }
     /// Upload factors and index resident atlas images only when materials change.
     /// # Errors
@@ -236,6 +257,11 @@ impl GpuVisibility {
             vp.transpose().w_axis.to_array(),
         ]
         .map(|r| r.map(f32::to_bits)))
+    }
+    pub(super) fn snapshot(&self) -> Option<(Mat4, Weak<()>)> {
+        self.last
+            .as_ref()
+            .map(|(camera, scene)| (camera.view_projection, Weak::clone(scene)))
     }
     pub(super) fn camera_flags(&self) -> Result<[u32; 2]> {
         let c = self
@@ -471,6 +497,9 @@ impl GpuVisibility {
         if rotate && let Some(next) = &mut self.spare {
             std::mem::swap(&mut self.hits, next);
         }
+        self.prior_camera = self
+            .previous(scene, camera)
+            .map(|(p, id)| (*p, !id.ptr_eq(&Rc::downgrade(&scene.identity))));
         if let Some(m) = &mut self.motion {
             m.publish(scene);
         }

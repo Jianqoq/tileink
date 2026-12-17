@@ -32,6 +32,7 @@ float3 ti_resolve_connection(uint2 p,uint mode,TiHit hit,float3 view,TiFootprint
             c.ray.direction=ray.xyz;c.ray.distance_to_light=ray.w;
             c.ray.emission=source.rgb;c.id=uint(source.w);
             c.ray.cone=proposal.z;c.ray.density=proposal.y;
+            c.mass=1;
             c.weight=proposal.x*proposal.w/probability;
             if(dot(hit.normal,ray.xyz)<0 && !ti_cross(media,boundary,hit.obj))return 0;
             float3 li=ti_incident(c,ti_bsdf_pdf(l,view,ray.xyz,hit.normal),ti_volume(media));

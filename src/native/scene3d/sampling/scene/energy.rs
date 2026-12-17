@@ -6,15 +6,13 @@ use glam::DVec3;
 use std::sync::OnceLock;
 
 const SIDE: usize = 33;
-fn integrate(mu: f64, a: f64) -> [f64; 2] {
+fn visible<const N: usize>(mu: f64, a: f64, mut sample: impl FnMut(f64, f64)) {
     let v = DVec3::new((1. - mu * mu).sqrt(), 0., mu);
     let scale = DVec3::new(a, a, 1.);
     let n = (v * scale).normalize();
     let t = DVec3::Y;
     let b = n.cross(t);
-    let mut e = [0.; 2];
     // Integrating on the visible-normal disk resolves even very narrow lobes.
-    const N: usize = 4096;
     for i in 0..N {
         let r = ((i as f64 + 0.5) / N as f64).sqrt();
         let (s, c) = (2.399_963_229_728_653 * i as f64).sin_cos();
@@ -22,9 +20,16 @@ fn integrate(mu: f64, a: f64) -> [f64; 2] {
         let y = (1. - x * x).sqrt() * (1. - n.z) * 0.5 + r * s * (1. + n.z) * 0.5;
         let h = ((t * x + b * y + n * (1. - x * x - y * y).max(0.).sqrt()) * scale).normalize();
         let vh = v.dot(h).clamp(0., 1.);
-        let z = 2. * vh * h.z - mu;
+        sample(vh, h.z);
+    }
+}
+fn integrate(mu: f64, a: f64) -> [f64; 2] {
+    let mut e = [0.; 2];
+    const N: usize = 4096;
+    visible::<N>(mu, a, |vh, hz| {
+        let z = 2. * vh * hz - mu;
         if z <= 0. {
-            continue;
+            return;
         }
         let g = 2. * z / (z + (a * a + (1. - a * a) * z * z).sqrt());
         let k = (1.25 + vh * vh).sqrt();
@@ -34,7 +39,7 @@ fn integrate(mu: f64, a: f64) -> [f64; 2] {
         );
         e[0] += g;
         e[1] += g * f;
-    }
+    });
     e.map(|x| x / N as f64)
 }
 
@@ -56,6 +61,10 @@ pub(super) fn table() -> &'static [[u32; 4]] {
         data
     })
 }
+
+mod dielectric;
+
+pub(super) use dielectric::glass;
 
 #[test]
 fn smith_limits() {

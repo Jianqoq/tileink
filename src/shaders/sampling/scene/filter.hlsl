@@ -50,6 +50,10 @@ void prepare(uint2 p:SV_DispatchThreadID){
     if(specular.w>0)s.w=specular.w;
     float3 base=lobes[p+3*step_y].rgb;
     float2 mv=visibility[p+2*step_y].xy;
+    // Both native SDKs take one velocity. Smooth surfaces carry the
+    // dominant secondary path, other pixels retain primary geometry motion.
+    if(specular.w>0 && specular.w<65504)
+        mv=float2(lobes[p+3*step_y].w,lobes[p+5*step_y].w);
     motion_out[p]=float4(clamp((mv+shift.xy)/float2(w,h),-2,2),0,0);
     depth_out[p]=float4(z,0,0,0);
     float3 n=dot(nr.xyz,nr.xyz)>0?normalize(nr.xyz):float3(0,0,1);

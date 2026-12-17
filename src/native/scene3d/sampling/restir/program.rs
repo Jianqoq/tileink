@@ -111,6 +111,23 @@ pub(in crate::native::scene3d::sampling) fn indexed_kernel(
     configured_kernel(size, inputs, prelude, groups, body, descriptors, false)
 }
 
+// Arrays occupy contiguous registers on DX12. Vulkan also requires
+// unique binding numbers across resource types. Never reuse the geometry
+// table at 30, the material buffer at 15, or a member of either image array.
+fn free_registers(masks: u32, pages: u32) -> impl Iterator<Item = u32> {
+    (1..15).chain(16 + (masks + pages).max(1)..30)
+}
+#[test]
+fn wave_bindings_skip_material_and_mesh_slots() {
+    let slots = free_registers(1, 2).collect::<Vec<_>>();
+    assert_eq!(&slots[13..17], &[14, 19, 20, 21]);
+    assert!(
+        slots
+            .iter()
+            .all(|&i| i < 30 && i != 15 && !(16..19).contains(&i))
+    );
+}
+
 pub(super) fn configured_kernel(
     size: [u32; 2],
     inputs: &[&'static str],
@@ -128,6 +145,7 @@ pub(super) fn configured_kernel(
     }
     let mut slots = vec![(0, "settings", B::Uniform(if anchors { 112 } else { 96 }))];
     let mut kinds = vec![R::Buffer];
+    let mut free = free_registers(descriptors.masks, descriptors.pages);
     let mut input = |name: &'static str| {
         let (kind, binding) = match name {
             "mesh_buffers" => (R::Acceleration, B::GeometryTable(descriptors.meshes)),
@@ -144,7 +162,9 @@ pub(super) fn configured_kernel(
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)
             }
-            "feedback_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
+            "feedback_out" | "secondary_out" | "guide_out" => {
+                (R::Texture(FORMAT), B::WriteTexture(FORMAT))
+            }
             "deltas" | "ti_mask" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
@@ -154,7 +174,7 @@ pub(super) fn configured_kernel(
                 "path_maps" => 16 + descriptors.masks,
                 "path_table" => 15,
                 "mesh_buffers" => 30,
-                _ => slots.len() as u32,
+                _ => free.next().unwrap_or(0),
             },
             name,
             binding,
@@ -164,23 +184,10 @@ pub(super) fn configured_kernel(
     for name in inputs {
         input(name);
     }
-    // Binding 16 names the entire opacity array on Vulkan, including
-    // when the expanded sampler uses both result and history UAVs.
-    let dst = slots.len() as u32;
-    slots.push((
-        if inputs.contains(&"path_table") {
-            (17..30)
-                .rev()
-                .find(|s| !slots.iter().any(|(i, _, _)| i == s))
-                .unwrap_or(0)
-        } else if dst == 16 {
-            17
-        } else {
-            dst
-        },
-        "dst",
-        B::WriteTexture(FORMAT),
-    ));
+    let dst = free
+        .next()
+        .ok_or_else(|| invalid("scene shader exceeds the binding range"))?;
+    slots.push((dst, "dst", B::WriteTexture(FORMAT)));
     kinds.push(R::Texture(FORMAT));
     // Inline queries require globally declared resources before their helpers.
     let (header, functions) = prelude

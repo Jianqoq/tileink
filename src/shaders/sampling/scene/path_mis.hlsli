@@ -69,9 +69,10 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
 #if TI_INTEGRATE
     // A secondary branch shares the exact primary address. Subsequent
     // dimensions are scrambled independently, including BSDF selection.
-    if((index&0x80000000u)!=0u){
-        index&=0x7fffffffu;
-        if(bounce>0u)address.point_key=ti_pcg(address.point_key^0xd932dc6bu);
+    uint branch=index>>30u;
+    if(branch!=0u){
+        index&=0x3fffffffu;
+        if(bounce>0u)address.point_key=ti_pcg(address.point_key^(0xd932dc6bu*branch));
     }
     if(index>=settings.features.z){
         address.point_key=ti_pcg(address.point_key^0x1e1b357du);

@@ -9,6 +9,8 @@ use std::rc::{Rc, Weak};
 pub(in crate::native::scene3d::sampling) struct History {
     previous: Option<Weak<()>>,
     image: Option<NativeTexture>,
+    pub(super) keep_pose: bool,
+    pub(super) spare: Option<NativeTexture>,
     kernels: Option<Kernels>,
 }
 
@@ -26,6 +28,14 @@ fn extent(n: u32) -> [u32; 2] {
 }
 impl History {
     pub(in crate::native::scene3d::sampling) fn publish(&mut self, scene: &QueryView) {
+        if self.keep_pose
+            && self
+                .previous
+                .as_ref()
+                .is_none_or(|p| !p.ptr_eq(&Rc::downgrade(&scene.identity)))
+        {
+            std::mem::swap(&mut self.image, &mut self.spare);
+        }
         self.previous = Some(Rc::downgrade(&scene.identity));
     }
     pub(super) fn prior(&self, scene: &QueryView, continuous: bool) -> Option<&NativeTexture> {
@@ -66,7 +76,7 @@ impl History {
             }
             raw.extend_from_slice(bytemuck::bytes_of(&[offset, end, 0, 0]));
         }
-        let first = if prior && scene.placements_held() {
+        let first = if !self.keep_pose && prior && scene.placements_held() {
             start
         } else {
             0
@@ -91,16 +101,21 @@ impl History {
         let grid = extent(end);
         let tail = extent(end - 3 * scene.keys.len() as u32);
 
-        if self
-            .image
+        let dst_image = if self.keep_pose {
+            &mut self.spare
+        } else {
+            &mut self.image
+        };
+        if dst_image
             .as_ref()
             .is_none_or(|v| v.size() != (grid[0], grid[1]))
         {
-            self.image = Some(super::super::resident::texture(device, grid)?);
-            self.previous = None;
+            *dst_image = Some(super::super::resident::texture(device, grid)?);
+            if !self.keep_pose {
+                self.previous = None;
+            }
         }
-        let image = self
-            .image
+        let image = dst_image
             .as_ref()
             .ok_or_else(|| invalid("no history allocation"))?;
         if self

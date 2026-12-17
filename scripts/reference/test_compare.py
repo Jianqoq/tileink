@@ -6,12 +6,35 @@ from pathlib import Path
 import numpy as np
 from compare import metric, frames, report
 from report import write_report
-from benchmark import SCENES, options
+from benchmark import SCENES, options, export_settings
 from performance import comparison
-from sweep import sweep
+from sweep import convergence, sweep
 
 
 class ReferenceMetrics(unittest.TestCase):
+    def test_paired_experiments_change_only_the_requested_controls(self):
+        base = options('stratified')
+        self.assertEqual(options('wave'), base | {'TRACE_SCHEDULE': 'wave'})
+        self.assertEqual(options('conditional'), base | {'TRACE_LIGHTING': 'conditional'})
+        self.assertEqual(options('guided'), base | {'TRACE_GUIDING': 'on'})
+        self.assertEqual(options('fanout'), options('caustics') | {'TRACE_FX': 'caustics4'})
+        for name in ('nrc', 'sharc'):
+            self.assertEqual(options('interval-'+name), options(name) | {'TRACE_FX': name+'4'})
+        for name in ('rr', 'relax', 'reblur'):
+            self.assertEqual(options('primary-'+name), options(name) | {'TRACE_OPTICS': 'off'})
+            self.assertEqual(options('optical-'+name), options(name) | {'TRACE_OPTICS': 'on'})
+        self.assertEqual(export_settings('detail-glass'), ('glass', ['--detail']))
+        self.assertEqual(export_settings('frosted'), ('glass', ['--glass-roughness', '0.58']))
+        with self.assertRaises(ValueError):
+            export_settings('detail-optics')
+
+    def test_time_convergence_compares_real_costs(self):
+        self.assertAlmostEqual(convergence(0.20, 0.10, 2.0, 8.0), 0.5)
+        self.assertAlmostEqual(convergence(0.10, 0.20, 2.0, 4.0), -1.0)
+        for value in (0, None, 1.0, 2.0):
+            self.assertIsNone(convergence(0.20, 0.10, 2.0, value))
+        self.assertIsNone(convergence(0.20, 0, 1.0, 4.0))
+
     def test_sweep_pairs_backends_and_measures_convergence(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

@@ -4,11 +4,12 @@
 float ti_atom(TiLobes l,float3 view,bool coat,bool through){
     bool smooth=l.alpha.y==0;
     float f=l.eta==1?0:ti_interface_f(l,dot(view,l.n));
-    if(through)return l.glass*(1-f);
+    float mass=1-l.tail.x;
+    if(through)return mass*l.glass*(1-f);
     bool aligned=all(l.coat_n==l.n);
     float base=smooth?l.base+l.glass*f:0;
     float top=l.coat_alpha==0?l.coat:0;
-    return aligned?base+top:(coat?top:base);
+    return mass*(aligned?base+top:(coat?top:base));
 }
 TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices){
     TiScatter x=(TiScatter)0;
@@ -17,7 +18,16 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices)
     float s,c;
     sincos(6.28318530718f*u.y,s,c);
     float2 disk=sqrt(u.x)*float2(c,s);
-    float choice=choices.x;
+    float tail=l.tail.x;
+    if(choices.x<tail){
+        x.through=uint(choices.y>=l.tail.y);
+        x.dir=normalize(l.t*disk.x+l.b*disk.y+l.n*((x.through!=0u?-1:1)*sqrt(saturate(1-u.x))));
+        if(dot(x.dir,g)*(x.through==0u?1:-1)<=0)return (TiScatter)0;
+        x.spread=1;
+        x.pdf=ti_bsdf_pdf(l,view,x.dir,g);
+        return x;
+    }
+    float choice=(choices.x-tail)/(1-tail);
     bool top=choice<l.coat;
     bool glass=!top && choice<l.coat+l.glass;
     if(top){

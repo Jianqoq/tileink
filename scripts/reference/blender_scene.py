@@ -68,6 +68,8 @@ def main():
     ap.add_argument('--width',type=int,default=480)
     ap.add_argument('--samples',type=int,default=512)
     ap.add_argument('--frames',type=int,default=1)
+    ap.add_argument('--detail',action='store_true',help='additional physical features for the four industrial sets')
+    ap.add_argument('--glass-roughness',type=float,help='override solid glass in both exports')
     ap.add_argument('--stress', action='store_true', help='foreground disocclusion and animated key light')
     ap.add_argument('--scene',choices=SCENES,default='workshop')
     ap.add_argument('--cpu',action='store_true')
@@ -75,6 +77,19 @@ def main():
     out=args.folder.resolve()
     out.mkdir(exist_ok=True,parents=True)
     materials=workshop.build(args.scene)
+    if args.detail:
+        if args.scene not in ('interior','machine','glass','automotive'):
+            ap.error('detailed export requires an industrial scene')
+        import details
+        details.add(args.scene)
+    if args.glass_roughness is not None:
+        if not 0 <= args.glass_roughness <= 1 or not any(m['glass'] for m in materials.values()):
+            ap.error('expected a scene with glass and roughness between zero and one')
+        for name,mat in materials.items():
+            if mat['glass']:
+                mat['rough']=args.glass_roughness
+                nodes=bpy.data.materials[name].node_tree.nodes
+                nodes['Principled BSDF'].inputs['Roughness'].default_value=mat['rough']
     scene=bpy.context.scene
     scene.render.engine='CYCLES'
     if not args.cpu:
@@ -167,7 +182,7 @@ def main():
     scene.frame_set(1)
     meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
               width=args.width,height=scene.render.resolution_y,samples=args.samples,
-              blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene)
+              blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene,detail=args.detail)
     (out/'scene.json').write_text(json.dumps(meta,indent=2))
     print("Exported triangles",sum(m['count'] for m in meta['meshes'])//3,flush=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(out/f'{args.scene}.blend'))

@@ -17,11 +17,18 @@ pub struct RaySettings {
     pub mode: TransportMode,
     pub samples: u32,
     pub bounces: u32,
+    pub schedule: PathSchedule,
     pub sampling: PathSampling,
     pub reuse: TransportReuse,
     pub cache: RadianceCache,
+    pub cache_interval: u32,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
+    pub caustic_branches: u32,
+    pub path_guiding: bool,
+    /// None selects virtual motion for RR, primary motion for NRD.
+    pub secondary_motion: Option<bool>,
+    pub joint_mis: bool,
     /// Constant background radiance in linear RGB.
     pub environment: [f32; 3],
     /// Display-only exposure in stops.
@@ -33,11 +40,17 @@ impl Default for RaySettings {
             mode: TransportMode::Path,
             samples: 1,
             bounces: 4,
+            schedule: PathSchedule::default(),
             sampling: PathSampling::Stratified,
             reuse: TransportReuse::Off,
             cache: RadianceCache::Native,
+            cache_interval: 1,
             filter: None,
             caustics: false,
+            caustic_branches: 2,
+            path_guiding: false,
+            secondary_motion: None,
+            joint_mis: true,
             environment: [0.1; 3],
             exposure: 0.,
         }
@@ -47,11 +60,16 @@ impl RaySettings {
     fn validate(self) -> Result<()> {
         if !(1..=65536).contains(&self.samples)
             || self.bounces > 32
+            || !(1..=8).contains(&self.cache_interval)
+            || !matches!(self.caustic_branches, 2 | 4)
             || !(-20.0..=20.0).contains(&self.exposure)
             || self.environment.iter().any(|v| !v.is_finite() || *v < 0.)
             || self.mode == TransportMode::Reference
         {
             return Err(invalid("invalid live ray settings"));
+        }
+        if self.path_guiding && self.reuse != TransportReuse::Off {
+            return Err(invalid("path guiding cannot be replayed by reservoirs"));
         }
         if self.cache != RadianceCache::Native && self.reuse != TransportReuse::Off {
             return Err(invalid("cache and reservoir cannot own the same path"));
@@ -77,11 +95,26 @@ impl Viewport {
     fn new(ctx: &NativeContext, size: [u32; 2], settings: RaySettings) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
         let mut hits = GpuVisibility::new(&device, size)?;
-        hits.enable_motion();
+        let optical = settings.secondary_motion.unwrap_or(matches!(
+            settings.filter,
+            Some(RayFilter::RayReconstruction(_))
+        ));
+        if optical && settings.filter.is_some() {
+            hits.enable_secondary_motion();
+        } else {
+            hits.enable_motion();
+        }
         let mut transport = GpuTransport::new(&hits)?;
+        transport.secondary_motion = optical;
+        transport.joint_mis = settings.joint_mis;
+        transport.caustic_branches = settings.caustic_branches;
+        transport.path_guiding = settings.path_guiding;
+        transport.schedule = settings.schedule;
+        transport.capture_chunks(true);
         transport.sampling = settings.sampling;
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = settings.filter.is_some();
+        transport.cache_interval = settings.cache_interval;
         transport.set_cache(settings.cache);
         let mut lights = GpuLights::new(&device, &[])?;
         if settings.environment != [0.; 3] {
@@ -201,18 +234,15 @@ impl Viewport {
             if let Some(j) = self.transport.take_sampling_submission() {
                 jobs.push(j.measured("Light sampling", start, 0));
             }
-            if let Some(j) = self.transport.take_transport_submission() {
+            for j in self.transport.drain_chunks() {
                 jobs.push(j.measured("Ray transport", start, 0));
             }
-            jobs.push(job?.measured(
-                if config.cache == RadianceCache::Native {
-                    "Ray transport"
-                } else {
-                    "Radiance cache"
-                },
-                start,
-                0,
-            ));
+            if let Some(j) = self.transport.take_transport_submission() {
+                jobs.push(j.measured("Ray transport", start, 0));
+                jobs.push(job?.measured("Radiance cache", start, 0));
+            } else {
+                jobs.push(job?.measured("Ray transport", start, 0));
+            }
             let color = if let Some(filter) = &mut self.filter {
                 let start = Instant::now();
                 jobs.push(filter.run(&self.hits, &self.transport, camera)?.measured(

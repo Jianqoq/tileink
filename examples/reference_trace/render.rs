@@ -20,6 +20,7 @@ struct Surface {
     metal: f32,
     spec: f32,
     glass: bool,
+    ior: Option<f32>,
     #[serde(default)]
     emission: [f32; 3],
 }
@@ -50,6 +51,7 @@ impl Surface {
             roughness: self.rough,
             metallic: self.metal,
             specular: self.spec,
+            ior: self.ior.unwrap_or(1.5),
             transmission: f32::from(self.glass),
             thickness: f32::from(self.glass),
             emissive: self.emission.map(|x| x / strength),

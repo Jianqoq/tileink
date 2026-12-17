@@ -78,6 +78,9 @@ impl Scene<'_> {
         if let Some(s) = pt.take_sampling_submission() {
             ms += elapsed(s)?;
         }
+        for s in pt.drain_chunks() {
+            ms += elapsed(s)?;
+        }
         if let Some(s) = pt.take_transport_submission() {
             ms += elapsed(s)?;
         }
@@ -110,14 +113,36 @@ impl Scene<'_> {
         )?;
         let mut pt = GpuTransport::new(self.hits)?;
         let fx = env::var("TRACE_FX").unwrap_or_default();
-        pt.caustic_splitting = fx == "caustics";
+        pt.secondary_motion = match env::var("TRACE_OPTICS").as_deref() {
+            Ok("on") => true,
+            Ok("off") => false,
+            Err(_) => fx == "rr",
+            _ => return Err("invalid TRACE_OPTICS".into()),
+        };
+        pt.joint_mis = env::var("TRACE_LIGHTING").as_deref() != Ok("conditional");
+        pt.path_guiding = env::var("TRACE_GUIDING").as_deref() == Ok("on");
+        pt.capture_chunks(true);
+        pt.schedule = match env::var("TRACE_SCHEDULE").as_deref() {
+            Ok("wave") => PathSchedule::Wavefront,
+            Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
+            _ => return Err("invalid TRACE_SCHEDULE".into()),
+        };
+        pt.caustic_splitting = matches!(fx.as_str(), "caustics" | "caustics4");
+        pt.caustic_branches = if fx == "caustics4" { 4 } else { 2 };
         let cache = match fx.as_str() {
-            "nrc" => RadianceCache::Nrc { extent: 2. },
-            "sharc" => RadianceCache::Sharc,
+            "nrc" | "nrc4" => RadianceCache::Nrc { extent: 2. },
+            "sharc" | "sharc4" => RadianceCache::Sharc,
             _ => RadianceCache::Native,
         };
+        pt.cache_interval = if matches!(fx.as_str(), "nrc4" | "sharc4") {
+            4
+        } else {
+            1
+        };
         pt.set_cache(cache);
-        if !fx.is_empty() {
+        if pt.secondary_motion && matches!(fx.as_str(), "rr" | "reblur" | "relax") {
+            self.hits.enable_secondary_motion();
+        } else if !fx.is_empty() {
             self.hits.enable_motion();
         }
         let mut filter = match fx.as_str() {

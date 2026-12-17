@@ -1,7 +1,27 @@
+#if TI_WAVEFRONT
+if(settings.features.x>0){
+    if(!ti_pop(p,lane))return;
+}else if(any(p>=settings.region.xy))return;
+#else
 if(any(p>=settings.region.xy))return;
+#endif
 uint first=settings.options.w,count=settings.features.x;
 uint budget=ti_budget(p);
 uint limit=settings.features.z+(settings.features.w==2u?settings.features.z/2u:0u);
+uint passes=1u+TI_RAW(5).w;
+#if TI_WAVEFRONT
+uint branch=first%passes;
+uint sample_index=first/passes;
+limit*=passes;
+count=1;
+TiSignals g;
+bool valid,pending;
+float3 sample_rgb=0;
+if(sample_index<budget){
+    sample_rgb=ti_reference(p,sample_index|(branch<<30u),valid,g,pending);
+    if(pending)return;
+}
+#endif
 float4 sum=0;
 #if TI_SIGNALS
 uint2 step_y=uint2(0,settings.region.y);
@@ -19,12 +39,17 @@ if(first!=0u){
 }
 #endif
 if(first!=0u)sum=TI_LOAD(previous,p);
-bool branch=false;
+#if TI_WAVEFRONT
+if(sample_index<budget && (branch==0u || g.split)){
+    float weight=g.split?rcp(float(passes)):1.0f;
+#else
+uint branch=0;
 [loop]for(uint i=0;i<count && first+i<budget;){
-    bool valid;
+    bool valid,pending;
     TiSignals g;
-    float3 sample_rgb=ti_reference(p,(first+i)|(branch?0x80000000u:0u),valid,g);
-    float weight=branch || g.split?0.5f:1.0f;
+    float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending);
+    float weight=g.split?rcp(float(passes)):1.0f;
+#endif
 #if TI_SIGNALS
     if(valid && all(isfinite(sample_rgb))){
         float3 spec=max(0,sample_rgb-g.diffuse-g.emission);
@@ -35,16 +60,22 @@ bool branch=false;
         training+=weight*g.training;
 #endif
     }
-    if(first+i==0u && !branch){
+    if(first==0u && branch==0u
+#if !TI_WAVEFRONT
+        && i==0u
+#endif
+    ){
         feedback_out[p+2u*step_y]=float4(g.normal,g.roughness);
-        feedback_out[p+3u*step_y]=float4(g.albedo,0);
+        feedback_out[p+3u*step_y]=float4(g.albedo,g.motion.x);
         feedback_out[p+4u*step_y]=float4(g.f0,g.specular_distance);
-        feedback_out[p+5u*step_y]=float4(g.emission,0);
+        feedback_out[p+5u*step_y]=float4(g.emission,g.motion.y);
     }
 #endif
     if(valid && all(isfinite(sample_rgb)))sum+=weight*float4(sample_rgb,1);
-    branch=!branch && g.split;
-    if(!branch)i++;
+#if !TI_WAVEFRONT
+    branch=g.split && branch+1u<passes?branch+1u:0u;
+    if(branch==0u)i++;
+#endif
 }
 if(first+count==limit)sum/=float(budget);
 #if TI_SIGNALS

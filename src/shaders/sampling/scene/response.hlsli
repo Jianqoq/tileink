@@ -25,6 +25,15 @@ float3 ti_multiple(float3 e,float mu,float alpha,float3 favg){
     float loss=(1-e.x)*(1-ti_albedo(mu,alpha).x)/(1-e.z);
     return (0.31830988618f*mu*loss*e.z)*favg*favg/max(1e-6f,1-favg*(1-e.z));
 }
+#if !TI_SURFACE_ONLY
+// Reciprocal two-sided residual. Divide transmitted radiance by eta^2
+// when normalizing flux. Thin sheets and delta interfaces have no tail.
+float ti_glass_multiple(float v,float d,float alpha,float eta){
+    float4 a=ti_glass_loss(v,alpha,eta);
+    float2 b=ti_glass_loss(abs(d),alpha,eta).xy;
+    return a.x*(d<0?b.y:b.x)*abs(d)*0.31830988618f/max(1e-8f,a.z+a.w/(eta*eta));
+}
+#endif
 float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom,out float3 matte){
     matte=0;
     float3 v=ti_local(l,view),d=ti_local(l,dir);
@@ -86,9 +95,13 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
             }else if(l.thin==0u && l.eta!=1 && l.alpha.y>0){
                 TiLobes glass=l;
                 glass.back=0;
-                response+=base*(eta2*ti_bsdf_pdf(glass,view,dir,g)*ti_smith_exit(d,l.alpha));
+                response+=base*(eta2*ti_single_pdf(glass,view,dir,g)*ti_smith_exit(d,l.alpha));
             }
         }
     }
+#if !TI_SURFACE_ONLY
+    if(!atom && l.tail.x>0 && dot(g,dir)*d.z>0)
+        response+=l.glass*ti_glass_multiple(v.z,d.z,alpha,l.eta)*(d.z<0?base:1);
+#endif
     return response;
 }

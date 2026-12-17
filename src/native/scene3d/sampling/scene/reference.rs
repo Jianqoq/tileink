@@ -1,8 +1,6 @@
 //! Independent high-sample estimator. Reuse the sampling implementation,
 //! never a previous frame, a reservoir, a radiance cache or a denoiser.
-use super::super::{
-    Domain, Sampler, Sequence, Sequences, resident, restir::program::indexed_kernel,
-};
+use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline};
 
@@ -26,94 +24,37 @@ impl Default for ReferenceSettings {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent policy switches, mirrored by the kernel key."
+)]
 pub struct GpuReferenceTracer {
+    pub(super) chunks: Option<Vec<NativeSubmission>>,
+    pub(super) schedule: super::PathSchedule,
+    reset: Option<ShaderPipeline>,
     pub(super) sampling: super::PathSampling,
     device: SamplingDevice,
     size: [u32; 2],
     kernel: Option<(Layout, Features, ShaderPipeline)>,
     pub(super) split: bool,
-    pub(super) caustics: bool,
+    pub(super) optical: bool,
+    pub(super) guiding: bool,
+    field: Option<super::guiding::Field>,
+    pub(super) joint_mis: bool,
+    pub(super) caustics: u32,
     guides: Option<[NativeTexture; 2]>,
+    pub(super) secondary: Option<[NativeTexture; 2]>,
+    predecessor: Option<(std::rc::Weak<()>, u64)>,
     images: [NativeTexture; 2],
     published: Option<usize>,
 }
 // Reusing one low-dimensional Sobol construction at every path decision
 // correlates emitter choice, BSDF and roulette. Keep it for film coverage
 // and use separately addressed pseudo-random dimensions for transport.
-const ROUTES: Sequences =
+pub(super) const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
-// Keep the medium stack and the replay walk out of programs that cannot
-// use them. Palette edits and strategy changes participate in this key.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Signals {
-    Color,
-    Split,
-    Training,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Features {
-    signals: Signals,
-    volume: bool,
-    replay: bool,
-}
-fn kernel(size: [u32; 2], layout: Layout, features: Features) -> Result<ShaderPipeline> {
-    let Features {
-        signals,
-        volume,
-        replay,
-    } = features;
-    let split = signals != Signals::Color;
-    let cache = signals == Signals::Training;
-    let mut inputs = vec![
-        "emitters",
-        "light_tree",
-        "sky",
-        "raw_data",
-        "previous",
-        "primary_hits",
-        "reservoir_samples",
-    ];
-    if split {
-        inputs.extend(["prior_signals", "feedback_out"]);
-    }
-    if cache {
-        inputs.extend(["cached_hits", "irradiance"]);
-    }
-    layout.append_inputs(&mut inputs, true);
-    let header = resident::routed_prelude(
-        ROUTES,
-        &format!(
-            "#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
-            u32::from(layout.pages == 0),
-            u32::from(!volume),
-            u32::from(replay),
-            u32::from(cache),
-            u32::from(split),
-            super::QUERY,
-            super::material::PATH_SURFACE,
-            super::light_tree::ADDRESS,
-            super::paths::PATH_LIBRARY,
-            concat!(
-                include_str!("../../../../shaders/sampling/scene/allocation.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/response.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/replay_connection.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/reference.hlsli")
-            )
-        ),
-    );
-    indexed_kernel(
-        size,
-        &inputs,
-        &header,
-        "",
-        include_str!("../../../../shaders/sampling/scene/reference_dispatch.hlsli"),
-        layout,
-    )
-}
+use super::transport_kernel::{Features, Signals, kernel};
 
 impl GpuReferenceTracer {
     /// # Errors
@@ -122,12 +63,21 @@ impl GpuReferenceTracer {
         let (device, size) = primary.extent();
         Ok(Self {
             sampling: super::PathSampling::Independent,
+            chunks: None,
+            schedule: super::PathSchedule::default(),
+            reset: None,
             device: device.clone(),
             size,
             kernel: None,
             split: false,
-            caustics: false,
+            field: None,
+            guiding: false,
+            optical: false,
+            joint_mis: true,
+            caustics: 1,
             guides: None,
+            secondary: None,
+            predecessor: None,
             images: [
                 resident::texture(device, size)?,
                 resident::texture(device, size)?,
@@ -180,6 +130,9 @@ impl GpuReferenceTracer {
         lights: &GpuLights,
         input: super::transport::Inputs<'_>,
     ) -> Result<NativeSubmission> {
+        if let Some(chunks) = &mut self.chunks {
+            chunks.clear();
+        }
         let options = input.settings.rays;
         let sampling = if input.settings.mode == super::TransportMode::Reference {
             super::PathSampling::Independent
@@ -228,7 +181,24 @@ impl GpuReferenceTracer {
         } else if !self.split {
             self.guides = None;
         }
+        let wave = self.schedule == super::PathSchedule::Wavefront;
+        if !matches!(self.caustics, 1 | 2 | 4) {
+            return Err(invalid("caustic branches must be 1, 2 or 4"));
+        }
+        let limit = if wave {
+            limit
+                .checked_mul(self.caustics)
+                .ok_or_else(|| invalid("path count overflow"))?
+        } else {
+            limit
+        };
+        if wave && self.reset.is_none() {
+            self.reset = Some(super::paths::reset_queue()?);
+        }
         let features = Features {
+            wave,
+            guided: self.guiding,
+            optical: self.optical,
             signals: if cache {
                 Signals::Training
             } else if self.split {
@@ -253,7 +223,68 @@ impl GpuReferenceTracer {
             .2;
         let set = lights.resolve(scene)?;
         let [reverse, mask] = primary.camera_flags()?;
-        let mut raw = vec![[0u32; 4]; 12];
+        let mut raw = vec![[0u32; 4]; 22];
+        // Predictions are attached to their training camera. A one-frame
+        // motion vector cannot address a multi-frame cache.
+        if let Some(h) = input.history {
+            raw[17][2] = h.age;
+            for (i, row) in h.view.transpose().to_cols_array_2d().iter().enumerate() {
+                raw[18 + i] = row.map(f32::to_bits);
+            }
+        }
+        // A reservoir estimator has no single light-tree proposal density.
+        // Retain complementary conditional weights throughout replay.
+        raw[17][0] = u32::from(self.joint_mis && input.bank.is_none());
+        if self.guiding {
+            if self.field.is_none() {
+                self.field = Some(super::guiding::Field::new(primary)?);
+            }
+            raw[17][1] = u32::from(self.field.as_ref().is_some_and(|f| f.valid(primary, &set)));
+        } else {
+            self.field = None;
+        }
+        let mut pose = None;
+        if self.optical {
+            if self.secondary.is_none() {
+                let extent = [size[0], 2 * size[1]];
+                self.secondary = Some([
+                    resident::texture(device, extent)?,
+                    resident::texture(device, extent)?,
+                ]);
+            }
+            if let Some((camera, snapshot)) = primary.prior_view()
+                && self.predecessor.as_ref().is_some_and(|(s, i)| {
+                    s.ptr_eq(&std::rc::Rc::downgrade(&primary.stream))
+                        && i.wrapping_add(1) == primary.serial
+                })
+            {
+                pose = snapshot;
+                raw[12] = [1, u32::from(pose.is_some()), raw.len() as u32, 0];
+                for (i, row) in camera
+                    .view_projection
+                    .transpose()
+                    .to_cols_array_2d()
+                    .iter()
+                    .enumerate()
+                {
+                    raw[13 + i] = row.map(f32::to_bits);
+                }
+                if pose.is_some() {
+                    let mut offset = 3 * scene.keys.len() as u32;
+                    for m in &scene.inputs {
+                        raw.push([offset, 0, 0, 0]);
+                        if m.pose.is_some() {
+                            offset = offset
+                                .checked_add(m.vertices)
+                                .ok_or_else(|| invalid("secondary pose table overflow"))?;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.secondary = None;
+        }
+        self.predecessor = None;
         raw[0] = [
             u32::from(lights.extra.environment.is_some()),
             reverse,
@@ -263,9 +294,13 @@ impl GpuReferenceTracer {
         raw[1][0] = options.exterior_ior.to_bits();
         raw[2] = primary.ray_origin()?.map(f32::to_bits);
         raw[6] = primary.cone()?;
-        raw[7..].copy_from_slice(&primary.ray_frame()?);
+        raw[7..12].copy_from_slice(&primary.ray_frame()?);
         raw[1][1] = raw.len() as u32;
         raw.extend_from_slice(super::energy::table());
+        if palette.has_solids {
+            raw[12][3] = raw.len() as u32;
+            raw.extend_from_slice(super::energy::glass());
+        }
         raw[1][2] = raw.len() as u32;
         raw[1][3] = set.mesh_ranges.len() as u32;
         raw.extend_from_slice(&set.mesh_ranges);
@@ -301,8 +336,18 @@ impl GpuReferenceTracer {
         };
         cfg[0] = [size[0], size[1], set.active, frame];
         cfg[1] = [sampler.seed, sampler.bits, ROUTES.packed(), 0];
-        raw[5][2] = input.history.map_or(0, |h| h.frame);
-        raw[5][3] = u32::from(self.caustics);
+        let stride = 144
+            + 64 * u32::from(palette.has_solids)
+            + 48 * u32::from(layout.pages > 0)
+            + 112 * u32::from(self.split || self.guiding)
+            + 16 * u32::from(self.guiding);
+        // Row 5.xy belongs to the IES directory, even when it is empty.
+        raw[3][3] = stride;
+        raw[5][2] = input
+            .history
+            .filter(|h| h.age == 0 || !h.changed(primary))
+            .map_or(0, |h| h.frame);
+        raw[5][3] = self.caustics - 1;
         cfg[3] = [
             Domain::ScatterChoice as u32,
             Domain::ScatterDirection as u32,
@@ -371,23 +416,103 @@ impl GpuReferenceTracer {
                     };
                 }
             }
-            for _ in 0..16 {
-                let count = (limit - first).min(4);
+            let optics = if let Some([prior, next]) = &self.secondary {
+                Some([
+                    if let Some(t) = pose {
+                        b.import_texture(t)?
+                    } else {
+                        sky
+                    },
+                    if raw[12][0] != 0 {
+                        b.import_texture(prior)?
+                    } else {
+                        sky
+                    },
+                    if first == 0 {
+                        b.overwrite_texture(next)?
+                    } else {
+                        b.import_texture(next)?
+                    },
+                ])
+            } else {
+                None
+            };
+            let field = if let Some(f) = &self.field {
+                let prev = raw[17][1] != 0;
+                Some([
+                    if prev {
+                        b.import_texture(&f.samples[0])?
+                    } else {
+                        sky
+                    },
+                    if prev {
+                        b.import_texture(&f.hits)?
+                    } else {
+                        hits
+                    },
+                    if first == 0 {
+                        b.overwrite_texture(&f.samples[1])?
+                    } else {
+                        b.import_texture(&f.samples[1])?
+                    },
+                ])
+            } else {
+                None
+            };
+            let queue = if wave {
+                Some(super::wavefront::Queue::new(&mut b, size, stride)?)
+            } else {
+                None
+            };
+            for _ in 0..if wave {
+                (64 / (options.max_bounces + 2)).max(1)
+            } else {
+                16
+            } {
+                let count = (limit - first).min(if wave { 1 } else { 4 });
                 cfg[1][3] = first;
                 cfg[5] = [count, options.max_bounces, options.samples, sampling as u32];
-                let mut args = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
+                let mut args = vec![if wave {
+                    shared[3]
+                } else {
+                    b.buffer(bytemuck::bytes_of(&cfg).to_vec())?
+                }];
                 args.extend(shared);
                 args.push(prev);
                 args.extend([hits, bank]);
                 if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
+                if let Some(inputs) = optics {
+                    args.extend(inputs);
+                }
+                if let Some(inputs) = field {
+                    args.extend(inputs);
+                }
                 if let Some(inputs) = prediction {
                     args.extend(inputs);
                 }
-                args.extend_from_slice(&geometry);
-                args.push(images[slot]);
-                b.record(step, &args)?;
+                if let Some(queue) = &queue {
+                    let reset = self
+                        .reset
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing path reset"))?;
+                    let tail = args.len();
+                    for depth in 0..=options.max_bounces + 1 {
+                        cfg[5][0] = depth;
+                        args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
+                        args.truncate(tail);
+                        queue.bind(&mut b, reset, depth, shared[3], &mut args)?;
+                        args.extend_from_slice(&geometry);
+                        args.push(images[slot]);
+                        b.record(step, &args)?;
+                        queue.dispatch(&mut b, depth)?;
+                    }
+                } else {
+                    args.extend_from_slice(&geometry);
+                    args.push(images[slot]);
+                    b.record(step, &args)?;
+                }
                 prev = images[slot];
                 slot = 1 - slot;
                 first += count;
@@ -397,8 +522,19 @@ impl GpuReferenceTracer {
             }
             let last = b.submit()?;
             if first == limit {
+                if let Some(images) = &mut self.secondary {
+                    images.swap(0, 1);
+                    self.predecessor =
+                        Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
+                }
+                if let Some(f) = &mut self.field {
+                    f.publish(primary, &set);
+                }
                 self.published = Some(1 - slot);
                 return Ok(last);
+            }
+            if let Some(chunks) = &mut self.chunks {
+                chunks.push(last);
             }
         }
     }

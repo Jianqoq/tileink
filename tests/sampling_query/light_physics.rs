@@ -19,6 +19,11 @@ fn near(a: f64, b: f64) {
     );
 }
 fn transmission_pdf(d: DVec3, eta: f64, alpha: f64) -> f64 {
+    // Below this cosine the refractive half vector faces away from the
+    // incident ray. Only the broad proposal can generate this direction.
+    if d.z <= eta {
+        return 0.;
+    }
     let v = DVec3::NEG_Z;
     let h = (v * eta + d).normalize();
     let a = h.dot(v).abs();
@@ -133,7 +138,13 @@ fn light_physics_ggx_reciprocity_glass_jacobian_and_conditional_mis() -> Result<
                     near(reverse * (1. - z), 2. * pdf);
                     energy += reverse * (-z) / pdf;
                 }
-                1 if z > 0. => near(pdf, transmission_pdf(DVec3::new(x, y, z), 1. / 1.5, 0.49)),
+                1 if z > 0. => {
+                    // The diagnostic walk has no transport LUT. Its rough-solid
+                    // proposal mixes the Jacobian with cosine draws on both sides.
+                    let broad = 0.49 * 0.61;
+                    let single = transmission_pdf(DVec3::new(x, y, z), 1. / 1.5, 0.49);
+                    near(pdf, (1. - broad) * single + broad * z / (2. * PI));
+                }
                 2 | 3 => {
                     let h = (DVec3::new(x, y, z) - DVec3::Z).normalize();
                     let long = if j == 2 { h.y } else { h.x };

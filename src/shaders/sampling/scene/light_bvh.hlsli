@@ -30,10 +30,11 @@ float ti_node_score(uint node,float3 pos,float3 n){
 // Mix a small uniform component over live leaves to retain support
 // even when the geometric proxy predicts zero. Walk its path as well
 // to evaluate the full mixture PDF for either choice.
-uint ti_light_bvh(float3 pos,float3 n,float2 u,out float weight){
+uint ti_walk_bvh(float3 pos,float3 n,float2 u,uint known,out float weight){
     const float defense=0.05f;
     uint count=settings.region.z;
     uint ordinal=min(uint(u.y*float(count)),count-1u);
+    if(known!=~0u)ordinal=known;
     uint node=1u,first=0u,width=settings.layout_info.w;
     float mass=1.0f,xi=u.y;
     while(width>1u){
@@ -46,12 +47,24 @@ uint ti_light_bvh(float3 pos,float3 n,float2 u,out float weight){
         // of a nearly empty right subtree at large light counts.
         float2 support=float2(width,min(count-first-width,width));
         float2 split=(a+b)>0.0f?float2(a,b)/(a+b):support/(support.x+support.y);
-        bool take_left=u.x<defense?ordinal<first+width:xi<split.x;
+        bool take_left=(known!=~0u||u.x<defense)?ordinal<first+width:xi<split.x;
         float branch=take_left?split.x:split.y;
         mass*=branch;
         if(!take_left){ node++; first+=width; xi-=split.x; }
-        if(u.x>=defense)xi=min(xi/branch,0.99999994f);
+        if(known==~0u && u.x>=defense)xi=min(xi/branch,0.99999994f);
     }
     weight=rcp((1.0f-defense)*mass+defense/float(count));
     return uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
 }
+uint ti_light_bvh(float3 pos,float3 n,float2 u,out float weight){
+    return ti_walk_bvh(pos,n,u,~0u,weight);
+}
+#if TI_INTEGRATE
+float ti_source_mass(uint key,float3 pos,float3 n){
+    if(TI_RAW(17).x==0u||settings.region.z<=1u)return 1;
+    uint leaf=uint(TI_LOAD(light_tree,ti_node_at(settings.layout_info.w+key,2)).y);
+    float inverse;
+    ti_walk_bvh(pos,n,0,leaf,inverse);
+    return rcp(inverse);
+}
+#endif

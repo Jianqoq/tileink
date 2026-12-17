@@ -197,6 +197,10 @@ fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Re
             }
         }
     }
+    tracer.path_guiding = true;
+    settings.reuse = TransportReuse::Direct;
+    assert!(tracer.render(view, &hits, &lights, settings).is_err());
+    tracer.path_guiding = false;
     settings.reuse = TransportReuse::Indirect;
     assert!(tracer.render(view, &hits, &lights, settings).is_err());
     settings.reuse = TransportReuse::Off;
@@ -277,6 +281,93 @@ fn dry_panels_do_not_exhaust_camera_medium_queries() -> Result<()> {
 }
 
 #[test]
+fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mut v = vertices().to_vec();
+    v.extend(vertices().map(|mut p| {
+        p.position[2] = 0.2;
+        p
+    }));
+    let mesh = Mesh::new(&ctx, &v, &[0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4])?;
+    let chain = LodChain::new(&mesh);
+    let materials = [pbr::Material {
+        metallic: 0.,
+        roughness: 0.18,
+        transmission: 1.,
+        thickness: 1.,
+        ..Default::default()
+    }];
+    let instances = [pbr::Instance {
+        motion_id: 1,
+        material: 0,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::Z * 0.25),
+    }];
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [13, 9])?;
+    hits.set_materials(&atlas, &materials)?;
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let lamps = sky(&d, &[])?;
+    let mut t = GpuTransport::new(&hits)?;
+    for (depth, samples, split) in [(0, 1, false), (6, 7, true), (4, 2, false)] {
+        let cfg = TransportSettings {
+            rays: ReferenceSettings {
+                samples,
+                max_bounces: depth,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        t.split_signals = split;
+        t.sampling = PathSampling::Adaptive;
+        t.caustic_splitting = depth == 4;
+        t.caustic_branches = 4;
+        t.path_guiding = depth == 4;
+        let mut render = |schedule| -> Result<Vec<[f32; 4]>> {
+            t.schedule = schedule;
+            t.capture_chunks(true);
+            t.render(view, &hits, &lamps, cfg)?.wait()?;
+            let chunks = t.drain_chunks().collect::<Vec<_>>();
+            assert_eq!(
+                chunks.len(),
+                usize::from(depth != 0 && schedule == PathSchedule::Wavefront)
+            );
+            for chunk in chunks {
+                chunk.wait()?;
+            }
+            let mut values = d.read_f32(t.output().unwrap())?;
+            assert!(values.iter().all(|p| p[3] == 1.));
+            if split {
+                values.extend(d.read_f32(t.signals(&hits).unwrap().split.unwrap())?);
+            }
+            Ok(values)
+        };
+        let a = render(PathSchedule::Megakernel)?;
+        let b = render(PathSchedule::Wavefront)?;
+        for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert!(
+                (x - y).abs() < 0.0002 * (1. + x.abs()),
+                "{depth} {x} vs {y}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -326,6 +417,34 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
         "guide {:?}",
         planes[4 * 9 + 4]
     );
+    // A pan behind thin glass follows the background, not the pane.
+    hits.run(
+        view,
+        PrimaryCamera {
+            view_projection: Mat4::from_translation(Vec3::X * 0.2),
+            ..Default::default()
+        },
+    )?
+    .wait()?;
+    transport
+        .render(view, &hits, &lights, TransportSettings::default())?
+        .wait()?;
+    let motion = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
+    assert!((motion[4][2] + 0.3).abs() < 0.002, "{:?}", motion[4]);
+    assert!(motion[4][3].abs() < 0.002);
+    hits.run(
+        view,
+        PrimaryCamera {
+            generation: 2,
+            ..Default::default()
+        },
+    )?
+    .wait()?;
+    transport
+        .render(view, &hits, &lights, TransportSettings::default())?
+        .wait()?;
+    let motion = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
+    assert!(motion[4][2] > 1e5);
     Ok(())
 }
 
@@ -525,6 +644,33 @@ fn sky(d: &SamplingDevice, lights: &[Light]) -> Result<GpuLights> {
 }
 
 #[test]
+fn bvh_mis_preserves_diffuse_sky_with_occluded_lights() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // A non-power-of-two tree containing bright lights behind the surface
+    // must still recover the white environment, including the BSDF branch.
+    let lamps = sky(
+        &d,
+        &[Light::new(
+            LightKind::Point {
+                position: [0., 0., 1.],
+            },
+            [10.; 3],
+        ); 6],
+    )?;
+    let mat = pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        ..Default::default()
+    };
+    let pixels = measure(&ctx, &d, mat, &lamps, false, 64)?;
+    let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
+    assert!((mean - 1.).abs() < 0.03, "joint MIS {mean}");
+    Ok(())
+}
+
+#[test]
 fn an_ideal_mirror_sees_the_sky_independently_of_light_selection() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -552,6 +698,25 @@ fn an_ideal_mirror_sees_the_sky_independently_of_light_selection() -> Result<()>
     for p in pixels {
         assert!((p[0] - 1.).abs() < 0.0001, "{p:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn polished_solid_is_passive_under_uniform_illumination() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let glass = pbr::Material {
+        roughness: 0.015,
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ior: 1.5,
+        ..Default::default()
+    };
+    let pixels = measure(&ctx, &d, glass, &sky(&d, &[])?, true, 64)?;
+    let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
+    assert!(mean > 0.75 && mean < 1.05, "glass energy {mean}");
     Ok(())
 }
 

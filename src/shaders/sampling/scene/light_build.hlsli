@@ -62,6 +62,16 @@ for(uint span=2u;span<=padded;span<<=1u){
         TI_BARRIER;
     }
 }
+// Store the inverse Morton permutation alongside the forward map.
+// A BSDF hit knows its emitter key, not its sorted leaf. Reuse reduction
+// scratch so querying its probability doesn't require a linear tree scan.
+for(uint i=lane;i<base;i+=64u)highs[i].x=0;
+TI_BARRIER;
+for(uint i=lane;i<base;i+=64u){
+    uint code=asuint(lows[i].x);
+    if(code!=0xffffffffu)highs[code&1023u].x=float(start+i);
+}
+TI_BARRIER;
 // The two W channels store finite and infinite power separately. Infinite
 // lights must not stretch the spatial bounds of a group of local lights.
 for(uint i=lane;i<base;i+=64u){
@@ -87,9 +97,10 @@ for(uint i=lane;i<base;i+=64u){
         }
     }
     lows[i]=lower;
+    float ordinal=highs[i].x;
     highs[i]=upper;
     TI_STORE(ti_node_at(first+start+i,0),lower);
     TI_STORE(ti_node_at(first+start+i,1),upper);
-    TI_STORE(ti_node_at(first+start+i,2),float4(code==0xffffffffu?0.0f:float(key+1u),0,0,0));
+    TI_STORE(ti_node_at(first+start+i,2),float4(code==0xffffffffu?0.0f:float(key+1u),ordinal,0,0));
 }
 TI_BARRIER;

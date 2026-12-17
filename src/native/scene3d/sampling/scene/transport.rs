@@ -113,6 +113,9 @@ pub struct TransportSignals<'a> {
     /// specular radiance (alpha = energy-weighted hit distance), world
     /// normal/roughness, diffuse albedo, F0 and unfiltered emission.
     pub split: Option<&'a NativeTexture>,
+    /// Reflection xy and refraction zw in pixels, then surface and target
+    /// identities. Magnitudes >= 1e5 reject history at a cut or disocclusion.
+    pub secondary: Option<&'a NativeTexture>,
     /// Linear combined radiance and valid sample fraction.
     pub radiance: &'a NativeTexture,
     /// Planes contain normal/depth, face/barycentrics, motion and world position.
@@ -132,16 +135,40 @@ pub enum PathSampling {
     /// Redistribute a fixed total number of draws across adjacent pixels.
     Adaptive,
 }
+/// Both schedules use identical camera samples and scattering equations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathSchedule {
+    #[default]
+    Megakernel,
+    /// Compact surviving paths and launch the next bounce indirectly.
+    Wavefront,
+}
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The sampling, output and guide switches are orthogonal."
+)]
 pub struct GpuTransport {
+    pub schedule: PathSchedule,
     cache: super::RadianceCache,
     cache_history: Option<super::radiance::History>,
     transport_job: Option<NativeSubmission>,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
+    /// Two or four independent suffixes share one pixel sample and its prefix.
+    pub caustic_branches: u32,
     /// Align all paths to the visibility sample. Use projection jitter
     /// for temporal AA. Off by default to avoid auxiliary allocations.
     pub split_signals: bool,
+    /// Track virtual images through smooth dielectric and metal interfaces.
+    pub secondary_motion: bool,
+    /// Reproject previously sampled diffuse paths into a directional proposal.
+    /// Reservoir replay requires the original proposal and cannot use this history.
+    pub path_guiding: bool,
+    /// Frames between cache training submissions after warmup (1..=8).
+    pub cache_interval: u32,
+    /// Include the discrete selection mass in both power-heuristic weights.
+    pub joint_mis: bool,
     pub sampling: PathSampling,
     core: GpuReferenceTracer,
     sampler: Option<GpuLightSampler>,
@@ -149,15 +176,31 @@ pub struct GpuTransport {
     guides: Option<(std::rc::Weak<()>, u64)>,
 }
 impl GpuTransport {
+    /// Opt in to timing multi-submit renders. Waiting on the last submission
+    /// covers earlier work, but its timestamp range does not include it.
+    pub fn capture_chunks(&mut self, enabled: bool) {
+        self.core.chunks = enabled.then(Vec::new);
+    }
+    /// Earlier integration batches in order, excluding the final submission.
+    pub fn drain_chunks(&mut self) -> impl Iterator<Item = NativeSubmission> + '_ {
+        self.core.chunks.iter_mut().flat_map(|jobs| jobs.drain(..))
+    }
+
     /// # Errors
     /// Returns allocation errors from the floating-point accumulation images.
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         Ok(Self {
+            schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
             cache_history: None,
             transport_job: None,
             caustic_splitting: false,
+            caustic_branches: 2,
             split_signals: false,
+            secondary_motion: true,
+            path_guiding: false,
+            cache_interval: 1,
+            joint_mis: true,
             sampling: PathSampling::default(),
             core: GpuReferenceTracer::new(primary)?,
             sampler: None,
@@ -174,18 +217,28 @@ impl GpuTransport {
         lights: &GpuLights,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
+        self.core.schedule = self.schedule;
+        self.core.joint_mis = self.joint_mis;
         self.sampling_job = None;
         self.transport_job = None;
         self.guides = None;
         let cached =
             self.cache != super::RadianceCache::Native && settings.mode != TransportMode::Reference;
+        if cached && !(1..=8).contains(&self.cache_interval) {
+            return Err(invalid("cache interval must be 1..=8"));
+        }
         if cached && settings.reuse != TransportReuse::Off {
             return Err(invalid(
                 "a cached prefix cannot also be owned by a reservoir",
             ));
         }
+        if self.path_guiding && settings.reuse != TransportReuse::Off {
+            return Err(invalid("path guiding cannot be replayed by reservoirs"));
+        }
         self.core.split =
             (self.split_signals || cached) && settings.mode != TransportMode::Reference;
+        self.core.guiding = self.path_guiding && settings.mode != TransportMode::Reference;
+        self.core.optical = self.core.split && self.split_signals && self.secondary_motion;
         if cached {
             let set = lights.resolve(scene)?;
             if !self
@@ -199,7 +252,12 @@ impl GpuTransport {
         } else {
             self.cache_history = None;
         }
-        self.core.caustics = self.caustic_splitting && settings.mode != TransportMode::Reference;
+        self.core.caustics = if self.caustic_splitting && settings.mode != TransportMode::Reference
+        {
+            self.caustic_branches
+        } else {
+            1
+        };
         let reuse = settings.reuse.plan(settings.rays.max_bounces)?;
         let bank = if let Some((params, lo, hi)) = reuse {
             if settings.mode == TransportMode::Reference
@@ -260,13 +318,17 @@ impl GpuTransport {
             },
         )?;
         if let Some(h) = self.cache_history.as_mut() {
-            self.transport_job = Some(job);
-            job = h.update(
-                primary,
-                self.core
-                    .guides()
-                    .ok_or_else(|| invalid("missing cache training plane"))?,
-            )?;
+            if h.due(primary, self.cache_interval) {
+                self.transport_job = Some(job);
+                job = h.update(
+                    primary,
+                    self.core
+                        .guides()
+                        .ok_or_else(|| invalid("missing cache training plane"))?,
+                )?;
+            } else {
+                h.reuse(primary);
+            }
         }
         if settings.mode == TransportMode::Hybrid
             || self.core.split
@@ -301,8 +363,16 @@ impl GpuTransport {
         self.sampler = None;
         self.cache_history = None;
         self.transport_job = None;
+        self.core.schedule = self.schedule;
+        self.core.joint_mis = self.joint_mis;
         self.core.split = false;
-        self.core.caustics = self.caustic_splitting;
+        self.core.guiding = false;
+        self.core.optical = false;
+        self.core.caustics = if self.caustic_splitting {
+            self.caustic_branches
+        } else {
+            1
+        };
         self.sampling_job = None;
         self.guides = None;
         self.core.sampling = self.sampling;
@@ -347,6 +417,7 @@ impl GpuTransport {
         }
         Some(TransportSignals {
             split: self.core.guides(),
+            secondary: self.core.secondary.as_ref().map(|x| &x[0]),
             radiance: self.output()?,
             visibility: primary.hits(),
             materials: primary.current_materials()?,

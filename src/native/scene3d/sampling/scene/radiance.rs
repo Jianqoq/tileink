@@ -20,12 +20,40 @@ pub(super) struct History {
     pub prediction: NativeTexture,
     pub hits: NativeTexture,
     pub frame: u32,
+    pub age: u32,
+    pub view: glam::Mat4,
+    geometry: Weak<()>,
     serial: u64,
     stream: Weak<()>,
     lights: Weak<LightSet>,
     session: Rc<Session>,
 }
+// The SDK first needs nine actual updates to establish an estimate.
+// Changes to geometry always override the requested interval.
+const fn update_due(updates: u32, age: u32, interval: u32, changed: bool) -> bool {
+    changed || updates < 9 || age + 1 >= interval
+}
+#[test]
+fn cadence_counts_only_actual_training_and_rejects_changed_geometry() {
+    assert!(update_due(8, 0, 8, false));
+    assert!(!update_due(9, 0, 4, false));
+    assert!(update_due(9, 1, 4, true));
+    assert!(update_due(9, 3, 4, false));
+    assert!(update_due(10, 0, 1, false));
+}
 impl History {
+    pub fn changed(&self, primary: &GpuVisibility) -> bool {
+        primary
+            .snapshot()
+            .is_none_or(|(_, id)| !id.ptr_eq(&self.geometry))
+    }
+    pub fn due(&self, primary: &GpuVisibility, interval: u32) -> bool {
+        update_due(self.frame, self.age, interval, self.changed(primary))
+    }
+    pub const fn reuse(&mut self, primary: &GpuVisibility) {
+        self.serial = primary.serial;
+        self.age += 1;
+    }
     pub fn valid(&self, primary: &GpuVisibility, lights: &Rc<LightSet>) -> bool {
         self.stream.ptr_eq(&Rc::downgrade(&primary.stream))
             && self.serial.wrapping_add(1) == primary.serial
@@ -49,6 +77,9 @@ impl History {
             prediction: super::super::resident::texture(device, size)?,
             hits: primary.hits().clone(),
             frame: 0,
+            age: 0,
+            view: glam::Mat4::IDENTITY,
+            geometry: Weak::new(),
             serial: primary.serial,
             stream: Rc::downgrade(&primary.stream),
             lights: Rc::downgrade(lights),
@@ -84,6 +115,10 @@ impl History {
         self.session.end().map_err(NativeError::Recording)?;
         self.hits = primary.hits().clone();
         self.serial = primary.serial;
+        (self.view, self.geometry) = primary
+            .snapshot()
+            .ok_or_else(|| invalid("missing training camera"))?;
+        self.age = 0;
         self.frame = self.frame.saturating_add(1);
         Ok(job)
     }

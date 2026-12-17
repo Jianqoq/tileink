@@ -1,8 +1,6 @@
 // Two buckets share one allocation, growing in opposite directions.
 // Each nonempty bucket starts at a group boundary, even for a partial tile.
-void ti_append(uint index,TiHit hit){
-    uint row=objects.Load(88+80*hit.obj);
-    bool boundary=row<TI_ROWS(0).y && read_image(0,int2(8,row)).z>0;
+void ti_enqueue(uint index,bool boundary){
     uint before;
     next_queue.InterlockedAdd(boundary?4u:0u,1u,before);
     uint offset=boundary?settings.region.x*settings.region.y-1u-before:before;
@@ -26,6 +24,11 @@ bool ti_pop(inout uint2 p,uint lane){
     uint index=worklist.Load(16+job*4);
     p=uint2(index%settings.region.x,index/settings.region.x);
     return true;
+}
+#if !TI_WAVEFRONT
+void ti_append(uint index,TiHit hit){
+    uint row=objects.Load(88+80*hit.obj);
+    ti_enqueue(index,row<TI_ROWS(0).y && read_image(0,int2(8,row)).z>0);
 }
 struct TiPath {
     TiFootprint footprint;
@@ -92,3 +95,4 @@ TiPath ti_load_path(uint id,uint2 pixel,uint bounce){
     }
     return x;
 }
+#endif

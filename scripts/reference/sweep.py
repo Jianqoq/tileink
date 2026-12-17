@@ -7,6 +7,13 @@ from pathlib import Path
 from compare import frames, metric
 
 
+def convergence(initial_error, error, initial_cost, cost):
+    """Power-law slope from the 1 SPP point. Non-increasing costs have no slope."""
+    if not (initial_error and error and initial_cost and cost and cost > initial_cost):
+        return None
+    return math.log(initial_error / error) / math.log(cost / initial_cost)
+
+
 def sweep(folder, results):
     meta = json.loads((folder / 'scene.json').read_text())
     ref = frames(folder, meta, 'cycles')
@@ -26,16 +33,18 @@ def sweep(folder, results):
             data = frames(results, meta, f'{api}-{spp}')
             static = metric(ref[:1], data[:1])
             all_frames = metric(ref, data)
+            elapsed = float(row['median']) if row.get('median') else None
             if baseline is None:
                 baseline = all_frames['rmse']
+                initial_ms = elapsed
             yield dict(stage=results.parent.name, scene=results.name, api=api, **row,
                        delta_mib=(int(row['peak_bytes'])-int(row['initial_bytes']))/2**20,
                        static_mae=static['mae'], static_rmse=static['rmse'],
                        motion=all_frames['motion_residual'], bias=all_frames['bias'],
                        energy=all_frames['energy_ratio'], rmse=all_frames['rmse'],
                        p99_error=all_frames['p99'],
-                       convergence=math.log(baseline/all_frames['rmse'], spp)
-                       if spp > 1 and baseline and all_frames['rmse'] else None)
+                       convergence=convergence(baseline, all_frames['rmse'], 1, spp),
+                       time_convergence=convergence(baseline, all_frames['rmse'], initial_ms, elapsed))
 
 
 def main():

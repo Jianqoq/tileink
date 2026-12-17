@@ -45,7 +45,22 @@ float ti_film(float cosine,float ratio,float film,float nm){
     float3 rp=(a.y*a.y+b.y*b.y+y)/max(1e-7f,1+a.y*a.y*b.y*b.y+y);
     return saturate(dot((rs+rp)*0.5f,float3(0.2126f,0.7152f,0.0722f)));
 }
+#if TI_INTEGRATE && !TI_SURFACE_ONLY
+float4 ti_glass_plane(uint k,float2 f){
+    return lerp(lerp(asfloat(TI_RAW(k)),asfloat(TI_RAW(k+1u)),f.x),
+                lerp(asfloat(TI_RAW(k+13u)),asfloat(TI_RAW(k+14u)),f.x),f.y);
+}
+float4 ti_glass_loss(float mu,float alpha,float eta){
+    float3 p=saturate(float3(mu,sqrt(alpha),0.5f*abs(log2(eta))))*12;
+    uint3 i=min(uint3(p),11u);
+    uint k=TI_RAW(12).w+i.x+13u*i.y+169u*i.z;
+    float3 f=p-float3(i);
+    float4 v=lerp(ti_glass_plane(k,f.xy),ti_glass_plane(k+169u,f.xy),f.z);
+    return eta>1?v.yxwz:v;
+}
+#endif
 struct TiLobes {
+    float2 tail;
     float diffuse,back,base,coat,glass,sheen;
     float2 alpha;
     float coat_alpha,eta,exponent;
@@ -99,10 +114,24 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     float scattering=max(0.0f,body-l.glass-l.base);
     l.back=scattering*saturate(m[10].w);
     l.diffuse=scattering-l.back;
+    // Importance sample the broad component by the integrated missing
+    // flux on each side. Replay needs the same proposal as the light walk,
+    // which deliberately carries no transport LUT.
+    l.tail=0;
+    if(l.glass>0 && l.thin==0u && l.eta!=1 && alpha>0){
+        float a=sqrt(l.alpha.x*l.alpha.y);
+#if TI_INTEGRATE && !TI_SURFACE_ONLY && !TI_REPLAY
+        float4 loss=ti_glass_loss(saturate(dot(view,l.n)),a,l.eta);
+        float p=loss.z*l.eta*l.eta/max(1e-12f,loss.z*l.eta*l.eta+loss.w);
+        l.tail=float2(l.glass*min(0.9f,loss.x),clamp(p,0.05f,0.95f));
+#else
+        l.tail=float2(l.glass*min(0.5f,a*(l.eta>1?1.12f:0.61f)),0.5f);
+#endif
+    }
     return l;
 }
 // Density with respect to solid angle. Atoms are evaluated separately.
-float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
+float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
     float3 v=ti_local(l,view),d=ti_local(l,dir);
     if(v.z<=0 || dot(dir,g)==0)return 0;
     float result=0;
@@ -136,5 +165,12 @@ float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
         }
     }
     return result;
+}
+// Broad support is needed on *both* sides of a rough solid, including
+// directions below the critical angle where the single event has zero PDF.
+float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
+    float p=l.tail.x,z=dot(l.n,dir);
+    float both=dot(dir,g)*z>0 && dot(l.n,view)>0 ? abs(z)*0.31830988618f*(z>0?l.tail.y:1-l.tail.y):0;
+    return lerp(ti_single_pdf(l,view,dir,g),both,p);
 }
 #endif

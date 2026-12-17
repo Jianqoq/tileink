@@ -62,11 +62,17 @@ options! {
 #[serde(default)]
 pub struct Options {
     pub mode: Mode,
+    pub wavefront: bool,
+    pub path_guiding: bool,
+    pub secondary_motion: Option<bool>,
+    pub joint_mis: bool,
+    pub caustic_branches: u32,
     pub samples: u32,
     pub bounces: u32,
     pub sampling: Pattern,
     pub reuse: Reuse,
     pub cache: Cache,
+    pub cache_interval: u32,
     pub extent: f32,
     pub denoise: Denoise,
     pub model: Model,
@@ -80,11 +86,17 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
+            path_guiding: false,
+            secondary_motion: None,
+            joint_mis: true,
+            caustic_branches: 2,
+            wavefront: false,
             samples: 1,
             bounces: 4,
             sampling: Pattern::Stratified,
             reuse: Reuse::Off,
             cache: Cache::Native,
+            cache_interval: 1,
             extent: 10.,
             denoise: Denoise::Off,
             model: Model::Default,
@@ -98,6 +110,8 @@ impl Default for Options {
 impl Options {
     pub fn valid(&self) -> bool {
         (1..=65536).contains(&self.samples)
+            && matches!(self.caustic_branches, 2 | 4)
+            && (1..=8).contains(&self.cache_interval)
             && self.bounces <= 32
             && self.key.is_finite()
             && self.key >= 0.
@@ -105,7 +119,7 @@ impl Options {
             && self.extent.is_finite()
             && self.extent > 0.
             && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
-            && (self.cache == Cache::Native || self.reuse == Reuse::Off)
+            && ((self.cache == Cache::Native && !self.path_guiding) || self.reuse == Reuse::Off)
             && match self.reuse {
                 Reuse::Indirect => self.bounces > 0,
                 Reuse::Path => (1..=7).contains(&self.bounces),
@@ -120,9 +134,18 @@ impl Options {
                 Mode::Path => TransportMode::Path,
                 Mode::Hybrid => TransportMode::Hybrid,
             },
+            schedule: if self.wavefront {
+                PathSchedule::Wavefront
+            } else {
+                PathSchedule::Megakernel
+            },
             samples: self.samples,
             bounces: self.bounces,
             caustics: self.caustics,
+            path_guiding: self.path_guiding,
+            secondary_motion: self.secondary_motion,
+            joint_mis: self.joint_mis,
+            caustic_branches: self.caustic_branches,
             environment: self.environment,
             exposure: self.exposure,
             sampling: match self.sampling {
@@ -137,6 +160,7 @@ impl Options {
                 Reuse::Path => TransportReuse::Path,
                 Reuse::Enhanced => TransportReuse::Enhanced,
             },
+            cache_interval: self.cache_interval,
             cache: match self.cache {
                 Cache::Native => RadianceCache::Native,
                 Cache::Nrc => RadianceCache::Nrc {
@@ -182,6 +206,9 @@ mod tests {
         assert!(!v.valid());
         v.bounces = 1;
         assert!(v.valid());
+        v.path_guiding = true;
+        assert!(!v.valid());
+        v.path_guiding = false;
         v.cache = Cache::Sharc;
         assert!(!v.valid());
         v.reuse = Reuse::Off;

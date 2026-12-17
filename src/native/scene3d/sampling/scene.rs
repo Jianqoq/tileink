@@ -92,17 +92,21 @@ mod paths;
 mod radiance;
 mod reference;
 mod transport;
+mod transport_kernel;
 pub use radiance::RadianceCache;
 mod filter;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
 pub use transport::{
-    GpuTransport, PathSampling, TransportMode, TransportReuse, TransportSettings, TransportSignals,
+    GpuTransport, PathSampling, PathSchedule, TransportMode, TransportReuse, TransportSettings,
+    TransportSignals,
 };
 mod energy;
+mod guiding;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};
 mod queries;
 mod view;
 mod wave;
+mod wavefront;
 pub use cache::{QueryCache, QueryFlags};
 pub use paths::{GpuPathSampler, PathBudget, PathStop, Roulette};
 pub use queries::GpuQueries;

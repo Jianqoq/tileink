@@ -13,9 +13,31 @@ REUSE = ['di', 'gi', 'pt', 'enhanced']
 FILTERS = ['reblur', 'relax', 'rr']
 STAGES = ['independent', 'stratified', 'adaptive2', 'raw', 'split', 'control',
           'caustics', *REUSE, 'sharc', 'nrc', *FILTERS]
+INDUSTRIAL = ('interior', 'glass', 'automotive', 'machine')
+EXPERIMENTS = {
+    'wave': dict(TRACE_SCHEDULE='wave'),
+    'guided': dict(TRACE_GUIDING='on'),
+    'conditional': dict(TRACE_LIGHTING='conditional'),
+    'fanout': dict(TRACE_FX='caustics4'),
+    **{'interval-'+cache: dict(TRACE_FX=cache+'4') for cache in ('nrc', 'sharc')},
+    **{prefix+'-'+fx: dict(TRACE_FX=fx, TRACE_OPTICS=optics)
+       for prefix, optics in [('primary', 'off'), ('optical', 'on')] for fx in FILTERS},
+}
+
+
+def export_settings(scene):
+    if scene == 'frosted':
+        return 'glass', ['--glass-roughness', '0.58']
+    if scene.startswith('detail-') and scene[7:] in INDUSTRIAL:
+        return scene[7:], ['--detail']
+    if scene not in SCENES:
+        raise ValueError(f'unknown scene {scene}')
+    return scene, []
 
 
 def options(stage):
+    if stage in EXPERIMENTS:
+        return options('stratified') | EXPERIMENTS[stage]
     if stage not in STAGES:
         raise ValueError(f'unknown stage {stage}')
     return dict(TRACE_SAMPLING={'adaptive2': 'adaptive', 'independent': 'independent'}
@@ -26,7 +48,7 @@ def options(stage):
 
 def run(*cmd, **env):
     clean = {k: v for k, v in os.environ.items()
-             if k not in ('TRACE_SPP', 'TRACE_TIMINGS_ONLY')}
+             if not k.startswith('TRACE_')}
     subprocess.run(cmd, cwd=ROOT, check=True, env=clean | env)
 
 
@@ -34,8 +56,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output', type=Path)
     p.add_argument('--blender', default='blender')
-    p.add_argument('--scenes', nargs='+', choices=SCENES, default=SCENES)
-    p.add_argument('--stages', nargs='+', choices=STAGES, default=['independent', 'stratified'])
+    p.add_argument('--scenes', nargs='+', choices=[*SCENES, 'frosted', *('detail-'+s for s in INDUSTRIAL)],
+                   default=SCENES)
+    p.add_argument('--stages', nargs='+', choices=[*STAGES, *EXPERIMENTS], default=['independent', 'stratified'])
     p.add_argument('--stress', action='store_true', help='include occluder and keyed light')
     args = p.parse_args()
     root = args.output.resolve()
@@ -49,10 +72,11 @@ def main():
         binaries[backend] = root / f'{backend}.exe'
         shutil.copy2(src / 'release/examples/reference_trace.exe', binaries[backend])
     for scene in args.scenes:
+        model, extra = export_settings(scene)
         name = ('dyn-' if args.stress else '') + scene
         folder = root / ('lt9-' + name)
         folder.mkdir()
-        run(*blender, HERE/'blender_scene.py', '--', folder, '--scene', scene, '--samples',
+        run(*blender, HERE/'blender_scene.py', '--', folder, '--scene', model, *extra, '--samples',
             '1024', '--frames', '8', '--width', '360', *(['--stress'] if args.stress else []))
         run(*blender, HERE/'images.py', '--', folder)
         for stage in args.stages:

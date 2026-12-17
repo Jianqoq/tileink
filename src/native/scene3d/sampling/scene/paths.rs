@@ -100,11 +100,27 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
         layout,
     )
 }
-fn scratch(batch: &mut NativeShaderBatch, len: usize) -> Result<Res> {
+pub(super) fn scratch(batch: &mut NativeShaderBatch, len: usize) -> Result<Res> {
     Ok(Res(batch
         .batch
         .scratch(len)
         .map_err(NativeError::Recording)?))
+}
+pub(super) fn reset_queue() -> Result<ShaderPipeline> {
+    gpu::program(
+        ShaderSources {
+            hlsl: Some(include_str!("../../../../shaders/sampling/scene/path_reset.hlsl").into()),
+            metal: None,
+        },
+        "reset_paths",
+        [1, 1],
+        &[R::Buffer, R::Buffer],
+        vec![
+            (0, "next_queue", B::ReadWriteBuffer),
+            (1, "launch", B::ReadWriteBuffer),
+        ],
+    )
+    .map_err(|e| invalid(&e.to_string()))
 }
 impl GpuPathSampler {
     /// # Errors
@@ -115,22 +131,7 @@ impl GpuPathSampler {
         if w > max / 3 || h > max / 4 || u64::from(w) * u64::from(h) > u64::from(u32::MAX) / 192 {
             return Err(invalid("path grid exceeds device limits"));
         }
-        let reset = gpu::program(
-            ShaderSources {
-                hlsl: Some(
-                    include_str!("../../../../shaders/sampling/scene/path_reset.hlsl").into(),
-                ),
-                metal: None,
-            },
-            "reset_paths",
-            [1, 1],
-            &[R::Buffer, R::Buffer],
-            vec![
-                (0, "next_queue", B::ReadWriteBuffer),
-                (1, "launch", B::ReadWriteBuffer),
-            ],
-        )
-        .map_err(|e| invalid(&e.to_string()))?;
+        let reset = reset_queue()?;
         Ok(Self {
             device: device.clone(),
             size: [w, h],
