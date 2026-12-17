@@ -1,0 +1,282 @@
+//! One ray reconstruction stream per viewport. The raw combined and split
+//! buffers remain intact for reference comparisons, SDK failures or resets.
+use super::{GpuTransport, GpuVisibility, Result, invalid};
+use crate::native::runtime::reconstruction::{
+    self as sdk,
+    ray_sdk::{Camera, Frame},
+};
+use crate::{
+    NativeError, NativeShaderBatch, NativeSubmission, NativeTexture, ShaderBinding,
+    ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass, ShaderPipeline,
+    ShaderResource, ShaderResourceKind as R, ShaderSources, ShaderTextureFormat as F,
+};
+use glam::Mat4;
+use std::rc::{Rc, Weak};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum RayModel {
+    #[default]
+    Default = 0,
+    D = 4,
+    E = 5,
+    F = 6,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RayFilter {
+    Reblur,
+    Relax,
+    RayReconstruction(RayModel),
+}
+/// Unjittered camera matrices. Jitter is in pixel units, positive down/right,
+/// expressed as a sample offset (opposite to projected image displacement).
+#[derive(Clone, Copy)]
+pub struct FilterCamera {
+    pub view: Mat4,
+    pub projection: Mat4,
+    pub jitter: [f32; 2],
+    pub generation: u64,
+}
+struct History {
+    stream: Weak<()>,
+    serial: u64,
+    generation: u64,
+    frame: Frame,
+}
+pub struct GpuRayFilter {
+    session: Rc<sdk::Session>,
+    prepare: ShaderPipeline,
+    compose: ShaderPipeline,
+    planes: Vec<NativeTexture>,
+    out: NativeTexture,
+    history: Option<History>,
+}
+impl GpuRayFilter {
+    /// # Errors
+    /// Rejects missing SDKs or unsupported hardware without falling back silently.
+    pub fn new(primary: &GpuVisibility, method: RayFilter) -> Result<Self> {
+        let (device, size) = primary.extent();
+        let ctx = &device.context;
+        let preset = match method {
+            RayFilter::RayReconstruction(m) => Some(m as u32),
+            _ => None,
+        };
+        let rr = preset.is_some();
+        let session = sdk::Session::filter(ctx, size, preset, method == RayFilter::Relax)
+            .ok_or_else(|| invalid("ray reconstruction unavailable"))?;
+        let planes = (0..9)
+            .map(|i| {
+                ctx.create_texture_format(
+                    size,
+                    1,
+                    false,
+                    if !rr && i == 1 {
+                        F::Rgb10a2Unorm
+                    } else {
+                        F::Rgba16Float
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            session,
+            prepare: pipeline(method, size, false)?,
+            compose: pipeline(method, size, true)?,
+            planes,
+            out: super::super::resident::texture(device, size)?,
+            history: None,
+        })
+    }
+    pub fn reset(&mut self) {
+        self.history = None;
+    }
+    #[must_use]
+    pub fn output(&self) -> Option<&NativeTexture> {
+        self.history.as_ref().map(|_| &self.out)
+    }
+    /// # Errors
+    /// Requires split signals and visibility from the same submission chain.
+    pub fn run(
+        &mut self,
+        primary: &GpuVisibility,
+        transport: &GpuTransport,
+        camera: FilterCamera,
+    ) -> Result<NativeSubmission> {
+        let signals = transport
+            .signals(primary)
+            .ok_or_else(|| invalid("stale primary guides"))?;
+        let split = signals
+            .split
+            .ok_or_else(|| invalid("split path signals required"))?;
+        let (device, size) = primary.extent();
+        if size != self.session.size
+            || !device.context.shares_device(&self.out.context)
+            || [camera.view, camera.projection]
+                .iter()
+                .any(|m| !m.is_finite() || m.determinant() == 0.)
+            || !camera.jitter.iter().all(|v| v.is_finite() && v.abs() <= 1.)
+        {
+            return Err(invalid("invalid ray filter camera or extent"));
+        }
+        let current = Camera {
+            view: camera.view.to_cols_array(),
+            projection: camera.projection.to_cols_array(),
+            jitter: camera.jitter,
+        };
+        let stream = Rc::downgrade(&primary.stream);
+        let history = self.history.as_ref().filter(|h| {
+            h.stream.ptr_eq(&stream)
+                && h.serial.wrapping_add(1) == primary.serial
+                && h.generation == camera.generation
+        });
+        let previous = history.map_or(current, |h| h.frame.current);
+        let frame = Frame {
+            current,
+            previous,
+            index: history.map_or(0, |h| h.frame.index.wrapping_add(1)),
+            sun: [0.; 3],
+        };
+        let mut b = NativeShaderBatch::new(&device.context);
+        let shift = [
+            current.jitter[0] - previous.jitter[0],
+            current.jitter[1] - previous.jitter[1],
+            0.,
+            0.,
+        ];
+        let params =
+            b.buffer(bytemuck::bytes_of(&[camera.view.row(2).to_array(), shift]).to_vec())?;
+        let vis = b.import_texture(signals.visibility)?;
+        let lobes = b.import_texture(split)?;
+        let combined = b.import_texture(signals.radiance)?;
+        let mut img = Vec::with_capacity(9);
+        for (i, plane) in self.planes.iter().enumerate() {
+            img.push(if self.session.nrd() && i >= 7 && history.is_some() {
+                b.import_texture(plane)?
+            } else {
+                b.overwrite_texture(plane)?
+            });
+        }
+        let mut args = vec![params, vis, lobes, combined];
+        args.extend_from_slice(&img[..if self.session.nrd() { 6 } else { 8 }]);
+        b.record(&self.prepare, &args)?;
+        b.batch
+            .reconstruct(sdk::Pass {
+                session: Rc::clone(&self.session),
+                params: sdk::Parameters::Filter(Box::new(frame)),
+                images: img.iter().map(|v| v.0).collect(),
+            })
+            .map_err(NativeError::Recording)?;
+        let result = b.overwrite_texture(&self.out)?;
+        let mut resolve = vec![combined, lobes, img[3]];
+        if self.session.nrd() {
+            resolve.extend([img[7], img[8]]);
+        } else {
+            resolve.push(img[8]);
+        }
+        resolve.push(result);
+        b.record(&self.compose, &resolve)?;
+        self.history = None;
+        let job = b.submit()?;
+        self.history = Some(History {
+            stream,
+            serial: primary.serial,
+            generation: camera.generation,
+            frame,
+        });
+        Ok(job)
+    }
+}
+fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<ShaderPipeline> {
+    let rr = matches!(method, RayFilter::RayReconstruction(_));
+    let (entry, code, names, write) = if compose {
+        let mut names = vec!["combined", "lobes", "tint", "filtered"];
+        if !rr {
+            names.push("gloss");
+        }
+        names.push("result");
+        (
+            "compose",
+            include_str!("../../../../shaders/sampling/scene/filter_compose.hlsl"),
+            names,
+            if rr { 4 } else { 5 },
+        )
+    } else {
+        let mut names = vec![
+            "Params",
+            "visibility",
+            "lobes",
+            "combined",
+            "motion_out",
+            "normal_out",
+            "depth_out",
+            "albedo_out",
+            "diffuse_out",
+            "spec_out",
+        ];
+        if rr {
+            names.extend(["hdr_out", "distance_out"]);
+        }
+        (
+            "prepare",
+            include_str!("../../../../shaders/sampling/scene/filter.hlsl"),
+            names,
+            4,
+        )
+    };
+    let source = format!(
+        "#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        u8::from(rr),
+        u8::from(method == RayFilter::Relax)
+    );
+    let mut resources = Vec::new();
+    let mut bindings = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let format = if (compose && (i < 2 || i == write)) || (!compose && i < 4) {
+            F::Rgba32Float
+        } else if !compose && i == 5 && !rr {
+            F::Rgb10a2Unorm
+        } else {
+            F::Rgba16Float
+        };
+        let (kind, usage) = if !compose && i == 0 {
+            (B::Uniform(32), R::Buffer)
+        } else {
+            (
+                if i >= write {
+                    B::WriteTexture(format)
+                } else {
+                    B::Texture
+                },
+                R::Texture(format),
+            )
+        };
+        bindings.push(ShaderBinding {
+            slot: i as u32,
+            name: (*name).into(),
+            kind,
+        });
+        resources.push(ShaderResource::External {
+            index: i,
+            kind: usage,
+        });
+    }
+    let kernel = ShaderKernel::new(
+        ShaderSources {
+            hlsl: Some(source),
+            metal: None,
+        },
+        entry,
+        [8, 8, 1],
+        bindings,
+    )
+    .map_err(|e| invalid(&e.to_string()))?;
+    ShaderPipeline::new(
+        resources,
+        vec![ShaderPass {
+            kernel,
+            bindings: (0..names.len()).map(|i| (i as u32, i)).collect(),
+            dispatch: ShaderDispatch::Groups([w.div_ceil(8), h.div_ceil(8), 1]),
+        }],
+    )
+    .map_err(|e| invalid(&e.to_string()))
+}

@@ -1,3 +1,4 @@
+import csv
 import json
 import unittest
 from tempfile import TemporaryDirectory
@@ -5,9 +6,47 @@ from pathlib import Path
 import numpy as np
 from compare import metric, frames, report
 from report import write_report
+from benchmark import options
+from performance import comparison
+from sweep import sweep
 
 
 class ReferenceMetrics(unittest.TestCase):
+    def test_sweep_pairs_backends_and_measures_convergence(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            dest = root/'raw'/'interior'
+            dest.mkdir(parents=True)
+            (root/'scene.json').write_text(json.dumps(dict(width=2,height=1,cameras=[{},{}])))
+            for i in range(2):
+                np.ones((1,2,3), '<f4').tofile(root/f'cycles-{i}.rgb')
+                for api in ('dx12','vulkan'):
+                    for spp in (1,4):
+                        np.full((1,2,3), 1+spp**-0.5, '<f4').tofile(dest/f'{api}-{spp}-{i}.rgb')
+                    (dest/f'{api}.csv').write_text(
+                        'spp,peak_bytes,initial_bytes\n1,2097152,1048576\n4,2097152,1048576\n')
+            rows = list(sweep(root, dest))
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(rows[-1]['convergence'], 0.5)
+            self.assertEqual(rows[-1]['motion'], 0)
+            self.assertEqual(rows[0]['delta_mib'], 1)
+            with (root/'results.csv').open('w',newline='') as f:
+                writer = csv.DictWriter(f, rows[0].keys())
+                writer.writeheader()
+                writer.writerows(rows)
+            comparison(root)
+            self.assertNotIn('/*DATA*/', (root/'comparison.html').read_text(encoding='utf8'))
+            (dest/'vulkan.csv').write_text('spp,peak_bytes,initial_bytes\n1,1,0\n')
+            with self.assertRaisesRegex(ValueError, 'different SPP'):
+                list(sweep(root, dest))
+
+    def test_workloads_do_not_inherit_reuse(self):
+        self.assertEqual(options('gi')['TRACE_REUSE'], 'gi')
+        self.assertEqual(options('rr')['TRACE_REUSE'], 'off')
+        self.assertEqual(options('adaptive2')['TRACE_SAMPLING'], 'adaptive')
+        with self.assertRaises(ValueError):
+            options('unknown')
+
     def test_energy_and_camera_motion(self):
         a = np.array([[[[2.,1.,0.]]],[[[0.,2.,1.]]]])
         self.assertEqual(metric(a,a)['motion_residual'],0)

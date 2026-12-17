@@ -1,6 +1,6 @@
 # GPU 光照传输与 Blender 对照
 
-[GpuTransport](../../src/native/scene3d/sampling/scene/transport.rs) 和 [GpuReferenceTracer](../../src/native/scene3d/sampling/scene/reference.rs) 共用场景、材质、光源和[积分内核](../../src/shaders/sampling/scene/reference.hlsli)。调用方显式创建它们，普通视口和 Studio 仍保持无光照。这一阶段输出未降噪的线性 RGB。
+[GpuTransport](../../src/native/scene3d/sampling/scene/transport.rs) 和 [GpuReferenceTracer](../../src/native/scene3d/sampling/scene/reference.rs) 共用场景、材质、光源和[积分内核](../../src/shaders/sampling/scene/reference.hlsli)。调用方显式创建它们，普通视口和 Studio 仍保持无光照。积分阶段输出未降噪的线性 RGB。可选择独立的间接光缓存和降噪后端。见[九项检查、双后端实测与复现方法](transport-sweep.md)。
 
 ## 模式与资源
 
@@ -10,11 +10,11 @@
 | Path | 积分器查询相机射线 | GPU 射线查询 | 可选复用，开启后相机样本与储备池对齐 |
 | Reference | 独立抖动，每次从帧 0 开始 | GPU 射线查询 | 禁用 |
 
-先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，胶片使用 Owen Sobol，其他维度使用 PCG。每批至多 16 次调度，每次至多 4 个样本，两张 RGBA32F 图在同一队列交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
+先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层和自适应模式按维度独立置换 Sobol 样本。每批至多 16 次调度，每次至多 4 个样本，两张 RGBA32F 图在同一队列交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
 
 内置主可见性通过硬件射线查询获得。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。该入口不消费另一套可见性生成的储备池。目前验证用已知命中图集回灌，没有接通 Studio 的实机光栅 G-buffer。
 
-`signals` 仅返回同一可见性流、同一序号的像素中心辐亮度、命中图集和材质图集。抖动、外部图集、重新提交相机和替换材质会使其不可用。当前未拆分降噪器所需的漫反射、高光和次级命中距离，也未执行 NRD 或 RR。
+`signals` 仅返回同一可见性流、同一序号的像素中心辐亮度、命中图集和材质图集。抖动、外部图集、重新提交相机和替换材质会使其不可用。打开 `split_signals` 可取得漫反射和高光辐亮度、各自的亮度加权命中距离、法线与粗糙度、漫反射率、F0 和自发光。`GpuRayFilter` 读取同一帧的分量与运动图集，分别接入 REBLUR、RELAX 或 DLSS RR。
 
 ## 光源与估计量
 
@@ -32,7 +32,7 @@
 
 ## 复用与路径归属
 
-`TransportReuse` 每帧选择一项。独立路径可用 1 至 65536 样本和 0 至 32 次次级命中。储备池使用一个像素中心样本、单位外部折射率，复用的前缀最长 7 次反弹。每个视口独立持有历史。
+`TransportReuse` 每帧选择一项。独立路径可用 1 至 65536 样本和 0 至 32 次次级命中。每像素只有第一个样本使用储备池，后续样本独立追踪。储备池使用像素中心和单位外部折射率，复用的前缀最长 7 次反弹。每个视口独立持有历史。
 
 | 选项 | 由储备池估计的直接连接深度 |
 | --- | --- |
@@ -42,7 +42,7 @@
 | Path | 1 到指定上限 |
 | Enhanced | 0 到指定上限 |
 
-Direct 使用 DI 储备池。后三项在现有 Enhanced 采样器上约束路径长度，使用 Surface 前缀。它们分别覆盖 GI、PT 和混合长度的贡献域，未另建三种论文算法的独立实现。[重放](../../src/shaders/sampling/scene/replay_connection.hlsli) 根据当前相机和随机键重新求交，逐跳计算响应除以 BSDF 概率，再乘代表样本权重并除以长度概率。主路径跳过已归属的直连，保留互补的 BSDF 命中。体碰撞后改为独立直连，储备池表面路径按无碰撞透射率计权。独立的 [ContributionPlan](../../src/native/scene3d/sampling/scene/light_batch.rs) 仍可用于检查多个采样请求的深度归属。
+Direct 使用 DI 储备池。Indirect 只重放一次中继，优先选择漫反射贡献。Path 对正长度路径同时考虑漫反射、高光和透射的提案权重。Enhanced 允许零长度和正长度混合。这些入口共享随机数重放、可见性和储备池基础设施，GI 和 PT 没有实现所有论文中的流形重连与路径变换。[重放](../../src/shaders/sampling/scene/replay_connection.hlsli) 根据当前相机和随机键重新求交，逐跳计算响应除以 BSDF 概率，再乘代表样本权重并除以长度概率。主路径跳过已归属的直连，保留互补的 BSDF 命中。体碰撞后改为独立直连，储备池表面路径按无碰撞透射率计权。独立的 [ContributionPlan](../../src/native/scene3d/sampling/scene/light_batch.rs) 仍可用于检查多个采样请求的深度归属。
 
 ## 复现与数值验收
 

@@ -286,6 +286,11 @@ impl Adapter {
         let Device::Vulkan(device) = &*self.0.device.borrow();
         device.enabled.ngx
     }
+    #[cfg(feature = "vulkan")]
+    pub(in crate::native) fn cache_extensions(&self) -> bool {
+        let Device::Vulkan(device) = &*self.0.device.borrow();
+        device.enabled.radiance_cache
+    }
 
     #[cfg(feature = "dx12")]
     pub fn from_dx12(descriptor: crate::native::interop::dx12::ContextDescriptor) -> Result<Self> {

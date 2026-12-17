@@ -7,6 +7,12 @@ use super::{EnhancedLights, Result, invalid};
 pub enum LightStrategy {
     #[default]
     Direct,
+    /// One BSDF-sampled indirect relay, seeded at the primary receiver.
+    Indirect,
+    /// Replay a sampled, strictly positive prefix in random-number space.
+    Path {
+        max_bounces: u32,
+    },
     Enhanced(EnhancedLights),
 }
 

@@ -26,13 +26,26 @@ impl ComputeBatch {
         if self.reconstruction.is_some() {
             return Err("only one external reconstruction per command buffer".into());
         }
+        if pass.images.len() != pass.session.image_count() {
+            return Err("invalid reconstruction image count".into());
+        }
         for (i, id) in pass.images.iter().enumerate() {
             self.size(*id)?;
             let Resource::Texture(texture) = &self.resources[id.index()] else {
                 return Err("reconstruction requires images".into());
             };
-            let format = crate::ShaderTextureFormat::Rgba16Float;
-            let extent = if i == 3 {
+            let cache = pass.session.image_count() == 3;
+            let format = if cache {
+                crate::ShaderTextureFormat::Rgba32Float
+            } else if i == 1 && pass.session.nrd() {
+                crate::ShaderTextureFormat::Rgb10a2Unorm
+            } else {
+                crate::ShaderTextureFormat::Rgba16Float
+            };
+            let extent = if cache {
+                let [w, h] = pass.session.size;
+                [w, h * [4, 7, 1][i]]
+            } else if i + 1 == pass.images.len() {
                 pass.session.output
             } else {
                 pass.session.size

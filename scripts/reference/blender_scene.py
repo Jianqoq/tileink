@@ -67,6 +67,7 @@ def main():
     ap.add_argument('--width',type=int,default=480)
     ap.add_argument('--samples',type=int,default=512)
     ap.add_argument('--frames',type=int,default=1)
+    ap.add_argument('--stress', action='store_true', help='foreground disocclusion and animated key light')
     ap.add_argument('--scene',choices=['workshop','interior','automotive','machine','glass'],default='workshop')
     ap.add_argument('--cpu',action='store_true')
     args = ap.parse_args(sys.argv[sys.argv.index('--')+1:])
@@ -139,12 +140,25 @@ def main():
         'machine': ((.43,-.97,.405),(0,0,.172)),
         'glass': ((.21,-1.06,.36),(0,0,.173)),
     }.get(args.scene, ((.265,-1.15,.435),(0,0,.148)))
+    if args.stress:
+        # The camera moves behind a stationary baffle. Its silhouette and
+        # shadow reveal different receivers as the key light changes.
+        p = Vector(eye).lerp(Vector(target), .46)
+        workshop.block('Baffle', p, (.026, .018, .32), bpy.data.materials['Black oxide'])
+        key = bpy.data.materials['Softbox'].node_tree.nodes.get('Principled BSDF')
+        strength = key.inputs['Emission Strength']
+    bpy.context.view_layer.update()
     for frame in range(args.frames):
         cam.location=(eye[0]-.09*frame/max(1,args.frames-1),*eye[1:])
         cam.rotation_euler=(Vector(target)-cam.location).to_track_quat('-Z','Y').to_euler()
         cam.keyframe_insert('location',frame=frame+1)
         cam.keyframe_insert('rotation_euler',frame=frame+1)
-        keys.append(dict(eye=list(cam.location),target=list(target)))
+        entry = dict(eye=list(cam.location),target=list(target))
+        if args.stress:
+            entry['key_light'] = .125 if args.frames//3 <= frame < 2*args.frames//3 else 1.
+            strength.default_value = entry['key_light']
+            strength.keyframe_insert('default_value', frame=frame+1)
+        keys.append(entry)
     scene.frame_set(1)
     meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
               width=args.width,height=scene.render.resolution_y,samples=args.samples,

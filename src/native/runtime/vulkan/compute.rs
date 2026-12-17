@@ -435,13 +435,13 @@ impl Frame {
                             .reconstruction
                             .as_ref()
                             .ok_or("missing reconstruction")?;
-                        let mut handles = [0; 8];
+                        let mut handles = [0; 18];
                         for (i, id) in pass.images.iter().enumerate() {
                             let GpuResource::Image(image) = &gpu[id.index()] else {
                                 unreachable!("validated reconstruction image")
                             };
                             handles[i] = image.image.as_raw();
-                            handles[i + 4] = image.view.as_raw();
+                            handles[i + pass.images.len()] = image.view.as_raw();
                         }
                         let synchronize = || {
                             barrier(

@@ -47,15 +47,17 @@ impl TransportReuse {
         if lo > hi || hi > depth || hi > 7 {
             return Err(invalid("invalid reservoir depth"));
         }
-        let strategy = if self == Self::Direct {
-            LightStrategy::Direct
-        } else {
-            LightStrategy::Enhanced(EnhancedLights {
+        let strategy = match self {
+            Self::Direct => LightStrategy::Direct,
+            Self::Indirect => LightStrategy::Indirect,
+            Self::Path => LightStrategy::Path { max_bounces: hi },
+            Self::Off => unreachable!(),
+            Self::Enhanced => LightStrategy::Enhanced(EnhancedLights {
                 min_bounces: lo,
                 max_bounces: hi,
                 prefix: PrefixProposal::Surface,
                 ..Default::default()
-            })
+            }),
         };
         Ok(Some((
             RestirLights {
@@ -94,6 +96,7 @@ impl Default for TransportSettings {
 
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
+    pub history: Option<&'a super::radiance::History>,
     pub settings: TransportSettings,
     pub bank: Option<(&'a NativeTexture, u32, u32)>,
     pub raster: Option<&'a NativeTexture>,
@@ -102,6 +105,10 @@ pub(super) struct Inputs<'a> {
 /// Unfiltered GPU inputs from a single, matching visibility generation.
 /// This does not pretend a combined signal is a demodulated NRD signal.
 pub struct TransportSignals<'a> {
+    /// Six full-resolution rows of planes, top to bottom: diffuse and
+    /// specular radiance (alpha = energy-weighted hit distance), world
+    /// normal/roughness, diffuse albedo, F0 and unfiltered emission.
+    pub split: Option<&'a NativeTexture>,
     /// Linear combined radiance and valid sample fraction.
     pub radiance: &'a NativeTexture,
     /// Planes contain normal/depth, face/barycentrics, motion and world position.
@@ -110,9 +117,31 @@ pub struct TransportSignals<'a> {
     pub materials: &'a NativeTexture,
 }
 
+/// Selects the independent path estimator. The offline reference always
+/// uses Independent to keep the comparison free of shared sampling errors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PathSampling {
+    #[default]
+    Independent,
+    Stratified,
+    /// Redistribute a fixed total number of draws across adjacent pixels.
+    Adaptive,
+}
 pub struct GpuTransport {
+    cache: super::RadianceCache,
+    cache_history: Option<super::radiance::History>,
+    transport_job: Option<NativeSubmission>,
+    /// Split diffuse-to-glossy paths at their first relay. Optional because
+    /// extra suffix draws cost GPU time even when the light is not visible.
+    pub caustic_splitting: bool,
+    /// Align all paths to the visibility sample. Use projection jitter
+    /// for temporal AA. Off by default to avoid auxiliary allocations.
+    pub split_signals: bool,
+    pub sampling: PathSampling,
     core: GpuReferenceTracer,
     sampler: Option<GpuLightSampler>,
+    sampling_job: Option<NativeSubmission>,
     guides: Option<(std::rc::Weak<()>, u64)>,
 }
 impl GpuTransport {
@@ -120,8 +149,15 @@ impl GpuTransport {
     /// Returns allocation errors from the floating-point accumulation images.
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         Ok(Self {
+            cache: super::RadianceCache::Native,
+            cache_history: None,
+            transport_job: None,
+            caustic_splitting: false,
+            split_signals: false,
+            sampling: PathSampling::default(),
             core: GpuReferenceTracer::new(primary)?,
             sampler: None,
+            sampling_job: None,
             guides: None,
         })
     }
@@ -134,14 +170,40 @@ impl GpuTransport {
         lights: &GpuLights,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
+        self.sampling_job = None;
+        self.transport_job = None;
+        self.guides = None;
+        let cached =
+            self.cache != super::RadianceCache::Native && settings.mode != TransportMode::Reference;
+        if cached && settings.reuse != TransportReuse::Off {
+            return Err(invalid(
+                "a cached prefix cannot also be owned by a reservoir",
+            ));
+        }
+        self.core.split =
+            (self.split_signals || cached) && settings.mode != TransportMode::Reference;
+        if cached {
+            let set = lights.resolve(scene)?;
+            if !self
+                .cache_history
+                .as_ref()
+                .is_some_and(|h| h.valid(primary, &set))
+            {
+                self.cache_history =
+                    Some(super::radiance::History::new(primary, &set, self.cache)?);
+            }
+        } else {
+            self.cache_history = None;
+        }
+        self.core.caustics = self.caustic_splitting && settings.mode != TransportMode::Reference;
         let reuse = settings.reuse.plan(settings.rays.max_bounces)?;
         let bank = if let Some((params, lo, hi)) = reuse {
             if settings.mode == TransportMode::Reference
-                || settings.rays.samples != 1
+                || settings.rays.samples == 0
                 || settings.rays.exterior_ior != 1.
             {
                 return Err(invalid(
-                    "reservoirs require one real-time sample and unit exterior IOR",
+                    "reservoirs require real-time samples and unit exterior IOR",
                 ));
             }
             if self.sampler.is_none() {
@@ -160,7 +222,7 @@ impl GpuTransport {
             )
             .map_err(|e| invalid(&e.to_string()))?
             .frame(settings.frame);
-            let _scheduled = sampler.run(
+            self.sampling_job = Some(sampler.run(
                 scene,
                 primary,
                 lights,
@@ -169,7 +231,7 @@ impl GpuTransport {
                     index: 0,
                     mask: 255,
                 },
-            )?;
+            )?);
             Some((
                 sampler
                     .output()
@@ -181,18 +243,31 @@ impl GpuTransport {
             self.sampler = None;
             None
         };
-        self.guides = None;
-        let job = self.core.integrate(
+        self.core.sampling = self.sampling;
+        let mut job = self.core.integrate(
             scene,
             primary,
             lights,
             Inputs {
                 settings,
+                history: self.cache_history.as_ref(),
                 bank,
                 raster: None,
             },
         )?;
-        if settings.mode == TransportMode::Hybrid || bank.is_some() {
+        if let Some(h) = self.cache_history.as_mut() {
+            self.transport_job = Some(job);
+            job = h.update(
+                primary,
+                self.core
+                    .guides()
+                    .ok_or_else(|| invalid("missing cache training plane"))?,
+            )?;
+        }
+        if settings.mode == TransportMode::Hybrid
+            || self.core.split
+            || (bank.is_some() && settings.rays.samples == 1)
+        {
             self.guides = Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
         }
         Ok(job)
@@ -220,17 +295,38 @@ impl GpuTransport {
             return Err(invalid("invalid external visibility for hybrid transport"));
         }
         self.sampler = None;
+        self.cache_history = None;
+        self.transport_job = None;
+        self.core.split = false;
+        self.core.caustics = self.caustic_splitting;
+        self.sampling_job = None;
         self.guides = None;
+        self.core.sampling = self.sampling;
         self.core.integrate(
             scene,
             primary,
             lights,
             Inputs {
                 settings,
+                history: None,
                 bank: None,
                 raster: Some(hits),
             },
         )
+    }
+    /// Take the optional reservoir submission for timing. The integration
+    /// fence already covers this queue dependency when not profiling.
+    pub const fn take_sampling_submission(&mut self) -> Option<NativeSubmission> {
+        self.sampling_job.take()
+    }
+    /// Optional integration timer preceding a cache update.
+    pub const fn take_transport_submission(&mut self) -> Option<NativeSubmission> {
+        self.transport_job.take()
+    }
+    /// Invalidate learned data on a material edit, scene cut or policy change.
+    pub fn set_cache(&mut self, cache: super::RadianceCache) {
+        self.cache = cache;
+        self.cache_history = None;
     }
     /// Linear RGB, fraction of valid samples in alpha. No temporal filtering.
     #[must_use]
@@ -246,6 +342,7 @@ impl GpuTransport {
             return None;
         }
         Some(TransportSignals {
+            split: self.core.guides(),
             radiance: self.output()?,
             visibility: primary.hits(),
             materials: primary.current_materials()?,

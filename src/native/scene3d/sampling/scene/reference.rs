@@ -27,9 +27,13 @@ impl Default for ReferenceSettings {
 }
 
 pub struct GpuReferenceTracer {
+    pub(super) sampling: super::PathSampling,
     device: SamplingDevice,
     size: [u32; 2],
-    kernel: Option<(Layout, ShaderPipeline)>,
+    kernel: Option<(Layout, bool, bool, ShaderPipeline)>,
+    pub(super) split: bool,
+    pub(super) caustics: bool,
+    guides: Option<[NativeTexture; 2]>,
     images: [NativeTexture; 2],
     published: Option<usize>,
 }
@@ -39,7 +43,7 @@ pub struct GpuReferenceTracer {
 const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
-fn kernel(size: [u32; 2], layout: Layout) -> Result<ShaderPipeline> {
+fn kernel(size: [u32; 2], layout: Layout, split: bool, cache: bool) -> Result<ShaderPipeline> {
     let mut inputs = vec![
         "emitters",
         "light_tree",
@@ -49,16 +53,25 @@ fn kernel(size: [u32; 2], layout: Layout) -> Result<ShaderPipeline> {
         "primary_hits",
         "reservoir_samples",
     ];
+    if split {
+        inputs.extend(["prior_signals", "feedback_out"]);
+    }
+    if cache {
+        inputs.extend(["cached_hits", "irradiance"]);
+    }
     layout.append_inputs(&mut inputs, true);
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "#define TI_PREFIX 4\n{}\n{}\n{}\n{}\n{}",
+            "#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            u32::from(cache),
+            u32::from(split),
             super::QUERY,
             super::material::PATH_SURFACE,
             super::light_tree::ADDRESS,
             super::paths::PATH_LIBRARY,
             concat!(
+                include_str!("../../../../shaders/sampling/scene/allocation.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/response.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
@@ -84,9 +97,13 @@ impl GpuReferenceTracer {
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         let (device, size) = primary.extent();
         Ok(Self {
+            sampling: super::PathSampling::Independent,
             device: device.clone(),
             size,
             kernel: None,
+            split: false,
+            caustics: false,
+            guides: None,
             images: [
                 resident::texture(device, size)?,
                 resident::texture(device, size)?,
@@ -100,6 +117,9 @@ impl GpuReferenceTracer {
     #[must_use]
     pub fn output(&self) -> Option<&NativeTexture> {
         self.published.map(|i| &self.images[i])
+    }
+    pub(super) fn guides(&self) -> Option<&NativeTexture> {
+        Some(&self.guides.as_ref()?[self.published?])
     }
 
     /// Jitter primary rays using the visibility camera and trace all paths
@@ -123,6 +143,7 @@ impl GpuReferenceTracer {
                     rays: options,
                     ..Default::default()
                 },
+                history: None,
                 bank: None,
                 raster: None,
             },
@@ -136,6 +157,16 @@ impl GpuReferenceTracer {
         input: super::transport::Inputs<'_>,
     ) -> Result<NativeSubmission> {
         let options = input.settings.rays;
+        let sampling = if input.settings.mode == super::TransportMode::Reference {
+            super::PathSampling::Independent
+        } else {
+            self.sampling
+        };
+        let limit = if sampling == super::PathSampling::Adaptive {
+            options.samples.saturating_add(options.samples / 2)
+        } else {
+            options.samples
+        };
         let (device, size) = primary.extent();
         let context = &self.device.context;
         if !primary.matches_scene(scene)
@@ -152,18 +183,44 @@ impl GpuReferenceTracer {
         let palette = primary.palette()?;
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
+        let cache = input.history.is_some();
+        let planes = if cache { 7 } else { 6 };
+        if self.split
+            && self
+                .guides
+                .as_ref()
+                .is_none_or(|g| g[0].size().1 != size[1] * planes)
+        {
+            let extent = [
+                size[0],
+                size[1]
+                    .checked_mul(planes)
+                    .ok_or_else(|| invalid("guide extent"))?,
+            ];
+            self.guides = Some([
+                resident::texture(device, extent)?,
+                resident::texture(device, extent)?,
+            ]);
+        } else if !self.split {
+            self.guides = None;
+        }
         if self
             .kernel
             .as_ref()
-            .is_none_or(|(l, _)| !l.supports(layout))
+            .is_none_or(|(l, s, c, _)| *s != self.split || *c != cache || !l.supports(layout))
         {
-            self.kernel = Some((layout, kernel(size, layout)?));
+            self.kernel = Some((
+                layout,
+                self.split,
+                cache,
+                kernel(size, layout, self.split, cache)?,
+            ));
         }
         let step = &self
             .kernel
             .as_ref()
             .ok_or_else(|| invalid("missing reference shader"))?
-            .1;
+            .3;
         let set = lights.resolve(scene)?;
         let [reverse, mask] = primary.camera_flags()?;
         let mut raw = vec![[0u32; 4]; 12];
@@ -214,6 +271,8 @@ impl GpuReferenceTracer {
         };
         cfg[0] = [size[0], size[1], set.active, frame];
         cfg[1] = [sampler.seed, sampler.bits, ROUTES.packed(), 0];
+        raw[5][2] = input.history.map_or(0, |h| h.frame);
+        raw[5][3] = u32::from(self.caustics);
         cfg[3] = [
             Domain::ScatterChoice as u32,
             Domain::ScatterDirection as u32,
@@ -263,26 +322,51 @@ impl GpuReferenceTracer {
             if first == 0 {
                 images[1 - slot] = b.overwrite_texture(&self.images[1 - slot])?;
             }
+            let prediction = if let Some(h) = input.history {
+                if h.frame != 0 {
+                    Some([b.import_texture(&h.hits)?, b.import_texture(&h.prediction)?])
+                } else {
+                    Some([hits, sky])
+                }
+            } else {
+                None
+            };
+            let mut aux = [sky; 2];
+            if let Some(guides) = &self.guides {
+                for j in 0..2 {
+                    aux[j] = if first == 0 || j == slot {
+                        b.overwrite_texture(&guides[j])?
+                    } else {
+                        b.import_texture(&guides[j])?
+                    };
+                }
+            }
             for _ in 0..16 {
-                let count = (options.samples - first).min(4);
+                let count = (limit - first).min(4);
                 cfg[1][3] = first;
-                cfg[5] = [count, options.max_bounces, options.samples, 0];
+                cfg[5] = [count, options.max_bounces, options.samples, sampling as u32];
                 let mut args = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
                 args.extend(shared);
                 args.push(prev);
                 args.extend([hits, bank]);
+                if self.split {
+                    args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
+                }
+                if let Some(inputs) = prediction {
+                    args.extend(inputs);
+                }
                 args.extend_from_slice(&geometry);
                 args.push(images[slot]);
                 b.record(step, &args)?;
                 prev = images[slot];
                 slot = 1 - slot;
                 first += count;
-                if first == options.samples {
+                if first == limit {
                     break;
                 }
             }
             let last = b.submit()?;
-            if first == options.samples {
+            if first == limit {
                 self.published = Some(1 - slot);
                 return Ok(last);
             }

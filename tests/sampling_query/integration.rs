@@ -143,6 +143,120 @@ fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Re
 }
 
 #[test]
+fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let materials = [pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        color: [0.25, 0.5, 1., 1.],
+        ..Default::default()
+    }];
+    let objects = [pbr::Instance {
+        motion_id: 1,
+        material: 0,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::Z * 0.25),
+    }];
+    let scene = pbr::Scene {
+        instances: &objects,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [13, 9])?;
+    hits.set_materials(&atlas, &materials)?;
+    let lights = GpuLights::new(&d, &[Light::lux([0., 0., 1.], [std::f32::consts::PI; 3])])?;
+    let mut tracer = GpuTransport::new(&hits)?;
+    tracer.split_signals = true;
+    tracer.caustic_splitting = true;
+    for (i, (reuse, sampling, samples)) in [
+        (TransportReuse::Indirect, PathSampling::Stratified, 5),
+        (TransportReuse::Path, PathSampling::Adaptive, 3),
+        (TransportReuse::Off, PathSampling::Adaptive, 67),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        assert!(tracer.signals(&hits).is_none());
+        tracer.sampling = sampling;
+        tracer
+            .render(
+                view,
+                &hits,
+                &lights,
+                TransportSettings {
+                    reuse,
+                    frame: i as u32,
+                    rays: ReferenceSettings {
+                        samples,
+                        max_bounces: 2,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )?
+            .wait()?;
+        let s = tracer.signals(&hits).ok_or("missing guide")?;
+        let color = d.read_f32(s.radiance)?;
+        let split = d.read_f32(s.split.ok_or("missing lobes")?)?;
+        assert_eq!(split.len(), color.len() * 6);
+        for (p, c) in color.iter().enumerate() {
+            assert_eq!(c[3], 1.);
+            for ch in 0..3 {
+                let v = split[p][ch] + split[p + color.len()][ch] + split[p + 5 * color.len()][ch];
+                assert!(
+                    (v - c[ch]).abs() < 1e-5 && (c[ch] - materials[0].color[ch]).abs() < 1e-4,
+                    "{reuse:?} {p} {c:?}"
+                );
+            }
+        }
+    }
+    tracer.set_cache(RadianceCache::Nrc { extent: f32::NAN });
+    assert!(
+        tracer
+            .render(view, &hits, &lights, TransportSettings::default())
+            .is_err()
+    );
+    assert!(tracer.signals(&hits).is_none());
+    if std::env::var_os("TILEINK_CACHE").is_some() {
+        // The cache pass owns three images. Its last target must be captured
+        // as a write without assuming the four-resource upscaling layout.
+        tracer.set_cache(RadianceCache::Sharc);
+        for i in 0..12 {
+            hits.run(view, PrimaryCamera::default())?.wait()?;
+            tracer
+                .render(
+                    view,
+                    &hits,
+                    &lights,
+                    TransportSettings {
+                        frame: i,
+                        ..Default::default()
+                    },
+                )?
+                .wait()?;
+            assert!(
+                d.read_f32(tracer.output().ok_or("no cache output")?)?
+                    .iter()
+                    .all(|p| (p[2] - 1.).abs() < 1e-4)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn matched_indices_do_not_create_a_multiple_scattering_highlight() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

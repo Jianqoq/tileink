@@ -29,7 +29,9 @@ impl PassResources {
             write[pass.target.index()] = true;
         }
         if let Some(reconstruction) = &batch.reconstruction {
-            write[reconstruction.images[3].index()] = true;
+            for output in reconstruction.outputs() {
+                write[output.index()] = true;
+            }
         }
         for (index, item) in batch.resources().iter().enumerate() {
             let bytes = item.byte_len() as u64;

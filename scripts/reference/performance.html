@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Tileink · 性能与收敛</title>
+<style>
+body{background:#14171b;color:#ecf1f5;font:14px system-ui;margin:3vw;font-variant-numeric:tabular-nums}
+h1{font-size:22px}h2{font-size:16px;margin-top:26px}nav,header{display:flex;flex-wrap:wrap;gap:10px;align-items:center}header h1{margin-right:auto}
+select{color:inherit;background:#252b33;padding:7px;border:1px solid #505863;border-radius:6px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+td,th{padding:9px;border-bottom:1px solid #343a45;text-align:right}
+th,p,small{color:#aab5c0}p{line-height:1.8;max-width:85em}
+td:first-child,th:first-child{text-align:left}tr:hover{background:#222933}
+a,b{color:#7fe4cd;font-weight:500}article{overflow:auto}small{display:block}
+</style>
+<header><h1>Tileink　/　性能与收敛</h1><a href="results.csv">原始数据</a><a id=watch>逐帧画面对照 ↗</a></header>
+<nav>场景<select id=scene></select>基线<select id=before></select>对照<select id=after></select>回放采样<select id=samples></select></nav>
+<p id=detail></p>
+<main></main>
+<p>每格先列基线，再列对照。FPS 为串行提交并等待完成的吞吐量，GPU 时间单位为 ms，显存为驱动报告的进程峰值 MiB。每档预热后测 120 帧，图像回读另行执行。仅限该测试分辨率，不含窗口呈现。</p>
+<p>误差基于显示变换前的线性 RGB。静帧取第 0 帧，序列取全部 8 帧。运动残差为相邻帧误差之差的平均绝对值，包含视差和遮挡变化。收敛指数为 log(RMSE₁ / RMSEₙ) / log(n)，越高表示随采样增加误差降得越快。RGB 总量偏差按全序列求和。</p>
+<script>
+const data=/*DATA*/, $=id=>document.getElementById(id)
+const [scene,before,after,samples]=['scene','before','after','samples'].map($)
+const pairs={stratified:'independent',adaptive:'stratified',adaptive2:'stratified',gi:'stratified',pt:'stratified',di:'stratified',enhanced:'stratified',split:'raw',caustics:'control',nrc:'split',sharc:'split',reblur:'split',relax:'split',rr:'split'}
+const names={independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'分量输出 / Native',pt:'ReSTIR PT',gi:'ReSTIR GI',di:'ReSTIR DI',enhanced:'Enhanced',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态遮挡与光源',nrc:'NRC',sharc:'SHaRC',raw:'独立抖动'}
+function fill(menu,items){menu.replaceChildren(...items.map(x=>new Option(names[x]||x,x)))}
+fill(scene,Object.keys(data).sort());if(data.interior)scene.value='interior'
+function init(){
+ const modes=Object.keys(data[scene.value]);fill(before,modes);fill(after,modes)
+ if(modes.includes('rr'))after.value='rr'
+ preset()
+}
+function preset(){
+ const modes=data[scene.value],name=pairs[after.value]
+ if(modes[name])before.value=name
+ else if(modes.stratified)before.value='stratified'
+ draw()
+}
+const fields=[['fps','FPS',1],['median','GPU P50',3],['p95','P95',3],['p99','P99',3],['peak_bytes','峰值 MiB',1],['static_rmse','静帧 RMSE',5],['motion','运动残差',5],['rmse','序列 RMSE',5],['convergence','收敛指数',3],['energy','RGB 偏差',2]]
+function format(x,key,digits){if(x==null)return '—';if(key==='energy')return ((x-1)*100).toFixed(digits)+'%';return (x/(key==='peak_bytes'?1048576:1)).toFixed(digits)}
+function link(){ $('watch').href='review.html#'+[scene.value,before.value,after.value,samples.value,'dx12',3].join('/') }
+function draw(){
+ const modes=data[scene.value],a=modes[before.value],b=modes[after.value]
+ const spp=Object.keys(a.dx12).filter(n=>b.dx12[n]),old=samples.value;fill(samples,spp);if(spp.includes(old))samples.value=old;link()
+ $('detail').textContent=scene.value.startsWith('dyn-')?'本页在遮挡和光源变化下独立测量。仅有一组数据时每格只列一个值。':'分量输出锁定像素中心。SHaRC 和 NRC 在画质采集前额外预热 24 帧。各降噪器独立执行，首帧没有降噪历史。'
+ document.querySelector('main').replaceChildren(...['dx12','vulkan'].map(api=>{
+ const block=document.createElement('section')
+ block.innerHTML='<h2>'+api.toUpperCase()+'</h2><article><table><thead><tr><th>SPP</th>'+fields.map(f=>'<th>'+f[1]+'</th>').join('')+'</tr></thead><tbody>'+spp.map(n=>'<tr><td>'+Number(n)+'</td>'+fields.map(([k,_,digits])=>'<td>'+(a===b?'':'<small>'+format(a[api][n][k],k,digits)+'</small>')+'<b>'+format(b[api][n][k],k,digits)+'</b></td>').join('')+'</tr>').join('')+'</tbody></table></article>'
+ return block
+ }))
+}
+scene.onchange=init;after.onchange=preset;before.onchange=draw;samples.onchange=link;init()
+</script></html>

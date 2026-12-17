@@ -25,7 +25,8 @@ float3 ti_multiple(float3 e,float mu,float alpha,float3 favg){
     float loss=(1-e.x)*(1-ti_albedo(mu,alpha).x)/(1-e.z);
     return (0.31830988618f*mu*loss*e.z)*favg*favg/max(1e-6f,1-favg*(1-e.z));
 }
-float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom){
+float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom,out float3 matte){
+    matte=0;
     float3 v=ti_local(l,view),d=ti_local(l,dir);
     float3 base=saturate(m[0].rgb);
     float metal=saturate(m[1].x),trans=saturate(m[8].z);
@@ -63,14 +64,18 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
         if(!atom){
             response+=body*metal*ti_multiple(e,d.z,alpha,base+(1-base)/21);
             response+=opaque*ti_multiple(e,d.z,alpha,avg);
-            response+=diffuse*(1-back)*d.z*0.31830988618f;
+            matte=diffuse*(1-back)*d.z*0.31830988618f;
+            response+=matte;
             if(l.sheen>0){
                 float k=(2+l.exponent)*pow(length(h.xy),l.exponent)*h.z/(25.13274123f*max(1e-8f,vh));
                 response+=sheen*(0.5f*(1-l.coat)*k);
             }
         }
     }else if(d.z<0){
-        if(!atom)response+=diffuse*back*saturate(m[10].rgb)*(-d.z)*0.31830988618f;
+        if(!atom){
+            matte=diffuse*back*saturate(m[10].rgb)*(-d.z)*0.31830988618f;
+            response+=matte;
+        }
         if(l.glass>0){
             float eta2=l.thin!=0u?1:l.eta*l.eta;
             // The visible-normal sampler includes the Fresnel split and

@@ -6,8 +6,12 @@ use tileink::scene3d::{
     sampling::{SamplingDevice, scene::*},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[path = "bench.rs"]
+mod bench;
 #[derive(Deserialize)]
 struct Surface {
+    #[serde(default)]
+    name: String,
     count: usize,
     color: [f32; 3],
     rough: f32,
@@ -19,6 +23,8 @@ struct Surface {
 }
 #[derive(Deserialize)]
 struct Camera {
+    #[serde(default)]
+    key_light: Option<f32>,
     eye: [f32; 3],
     target: [f32; 3],
 }
@@ -53,16 +59,21 @@ impl Surface {
 pub fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let dir = PathBuf::from(args.next().ok_or("expected export folder")?);
-    let samples: u32 = args
-        .next()
-        .ok_or("expected sample count")?
-        .to_str()
-        .ok_or("invalid SPP")?
-        .parse()?;
+    let arg = args.next().ok_or("expected sample count or bench")?;
+    let benchmark = arg == "bench";
+    let samples = if benchmark {
+        1
+    } else {
+        arg.to_str().ok_or("invalid SPP")?.parse()?
+    };
     let export: Export = serde_json::from_slice(&fs::read(dir.join("scene.json"))?)?;
     let bytes = fs::read(dir.join("triangles.bin"))?;
     let mut stream = bytes.as_slice();
-    let ctx = super::graphics::context()?;
+    let mut ctx = super::graphics::context()?;
+    if benchmark {
+        ctx.set_gpu_timing(true)?;
+    }
+    let initial = ctx.memory_usage().map(|m| m.used_bytes);
     let device = SamplingDevice::new(&ctx);
     let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
     job.wait()?;
@@ -134,7 +145,6 @@ pub fn run() -> Result<()> {
         [1, 1],
         &[export.sky],
     )?))?;
-    let mut pt = GpuReferenceTracer::new(&hits)?;
     let aspect = export.width as f32 / export.height as f32;
     let fov = 2. * (export.sensor / (2. * export.lens * aspect)).atan();
     let projection = glam::camera::rh::proj::directx::perspective(fov, aspect, 0.01, 10.);
@@ -143,6 +153,24 @@ pub fn run() -> Result<()> {
     } else {
         "vulkan"
     };
+    if benchmark {
+        let root = PathBuf::from(args.next().ok_or("expected results folder")?);
+        return bench::Scene {
+            ctx: &ctx,
+            device: &device,
+            view,
+            hits: &mut hits,
+            lamps: &mut lamps,
+            sources,
+            key_light: 1.,
+            export: &export,
+            projection,
+            backend,
+            initial,
+        }
+        .run(&root);
+    }
+    let mut pt = GpuReferenceTracer::new(&hits)?;
     for (i, key) in export.cameras.iter().enumerate() {
         let vp = projection
             * glam::camera::rh::view::look_at_mat4(key.eye.into(), key.target.into(), Vec3::Z);

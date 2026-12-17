@@ -89,10 +89,14 @@ pub use diagnostic::DebugView;
 pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 mod paths;
+mod radiance;
 mod reference;
 mod transport;
+pub use radiance::RadianceCache;
+mod filter;
+pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
 pub use transport::{
-    GpuTransport, TransportMode, TransportReuse, TransportSettings, TransportSignals,
+    GpuTransport, PathSampling, TransportMode, TransportReuse, TransportSettings, TransportSignals,
 };
 mod energy;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};

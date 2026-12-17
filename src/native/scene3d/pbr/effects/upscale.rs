@@ -3,7 +3,7 @@ use super::{
     F, Filters, Frame, Key, NativeContext, NativeError, NativeShaderBatch, NativeTexture, Params,
     Rc, ShaderPipeline, invalid,
 };
-use crate::native::runtime::reconstruction::{Camera, Frame as Sample, Pass, Session};
+use crate::native::runtime::reconstruction::{Camera, Frame as Sample, Parameters, Pass, Session};
 use crate::{
     NativeSubmission, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderKernel,
     ShaderPass, ShaderResource, ShaderResourceKind as R, ShaderSources,
@@ -139,8 +139,8 @@ impl Scale {
             b.batch
                 .reconstruct(Pass {
                     session: Rc::clone(session),
-                    frame,
-                    images,
+                    params: Parameters::Upscale(frame),
+                    images: Box::new(images),
                 })
                 .map_err(NativeError::Recording)?;
             Some(output.clone())

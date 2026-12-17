@@ -69,6 +69,10 @@ pub struct NativeContext {
     pub(super) pipelines: std::rc::Rc<super::runtime::graphics::Pipelines>,
     #[cfg(tileink_native_runtime)]
     pub(super) fsr: std::rc::Rc<std::cell::OnceCell<bool>>,
+    pub(super) ray_ngx: std::rc::Rc<
+        std::cell::OnceCell<Option<std::rc::Rc<super::runtime::reconstruction::ray_sdk::Runtime>>>,
+    >,
+    #[cfg(tileink_native_runtime)]
     pub(super) ngx: std::rc::Rc<
         std::cell::OnceCell<Option<std::rc::Rc<super::runtime::reconstruction::Runtime>>>,
     >,
@@ -179,6 +183,7 @@ impl NativeContext {
             adapter,
             pipelines: std::rc::Rc::default(),
             fsr: std::rc::Rc::default(),
+            ray_ngx: std::rc::Rc::default(),
             ngx: std::rc::Rc::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             geometry_pool: std::rc::Rc::default(),

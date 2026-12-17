@@ -213,10 +213,11 @@ impl Frame {
                             .reconstruction
                             .as_ref()
                             .ok_or("missing reconstruction")?;
-                        let handles = pass.images.map(|id| {
+                        let mut handles = [0u64; 9];
+                        for (key, id) in pass.images.iter().enumerate() {
                             let i = id.index();
                             let tex = gpu.get(i);
-                            let state = if id == pass.images[3] {
+                            let state = if pass.session.nrd() || key + 1 == pass.images.len() {
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS
                             } else {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -227,8 +228,8 @@ impl Frame {
                             } else if state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
                                 buffer::uav_barrier(&frame.list, tex);
                             }
-                            tex.as_raw() as u64
-                        });
+                            handles[key] = tex.as_raw() as u64;
+                        }
                         pass.record(frame.list.as_raw() as usize, &handles)?;
                         tables.invalidate_binding();
                         if let Some(s) = sample {

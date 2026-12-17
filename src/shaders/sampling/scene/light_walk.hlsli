@@ -136,6 +136,19 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
     state.cone=ti_advance_cone(state.cone,h.t,pick.spread,pick.through!=0u && lobes.thin==0u?lobes.eta:1.0f);
 #endif
     state.view=-dir;
+#if TI_PREFIX == 4
+    // GI scores diffuse return at one relay. PT scores the whole sampled
+    // prefix including specular paths. These bounded targets only choose
+    // proposals. The integrator re-evaluates the complete BSDF/PDF ratio.
+    uint family=TI_RAW(1u).w;
+    if(family!=0u){
+        float base=ti_luma(saturate(m[0].rgb));
+        float diffuse=base*(1-saturate(m[1].x))*(1-saturate(m[8].z));
+        float power=diffuse*abs(dot(dir,w.normal))*0.31830988618f/max(1e-8f,pick.pdf);
+        if(family==2u)power+=lerp(0.04f,base,max(m[1].x,m[8].z));
+        w.importance*=clamp(power,0.02f,8.0f);
+    }else
+#endif
     w.importance*=max(0.1f,abs(dot(dir,w.normal)));
     w.position=h.position;
     w.normal=h.normal;

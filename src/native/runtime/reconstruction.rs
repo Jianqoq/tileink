@@ -1,8 +1,12 @@
 //! Narrow, versioned interface to the separately installed reconstruction SDKs.
 //! Only absolute, application-owned library paths are searched. No SDK symbols
 //! are linked into an ordinary Tileink executable.
+#[path = "cache_sdk.rs"]
+mod cache_sdk;
 #[path = "fsr.rs"]
 mod fsr;
+#[path = "ray_sdk.rs"]
+pub(crate) mod ray_sdk;
 use super::{Result, compute::ResourceId};
 use std::{ffi::c_void, ptr::NonNull, rc::Rc};
 
@@ -183,6 +187,8 @@ pub(crate) struct Session {
 enum Engine {
     Fsr(fsr::Upscaler),
     Native(Native),
+    Filter(ray_sdk::Filter),
+    Cache(cache_sdk::Cache),
 }
 struct Native {
     api: &'static Api,
@@ -190,6 +196,47 @@ struct Native {
     _runtime: Rc<Runtime>,
 }
 impl Session {
+    pub(crate) fn cache(
+        ctx: &crate::NativeContext,
+        size: [u32; 2],
+        neural: bool,
+        extent: f32,
+    ) -> Option<Rc<Self>> {
+        Some(Rc::new(Self {
+            engine: Engine::Cache(cache_sdk::Cache::new(ctx, size, neural, extent)?),
+            size,
+            output: size,
+        }))
+    }
+    pub(crate) fn end(&self) -> Result<()> {
+        if let Engine::Cache(c) = &self.engine {
+            c.end()?;
+        }
+        Ok(())
+    }
+    pub(crate) fn filter(
+        ctx: &crate::NativeContext,
+        size: [u32; 2],
+        preset: Option<u32>,
+        relax: bool,
+    ) -> Option<Rc<Self>> {
+        Some(Rc::new(Self {
+            engine: Engine::Filter(ray_sdk::Filter::new(ctx, size, preset, relax)?),
+            size,
+            output: size,
+        }))
+    }
+    pub(crate) const fn nrd(&self) -> bool {
+        matches!(&self.engine,Engine::Filter(f) if f.nrd())
+    }
+    pub(crate) const fn image_count(&self) -> usize {
+        match self.engine {
+            Engine::Filter(_) => 9,
+            Engine::Cache(_) => 3,
+            _ => 4,
+        }
+    }
+
     pub fn fsr(ctx: &crate::NativeContext, size: [u32; 2], output: [u32; 2]) -> Option<Rc<Self>> {
         let device = ctx.adapter.reconstruction_device()?;
         let engine = Engine::Fsr(fsr::Upscaler::new(&device, size, output)?);
@@ -225,33 +272,48 @@ impl Drop for Native {
         unsafe { (self.api.destroy)(self.handle.as_ptr()) }
     }
 }
+/// Only carry the camera state consumed by this particular SDK.
+pub(crate) enum Parameters {
+    Upscale(Frame),
+    Filter(Box<ray_sdk::Frame>),
+    Cache { index: u32, origin: [f32; 3] },
+}
 pub(crate) struct Pass {
     pub session: Rc<Session>,
-    pub frame: Frame,
-    // Input motion, reversed depth, source color, output color.
-    pub images: [ResourceId; 4],
+    pub params: Parameters,
+    // Output textures follow the read-only inputs in all bridge ABIs.
+    pub images: Box<[ResourceId]>,
 }
 impl Pass {
     pub fn outputs(&self) -> &[ResourceId] {
-        &self.images[3..]
+        &self.images[self.images.len() - if self.session.nrd() { 3 } else { 1 }..]
     }
     pub fn record(&self, command: usize, images: &[u64]) -> Result<()> {
         let s = &self.session;
         // One viewport, one recording, and at most eight in-flight leases.
-        let count = if cfg!(feature = "vulkan") { 8 } else { 4 };
+        let count = s.image_count() * if cfg!(feature = "vulkan") { 2 } else { 1 };
         if Rc::strong_count(s) > 10 || images.len() < count {
             return Err("reconstruction frame budget or guide count exceeded".into());
         }
-        let s = match &s.engine {
-            Engine::Fsr(f) => return f.record(command, images, &self.frame),
-            Engine::Native(n) => n,
+        let (s, frame) = match (&s.engine, &self.params) {
+            (Engine::Fsr(f), Parameters::Upscale(frame)) => {
+                return f.record(command, images, frame);
+            }
+            (Engine::Native(n), Parameters::Upscale(frame)) => (n, frame),
+            (Engine::Cache(c), Parameters::Cache { index, origin }) => {
+                return c.record(command, images, *index, *origin);
+            }
+            (Engine::Filter(f), Parameters::Filter(frame)) => {
+                return f.record(frame, s.size, command, images);
+            }
+            _ => return Err("mismatched reconstruction parameters".into()),
         };
         // SAFETY: the batch checked dimensions/format and owns the resources.
         // Backends transition each image before calling, on this same queue.
         if unsafe {
             (s.api.record)(
                 s.handle.as_ptr(),
-                &self.frame,
+                frame,
                 self.session.size[0],
                 self.session.size[1],
                 command,

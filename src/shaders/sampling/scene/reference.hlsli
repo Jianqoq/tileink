@@ -1,11 +1,21 @@
 // Radiance transport in scene-linear units. A path vertex owns one
 // next-event connection and its continuation owns the complementary
 // emitter hit. Volume events count against the same depth limit.
-float3 ti_reference(uint2 p,uint index,out bool valid){
+struct TiSignals {
+    float4 training;
+    bool split;
+    float3 diffuse, emission, normal, albedo, f0;
+    float roughness, distance;
+};
+float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
+    signals=(TiSignals)0;
     valid=true;
     uint4 config=TI_RAW(0);
     uint4 mode=TI_RAW(4);
-    float2 u=mode.x+mode.y==0u?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
+    // One reservoir estimates one primary sample. Additional SPP use
+    // independent camera and continuation draws, not copies of the bank.
+    if((index&0x7fffffffu)!=0u)mode.y=0;
+    float2 u=mode.x+mode.y+TI_SIGNALS==0u?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
     float2 clip=((float2(p)+u)/settings.region.xy-0.5f)*float2(2,-2);
     float4 a=ti_unproject(float4(clip,float(config.y),1));
     float4 b=ti_unproject(float4(clip,float(1u-config.y),1));
@@ -16,7 +26,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid){
     if(mode.x!=0u){
         uint2 row=uint2(0,settings.region.y);
         float4 pos=TI_LOAD(primary_hits,p+3u*row);
-        if(pos.w<=0)return ti_environment(-view);
+        if(pos.w<=0){signals.emission=ti_environment(-view);return signals.emission;}
         float4 normal=TI_LOAD(primary_hits,p),face_id=TI_LOAD(primary_hits,p+row);
         // Validate engine-provided raster indices before using them to
         // address the unbounded geometry descriptor array.
@@ -29,7 +39,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid){
         hit.position=pos.xyz;hit.t=normal.w;hit.normal=normal.xyz;
         hit.obj=uint(face_id.x);hit.prim=uint(face_id.y);hit.uv=face_id.zw;
     }else if(!ti_closest(origin,-view,0,b.w==0?3.402823466e38f:length(ray),config.z,hit))
-        return ti_environment(-view);
+        {signals.emission=ti_environment(-view);return signals.emission;}
     float3 radiance=0,beta=1;
     TiFootprint frame=ti_camera_frame(hit.position,view,hit.normal);
     float2 cone=ti_camera_cone(hit.position);
@@ -38,13 +48,15 @@ float3 ti_reference(uint2 p,uint index,out bool valid){
     if(!ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
     float prev_pdf=1;
     bool atom=true,found=true,reused=mode.y!=0u;
-    if(reused)radiance=ti_resolve_connection(p,mode.y,hit,view,frame,cone,media);
+    float3 fraction=0,primary=0;
+    if(reused)radiance=ti_resolve_connection(p,mode.y,hit,view,frame,cone,media,signals.diffuse);
     [loop]for(uint bounce=0;bounce<=settings.features.y+1u;bounce++){
         TiVolume v=ti_volume(media);
         float distance=found?hit.t:3.402823466e38f;
         float free_path=3.402823466e38f;
-        if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,index).x))/v.rate;
+        if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,bounce==1u?index&0x7fffffffu:index).x))/v.rate;
         bool volume=free_path<distance;
+        if(bounce==1u)signals.distance=min(65504.0f,min(free_path,distance));
         if(bounce>0)radiance+=beta*ti_panels(origin,-view,min(distance,free_path),prev_pdf,atom,v);
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
@@ -77,10 +89,28 @@ float3 ti_reference(uint2 p,uint index,out bool valid){
             float4 m[16],uv;
             if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv)){valid=false;break;}
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
-            if((uint(m[1].w)&2u)!=0u){radiance+=beta*m[0].rgb;break;}
+            if(bounce==0u)signals.emission=beta*(registered?le:m[2].rgb*m[2].w);
+            if((uint(m[1].w)&2u)!=0u){
+                radiance+=beta*m[0].rgb;
+                if(bounce==0u)signals.emission+=beta*m[0].rgb;
+                break;
+            }
             if(bounce>settings.features.y)break;
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
             l=ti_material_lobes(m,hit.normal,view,boundary);
+            // Decide before drawing any outgoing direction or emitter here.
+            // Never condition the branching factor on an observed bright hit.
+            if(bounce==1u && TI_RAW(5).w!=0u && any(fraction>0) &&
+                max(m[1].x,m[8].z)>0 && max(l.alpha.x,l.alpha.y)<0.25f)
+                signals.split=true;
+            float3 matte;
+            if(bounce==0u){
+                signals.normal=l.n;
+                signals.roughness=sqrt(sqrt(l.alpha.x*l.alpha.y));
+                signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
+                float r=(1-l.eta)/(1+l.eta);
+                signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
+            }
             TiConnection c=(TiConnection)0;
             if(!reused||bounce<mode.z||bounce>mode.w)c=ti_connect(hit,false,p,bounce,index);
             if(c.weight>0){
@@ -91,11 +121,36 @@ float3 ti_reference(uint2 p,uint index,out bool valid){
                     if(ti_cross(other,boundary,hit.obj))outgoing=ti_volume(other);
                 }
                 float3 li=ti_incident(c,ti_bsdf_pdf(l,view,d,hit.normal),outgoing);
-                radiance+=beta*li*ti_response(m,l,hit.normal,view,d,false);
+                radiance+=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
+                if(bounce==0u)signals.diffuse+=beta*li*matte;
             }
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,ti_path_sample(p,domains.x,bounce,index));
             if(x.pdf<=0)break;
-            beta*=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u)/x.pdf;
+            float3 f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+            if(bounce==0u){fraction=saturate(matte/max(1e-30f,f));primary=radiance;}
+#if TI_CACHE
+            // Only smooth, diffuse-dominated continuation is replaceable.
+            // The remaining pixels trace full paths and train the next update.
+            if(bounce==0u && TI_RAW(5).z>8 && all(fraction>0.90f) &&
+                (ti_pcg(p.x+settings.region.x*p.y+settings.region.w*379u)&1u)==0u){
+                uint2 step_y=uint2(0,settings.region.y);
+                float2 motion=TI_LOAD(primary_hits,p+2*step_y).xy;
+                int2 q=int2(floor(float2(p)+motion+0.5f));
+                if(all(q>=0)&&all(q<int2(settings.region.xy))){
+                    float4 old=TI_LOAD(cached_hits,q);
+                    float4 id=TI_LOAD(cached_hits,q+step_y);
+                    float4 estimate=TI_LOAD(irradiance,q);
+                    if(all(uint2(id.xy)==face)&&dot(old.xyz,hit.normal)>0.97f&&
+                        abs(old.w-hit.t)<0.05f*max(0.01f,hit.t)&&all(isfinite(estimate.rgb))&&
+                        any(estimate.rgb>0)&&all(estimate.rgb>=0)){
+                        float3 indirect=estimate.rgb*signals.albedo;
+                        signals.diffuse+=indirect;
+                        return radiance+indirect;
+                    }
+                }
+            }
+#endif
+            beta*=f/x.pdf;
             if(x.through!=0u && !ti_cross(media,boundary,hit.obj)){valid=false;break;}
             origin=ti_depart(hit,x.through!=0u,m[8].w>0);
             eta=x.through!=0u && l.thin==0u?l.eta:1;
@@ -113,5 +168,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid){
         prev_pdf=x.pdf;
         atom=x.delta!=0u;
     }
+    signals.diffuse+=fraction*(radiance-primary);
+    signals.training=float4(fraction*(radiance-primary),1);
     return radiance;
 }

@@ -66,6 +66,28 @@ struct TiPair {
 float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     uint4 opt=settings.options;
     TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
+#if TI_INTEGRATE
+    // A secondary branch shares the exact primary address. Subsequent
+    // dimensions are scrambled independently, including BSDF selection.
+    if((index&0x80000000u)!=0u){
+        index&=0x7fffffffu;
+        if(bounce>0u)address.point_key=ti_pcg(address.point_key^0xd932dc6bu);
+    }
+    if(index>=settings.features.z){
+        address.point_key=ti_pcg(address.point_key^0x1e1b357du);
+        index-=settings.features.z;
+    }
+    // Independently permute each 2D Sobol net. A common index (even with
+    // per-dimension digital shifts) couples emitter choice to BSDF lobes.
+    if(settings.features.w!=0u && domain!=TI_RAW(0).w){
+        uint k=ti_pcg(address.point_key^settings.region.w);
+        uint mask=(1u<<opt.y)-1u;
+        uint n=(index*(k|1u)+ti_pcg(k))&mask;
+        n^=n>>max(1u,opt.y/2u);
+        address.sequence_id=1u;
+        return ti_draw(address,n,false TI_STBN_USE).xy;
+    }
+#endif
     return ti_draw(address,index,false TI_STBN_USE).xy;
 }
 float2 ti_path_random(uint2 p,uint domain){

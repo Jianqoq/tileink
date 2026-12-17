@@ -117,7 +117,11 @@ impl RestirLights {
                 o.enhancements.bits(),
                 u32::from(external),
                 o.radius.to_bits(),
-                0,
+                match self.strategy {
+                    LightStrategy::Indirect => 1,
+                    LightStrategy::Path { .. } => 2,
+                    _ => 0,
+                },
             ],
             primary.ray_origin()?.map(f32::to_bits),
             budget,
@@ -135,6 +139,7 @@ impl RestirLights {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Domain {
+    strategy: LightStrategy,
     temporal: bool,
     enhanced: Option<(EnhancedLights, u32)>,
 }
@@ -213,13 +218,25 @@ impl Bank {
 impl RestirLights {
     pub(super) fn domain(self) -> Domain {
         Domain {
+            strategy: self.strategy,
             temporal: self.history_limit > 0,
             enhanced: self.options().map(|o| (o, self.neighbors)),
         }
     }
-    pub(super) const fn options(self) -> Option<EnhancedLights> {
+    pub(super) fn options(self) -> Option<EnhancedLights> {
         match self.strategy {
             LightStrategy::Direct => None,
+            LightStrategy::Indirect | LightStrategy::Path { .. } => Some(EnhancedLights {
+                min_bounces: 1,
+                max_bounces: match self.strategy {
+                    LightStrategy::Path { max_bounces } => max_bounces,
+                    _ => 1,
+                },
+                prefix: PrefixProposal::Surface,
+                enhancements: Enhancements::FORCE_NEE,
+                duplication: None,
+                ..Default::default()
+            }),
             LightStrategy::Enhanced(o) => Some(o),
         }
     }
