@@ -13,6 +13,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--blender', default='blender')
     ap.add_argument('--output', type=Path)
+    ap.add_argument('--scene', choices=['workshop','interior','automotive','machine','glass'], default='workshop')
     ap.add_argument('--cpu', action='store_true', help='use CPU for Cycles only')
     ap.add_argument('--width', type=int, default=480)
     ap.add_argument('--frames', type=int, default=3)
@@ -34,7 +35,7 @@ def main():
         subprocess.run(cmd, cwd=ROOT, check=True)
 
     blender = [args.blender, '-b', '--factory-startup', '-t', '1', '--python-exit-code', '1', '-P']
-    run(*blender, HERE/'blender_scene.py', '--', out,
+    run(*blender, HERE/'blender_scene.py', '--', out, '--scene', args.scene,
         '--width', str(args.width), '--frames', str(args.frames),
         '--samples', str(args.cycles_samples), *(['--cpu'] if args.cpu else []))
     counts = [str(n) for n in sorted(set(args.samples))]

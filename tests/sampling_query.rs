@@ -1,6 +1,8 @@
 #![cfg(any(feature = "dx12", feature = "vulkan"))]
 #[path = "support/graphics.rs"]
 mod graphics;
+#[path = "sampling_query/integration.rs"]
+mod integration;
 #[path = "sampling_query/light_bindings.rs"]
 mod light_bindings;
 #[path = "sampling_query/light_enhanced.rs"]

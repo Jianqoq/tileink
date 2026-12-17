@@ -333,8 +333,8 @@ fn reference_lambert_furnace_mirror_and_energy_bound() -> Result<()> {
             let mean = img.iter().map(|v| v[j]).sum::<f32>() / img.len() as f32;
             let expected = match case {
                 0 | 1 => lambert.color[j],
-                2 => 1.,
-                3 => 1. - std::f32::consts::LN_2,
+                // Multiple scattering returns the single-scatter loss ln(2).
+                2 | 3 => 1.,
                 _ => layered_furnace(),
             };
             assert!(
@@ -399,7 +399,9 @@ fn indirect_light_reaches_the_camera_only_after_a_mirror_bounce() -> Result<()> 
     };
     let mut cache = QueryCache::new(&d);
     let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
-    let mut hits = GpuVisibility::new(&d, [3, 3])?;
+    // Mixed-length reservoirs are stochastic even with one point light.
+    // Use enough independent pixels to test their expectation.
+    let mut hits = GpuVisibility::new(&d, [96, 96])?;
     hits.set_materials(&atlas, &materials)?;
     hits.run(
         view,
@@ -447,6 +449,48 @@ fn indirect_light_reaches_the_camera_only_after_a_mirror_bounce() -> Result<()> 
             }
         }
     }
+    let mut transport = GpuTransport::new(&hits)?;
+    for reuse in [
+        TransportReuse::Off,
+        TransportReuse::Direct,
+        TransportReuse::Indirect,
+        TransportReuse::Path,
+        TransportReuse::Enhanced,
+    ] {
+        let mut settings = TransportSettings {
+            mode: TransportMode::Hybrid,
+            reuse,
+            ..Default::default()
+        };
+        settings.rays.max_bounces = 1;
+        transport.render(view, &hits, &lamps, settings)?.wait()?;
+        let guides = transport
+            .signals(&hits)
+            .ok_or("missing current primary guides")?;
+        assert_eq!(guides.visibility.size(), hits.hits().size());
+        assert_eq!(guides.radiance.size(), (96, 96));
+        let pixels = d.read_f32(transport.output().unwrap())?;
+        let avg = pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
+        let tolerance = if reuse == TransportReuse::Enhanced {
+            0.035
+        } else {
+            0.001
+        };
+        assert!((avg - 0.75).abs() < tolerance, "{reuse:?} {avg}");
+        if reuse == TransportReuse::Off {
+            transport
+                .render_raster(view, &hits, &lamps, hits.hits(), settings)?
+                .wait()?;
+            assert_eq!(pixels, d.read_f32(transport.output().unwrap())?);
+            assert!(transport.signals(&hits).is_none());
+        }
+        if reuse != TransportReuse::Off {
+            settings.mode = TransportMode::Reference;
+            assert!(transport.render(view, &hits, &lamps, settings).is_err());
+        }
+    }
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    assert!(transport.signals(&hits).is_none());
     Ok(())
 }
 

@@ -67,11 +67,12 @@ def main():
     ap.add_argument('--width',type=int,default=480)
     ap.add_argument('--samples',type=int,default=512)
     ap.add_argument('--frames',type=int,default=1)
+    ap.add_argument('--scene',choices=['workshop','interior','automotive','machine','glass'],default='workshop')
     ap.add_argument('--cpu',action='store_true')
     args = ap.parse_args(sys.argv[sys.argv.index('--')+1:])
     out=args.folder.resolve()
     out.mkdir(exist_ok=True,parents=True)
-    materials=workshop.build()
+    materials=workshop.build(args.scene)
     scene=bpy.context.scene
     scene.render.engine='CYCLES'
     if not args.cpu:
@@ -132,20 +133,26 @@ def main():
     cam.data.clip_end=10.
     keys=[]
     scene.frame_end=args.frames
+    eye,target = {
+        'automotive': ((.73,-.865,.385),(0,0,.137)),
+        'interior': ((.205,-1.18,.321),(0,.24,.185)),
+        'machine': ((.43,-.97,.405),(0,0,.172)),
+        'glass': ((.21,-1.06,.36),(0,0,.173)),
+    }.get(args.scene, ((.265,-1.15,.435),(0,0,.148)))
     for frame in range(args.frames):
-        cam.location=(.265-.09*frame/max(1,args.frames-1),-1.15,.435)
-        cam.rotation_euler=(Vector((0,0,.148))-cam.location).to_track_quat('-Z','Y').to_euler()
+        cam.location=(eye[0]-.09*frame/max(1,args.frames-1),*eye[1:])
+        cam.rotation_euler=(Vector(target)-cam.location).to_track_quat('-Z','Y').to_euler()
         cam.keyframe_insert('location',frame=frame+1)
         cam.keyframe_insert('rotation_euler',frame=frame+1)
-        keys.append(dict(eye=list(cam.location),target=[0,0,.148]))
+        keys.append(dict(eye=list(cam.location),target=list(target)))
     scene.frame_set(1)
     meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
               width=args.width,height=scene.render.resolution_y,samples=args.samples,
-              blender=bpy.app.version_string,seed=42,bounces=6)
+              blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene)
     (out/'scene.json').write_text(json.dumps(meta,indent=2))
     print("Exported triangles",sum(m['count'] for m in meta['meshes'])//3,flush=True)
-    bpy.ops.wm.save_as_mainfile(filepath=str(out/'workshop.blend'))
-    bpy.ops.export_scene.gltf(filepath=str(out/'workshop.glb'),export_format='GLB',
+    bpy.ops.wm.save_as_mainfile(filepath=str(out/f'{args.scene}.blend'))
+    bpy.ops.export_scene.gltf(filepath=str(out/f'{args.scene}.glb'),export_format='GLB',
                               export_apply=True,export_cameras=True,export_animations=False)
     for i in range(args.frames):
         scene.frame_set(i+1)

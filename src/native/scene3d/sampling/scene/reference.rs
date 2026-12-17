@@ -40,18 +40,30 @@ const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
 fn kernel(size: [u32; 2], layout: Layout) -> Result<ShaderPipeline> {
-    let mut inputs = vec!["emitters", "light_tree", "sky", "raw_data", "previous"];
+    let mut inputs = vec![
+        "emitters",
+        "light_tree",
+        "sky",
+        "raw_data",
+        "previous",
+        "primary_hits",
+        "reservoir_samples",
+    ];
     layout.append_inputs(&mut inputs, true);
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "#define TI_INTEGRATE 1\n#define TI_PREFIX 4\n{}\n{}\n{}\n{}\n{}",
+            "#define TI_PREFIX 4\n{}\n{}\n{}\n{}\n{}",
             super::QUERY,
             super::material::PATH_SURFACE,
             super::light_tree::ADDRESS,
             super::paths::PATH_LIBRARY,
             concat!(
                 include_str!("../../../../shaders/sampling/scene/response.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/replay_connection.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli")
             )
         ),
@@ -101,6 +113,29 @@ impl GpuReferenceTracer {
         lights: &GpuLights,
         options: ReferenceSettings,
     ) -> Result<NativeSubmission> {
+        self.integrate(
+            scene,
+            primary,
+            lights,
+            super::transport::Inputs {
+                settings: super::TransportSettings {
+                    mode: super::TransportMode::Reference,
+                    rays: options,
+                    ..Default::default()
+                },
+                bank: None,
+                raster: None,
+            },
+        )
+    }
+    pub(super) fn integrate(
+        &mut self,
+        scene: &QueryView,
+        primary: &GpuVisibility,
+        lights: &GpuLights,
+        input: super::transport::Inputs<'_>,
+    ) -> Result<NativeSubmission> {
+        let options = input.settings.rays;
         let (device, size) = primary.extent();
         let context = &self.device.context;
         if !primary.matches_scene(scene)
@@ -131,7 +166,7 @@ impl GpuReferenceTracer {
             .1;
         let set = lights.resolve(scene)?;
         let [reverse, mask] = primary.camera_flags()?;
-        let mut raw = [[0u32; 4]; 12];
+        let mut raw = vec![[0u32; 4]; 12];
         raw[0] = [
             u32::from(lights.extra.environment.is_some()),
             reverse,
@@ -142,8 +177,42 @@ impl GpuReferenceTracer {
         raw[2] = primary.ray_origin()?.map(f32::to_bits);
         raw[6] = primary.cone()?;
         raw[7..].copy_from_slice(&primary.ray_frame()?);
+        raw[1][1] = raw.len() as u32;
+        raw.extend_from_slice(super::energy::table());
+        raw[1][2] = raw.len() as u32;
+        raw[1][3] = set.mesh_ranges.len() as u32;
+        raw.extend_from_slice(&set.mesh_ranges);
+        raw[3][0] = Domain::User as u32;
+        raw[3][1] = raw.len() as u32;
+        for (i, lamp) in lights
+            .source
+            .iter()
+            .filter(|x| x.emission != [0.; 3])
+            .enumerate()
+        {
+            if matches!(lamp.kind, super::LightKind::Rectangle { .. }) {
+                raw.push([i as u32, 0, 0, 0]);
+            }
+        }
+        raw[3][2] = raw.len() as u32 - raw[3][1];
+        lights.append_profiles(&mut raw);
         let mut cfg = resident::params(size);
-        cfg[0] = [size[0], size[1], set.active, 0];
+        raw[4][0] = u32::from(input.settings.mode == super::TransportMode::Hybrid);
+        if let Some((_, lo, hi)) = input.bank {
+            raw[4][1] = if input.settings.reuse == super::TransportReuse::Direct {
+                1
+            } else {
+                2
+            };
+            raw[4][2] = lo;
+            raw[4][3] = hi;
+        }
+        let frame = if input.settings.mode == super::TransportMode::Reference {
+            0
+        } else {
+            input.settings.frame
+        };
+        cfg[0] = [size[0], size[1], set.active, frame];
         cfg[1] = [sampler.seed, sampler.bits, ROUTES.packed(), 0];
         cfg[3] = [
             Domain::ScatterChoice as u32,
@@ -172,10 +241,16 @@ impl GpuReferenceTracer {
                 emitters,
                 b.import_texture(set.hierarchy()?)?,
                 sky,
-                b.buffer(bytemuck::bytes_of(&raw).to_vec())?,
+                b.buffer(bytemuck::cast_slice(&raw).to_vec())?,
             ];
             let mut geometry = scene.bind(&mut b)?;
             palette.append(&mut b, &mut geometry)?;
+            let hits = b.import_texture(input.raster.unwrap_or_else(|| primary.hits()))?;
+            let bank = if let Some((texture, ..)) = input.bank {
+                b.import_texture(texture)?
+            } else {
+                sky
+            };
             // Bound command memory while preserving the sample sum between
             // dispatches. The first pass does not depend on uninitialized data.
             let mut prev = if first == 0 {
@@ -195,6 +270,7 @@ impl GpuReferenceTracer {
                 let mut args = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
                 args.extend(shared);
                 args.push(prev);
+                args.extend([hits, bank]);
                 args.extend_from_slice(&geometry);
                 args.push(images[slot]);
                 b.record(step, &args)?;

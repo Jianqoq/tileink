@@ -53,7 +53,7 @@ impl Light {
         }
     }
 
-    fn pack(self) -> Result<[[f32; 4]; 4]> {
+    pub(super) fn pack(self) -> Result<[[f32; 4]; 4]> {
         let rgb = Vec3::from(self.emission);
         if !rgb.is_finite()
             || rgb.min_element() < 0.
@@ -130,12 +130,15 @@ impl Light {
 /// Share one light list and its GPU hierarchy between views. The input order is preserved,
 /// including zero-emission entries. Empty and all-black lists yield no draws.
 pub struct GpuLights {
+    pub(super) profiles: std::collections::BTreeMap<usize, super::IesProfile>,
     pub(super) base: Rc<LightSet>,
     pub(super) source: Vec<Light>,
     pub(super) extra: Sources,
 }
 
 pub(super) struct LightSet {
+    /// Sorted (instance, first emitter key, triangle count) for BSDF hits.
+    pub mesh_ranges: Vec<[u32; 4]>,
     pub device: SamplingDevice,
     pub data: NativeTexture,
     pub tree: OnceCell<NativeTexture>,
@@ -171,6 +174,7 @@ impl GpuLights {
         let data = device.upload([width as u32, rows as u32], &values)?;
         Ok(Self {
             base: Rc::new(LightSet {
+                mesh_ranges: Vec::new(),
                 device: device.clone(),
                 data,
                 tree: OnceCell::new(),
@@ -179,6 +183,7 @@ impl GpuLights {
                 active: active as u32,
             }),
             source: lights.to_vec(),
+            profiles: std::collections::BTreeMap::new(),
             extra: Sources::default(),
         })
     }
@@ -189,6 +194,7 @@ impl GpuLights {
     pub(super) fn release_analytic_cache(&mut self) {
         if self.base.tree.get().is_some() || self.base.grid.borrow().is_some() {
             self.base = Rc::new(LightSet {
+                mesh_ranges: Vec::new(),
                 device: self.base.device.clone(),
                 data: self.base.data.clone(),
                 active: self.base.active,
@@ -246,6 +252,12 @@ impl GpuLights {
         }
         self.base = next.base;
         self.source = next.source;
+        self.profiles.retain(|&i, _| {
+            matches!(
+                self.source.get(i).map(|l| l.kind),
+                Some(LightKind::Point { .. })
+            )
+        });
         self.extra.invalidate();
         Ok(true)
     }

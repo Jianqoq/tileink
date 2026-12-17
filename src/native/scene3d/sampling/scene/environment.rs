@@ -11,6 +11,19 @@ pub struct GpuEnvironment {
     pub(super) active: bool,
 }
 impl GpuEnvironment {
+    /// Decode a Radiance RGBE panorama without a display transform or 8-bit conversion.
+    /// # Errors
+    /// Invalid HDR stream, extent, radiance, or device failure.
+    pub fn from_hdr(device: &SamplingDevice, bytes: &[u8]) -> Result<Self> {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
+            .map_err(|_| invalid("invalid Radiance HDR panorama"))?
+            .into_rgb32f();
+        Self::from_latlong(
+            device,
+            [image.width(), image.height()],
+            bytemuck::cast_slice(image.as_raw()),
+        )
+    }
     /// Row zero faces +Y. Longitude increases from +X towards +Z.
     /// Each texel is constant over its exact solid angle.
     /// # Errors

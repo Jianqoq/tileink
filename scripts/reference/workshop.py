@@ -89,8 +89,9 @@ def ring(name,pos,ri,ro,z,h,mat,vertical=False,n=128,bevel=.0003):
     return spindle(name,pos,[(ri,z),(ro,z),(ro,z+h),(ri,z+h)],mat,n,vertical,bevel)
 
 
-def build():
+def build(scene='workshop'):
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    materials.clear()
     steel = finish('316 satin', (.59,.63,.67),1,.235)
     mirror = finish('Chrome', (.78,.8,.82),1,.095)
     brass = finish('Anodised gold', (.84,.49,.155),1,.225)
@@ -116,8 +117,16 @@ def build():
     for i in range(-3,4):
         for j in range(-3,2):
             block("Stone tile",(i*.31,j*.31,-.014),(.309,.309,.028),floor,.00042)
+    if scene == 'interior':
+        import industrial
+        industrial.interior()
+        return materials
     block("Display slab",(0,0,.013),(.74,.36,.026),slate,.004)
     block("Front brass seam",(0,-.1801,.010),(.72,.00035,.0016),brass,.00014)
+    if scene != 'workshop':
+        import industrial
+        industrial.build(scene)
+        return materials
     # Open bearing with separate races, retaining cage, rivets and seals.
     c=(-.084,.022,.17)
     block("Bearing saddle",(-.084,.022,.035),(.196,.115,.018),black,.003)

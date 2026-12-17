@@ -10,13 +10,35 @@ float ti_reflection_kernel(float3 v,float3 d,float2 alpha,bool atom){
     if(atom)return alpha.y==0 && dot(reflect(-v,float3(0,0,1)),d)>0.999999f?1:0;
     return ti_vndf_pdf(v,normalize(v+d),alpha)*ti_smith_exit(d,alpha);
 }
+float3 ti_albedo(float mu,float alpha){
+    float2 xy=saturate(float2(mu,sqrt(alpha)))*32;
+    uint2 ij=min(uint2(xy),31u);
+    float2 f=xy-ij;
+    uint k=TI_RAW(1).y+ij.x+33u*ij.y;
+    return lerp(lerp(asfloat(TI_RAW(k).xyz),asfloat(TI_RAW(k+1u).xyz),f.x),
+                lerp(asfloat(TI_RAW(k+33u).xyz),asfloat(TI_RAW(k+34u).xyz),f.x),f.y);
+}
+// Kulla-Conty missing-energy lobe, cosine included. The product of
+// directional losses makes the correction reciprocal. No highlight clamp.
+float3 ti_multiple(float3 e,float mu,float alpha,float3 favg){
+    if(alpha<=0||e.z>=0.99999f)return 0;
+    float loss=(1-e.x)*(1-ti_albedo(mu,alpha).x)/(1-e.z);
+    return (0.31830988618f*mu*loss*e.z)*favg*favg/max(1e-6f,1-favg*(1-e.z));
+}
 float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom){
     float3 v=ti_local(l,view),d=ti_local(l,dir);
     float3 base=saturate(m[0].rgb);
     float metal=saturate(m[1].x),trans=saturate(m[8].z);
     float3 spec=saturate(m[4].rgb*m[4].w);
     float z;
-    float3 spec_share=spec*ti_glass_fresnel(saturate(v.z),l.eta,z);
+    float alpha=sqrt(l.alpha.x*l.alpha.y);
+    float3 e=ti_albedo(v.z,alpha);
+    float f0=ti_glass_fresnel(1,l.eta,z);
+    float3 avg=l.eta==1?0:spec*(f0+(1-f0)/21);
+    // Scale the integrated dielectric Fresnel between F0 and grazing for
+    // nonstandard IOR. An index-matched surface has no interface.
+    float fd=l.eta==1?0:lerp(f0*e.x,e.x,saturate((e.y-0.04f*e.x)/max(1e-6f,0.96f*e.x)));
+    float3 spec_share=saturate(spec*fd+(1-e.x)*avg*avg*e.z/max(1e-6f,1-avg*(1-e.z)));
     float3 sheen=saturate(m[6].rgb);
     float body=max(0.0f,1-l.coat-l.sheen);
     float3 opaque=body*(1-metal)*(1-trans);
@@ -28,15 +50,19 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
             float3 n=l.coat_n,t=ti_axis(n),b=cross(n,t);
             response+=l.coat*ti_reflection_kernel(float3(dot(t,view),dot(b,view),dot(n,view)),
                 float3(dot(t,dir),dot(b,dir),dot(n,dir)),l.coat_alpha.xx,atom);
+            if(!atom && dot(n,dir)>0)
+                response+=l.coat*ti_multiple(ti_albedo(dot(n,view),l.coat_alpha),dot(n,dir),l.coat_alpha,1);
         }
         if(d.z<=0)return response;
         float3 h=normalize(v+d);
         float vh=saturate(dot(v,h));
         float f=l.eta==1?0:ti_interface_f(l,l.thin!=0u?v.z:vh);
         float3 metal_rgb=lerp(base,1.0f,pow(1-vh,5.0f));
-        float3 mirror=body*metal*metal_rgb+opaque*spec_share+l.glass*f;
+        float3 mirror=body*metal*metal_rgb+opaque*spec*ti_glass_fresnel(vh,l.eta,z)+l.glass*f;
         response+=mirror*ti_reflection_kernel(v,d,l.alpha,atom);
         if(!atom){
+            response+=body*metal*ti_multiple(e,d.z,alpha,base+(1-base)/21);
+            response+=opaque*ti_multiple(e,d.z,alpha,avg);
             response+=diffuse*(1-back)*d.z*0.31830988618f;
             if(l.sheen>0){
                 float k=(2+l.exponent)*pow(length(h.xy),l.exponent)*h.z/(25.13274123f*max(1e-8f,vh));

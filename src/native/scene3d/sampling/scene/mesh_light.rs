@@ -148,7 +148,18 @@ impl GpuLights {
         args.push(b.overwrite_texture(&output)?);
         b.record(&kernel, &args)?;
         let _job = b.submit()?;
+        let mut mesh_ranges: Vec<_> = ranges
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let [first, end, slot, _] = pair[0];
+                [slot, first, end - first, 0]
+            })
+            .collect();
+        mesh_ranges.sort_unstable_by_key(|r| r[0]);
         let set = Rc::new(LightSet {
+            mesh_ranges,
             device: device.clone(),
             data: output,
             active: count,

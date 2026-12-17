@@ -10,6 +10,8 @@ mod library;
 pub(super) use library::Library;
 mod environment;
 mod light;
+mod photometry;
+pub use photometry::IesProfile;
 mod light_tree;
 pub use environment::GpuEnvironment;
 mod mesh_light;
@@ -88,6 +90,11 @@ pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 mod paths;
 mod reference;
+mod transport;
+pub use transport::{
+    GpuTransport, TransportMode, TransportReuse, TransportSettings, TransportSignals,
+};
+mod energy;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};
 mod queries;
 mod view;

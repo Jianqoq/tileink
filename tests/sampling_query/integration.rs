@@ -1,0 +1,352 @@
+//! Analytic tests exercise the actual frame integrator in scene-linear units.
+use super::*;
+use tileink::scene3d::{Msaa, pbr};
+
+fn measure(
+    ctx: &NativeContext,
+    d: &SamplingDevice,
+    material: pbr::Material,
+    lights: &GpuLights,
+    slab: bool,
+    samples: u32,
+) -> Result<Vec<[f32; 4]>> {
+    let (atlas, upload) = pbr::Atlas::upload(ctx, [])?;
+    upload.wait()?;
+    let mut v = vertices().to_vec();
+    v.extend(vertices().map(|mut p| {
+        p.position[2] = 0.5;
+        p
+    }));
+    let idx = [0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4];
+    let mesh = Mesh::new(ctx, &v, &idx[..if slab { 12 } else { 6 }])?;
+    let chain = LodChain::new(&mesh);
+    let materials = [material];
+    let objects = [pbr::Instance {
+        motion_id: 1,
+        material: 0,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::Z * 0.25),
+    }];
+    let scene = pbr::Scene {
+        instances: &objects,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(d, [16, 8])?;
+    hits.set_materials(&atlas, &materials)?;
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let mut tracer = GpuReferenceTracer::new(&hits)?;
+    tracer
+        .render(
+            view,
+            &hits,
+            lights,
+            ReferenceSettings {
+                samples,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+    let result = d.read_f32(tracer.output().ok_or("missing integrated frame")?)?;
+    assert!(
+        result
+            .iter()
+            .all(|p| p[3] == 1. && p[..3].iter().all(|v| v.is_finite() && *v >= 0.))
+    );
+    Ok(result)
+}
+
+#[test]
+fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let materials = [pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        color: [0.25, 0.5, 1., 1.],
+        ..Default::default()
+    }];
+    let objects = [pbr::Instance {
+        motion_id: 1,
+        material: 0,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::Z * 0.25),
+    }];
+    let scene = pbr::Scene {
+        instances: &objects,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [12, 8])?;
+    hits.set_materials(&atlas, &materials)?;
+    let lights = GpuLights::new(&d, &[Light::lux([0., 0., 1.], [std::f32::consts::PI; 3])])?;
+    let mut tracer = GpuTransport::new(&hits)?;
+    let mut settings = TransportSettings::default();
+    settings.rays.max_bounces = 0;
+    for (i, reuse) in [
+        TransportReuse::Off,
+        TransportReuse::Direct,
+        TransportReuse::Direct,
+        TransportReuse::Enhanced,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        settings.frame = i as u32;
+        settings.reuse = reuse;
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        tracer.render(view, &hits, &lights, settings)?.wait()?;
+        assert_eq!(tracer.signals(&hits).is_some(), i > 0);
+        for p in d.read_f32(tracer.output().ok_or("missing film")?)? {
+            for (a, b) in p.iter().zip(materials[0].color) {
+                assert!((a - b).abs() < 0.0001, "{reuse:?} {p:?}");
+            }
+        }
+    }
+    settings.reuse = TransportReuse::Indirect;
+    assert!(tracer.render(view, &hits, &lights, settings).is_err());
+    settings.reuse = TransportReuse::Off;
+    settings.mode = TransportMode::Hybrid;
+    let wrong = ctx.create_texture(12, 32)?;
+    assert!(
+        tracer
+            .render_raster(view, &hits, &lights, &wrong, settings)
+            .is_err()
+    );
+    let mut malformed = vec![[0.; 4]; 12 * 32];
+    malformed[0] = [0., 0., -1., 0.25];
+    malformed[12 * 8] = [99., 0., 0., 0.];
+    malformed[12 * 24] = [0., 0., 0.25, 1.];
+    let atlas = d.upload([12, 32], &malformed)?;
+    tracer
+        .render_raster(view, &hits, &lights, &atlas, settings)?
+        .wait()?;
+    let result = d.read_f32(tracer.output().ok_or("missing film")?)?;
+    assert_eq!(result[0][3], 0.);
+    assert_eq!(result[1][3], 1.);
+    Ok(())
+}
+
+#[test]
+fn matched_indices_do_not_create_a_multiple_scattering_highlight() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let lamps = GpuLights::new(&d, &[Light::lux([0., 0., 1.], [1.; 3])])?;
+    let m = pbr::Material {
+        metallic: 0.,
+        roughness: 1.,
+        ior: 1.,
+        color: [0., 0., 0., 1.],
+        ..Default::default()
+    };
+    let img = measure(&ctx, &d, m, &lamps, false, 1)?;
+    assert!(img.iter().all(|v| v[0] == 0.));
+    Ok(())
+}
+
+#[test]
+fn oblique_dielectric_uses_the_incident_microfacet_angle() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let lamps = GpuLights::new(
+        &d,
+        &[Light::new(
+            LightKind::Directional {
+                direction: [0.96, 0., 0.28],
+            },
+            [1.; 3],
+        )],
+    )?;
+    let surface = pbr::Material {
+        metallic: 0.,
+        roughness: 0.6,
+        color: [0., 0., 0., 1.],
+        ..Default::default()
+    };
+    let p = measure(&ctx, &d, surface, &lamps, false, 1)?[0];
+    // cos(theta_h)=sqrt((1+0.28)/2)=0.8, relative index 1/1.5.
+    let t = 0.84_f64.sqrt();
+    let f = f64::midpoint(
+        ((0.8 - 1.5 * t) / (0.8 + 1.5 * t)).powi(2),
+        ((1.2 - t) / (1.2 + t)).powi(2),
+    );
+    let a2 = 0.6_f64.powi(4);
+    let ndf = a2 / (std::f64::consts::PI * (1. + (a2 - 1.) * 0.64).powi(2));
+    let smith = 0.56 / (0.28 + (a2 + (1. - a2) * 0.28_f64.powi(2)).sqrt());
+    let single = f * ndf * smith / 4.;
+    // Independent 128-point Gauss-Legendre quadrature of the separable
+    // Smith kernel gives E(1), E(0.28) and 2 integral E(u) u du.
+    let avg = 0.797_129_022_3;
+    let f_avg = 0.04 + 0.96 / 21.;
+    let multi = 0.28 / std::f64::consts::PI * (1. - 0.824_526_704_5) * (1. - 0.781_539_483_5)
+        / (1. - avg)
+        * f_avg
+        * f_avg
+        * avg
+        / (1. - f_avg * (1. - avg));
+    assert!(
+        (f64::from(p[0]) - single - multi).abs() < 0.000_002,
+        "{p:?} vs {}",
+        single + multi
+    );
+    Ok(())
+}
+
+fn sky(d: &SamplingDevice, lights: &[Light]) -> Result<GpuLights> {
+    let mut l = GpuLights::new(d, lights)?;
+    l.set_environment(Some(GpuEnvironment::from_latlong(d, [1, 1], &[[1.; 3]])?))?;
+    Ok(l)
+}
+
+#[test]
+fn an_ideal_mirror_sees_the_sky_independently_of_light_selection() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let lamps = sky(
+        &d,
+        &[Light::new(
+            LightKind::Point {
+                position: [1., 1., -1.],
+            },
+            [100.; 3],
+        ); 8],
+    )?;
+    let pixels = measure(
+        &ctx,
+        &d,
+        pbr::Material {
+            roughness: 0.,
+            ..Default::default()
+        },
+        &lamps,
+        false,
+        1,
+    )?;
+    for p in pixels {
+        assert!((p[0] - 1.).abs() < 0.0001, "{p:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn absorption_scales_with_world_distance_inside_a_slab() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let glass = pbr::Material {
+        roughness: 0.,
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ior: 1.,
+        attenuation_distance: 1.,
+        attenuation_color: [0.25, 0.0625, 1.],
+        ..Default::default()
+    };
+    let pixels = measure(&ctx, &d, glass, &sky(&d, &[])?, true, 4)?;
+    for p in pixels {
+        assert!(
+            (p[0] - 0.5).abs() < 0.0001
+                && (p[1] - 0.25).abs() < 0.0001
+                && (p[2] - 1.).abs() < 0.0001,
+            "{p:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn free_flight_extinction_matches_analytic_slab_and_scattering_returns_light() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut glass = pbr::Material {
+        roughness: 0.,
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ior: 1.,
+        scatter_distance: 0.5,
+        scatter_color: [0.; 3],
+        ..Default::default()
+    };
+    let lamps = sky(&d, &[])?;
+    let first = measure(&ctx, &d, glass.clone(), &lamps, true, 256)?;
+    let mean = |p: &[[f32; 4]], c: usize| p.iter().map(|x| x[c]).sum::<f32>() / (p.len() as f32);
+    assert!((mean(&first, 0) - (-1_f32).exp()).abs() < 0.015);
+    glass.scatter_color = [0.9, 0.3, 0.];
+    let next = measure(&ctx, &d, glass, &lamps, true, 256)?;
+    assert!(mean(&next, 0) > mean(&next, 1) && mean(&next, 1) > mean(&next, 2));
+    assert!((mean(&next, 2) - mean(&first, 0)).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn ies_scales_the_connection_and_hdr_preserves_values_above_white() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut lights = GpuLights::new(
+        &d,
+        &[Light::new(
+            LightKind::Point {
+                position: [0., 0., -0.75],
+            },
+            [1.; 3],
+        )],
+    )?;
+    let m = pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        ..Default::default()
+    };
+    let a = measure(&ctx, &d, m.clone(), &lights, false, 1)?;
+    let profile = IesProfile::parse(
+        "IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 3 1 1 2 0 0 0 1 1 1\n0 90 180 0 100 100 200",
+        [0., 0., 1.],
+        [1., 0., 0.],
+    )?;
+    lights.set_ies(0, Some(profile))?;
+    let b = measure(&ctx, &d, m, &lights, false, 1)?;
+    for (a, b) in a.iter().zip(b) {
+        assert!(a[0] > 0. && (b[0] * 2. - a[0]).abs() < 1e-6);
+    }
+    assert!(GpuEnvironment::from_hdr(&d, b"bad").is_err());
+    let hdr = GpuEnvironment::from_hdr(
+        &d,
+        b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x40\x20\x83",
+    )?;
+    let mut sky = GpuLights::new(&d, &[])?;
+    sky.set_environment(Some(hdr))?;
+    let rgb = measure(
+        &ctx,
+        &d,
+        pbr::Material {
+            roughness: 0.,
+            ..Default::default()
+        },
+        &sky,
+        false,
+        1,
+    )?;
+    assert_eq!(rgb[0], [4., 2., 1., 1.]);
+    Ok(())
+}

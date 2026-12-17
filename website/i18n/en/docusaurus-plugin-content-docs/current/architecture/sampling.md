@@ -6,11 +6,31 @@ title: Independent sampling
 
 `tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. Ordinary 3D views and Studio keep their unlit output.
 
-## GPU reference transport
+## GPU light transport
+
+Create one `scene::GpuTransport` per view after setting up primary visibility. Hybrid consumes primary hits and traces secondary rays. Path traces the camera rays. Reference starts from a fresh jittered film. Use `render_raster` to supply a matching external visibility atlas in Hybrid mode.
+
+```rust
+use tileink::scene3d::sampling::scene::{
+    GpuTransport, TransportMode, TransportReuse, TransportSettings,
+};
+let mut transport = GpuTransport::new(&primary)?;
+let mut settings = TransportSettings {
+    mode: TransportMode::Hybrid,
+    reuse: TransportReuse::Enhanced,
+    ..Default::default()
+};
+settings.rays.max_bounces = 3;
+transport.render(scene, &primary, &lights, settings)?.wait()?;
+```
+
+Keep the instance between frames and advance both visibility and `settings.frame`. Reuse options are Off, Direct, Indirect, Path and Enhanced. Reuse runs with one pixel-centre sample. Indirect, Path and Enhanced use the same surface replay with different prefix lengths. Request matching primary guides with `signals(&primary)`. Radiance remains unfiltered.
+
+Use `Light::lumens` for point, spot and rectangular lights, or `Light::lux` for directional emitters. Point sources accept Type C IES profiles with TILT=NONE. Decode Radiance RGBE panoramas with `GpuEnvironment::from_hdr`.
 
 On DX12 or Vulkan, submit visibility, materials and lights, then call `GpuReferenceTracer::new(&primary)` and `render(scene, &primary, &lights, settings)`. Wait for the last submission before reading scene-linear RGB from `output()`. Alpha reports the valid sample fraction. Reject reference frames below one. Each call starts fresh and allows up to 32 secondary hits.
 
-Run `python scripts/reference/run.py --blender blender` from the repository root for source assets, Cycles comparisons, EXR, PNG and numerical results from both backends. The default uses three views and OptiX. Pass `--cpu` for CPU Cycles. Tileink transport stays on the GPU.
+Run `python scripts/reference/run.py --blender blender` from the repository root for source assets, Cycles comparisons, EXR, PNG and numerical results from both backends. Choose workshop, automotive, interior, machine or glass with `--scene`. The default uses three views and OptiX. Pass `--cpu` for CPU Cycles. Tileink transport stays on the GPU.
 
 ## Address a draw
 

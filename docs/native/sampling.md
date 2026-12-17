@@ -1,6 +1,6 @@
 # 独立采样系统
 
-入口在 [scene3d::sampling](../../src/native/scene3d/sampling.rs)。提供采样、复用、预算管理和独立的三角形查询。独立的 [GPU 参考积分器](reference-transport.md) 可用于核对采样结果。现有视口不会分配采样资源。调用示例见[使用说明](../../website/docs/architecture/sampling.md)。
+入口在 [scene3d::sampling](../../src/native/scene3d/sampling.rs)。提供采样、复用、预算管理和独立的三角形查询。[GPU 光照传输](reference-transport.md) 按需消费采样结果，支持混合、实时路径和独立参考模式。现有视口不会分配采样资源。调用示例见[使用说明](../../website/docs/architecture/sampling.md)。
 
 [采样管线分析与性能对照](query-passes.md)记录逐资源分配、静态输入优化、按需预热及逐 Pass 时间戳。此前的[运行时审查与性能对照](query-runtime.md)包含跨格精度、临时显存回收、计算屏障和场景预编译。此前的[冷启动专项](query-cold-start.md)对照了 DX12 和 Vulkan 的编译与原生管线创建，每端每版 100 次独立启动。[上一轮复核与性能对照](query-p0-followup.md)涵盖首帧、射线队列与多段历史。此前的[采样审查与性能对照](query-p0.md)覆盖启动、单段重放和自适应队列。上一轮测试见[GPU 查询稳定性与长回放](query-stability.md)，包含相机相对坐标、低预算反馈、射线队列和两端的逐项测量。
 

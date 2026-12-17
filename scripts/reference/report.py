@@ -5,6 +5,7 @@ import json
 
 def write_report(root, result):
     scene = json.loads((root/'scene.json').read_text())
+    name = escape(scene.get('scene','workshop'))
     count = max(result)
     frames = len(scene['cameras'])
     info = f"{scene['width']} × {scene['height']}  ·  {frames} 帧  ·  {scene['bounces']} 次反弹  ·  未降噪"
@@ -29,7 +30,7 @@ def write_report(root, result):
             rows.append(f'<tr data-count="{samples}"><th>{method}</th>{cells}</tr>')
     page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tileink · 工业展台</title>
+<title>Tileink · {name}</title>
 <style>
 :root{{color-scheme:dark;font:14px system-ui;background:#151719;color:#e5e9ec}}
 body{{max-width:1540px;margin:4vw auto;padding:0 3vw}}h1{{font-size:25px;letter-spacing:.04em}}
@@ -40,7 +41,7 @@ input{{vertical-align:middle;accent-color:#66d4c9}}select{{padding:4px 8px}}
 table{{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}}
 td,th{{padding:10px;text-align:right;border-bottom:1px solid #30363b}}th:first-child{{text-align:left}}
 </style>
-<h1>Tileink　工业展台</h1><p>{escape(info)}</p>
+<h1>Tileink　{name}</h1><p>{escape(info)}</p>
 <label>Tileink 采样数　<select id="samples">{choices}</select></label>
 <label>机位　<input type="range" min="0" max="{frames-1}" value="0" id="frame">
 <output>1</output> / {frames}</label>
@@ -49,7 +50,7 @@ td,th{{padding:10px;text-align:right;border-bottom:1px solid #30363b}}th:first-c
 <th>均方根误差</th><th>平均偏差</th><th>RGB 总量比</th><th>帧间残差</th><th>最大绝对误差</th>
 </tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <p>点击图片打开原图。数值统计覆盖全部机位，使用显示变换前的线性 RGB。帧间残差含视差和采样噪声。</p>
-<a href="metrics.json">全部指标</a>　<a href="workshop.blend">Blender 工程</a>　<a href="workshop.glb">GLB 模型</a>
+<a href="metrics.json">全部指标</a>　<a href="{name}.blend">Blender 工程</a>　<a href="{name}.glb">GLB 模型</a>
 <script>
 const samples = document.querySelector('#samples'), frame = document.querySelector('#frame')
 function refresh() {{

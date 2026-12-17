@@ -50,6 +50,13 @@ class ReferenceMetrics(unittest.TestCase):
             html = (folder/'review.html').read_text(encoding='utf8')
             for name in ('dx12-8-0.png','vulkan-8-0.png','cycles-0.png'):
                 self.assertIn(name, html)
+            for name in ('workshop', 'automotive', 'machine', 'interior', 'glass'):
+                scene['scene'] = name
+                (folder/'scene.json').write_text(json.dumps(scene))
+                write_report(folder, entries)
+                html = (folder/'review.html').read_text(encoding='utf8')
+                self.assertIn(f'href="{name}.blend"', html)
+                self.assertIn(f'href="{name}.glb"', html)
 
 
 if __name__=='__main__':

@@ -6,11 +6,31 @@ title: 独立采样
 
 `tileink::scene3d::sampling` 负责决定取多少样本、从哪里取、每个样本的概率和权重。仅创建计划不会提交 GPU 任务。常规 3D 视口和 Studio 保持原来的无光照行为。
 
-## GPU 参考积分
+## GPU 光照传输
+
+`scene::GpuTransport` 共用混合、实时路径与参考积分。先运行主可见性，再按视口创建实例。下例用一个储备池分配零到三次反弹的直接连接。
+
+```rust
+use tileink::scene3d::sampling::scene::{
+    GpuTransport, TransportMode, TransportReuse, TransportSettings,
+};
+let mut transport = GpuTransport::new(&primary)?;
+let mut settings = TransportSettings {
+    mode: TransportMode::Hybrid,
+    reuse: TransportReuse::Enhanced,
+    ..Default::default()
+};
+settings.rays.max_bounces = 3;
+transport.render(scene, &primary, &lights, settings)?.wait()?;
+```
+
+跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可通过 `render_raster` 提供外部图集。Path 追踪相机射线。复用选项有 Off、Direct、Indirect、Path、Enhanced。开启后使用一个像素中心样本。间接、路径和混合长度复用共享 Enhanced 的材质路径重放。用 `signals(&primary)` 查询匹配的中心样本和引导图。当前输出未降噪。
+
+点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
 
 在 DX12 或 Vulkan 上先提交主可见性、材质和光源，再调用 `GpuReferenceTracer::new(&primary)` 与 `render(scene, &primary, &lights, settings)`。等待末次提交后读取 `output()` 的浮点线性 RGB。Alpha 为有效样本比例，低于 1 时不能用作参考。每次调用从零开始，支持最多 32 次次级命中。
 
-仓库根目录运行 `python scripts/reference/run.py --blender blender` 可生成原始模型、Cycles 对照、两端 EXR、PNG 和误差报告。默认三帧，使用 OptiX。可加 `--cpu` 让 Cycles 在 CPU 上运行。Tileink 的路径仍在 GPU 上计算。
+仓库根目录运行 `python scripts/reference/run.py --blender blender` 可生成原始模型、Cycles 对照、两端 EXR、PNG 和误差报告。`--scene` 支持 workshop、automotive、interior、machine、glass。默认三帧，使用 OptiX。可加 `--cpu` 让 Cycles 在 CPU 上运行。Tileink 的路径仍在 GPU 上计算。
 
 ## 用地址取样
 
