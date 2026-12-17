@@ -77,6 +77,7 @@ struct TiWalkState{
     float2 bary;
     float2 cone;
     TiMedia media;
+    TiFootprint footprint;
 #endif
 };
 // Replay a hemisphere variate instead of reconnecting an old ray hit.
@@ -92,13 +93,17 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
     hit.uv=state.bary;
     hit.t=0;
     float4 m[16],uv;
+    float3 dn[2];
 #if TI_ATLAS==4
     uint2 size=settings.region.xy;
     if(bounce==1u && TI_LOAD(surface_inputs,pixel+uint2(2,3)*size).w>0){
         [unroll]for(uint j=0;j<16;j++)m[j]=TI_LOAD(surface_inputs,pixel+uint2(j%4,j/4)*size);
+        float4 attr[9];
+        ti_attributes(float4(float(hit.obj),float(hit.prim),hit.uv),hit.normal,0,state.view,state.cone.x,state.footprint,dn,attr);
     }else
 #endif
-    if(!ti_path_material(hit,state.view,state.cone.x,m,uv))return false;
+    if(!ti_path_material(hit,state.view,state.cone.x,state.footprint,dn,m,uv))return false;
+    if(bounce==1u && m[8].w>0 && !ti_interior(state.media,hit.position,state.view,w.face))return false;
     TiInterface boundary=ti_boundary(state.media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
     TiLobes lobes=ti_material_lobes(m,w.normal,state.view,boundary);
 #else
@@ -119,10 +124,15 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
     w.density*=0.15915494309f;
 #endif
     TiHit h;
-    if(!ti_closest_from(w.position,dir,0.0f,3.402823466e+38f,255u,w.face,h))return false;
+    float3 start=w.position;
+#if TI_PREFIX==4
+    start=ti_depart(hit,pick.through!=0u,m[8].w>0);
+#endif
+    if(!ti_closest_from(start,dir,0.0f,3.402823466e+38f,255u,w.face,h))return false;
 #if TI_PREFIX==4
     if(pick.through!=0u && !ti_cross(state.media,boundary,w.face.x))return false;
     state.bary=h.uv;
+    state.footprint=ti_scattered_frame(state.footprint,state.view,lobes,dn,pick,h);
     state.cone=ti_advance_cone(state.cone,h.t,pick.spread,pick.through!=0u && lobes.thin==0u?lobes.eta:1.0f);
 #endif
     state.view=-dir;
@@ -148,6 +158,7 @@ TiLightWalk ti_light_walk(float3 pos,float3 n,uint2 face,uint seed,uint segments
 #if TI_PREFIX==4
     state.media=ti_media(1.0f);
     state.cone=ti_camera_cone(pos);
+    state.footprint=ti_camera_frame(pos,view,n);
     state.bary=TI_LOAD(receivers,pixel+uint2(0,settings.region.y)).zw;
 #endif
     [loop]for(uint i=1u;i<w.segments;i++){

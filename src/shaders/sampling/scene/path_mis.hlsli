@@ -6,14 +6,20 @@ float ti_power(float a,float b){
     float2 ab=float2(a,b)/scale;
     return ab.x*ab.x/dot(ab,ab);
 }
+uint2 ti_sky_pixel(float3 d,uint w,uint h){
+    const float pi=3.141592654f;
+    uint y=min(h-1u,uint(acos(clamp(d.y,-1,1))*float(h)/pi));
+    float longitude=any(d.xz!=0)?atan2(d.z,d.x):0;
+    uint x=min(w-1u,uint(frac(longitude/(2*pi))*float(w)));
+    return uint2(x,y);
+}
 float ti_sky_density(float3 d){
     uint w,h;
     sky.GetDimensions(w,h);
     w--;
     const float pi=3.141592654f;
-    uint y=min(h-1u,uint(acos(clamp(d.y,-1,1))*float(h)/pi));
-    float longitude=any(d.xz!=0)?atan2(d.z,d.x):0;
-    uint x=min(w-1u,uint(frac(longitude/(2*pi))*float(w)));
+    uint2 ij=ti_sky_pixel(d,w,h);
+    uint x=ij.x,y=ij.y;
     float4 row=TI_LOAD(sky,uint2(w,y));
     float total=TI_LOAD(sky,uint2(w,h-1u)).z;
     float dy=row.z-(y>0?TI_LOAD(sky,uint2(w,y-1u)).z:0);
@@ -23,7 +29,8 @@ float ti_sky_density(float3 d){
 }
 // Intersect the selected panel, mesh triangle or sky with a BSDF draw.
 // The connection is in the product space of emitter identity and direction.
-float ti_emitter_pdf(uint key,uint kind,float3 pos,float3 d,out float distance){
+float ti_emitter_pdf(uint key,uint kind,float3 pos,float3 d,out float distance,out float2 bary){
+    bary=0;
     distance=0;
     if(kind<3u)return 0;
     if(kind==6u){
@@ -44,6 +51,7 @@ float ti_emitter_pdf(uint key,uint kind,float3 pos,float3 d,out float distance){
         if(any(abs(uv)>0.5f))return 0;
     }else{
         uv+=1.0f/3.0f;
+        bary=uv;
         if(any(uv<0)||uv.x+uv.y>1)return 0;
         det*=0.5f;
     }
@@ -54,17 +62,23 @@ float ti_emitter_pdf(uint key,uint kind,float3 pos,float3 d,out float distance){
 }
 struct TiPair {
     float4 light_ray,light_pdf,scatter_pdf,visibility;
+#ifdef TI_INTEGRATE
+    float3 direct,scattered;
+#endif
 };
-float2 ti_path_random(uint2 p,uint domain){
+float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     uint4 opt=settings.options;
-    TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,settings.features.x,0u,opt.z);
-    return ti_draw(address,opt.w,false TI_STBN_USE).xy;
+    TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
+    return ti_draw(address,index,false TI_STBN_USE).xy;
 }
-TiPair ti_pair(TiHit hit,TiLobes l,float3 view,TiScatter x,uint2 pxy){
+float2 ti_path_random(uint2 p,uint domain){
+    return ti_path_sample(p,domain,settings.features.x,settings.options.w);
+}
+TiPair ti_pair(TiHit hit,TiLobes l,float3 view,TiScatter x,uint2 pxy,uint bounce,uint index){
     TiPair p=(TiPair)0;
     if(settings.region.z==0u)return p;
-    float2 select_uv=ti_path_random(pxy,settings.layout_info.x);
-    float2 uv=ti_path_random(pxy,settings.layout_info.y);
+    float2 select_uv=ti_path_sample(pxy,settings.layout_info.x,bounce,index);
+    float2 uv=ti_path_sample(pxy,settings.layout_info.y,bounce,index);
     float weight;
     uint key=ti_light_bvh(hit.position,hit.normal,select_uv,weight);
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
@@ -78,15 +92,29 @@ TiPair ti_pair(TiHit hit,TiLobes l,float3 view,TiScatter x,uint2 pxy){
         p.light_ray=float4(r.direction,r.distance_to_light);
         p.light_pdf=float4(mass*a,mass*b,ti_power(a,b),id);
         p.visibility.x=ti_light_visibility(hit.position,face,r);
+#ifdef TI_INTEGRATE
+        float falloff=(kind==1u||kind==2u)?rcp(r.distance_to_light*r.distance_to_light):1;
+        p.direct=r.emission*(falloff*r.cone*p.visibility.x*p.light_pdf.z*weight/a);
+#endif
     }
     if(x.pdf>0){
         float t;
-        float pdf=ti_emitter_pdf(key,kind,hit.position,x.dir,t);
+        float2 bary;
+        float pdf=ti_emitter_pdf(key,kind,hit.position,x.dir,t,bary);
         if(x.delta!=0u)pdf=0;
         p.scatter_pdf=float4(mass*x.pdf,mass*pdf,ti_power(x.pdf,pdf),t);
         if(t>0){
             r.direction=x.dir;r.distance_to_light=t;
             p.visibility.y=ti_light_visibility(hit.position,face,r);
+#ifdef TI_INTEGRATE
+            float3 rgb=TI_LOAD(emitters,ti_emitter_at(key,0)).xyz;
+            if(kind==6u){
+                uint w,h;
+                sky.GetDimensions(w,h);
+                rgb=TI_LOAD(sky,ti_sky_pixel(x.dir,w-1u,h)).xyz;
+            }else if(kind>=4u)rgb*=ti_coverage(r.endpoint.x,r.endpoint.y,bary,false);
+            p.scattered=rgb*(p.visibility.y*p.scatter_pdf.z*weight);
+#endif
         }
     }
     p.visibility.zw=float2(mass,kind);

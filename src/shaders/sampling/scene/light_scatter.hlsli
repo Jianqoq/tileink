@@ -71,6 +71,13 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices)
     if(!(x.pdf>0 && isfinite(x.pdf)))return (TiScatter)0;
     return x;
 }
+#if TI_PREFIX==4
+TiFootprint ti_scattered_frame(TiFootprint f,float3 view,TiLobes l,float3 dn[2],TiScatter x,TiHit hit){
+    bool through=x.through!=0u;
+    bool coat=!through && dot(reflect(-view,l.coat_n),x.dir)>dot(reflect(-view,l.n),x.dir);
+    return ti_propagate(f,view,coat?l.coat_n:l.n,dn,x.dir,l.thin!=0u?1:l.eta,through,x.delta!=0u,hit);
+}
+#endif
 #ifdef TI_PATH_WAVE
 // Reverse the geometric side and the boundary, not just the incident ray.
 // Useful for reciprocity checks and a future bidirectional consumer.

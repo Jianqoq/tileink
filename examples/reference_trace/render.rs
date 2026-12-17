@@ -1,0 +1,185 @@
+use glam::{Mat4, Vec3};
+use serde::Deserialize;
+use std::{env, fs, path::PathBuf};
+use tileink::scene3d::{
+    LodChain, Mesh, Msaa, Vertex, pbr,
+    sampling::{SamplingDevice, scene::*},
+};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[derive(Deserialize)]
+struct Surface {
+    count: usize,
+    color: [f32; 3],
+    rough: f32,
+    metal: f32,
+    spec: f32,
+    glass: bool,
+    #[serde(default)]
+    emission: [f32; 3],
+}
+#[derive(Deserialize)]
+struct Camera {
+    eye: [f32; 3],
+    target: [f32; 3],
+}
+#[derive(Deserialize)]
+struct Export {
+    width: u32,
+    height: u32,
+    lens: f32,
+    sensor: f32,
+    seed: u32,
+    bounces: u32,
+    meshes: Vec<Surface>,
+    cameras: Vec<Camera>,
+    sky: [f32; 3],
+}
+impl Surface {
+    fn material(&self) -> pbr::Material {
+        let strength = Vec3::from(self.emission).max_element().max(1.);
+        pbr::Material {
+            color: Vec3::from(self.color).extend(1.).to_array(),
+            roughness: self.rough,
+            metallic: self.metal,
+            specular: self.spec,
+            transmission: f32::from(self.glass),
+            thickness: f32::from(self.glass),
+            emissive: self.emission.map(|x| x / strength),
+            emissive_strength: strength,
+            ..Default::default()
+        }
+    }
+}
+pub fn run() -> Result<()> {
+    let mut args = env::args_os().skip(1);
+    let dir = PathBuf::from(args.next().ok_or("expected export folder")?);
+    let samples: u32 = args
+        .next()
+        .ok_or("expected sample count")?
+        .to_str()
+        .ok_or("invalid SPP")?
+        .parse()?;
+    let export: Export = serde_json::from_slice(&fs::read(dir.join("scene.json"))?)?;
+    let bytes = fs::read(dir.join("triangles.bin"))?;
+    let mut stream = bytes.as_slice();
+    let ctx = super::graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mut meshes = Vec::new();
+    let mut sources = Vec::new();
+    for (row, item) in export.meshes.iter().enumerate() {
+        if item.count == 0 || !item.count.is_multiple_of(3) || item.count > stream.len() / 32 {
+            return Err("invalid vertex count".into());
+        }
+        let (part, tail) = stream.split_at(item.count * 32);
+        stream = tail;
+        let vertices: Vec<_> = part
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|v| {
+                let word = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+                Vertex {
+                    position: [word(0), word(4), word(8)],
+                    normal: [word(12), word(16), word(20)],
+                    uv: [word(24), word(28)],
+                }
+            })
+            .collect();
+        meshes.push(Mesh::new(
+            &ctx,
+            &vertices,
+            &(0..u32::try_from(item.count)?).collect::<Vec<_>>(),
+        )?);
+        if item.emission != [0.; 3] {
+            sources.push(MeshLight {
+                instance: row as u64 + 1,
+                emission: item.emission,
+                two_sided: true,
+            });
+        }
+    }
+    if !stream.is_empty() {
+        return Err("trailing mesh data".into());
+    }
+    let chains: Vec<_> = meshes.iter().map(LodChain::new).collect();
+    let instances: Vec<_> = chains
+        .iter()
+        .enumerate()
+        .map(|(i, geometry)| pbr::Instance {
+            geometry,
+            model: Mat4::IDENTITY,
+            material: i,
+            motion_id: i as u64 + 1,
+        })
+        .collect();
+    let materials: Vec<_> = export.meshes.iter().map(Surface::material).collect();
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&device);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&device, [export.width, export.height])?;
+    hits.request_materials(&atlas, &materials, MaterialOutput::Core, None)?;
+    let mut lamps = GpuLights::new(&device, &[])?;
+    lamps.set_mesh_lights(&sources)?;
+    lamps.set_environment(Some(GpuEnvironment::from_latlong(
+        &device,
+        [1, 1],
+        &[export.sky],
+    )?))?;
+    let mut pt = GpuReferenceTracer::new(&hits)?;
+    let aspect = export.width as f32 / export.height as f32;
+    let fov = 2. * (export.sensor / (2. * export.lens * aspect)).atan();
+    let projection = glam::camera::rh::proj::directx::perspective(fov, aspect, 0.01, 10.);
+    let backend = if cfg!(feature = "dx12") {
+        "dx12"
+    } else {
+        "vulkan"
+    };
+    for (i, key) in export.cameras.iter().enumerate() {
+        let vp = projection
+            * glam::camera::rh::view::look_at_mat4(key.eye.into(), key.target.into(), Vec3::Z);
+        hits.run(
+            view,
+            PrimaryCamera {
+                view_projection: vp,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+        pt.render(
+            view,
+            &hits,
+            &lamps,
+            ReferenceSettings {
+                samples,
+                max_bounces: export.bounces,
+                seed: export.seed,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+        let rgba = device.read_f32(pt.output().ok_or("unpublished frame")?)?;
+        let invalid = rgba
+            .iter()
+            .filter(|p| p[3] != 1. || !p.iter().all(|v| v.is_finite()))
+            .count();
+        if invalid != 0 {
+            return Err(format!("{invalid} pixels have incomplete samples").into());
+        }
+        let rgb: Vec<_> = rgba
+            .iter()
+            .flat_map(|p| p[..3].iter().flat_map(|x| x.to_le_bytes()))
+            .collect();
+        fs::write(dir.join(format!("{backend}-{samples}-{i}.rgb")), rgb)?;
+        println!("{backend}: frame {i}, {samples} spp");
+    }
+    Ok(())
+}

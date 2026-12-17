@@ -1,6 +1,6 @@
 # 独立采样系统
 
-入口在 [scene3d::sampling](../../src/native/scene3d/sampling.rs)。提供采样、复用、预算管理和独立的三角形查询。照明积分与降噪不在此模块中。现有视口不会分配采样资源。调用示例见[使用说明](../../website/docs/architecture/sampling.md)。
+入口在 [scene3d::sampling](../../src/native/scene3d/sampling.rs)。提供采样、复用、预算管理和独立的三角形查询。独立的 [GPU 参考积分器](reference-transport.md) 可用于核对采样结果。现有视口不会分配采样资源。调用示例见[使用说明](../../website/docs/architecture/sampling.md)。
 
 [采样管线分析与性能对照](query-passes.md)记录逐资源分配、静态输入优化、按需预热及逐 Pass 时间戳。此前的[运行时审查与性能对照](query-runtime.md)包含跨格精度、临时显存回收、计算屏障和场景预编译。此前的[冷启动专项](query-cold-start.md)对照了 DX12 和 Vulkan 的编译与原生管线创建，每端每版 100 次独立启动。[上一轮复核与性能对照](query-p0-followup.md)涵盖首帧、射线队列与多段历史。此前的[采样审查与性能对照](query-p0.md)覆盖启动、单段重放和自适应队列。上一轮测试见[GPU 查询稳定性与长回放](query-stability.md)，包含相机相对坐标、低预算反馈、射线队列和两端的逐项测量。
 
@@ -109,15 +109,17 @@ let job = paths.run(scene, &primary, &lights, draw, budget)?;
 
 `max_bounces` 表示允许到达的次级顶点数，范围为 0–7。值为 0 时仍会在相机命中点生成局部提案。轮盘赌在指定深度生成独立随机数，只有继续路径才把存活概率乘入前缀密度。若已经使用联合前缀密度，不要再除一次存活概率。光源选择、光面位置、散射选择、散射方向和终止各自使用 `Sampler` 对应的维度和序列。
 
-主射线锥由投影矩阵与像素宽度初始化。每段按距离、折射率比和散射宽度扩展，在命中平面投影两个正交方向，解出四组 UV 梯度，交给与首个表面共用的 mip 和各向异性过滤。这个足迹是几何近似，未跟踪曲面聚焦和完整射线微分。透明裁切与材质贴图合计最多绑定 14 页。
+相机按像素的横纵跨度分别初始化位置与方向微分。镜面反射和折射继续传播微分，使用顶点法线的变化近似曲率。粗糙事件及退化方向改用射线锥估计足迹。四组 UV 共享主表面的 mip 和各向异性过滤。法线贴图没有独立微分。透明裁切与材质贴图合计最多绑定 14 页。
 
 粗糙反射和折射使用各向异性 GGX 可见法线，透射使用折射半向量的雅可比。镜面事件的概率质量和立体角密度分开保存。材质提案还包含漫反射、漫透射、独立法线的清漆、Charlie 绒面及三波长薄膜干涉。各层混合比例用于分配样本。只有几何法线允许的方向才能继续，拒绝后保留空样本。
 
-厚度大于零表示闭合介质边界，按实例身份配对进入与退出。空气、玻璃和水使用绝对折射率。透射才改变栈，反射和全反射保持原栈。初始栈为空，第一次从背面出射时推断相机位于该材质内。栈深上限为 8。闭合壳体要求绕序一致、严格嵌套。相交体、相机初始位于多层内部的消歧，以及体吸收与散射不在本接口内。零厚度薄片的透射保持原方向。
+厚度大于零表示闭合介质。首次命中体边界时沿视线反向查询，恢复相机所在的嵌套或相交介质，最多检查 128 个交点。按实例身份保留最多 8 层，后进入的介质优先。离开被覆盖的介质不改变当前折射率。仅透射改变成员。闭合壳体需保持绕序一致，每个体单独实例化。零厚度薄片的透射保持原方向。体吸收和散射尚未建模。
 
 同一顶点的光源和 BSDF 提案共享一次光源 BVH 选取。给定发光体编号，两种方法都对同一方向求值。令 a、b 为选灯概率乘以各自的条件方向密度，光源权重为 `a² / (a² + b²)`。BSDF 提案在自己的样本上交换两项。理想事件只与相同概率测度比较。ReSTIR 的归一化权重不能充当 PDF，不能把两条入口覆盖同一域的结果直接相加。
 
-主机按深度上限录制命令。GPU 将仍然活动的路径按下一命中点的透射类别从队列两端写入，生成间接调度参数。像素独占路径状态，调度顺序不改变随机地址。`run_with_vertices` 的回调在录制时插入每个深度的 GPU 消费者。读取时检查深度，已经终止的像素保留先前记录。普通 `output()` 仅保留最后一次访问到的顶点。每像素的结果图集占 192 字节，路径状态占 144 字节，两个索引队列合计占 8 字节，另需少量计数器和调度参数。
+用 `GpuLightBatch::partitioned` 组合需要相加的不同深度。它检查可见性掩码一致，并要求每个深度恰好有一个策略负责。用 `ContributionPlan::owner` 查询所属请求。重叠提案应在同一 Combined 预算中求混合概率。普通批次仍可单独对照相同深度的不同策略。
+
+主机按深度上限录制命令。GPU 将仍然活动的路径按下一命中点的透射类别从队列两端写入，生成间接调度参数。像素独占路径状态，调度顺序不改变随机地址。`run_with_vertices` 的回调在录制时插入每个深度的 GPU 消费者。读取时检查深度，已经终止的像素保留先前记录。普通 `output()` 仅保留最后一次访问到的顶点。每像素的结果图集占 192 字节，路径状态占 192 字节，两个索引队列合计占 8 字节，另需少量计数器和调度参数。
 
 | 3×4 RGBA32F 图块，行优先 | 通道 |
 | --- | --- |
@@ -161,7 +163,7 @@ let job = paths.run(scene, &primary, &lights, draw, budget)?;
 
 [次级表面与波前回归](../../tests/sampling_query/light_secondary.rs) 用 65 × 65 个像素检查空气、玻璃、水、玻璃、空气四个界面，包含锥足迹覆盖多个纹素的棋盘、背面全反射、倾斜法线、空路径计数、轮盘赌和混用不同采样序列的七次反弹。[物理回归](../../tests/sampling_query/light_physics.rs) 固定 113 × 113 个样本，以双精度核对[粗糙折射的雅可比](https://www.pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)、反向 GGX 概率和条件 MIS。粗糙度为 1、垂直入射、单位菲涅耳的 GGX 单次散射反照率参考值为 `1 − ln(2)`。拒绝的反射对分子贡献为零，分母仍包含它们。旋转各向异性切线后验证方向二阶矩换轴。脚本检查六组材料数据齐全再比较两个后端。
 
-绒面与薄膜的参数来自 [KHR_materials_sheen](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_sheen/README.md) 和 [KHR_materials_iridescence](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_iridescence/README.md)。这里只测试采样分布，完整材质响应的白炉测试要等积分阶段。审查和修正记录见[路径采样审查](path-sampling-review.md)。
+绒面与薄膜的参数来自 [KHR_materials_sheen](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_sheen/README.md) 和 [KHR_materials_iridescence](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_iridescence/README.md)。[参考积分回归](../../tests/sampling_query/transport.rs) 另查白炉能量与多光源收敛。审查和修正记录见[路径采样审查](path-sampling-review.md)。
 
 [光源与遮挡](../../tests/sampling_query/lights.rs)、[分布与历史](../../tests/sampling_query/light_selection.rs) 和 [统计回归](../../tests/sampling_query/light_quality.rs) 覆盖了 12,291 盏灯的局部更新与重建、动态三角形、环境像素立体角、帧号冲突、越界、切镜、混合输入和遮挡变化。
 

@@ -6,6 +6,12 @@ title: Independent sampling
 
 `tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. Ordinary 3D views and Studio keep their unlit output.
 
+## GPU reference transport
+
+On DX12 or Vulkan, submit visibility, materials and lights, then call `GpuReferenceTracer::new(&primary)` and `render(scene, &primary, &lights, settings)`. Wait for the last submission before reading scene-linear RGB from `output()`. Alpha reports the valid sample fraction. Reject reference frames below one. Each call starts fresh and allows up to 32 secondary hits.
+
+Run `python scripts/reference/run.py --blender blender` from the repository root for source assets, Cycles comparisons, EXR, PNG and numerical results from both backends. The default uses three views and OptiX. Pass `--cpu` for CPU Cycles. Tileink transport stays on the GPU.
+
 ## Address a draw
 
 Use a seed, frame, pixel, domain, bounce, dimension and index. Assign independent variables separate dimensions. A scalar is the first coordinate of a two-dimensional draw at the same address. Z++ uses a dedicated construction for three dimensions.
@@ -263,15 +269,17 @@ let job = paths.run(scene, &primary, &lights, draw, budget)?;
 
 `max_bounces` counts secondary hits from 0 through 7. At zero the primary hit still produces local proposals. Roulette starts on the outgoing edge at the specified depth. The prefix PDF already includes survival. Do not divide by survival a second time. Light choice, emitter coordinates, scatter choice, scatter direction and termination use separate routed sampler domains.
 
-The projected pixel sets the initial ray cone. Propagation uses travel distance, relative IOR and scattering width. Projecting two perpendicular offsets onto the hit plane yields gradients for all four UV sets. The primary and secondary paths share mip filtering, anisotropic filtering and material graphs. The cone approximates the footprint without curvature focusing or full ray differentials. Coverage and material textures together may occupy up to 14 pages.
+Position and direction differentials start from separate horizontal and vertical pixel offsets. Specular reflection and refraction propagate them using vertex normal gradients. Rough events and degenerate axes fall back to ray cones. All four UV sets share the primary mip and anisotropic filters. Normal maps have no independent differential. Coverage and material textures together may occupy up to 14 pages.
 
 The proposal mixes diffuse reflection and transmission, visible anisotropic GGX normals, rough refraction with a half-vector Jacobian, clearcoat with its own normal, Charlie sheen and three-wavelength thin-film interference. Mixture weights allocate samples. Invalid geometric sides count as null draws. A delta event carries discrete mass separately from solid-angle densities.
 
-Positive thickness marks a closed boundary. The eight-entry stack matches instances, including distinct shells made of the same material. Only transmission changes the stack. At an initial back face the material supplies the incident index. This requires consistently wound, strictly nested shells. Arbitrary overlaps and a camera starting inside several unknown shells are unsupported. Thin-sheet transmission continues straight through. Volume absorption and scattering are outside sampling.
+Positive thickness marks a consistently wound, closed volume with a unique instance. A reverse query from the first hit on a solid can recover nested and overlapping camera media within 128 intersections. Up to eight active volumes use last-entered priority. Leaving a buried volume preserves the current IOR. Only transmission changes membership. Thin sheets transmit straight through. The model omits volume absorption and scattering.
 
 Both strategies condition on one Light BVH leaf. At a sampled direction, let a and b be the selection mass times each conditional directional PDF. The light weight is `a² / (a² + b²)`. At the BSDF sample, swap the techniques. Only compatible measures compete. Never substitute the ReSTIR normalization for a PDF or add two overlapping estimates without weighting.
 
-The host records the maximum number of waves. GPU lanes append surviving pixel indices from opposite ends of the queue by transmission class and update indirect dispatch arguments. Stable pixel identities keep random addresses invariant under queue permutations. Use `run_with_vertices` to record a GPU consumer after each wave. Check depth because terminated lanes retain their last vertex. The final `output()` contains the last reached vertex only. Per pixel the result uses 192 bytes, state uses 144 and the two queues use 8 total, plus counters and dispatch arguments.
+Use `GpuLightBatch::partitioned` to combine disjoint depths. It checks visibility masks and requires one owner for every depth. Query the request index with `ContributionPlan::owner`. Pool overlapping proposals in a single Combined budget. Ordinary batches remain useful for independent comparisons.
+
+The host records the maximum number of waves. GPU lanes append surviving pixel indices from opposite ends of the queue by transmission class and update indirect dispatch arguments. Stable pixel identities keep random addresses invariant under queue permutations. Use `run_with_vertices` to record a GPU consumer after each wave. Check depth because terminated lanes retain their last vertex. The final `output()` contains the last reached vertex only. Per pixel the result uses 192 bytes, state uses 192 and the two queues use 8 total, plus counters and dispatch arguments.
 
 | Row-major 3×4 RGBA32F tile | Channels |
 | --- | --- |

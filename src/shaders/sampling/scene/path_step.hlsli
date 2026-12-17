@@ -19,23 +19,27 @@ if(hit.t<0){
     [unroll]for(uint j=0;j<12;j++)TI_STORE(p+uint2(j%3,j/3)*settings.region.xy,float4(0,0,0,0));
     return;
 }
-if(!ti_path_material(hit,state.view,state.cone.x,m,uv))status=5u;
+float3 dn[2];
+if(!ti_path_material(hit,state.view,state.cone.x,state.footprint,dn,m,uv))status=5u;
+else if(bounce==0u && m[8].w>0 && !ti_interior(state.media,hit.position,state.view,uint2(hit.obj,hit.prim)))status=6u;
 else{
+    next.media=state.media;
     boundary=ti_boundary(state.media,hit.obj,m[14].z>0,max(m[3].z,1.0f),m[8].w>0);
     TiLobes l=ti_material_lobes(m,hit.normal,state.view,boundary);
     pick=ti_sample_bsdf(l,hit.normal,state.view,ti_path_random(p,domains.y),ti_path_random(p,domains.x));
     reverse_pdf=ti_reverse(m,boundary,hit.normal,state.view,pick);
-    pair=ti_pair(hit,l,state.view,pick,p);
+    pair=ti_pair(hit,l,state.view,pick,p,bounce,settings.options.w);
     if(pick.pdf<=0)status=2u;
     else if(bounce==settings.features.y)status=1u;
     else if(pick.through!=0u && !ti_cross(next.media,boundary,hit.obj))status=6u;
     else{
         if(bounce>=settings.features.z)survival=asfloat(settings.features.w);
         if(survival<1 && ti_path_random(p,domains.z).x>=survival)status=3u;
-        else if(!ti_closest_from(hit.position,pick.dir,0,3.402823466e38f,255u,uint2(hit.obj,hit.prim),next.hit))status=4u;
+        else if(!ti_closest_from(ti_depart(hit,pick.through!=0u,m[8].w>0),pick.dir,0,3.402823466e38f,255u,uint2(hit.obj,hit.prim),next.hit))status=4u;
         else{
             float eta=pick.through!=0u && l.thin==0u?l.eta:1;
             next.cone=ti_advance_cone(state.cone,next.hit.t,pick.spread,eta);
+            next.footprint=ti_scattered_frame(state.footprint,state.view,l,dn,pick,next.hit);
             next.log_pdf+=log2(pick.pdf)+log2(survival);
             next.survival*=survival;
             next.atoms|=pick.delta<<bounce;

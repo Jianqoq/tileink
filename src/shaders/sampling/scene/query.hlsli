@@ -126,6 +126,26 @@ bool ti_shared(uint slot,uint3 ids,float3 b,uint prim){
     return (b.x<=2e-6f||any(ids.x==s))&&(b.y<=2e-6f||any(ids.y==s))&&(b.z<=2e-6f||any(ids.z==s));
 }
 
+#if defined(TI_PREFIX) && TI_PREFIX==4
+// A grazing ray can travel many ULPs along a face while its normal
+// displacement is still within rounding error. Check the departure
+// plane, not ray length. Split normals and UVs can give a shared vertex
+// different indices. Preserve genuine returns across a folded edge.
+bool ti_split_edge(uint2 id,uint source,float3 delta,float3 origin){
+    float3 a,b,c,x,y,z;
+    float3x3 m=(float3x3)ti_local_triangle(id.x,source,x,y,z);
+    float3 n=cross(mul(m,y-x),mul(m,z-x));
+    float3 error=max(1.0f,abs(origin))*9.53674316e-7f;
+    if(abs(dot(n,delta))>dot(abs(n),error))return false;
+    ti_local_triangle(id.x,id.y,a,b,c);
+    uint matching=uint(all(a==x)||all(a==y)||all(a==z))+
+                uint(all(b==x)||all(b==y)||all(b==z))+
+                uint(all(c==x)||all(c==y)||all(c==z));
+    if(matching==0u)return false;
+    float3 dest=cross(mul(m,b-a),mul(m,c-a));
+    return (dot(n,delta)>0)==(dot(dest,delta)>0);
+}
+#endif
 // Test both endpoints against one candidate. A disconnected triangle must
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
@@ -133,6 +153,15 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     bool from=id.x==from_id.x, to=id.x==to_id.x;
     if(!from && !to)return false;
     if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
+#if defined(TI_PREFIX) && TI_PREFIX==4
+    // Do not run the index-only test below on the source. An actual
+    // exit at a sharply folded edge can be closer than one ULP.
+    if(from){
+        if(ti_split_edge(id,from_id.y,delta,origin))return true;
+        if(!to)return false;
+        from=false;
+    }
+#endif
     float3 b=float3(1.0f-uv.x-uv.y,uv);
     if(min(b.x,min(b.y,b.z))>2e-6f)return false;
     uint slot=uint(ti_table(objects,1u+id.x*5u).x)*3u+1u;
@@ -182,6 +211,12 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
     h.uv=q.CommittedTriangleBarycentrics();
     float3 a,e,f;
     ti_triangle_edges(h.obj,h.prim,a,e,f);
+#if defined(TI_PREFIX) && TI_PREFIX==4
+    // Re-anchor at the primitive. o + d*t can lie on the opposite side
+    // after a long ray is rounded, especially at a tangent.
+    precise float3 on_surface=a+(h.uv.x*e+h.uv.y*f);
+    h.position=on_surface;
+#endif
     // Squaring a valid cross product can overflow even for an ordinary
     // unit triangle under a large affine scale. Preserve the common path.
     float3 area=cross(e,f);

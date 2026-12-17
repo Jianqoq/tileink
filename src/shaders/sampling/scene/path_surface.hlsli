@@ -10,13 +10,14 @@ float2 ti_advance_cone(float2 cone,float distance,float spread,float refraction)
 }
 // Explicit missing-row failure. Never read an unrelated screen-space texel
 // when the ray goes off screen or crosses a second object.
-bool ti_path_material(TiHit hit,float3 view,float diameter,out float4 m[16],out float4 uv){
+bool ti_path_material(TiHit hit,float3 view,float diameter,TiFootprint footprint,out float3 dn[2],out float4 m[16],out float4 uv){
+    dn[0]=dn[1]=0;
     [unroll]for(uint i=0;i<16;i++)m[i]=0;
     uv=0;
     uint row=objects.Load(88+80*hit.obj);
     if(row>=TI_ROWS(0).y)return false;
     float4 attr[9];
-    ti_attributes(float4(float(hit.obj),float(hit.prim),hit.uv),hit.normal,0,view,diameter,attr);
+    ti_attributes(float4(float(hit.obj),float(hit.prim),hit.uv),hit.normal,0,view,diameter,footprint,dn,attr);
     uv=attr[3];
     ti_evaluate(0,hit.obj,row,float4(hit.position,1),attr,m);
     return true;

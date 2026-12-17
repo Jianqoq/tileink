@@ -1,0 +1,159 @@
+"""Run in Blender background mode. Export the evaluated mesh used by Cycles."""
+import argparse
+import json
+import sys
+from math import radians
+from pathlib import Path
+import bpy
+import numpy as np
+from mathutils import Vector
+sys.path.insert(0, str(Path(__file__).parent))
+import workshop
+
+
+def export(scene, materials, folder):
+    groups = {}
+    dg = bpy.context.evaluated_depsgraph_get()
+    for obj in scene.objects:
+        if obj.type != 'MESH':
+            continue
+        ev = obj.evaluated_get(dg)
+        mesh = ev.to_mesh()
+        mesh.calc_loop_triangles()
+        tri = np.empty((len(mesh.loop_triangles),3), 'i')
+        mesh.loop_triangles.foreach_get('loops',tri.ravel())
+        loops = np.empty(len(mesh.loops),'i')
+        mesh.loops.foreach_get('vertex_index', loops)
+        positions = np.empty((len(mesh.vertices),3),'f')
+        mesh.vertices.foreach_get('co',positions.ravel())
+        normals = np.empty((len(loops),3),'f')
+        mesh.corner_normals.foreach_get('vector',normals.ravel())
+        uv = np.zeros((len(loops),2),'f')
+        if mesh.uv_layers.active:
+            mesh.uv_layers.active.data.foreach_get('uv',uv.ravel())
+        world = np.asarray(ev.matrix_world)
+        xyz = positions @ world[:3,:3].T + world[:3,3]
+        n = normals @ np.linalg.inv(world[:3,:3])
+        n /= np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-12)
+        if np.linalg.det(world[:3,:3]) < 0:
+            tri = tri[:,::-1]
+        stream = np.column_stack((xyz[loops],n,uv))[tri.ravel()].astype('<f4')
+        name = obj.active_material.name
+        # A closed dielectric must retain its own instance ID.
+        groups.setdefault((name,obj.name if materials[name]['glass'] else ''),[]).append(stream)
+        ev.to_mesh_clear()
+    out = []
+    with (folder/'triangles.bin').open('wb') as data:
+        for (name,_),parts in groups.items():
+            vertex = np.concatenate(parts)
+            if not np.isfinite(vertex).all() or len(vertex)%3:
+                raise ValueError(name)
+            out.append(dict(name=name,count=len(vertex),**materials[name]))
+            vertex.tofile(data)
+    return out
+
+
+def floats(path, rgb):
+    img = bpy.data.images.load(str(path),check_existing=False)
+    arr = np.empty(len(img.pixels),'f')
+    img.pixels.foreach_get(arr)
+    arr.reshape(img.size[1],img.size[0],4)[::-1,:,:3].copy().tofile(rgb)
+    bpy.data.images.remove(img)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('folder',type=Path)
+    ap.add_argument('--width',type=int,default=480)
+    ap.add_argument('--samples',type=int,default=512)
+    ap.add_argument('--frames',type=int,default=1)
+    ap.add_argument('--cpu',action='store_true')
+    args = ap.parse_args(sys.argv[sys.argv.index('--')+1:])
+    out=args.folder.resolve()
+    out.mkdir(exist_ok=True,parents=True)
+    materials=workshop.build()
+    scene=bpy.context.scene
+    scene.render.engine='CYCLES'
+    if not args.cpu:
+        addon=bpy.context.preferences.addons['cycles'].preferences
+        addon.compute_device_type='OPTIX'
+        addon.get_devices()
+        for device in addon.devices:
+            device.use=device.type=='OPTIX'
+        if not any(d.use for d in addon.devices):
+            raise RuntimeError("Select --cpu if OptiX is unavailable")
+        scene.cycles.device='GPU'
+    scene.cycles.samples=args.samples
+    scene.cycles.max_bounces=6
+    scene.cycles.transmission_bounces=6
+    scene.cycles.glossy_bounces=6
+    scene.cycles.diffuse_bounces=6
+    scene.cycles.use_adaptive_sampling=False
+    scene.cycles.use_denoising=False
+    scene.cycles.seed=42
+    scene.cycles.sample_clamp_indirect=0
+    scene.cycles.sample_clamp_direct=0
+    scene.cycles.blur_glossy=0
+    scene.render.resolution_x=args.width
+    scene.render.resolution_y=args.width*2//3
+    scene.render.resolution_percentage=100
+    scene.render.image_settings.file_format='OPEN_EXR'
+    scene.render.image_settings.color_depth='32'
+    scene.render.image_settings.color_mode='RGBA'
+    scene.render.filter_size=1
+    scene.cycles.pixel_filter_type='BOX'
+    scene.view_settings.view_transform='Standard'
+    scene.render.use_file_extension=True
+    scene.world=bpy.data.worlds.new('Overcast fill')
+    scene.world.use_nodes=True
+    sky=[.23,.27,.34]
+    scene.world.node_tree.nodes['Background'].inputs['Color'].default_value=(*sky,1)
+    for name,pos,size,rgb in [
+        ('Softbox',(-.39,-.20,.68),(.65,.38),[6.,5.6,4.9]),
+        ('Rim',(.46,.245,.56),(.16,.42),[4.,5.6,7.5])]:
+        bpy.ops.mesh.primitive_plane_add(size=1,location=pos)
+        ob=bpy.context.object
+        ob.name=name
+        ob.scale=(*size,1)
+        ob.rotation_euler=(Vector((0,0,.1))-ob.location).to_track_quat('Z','Y').to_euler()
+        m=workshop.finish(name,(0.,0.,0.),spec=0)
+        node=m.node_tree.nodes.get('Principled BSDF')
+        node.inputs['Emission Color'].default_value=(*rgb,1)
+        node.inputs['Emission Strength'].default_value=1
+        materials[name]['emission']=rgb
+        ob.data.materials.append(m)
+    bpy.ops.object.camera_add()
+    cam=bpy.context.object
+    scene.camera=cam
+    cam.data.lens=55
+    cam.data.sensor_fit='HORIZONTAL'
+    cam.data.sensor_width=36
+    cam.data.clip_start=.01
+    cam.data.clip_end=10.
+    keys=[]
+    scene.frame_end=args.frames
+    for frame in range(args.frames):
+        cam.location=(.265-.09*frame/max(1,args.frames-1),-1.15,.435)
+        cam.rotation_euler=(Vector((0,0,.148))-cam.location).to_track_quat('-Z','Y').to_euler()
+        cam.keyframe_insert('location',frame=frame+1)
+        cam.keyframe_insert('rotation_euler',frame=frame+1)
+        keys.append(dict(eye=list(cam.location),target=[0,0,.148]))
+    scene.frame_set(1)
+    meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
+              width=args.width,height=scene.render.resolution_y,samples=args.samples,
+              blender=bpy.app.version_string,seed=42,bounces=6)
+    (out/'scene.json').write_text(json.dumps(meta,indent=2))
+    print("Exported triangles",sum(m['count'] for m in meta['meshes'])//3,flush=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(out/'workshop.blend'))
+    bpy.ops.export_scene.gltf(filepath=str(out/'workshop.glb'),export_format='GLB',
+                              export_apply=True,export_cameras=True,export_animations=False)
+    for i in range(args.frames):
+        scene.frame_set(i+1)
+        path=out/f'cycles-{i}.exr'
+        scene.render.filepath=str(path)
+        bpy.ops.render.render(write_still=True)
+        floats(path,out/f'cycles-{i}.rgb')
+
+
+if __name__=='__main__':
+    main()

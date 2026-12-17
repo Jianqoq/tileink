@@ -16,12 +16,74 @@ pub struct LightRequest {
     pub mask: u8,
 }
 
+/// Exclusive ownership of path lengths for consumers adding multiple
+/// estimates.
+///
+/// Overlapping proposals must first be pooled within a single
+/// Combined reservoir so the mixture probability is evaluated exactly once.
+#[derive(Debug)]
+pub struct ContributionPlan([Option<usize>; 8]);
+
+impl ContributionPlan {
+    /// # Errors
+    /// Reject holes, overlaps, invalid budgets and out-of-range paths.
+    pub fn new(max_bounces: u32, strategies: &[LightReuse]) -> Result<Self> {
+        if max_bounces > 7 {
+            return Err(invalid("invalid contribution depth"));
+        }
+        let mut owners = [None; 8];
+        for (index, reuse) in strategies.iter().enumerate() {
+            let bounds = match reuse {
+                LightReuse::Independent => None,
+                LightReuse::Restir(settings) => {
+                    settings.validate(64)?;
+                    settings.options()
+                }
+            };
+            let (lo, hi) = bounds.map_or((0, 0), |o| (o.min_bounces, o.max_bounces));
+            if hi > max_bounces {
+                return Err(invalid("contribution exceeds requested depth"));
+            }
+            for slot in &mut owners[lo as usize..=hi as usize] {
+                if slot.replace(index).is_some() {
+                    return Err(invalid("overlapping contributions require a joint budget"));
+                }
+            }
+        }
+        if owners[..=max_bounces as usize].contains(&None) {
+            return Err(invalid("uncovered contribution depth"));
+        }
+        Ok(Self(owners))
+    }
+
+    #[must_use]
+    pub fn owner(&self, bounce: u32) -> Option<usize> {
+        self.0.get(bounce as usize).copied().flatten()
+    }
+}
+
 pub struct GpuLightBatch {
     slots: Vec<usize>,
     unique: Vec<(LightRequest, GpuLightSampler)>,
     ready: bool,
 }
 impl GpuLightBatch {
+    /// A batch whose request domains form a partition. Ordinary `new`
+    /// remains useful for comparing estimators of the same integral.
+    /// # Errors
+    /// An invalid partition, inconsistent visibility, or allocation error.
+    pub fn partitioned(
+        primary: &GpuVisibility,
+        requests: &[LightRequest],
+        max_bounces: u32,
+    ) -> Result<(Self, ContributionPlan)> {
+        if requests.windows(2).any(|r| r[0].mask != r[1].mask) {
+            return Err(invalid("inconsistent contribution visibility masks"));
+        }
+        let modes: Vec<_> = requests.iter().map(|r| r.reuse).collect();
+        let plan = ContributionPlan::new(max_bounces, &modes)?;
+        Ok((Self::new(primary, requests)?, plan))
+    }
     /// Equal requests share the same result by construction. For overlapping
     /// *estimators* use a single Combined budget, not a sum of batch outputs.
     /// # Errors

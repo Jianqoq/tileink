@@ -28,6 +28,7 @@ bool ti_pop(inout uint2 p,uint lane){
     return true;
 }
 struct TiPath {
+    TiFootprint footprint;
     TiHit hit;
     TiMedia media;
     float3 view;
@@ -38,7 +39,11 @@ struct TiPath {
 // A unique pixel owns its state across all permutations. Only the stack
 // prefix is initialized/read. No closure, texture or triangle is uploaded.
 void ti_save(uint id,TiPath x){
-    uint addr=144u*id;
+    uint addr=192u*id;
+    path_state.Store3(addr+144,asuint(x.footprint.dx));
+    path_state.Store3(addr+156,asuint(x.footprint.dy));
+    path_state.Store3(addr+168,asuint(x.footprint.vx));
+    path_state.Store3(addr+180,asuint(x.footprint.vy));
     path_state.Store4(addr,uint4(asuint(x.hit.position),x.hit.obj));
     path_state.Store4(addr+16,uint4(asuint(x.hit.normal),x.hit.prim));
     path_state.Store4(addr+32,uint4(asuint(x.view),x.media.depth));
@@ -63,10 +68,15 @@ TiPath ti_load_path(uint id,uint2 pixel,uint bounce){
         x.view=camera.w==0?-camera.xyz:normalize(camera.xyz-pos.xyz);
         if(dot(x.hit.normal,x.view)<0)x.view=-x.view;
         x.cone=ti_camera_cone(pos.xyz);
+        x.footprint=ti_camera_frame(pos.xyz,x.view,x.hit.normal);
         x.survival=1;
         return x;
     }
-    uint addr=144u*id;
+    uint addr=192u*id;
+    x.footprint.dx=asfloat(path_state.Load3(addr+144));
+    x.footprint.dy=asfloat(path_state.Load3(addr+156));
+    x.footprint.vx=asfloat(path_state.Load3(addr+168));
+    x.footprint.vy=asfloat(path_state.Load3(addr+180));
     uint4 pos=path_state.Load4(addr),n=path_state.Load4(addr+16);
     uint4 v=path_state.Load4(addr+32),meta=path_state.Load4(addr+64);
     float4 uv=asfloat(path_state.Load4(addr+48));

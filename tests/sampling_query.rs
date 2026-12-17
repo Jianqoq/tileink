@@ -19,6 +19,8 @@ mod light_secondary;
 mod light_selection;
 #[path = "sampling_query/lights.rs"]
 mod lights;
+#[path = "sampling_query/transport.rs"]
+mod transport;
 #[path = "sampling_query/visibility.rs"]
 mod visibility;
 use glam::{Mat4, Vec3};

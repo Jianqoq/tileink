@@ -155,6 +155,7 @@ impl Evaluation {
 
 pub(super) const PATH_SURFACE: &str = concat!(
     "\n#define TI_PATH_SURFACE 1\n",
+    include_str!("../../../../shaders/sampling/scene/differentials.hlsli"),
     include_str!("../../../../shaders/sampling/scene/attributes.hlsli"),
     include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
     include_str!("../../../../shaders/surface.hlsli"),

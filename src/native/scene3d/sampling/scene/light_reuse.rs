@@ -125,7 +125,11 @@ impl RestirLights {
             scatter[1],
             primary.cone()?,
         ];
-        Ok(bytemuck::bytes_of(&rows).to_vec())
+        let mut data = bytemuck::bytes_of(&rows).to_vec();
+        if o.needs_materials() {
+            data.extend_from_slice(bytemuck::bytes_of(&primary.ray_frame()?));
+        }
+        Ok(data)
     }
 }
 

@@ -201,6 +201,33 @@ impl GpuVisibility {
             .filter(|_| self.materials_ready)
             .ok_or_else(|| invalid("missing current path materials"))
     }
+    // Raw rows 7..11 reconstruct a ray footprint from the actual
+    // off-axis projection. Preserve the same rows in replay and tracing.
+    pub(super) fn ray_frame(&self) -> Result<[[u32; 4]; 5]> {
+        let vp = self
+            .last
+            .as_ref()
+            .ok_or_else(|| invalid("missing primary camera"))?
+            .0
+            .view_projection;
+        let inverse = vp.inverse().transpose().to_cols_array_2d();
+        Ok([
+            inverse[0],
+            inverse[1],
+            inverse[2],
+            inverse[3],
+            vp.transpose().w_axis.to_array(),
+        ]
+        .map(|r| r.map(f32::to_bits)))
+    }
+    pub(super) fn camera_flags(&self) -> Result<[u32; 2]> {
+        let c = self
+            .last
+            .as_ref()
+            .ok_or_else(|| invalid("missing primary camera"))?
+            .0;
+        Ok([u32::from(c.reverse_z), u32::from(c.mask)])
+    }
     pub(super) fn cone(&self) -> Result<[u32; 4]> {
         let (camera, _) = self
             .last

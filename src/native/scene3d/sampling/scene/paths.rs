@@ -56,6 +56,15 @@ pub struct GpuPathSampler {
     ready: bool,
 }
 
+pub(super) const PATH_LIBRARY: &str = concat!(
+    include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/light_segment.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/light_bvh.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/media.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/bsdf.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/light_scatter.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/path_mis.hlsli")
+);
 fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipeline> {
     let mut inputs = vec![
         "receivers",
@@ -75,20 +84,11 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
     let source = resident::routed_prelude(
         routes,
         &format!(
-            "#define TI_PATH_WAVE 1\n#define TI_PREFIX 4\n{}\n{}\n{}\n{}",
+            "#define TI_PATH_WAVE 1\n#define TI_PREFIX 4\n{}\n{}\n{}\n{PATH_LIBRARY}\n{}",
             super::QUERY,
             super::material::PATH_SURFACE,
             super::light_tree::ADDRESS,
-            concat!(
-                include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/light_segment.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/light_bvh.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/media.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/bsdf.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/light_scatter.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/path_mis.hlsli"),
-                include_str!("../../../../shaders/sampling/scene/path_queue.hlsli")
-            )
+            include_str!("../../../../shaders/sampling/scene/path_queue.hlsli")
         ),
     );
     indexed_kernel(
@@ -112,7 +112,7 @@ impl GpuPathSampler {
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         let (device, [w, h]) = primary.extent();
         let max = device.context.capabilities().max_texture_dimension;
-        if w > max / 3 || h > max / 4 || u64::from(w) * u64::from(h) > u64::from(u32::MAX) / 144 {
+        if w > max / 3 || h > max / 4 || u64::from(w) * u64::from(h) > u64::from(u32::MAX) / 192 {
             return Err(invalid("path grid exceeds device limits"));
         }
         let reset = gpu::program(
@@ -224,7 +224,8 @@ impl GpuPathSampler {
             .2;
         let set = lights.resolve(scene)?;
         let mut b = NativeShaderBatch::new(context);
-        let mut params = [[0u32; 4]; 7];
+        let mut params = [[0u32; 4]; 12];
+        params[7..].copy_from_slice(&primary.ray_frame()?);
         params[0][0] = budget.exterior_ior.to_bits();
         params[2] = primary.ray_origin()?.map(f32::to_bits);
         params[6] = primary.cone()?;
@@ -250,7 +251,7 @@ impl GpuPathSampler {
         });
         cfg[5] = [0, budget.max_bounces, rr.start, rr.survival.to_bits()];
         let n = size[0] as usize * size[1] as usize;
-        let state = scratch(&mut b, 144 * n)?;
+        let state = scratch(&mut b, 192 * n)?;
         let queue_bytes = 16 + n * 4;
         let queues = [scratch(&mut b, queue_bytes)?, scratch(&mut b, queue_bytes)?];
         let launch = [scratch(&mut b, 12)?, scratch(&mut b, 12)?];
