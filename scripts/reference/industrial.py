@@ -84,6 +84,10 @@ def glass():
 
 
 def build(name):
+    if name == 'optics':
+        import optics
+        optics.build()
+        return
     {'machine':machine,'glass':glass,'automotive':automotive}[name]()
 
 

@@ -11,6 +11,9 @@ float4 training=0;
 if(first!=0u)training=TI_LOAD(prior_signals,p+6u*step_y);
 #endif
 if(first!=0u){
+    // Alternating output textures must retain the first path's stable guides.
+    [unroll]for(uint plane=2;plane<=5;plane++)
+        feedback_out[p+plane*step_y]=TI_LOAD(prior_signals,p+plane*step_y);
     diffuse=TI_LOAD(prior_signals,p);
     gloss=TI_LOAD(prior_signals,p+step_y);
 }
@@ -32,10 +35,10 @@ bool branch=false;
         training+=weight*g.training;
 #endif
     }
-    if(i==0u){
+    if(first+i==0u && !branch){
         feedback_out[p+2u*step_y]=float4(g.normal,g.roughness);
         feedback_out[p+3u*step_y]=float4(g.albedo,0);
-        feedback_out[p+4u*step_y]=float4(g.f0,0);
+        feedback_out[p+4u*step_y]=float4(g.f0,g.specular_distance);
         feedback_out[p+5u*step_y]=float4(g.emission,0);
     }
 #endif

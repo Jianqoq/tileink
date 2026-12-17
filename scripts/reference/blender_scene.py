@@ -9,6 +9,7 @@ import numpy as np
 from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).parent))
 import workshop
+from benchmark import SCENES
 
 
 def export(scene, materials, folder):
@@ -68,7 +69,7 @@ def main():
     ap.add_argument('--samples',type=int,default=512)
     ap.add_argument('--frames',type=int,default=1)
     ap.add_argument('--stress', action='store_true', help='foreground disocclusion and animated key light')
-    ap.add_argument('--scene',choices=['workshop','interior','automotive','machine','glass'],default='workshop')
+    ap.add_argument('--scene',choices=SCENES,default='workshop')
     ap.add_argument('--cpu',action='store_true')
     args = ap.parse_args(sys.argv[sys.argv.index('--')+1:])
     out=args.folder.resolve()
@@ -135,6 +136,7 @@ def main():
     keys=[]
     scene.frame_end=args.frames
     eye,target = {
+        'optics': ((.321,-1.048,.475),(0,.012,.143)),
         'automotive': ((.73,-.865,.385),(0,0,.137)),
         'interior': ((.205,-1.18,.321),(0,.24,.185)),
         'machine': ((.43,-.97,.405),(0,0,.172)),
@@ -144,6 +146,9 @@ def main():
         # The camera moves behind a stationary baffle. Its silhouette and
         # shadow reveal different receivers as the key light changes.
         p = Vector(eye).lerp(Vector(target), .46)
+        # Sweep the detachable lens rather than covering the main subject.
+        if args.scene == 'optics':
+            p.x -= .139
         workshop.block('Baffle', p, (.026, .018, .32), bpy.data.materials['Black oxide'])
         key = bpy.data.materials['Softbox'].node_tree.nodes.get('Principled BSDF')
         strength = key.inputs['Emission Strength']

@@ -15,7 +15,17 @@ pub(super) struct Scene<'a> {
     pub backend: &'static str,
     pub initial: Option<u64>,
 }
-fn elapsed(job: tileink::NativeSubmission) -> Result<f64> {
+pub(super) fn reuse() -> Result<TransportReuse> {
+    Ok(match env::var("TRACE_REUSE").as_deref() {
+        Ok("gi") => TransportReuse::Indirect,
+        Ok("pt") => TransportReuse::Path,
+        Ok("di") => TransportReuse::Direct,
+        Ok("enhanced") => TransportReuse::Enhanced,
+        Err(_) | Ok("off") => TransportReuse::Off,
+        _ => return Err("unknown TRACE_REUSE".into()),
+    })
+}
+pub(super) fn elapsed(job: tileink::NativeSubmission) -> Result<f64> {
     Ok(job
         .wait_with_gpu_time()?
         .ok_or("GPU timestamps unavailable")?
@@ -52,14 +62,7 @@ impl Scene<'_> {
                 ..Default::default()
             },
         )?)?;
-        let reuse = match env::var("TRACE_REUSE").as_deref() {
-            Ok("gi") => TransportReuse::Indirect,
-            Ok("pt") => TransportReuse::Path,
-            Ok("di") => TransportReuse::Direct,
-            Ok("enhanced") => TransportReuse::Enhanced,
-            Err(_) | Ok("off") => TransportReuse::Off,
-            _ => return Err("unknown TRACE_REUSE".into()),
-        };
+        let reuse = reuse()?;
         let options = TransportSettings {
             frame,
             reuse,
@@ -142,12 +145,23 @@ impl Scene<'_> {
         if frames < 1 {
             return Err("invalid frame count".into());
         }
-        self.render(&mut pt, &mut filter, 1, 0, 0)?;
+        let single = env::var("TRACE_SPP")
+            .ok()
+            .map(|s| s.parse::<u32>())
+            .transpose()?;
+        if single.is_some_and(|n| !(1..=65536).contains(&n)) {
+            return Err("invalid TRACE_SPP".into());
+        }
+        self.render(&mut pt, &mut filter, single.unwrap_or(1), 0, 0)?;
         let warm = Instant::now();
         while warm.elapsed() < std::time::Duration::from_secs(1) {
-            self.render(&mut pt, &mut filter, 8, 1, 0)?;
+            self.render(&mut pt, &mut filter, single.unwrap_or(8), 1, 0)?;
         }
-        for samples in [1, 2, 4, 8, 16] {
+        let counts = [1, 2, 4, 8, 16];
+        for &samples in single
+            .as_ref()
+            .map_or(counts.as_slice(), std::slice::from_ref)
+        {
             let mut times = Vec::new();
             let mut wall = 0.;
             let mut peak = 0;
@@ -177,6 +191,9 @@ impl Scene<'_> {
                 q(99),
                 self.initial.ok_or("missing initial memory")?
             )?;
+            if env::var_os("TRACE_TIMINGS_ONLY").is_some() {
+                continue;
+            }
             if let Some(f) = filter.as_mut() {
                 f.reset();
             }
@@ -215,11 +232,18 @@ impl Scene<'_> {
                 } else {
                     rgba
                 };
-                if rgba
+                if let Some((pixel, value)) = rgba
                     .iter()
-                    .any(|p| p[3] != 1. || !p.iter().all(|v| v.is_finite()))
+                    .enumerate()
+                    .find(|(_, p)| p[3] != 1. || !p.iter().all(|v| v.is_finite()))
                 {
-                    return Err("invalid frame".into());
+                    let width = self.export.width as usize;
+                    return Err(format!(
+                        "{backend}, {samples} spp frame {i}, invalid sample at ({}, {}): {value:?}",
+                        pixel % width,
+                        pixel / width
+                    )
+                    .into());
                 }
                 let rgb: Vec<_> = rgba
                     .iter()

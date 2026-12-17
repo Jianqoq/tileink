@@ -49,12 +49,16 @@ impl ReconstructionSupport {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Sampling {
+    // Never deserialize the retired "rays" budget as a live integrator.
+    #[serde(rename = "transport")]
+    pub rays: crate::rays::Options,
     pub curve_width: f32,
     pub target_fps: u32,
 }
 impl Default for Sampling {
     fn default() -> Self {
         Self {
+            rays: Default::default(),
             curve_width: 0.75,
             target_fps: 60,
         }
@@ -62,7 +66,9 @@ impl Default for Sampling {
 }
 impl Sampling {
     pub fn valid(self) -> bool {
-        (0.0..=2.).contains(&self.curve_width) && (15..=240).contains(&self.target_fps)
+        self.rays.valid()
+            && (0.0..=2.).contains(&self.curve_width)
+            && (15..=240).contains(&self.target_fps)
     }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -459,6 +465,17 @@ fn simulated_weather_wraps_without_changing_authored_sky() {
 fn sky_brightness() -> f32 {
     4.
 }
+#[test]
+fn live_transport_round_trips_without_reviving_the_retired_ray_budget() {
+    let mut settings = Settings::default();
+    settings.sampling.rays.mode = crate::rays::Mode::Hybrid;
+    settings.sampling.rays.samples = 5;
+    let mut saved = serde_json::to_value(settings).unwrap();
+    assert_eq!(saved["sampling"]["transport"]["samples"], 5);
+    saved["sampling"]["rays"] = serde_json::json!({"mode":"Path", "samples":32});
+    assert_eq!(serde_json::from_value::<Settings>(saved).unwrap(), settings);
+}
+
 #[test]
 fn removed_settings_do_not_survive_a_save() {
     let mut value = serde_json::to_value(Settings::default()).unwrap();

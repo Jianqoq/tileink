@@ -426,6 +426,26 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         }
         return Ok(());
     }
+    if std::env::args_os().any(|a| a == "--ray-test") {
+        for (button, check, name) in [
+            ("Render", "Ray tracing…", ""),
+            ("Ray tracing…", "Hybrid", ""),
+            ("Hybrid", "REBLUR", "raw-rays"),
+            ("REBLUR", "Path", "hybrid-rays"),
+            ("Path", "RR", "path-rays"),
+            ("RR", "Auto", "rr-rays"),
+            ("Game camera", "Off", "game-rays"),
+        ] {
+            ui.find_by_id(button).await?.click().await?;
+            ui.screenshot_full().await?;
+            ui.wait_until_idle(Duration::from_secs(90)).await?;
+            ui.wait_for_id(check).visible().await?;
+            if !name.is_empty() {
+                ui.screenshot_full().await?.save(frame(name))?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--sampling-test") {
         for (button, check, capture) in [
             ("Render", "Sampling…", ""),

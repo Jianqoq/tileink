@@ -8,6 +8,8 @@ use tileink::scene3d::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[path = "bench.rs"]
 mod bench;
+#[path = "live.rs"]
+mod live;
 #[derive(Deserialize)]
 struct Surface {
     #[serde(default)]
@@ -60,7 +62,7 @@ pub fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let dir = PathBuf::from(args.next().ok_or("expected export folder")?);
     let arg = args.next().ok_or("expected sample count or bench")?;
-    let benchmark = arg == "bench";
+    let benchmark = arg == "bench" || arg == "live";
     let samples = if benchmark {
         1
     } else {
@@ -134,6 +136,10 @@ pub fn run() -> Result<()> {
         max_error_pixels: 0.,
         max_transparent_layers: 1,
     };
+    if arg == "live" {
+        let root = PathBuf::from(args.next().ok_or("expected results folder")?);
+        return live::run(&ctx, &scene, &export, initial, &root);
+    }
     let mut cache = QueryCache::new(&device);
     let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
     let mut hits = GpuVisibility::new(&device, [export.width, export.height])?;

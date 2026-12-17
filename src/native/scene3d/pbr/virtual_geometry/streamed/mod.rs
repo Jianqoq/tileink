@@ -193,7 +193,7 @@ impl Mesh {
             bounds: Bounds::from_indexed(v, i),
             extended: true,
             vertices: v.len(),
-            queryable: Self::queryable(v, i),
+            usable_faces: Self::usable_faces(v, i),
         })
     }
 }

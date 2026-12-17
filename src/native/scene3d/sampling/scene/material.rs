@@ -19,9 +19,29 @@ pub(super) struct Evaluation {
     table: Buffer,
     data: Vec<u8>,
     images: Vec<NativeTexture>,
+    pub has_solids: bool,
     kernel: ShaderPipeline,
 }
 impl Evaluation {
+    /// Match the actual encoded palette and texture identities. An atlas can
+    /// retain its first page across an edit to a different streamed segment.
+    pub(super) fn matches(&self, atlas: &pbr::Atlas, materials: &[pbr::Material]) -> Result<bool> {
+        let mut images = Vec::new();
+        let mut data = &self.data[16..];
+        for (i, m) in materials.iter().enumerate() {
+            let row = atlas.query_material(i, m, &mut images)?;
+            let Some(rest) = data.strip_prefix(bytemuck::cast_slice(&row)) else {
+                return Ok(false);
+            };
+            data = rest;
+        }
+        Ok(data.is_empty()
+            && images.len() == self.images.len()
+            && images
+                .iter()
+                .zip(&self.images)
+                .all(|(a, b)| std::rc::Rc::ptr_eq(&a.state, &b.state)))
+    }
     pub fn new(
         device: &SamplingDevice,
         size: [u32; 2],
@@ -100,6 +120,7 @@ impl Evaluation {
             table,
             data,
             images,
+            has_solids: materials.iter().any(|m| m.thickness > 0.),
             kernel,
         })
     }

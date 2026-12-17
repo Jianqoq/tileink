@@ -49,7 +49,11 @@ pub(super) fn compile<'a>(
         if !seen.insert(id) {
             return Err(invalid("duplicate query instance ID"));
         }
-        if !mesh.queryable {
+        // Traversal ignores zero-area triangles and preserves primitive IDs.
+        // An endpoint domain, however, must never draw an undefined normal.
+        if mesh.usable_faces == 0
+            || (policy.endpoints && mesh.usable_faces != mesh.count as usize / 3)
+        {
             return Err(invalid("degenerate query triangles"));
         }
         let pose = chain.stream.map(|s| PoseInput {

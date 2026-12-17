@@ -85,6 +85,20 @@ void main(uint2 p:SV_DispatchThreadID){
 #endif
 #endif
     uint w,h;prediction.GetDimensions(w,h);
+    uint2 record=p;
+#if UPDATE
+    if(w*h>524288u){
+#if NEURAL
+        uint phase=cfg.constants.pad0;
+#else
+        uint phase=frame;
+#endif
+        // Padded dispatch lanes must not write duplicate records on odd sizes.
+        if(any(p>=(uint2(w,h)+1u)/2u))return;
+        phase+=p.x+2*p.y;
+        p=min(2*p+uint2(phase&1,(phase>>1)&1),uint2(w,h)-1);
+    }
+#endif
     if(p.x>=w||p.y>=h)return;
     uint2 step_y=uint2(0,h);
     float4 pos=visible[p+3*step_y];
@@ -101,7 +115,7 @@ void main(uint2 p:SV_DispatchThreadID){
     buffers.trainingPathVertices=vertices;
     buffers.queryRadianceParams=params;
     buffers.countersData=counters;
-    NrcContext ctx=NrcCreateContext(constants,buffers,p);
+    NrcContext ctx=NrcCreateContext(constants,buffers,record);
     NrcPathState path=NrcCreatePathState(constants,0);
     float3 throughput=1,radiance=0;
     if(valid && (!UPDATE || training.w>0)){

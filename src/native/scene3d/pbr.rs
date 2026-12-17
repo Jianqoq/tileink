@@ -61,6 +61,8 @@ pub(super) fn camera_rays(header: &mut Row, camera: glam::Mat4) {
 mod geometry;
 pub mod graph;
 mod material;
+pub(super) mod rays;
+pub use rays::RaySettings;
 mod transparency;
 pub use atlas::{Atlas, AtlasImage, reduce_rgba8};
 pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;
@@ -269,6 +271,7 @@ impl Scene<'_> {
         view: View,
         rig: Scenery,
     ) -> Result<SceneFrame, NativeError> {
+        renderer.rays = None;
         let resolution = renderer.plan(size);
         if !resolution.active() && renderer.spatial.active() && !size.contains(&0) {
             return self.supersample(renderer, target, size, view, rig);

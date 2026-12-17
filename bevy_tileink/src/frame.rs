@@ -45,6 +45,7 @@ pub struct RenderFrame {
     pub native_model: Option<crate::asset::SharedModel>,
     pub native_camera: Option<tileink::scene3d::View>,
     pub instances: Vec<Instance>,
+    pub lights: Vec<tileink::scene3d::sampling::scene::Light>,
     pub particles: Vec<tileink::scene3d::particles::Emitter>,
     pub curves: Vec<tileink::scene3d::curves::Strand>,
     pub camera: Option<crate::camera::Orbit>,
@@ -56,6 +57,7 @@ pub(crate) struct Tracking {
     previous: HashMap<Entity, (usize, u32)>,
     current: HashMap<Entity, (usize, u32)>,
     next: u32,
+    lights: Vec<(Entity, tileink::scene3d::sampling::scene::Light)>,
     particles: Vec<(Entity, tileink::scene3d::particles::Emitter)>,
 }
 impl Tracking {
@@ -82,11 +84,13 @@ type Objects<'w, 's> = Query<
         Option<&'static ModelSegment>,
         Option<&'static crate::ParticleEmitter>,
         Option<&'static crate::CurveSegment>,
+        Option<&'static crate::RayLight>,
     ),
     Or<(
         With<SceneObject>,
         With<crate::ParticleEmitter>,
         With<crate::CurveSegment>,
+        With<crate::RayLight>,
     )>,
 >;
 /// Scratch space reused across entities during the current visibility walk.
@@ -117,7 +121,7 @@ pub(crate) fn extract(
     cache.clear();
     let max_depth = parents.iter().len();
     output.curves.clear();
-    for (entity, transform, object, material, segment, particles, curve) in &objects {
+    for (entity, transform, object, material, segment, particles, curve, light) in &objects {
         // Resolve parents iteratively. Imported trees may be deep, and a
         // gameplay-only parent need not itself reference geometry.
         let mut cursor = entity;
@@ -146,6 +150,9 @@ pub(crate) fn extract(
             cache.insert(id, visible);
         }
         let world = transform.to_matrix();
+        if visible && let Some(l) = light {
+            tracking.lights.push((entity, l.extract(world)));
+        }
         if visible && let Some(line) = curve {
             let strand = line.extract(world);
             if strand.diameter != 0. {
@@ -171,6 +178,11 @@ pub(crate) fn extract(
         }
     }
     let tracking = &mut *tracking;
+    tracking.lights.sort_unstable_by_key(|p| p.0);
+    output.lights.clear();
+    output
+        .lights
+        .extend(tracking.lights.drain(..).map(|(_, l)| l));
     tracking.particles.sort_unstable_by_key(|p| p.0);
     output.particles.clear();
     output

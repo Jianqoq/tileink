@@ -1,0 +1,231 @@
+//! Per-camera transport controls. The serializable description belongs to
+//! the project. GPU histories and SDK instances stay on the render thread.
+use bevy_ecs::prelude::Component;
+use glam::{Mat4, Vec3};
+use serde::{Deserialize, Serialize};
+use tileink::scene3d::{pbr::RaySettings, sampling::scene::*};
+
+#[derive(Component, Clone, Copy, Debug)]
+#[require(bevy_transform::components::Transform)]
+pub struct RayLight(pub Light);
+impl RayLight {
+    pub(crate) fn extract(self, m: Mat4) -> Light {
+        let point = |p: [f32; 3]| m.transform_point3(Vec3::from(p)).to_array();
+        let vector = |v: [f32; 3]| m.transform_vector3(Vec3::from(v));
+        let axis = |v| vector(v).normalize_or_zero().to_array();
+        let kind = match self.0.kind {
+            LightKind::Directional { direction } => LightKind::Directional {
+                direction: axis(direction),
+            },
+            LightKind::Point { position } => LightKind::Point {
+                position: point(position),
+            },
+            LightKind::Spot {
+                position,
+                direction,
+                inner_angle,
+                outer_angle,
+            } => LightKind::Spot {
+                position: point(position),
+                direction: axis(direction),
+                inner_angle,
+                outer_angle,
+            },
+            LightKind::Rectangle {
+                center,
+                edge_u,
+                edge_v,
+            } => LightKind::Rectangle {
+                center: point(center),
+                edge_u: vector(edge_u).to_array(),
+                edge_v: vector(edge_v).to_array(),
+            },
+        };
+        Light { kind, ..self.0 }
+    }
+}
+macro_rules! options {
+    ($($name:ident {$($choice:ident),+})+) => {$(
+        #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
+        pub enum $name {$($choice),+}
+    )+};
+}
+options! {
+    Mode{Off,Hybrid,Path}
+    Pattern{Independent,Stratified,Adaptive}
+    Reuse{Off,Direct,Indirect,Path,Enhanced}
+    Cache{Native,Sharc,Nrc}
+    Denoise{Off,Reblur,Relax,RR}
+    Model{Default,D,E,F}
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Options {
+    pub mode: Mode,
+    pub samples: u32,
+    pub bounces: u32,
+    pub sampling: Pattern,
+    pub reuse: Reuse,
+    pub cache: Cache,
+    pub extent: f32,
+    pub denoise: Denoise,
+    pub model: Model,
+    pub caustics: bool,
+    pub environment: [f32; 3],
+    pub exposure: f32,
+    /// Optional white directional emitter along the scene sky direction.
+    pub key: f32,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Off,
+            samples: 1,
+            bounces: 4,
+            sampling: Pattern::Stratified,
+            reuse: Reuse::Off,
+            cache: Cache::Native,
+            extent: 10.,
+            denoise: Denoise::Off,
+            model: Model::Default,
+            caustics: false,
+            environment: [0.18; 3],
+            exposure: 0.,
+            key: 0.,
+        }
+    }
+}
+impl Options {
+    pub fn valid(&self) -> bool {
+        (1..=65536).contains(&self.samples)
+            && self.bounces <= 32
+            && self.key.is_finite()
+            && self.key >= 0.
+            && (-20.0..=20.0).contains(&self.exposure)
+            && self.extent.is_finite()
+            && self.extent > 0.
+            && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
+            && (self.cache == Cache::Native || self.reuse == Reuse::Off)
+            && match self.reuse {
+                Reuse::Indirect => self.bounces > 0,
+                Reuse::Path => (1..=7).contains(&self.bounces),
+                Reuse::Enhanced => self.bounces <= 7,
+                _ => true,
+            }
+    }
+    pub fn settings(self) -> Option<RaySettings> {
+        Some(RaySettings {
+            mode: match self.mode {
+                Mode::Off => return None,
+                Mode::Path => TransportMode::Path,
+                Mode::Hybrid => TransportMode::Hybrid,
+            },
+            samples: self.samples,
+            bounces: self.bounces,
+            caustics: self.caustics,
+            environment: self.environment,
+            exposure: self.exposure,
+            sampling: match self.sampling {
+                Pattern::Independent => PathSampling::Independent,
+                Pattern::Stratified => PathSampling::Stratified,
+                Pattern::Adaptive => PathSampling::Adaptive,
+            },
+            reuse: match self.reuse {
+                Reuse::Off => TransportReuse::Off,
+                Reuse::Direct => TransportReuse::Direct,
+                Reuse::Indirect => TransportReuse::Indirect,
+                Reuse::Path => TransportReuse::Path,
+                Reuse::Enhanced => TransportReuse::Enhanced,
+            },
+            cache: match self.cache {
+                Cache::Native => RadianceCache::Native,
+                Cache::Nrc => RadianceCache::Nrc {
+                    extent: self.extent,
+                },
+                Cache::Sharc => RadianceCache::Sharc,
+            },
+            filter: match self.denoise {
+                Denoise::Off => None,
+                Denoise::Reblur => Some(RayFilter::Reblur),
+                Denoise::Relax => Some(RayFilter::Relax),
+                Denoise::RR => Some(RayFilter::RayReconstruction(match self.model {
+                    Model::Default => RayModel::Default,
+                    Model::D => RayModel::D,
+                    Model::E => RayModel::E,
+                    Model::F => RayModel::F,
+                })),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn camera_defaults_and_invalid_combinations() {
+        let mut v: Options = serde_json::from_str("{}").unwrap();
+        assert!(v.valid() && v.settings().is_none());
+        v.mode = Mode::Path;
+        v.denoise = Denoise::RR;
+        v.model = Model::F;
+        v.reuse = Reuse::Path;
+        assert_eq!(
+            v.settings().unwrap().filter,
+            Some(RayFilter::RayReconstruction(RayModel::F))
+        );
+        assert_eq!(
+            serde_json::from_str::<Options>(&serde_json::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+        v.bounces = 0;
+        assert!(!v.valid());
+        v.bounces = 1;
+        assert!(v.valid());
+        v.cache = Cache::Sharc;
+        assert!(!v.valid());
+        v.reuse = Reuse::Off;
+        v.samples = 0;
+        assert!(!v.valid());
+    }
+    #[test]
+    fn lights_follow_hierarchy_and_visibility() {
+        use crate::RenderFrame;
+        use bevy_ecs::{prelude::*, schedule::Schedule};
+        use bevy_transform::components::GlobalTransform;
+        let mut world = World::new();
+        world.init_resource::<RenderFrame>();
+        let parent = world
+            .spawn(bevy_camera::visibility::Visibility::Hidden)
+            .id();
+        let entity = world
+            .spawn((
+                ChildOf(parent),
+                GlobalTransform::from_translation(Vec3::X),
+                RayLight(Light::new(
+                    LightKind::Point {
+                        position: Vec3::Y.to_array(),
+                    },
+                    [1.; 3],
+                )),
+            ))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(crate::frame::extract);
+        schedule.run(&mut world);
+        assert!(world.resource::<RenderFrame>().lights.is_empty());
+        world
+            .entity_mut(parent)
+            .remove::<bevy_camera::visibility::Visibility>();
+        schedule.run(&mut world);
+        assert_eq!(
+            world.resource::<RenderFrame>().lights[0].kind,
+            LightKind::Point {
+                position: [1., 1., 0.]
+            }
+        );
+        world.despawn(entity);
+        schedule.run(&mut world);
+        assert!(world.resource::<RenderFrame>().lights.is_empty());
+    }
+}

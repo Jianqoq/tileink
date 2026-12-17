@@ -62,6 +62,10 @@ impl TransportReuse {
         Ok(Some((
             RestirLights {
                 strategy,
+                // Replaying a whole path costs more than replaying one light.
+                // Bound spatial replay work independently of path length.
+                neighbors: if self == Self::Direct { 4 } else { 1 },
+                budget: super::CandidateBudget::Fixed(if self == Self::Direct { 4 } else { 2 }),
                 ..Default::default()
             },
             lo,

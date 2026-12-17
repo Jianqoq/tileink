@@ -37,6 +37,26 @@ pub struct FilterCamera {
     pub jitter: [f32; 2],
     pub generation: u64,
 }
+
+/// Visibility stores previous minus current *projected* pixels. A positive
+/// sample offset shifts projected geometry the opposite way. Cancel that
+/// displacement once before either SDK applies its own jitter history.
+pub(in crate::native::scene3d) fn jitter_correction(
+    current: [f32; 2],
+    previous: [f32; 2],
+) -> [f32; 2] {
+    [previous[0] - current[0], previous[1] - current[1]]
+}
+
+#[test]
+fn stationary_surface_has_zero_sdk_motion_across_camera_jitter() {
+    let current = [0.25, -0.375];
+    let previous = [-0.125, 0.25];
+    let delta = jitter_correction(current, previous);
+    for i in 0..2 {
+        assert_eq!(current[i] - previous[i] + delta[i], 0.);
+    }
+}
 struct History {
     stream: Weak<()>,
     serial: u64,
@@ -137,12 +157,8 @@ impl GpuRayFilter {
             sun: [0.; 3],
         };
         let mut b = NativeShaderBatch::new(&device.context);
-        let shift = [
-            current.jitter[0] - previous.jitter[0],
-            current.jitter[1] - previous.jitter[1],
-            0.,
-            0.,
-        ];
+        let [x, y] = jitter_correction(current.jitter, previous.jitter);
+        let shift = [x, y, 0., 0.];
         let params =
             b.buffer(bytemuck::bytes_of(&[camera.view.row(2).to_array(), shift]).to_vec())?;
         let vis = b.import_texture(signals.visibility)?;

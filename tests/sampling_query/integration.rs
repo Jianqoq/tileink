@@ -2,6 +2,85 @@
 use super::*;
 use tileink::scene3d::{Msaa, pbr};
 
+#[test]
+fn live_view_tracks_material_and_light_edits_and_rejects_stale_output() -> Result<()> {
+    use tileink::scene3d::{Renderer3D, View};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 13)?;
+    let mut config = pbr::RaySettings {
+        environment: [0.; 3],
+        bounces: 0,
+        ..Default::default()
+    };
+    for (mode, red, scale) in [
+        (TransportMode::Hybrid, 0.4, 1.),
+        (TransportMode::Hybrid, 0.8, 1.),
+        (TransportMode::Path, 0.8, 0.5),
+    ] {
+        let materials = [pbr::Material {
+            color: [red, 0.25, 0., 1.],
+            metallic: 0.,
+            specular: 0.,
+            ..Default::default()
+        }];
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                model: Mat4::IDENTITY,
+                material: 0,
+                geometry: &chain,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        config.mode = mode;
+        let lights = [Light::lux([0., 0., -1.], [scale * std::f32::consts::PI; 3])];
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                [17, 13],
+                View::default(),
+                config,
+                &lights,
+            )?
+            .wait()?;
+        let image = d.read_f32(renderer.ray_output().unwrap())?;
+        assert!(
+            (image[110][0] - red * scale).abs() < 0.001,
+            "{:?}",
+            image[110]
+        );
+        assert!(
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    [17, 13],
+                    View::default(),
+                    pbr::RaySettings {
+                        samples: 0,
+                        ..config
+                    },
+                    &lights
+                )
+                .is_err()
+        );
+        assert!(renderer.ray_output().is_none());
+    }
+    Ok(())
+}
+
 fn measure(
     ctx: &NativeContext,
     d: &SamplingDevice,
@@ -143,6 +222,114 @@ fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Re
 }
 
 #[test]
+fn dry_panels_do_not_exhaust_camera_medium_queries() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material::default(),
+        pbr::Material {
+            metallic: 0.,
+            transmission: 1.,
+            thickness: 1.,
+            ..Default::default()
+        },
+    ];
+    // More than the medium traversal limit of opaque panels behind the
+    // eye. The glass is off axis, so every camera sample must stay valid.
+    let instances: Vec<_> = (0..=140)
+        .map(|i| pbr::Instance {
+            motion_id: i + 1,
+            material: usize::from(i == 140),
+            geometry: &chain,
+            model: Mat4::from_translation(if i == 140 {
+                Vec3::X * 10.
+            } else {
+                Vec3::Z * (0.25 - i as f32)
+            }),
+        })
+        .collect();
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [3, 3])?;
+    hits.set_materials(&atlas, &materials)?;
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let lights = GpuLights::new(&d, &[])?;
+    let mut tracer = GpuReferenceTracer::new(&hits)?;
+    tracer
+        .render(view, &hits, &lights, ReferenceSettings::default())?
+        .wait()?;
+    let result = d.read_f32(tracer.output().unwrap())?;
+    assert_eq!(result[4][3], 1.);
+    Ok(())
+}
+
+#[test]
+fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            metallic: 0.,
+            roughness: 0.01,
+            transmission: 1.,
+            thickness: 0.,
+            ..Default::default()
+        },
+        pbr::Material::default(),
+    ];
+    let instances = [0, 1].map(|i| pbr::Instance {
+        motion_id: i + 1,
+        material: i as usize,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::Z * (0.25 + i as f32 * 0.5)),
+    });
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [3, 3])?;
+    hits.set_materials(&atlas, &materials)?;
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let lights = GpuLights::new(&d, &[])?;
+    let mut transport = GpuTransport::new(&hits)?;
+    transport.split_signals = true;
+    transport
+        .render(view, &hits, &lights, TransportSettings::default())?
+        .wait()?;
+    let planes = d.read_f32(transport.signals(&hits).unwrap().split.unwrap())?;
+    assert!(
+        (planes[4 * 9 + 4][3] - 0.5).abs() < 0.002,
+        "guide {:?}",
+        planes[4 * 9 + 4]
+    );
+    Ok(())
+}
+
+#[test]
 fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -182,6 +369,7 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
     for (i, (reuse, sampling, samples)) in [
         (TransportReuse::Indirect, PathSampling::Stratified, 5),
         (TransportReuse::Path, PathSampling::Adaptive, 3),
+        (TransportReuse::Enhanced, PathSampling::Stratified, 1),
         (TransportReuse::Off, PathSampling::Adaptive, 67),
     ]
     .into_iter()
@@ -200,7 +388,14 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
                     frame: i as u32,
                     rays: ReferenceSettings {
                         samples,
-                        max_bounces: 2,
+                        // At zero depth the Enhanced estimator must choose
+                        // the sole directional light. With a depth lottery
+                        // individual samples are not deterministic.
+                        max_bounces: if reuse == TransportReuse::Enhanced {
+                            0
+                        } else {
+                            2
+                        },
                         ..Default::default()
                     },
                     ..Default::default()

@@ -5,13 +5,16 @@ struct TiSignals {
     float4 training;
     bool split;
     float3 diffuse, emission, normal, albedo, f0;
-    float roughness, distance;
+    float roughness, distance, specular_distance;
 };
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
     signals=(TiSignals)0;
     valid=true;
     uint4 config=TI_RAW(0);
     uint4 mode=TI_RAW(4);
+#if !TI_REPLAY
+    mode.y=0u;
+#endif
     // One reservoir estimates one primary sample. Additional SPP use
     // independent camera and continuation draws, not copies of the bank.
     if((index&0x7fffffffu)!=0u)mode.y=0;
@@ -45,13 +48,26 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
     float2 cone=ti_camera_cone(hit.position);
     TiMedia media=ti_media(asfloat(TI_RAW(1).x));
     uint3 domains=asuint(settings.gates.xyz);
+#if !TI_SURFACE_ONLY
     if(!ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
+#endif
     float prev_pdf=1;
     bool atom=true,found=true,reused=mode.y!=0u;
     float3 fraction=0,primary=0;
-    if(reused)radiance=ti_resolve_connection(p,mode.y,hit,view,frame,cone,media,signals.diffuse);
+    // A single replay represents an entire depth interval. Keep an
+    // independent connection per depth as a defensive estimator. Both
+    // weights are fixed before sampling; never reject a bright winner.
+    float bank_weight=mode.y==2u?rcp(2.0f+float(mode.w-mode.z)):1.0f;
+    if(reused){
+        radiance=bank_weight*ti_resolve_connection(p,mode.y,hit,view,frame,cone,media,signals.diffuse);
+        signals.diffuse*=bank_weight;
+    }
     [loop]for(uint bounce=0;bounce<=settings.features.y+1u;bounce++){
+#if TI_SURFACE_ONLY
+        TiVolume v=(TiVolume)0;
+#else
         TiVolume v=ti_volume(media);
+#endif
         float distance=found?hit.t:3.402823466e38f;
         float free_path=3.402823466e38f;
         if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,bounce==1u?index&0x7fffffffu:index).x))/v.rate;
@@ -76,7 +92,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
             hit.position=origin-view*free_path;
             hit.normal=view;
             face=uint2(~0u,~0u);
-            TiConnection c=ti_connect(hit,true,p,bounce,index);
+            TiConnection c=ti_connect(hit,true,true,p,bounce,index);
             x.pdf=0.079577471546f;
             if(c.weight>0)radiance+=beta*x.pdf*ti_incident(c,x.pdf,v);
             x.dir=ti_phase_direction(pair_u);
@@ -96,6 +112,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
                 break;
             }
             if(bounce>settings.features.y)break;
+#if TI_SURFACE_ONLY
+            m[8].w=0;
+#endif
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
             l=ti_material_lobes(m,hit.normal,view,boundary);
             // Decide before drawing any outgoing direction or emitter here.
@@ -109,10 +128,25 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
                 signals.roughness=sqrt(sqrt(l.alpha.x*l.alpha.y));
                 signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
                 float r=(1-l.eta)/(1+l.eta);
+#if TI_SIGNALS
+                // A diffuse continuation (or a dark hit) cannot describe the
+                // geometry seen through a polished dielectric. Trace the
+                // dominant smooth lobe once, independent of radiance and SPP.
+                if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
+                    bool through=m[8].z>0.5f && m[1].x<0.5f;
+                    float3 dir=l.thin!=0u?-view:refract(-view,l.n,l.eta);
+                    through=through && dot(dir,dir)>0 && dot(dir,hit.normal)<0;
+                    if(!through)dir=reflect(-view,l.n);
+                    TiHit guide;
+                    float3 from=ti_depart(hit,through,m[8].w>0);
+                    signals.specular_distance=ti_closest_from(from,dir,0,65504,255u,face,guide)?min(guide.t,65504.0f):65504.0f;
+                }
+#endif
                 signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
             }
             TiConnection c=(TiConnection)0;
-            if(!reused||bounce<mode.z||bounce>mode.w)c=ti_connect(hit,false,p,bounce,index);
+            float local_weight=reused&&bounce>=mode.z&&bounce<=mode.w?1-bank_weight:1;
+            if(local_weight>0)c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
             if(c.weight>0){
                 float3 d=c.ray.direction;
                 TiVolume outgoing=v;
@@ -120,7 +154,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
                     TiMedia other=media;
                     if(ti_cross(other,boundary,hit.obj))outgoing=ti_volume(other);
                 }
-                float3 li=ti_incident(c,ti_bsdf_pdf(l,view,d,hit.normal),outgoing);
+                float3 li=local_weight*ti_incident(c,ti_bsdf_pdf(l,view,d,hit.normal),outgoing);
                 radiance+=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
                 if(bounce==0u)signals.diffuse+=beta*li*matte;
             }
@@ -131,16 +165,27 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals){
 #if TI_CACHE
             // Only smooth, diffuse-dominated continuation is replaceable.
             // The remaining pixels trace full paths and train the next update.
-            if(bounce==0u && TI_RAW(5).z>8 && all(fraction>0.90f) &&
+            // At most one cached continuation per pixel. Its influence
+            // decays with SPP. Reject silhouettes and depth discontinuities.
+            if(index==0u && bounce==0u && TI_RAW(5).z>8 && all(fraction>0.90f) &&
                 (ti_pcg(p.x+settings.region.x*p.y+settings.region.w*379u)&1u)==0u){
                 uint2 step_y=uint2(0,settings.region.y);
                 float2 motion=TI_LOAD(primary_hits,p+2*step_y).xy;
                 int2 q=int2(floor(float2(p)+motion+0.5f));
-                if(all(q>=0)&&all(q<int2(settings.region.xy))){
+                if(all(q>0)&&all(q+1<int2(settings.region.xy))){
+                    float3 current=TI_LOAD(primary_hits,p+3*step_y).xyz;
+                    float3 last=TI_LOAD(cached_hits,q+3*step_y).xyz;
+                    float radius=0.01f*max(0.01f,hit.t);
+                    bool stable=length(current-last)<radius;
+                    [unroll]for(int axis=0;axis<4;axis++){
+                        int2 offset=axis<2?int2(axis*2-1,0):int2(0,axis*2-5);
+                        float4 surface=TI_LOAD(cached_hits,q+offset);
+                        stable=stable&&dot(surface.xyz,hit.normal)>0.97f&&abs(surface.w-hit.t)<radius;
+                    }
                     float4 old=TI_LOAD(cached_hits,q);
                     float4 id=TI_LOAD(cached_hits,q+step_y);
                     float4 estimate=TI_LOAD(irradiance,q);
-                    if(all(uint2(id.xy)==face)&&dot(old.xyz,hit.normal)>0.97f&&
+                    if(stable&&all(uint2(id.xy)==face)&&dot(old.xyz,hit.normal)>0.97f&&
                         abs(old.w-hit.t)<0.05f*max(0.01f,hit.t)&&all(isfinite(estimate.rgb))&&
                         any(estimate.rgb>0)&&all(estimate.rgb>=0)){
                         float3 indirect=estimate.rgb*signals.albedo;

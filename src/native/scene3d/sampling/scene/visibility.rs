@@ -195,6 +195,23 @@ impl GpuVisibility {
         self.materials_ready = false;
         Ok(())
     }
+    pub(in crate::native::scene3d) fn sync_palette(
+        &mut self,
+        scene: &crate::scene3d::pbr::Scene<'_>,
+    ) -> Result<bool> {
+        if let Some(p) = &self.material
+            && p.matches(scene.atlas, scene.materials)?
+        {
+            return Ok(false);
+        }
+        self.request_materials(
+            scene.atlas,
+            scene.materials,
+            super::MaterialOutput::Core,
+            None,
+        )?;
+        Ok(true)
+    }
     pub(super) fn palette(&self) -> Result<&super::material::Evaluation> {
         self.material
             .as_ref()

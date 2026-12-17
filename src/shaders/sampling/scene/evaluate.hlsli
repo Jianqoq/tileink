@@ -29,10 +29,21 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     #ifdef CORE_ONLY
     [unroll]for(int j=0;j<3;j++){
 #else
-    [loop]for(int j=0;j<20;j++){
+#if TI_NO_MAPS
+    [unroll]
+#else
+    [loop]
 #endif
+    for(int j=0;j<20;j++){
+#endif
+#if TI_NO_MAPS
+        // The atlas has no referenced images. Keep graph evaluation,
+        // vertex colors and all constant factors, with identity texels.
+        tex[j]=1;
+#else
         bool color=j==0||(j==1&&sg)||j==4||j==6||j==10||j==19;
         tex[j]=mapped(0,0,0,v,row,j,color);
+#endif
     }
     float3 n=TI_ATTR(0).xyz;
     float4 t=TI_ATTR(1);

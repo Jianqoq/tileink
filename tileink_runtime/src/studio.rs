@@ -4,6 +4,7 @@ use crate::{
     editor::{History, Origin, Scene},
     gpu::Gpu,
 };
+pub use bevy_tileink::rays;
 pub use bevy_tileink::{Filter, ReconstructionSupport, Settings};
 use glam::{Mat4, Vec3};
 use tileink::scene3d::Msaa;
@@ -54,6 +55,14 @@ impl Studio {
         self.gpu
             .as_ref()
             .map(|g| ReconstructionSupport::query(&g.ctx))
+    }
+    pub fn ray_filters(&self) -> (bool, bool) {
+        self.gpu.as_ref().map_or((false, false), |g| {
+            (
+                g.ctx.supports_nrd(),
+                g.ctx.supports_dlss_ray_reconstruction(),
+            )
+        })
     }
     pub fn next_filter(&mut self) {
         self.settings.filter = self.successor(self.settings.filter);

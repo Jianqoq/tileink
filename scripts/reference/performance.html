@@ -21,7 +21,8 @@ const data=/*DATA*/, $=id=>document.getElementById(id)
 const [scene,before,after,samples]=['scene','before','after','samples'].map($)
 const pairs={stratified:'independent',adaptive:'stratified',adaptive2:'stratified',gi:'stratified',pt:'stratified',di:'stratified',enhanced:'stratified',split:'raw',caustics:'control',nrc:'split',sharc:'split',reblur:'split',relax:'split',rr:'split'}
 const names={independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'分量输出 / Native',pt:'ReSTIR PT',gi:'ReSTIR GI',di:'ReSTIR DI',enhanced:'Enhanced',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态遮挡与光源',nrc:'NRC',sharc:'SHaRC',raw:'独立抖动'}
-function fill(menu,items){menu.replaceChildren(...items.map(x=>new Option(names[x]||x,x)))}
+function label(x){return x.startsWith('prev-')?'调整前 · '+label(x.slice(5)):names[x]||x}
+function fill(menu,items){menu.replaceChildren(...items.map(x=>new Option(label(x),x)))}
 fill(scene,Object.keys(data).sort());if(data.interior)scene.value='interior'
 function init(){
  const modes=Object.keys(data[scene.value]);fill(before,modes);fill(after,modes)
@@ -29,7 +30,7 @@ function init(){
  preset()
 }
 function preset(){
- const modes=data[scene.value],name=pairs[after.value]
+ const modes=data[scene.value],prev='prev-'+after.value,name=modes[prev]?prev:pairs[after.value]
  if(modes[name])before.value=name
  else if(modes.stratified)before.value='stratified'
  draw()

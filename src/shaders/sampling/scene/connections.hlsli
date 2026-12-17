@@ -51,7 +51,7 @@ struct TiConnection {
     float weight;
     uint id;
 };
-TiConnection ti_connect(TiHit h,bool volume,uint2 p,uint depth,uint index){
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index){
     TiConnection c=(TiConnection)0;
     if(settings.region.z==0u)return c;
     float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
@@ -61,7 +61,9 @@ TiConnection ti_connect(TiHit h,bool volume,uint2 p,uint depth,uint index){
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
     c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
-    if(c.ray.distance_to_light>0){
+    // Only transmission can contribute from behind the geometric face.
+    // Do not trace a shadow ray for an exactly zero integrand.
+    if(c.ray.distance_to_light>0 && (volume||transmit||dot(h.normal,c.ray.direction)>0)){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
         c.weight=weight*ti_light_visibility(h.position,face,c.ray);
     }

@@ -25,6 +25,7 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
     t.to_ior=ior;
     t.op=0u;
     t.slot=0u;
+#if !TI_SURFACE_ONLY
     if(volume){
         if(front){
             t.op=m.depth<8u?1u:4u;
@@ -44,9 +45,11 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
             }
         }
     }
+#endif
     return t;
 }
 bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
+#if !TI_SURFACE_ONLY
     if(t.op==4u)return false;
     if(t.op==2u){
         m.depth--;
@@ -60,6 +63,7 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
         m.indices[m.depth]=t.to_ior;
         m.depth++;
     }
+#endif
     return true;
 }
 #if TI_PREFIX==4
@@ -78,10 +82,27 @@ float3 ti_depart(TiHit hit,bool through,bool solid){
 // closed shell puts the incident ray inside it. Reverse the recovered
 // list so the nearest entry takes priority. No per-instance CPU state.
 bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
-    TiHit h;
     TiMedia pending=ti_media(m.exterior);
+    RayDesc ray;
+    ray.Origin=position;
+    ray.Direction=view;
+    ray.TMin=0;
+    ray.TMax=3.402823466e38f;
     [loop]for(uint k=0;k<128u;k++){
-        if(!ti_closest_from(position,view,0,3.402823466e38f,255u,face,h)){
+        // Opaque panels cannot change medium membership. Filtering before
+        // commit keeps even deep stacks of dry surfaces out of this budget.
+        RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
+        q.TraceRayInline(scene_as,RAY_FLAG_NONE,255u,ray);
+        while(q.Proceed()){
+            if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+            uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
+            uint row=objects.Load(88+80*id.x);
+            if(row>=TI_ROWS(0).y||read_image(0,int2(8,row)).w<=0)continue;
+            float2 uv=q.CandidateTriangleBarycentrics();
+            if(ti_self(id,uv,face,view*q.CandidateTriangleRayT(),position,uint2(~0u,~0u),0,position))continue;
+            if(ti_coverage(id.x,id.y,uv,true)>0)q.CommitNonOpaqueTriangleHit();
+        }
+        if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT){
             [loop]for(uint j=0;j<m.depth/2u;j++){
                 uint b=m.depth-1u-j;
                 uint id=m.ids[j];float eta=m.indices[j];
@@ -90,22 +111,22 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
             }
             return true;
         }
-        position=h.position;
-        face=uint2(h.obj,h.prim);
-        uint row=objects.Load(88+80*h.obj);
-        if(row>=TI_ROWS(0).y||read_image(0,int2(8,row)).w<=0)continue;
+        // Advance on one ray, without accumulating origin rounding errors.
+        ray.TMin=asfloat(asuint(max(0.0f,q.CommittedRayT()))+1u);
+        uint obj=q.CommittedInstanceID();
+        uint row=objects.Load(88+80*obj);
         float3 a,e,f;
-        ti_triangle_edges(h.obj,h.prim,a,e,f);
+        ti_triangle_edges(obj,q.CommittedPrimitiveIndex(),a,e,f);
         float eta=max(1.0f,read_image(0,int2(3,row)).z);
         bool entering=dot(cross(e,f),view)<0;
-        TiInterface t=ti_boundary(pending,h.obj,entering,eta,true);
+        TiInterface t=ti_boundary(pending,obj,entering,eta,true);
         // An unmatched reverse exit encloses the camera. An unmatched
         // reverse entry (an open back plane) cannot establish membership.
         if(entering||t.op==2u){
-            if(!ti_cross(pending,t,h.obj))return false;
+            if(!ti_cross(pending,t,obj))return false;
         }else{
-            TiInterface initial=ti_boundary(m,h.obj,true,eta,true);
-            if(!ti_cross(m,initial,h.obj))return false;
+            TiInterface initial=ti_boundary(m,obj,true,eta,true);
+            if(!ti_cross(m,initial,obj))return false;
         }
     }
     return false;

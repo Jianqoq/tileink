@@ -530,6 +530,12 @@ impl ViewerApp {
 fn desktop_window() -> WindowConfig {
     WindowConfig {
         title: "Tileink Studio · Bevy Scene Editor".into(),
+        // Vulkan queues cannot acquire optional capabilities after import.
+        device_features: Some(gfx_ui::rendering::config::DeviceFeatures {
+            ray_queries: true,
+            denoising: true,
+            ray_reconstruction: true,
+        }),
         logical_size: Some((1440, 884)),
         min_width: 1120,
         min_height: 712,
@@ -549,8 +555,10 @@ fn native_text_uses_physical_pixel_alignment() {
     assert!(desktop_window().pixel_align);
 }
 #[test]
-fn studio_does_not_require_optional_ray_features() {
-    assert_eq!(desktop_window().device_features, None);
+fn studio_requests_optional_features_for_the_main_view_only() {
+    let f = desktop_window().device_features.unwrap();
+    assert!(f.ray_queries && f.denoising && f.ray_reconstruction);
+    assert_eq!(WindowConfig::default().device_features, None);
 }
 /// Entry point used by the generated, project-specific editor binary.
 pub fn run_project<G: GameProject>(project: Project) -> Result<()> {

@@ -52,9 +52,13 @@ struct Session final:Cache{
     using Nrc=typename Backend::Nrc;
     Backend gpu;
     Nrc* ctx=nullptr;
-    unsigned width=0,height=0;
+    unsigned width=0,height=0,trainWidth=0,trainHeight=0;
     void init(const Device& device,uint32_t w,uint32_t h,bool neural,float extent){
         width=w;height=h;
+        // Rotate a stratified subset at full HD and above. The SDK's
+        // query and resolve dimensions always cover the full viewport.
+        const unsigned stride=w*h>524288u?2u:1u;
+        trainWidth=(w+stride-1)/stride;trainHeight=(h+stride-1)/stride;
         gpu.create(device,neural);
         if(!neural)return;
         gpu.start(ctx);
@@ -62,7 +66,8 @@ struct Session final:Cache{
         c.sceneBoundsMin={-extent,-extent,-extent};
         c.sceneBoundsMax={extent,extent,extent};
         c.smallestResolvableFeatureSize=extent/1024.f;
-        c.frameDimensions=c.trainingDimensions={w,h};
+        c.frameDimensions={w,h};
+        c.trainingDimensions={trainWidth,trainHeight};
         c.includeDirectLighting=true;
         c.maxPathVertices=1;
         ensure(ctx->Configure(c));
@@ -75,7 +80,7 @@ struct Session final:Cache{
             struct Grid{uint32_t frame,capacity;float scale,pad,eye[4];};
             Grid grid{frame,capacity,100,0,{eye[0],eye[1],eye[2],0}};
             if(frame==0)gpu.dispatch(list,2,&grid,sizeof(grid),512,capacity/512);
-            gpu.dispatch(list,3,&grid,sizeof(grid),width,height);
+            gpu.dispatch(list,3,&grid,sizeof(grid),trainWidth,trainHeight);
             gpu.dispatch(list,4,&grid,sizeof(grid),512,capacity/512);
             gpu.dispatch(list,5,&grid,sizeof(grid),width,height);
             return;
@@ -85,7 +90,7 @@ struct Session final:Cache{
         f.proportionUnbiased=1.f;
         f.numTrainingIterations=1;
         f.resolveMode=NrcResolveMode::ReplaceOutputWithQueryResult;
-        f.usedTrainingDimensions={width,height};
+        f.usedTrainingDimensions={trainWidth,trainHeight};
         ensure(ctx->BeginFrame(list,f));
         NrcConstants constants{};
         static_assert(sizeof(constants)==96);
@@ -94,7 +99,8 @@ struct Session final:Cache{
         // stream already contains complete paths, so query at vertex zero.
         constants.enableTerminationHeuristic=0;
         gpu.barrier(list);
-        gpu.dispatch(list,0,&constants,sizeof(constants),width,height);
+        constants.pad0=frame;
+        gpu.dispatch(list,0,&constants,sizeof(constants),trainWidth,trainHeight);
         gpu.dispatch(list,1,&constants,sizeof(constants),width,height);
         ensure(ctx->QueryAndTrain(list,nullptr));
         gpu.barrier(list);

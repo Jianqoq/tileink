@@ -30,7 +30,7 @@ pub struct GpuReferenceTracer {
     pub(super) sampling: super::PathSampling,
     device: SamplingDevice,
     size: [u32; 2],
-    kernel: Option<(Layout, bool, bool, ShaderPipeline)>,
+    kernel: Option<(Layout, Features, ShaderPipeline)>,
     pub(super) split: bool,
     pub(super) caustics: bool,
     guides: Option<[NativeTexture; 2]>,
@@ -43,7 +43,28 @@ pub struct GpuReferenceTracer {
 const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
-fn kernel(size: [u32; 2], layout: Layout, split: bool, cache: bool) -> Result<ShaderPipeline> {
+// Keep the medium stack and the replay walk out of programs that cannot
+// use them. Palette edits and strategy changes participate in this key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Signals {
+    Color,
+    Split,
+    Training,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Features {
+    signals: Signals,
+    volume: bool,
+    replay: bool,
+}
+fn kernel(size: [u32; 2], layout: Layout, features: Features) -> Result<ShaderPipeline> {
+    let Features {
+        signals,
+        volume,
+        replay,
+    } = features;
+    let split = signals != Signals::Color;
+    let cache = signals == Signals::Training;
     let mut inputs = vec![
         "emitters",
         "light_tree",
@@ -63,7 +84,10 @@ fn kernel(size: [u32; 2], layout: Layout, split: bool, cache: bool) -> Result<Sh
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            u32::from(layout.pages == 0),
+            u32::from(!volume),
+            u32::from(replay),
             u32::from(cache),
             u32::from(split),
             super::QUERY,
@@ -204,23 +228,29 @@ impl GpuReferenceTracer {
         } else if !self.split {
             self.guides = None;
         }
+        let features = Features {
+            signals: if cache {
+                Signals::Training
+            } else if self.split {
+                Signals::Split
+            } else {
+                Signals::Color
+            },
+            volume: palette.has_solids,
+            replay: input.bank.is_some(),
+        };
         if self
             .kernel
             .as_ref()
-            .is_none_or(|(l, s, c, _)| *s != self.split || *c != cache || !l.supports(layout))
+            .is_none_or(|(l, f, _)| *f != features || !l.supports(layout))
         {
-            self.kernel = Some((
-                layout,
-                self.split,
-                cache,
-                kernel(size, layout, self.split, cache)?,
-            ));
+            self.kernel = Some((layout, features, kernel(size, layout, features)?));
         }
         let step = &self
             .kernel
             .as_ref()
             .ok_or_else(|| invalid("missing reference shader"))?
-            .3;
+            .2;
         let set = lights.resolve(scene)?;
         let [reverse, mask] = primary.camera_flags()?;
         let mut raw = vec![[0u32; 4]; 12];

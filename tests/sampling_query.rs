@@ -153,6 +153,14 @@ fn reject_bad_mesh_and_transform_before_traversal() -> Result<()> {
     for indices in [&[0, 1][..], &[0, 1, 4]] {
         assert!(Mesh::new(&ctx, &vertices(), indices).is_err());
     }
+    // A lathed pole can repeat a vertex without invalidating its other
+    // triangles. Keep primitive indices stable and reject uniform endpoints.
+    let mixed = Mesh::new(&ctx, &vertices(), &[1, 1, 2, 0, 1, 2])?;
+    let chain_mixed = LodChain::new(&mixed);
+    let mut poles = Scene3D::new(&ctx);
+    poles.set(1, layer(&chain_mixed, &tex, 0.))?;
+    assert!(poles.queries(&mut cache, |_| QueryFlags::default()).is_ok());
+    assert!(poles.queries(&mut cache, flag).is_err());
     let flat = Mesh::new(&ctx, &vertices(), &[1, 1, 2])?;
     let degenerate = LodChain::new(&flat);
     source.set(0, layer(&degenerate, &tex, 0.))?;

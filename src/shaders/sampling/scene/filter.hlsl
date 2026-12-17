@@ -46,6 +46,8 @@ void prepare(uint2 p:SV_DispatchThreadID){
     float4 position=visibility[p+3*step_y];
     float z=position.w>0?min(65504,abs(dot(vz,position))):65504;
     float4 d=lobes[p],s=lobes[p+step_y],nr=lobes[p+2*step_y];
+    float4 specular=lobes[p+4*step_y];
+    if(specular.w>0)s.w=specular.w;
     float3 base=lobes[p+3*step_y].rgb;
     float2 mv=visibility[p+2*step_y].xy;
     motion_out[p]=float4(clamp((mv+shift.xy)/float2(w,h),-2,2),0,0);
@@ -54,7 +56,7 @@ void prepare(uint2 p:SV_DispatchThreadID){
 #if RR
     normal_out[p]=float4(n,nr.w);
     albedo_out[p]=float4(base,0);
-    diffuse_out[p]=lobes[p+4*step_y];
+    diffuse_out[p]=float4(specular.xyz,0);
     spec_out[p]=float4(s.w,0,0,0);
     hdr_out[p]=clamp(combined[p],0,65504);
     distance_out[p]=float4(d.w,0,0,0);

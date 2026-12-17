@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
+from benchmark import SCENES
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -13,7 +14,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--blender', default='blender')
     ap.add_argument('--output', type=Path)
-    ap.add_argument('--scene', choices=['workshop','interior','automotive','machine','glass'], default='workshop')
+    ap.add_argument('--scene', choices=SCENES, default='workshop')
     ap.add_argument('--cpu', action='store_true', help='use CPU for Cycles only')
     ap.add_argument('--width', type=int, default=480)
     ap.add_argument('--frames', type=int, default=3)

@@ -5,6 +5,7 @@ use gfx_ui::var::State;
 use tileink::scene3d::DebugView;
 
 mod gpu_views;
+mod rays;
 mod sampling;
 mod scenery;
 impl Panel {
@@ -111,6 +112,7 @@ impl Panel {
                     2 => return self.ocean_fields(cfg),
                     3 => return self.sampling_details(&s),
                     4 => return self.gpu_views(cfg.debug),
+                    5 => return self.ray_controls(&s),
                     _ => {}
                 }
                 self.button(
@@ -134,7 +136,17 @@ impl Panel {
                     }
                     Ok(())
                 })?;
-                self.sampling_fields(if game { s.game_settings() } else { cfg }, game)?;
+                let view = if game { s.game_settings() } else { cfg };
+                let active = view.sampling.rays.settings().is_some();
+                self.button(side, "Ray tracing…", active, |p| {
+                    p.render_page.set(5);
+                    p.scroll.scroll_to(0., 0.)?;
+                    p.inspect()
+                })?;
+                if active {
+                    return Ok(());
+                }
+                self.sampling_fields(view, game)?;
                 self.section("Post effects")?;
                 use tileink::scene3d::pbr::Effects;
                 let effects = if game {

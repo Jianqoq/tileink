@@ -347,6 +347,17 @@ impl Gpu {
                 cfg.lod = 1.;
             }
         }
+        // Debug views use geometry colors. Ray frames own their samples and
+        // temporal filter and never inherit a raster upscaler or MSAA.
+        let rays = cfg
+            .sampling
+            .rays
+            .settings()
+            .filter(|_| cfg.debug == DebugView::Color);
+        if rays.is_some() {
+            cfg.filter = Filter::Off;
+            cfg.upscale = SuperResolution::Off;
+        }
         if cfg.filter == Filter::Auto {
             cfg.filter = self.adaptive.select(
                 camera.unwrap_or_else(|| s.camera.view()).camera,
@@ -424,7 +435,8 @@ impl Gpu {
                 let mut chain = source.meshes[j].chain()?;
                 if let Some(stream) = streams.get(id) {
                     let old = self.previous.get(&id).filter(|p| !Rc::ptr_eq(p, stream));
-                    if cfg.filter.temporal()
+                    if rays.is_some()
+                        || cfg.filter.temporal()
                         || cfg.upscale != SuperResolution::Off
                         || cfg.effects.shutter > 0.
                     {
@@ -461,29 +473,51 @@ impl Gpu {
         } else {
             &s.model.materials
         };
-        let frame = pbr::Scene {
+        let scene = pbr::Scene {
             atlas: self.residency.atlas.as_ref().unwrap_or(&self.atlas),
             materials,
             instances: &instances,
             msaa: cfg.filter.coverage(),
             max_error_pixels: cfg.lod,
             max_transparent_layers: 8,
-        }
-        .render(
-            &mut self.renderer,
-            target,
-            size,
-            camera.unwrap_or_else(|| s.camera.view()),
-            pbr::Scenery {
-                sky_direction: cfg.sky_direction(),
-                sky_color: Vec3::splat(cfg.sky_brightness),
-                atmosphere: cfg.sky.then_some(cfg.atmosphere),
-                ocean: pbr::Ocean {
-                    time: cfg.ocean.time + s.frame.elapsed,
-                    ..cfg.ocean
+        };
+        let frame = if let Some(options) = rays
+            && !instances.is_empty()
+        {
+            let mut lights = std::borrow::Cow::Borrowed(&s.frame.lights[..]);
+            if cfg.sampling.rays.key > 0. {
+                lights
+                    .to_mut()
+                    .push(tileink::scene3d::sampling::scene::Light::lux(
+                        (-cfg.sky_direction()).to_array(),
+                        [cfg.sampling.rays.key; 3],
+                    ));
+            }
+            scene.render_rays(
+                &mut self.renderer,
+                target,
+                size,
+                camera.unwrap_or_else(|| s.camera.view()),
+                options,
+                &lights,
+            )?
+        } else {
+            scene.render(
+                &mut self.renderer,
+                target,
+                size,
+                camera.unwrap_or_else(|| s.camera.view()),
+                pbr::Scenery {
+                    sky_direction: cfg.sky_direction(),
+                    sky_color: Vec3::splat(cfg.sky_brightness),
+                    atmosphere: cfg.sky.then_some(cfg.atmosphere),
+                    ocean: pbr::Ocean {
+                        time: cfg.ocean.time + s.frame.elapsed,
+                        ..cfg.ocean
+                    },
                 },
-            },
-        )?;
+            )?
+        };
         let instance_count = instances.len();
         self.previous = current;
         self.attachment_bytes = frame.stats.surface_bytes + 4 * u64::from(w) * u64::from(h);
@@ -520,7 +554,12 @@ impl Gpu {
             frame.stats.triangles,
             self.attachment_bytes as f64 / 1048576.
         );
-        if cfg.filter != s.settings.filter {
+        if let Some(options) = rays
+            && instance_count > 0
+        {
+            self.stats
+                .push_str(&format!("    {:?} · {} spp", options.mode, options.samples));
+        } else if cfg.filter != s.settings.filter {
             self.stats.push_str(&format!(
                 "    {} → {}",
                 s.settings.filter.label(),

@@ -53,7 +53,7 @@ pub struct Mesh {
     bounds: visibility::Bounds,
     extended: bool,
     vertices: usize,
-    queryable: bool,
+    usable_faces: usize,
 }
 fn invalid(reason: &str) -> NativeError {
     NativeError::Recording(reason.into())
@@ -82,11 +82,16 @@ impl Mesh {
     }
     // Raster can tolerate zero-area faces. A uniform ray endpoint must have
     // a defined area and normal. Check once while the indices are available.
-    fn queryable(vertices: &[Vertex], indices: &[u32]) -> bool {
-        indices.as_chunks::<3>().0.iter().all(|tri| {
-            let [a, b, c] = tri.map(|i| Vec3::from(vertices[i as usize].position));
-            (b - a).cross(c - a).try_normalize().is_some()
-        })
+    fn usable_faces(vertices: &[Vertex], indices: &[u32]) -> usize {
+        indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|tri| {
+                let [a, b, c] = tri.map(|i| Vec3::from(vertices[i as usize].position));
+                (b - a).cross(c - a).try_normalize().is_some()
+            })
+            .count()
     }
     fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), NativeError> {
         if indices.is_empty()
@@ -143,7 +148,7 @@ impl Mesh {
             count: indices.len() as u32,
             bounds: visibility::Bounds::from_indexed(vertices, indices),
             vertices: vertices.len(),
-            queryable: Self::queryable(vertices, indices),
+            usable_faces: Self::usable_faces(vertices, indices),
             extended: attributes.is_some(),
         })
     }
@@ -195,6 +200,7 @@ pub struct Renderer3D {
     spatial: supersample::Spatial,
     resolution: resolution::Resolution,
     pbr: Option<pbr::Targets>,
+    rays: Option<Box<pbr::rays::Viewport>>,
     sky: Option<pbr::sky::Cache>,
     clouds: pbr::CloudLayer,
     async_sky: bool,
@@ -253,6 +259,7 @@ impl Renderer3D {
             spatial: supersample::Spatial::default(),
             resolution: resolution::Resolution::default(),
             pbr: None,
+            rays: None,
             sky: None,
             clouds: pbr::CloudLayer::default(),
             async_sky: false,

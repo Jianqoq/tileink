@@ -8,7 +8,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SCENES = ['interior', 'workshop', 'glass', 'automotive', 'machine']
+SCENES = ['interior', 'workshop', 'glass', 'automotive', 'machine', 'optics']
 REUSE = ['di', 'gi', 'pt', 'enhanced']
 FILTERS = ['reblur', 'relax', 'rr']
 STAGES = ['independent', 'stratified', 'adaptive2', 'raw', 'split', 'control',
@@ -25,7 +25,9 @@ def options(stage):
 
 
 def run(*cmd, **env):
-    subprocess.run(cmd, cwd=ROOT, check=True, env=os.environ | env)
+    clean = {k: v for k, v in os.environ.items()
+             if k not in ('TRACE_SPP', 'TRACE_TIMINGS_ONLY')}
+    subprocess.run(cmd, cwd=ROOT, check=True, env=clean | env)
 
 
 def main():

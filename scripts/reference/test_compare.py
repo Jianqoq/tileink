@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from compare import metric, frames, report
 from report import write_report
-from benchmark import options
+from benchmark import SCENES, options
 from performance import comparison
 from sweep import sweep
 
@@ -89,7 +89,8 @@ class ReferenceMetrics(unittest.TestCase):
             html = (folder/'review.html').read_text(encoding='utf8')
             for name in ('dx12-8-0.png','vulkan-8-0.png','cycles-0.png'):
                 self.assertIn(name, html)
-            for name in ('workshop', 'automotive', 'machine', 'interior', 'glass'):
+            self.assertIn('optics', SCENES)
+            for name in SCENES:
                 scene['scene'] = name
                 (folder/'scene.json').write_text(json.dumps(scene))
                 write_report(folder, entries)
