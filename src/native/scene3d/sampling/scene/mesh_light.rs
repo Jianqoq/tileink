@@ -47,6 +47,7 @@ impl GpuLights {
         }
         if meshes != self.extra.meshes {
             self.extra.meshes = meshes.to_vec();
+            self.release_analytic_cache();
             self.extra.invalidate();
         }
         Ok(())

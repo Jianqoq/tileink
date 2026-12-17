@@ -59,7 +59,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv){
 }
 float ti_light_visibility(float3 position, uint2 face, TiEmitterRay r){
     uint mask=settings.layout_info.z;
-    if(mask==0u || r.cone==0.0f)return 1.0f;
+    if(mask==0u)return 1.0f;
     return ti_transmittance(position,r.direction,0.0f,r.distance_to_light,face,r.endpoint,mask);
 }
 float2 ti_light_random(uint2 p,uint domain,uint index){

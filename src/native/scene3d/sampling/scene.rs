@@ -32,12 +32,28 @@ mod opacity;
 pub(super) struct Layout {
     pub meshes: u32,
     pub masks: u32,
+    pub pages: u32,
     // Constant cutouts and vertex alpha have no texture descriptors.
     pub opacity: bool,
 }
 impl Layout {
+    fn append_inputs(self, inputs: &mut Vec<&'static str>, material: bool) {
+        inputs.extend(INPUTS);
+        if self.masks > 0 {
+            inputs.push("opacity_maps");
+        }
+        if material {
+            inputs.push("path_table");
+            if self.pages > 0 {
+                inputs.push("path_maps");
+            }
+        }
+    }
     pub const fn supports(self, next: Self) -> bool {
-        self.meshes >= next.meshes && self.masks == next.masks && self.opacity == next.opacity
+        self.meshes >= next.meshes
+            && self.masks == next.masks
+            && self.pages == next.pages
+            && self.opacity == next.opacity
     }
 }
 mod animate;
@@ -70,10 +86,12 @@ mod surface;
 pub use diagnostic::DebugView;
 pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
+mod paths;
 mod queries;
 mod view;
 mod wave;
 pub use cache::{QueryCache, QueryFlags};
+pub use paths::{GpuPathSampler, PathBudget, PathStop, Roulette};
 pub use queries::GpuQueries;
 pub use view::{CameraFrame, GpuSceneSampler};
 type Result<T> = std::result::Result<T, NativeError>;
@@ -160,6 +178,7 @@ impl QueryView {
         Layout {
             meshes: (3 * self.map.meshes as u32).next_power_of_two(),
             masks: self.opacity.images.len() as u32,
+            pages: 0,
             opacity: !self.opacity.rows.is_empty(),
         }
     }

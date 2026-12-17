@@ -4,7 +4,7 @@ use super::super::{
     Sequence, Sequences, resident,
     restir::{Enhancements, program::indexed_kernel},
 };
-use super::{INPUTS, Layout, LightReuse, LightSelection, PrefixProposal, QUERY, Result};
+use super::{Layout, LightReuse, LightSelection, PrefixProposal, QUERY, Result};
 use crate::ShaderPipeline;
 
 #[derive(PartialEq, Eq)]
@@ -54,9 +54,9 @@ impl Programs {
         let compact = options.is_some_and(|p| p.enhancements.contains(Enhancements::FORCE_NEE));
         let prefix = options.map_or(0, |o| match o.prefix {
             PrefixProposal::Reconnect => 1,
-            PrefixProposal::Hemisphere => 2,
             PrefixProposal::Material(_) => 3,
-            PrefixProposal::Surface { .. } => 4,
+            PrefixProposal::Surface if o.needs_materials() => 4,
+            PrefixProposal::Surface | PrefixProposal::Hemisphere => 2,
         });
         let segments = options.map_or(1, |o| o.max_bounces + 1);
         let mask = Key {
@@ -106,10 +106,7 @@ impl Programs {
             if enhanced {
                 inputs.extend(["feedback_out", "secondary_motion"]);
             }
-            inputs.extend(INPUTS);
-            if layout.masks > 0 {
-                inputs.push("opacity_maps");
-            }
+            layout.append_inputs(&mut inputs, prefix == 4);
             let mut programs = Vec::new();
             let stages: &[u32] = if spatial {
                 &[1, 3]
@@ -131,11 +128,16 @@ impl Programs {
                 } else {
                     ""
                 };
+                let surface = if prefix == 4 {
+                    super::material::PATH_SURFACE
+                } else {
+                    ""
+                };
                 let address = super::light_tree::ADDRESS;
                 let header = resident::routed_prelude(
                     routes,
                     &format!(
-                        "#define TI_STAGE {stage}\n#define TI_EXTRA {extra}\n#define TI_LIGHT_GRID {grid}\n#define TI_REUSE_STAGE {stage}\n#define TI_LIGHT_STRATEGY {strategy}\n#define TI_LIGHT_SEGMENTS {segments}\n#define TI_PREFIX {prefix}\n#define TI_ATLAS {atlas}\n#define TI_COMPACT {packed}\n#define TI_DYNAMIC {dynamic}\n{QUERY}\n{address}\n{}\n{}\n{}\n{}\n{extension}",
+                        "#define TI_STAGE {stage}\n#define TI_EXTRA {extra}\n#define TI_LIGHT_GRID {grid}\n#define TI_REUSE_STAGE {stage}\n#define TI_LIGHT_STRATEGY {strategy}\n#define TI_LIGHT_SEGMENTS {segments}\n#define TI_PREFIX {prefix}\n#define TI_ATLAS {atlas}\n#define TI_COMPACT {packed}\n#define TI_DYNAMIC {dynamic}\n{QUERY}\n{surface}\n{address}\n{}\n{}\n{}\n{}\n{extension}",
                         concat!(
                             include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
                             include_str!("../../../../shaders/sampling/scene/light_segment.hlsli")
@@ -147,6 +149,8 @@ impl Programs {
                                 include_str!("../../../../shaders/sampling/reuse.hlsli"),
                                 include_str!("../../../../shaders/sampling/restir/connect.hlsli"),
                                 include_str!("../../../../shaders/sampling/scene/light_mis.hlsli"),
+                                include_str!("../../../../shaders/sampling/scene/media.hlsli"),
+                                include_str!("../../../../shaders/sampling/scene/bsdf.hlsli"),
                                 include_str!(
                                     "../../../../shaders/sampling/scene/light_scatter.hlsli"
                                 ),

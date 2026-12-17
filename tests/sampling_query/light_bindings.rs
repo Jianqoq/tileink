@@ -58,9 +58,7 @@ fn light_sampling_full_bindings_keep_output_and_opacity_distinct() -> Result<()>
     });
     s.reuse = LightReuse::Restir(RestirLights {
         strategy: LightStrategy::Enhanced(EnhancedLights {
-            prefix: PrefixProposal::Surface {
-                fallback: Scatter::Lambert,
-            },
+            prefix: PrefixProposal::Surface,
             ..Default::default()
         }),
         budget: CandidateBudget::Split {

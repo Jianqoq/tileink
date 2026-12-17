@@ -195,6 +195,33 @@ impl GpuVisibility {
         self.materials_ready = false;
         Ok(())
     }
+    pub(super) fn palette(&self) -> Result<&super::material::Evaluation> {
+        self.material
+            .as_ref()
+            .filter(|_| self.materials_ready)
+            .ok_or_else(|| invalid("missing current path materials"))
+    }
+    pub(super) fn cone(&self) -> Result<[u32; 4]> {
+        let (camera, _) = self
+            .last
+            .as_ref()
+            .ok_or_else(|| invalid("missing camera"))?;
+        let inv = camera.view_projection.inverse();
+        let w = inv.z_axis.w;
+        let scale = if w == 0. {
+            inv.w_axis.w.abs()
+        } else {
+            let eye = inv.z_axis.truncate() / w;
+            (inv.w_axis.truncate() - eye * inv.w_axis.w).length()
+        };
+        let pixel = (inv.x_axis.truncate().length() / self.size[0] as f32)
+            .max(inv.y_axis.truncate().length() / self.size[1] as f32);
+        let diameter = 2. * pixel / scale;
+        if !diameter.is_finite() {
+            return Err(invalid("invalid ray cone"));
+        }
+        Ok([diameter.to_bits(), u32::from(w != 0.), 0, 0])
+    }
     pub(super) fn current_materials(&self) -> Option<&NativeTexture> {
         self.materials().filter(|_| self.materials_ready)
     }

@@ -71,11 +71,41 @@ bool ti_light_connect(inout TiLightWalk w,uint key,float2 u){
     w.face=to;
     return true;
 }
+struct TiWalkState{
+    float3 view;
+#if TI_PREFIX==4
+    float2 bary;
+    float2 cone;
+    TiMedia media;
+#endif
+};
 // Replay a hemisphere variate instead of reconnecting an old ray hit.
 // The surface normal faces the previous vertex, including on back faces.
-bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce,inout float3 view){
+bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce,inout TiWalkState state){
 #if TI_PREFIX>=3
-    TiScatter pick=ti_scatter(pixel,bounce,w.normal,view,u,key);
+#if TI_PREFIX==4
+    TiHit hit;
+    hit.obj=w.face.x;
+    hit.prim=w.face.y;
+    hit.position=w.position;
+    hit.normal=w.normal;
+    hit.uv=state.bary;
+    hit.t=0;
+    float4 m[16],uv;
+#if TI_ATLAS==4
+    uint2 size=settings.region.xy;
+    if(bounce==1u && TI_LOAD(surface_inputs,pixel+uint2(2,3)*size).w>0){
+        [unroll]for(uint j=0;j<16;j++)m[j]=TI_LOAD(surface_inputs,pixel+uint2(j%4,j/4)*size);
+    }else
+#endif
+    if(!ti_path_material(hit,state.view,state.cone.x,m,uv))return false;
+    TiInterface boundary=ti_boundary(state.media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+    TiLobes lobes=ti_material_lobes(m,w.normal,state.view,boundary);
+#else
+    TiLobes lobes=ti_uniform_lobes(w.normal);
+#endif
+    float2 choices=float2(ti_unit(ti_pcg(key^0x438926fbu)),ti_unit(ti_pcg(key^0x8b35d129u)));
+    TiScatter pick=ti_sample_bsdf(lobes,w.normal,state.view,u,choices);
     if(!(pick.pdf>0.0f))return false;
     float3 dir=pick.dir;
     w.density*=pick.pdf;
@@ -90,7 +120,12 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
 #endif
     TiHit h;
     if(!ti_closest_from(w.position,dir,0.0f,3.402823466e+38f,255u,w.face,h))return false;
-    view=-dir;
+#if TI_PREFIX==4
+    if(pick.through!=0u && !ti_cross(state.media,boundary,w.face.x))return false;
+    state.bary=h.uv;
+    state.cone=ti_advance_cone(state.cone,h.t,pick.spread,pick.through!=0u && lobes.thin==0u?lobes.eta:1.0f);
+#endif
+    state.view=-dir;
     w.importance*=max(0.1f,abs(dot(dir,w.normal)));
     w.position=h.position;
     w.normal=h.normal;
@@ -108,6 +143,13 @@ TiLightWalk ti_light_walk(float3 pos,float3 n,uint2 face,uint seed,uint segments
     float4 camera=asfloat(TI_RAW(2u));
     float3 view=camera.w==0.0f?-camera.xyz:normalize(camera.xyz-pos);
     if(dot(n,view)<0.0f)view=-view;
+    TiWalkState state=(TiWalkState)0;
+    state.view=view;
+#if TI_PREFIX==4
+    state.media=ti_media(1.0f);
+    state.cone=ti_camera_cone(pos);
+    state.bary=TI_LOAD(receivers,pixel+uint2(0,settings.region.y)).zw;
+#endif
     [loop]for(uint i=1u;i<w.segments;i++){
         uint key=ti_pcg(seed^ti_pcg(i));
         float2 u=float2(ti_unit(ti_pcg(key)),ti_unit(ti_pcg(key^0xc45d1327u)));
@@ -116,7 +158,7 @@ TiLightWalk ti_light_walk(float3 pos,float3 n,uint2 face,uint seed,uint segments
         if(i+1u==w.segments)valid=ti_light_connect(w,key,u);
         else
 #endif
-        valid=ti_light_step(w,u,key,pixel,i,view);
+        valid=ti_light_step(w,u,key,pixel,i,state);
         if(!valid || !(w.density>0.0f && isfinite(w.density))){
             w.density=0.0f;
             w.transmission=0.0f;

@@ -12,18 +12,29 @@ float2 tex_derivative(float4 a,float4 b,float4 tr,float4 cfg){
     float2 d=cfg.xy*(cfg.z==0?a.xy:cfg.z==1?a.zw:cfg.z==2?b.xy:b.zw);
     return float2(tr.z*d.x-tr.w*d.y,tr.w*d.x+tr.z*d.y);
 }
-float4 read_image(uint img,int2 at){
-    if(img==0)return asfloat(TI_RAW(1+at.y*TI_RAW(0).x+at.x));
+#ifdef TI_PATH_SURFACE
+#define TI_ROWS(i) path_table.Load4(16u*(i))
+#ifdef TI_PATH_IMAGES
+#define TI_IMAGES path_maps
+#endif
+#else
+#define TI_ROWS(i) TI_RAW(i)
 #ifdef TI_MASKS
-    return opacity_maps[NonUniformResourceIndex(img-1)].Load(int3(at,0));
+#define TI_IMAGES opacity_maps
+#endif
+#endif
+float4 read_image(uint img,int2 at){
+    if(img==0)return asfloat(TI_ROWS(1+at.y*TI_ROWS(0).x+at.x));
+#ifdef TI_IMAGES
+    return TI_IMAGES[NonUniformResourceIndex(img-1)].Load(int3(at,0));
 #else
     return 1;
 #endif
 }
 uint2 dimensions(uint img){
-#ifdef TI_MASKS
+#ifdef TI_IMAGES
     uint w,h;
-    opacity_maps[NonUniformResourceIndex(img-1)].GetDimensions(w,h);
+    TI_IMAGES[NonUniformResourceIndex(img-1)].GetDimensions(w,h);
     return uint2(w,h);
 #else
     return 1;

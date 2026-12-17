@@ -121,6 +121,11 @@ pub(super) fn configured_kernel(
     anchors: bool,
 ) -> Result<ShaderPipeline, NativeError> {
     // Match the optional final uint4 of TiConfig on both backends.
+    if descriptors.masks + descriptors.pages > 14 {
+        return Err(invalid(
+            "combined opacity and material pages exceed the texture range",
+        ));
+    }
     let mut slots = vec![(0, "settings", B::Uniform(if anchors { 112 } else { 96 }))];
     let mut kinds = vec![R::Buffer];
     let mut input = |name: &'static str| {
@@ -130,19 +135,26 @@ pub(super) fn configured_kernel(
                 R::TextureTable(descriptors.masks),
                 B::TextureTable(descriptors.masks),
             ),
+            "path_maps" => (
+                R::TextureTable(descriptors.pages),
+                B::TextureTable(descriptors.pages),
+            ),
+            "next_queue" | "path_state" | "launch" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "raw_data" | "objects" | "worklist" | "feedback_config" => (R::Buffer, B::ReadBuffer),
+            "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
+                (R::Buffer, B::ReadBuffer)
+            }
             "feedback_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
             "deltas" | "ti_mask" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
         slots.push((
-            if name == "opacity_maps" {
-                16
-            } else if name == "mesh_buffers" {
-                30
-            } else {
-                slots.len() as u32
+            match name {
+                "opacity_maps" => 16,
+                "path_maps" => 16 + descriptors.masks,
+                "path_table" => 15,
+                "mesh_buffers" => 30,
+                _ => slots.len() as u32,
             },
             name,
             binding,
@@ -156,7 +168,16 @@ pub(super) fn configured_kernel(
     // when the expanded sampler uses both result and history UAVs.
     let dst = slots.len() as u32;
     slots.push((
-        if dst == 16 { 17 } else { dst },
+        if inputs.contains(&"path_table") {
+            (17..30)
+                .rev()
+                .find(|s| !slots.iter().any(|(i, _, _)| i == s))
+                .unwrap_or(0)
+        } else if dst == 16 {
+            17
+        } else {
+            dst
+        },
         "dst",
         B::WriteTexture(FORMAT),
     ));
@@ -172,9 +193,14 @@ pub(super) fn configured_kernel(
     );
     for (i, name, binding) in &slots {
         if let B::TextureTable(count) = binding {
+            let flag = if *name == "path_maps" {
+                "TI_PATH_IMAGES"
+            } else {
+                "TI_MASKS"
+            };
             writeln!(
                 dx,
-                "#define TI_MASKS 1\nTexture2D<float4> {name}[{count}]:register(t{i});"
+                "#define {flag} 1\nTexture2D<float4> {name}[{count}]:register(t{i});"
             )
             .map_err(|_| invalid("opacity declaration"))?;
             continue;
@@ -192,6 +218,7 @@ pub(super) fn configured_kernel(
                 "buffer",
             ),
             B::Acceleration => ("RaytracingAccelerationStructure", "t", "", ""),
+            B::ReadWriteBuffer => ("RWByteAddressBuffer", "u", "", ""),
             B::ReadBuffer => ("ByteAddressBuffer", "t", "device const uint4*", "buffer"),
             B::Texture => (
                 "Texture2D<float4>",

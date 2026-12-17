@@ -76,6 +76,9 @@ impl Default for EnhancedLights {
     }
 }
 impl EnhancedLights {
+    pub(super) const fn needs_materials(self) -> bool {
+        self.max_bounces > 0 && matches!(self.prefix, PrefixProposal::Surface)
+    }
     fn settings(self, passes: u32) -> Settings {
         Settings {
             enhancements: self.enhancements,
@@ -98,7 +101,7 @@ impl RestirLights {
     ) -> Result<Vec<u8>> {
         let o = self.options().unwrap_or_default();
         let scatter = match o.prefix {
-            PrefixProposal::Material(m) | PrefixProposal::Surface { fallback: m } => m,
+            PrefixProposal::Material(m) => m,
             _ => super::Scatter::Lambert,
         }
         .encode()?;
@@ -120,6 +123,7 @@ impl RestirLights {
             budget,
             scatter[0],
             scatter[1],
+            primary.cone()?,
         ];
         Ok(bytemuck::bytes_of(&rows).to_vec())
     }
@@ -146,8 +150,7 @@ pub(super) struct Bank {
 }
 
 impl Bank {
-    pub fn new(primary: &GpuVisibility, domain: Domain) -> Result<Self> {
-        let (device, [w, h]) = primary.extent();
+    fn shape(domain: Domain) -> (u32, bool) {
         let planes = domain.enhanced.map_or(3, |(o, _)| {
             if o.enhancements.contains(Enhancements::FORCE_NEE) {
                 4
@@ -155,13 +158,20 @@ impl Bank {
                 5
             }
         });
+        (
+            planes,
+            domain.temporal || domain.enhanced.is_some_and(|(_, passes)| passes > 0),
+        )
+    }
+    pub fn fits(&self, domain: Domain) -> bool {
+        Self::shape(self.domain) == Self::shape(domain)
+    }
+    pub fn new(primary: &GpuVisibility, domain: Domain) -> Result<Self> {
+        let (device, [w, h]) = primary.extent();
+        let (planes, pair) = Self::shape(domain);
         let make = || resident::texture(device, [w, planes * h]);
         let next = make()?;
-        let previous = if domain.temporal || domain.enhanced.is_some_and(|(_, passes)| passes > 0) {
-            make()?
-        } else {
-            next.clone()
-        };
+        let previous = if pair { make()? } else { next.clone() };
         Ok(Self {
             previous,
             next,

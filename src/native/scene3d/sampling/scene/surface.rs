@@ -34,6 +34,8 @@ impl Surfaces {
             let mut code = super::super::resident::prelude(concat!(
                 "\n// TI_SCENE_FUNCTIONS\n",
                 include_str!("../../../../shaders/sampling/scene/packing.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/weights.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/attributes.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/surface.hlsli")
             ));
             if self.image.size().0 == size[0] * 2 {

@@ -241,11 +241,54 @@ With L allowed lengths, let q be their mixture PMF weighted by the number of pro
 
 `Material(Scatter)` uses a common proposal at every step. Choices include cosine-weighted Lambert, isotropic GGX visible normals, perfect reflection, smooth dielectric reflection and transmission, and layered base and coat proposals. Eta is incident IOR divided by transmitted IOR. The mixture sums continuous densities and handles coincident specular atoms separately. Invalid reflected directions count as null draws.
 
-`Surface { fallback }` requires `request_materials` before primary visibility. Core supplies metallic, roughness and normal. Full adds clearcoat, transmission and IOR. Masked pixels and secondary vertices use the explicit fallback. Secondary texture evaluation and nested medium stacks are outside this sampling interface.
+`PrefixProposal::Surface` uses the instance, primitive and barycentrics of each hit. Call `request_materials` or `set_materials` before primary visibility. Enhanced can read a fully evaluated primary hit directly. With Core, outside a demand mask or on a secondary surface it evaluates the resident mesh and material table. A missing row invalidates the prefix. Fixed direct-only sampling needs no material binding.
 
 Enhanced output plane 3 holds the final position and segment count. Plane 4 holds two 16-bit replay seed halves, the product of prefix densities or discrete masses and the canonical length probability. Bits 16 and above in the second channel mark discrete events, starting at the first bounce. Divide by both probability factors when estimating a path sum.
 
 `GpuLightBatch` runs identical requests once per batch. It matches selection, reuse configuration, sample index and mask. Retrieve outputs by original request index. Distinct requests own separate histories. Use a Combined budget to weight overlapping proposals. Samplers sharing a light set can reuse its last matching ReGIR grid, seed and frame. At 1080p the default Enhanced output and two compact histories use 411.3 MiB. `storage_bytes()` excludes shared assets, in-flight resources and driver padding.
+
+### GPU path sampling by bounce
+
+`GpuPathSampler` shares primary visibility, acceleration structures and emitters. Each hit produces a pair of proposals for a downstream consumer. This stage does not accumulate radiance or denoise.
+
+```rust
+let mut paths = GpuPathSampler::new(&primary)?;
+let budget = PathBudget {
+    max_bounces: 5,
+    roulette: Some(Roulette { start: 2, survival: 0.8 }),
+    exterior_ior: 1.0,
+};
+let job = paths.run(scene, &primary, &lights, draw, budget)?;
+```
+
+`max_bounces` counts secondary hits from 0 through 7. At zero the primary hit still produces local proposals. Roulette starts on the outgoing edge at the specified depth. The prefix PDF already includes survival. Do not divide by survival a second time. Light choice, emitter coordinates, scatter choice, scatter direction and termination use separate routed sampler domains.
+
+The projected pixel sets the initial ray cone. Propagation uses travel distance, relative IOR and scattering width. Projecting two perpendicular offsets onto the hit plane yields gradients for all four UV sets. The primary and secondary paths share mip filtering, anisotropic filtering and material graphs. The cone approximates the footprint without curvature focusing or full ray differentials. Coverage and material textures together may occupy up to 14 pages.
+
+The proposal mixes diffuse reflection and transmission, visible anisotropic GGX normals, rough refraction with a half-vector Jacobian, clearcoat with its own normal, Charlie sheen and three-wavelength thin-film interference. Mixture weights allocate samples. Invalid geometric sides count as null draws. A delta event carries discrete mass separately from solid-angle densities.
+
+Positive thickness marks a closed boundary. The eight-entry stack matches instances, including distinct shells made of the same material. Only transmission changes the stack. At an initial back face the material supplies the incident index. This requires consistently wound, strictly nested shells. Arbitrary overlaps and a camera starting inside several unknown shells are unsupported. Thin-sheet transmission continues straight through. Volume absorption and scattering are outside sampling.
+
+Both strategies condition on one Light BVH leaf. At a sampled direction, let a and b be the selection mass times each conditional directional PDF. The light weight is `a² / (a² + b²)`. At the BSDF sample, swap the techniques. Only compatible measures compete. Never substitute the ReSTIR normalization for a PDF or add two overlapping estimates without weighting.
+
+The host records the maximum number of waves. GPU lanes append surviving pixel indices from opposite ends of the queue by transmission class and update indirect dispatch arguments. Stable pixel identities keep random addresses invariant under queue permutations. Use `run_with_vertices` to record a GPU consumer after each wave. Check depth because terminated lanes retain their last vertex. The final `output()` contains the last reached vertex only. Per pixel the result uses 192 bytes, state uses 144 and the two queues use 8 total, plus counters and dispatch arguments.
+
+| Row-major 3×4 RGBA32F tile | Channels |
+| --- | --- |
+| 0 | Position XYZ, stop code. Primary misses clear all tiles |
+| 1 | Scatter direction XYZ, local PDF or mass |
+| 2 | Shading normal XYZ, depth |
+| 3 | UV0, cone diameter, spread |
+| 4 | Incident and outgoing IOR, incoming stack depth, transmission flag |
+| 5 | Incoming log₂ joint prefix PDF, cumulative survival, local survival, delta bits |
+| 6 | Emitter direction XYZ, distance |
+| 7 | Joint light and BSDF PDFs at the light draw, MIS weight, public emitter ID |
+| 8 | Joint BSDF and light PDFs at the BSDF draw, MIS weight, emitter distance or zero |
+| 9 | Both segment transmittances, leaf selection mass, emitter kind |
+| 10 | Linear base RGB and perceptual roughness |
+| 11 | Instance slot, primitive, material row, reverse local PDF or mass |
+
+Stop codes are 0 primary miss, 1 budget, 2 null, 3 roulette, 4 escape, 5 missing material and 6 invalid nesting. A valid proposal with code 0 during recording belongs to a continuing lane.
 
 ### Enhanced reuse with real emitters
 

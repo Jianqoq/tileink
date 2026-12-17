@@ -98,6 +98,7 @@ fn light_segments_use_existing_hits_masks_and_finite_endpoints() -> Result<()> {
         };
         assert_eq!(run(&[beam(0.)], 1)?[2][2], 1.);
         assert_eq!(run(&[beam(1.)], 1)?[2][2], 0.);
+        assert_eq!(run(&[beam(1.)], 2)?[2], [1., 0., 0., 0.]);
         let middle = 0.2_f32.cos().midpoint(0.8_f32.cos()).acos();
         assert!((run(&[beam(middle)], 1)?[2][2] - 0.25).abs() < 1e-5);
         assert!(!lights.update(&[beam(middle)])?);

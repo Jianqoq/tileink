@@ -81,7 +81,16 @@ impl GpuLights {
         {
             return Err(invalid("environment belongs to another device"));
         }
-        self.extra.environment = environment.filter(|e| e.active);
+        let next = environment.filter(|e| e.active);
+        match (&self.extra.environment, &next) {
+            (None, None) => return Ok(()),
+            (Some(a), Some(b)) if std::rc::Rc::ptr_eq(&a.table.state, &b.table.state) => {
+                return Ok(());
+            }
+            _ => {}
+        }
+        self.extra.environment = next;
+        self.release_analytic_cache();
         self.extra.invalidate();
         Ok(())
     }

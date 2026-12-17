@@ -125,6 +125,11 @@ TiSample ti_combine(TiReceiver r,TiSample a,TiSample b,uint draw,bool output_rgb
     float share=ti_donor_share(a.count,b.count,asfloat(TI_RAW(0u)).w);
     float local=ti_shareable(r,a.walk)?1.0f-share:1.0f;
     float other=ti_shareable(r,b.walk)?share:0.0f;
+#if TI_STAGE == 1
+    // Count every attempted temporal draw, even when neither key connects.
+    // Otherwise the next frame's share is correlated with past success.
+    a.count+=b.count;
+#endif
     if(other==0.0f && local==1.0f){
         if(output_rgb)a.rgb=ti_weighted_rgb(a);
         return a;
@@ -139,9 +144,7 @@ TiSample ti_combine(TiReceiver r,TiSample a,TiSample b,uint draw,bool output_rgb
     x.count=a.count;
     x.local_count=a.local_count;
     x.variance=a.variance;
-#if TI_STAGE == 1
-    x.count+=b.count;
-#endif
+
     if(output_rgb){
         if(ti_feature(16u)){
             float3 lhs=0,rhs=0;

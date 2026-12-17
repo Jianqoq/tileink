@@ -298,9 +298,7 @@ fn light_sampling_adaptive_budget_handles_cuts_material_motion_and_stale_data() 
             up.wait()?;
             let mut s = GpuLightSampler::new(hits)?;
             let mut cfg = plan(
-                PrefixProposal::Surface {
-                    fallback: Scatter::Lambert,
-                },
+                PrefixProposal::Surface,
                 CandidateBudget::Adaptive { min: 2, max: 10 },
             );
             cfg.history_limit = 4;

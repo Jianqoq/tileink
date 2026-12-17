@@ -68,6 +68,7 @@ impl Evaluation {
             "\n",
             include_str!("../../../../shaders/surface.hlsli"),
             "\n",
+            include_str!("../../../../shaders/sampling/scene/evaluate.hlsli"),
             include_str!("../../../../shaders/sampling/scene/material.hlsli")
         ));
         let mut inputs = vec!["raw_data", "visibility", "geo", "objects"];
@@ -102,6 +103,35 @@ impl Evaluation {
             kernel,
         })
     }
+    fn table(&self, b: &mut NativeShaderBatch) -> Result<Res> {
+        let init = if self.table.state.initialized.get() {
+            vec![]
+        } else {
+            vec![(0, self.data.as_slice())]
+        };
+        Ok(Res(b
+            .batch
+            .import_buffer(&self.table, &init)
+            .map_err(NativeError::Recording)?))
+    }
+    fn pages(&self, b: &mut NativeShaderBatch) -> Result<Res> {
+        let pages = self
+            .images
+            .iter()
+            .map(|t| b.import_texture(t))
+            .collect::<Result<Vec<_>>>()?;
+        b.texture_table(&pages)
+    }
+    pub const fn pages_count(&self) -> u32 {
+        self.images.len() as u32
+    }
+    pub fn append(&self, b: &mut NativeShaderBatch, args: &mut Vec<Res>) -> Result<()> {
+        args.push(self.table(b)?);
+        if !self.images.is_empty() {
+            args.push(self.pages(b)?);
+        }
+        Ok(())
+    }
     pub fn record(
         &self,
         b: &mut NativeShaderBatch,
@@ -110,28 +140,25 @@ impl Evaluation {
         surface: Res,
         objects: Res,
     ) -> Result<()> {
-        let init = if self.table.state.initialized.get() {
-            vec![]
-        } else {
-            vec![(0, self.data.as_slice())]
-        };
-        let table = Res(b
-            .batch
-            .import_buffer(&self.table, &init)
-            .map_err(NativeError::Recording)?);
+        let table = self.table(b)?;
         let mut args = vec![config, table, hits, surface, objects];
         if let Some(m) = &self.mask {
             args.push(b.import_texture(m)?);
         }
         if !self.images.is_empty() {
-            let pages = self
-                .images
-                .iter()
-                .map(|t| b.import_texture(t))
-                .collect::<Result<Vec<_>>>()?;
-            args.push(b.texture_table(&pages)?);
+            args.push(self.pages(b)?);
         }
         args.push(b.overwrite_texture(&self.image)?);
         b.record(&self.kernel, &args)
     }
 }
+
+pub(super) const PATH_SURFACE: &str = concat!(
+    "\n#define TI_PATH_SURFACE 1\n",
+    include_str!("../../../../shaders/sampling/scene/attributes.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
+    include_str!("../../../../shaders/surface.hlsli"),
+    "\n",
+    include_str!("../../../../shaders/sampling/scene/evaluate.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/path_surface.hlsli")
+);

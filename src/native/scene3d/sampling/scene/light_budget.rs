@@ -32,9 +32,8 @@ pub enum PrefixProposal {
     Hemisphere,
     /// Use this proposal at every scattering vertex.
     Material(Scatter),
-    /// Read the current primary material. The fallback also serves secondary
-    /// vertices, which cannot use the primary screen-space material.
-    Surface { fallback: Scatter },
+    /// Evaluate the actual hit including textures at every scattering vertex.
+    Surface,
 }
 
 /// A directional proposal, not a BSDF evaluation. Roughness is perceptual.

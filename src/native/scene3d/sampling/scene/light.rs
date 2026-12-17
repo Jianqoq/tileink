@@ -183,6 +183,22 @@ impl GpuLights {
         })
     }
 }
+impl GpuLights {
+    // A combined light table has its own hierarchy. Keep only the input
+    // texels of the analytic table, invalidating weak history identities.
+    pub(super) fn release_analytic_cache(&mut self) {
+        if self.base.tree.get().is_some() || self.base.grid.borrow().is_some() {
+            self.base = Rc::new(LightSet {
+                device: self.base.device.clone(),
+                data: self.base.data.clone(),
+                active: self.base.active,
+                tree: OnceCell::new(),
+                grid: std::cell::RefCell::default(),
+                builds: std::cell::Cell::default(),
+            });
+        }
+    }
+}
 impl LightSet {
     pub(super) fn leaf_base(&self) -> u32 {
         self.active.max(1).next_power_of_two()

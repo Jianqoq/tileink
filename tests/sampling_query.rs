@@ -7,10 +7,14 @@ mod light_bindings;
 mod light_enhanced;
 #[path = "sampling_query/light_paths.rs"]
 mod light_paths;
+#[path = "sampling_query/light_physics.rs"]
+mod light_physics;
 #[path = "sampling_query/light_quality.rs"]
 mod light_quality;
 #[path = "sampling_query/light_sampling.rs"]
 mod light_sampling;
+#[path = "sampling_query/light_secondary.rs"]
+mod light_secondary;
 #[path = "sampling_query/light_selection.rs"]
 mod light_selection;
 #[path = "sampling_query/lights.rs"]

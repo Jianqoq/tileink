@@ -84,31 +84,29 @@ impl GpuLightSampler {
         if let LightReuse::Restir(settings) = self.reuse {
             budget = settings.validate(s.capacity() - draw.index)?;
             enhanced = settings.options();
-            let needs_atlas =
-                enhanced.is_some_and(|o| matches!(o.prefix, super::PrefixProposal::Surface { .. }));
-            if needs_atlas || budget[0] == 3 {
-                if let Some(image) = primary.current_materials() {
-                    atlas = image.size().0 / size[0];
-                } else if needs_atlas {
-                    return Err(invalid(
-                        "surface proposal needs current material attributes",
-                    ));
-                }
+            if budget[0] == 3 {
+                atlas = primary
+                    .current_materials()
+                    .map_or(0, |v| v.size().0 / size[0]);
             }
         }
+        let palette = if enhanced.is_some_and(super::EnhancedLights::needs_materials) {
+            let palette = primary.palette()?;
+            atlas = palette.image.size().0 / size[0];
+            Some(palette)
+        } else {
+            None
+        };
         let environment = lights.extra.environment.as_ref();
         let resolved = lights.resolve(scene)?;
         let lights = resolved.as_ref();
         let routes = Sequences::uniform(s.sequence(Domain::LightChoice))
             .with(Domain::LightSurface, s.sequence(Domain::LightSurface));
-        let programs = self.kernel.prepare(
-            self.size,
-            scene.descriptors(),
-            routes,
-            self.selection,
-            self.reuse,
-            atlas,
-        )?;
+        let mut layout = scene.descriptors();
+        layout.pages = palette.map_or(0, super::material::Evaluation::pages_count);
+        let programs =
+            self.kernel
+                .prepare(self.size, layout, routes, self.selection, self.reuse, atlas)?;
         let mut cfg = resident::params(self.size);
         cfg[0][2] = lights.active;
         cfg[0][3] = s.frame;
@@ -140,12 +138,14 @@ impl GpuLightSampler {
             if enhanced.is_some() {
                 planes = 5;
             }
-            let bank = if let Some(old) = self.bank.as_ref().filter(|b| b.domain == domain) {
+            let bank = if let Some(old) = self.bank.as_ref().filter(|b| b.fits(domain)) {
                 old
             } else {
                 replacement.insert(Bank::new(primary, domain)?)
             };
-            let valid = settings.history_limit > 0 && bank.matches(primary, &resolved, s.frame);
+            let valid = bank.domain == domain
+                && settings.history_limit > 0
+                && bank.matches(primary, &resolved, s.frame);
             cfg[5] = [
                 budget[1],
                 settings.history_limit,
@@ -216,6 +216,9 @@ impl GpuLightSampler {
             });
         }
         args.extend(scene.bind(&mut b)?);
+        if let Some(material) = palette {
+            material.append(&mut b, &mut args)?;
+        }
         // Temporal reads the last published bank before a spatial pass can
         // overwrite it. The final pass emits history and output together.
         if let Some(bank) = bank {
@@ -257,7 +260,8 @@ impl GpuLightSampler {
         if bank.is_none() || replacement.is_some() {
             self.bank = replacement;
         }
-        if let Some(bank) = &mut self.bank {
+        if let (Some(bank), LightReuse::Restir(settings)) = (&mut self.bank, self.reuse) {
+            bank.domain = settings.domain();
             bank.publish(primary, &resolved, s.frame);
         }
         self.ready = true;

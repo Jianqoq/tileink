@@ -37,7 +37,47 @@ def read(path):
         rows[case] = row
     if set(rows) != CASES or "test result: ok." not in text or "test result: FAILED" in text:
         raise ValueError(f"{path} needs a completed GPU run with all six cases")
-    return rows, sampling_checks(path, text)
+    return rows, sampling_checks(path, text) | path_checks(path, text)
+
+
+def path_checks(path, text):
+    """Cross-check the GPU surface proposals and require the actual hardware cases."""
+    measurements = {}
+    n = 113 * 113
+    for line in text.splitlines():
+        if not line.startswith("layer "):
+            continue
+        row = re.fullmatch(r"layer ([0-5]) valid (\d+) reflected (\d+) energy (\S+) axis (\S+)", line)
+        if not row:
+            raise ValueError(f"{path} invalid layer output: {line}")
+        layer, valid, reflected, energy, axis = map(float, row.groups())
+        if (layer in measurements or not 0 <= reflected <= valid <= n or valid == 0
+                or not 0 <= energy <= 1 or not -1 <= axis <= 1):
+            raise ValueError(f"{path} inconsistent layer {layer}")
+        measurements[int(layer)] = (valid / n, reflected / n, energy, axis)
+    if len(measurements) != 6:
+        raise ValueError(f"{path} requires all six GPU material layers")
+    for name in ("boundary_sides_and_mapped_vertices", "compacts_nested_boundaries_and_tracks_probability"):
+        if f"test light_secondary::light_secondary_{name} ... ok" not in text:
+            raise ValueError(f"{path} missing GPU boundary case {name}")
+    # At normal incidence the unit disk cuts the anisotropic GGX slope
+    # distribution at probability 1/sqrt((1+alpha_x^2)*(1+alpha_y^2)).
+    anisotropic = 1 / math.sqrt(2 * (1 + 0.16**2))
+    for index, expected in ((0, 0.5), (2, anisotropic), (3, anisotropic)):
+        if abs(measurements[index][0] - expected) > 0.015:
+            raise ValueError(f"{path} incorrect GGX mass for material {index}")
+    if abs(measurements[0][2] - (1 - math.log(2))) > 0.015:
+        raise ValueError(f"{path} GGX single scattering albedo")
+    if not measurements[2][3] > 0.12 or not measurements[3][3] < -0.12:
+        raise ValueError(f"{path} anisotropy did not follow rotation")
+    if abs(measurements[1][1] - measurements[4][1]) <= 30 / n:
+        raise ValueError(f"{path} film did not affect Fresnel sampling")
+    result = {"ggx.albedo": measurements[0][2]}
+    for i, (valid, reflected, _, axis) in measurements.items():
+        result[f"layer{i}.mass"] = valid
+        result[f"layer{i}.reflection"] = reflected
+        result[f"layer{i}.axis"] = axis
+    return result
 
 
 def sampling_checks(path, text):

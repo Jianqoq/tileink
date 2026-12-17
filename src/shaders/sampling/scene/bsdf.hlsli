@@ -1,0 +1,140 @@
+#if TI_PREFIX>=3
+struct TiScatter {
+    float3 dir;
+    float pdf,spread;
+    uint delta,through;
+};
+float3 ti_visible_normal(float3 v,float2 alpha,float2 disk){
+    float3 vh=normalize(float3(v.xy*alpha,v.z));
+    float3 b=dot(vh.xy,vh.xy)>1e-12f?normalize(float3(-vh.y,vh.x,0)):float3(1,0,0);
+    float y=lerp(sqrt(saturate(1.0f-disk.x*disk.x)),disk.y,0.5f+0.5f*vh.z);
+    float z=sqrt(saturate(1.0f-disk.x*disk.x-y*y));
+    float3 h=disk.x*b+y*cross(vh,b)+z*vh;
+    return normalize(float3(alpha*h.xy,max(0.0f,h.z)));
+}
+// Visible-normal density with the reflection Jacobian already applied.
+float ti_vndf_pdf(float3 v,float3 h,float2 alpha){
+    if(any(alpha<=0.0f)||h.z<=0.0f||dot(v,h)<=0.0f)return 0;
+    float3 q=float3(h.xy/alpha,h.z);
+    float k=dot(q,q);
+    float3 av=float3(v.xy*alpha,v.z);
+    return 1.0f/(6.28318530718f*alpha.x*alpha.y*k*k*(v.z+length(av)));
+}
+float ti_glass_fresnel(float cosine,float eta,out float transmitted){
+    float s2=eta*eta*saturate(1.0f-cosine*cosine);
+    transmitted=sqrt(saturate(1.0f-s2));
+    if(eta==1.0f)return 0.0f;
+    if(s2>=1.0f)return 1.0f;
+    float2 a=float2(eta*cosine,cosine),b=float2(transmitted,eta*transmitted);
+    float2 f=(a-b)/(a+b);
+    return saturate(0.5f*dot(f,f));
+}
+// Airy interference for unpolarized dielectric film. Three wavelength
+// samples control proposal selection only, never the eventual spectral BSDF.
+float ti_film(float cosine,float ratio,float film,float nm){
+    float sin2=saturate(1-cosine*cosine);
+    float cf=sqrt(saturate(1-sin2/(film*film)));
+    float cs=sqrt(saturate(1-sin2*ratio*ratio));
+    if(cs==0)return 1;
+    float2 ab=float2(cosine,film*cosine),ba=float2(film*cf,cf);
+    float2 bc=float2(film*cf,cf/ratio),cb=float2(cs/ratio,film*cs);
+    float2 a=(ab-ba)/max(1e-8f,ab+ba),b=(bc-cb)/max(1e-8f,bc+cb);
+    float3 phase=cos(12.56637061f*nm*film*cf/float3(610,550,460));
+    float3 x=2*a.x*b.x*phase,y=2*a.y*b.y*phase;
+    float3 rs=(a.x*a.x+b.x*b.x+x)/max(1e-7f,1+a.x*a.x*b.x*b.x+x);
+    float3 rp=(a.y*a.y+b.y*b.y+y)/max(1e-7f,1+a.y*a.y*b.y*b.y+y);
+    return saturate(dot((rs+rp)*0.5f,float3(0.2126f,0.7152f,0.0722f)));
+}
+struct TiLobes {
+    float diffuse,back,base,coat,glass,sheen;
+    float2 alpha;
+    float coat_alpha,eta,exponent;
+    float3 n,t,b,coat_n;
+    float4 film;
+    uint thin;
+};
+float3 ti_axis(float3 n){
+    return normalize(cross(abs(n.z)<0.999f?float3(0,0,1):float3(1,0,0),n));
+}
+float3 ti_local(TiLobes l,float3 v){
+    return float3(dot(v,l.t),dot(v,l.b),dot(v,l.n));
+}
+float ti_alpha(float r){return r>0?max(0.001f,r*r):0;}
+float ti_interface_f(TiLobes l,float cosine){
+    float z;
+    float f=ti_glass_fresnel(cosine,l.eta,z);
+    if(l.film.x>0 && z>0)f=lerp(f,ti_film(cosine,l.eta,l.film.y,l.film.w),l.film.x);
+    return l.thin!=0u?2*f/(1+f):f;
+}
+TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary){
+    TiLobes l=(TiLobes)0;
+    l.n=dot(m[12].xyz,view)>0 && dot(m[12].xyz,g)>0?normalize(m[12].xyz):g;
+    l.coat_n=dot(m[13].xyz,view)>0 && dot(m[13].xyz,g)>0?normalize(m[13].xyz):g;
+    float3 axis=m[15].xyz-l.n*dot(l.n,m[15].xyz);
+    axis=dot(axis,axis)>1e-10f?normalize(axis):ti_axis(l.n);
+    float s,c;
+    sincos(m[8].y,s,c);
+    // Isotropic proposals must not rotate their random stream at UV seams.
+    l.t=m[8].x>0?normalize(axis*c+cross(l.n,axis)*(m[15].w*s)):ti_axis(l.n);
+    l.b=cross(l.n,l.t);
+    l.eta=boundary.from_ior/boundary.to_ior;
+    l.thin=uint(boundary.op==0u);
+    float alpha=ti_alpha(saturate(m[1].y));
+    l.alpha=float2(alpha>0?lerp(alpha,1,saturate(m[8].x*m[8].x)):0,alpha);
+    l.coat_alpha=ti_alpha(saturate(m[5].y));
+    l.film=m[7];
+    l.film.y/=boundary.from_ior;
+    l.film.w*=boundary.from_ior;
+    float metal=saturate(m[1].x);
+    float f=ti_interface_f(l,saturate(dot(l.n,view)));
+    float z;
+    l.coat=saturate(m[5].x)*ti_glass_fresnel(saturate(dot(l.coat_n,view)),1.0f/1.5f,z);
+    l.sheen=(1-l.coat)*saturate(max(m[6].x,max(m[6].y,m[6].z)))*0.5f;
+    l.exponent=rcp(max(0.01f,m[6].w*m[6].w));
+    float body=1-l.coat-l.sheen;
+    l.glass=body*(1-metal)*saturate(m[8].z);
+    float opaque=body*(1-metal)*(1-saturate(m[8].z));
+    float spec=saturate(m[4].a*max(m[4].r,max(m[4].g,m[4].b)));
+    l.base=body*metal+opaque*clamp(f*spec,0.02f,0.98f);
+    float scattering=max(0.0f,body-l.glass-l.base);
+    l.back=scattering*saturate(m[10].w);
+    l.diffuse=scattering-l.back;
+    return l;
+}
+// Density with respect to solid angle. Atoms are evaluated separately.
+float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
+    float3 v=ti_local(l,view),d=ti_local(l,dir);
+    if(v.z<=0 || dot(dir,g)==0)return 0;
+    float result=0;
+    if(dot(dir,g)>0){
+        if(d.z>0){
+            float3 h=normalize(v+d);
+            float glass=l.eta==1?0:l.glass*ti_interface_f(l,l.thin!=0u?v.z:dot(v,h));
+            result=l.diffuse*d.z*0.31830988618f+(l.base+glass)*ti_vndf_pdf(v,h,l.alpha);
+            if(l.sheen>0){
+                // Charlie projected NDF, then the half-vector Jacobian.
+                float sinTheta=length(h.xy);
+                result+=l.sheen*(2+l.exponent)*pow(sinTheta,l.exponent)*h.z/(25.13274123f*dot(v,h));
+            }
+        }
+        if(l.coat>0 && dot(dir,l.coat_n)>0){
+            float3 t=ti_axis(l.coat_n),b=cross(l.coat_n,t),h=normalize(dir+view);
+            result+=l.coat*ti_vndf_pdf(float3(dot(view,t),dot(view,b),dot(view,l.coat_n)),
+                float3(dot(h,t),dot(h,b),dot(h,l.coat_n)),l.coat_alpha.xx);
+        }
+    }else if(d.z<0){
+        result=l.back*(-d.z)*0.31830988618f;
+        if(l.glass>0 && l.eta!=1 && l.alpha.y>0 && l.thin==0u){
+            float3 h=normalize(v*l.eta+d);
+            if(h.z<0)h=-h;
+            float a=dot(v,h),b=dot(d,h);
+            float den=l.eta*a+b;
+            if(a>0 && b<0 && den!=0){
+                float jac=abs(b)/(den*den);
+                result+=l.glass*(1-ti_interface_f(l,a))*ti_vndf_pdf(v,h,l.alpha)*4*a*jac;
+            }
+        }
+    }
+    return result;
+}
+#endif
