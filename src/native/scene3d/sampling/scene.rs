@@ -88,9 +88,18 @@ pub struct QueryView {
     ids: std::collections::HashSet<u64>,
     references: Vec<usize>,
     endpoints: u32,
+    // Inclusive physical slots. A transform update cannot change membership.
+    endpoint_slots: [u32; 2],
 }
 
 impl QueryView {
+    /// Only the built-in geometry sampler requires a nonempty domain.
+    /// Hoist uniform rejection and range setup out of every proposal.
+    pub(super) const fn anchor_domain(&self) -> [u32; 4] {
+        let [first, last] = self.endpoint_slots;
+        let n = self.endpoints;
+        [first, last, n, n.wrapping_neg() % n]
+    }
     fn slot(&self, ordinal: usize) -> Option<usize> {
         if self.linear {
             Some(ordinal)
@@ -177,44 +186,54 @@ impl SamplingDevice {
         self.context.adapter.ray_queries()
     }
 }
-/// Cache shader layouts by descriptor capacity, not instance count. The table
-/// occupies the last SRV register range so unrelated bindings never move.
-#[derive(Default)]
-struct QueryKernel(Option<(Layout, ShaderPipeline)>);
+enum QueryKind {
+    Direct,
+    Queued,
+    Primary,
+    Moving,
+}
+/// Cache each program by descriptor capacity. Keeping motion and static
+/// kernels separate avoids rebinding history on cuts or on static frames.
+struct QueryKernel {
+    kind: QueryKind,
+    cached: Option<(Layout, ShaderPipeline)>,
+}
 impl QueryKernel {
-    fn get(&mut self, scene: &QueryView, size: [u32; 2], primary: bool) -> Result<&ShaderPipeline> {
-        self.compile(scene, size, primary, false)
+    const fn new(kind: QueryKind) -> Self {
+        Self { kind, cached: None }
     }
-    fn compile(
-        &mut self,
-        scene: &QueryView,
-        size: [u32; 2],
-        primary: bool,
-        queued: bool,
-    ) -> Result<&ShaderPipeline> {
+
+    fn get(&mut self, scene: &QueryView, size: [u32; 2]) -> Result<&ShaderPipeline> {
         if self
-            .0
+            .cached
             .as_ref()
             .is_none_or(|(n, _)| !n.supports(scene.descriptors()))
         {
             let n = scene.descriptors();
-            let (input, extra, body) = if primary {
-                (
-                    "raw_data",
-                    include_str!("../../../shaders/sampling/scene/primary.hlsli"),
-                    "if(all(p<settings.region.xy))ti_primary(p);}",
-                )
+            let (input, extra, body) =
+                if matches!(self.kind, QueryKind::Primary | QueryKind::Moving) {
+                    (
+                        "raw_data",
+                        include_str!("../../../shaders/sampling/scene/primary.hlsli"),
+                        "if(all(p<settings.region.xy))ti_primary(p);}",
+                    )
+                } else {
+                    (
+                        "rays",
+                        "",
+                        include_str!("../../../shaders/sampling/scene/closest.hlsli"),
+                    )
+                };
+            let moving = matches!(self.kind, QueryKind::Moving);
+            let motion = if moving {
+                include_str!("../../../shaders/sampling/scene/motion.hlsli")
             } else {
-                (
-                    "rays",
-                    "",
-                    include_str!("../../../shaders/sampling/scene/closest.hlsli"),
-                )
+                ""
             };
-            let header = super::resident::prelude(&format!("{QUERY}\n{extra}"));
+            let header = super::resident::prelude(&format!("{QUERY}\n{motion}\n{extra}"));
             let mut inputs = vec![input];
             let queued_body;
-            let body = if queued {
+            let body = if matches!(self.kind, QueryKind::Queued) {
                 inputs.push("worklist");
                 queued_body = format!(
                     "{}\n{body}",
@@ -228,11 +247,14 @@ impl QueryKernel {
             if n.masks > 0 {
                 inputs.push("opacity_maps");
             }
+            if moving {
+                inputs.push("prior_pose");
+            }
             let program =
                 super::restir::program::indexed_kernel(size, &inputs, &header, "", body, n)?;
-            self.0 = Some((n, program));
+            self.cached = Some((n, program));
         }
-        self.0
+        self.cached
             .as_ref()
             .map(|v| &v.1)
             .ok_or_else(|| invalid("missing query program"))

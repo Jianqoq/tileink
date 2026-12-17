@@ -99,7 +99,20 @@ pub(in crate::native::scene3d::sampling) fn indexed_kernel(
     body: &str,
     descriptors: super::super::scene::Layout,
 ) -> Result<ShaderPipeline, NativeError> {
-    let mut slots = vec![(0, "settings", B::Uniform(96))];
+    configured_kernel(size, inputs, prelude, groups, body, descriptors, false)
+}
+
+pub(super) fn configured_kernel(
+    size: [u32; 2],
+    inputs: &[&'static str],
+    prelude: &str,
+    groups: &str,
+    body: &str,
+    descriptors: super::super::scene::Layout,
+    anchors: bool,
+) -> Result<ShaderPipeline, NativeError> {
+    // Match the optional final uint4 of TiConfig on both backends.
+    let mut slots = vec![(0, "settings", B::Uniform(if anchors { 112 } else { 96 }))];
     let mut kinds = vec![R::Buffer];
     let mut input = |name: &'static str| {
         let (kind, binding) = match name {

@@ -318,8 +318,11 @@ impl GpuSparse {
         } else {
             cols
         };
+        let domain = scene
+            .filter(|_| self.geometry_segments != 0)
+            .map(QueryView::anchor_domain);
         let params = |round| {
-            uniform(
+            let mut data = uniform(
                 s,
                 Stamp {
                     keys: f.draws,
@@ -327,7 +330,11 @@ impl GpuSparse {
                 },
                 round,
                 [1, bank_width, history, f.candidates],
-            )
+            );
+            if let Some(bounds) = domain {
+                data.extend_from_slice(bytemuck::bytes_of(&bounds));
+            }
+            data
         };
         let cfg = b.buffer(params(0))?;
         let start = (self.selected + 1) % self.pools.len();

@@ -476,11 +476,13 @@ fn gpu_allocation_and_mixed_mesh_endpoint_probability() -> Result<()> {
     let mut cache = QueryCache::new(&d);
     let far = Mesh::new(&ctx, &vertices(), &[0, 1, 2])?;
     let distant = LodChain::new(&far);
-    let mut source = layers(&ctx, &chain, &tex, &[0.5, -2., -1.])?;
+    // Non-selectable slots on both sides and inside the search interval
+    // must not change the primitive distribution.
+    let mut source = layers(&ctx, &chain, &tex, &[0.5, -2., 4., -1., 5.])?;
     source.set(1, layer(&distant, &tex, -2.))?;
     let scene = source.queries(&mut cache, |id| QueryFlags {
         mask: 1,
-        endpoints: id != 0,
+        endpoints: id == 1 || id == 3,
     })?;
     assert_eq!(scene.mesh_count(), 2);
     let size = [32, 32];
@@ -515,6 +517,17 @@ fn gpu_allocation_and_mixed_mesh_endpoint_probability() -> Result<()> {
     let visible = result.iter().map(|v| v.confidence * v.rgb[0]).sum::<f32>() / count;
     eprintln!("Mixed mesh visibility {visible:.6}, expected 0.666667");
     assert!((visible - 2. / 3.).abs() < 0.02);
+    // Move the single eligible owner without changing the count. One
+    // quad is hidden by the other. Reusing old bounds would reverse this.
+    for (owner, visible) in [(3, true), (4, false)] {
+        let scene = source.queries(&mut cache, |id| QueryFlags {
+            mask: 1,
+            endpoints: id == owner,
+        })?;
+        sampler.run(scene, frame(0))?.wait()?;
+        let hits = sampler.read()?.iter().filter(|x| x.rgb[0] > 0.).count();
+        assert_eq!(hits > 0, visible);
+    }
     Ok(())
 }
 

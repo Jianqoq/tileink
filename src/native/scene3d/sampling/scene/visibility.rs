@@ -1,7 +1,7 @@
 //! Standalone primary queries. No endpoint set, candidate budget, or reservoir
 //! is needed by consumers of the visibility buffer.
 use super::super::resident::{params, texture};
-use super::{QueryKernel, QueryView, Result, SamplingDevice, invalid};
+use super::{QueryKernel, QueryKind, QueryView, Result, SamplingDevice, invalid};
 use crate::{NativeShaderBatch, NativeShaderResource, NativeSubmission, NativeTexture};
 use glam::Mat4;
 use std::rc::{Rc, Weak};
@@ -43,6 +43,7 @@ pub struct GpuVisibility {
     device: SamplingDevice,
     size: [u32; 2],
     kernel: QueryKernel,
+    moving: QueryKernel,
     hits: NativeTexture,
     spare: Option<NativeTexture>,
     debug: Option<super::diagnostic::Diagnostic>,
@@ -78,7 +79,8 @@ impl GpuVisibility {
             surface: None,
             device: d.clone(),
             size,
-            kernel: QueryKernel::default(),
+            kernel: QueryKernel::new(QueryKind::Primary),
+            moving: QueryKernel::new(QueryKind::Moving),
             hits: texture(d, [w, h * 4])?,
             spare: None,
             last: None,
@@ -251,16 +253,34 @@ impl GpuVisibility {
             &self.hits
         };
         let hits = b.overwrite_texture(target)?;
+        // A scene parent guarantees stable slots and vertex layout. Retain
+        // the old pose only until the primary query has consumed it.
+        let prior = self
+            .motion
+            .as_ref()
+            .and_then(|history| history.prior(scene, last.is_some()));
+        let kernel = if let Some(image) = prior {
+            args.push(b.import_texture(image)?);
+            &mut self.moving
+        } else {
+            &mut self.kernel
+        };
         args.push(hits);
-        b.record(self.kernel.get(scene, self.size, true)?, &args)?;
+        b.record(kernel.get(scene, self.size)?, &args)?;
+        let reprojected = prior.is_some();
         if let Some(motion) = &mut self.motion {
-            motion.record(
+            if self.last.is_none() {
+                b.prewarm(
+                    self.moving.get(scene, self.size)?,
+                    scene.partition_count() != 0,
+                );
+            }
+            motion.capture(
                 &mut b,
                 &self.device,
                 scene,
-                self.size,
-                &[args[0], args[1], resources[1], resources[2], hits],
-                last.is_some(),
+                [args[0], resources[1], resources[2]],
+                reprojected,
             )?;
         }
         if let Some(s) = &mut self.surface {

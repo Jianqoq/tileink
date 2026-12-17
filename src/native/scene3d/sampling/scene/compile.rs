@@ -40,6 +40,7 @@ pub(super) fn compile<'a>(
     let mut data = Vec::with_capacity(1 + 5 * active);
     data.push([0.; 4]);
     let mut endpoints = 0u32;
+    let mut endpoint_slots = [u32::MAX, 0];
     let mut order = vec![0; active];
     for (ordinal, ((id, chain, model, material), mesh, policy)) in
         super::slots::ordered(reuse, entries, active)?
@@ -69,6 +70,9 @@ pub(super) fn compile<'a>(
             return Err(invalid("query ID exceeds exact range"));
         }
         if policy.endpoints {
+            let slot = keys.len() as u32;
+            endpoint_slots[0] = endpoint_slots[0].min(slot);
+            endpoint_slots[1] = slot;
             endpoints += count;
             if endpoints as usize > EXACT {
                 return Err(invalid("too many endpoint triangles"));
@@ -195,6 +199,7 @@ pub(super) fn compile<'a>(
         order,
         keys,
         endpoints,
+        endpoint_slots,
         meshes: build.meshes.into_iter().map(|m| m.geometry).collect(),
     })
 }

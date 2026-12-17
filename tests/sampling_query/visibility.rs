@@ -178,6 +178,45 @@ fn material_maps_distinguish_linear_data_from_srgb_and_obey_slot_changes() -> Re
 }
 
 #[test]
+fn motion_shares_the_primary_dispatch_and_preserves_misses() -> Result<()> {
+    let Some((mut ctx, _)) = device()? else {
+        return Ok(());
+    };
+    ctx.set_pass_profiling(true)?;
+    let d = SamplingDevice::new(&ctx);
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut source = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let mut pass = GpuVisibility::new(&d, [32, 16])?;
+    pass.enable_motion();
+    for (x, expected) in [(0., 0.), (0.125, -2.), (0.125, 0.)] {
+        let mut instance = layer(&chain, &tex, 0.5);
+        instance.model =
+            Mat4::from_translation(Vec3::new(x, 0., 0.5)) * Mat4::from_scale(Vec3::splat(0.125));
+        source.set(0, instance)?;
+        let scene = source.queries(&mut cache, |_| QueryFlags::default())?;
+        let job = pass.run(scene, PrimaryCamera::default())?;
+        let profile = job.wait_with_gpu_profile()?.expect("profiled visibility");
+        let hits = d.read_f32(pass.hits())?;
+        let velocities = &hits[2 * 512..3 * 512];
+        assert_eq!(velocities[0], [1e8; 4]);
+        let v = velocities[8 * 32 + 16];
+        assert!((v[0] - expected).abs() < 1e-4 && v[1].abs() < 1e-4, "{v:?}");
+        assert_eq!(
+            profile
+                .passes
+                .iter()
+                .filter(|p| p.grid == Some([4, 2, 1]))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
     use tileink::scene3d::{
         deform::{Deformer, Influence, MorphDelta, Pose},

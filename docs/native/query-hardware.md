@@ -25,7 +25,7 @@
 
 在创建 Vulkan 上下文之前设置 `TILEINK_QUERY_EXECUTABLE_STATS=1`，可选用 [Vulkan 管线可执行统计](https://docs.vulkan.org/spec/latest/chapters/pipelines.html)。本机第 2 项飞行场景中，驱动报告的每个计算管线寄存器数为 18–96。寄存器数量无法直接推出实际占用率。驱动返回的 Local Memory Size 未用作显存或溢出流量。
 
-本机没有可用的 [Nsight Perf SDK for Graphics](https://developer.nvidia.com/nsight-perf-sdk)，Vulkan 驱动也没有提供通用性能查询扩展。真实 DRAM 带宽、缓存命中率、停顿原因和 DX12 寄存器数据尚未测得。没有使用逻辑字节或 GPU 时间替代这些指标。
+本轮没有可用的 [Nsight Perf SDK for Graphics](https://developer.nvidia.com/nsight-perf-sdk)，Vulkan 驱动也没有提供通用性能查询扩展。后续用 Nsight Systems 和 Nsight Graphics 补测了[缓存命中率和指令停顿](query-issue.md)。逻辑字节不能换算成实际 DRAM 流量，DX12 的逐管线寄存器用量仍未测得。
 
 ## 3. 动态加速结构
 

@@ -18,12 +18,16 @@ void ti_primary(uint2 p){
     TiHit hit=(TiHit)0;
     bool found=false;
     if(len>0.0f && isfinite(len) && all(isfinite(a)) && camera.y!=0u)found=ti_closest(a,v/len,0.0f,far_t,camera.y,hit);
-    float4 prev=ti_project(4u,float4(hit.position,1));
     float2 velocity=float2(1e8f,1e8f);
+#ifdef TI_PRIOR_POSE
+    if(found)velocity=ti_motion(p,hit);
+#else
+    float4 prev=ti_project(4u,float4(hit.position,1));
     uint change=camera.x;
     bool moved=change!=0u&&asuint(ti_table(objects,5u+hit.obj*5u).x)==change;
     if(found&&!moved&&prev.w>0.0f&&prev.z>=0.0f&&prev.z<=prev.w)
         velocity=(prev.xy/prev.w*float2(0.5f,-0.5f)+0.5f)*size-center;
+#endif
     uint2 step_y=uint2(0,settings.region.y);
     TI_STORE(p,float4(hit.normal,hit.t));
     TI_STORE(p+step_y,float4(hit.obj,hit.prim,hit.uv));

@@ -1,6 +1,6 @@
 //! Compact and classify one wave of continuation rays without reading a
 //! counter on the host. One indirect dispatch consumes both classes.
-use super::{QueryKernel, QueryView, Result, invalid};
+use super::{QueryKernel, QueryKind, QueryView, Result, invalid};
 use crate::{
     NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeTexture,
     ShaderBindingKind as B, ShaderPipeline, ShaderResourceKind as R, ShaderSources,
@@ -54,7 +54,7 @@ impl Queue {
             size,
             pilot,
             enqueue,
-            trace: QueryKernel::default(),
+            trace: QueryKernel::new(QueryKind::Queued),
         })
     }
     pub fn record(
@@ -82,7 +82,7 @@ impl Queue {
             .indirect(launch.0, 0)
             .map_err(NativeError::Recording)?;
         let resources = scene.bind(b)?;
-        let kernel = self.trace.compile(scene, self.size, false, true)?;
+        let kernel = self.trace.get(scene, self.size)?;
         // One indirect command. Both classes start at a group boundary.
         let mut cfg = super::super::resident::params(self.size);
         cfg[0][2] = u32::from(mask);

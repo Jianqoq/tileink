@@ -23,6 +23,9 @@ struct TiConfig {
     float4 gates; // relative depth, cosine, exponent, radius
     uint4 layout_info; // atlas columns
     uint4 features; // footprint, forced NEE, alternate motion, marginalized RGB
+#if TI_GEOMETRY_POOL
+    uint4 anchors; // first and last candidate slots, total primitives, rejection threshold
+#endif
 };
 uint2 ti_plane(TiConfig c,uint2 p,uint n){
     uint columns=c.layout_info.x;

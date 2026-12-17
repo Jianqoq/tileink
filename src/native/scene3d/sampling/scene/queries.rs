@@ -1,5 +1,5 @@
 use super::super::resident::{params, texture};
-use super::{QueryKernel, QueryView, Result, SamplingDevice, invalid};
+use super::{QueryKernel, QueryKind, QueryView, Result, SamplingDevice, invalid};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderTextureFormat};
 /// Standalone closest-hit batch. Inputs and outputs stay on the device.
 pub struct GpuQueries {
@@ -23,7 +23,7 @@ impl GpuQueries {
         Ok(Self {
             d: d.clone(),
             size,
-            kernel: QueryKernel::default(),
+            kernel: QueryKernel::new(QueryKind::Direct),
             wave: None,
             dst: texture(d, [w, h * 3])?,
         })
@@ -72,7 +72,7 @@ impl GpuQueries {
         ];
         args.extend(scene.bind(&mut b)?);
         args.push(b.overwrite_texture(&self.dst)?);
-        b.record(self.kernel.get(scene, self.size, false)?, &args)?;
+        b.record(self.kernel.get(scene, self.size)?, &args)?;
         b.submit()
     }
     /// Opaque and scalar-cutoff geometry run a single direct dispatch. For scenes with

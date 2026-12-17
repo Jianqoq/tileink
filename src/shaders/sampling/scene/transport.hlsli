@@ -2,16 +2,21 @@
 // Geometry-only transport. Each uniform replay key is measured against
 // normalized key space. A sample is a connectivity test, never radiance.
 uint2 ti_select_anchor(TiConfig cfg,uint key,uint depth){
+#if TI_GEOMETRY_POOL
+    uint lo=cfg.anchors.x,hi=cfg.anchors.y,total=cfg.anchors.z,threshold=cfg.anchors.w;
+#else
+    // Standalone callbacks have only the public scene header.
     uint2 header=uint2(ti_table(objects,0u).xy);
+    uint lo=0u,hi=header.x-1u,total=header.y,threshold=(0u-total)%total;
+#endif
     // Full-word rejection avoids FP32 holes and unequal modulo bins.
     TiAddress addr=ti_address(cfg.options.x,uint2(key,0u),0u,0u,5u,depth,0u,0u);
-    uint threshold=(0u-header.y)%header.y;
     uint r=ti_words(addr,0u,false).x;
     [loop]for(uint i=1u;r<threshold;i++)r=ti_pcg(addr.point_key+i);
-    uint k=r%header.y;
-    // At least one endpoint exists and the final prefix equals the
-    // selectable count. Search the closed interval without rechecking it.
-    uint lo=0u,hi=header.x-1u;
+    uint k=r%total;
+    // One owner needs no dependent table reads, even with many triangles.
+    if(lo==hi)return uint2(lo,k);
+    // Empty slots between owners have equal prefixes and are skipped.
     while(lo<hi){
         uint mid=(lo+hi)>>1u;
         if(k<uint(ti_table(objects,1u+5u*mid).z))hi=mid;

@@ -2,7 +2,7 @@
 //! Both shifts use the same queue storage. Barriers cover partial groups.
 use super::{
     super::{Sequence, shader},
-    program::indexed_kernel,
+    program::configured_kernel,
 };
 use crate::{NativeError, ShaderPipeline};
 
@@ -101,13 +101,14 @@ impl Operation {
         ]
         .join("\n");
         if stage == 1 {
-            indexed_kernel(
+            configured_kernel(
                 size,
                 &inputs,
                 &prelude,
                 "",
                 include_str!("../../../../shaders/sampling/restir/generate.hlsli"),
                 descriptors,
+                geometry_segments != 0,
             )
         } else {
             let body = include_str!("../../../../shaders/sampling/restir/exchange.hlsli")
@@ -118,7 +119,15 @@ impl Operation {
             } else {
                 ""
             };
-            indexed_kernel(size, &inputs, &prelude, groups, &body, descriptors)
+            configured_kernel(
+                size,
+                &inputs,
+                &prelude,
+                groups,
+                &body,
+                descriptors,
+                geometry_segments != 0,
+            )
         }
     }
 }
