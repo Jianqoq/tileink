@@ -28,6 +28,12 @@ float3 ti_resolve_connection(uint2 p,uint mode,TiHit hit,float3 view,TiFootprint
         TiLobes l=ti_material_lobes(m,hit.normal,view,boundary);
         float3 matte;
         if(i==count){
+            // Reconnection belongs to the replayed endpoint. A stale or
+            // mismatched packet must not illuminate a different surface.
+            if(mode==2u){
+                float3 anchor=TI_LOAD(reservoir_samples,p+3u*row).xyz;
+                if(distance(anchor,hit.position)>max(1e-4f,1e-5f*length(anchor)))return 0;
+            }
             TiConnection c=(TiConnection)0;
             c.ray.direction=ray.xyz;c.ray.distance_to_light=ray.w;
             c.ray.emission=source.rgb;c.id=uint(source.w);

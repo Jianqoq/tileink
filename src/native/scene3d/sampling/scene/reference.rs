@@ -35,6 +35,7 @@ pub struct GpuReferenceTracer {
     shadows: Option<ShaderPipeline>,
     photons: Option<super::photons::Photons>,
     pub(super) photon_radius: f32,
+    pub(super) vertex_merging: bool,
     direct: Option<NativeTexture>,
     pub(super) sampling: super::PathSampling,
     device: SamplingDevice,
@@ -43,7 +44,9 @@ pub struct GpuReferenceTracer {
     pub(super) split: bool,
     pub(super) optical: bool,
     pub(super) guiding: bool,
-    field: Option<super::guiding::Field>,
+    allocator: Option<ShaderPipeline>,
+    pub(super) adaptive: Option<super::allocation::History>,
+    field: Option<super::guiding::World>,
     pub(super) joint_mis: bool,
     pub(super) caustics: u32,
     guides: Option<[NativeTexture; 2]>,
@@ -73,11 +76,14 @@ impl GpuReferenceTracer {
             shadows: None,
             photons: None,
             photon_radius: 0.,
+            vertex_merging: false,
             direct: None,
             device: device.clone(),
             size,
             kernel: None,
             split: false,
+            allocator: None,
+            adaptive: None,
             field: None,
             guiding: false,
             optical: false,
@@ -147,8 +153,16 @@ impl GpuReferenceTracer {
         } else {
             self.sampling
         };
-        let limit = if sampling == super::PathSampling::Adaptive {
-            options.samples.saturating_add(options.samples / 2)
+        // A compact tail lives inside one 16-dispatch submission. Larger
+        // offline batches retain bounded four-path dispatches across chunks.
+        let compact = sampling == super::PathSampling::Adaptive
+            && self.schedule == super::PathSchedule::Megakernel
+            && (4..=32).contains(&options.samples)
+            && !self.vertex_merging;
+        let limit = if sampling == super::PathSampling::Adaptive && !compact {
+            options
+                .samples
+                .saturating_add((options.samples / 2).min((options.samples / 4).max(1)))
         } else {
             options.samples
         };
@@ -201,16 +215,31 @@ impl GpuReferenceTracer {
         } else {
             limit
         };
-        if wave && self.reset.is_none() {
+        if (wave || compact) && self.reset.is_none() {
             self.reset = Some(super::paths::reset_queue()?);
         }
         let blue = sampling == super::PathSampling::BlueNoise;
         if !self.photon_radius.is_finite() || self.photon_radius < 0. {
             return Err(invalid("photon radius must be finite and nonnegative"));
         }
+        if self.vertex_merging
+            && (wave
+                || input.bank.is_some()
+                || cache
+                || self.caustics != 1
+                || self.photon_radius <= 0.)
+        {
+            return Err(invalid(
+                "vertex merging needs a positive radius and independent, uncached megakernel paths",
+            ));
+        }
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
+        let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
         let features = Features {
+            adaptive,
+            compact,
             photons,
+            vcm: photons && self.vertex_merging,
             blue,
             wave,
             sorted,
@@ -237,10 +266,14 @@ impl GpuReferenceTracer {
                     device,
                     size,
                     kernel(size, layout, features, Pass::Emit)?,
+                    self.vertex_merging,
                 )?)
             } else {
                 None
             };
+            self.allocator = adaptive
+                .then(|| kernel(size, layout, features, Pass::Allocate))
+                .transpose()?;
             self.shadows = sorted
                 .then(|| kernel(size, layout, features, Pass::Shadow))
                 .transpose()?;
@@ -259,7 +292,7 @@ impl GpuReferenceTracer {
             .2;
         let set = lights.resolve(scene)?;
         let [reverse, mask] = primary.camera_flags()?;
-        let mut raw = vec![[0u32; 4]; 22];
+        let mut raw = vec![[0u32; 4]; 23];
         // Predictions are attached to their training camera. A one-frame
         // motion vector cannot address a multi-frame cache.
         if let Some(h) = input.history {
@@ -274,11 +307,29 @@ impl GpuReferenceTracer {
         raw[17][0] = u32::from(self.joint_mis && input.bank.is_none());
         if self.guiding {
             if self.field.is_none() {
-                self.field = Some(super::guiding::Field::new(primary)?);
+                self.field = Some(super::guiding::World::new(primary)?);
             }
-            raw[17][1] = u32::from(self.field.as_ref().is_some_and(|f| f.valid(primary, &set)));
+            raw[17][1] = u32::from(
+                self.field
+                    .as_ref()
+                    .is_some_and(|f| f.frames.valid(primary, &set)),
+            );
         } else {
             self.field = None;
+        }
+        if adaptive {
+            if self.adaptive.is_none() {
+                self.adaptive = Some(super::allocation::History::new(primary)?);
+            }
+            raw[22][0] = u32::from(
+                input.raster.is_none()
+                    && self
+                        .adaptive
+                        .as_ref()
+                        .is_some_and(|h| h.moments.valid(primary, &set)),
+            );
+        } else {
+            self.adaptive = None;
         }
         let mut pose = None;
         if self.optical {
@@ -480,25 +531,51 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
-            let field = if let Some(f) = &self.field {
-                let prev = raw[17][1] != 0;
-                Some([
-                    if prev {
-                        b.import_texture(&f.samples[0])?
+            let field = self
+                .field
+                .as_ref()
+                .map(|f| f.bind(&mut b, first == 0, raw[17][1] != 0, frame, sky, hits))
+                .transpose()?;
+            let tail = if compact {
+                let reset = self
+                    .reset
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing tail reset"))?;
+                Some(super::allocation::tail(
+                    &mut b,
+                    reset,
+                    size,
+                    features.signals,
+                )?)
+            } else {
+                None
+            };
+            let moments = if let (Some(h), Some(allocate)) = (&self.adaptive, &self.allocator) {
+                let f = &h.moments;
+                let plan = &h.plan;
+                let cost = h.pilot(&mut b, first == 0 && raw[22][0] == 0)?;
+                let allocation = if first == 0 {
+                    cfg[5] = [0, options.max_bounces, options.samples, sampling as u32];
+                    let next = b.overwrite_texture(plan)?;
+                    let mut inputs = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
+                    inputs.extend(shared);
+                    inputs.extend([sky, hits, bank]);
+                    if raw[22][0] != 0 {
+                        inputs
+                            .extend([b.import_texture(&f.samples[0])?, b.import_texture(&f.hits)?]);
                     } else {
-                        sky
-                    },
-                    if prev {
-                        b.import_texture(&f.hits)?
-                    } else {
-                        hits
-                    },
-                    if first == 0 {
-                        b.overwrite_texture(&f.samples[1])?
-                    } else {
-                        b.import_texture(&f.samples[1])?
-                    },
-                ])
+                        inputs.extend([sky, hits]);
+                    }
+                    inputs.push(cost);
+                    inputs.extend(tail.into_iter().flatten());
+                    inputs.extend_from_slice(&geometry);
+                    inputs.push(next);
+                    b.record(allocate, &inputs)?;
+                    next
+                } else {
+                    b.import_texture(plan)?
+                };
+                Some([allocation, b.overwrite_texture(&f.samples[1])?, cost])
             } else {
                 None
             };
@@ -508,12 +585,12 @@ impl GpuReferenceTracer {
                 .map(|d| b.overwrite_texture(d))
                 .transpose()?;
             let queue = if wave {
-                Some(super::wavefront::Queue::new(&mut b, size, stride, sorted)?)
+                Some(super::wavefront::Queue::new(&mut b, size, stride)?)
             } else {
                 None
             };
             let mut photon_inputs = None;
-            for _ in 0..if wave {
+            for _ in 0..if wave && !sorted {
                 (64 / (options.max_bounces + 2)).max(1)
             } else {
                 16
@@ -532,7 +609,7 @@ impl GpuReferenceTracer {
                 args.extend(mask);
                 let base = args.len();
                 if let Some(map) = &self.photons {
-                    if photon_inputs.is_none() {
+                    if photon_inputs.is_none() || self.vertex_merging {
                         photon_inputs = Some(map.prepare(
                             &mut b,
                             bytemuck::bytes_of(&cfg),
@@ -553,6 +630,10 @@ impl GpuReferenceTracer {
                 if let Some(inputs) = field {
                     args.extend(inputs);
                 }
+                args.extend(moments.into_iter().flatten());
+                if let Some([list, _]) = tail {
+                    args.push(list);
+                }
                 if let Some(inputs) = prediction {
                     args.extend(inputs);
                 }
@@ -562,7 +643,12 @@ impl GpuReferenceTracer {
                         .as_ref()
                         .ok_or_else(|| invalid("missing path reset"))?;
                     let tail = args.len();
-                    for depth in 0..=options.max_bounces + 1 {
+                    let last_depth = if sorted {
+                        u32::from(options.max_bounces > 0)
+                    } else {
+                        options.max_bounces + 1
+                    };
+                    for depth in 0..=last_depth {
                         cfg[5][0] = depth;
                         args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                         args.truncate(tail);
@@ -579,20 +665,31 @@ impl GpuReferenceTracer {
                             && let (Some(shadows), Some(direct)) = (&self.shadows, direct)
                         {
                             let mut shadow_args = args[..base].to_vec();
-                            shadow_args.extend([args[tail], args[tail + 3]]);
+                            shadow_args.extend(queue.shadow_inputs());
                             shadow_args.extend_from_slice(&geometry);
                             shadow_args.push(direct);
                             b.record(shadows, &shadow_args)?;
                             args[packet] = direct;
-                            queue.dispatch(&mut b, depth, true)?;
+                            queue.dispatch(&mut b, depth)?;
                         }
                         b.record(step, &args)?;
-                        queue.dispatch(&mut b, depth, false)?;
+                        queue.dispatch(&mut b, depth)?;
                     }
                 } else {
                     args.extend_from_slice(&geometry);
                     args.push(images[slot]);
                     b.record(step, &args)?;
+                    // The indirect tail consumes unnormalized sums from the dense prefix.
+                    if first + count == limit
+                        && let Some([_, launch]) = tail
+                    {
+                        cfg[5][0] |= 1 << 31;
+                        args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
+                        b.record(step, &args)?;
+                        b.batch
+                            .indirect(launch.0, 0)
+                            .map_err(crate::NativeError::Recording)?;
+                    }
                 }
                 prev = images[slot];
                 slot = 1 - slot;
@@ -607,6 +704,10 @@ impl GpuReferenceTracer {
                     images.swap(0, 1);
                     self.predecessor =
                         Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
+                }
+                if let Some(h) = &mut self.adaptive {
+                    h.moments
+                        .publish(input.raster.is_none().then_some(primary), &set);
                 }
                 if let Some(f) = &mut self.field {
                     f.publish(primary, &set);

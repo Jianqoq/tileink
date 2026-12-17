@@ -132,7 +132,7 @@ pub enum PathSampling {
     #[default]
     Independent,
     Stratified,
-    /// Redistribute a fixed total number of draws across adjacent pixels.
+    /// Allocate paths by material risk, reprojected variance and observed segment count.
     Adaptive,
     /// Owen nets with a spatiotemporal blue-noise digital shift for early vertices.
     BlueNoise,
@@ -144,7 +144,7 @@ pub enum PathSchedule {
     Megakernel,
     /// Compact surviving paths and launch the next bounce indirectly.
     Wavefront,
-    /// Bin continuations by material and issue batched secondary shadow queries.
+    /// Sort first-hit extensions by material, batch shadow queries and fuse the sparse tail.
     Sorted,
 }
 #[expect(
@@ -159,9 +159,14 @@ pub struct GpuTransport {
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
-    /// Radius of the world-space photon proposal in metres. Zero disables
-    /// emission. Photon energy is never added to the camera estimator.
+    /// World-space search radius in metres. Zero disables photon emission.
+    /// With merging off, deposits only guide the camera proposal.
     pub photon_radius: f32,
+    /// Experimental finite-area emitter connections and surface merging.
+    /// Requires a positive `photon_radius`, megakernel scheduling, no
+    /// caustic splitting, no reservoir replay and no radiance cache.
+    /// The finite merge radius introduces bias. Disabled by default.
+    pub vertex_merging: bool,
     /// Two or four independent suffixes share one pixel sample and its prefix.
     pub caustic_branches: u32,
     /// Align all paths to the visibility sample. Use projection jitter
@@ -203,6 +208,7 @@ impl GpuTransport {
             transport_job: None,
             caustic_splitting: false,
             photon_radius: 0.,
+            vertex_merging: false,
             caustic_branches: 2,
             split_signals: false,
             secondary_motion: true,
@@ -259,6 +265,7 @@ impl GpuTransport {
         } else {
             self.cache_history = None;
         }
+        self.core.vertex_merging = self.vertex_merging && settings.mode != TransportMode::Reference;
         self.core.photon_radius = if settings.mode == TransportMode::Reference {
             0.
         } else {
@@ -380,6 +387,7 @@ impl GpuTransport {
         self.core.split = false;
         self.core.guiding = false;
         self.core.optical = false;
+        self.core.vertex_merging = self.vertex_merging;
         self.core.photon_radius = self.photon_radius;
         self.core.caustics = if self.caustic_splitting {
             self.caustic_branches
@@ -409,6 +417,13 @@ impl GpuTransport {
     /// Optional integration timer preceding a cache update.
     pub const fn take_transport_submission(&mut self) -> Option<NativeSubmission> {
         self.transport_job.take()
+    }
+    /// Log luminance mean, temporal variance, effective age and number of
+    /// paths allocated before optional caustic splitting. Only for adaptive SPP > 1.
+    #[must_use]
+    pub fn allocation_history(&self) -> Option<&NativeTexture> {
+        self.core.output()?;
+        Some(&self.core.adaptive.as_ref()?.moments.samples[0])
     }
     /// Invalidate learned data on a material edit, scene cut or policy change.
     pub fn set_cache(&mut self, cache: super::RadianceCache) {

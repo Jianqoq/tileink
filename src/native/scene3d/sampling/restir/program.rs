@@ -157,14 +157,14 @@ pub(super) fn configured_kernel(
                 R::TextureTable(descriptors.pages),
                 B::TextureTable(descriptors.pages),
             ),
-            "next_queue" | "path_state" | "launch" | "photon_grid" => {
+            "next_queue" | "path_state" | "launch" | "photon_grid" | "guide_slots" => {
                 (R::Buffer, B::ReadWriteBuffer)
             }
             "scene_as" => (R::Acceleration, B::Acceleration),
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)
             }
-            "feedback_out" | "secondary_out" | "guide_out" => {
+            "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
             "deltas" | "ti_mask" => (R::Texture(F::Rgba8Unorm), B::Texture),

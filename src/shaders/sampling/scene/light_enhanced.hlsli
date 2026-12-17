@@ -91,7 +91,12 @@ void ti_publish_light(TiReceiver r,TiSample x,bool last){
 // The sampled triangle is an intermediate vertex, never the light itself.
 bool ti_shareable(TiReceiver r,TiLightWalk w){
     if(w.segments==1u)return true;
-#if TI_PREFIX!=1
+#if TI_PREFIX==4
+    // A delta chain is tied to its originating receiver. Partition both
+    // estimators by the SAME replayed path before selecting the winner.
+    // Locally generated specular paths retain their entire mass.
+    return w.density>0 && w.delta_mask==0;
+#elif TI_PREFIX!=1
     return w.density>0.0f;
 #else
     if(w.density==0.0f)return false;
@@ -123,6 +128,12 @@ TiSample ti_combine(TiReceiver r,TiSample a,TiSample b,uint draw,bool output_rgb
     // key at the receiver, including the local key. Dropping only a failed
     // donor while reducing the local share would remove probability mass.
     float share=ti_donor_share(a.count,b.count,asfloat(TI_RAW(0u)).w);
+#if TI_PREFIX==4 && TI_STAGE==1
+    // Motion is a receiver property independent of either winner. Bound
+    // temporal influence on rapid parallax without clipping radiance.
+    float2 speed=TI_LOAD(receivers,r.pixel+uint2(0,2u*settings.region.y)).xy;
+    share*=rsqrt(1+dot(speed,speed)*0.015625f);
+#endif
     float local=ti_shareable(r,a.walk)?1.0f-share:1.0f;
     float other=ti_shareable(r,b.walk)?share:0.0f;
 #if TI_STAGE == 1
@@ -140,7 +151,7 @@ TiSample ti_combine(TiReceiver r,TiSample a,TiSample b,uint draw,bool output_rgb
     bool take=right>0.0f && ti_replace(r.pixel,draw)*sum<right;
     TiSample x=a;
     if(take)x=b;
-    x.light.w=sum/(take?tb:ta);
+    x.light.w=sum>0?sum/(take?tb:ta):0;
     x.count=a.count;
     x.local_count=a.local_count;
     x.variance=a.variance;
@@ -170,7 +181,27 @@ bool ti_find_history(TiReceiver r,out uint2 donor){
     float4 mv=TI_LOAD(receivers,r.pixel+uint2(0,2u*size.y));
     int2 center=ti_previous(r.pixel,size,mv.xy);
     donor=uint2(center);
+#if TI_PREFIX==4
+    // A reprojection near a pixel corner can address two different
+    // surfaces. Rank the compatible bilinear taps by geometry alone.
+    if(all(center>=0)){
+        float2 film=float2(r.pixel)+mv.xy;
+        int2 base=int2(floor(film));
+        float best=0;
+        [unroll]for(uint i=0u;i<4u;i++){
+            int2 q=base+int2(i&1u,i>>1u);
+            if(!ti_history_match(r,q))continue;
+            float4 old=ti_unpack_surface(TI_LOAD(donors,uint2(q)+uint2(0,size.y)));
+            float2 d=saturate(1-abs(film-float2(q)));
+            float rel=abs(old.w-r.surface.w)/max(1e-5f,abs(r.surface.w));
+            float score=d.x*d.y*pow(saturate(dot(old.xyz,r.surface.xyz)),8.0f)/(1+32*rel);
+            if(score>best){best=score;donor=uint2(q);}
+        }
+        if(best>0.05f)return true;
+    }
+#else
     if(ti_history_match(r,center))return true;
+#endif
     if(!ti_feature(8u))return false;
     bool external=TI_RAW(1u).y!=0u;
     float2 alt=external?TI_LOAD(secondary_motion,r.pixel).xy:mv.zw;

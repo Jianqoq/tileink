@@ -13,28 +13,38 @@ pub(super) struct Photons {
     bytes: usize,
 }
 
+pub(super) fn clear_buckets(size: [u32; 2]) -> Result<ShaderPipeline> {
+    let [w, h] = size;
+    let reset = super::super::gpu::program(
+        ShaderSources {
+            hlsl: Some(format!(
+                "RWByteAddressBuffer grid:register(u0);
+            [numthreads(8,8,1)] void clear_grid(uint2 p:SV_DispatchThreadID){{
+                if(p.x<{w}u&&p.y<{h}u)grid.Store4(16u*(p.x+p.y*{w}u),uint4(0,0,0,0));}}"
+            )),
+            metal: None,
+        },
+        "clear_grid",
+        size,
+        &[R::Buffer],
+        vec![(0, "grid", B::ReadWriteBuffer)],
+    )
+    .map_err(|e| invalid(&e.to_string()))?;
+    Ok(reset)
+}
 impl Photons {
-    pub fn new(device: &SamplingDevice, size: [u32; 2], emit: ShaderPipeline) -> Result<Self> {
+    pub fn new(
+        device: &SamplingDevice,
+        size: [u32; 2],
+        emit: ShaderPipeline,
+        vcm: bool,
+    ) -> Result<Self> {
         let [w, h] = size;
         let bytes = w
             .checked_mul(h)
-            .and_then(|n| n.checked_mul(32))
+            .and_then(|n| n.checked_mul(if vcm { 80 } else { 32 }))
             .ok_or_else(|| invalid("photon grid exceeds 32-bit addressing"))?;
-        let reset = super::super::gpu::program(
-            ShaderSources {
-                hlsl: Some(format!(
-                    "RWByteAddressBuffer grid:register(u0);
-            [numthreads(8,8,1)] void clear_grid(uint2 p:SV_DispatchThreadID){{
-                if(p.x<{w}u&&p.y<{h}u)grid.Store4(16u*(p.x+p.y*{w}u),uint4(0,0,0,0));}}"
-                )),
-                metal: None,
-            },
-            "clear_grid",
-            size,
-            &[R::Buffer],
-            vec![(0, "grid", B::ReadWriteBuffer)],
-        )
-        .map_err(|e| invalid(&e.to_string()))?;
+        let reset = clear_buckets(size)?;
         Ok(Self {
             reset,
             emit,

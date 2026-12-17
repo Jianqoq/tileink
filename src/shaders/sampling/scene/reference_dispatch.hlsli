@@ -1,4 +1,11 @@
-#if TI_WAVEFRONT
+#if !TI_COMPACT
+const bool tail=false;
+#endif
+#if TI_COMPACT
+bool tail=(settings.features.x>>31)!=0u;
+if(tail){if(!ti_pop(p,lane))return;}
+else if(any(p>=settings.region.xy))return;
+#elif TI_WAVEFRONT
 if(settings.features.x>0){
     if(!ti_pop(p,lane))return;
 }else if(any(p>=settings.region.xy))return;
@@ -7,7 +14,17 @@ if(any(p>=settings.region.xy))return;
 #endif
 uint first=settings.options.w,count=settings.features.x;
 uint budget=ti_budget(p);
-uint limit=settings.features.z+(settings.features.w==2u?settings.features.z/2u:0u);
+uint limit=settings.features.z+(settings.features.w==2u?min(settings.features.z/2u,max(1u,settings.features.z/4u)):0u);
+#if TI_COMPACT
+// One winner at most per horizontal pair. The indirect pass resumes
+// from the exact accumulated value, with no reordering of float sums.
+uint stride=16u*(1u+2u*TI_SIGNALS+TI_CACHE);
+uint offset=16+4*settings.region.x*settings.region.y+
+    stride*ti_tail_slot(p,settings.region.x);
+count&=0x7fffffffu;
+if(tail){first=settings.features.z;count=limit-first;}
+else limit=settings.features.z;
+#endif
 uint passes=1u+TI_RAW(5).w;
 #if TI_WAVEFRONT
 uint branch=first%passes;
@@ -28,15 +45,27 @@ uint2 step_y=uint2(0,settings.region.y);
 float4 diffuse=0,gloss=0;
 #if TI_CACHE
 float4 training=0;
-if(first!=0u)training=TI_LOAD(prior_signals,p+6u*step_y);
+if(first!=0u && !tail)training=TI_LOAD(prior_signals,p+6u*step_y);
 #endif
-if(first!=0u){
+if(first!=0u && !tail){
     // Alternating output textures must retain the first path's stable guides.
     [unroll]for(uint plane=2;plane<=5;plane++)
         feedback_out[p+plane*step_y]=TI_LOAD(prior_signals,p+plane*step_y);
     diffuse=TI_LOAD(prior_signals,p);
     gloss=TI_LOAD(prior_signals,p+step_y);
 }
+#endif
+#if TI_COMPACT
+if(tail){
+    sum=asfloat(next_queue.Load4(offset));
+#if TI_SIGNALS
+    diffuse=asfloat(next_queue.Load4(offset+16));
+    gloss=asfloat(next_queue.Load4(offset+32));
+#if TI_CACHE
+    training=asfloat(next_queue.Load4(offset+48));
+#endif
+#endif
+}else
 #endif
 if(first!=0u)sum=TI_LOAD(previous,p);
 #if TI_WAVEFRONT
@@ -49,6 +78,14 @@ uint branch=0;
     TiSignals g;
     float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending);
     float weight=g.split?rcp(float(passes)):1.0f;
+#endif
+#if TI_VARIANCE
+    // Use the same pilot path across schedules, even when split or resumed.
+    if(first==0u && branch==0u
+#if !TI_WAVEFRONT
+        && i==0u
+#endif
+    )cost_out[p]=float4(max(1,g.segments),valid && all(isfinite(sample_rgb))?sample_rgb:0);
 #endif
 #if TI_SIGNALS
     if(valid && all(isfinite(sample_rgb))){
@@ -77,7 +114,25 @@ uint branch=0;
     if(branch==0u)i++;
 #endif
 }
-if(first+count==limit)sum/=float(budget);
+#if TI_COMPACT
+if(!tail && first+count==limit && budget>limit){
+    next_queue.Store4(offset,asuint(sum));
+#if TI_SIGNALS
+    next_queue.Store4(offset+16,asuint(diffuse));
+    next_queue.Store4(offset+32,asuint(gloss));
+#if TI_CACHE
+    next_queue.Store4(offset+48,asuint(training));
+#endif
+#endif
+    return;
+}
+#endif
+if(first+count==limit){
+    sum/=float(budget);
+#if TI_VARIANCE
+    ti_learn_variance(p,sum,budget);
+#endif
+}
 #if TI_SIGNALS
 if(first+count==limit){
     diffuse.w/=max(ti_luma(diffuse.rgb),1e-20f);

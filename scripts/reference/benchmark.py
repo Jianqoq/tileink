@@ -15,6 +15,7 @@ STAGES = ['independent', 'stratified', 'adaptive2', 'raw', 'split', 'control',
           'caustics', *REUSE, 'sharc', 'nrc', *FILTERS]
 INDUSTRIAL = ('interior', 'glass', 'automotive', 'machine')
 EXPERIMENTS = {
+    'vcm': dict(TRACE_FX='vcm'),
     'photons': dict(TRACE_FX='photons'),
     'world-bank': dict(TRACE_GUIDING='on', TRACE_REUSE='enhanced', TRACE_FX='enhanced'),
     'blue': dict(TRACE_SAMPLING='blue'),
@@ -32,6 +33,8 @@ EXPERIMENTS = {
 def export_settings(scene):
     if scene == 'frosted':
         return 'glass', ['--glass-roughness', '0.58']
+    if scene.startswith('finish-') and scene[7:] in INDUSTRIAL:
+        return scene[7:], ['--finishes']
     if scene.startswith('detail-') and scene[7:] in INDUSTRIAL:
         return scene[7:], ['--detail']
     if scene not in SCENES:
@@ -60,7 +63,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output', type=Path)
     p.add_argument('--blender', default='blender')
-    p.add_argument('--scenes', nargs='+', choices=[*SCENES, 'frosted', *('detail-'+s for s in INDUSTRIAL)],
+    p.add_argument('--scenes', nargs='+', choices=[*SCENES, 'frosted', *('detail-'+s for s in INDUSTRIAL), *('finish-'+s for s in INDUSTRIAL)],
                    default=SCENES)
     p.add_argument('--stages', nargs='+', choices=[*STAGES, *EXPERIMENTS], default=['independent', 'stratified'])
     p.add_argument('--assets', type=Path, help='local directory of Khronos GLBs, industrial layouts only')

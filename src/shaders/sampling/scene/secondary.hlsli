@@ -40,9 +40,16 @@ float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n
     if(!(clip.w>0 && clip.z>=0 && clip.z<=clip.w))return 1e8f;
     float2 uv=(clip.xy/clip.w*float2(0.5f,-0.5f)+0.5f)*settings.region.xy;
     if(any(uv<0)||any(uv>=settings.region.xy))return 1e8f;
-    float4 old=TI_LOAD(prior_secondary,uint2(uv)+uint2(0,settings.region.y));
-    if(old.x!=float(primary.obj+1u) || (through?old.z:old.y)!=float(target.obj+1u))return 1e8f;
     return uv-(float2(p)+0.5f);
+}
+// Check the coordinate actually consumed by reconstruction. Interpolating
+// two individually valid vectors can still land on a third object.
+bool ti_same_path(uint2 p,float2 flow,uint primary,uint target,bool through){
+    float2 uv=float2(p)+0.5f+flow;
+    if(TI_RAW(12).x==0u || !all(uv>=0) || !all(uv<float2(settings.region.xy)))return false;
+    float4 old=TI_LOAD(prior_secondary,uint2(uv)+uint2(0,settings.region.y));
+    return old.x==float(primary+1u) && (through?old.z:old.y)==float(target+1u);
+
 }
 float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
                      TiMedia media,TiInterface boundary,out float distance,out float identity){
@@ -90,15 +97,19 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
         identity=float(guide.obj+1u);
         distance=travel;
         float2 flow=ti_virtual_motion(p,hit,guide,view,l.n,optical,through);
-        if(through && step>0u && TI_RAW(12).x!=0){
+        if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
+        if(through && step>0u){
             // Exit direction is invariant for parallel panes. A strongly
             // curved lens violates the virtual plane model. Fall back to
             // receiver motion instead of smearing across unrelated pixels.
             float bend=1-saturate(dot(-view,d));
             float2 surface=TI_LOAD(primary_hits,p+uint2(0,2*settings.region.y)).xy;
-            if(bend>0.02f)return surface;
-            if(all(abs(flow)<65504)&&all(abs(surface)<65504))
-                flow=lerp(flow,surface,smoothstep(0.0005f,0.02f,bend));
+            float mix_amount=smoothstep(0.0005f,0.02f,bend);
+            if(mix_amount>0){
+                if(!all(abs(surface)<65504))return 1e8f;
+                flow=lerp(flow,surface,mix_amount);
+                if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
+            }
         }
         return flow;
     }

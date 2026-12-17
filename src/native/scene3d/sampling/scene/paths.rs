@@ -63,6 +63,7 @@ pub(super) const PATH_LIBRARY: &str = concat!(
     include_str!("../../../../shaders/sampling/scene/media.hlsli"),
     include_str!("../../../../shaders/sampling/scene/bsdf.hlsli"),
     include_str!("../../../../shaders/sampling/scene/light_scatter.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/domain_index.hlsli"),
     include_str!("../../../../shaders/sampling/scene/path_mis.hlsli")
 );
 fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipeline> {
@@ -88,7 +89,10 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
             super::QUERY,
             super::material::PATH_SURFACE,
             super::light_tree::ADDRESS,
-            include_str!("../../../../shaders/sampling/scene/path_queue.hlsli")
+            concat!(
+                include_str!("../../../../shaders/sampling/scene/pixel_queue.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/path_queue.hlsli")
+            )
         ),
     );
     indexed_kernel(

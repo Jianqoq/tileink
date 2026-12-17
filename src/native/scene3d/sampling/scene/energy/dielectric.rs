@@ -65,8 +65,8 @@ fn dielectric_furnace() {
     assert_eq!(loss(0.2, 0.9, 1.), 0.);
     assert_eq!(loss(0.1, 0., 1.5), 0.);
     assert!(loss(0.5, 1., 1.5) > 0.3);
-    for (k, slice) in glass().chunks_exact(SIDE * SIDE).enumerate() {
-        for row in slice.chunks_exact(SIDE) {
+    for (k, slice) in glass().as_chunks::<{ SIDE * SIDE }>().0.iter().enumerate() {
+        for row in slice.as_chunks::<SIDE>().0 {
             for c in 0..2 {
                 let eta = 2f64.powf(k as f64 / 6.).powi(if c == 0 { -1 } else { 1 });
                 let v = row[6].map(|x| f64::from(f32::from_bits(x)));

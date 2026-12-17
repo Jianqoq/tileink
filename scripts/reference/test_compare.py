@@ -14,9 +14,13 @@ from sweep import convergence, sweep
 class ReferenceMetrics(unittest.TestCase):
     def test_paired_experiments_change_only_the_requested_controls(self):
         base = options('stratified')
+        self.assertEqual(export_settings('finish-interior'), ('interior', ['--finishes']))
+        with self.assertRaises(ValueError):
+            export_settings('finish-unknown')
         self.assertEqual(export_settings('water'), ('water', []))
         self.assertEqual(options('blue'), base | {'TRACE_SAMPLING': 'blue'})
         self.assertEqual(options('sorted'), base | {'TRACE_SCHEDULE': 'sorted'})
+        self.assertEqual(options('vcm'),base | {'TRACE_FX':'vcm'})
         self.assertEqual(options('photons'), base | {'TRACE_FX': 'photons'})
         self.assertEqual(options('world-bank'), options('enhanced') | {'TRACE_GUIDING': 'on'})
         self.assertEqual(options('wave'), base | {'TRACE_SCHEDULE': 'wave'})
@@ -32,6 +36,17 @@ class ReferenceMetrics(unittest.TestCase):
         self.assertEqual(export_settings('frosted'), ('glass', ['--glass-roughness', '0.58']))
         with self.assertRaises(ValueError):
             export_settings('detail-optics')
+
+    def test_budget_uses_observed_quality_and_tail_cost(self):
+        from performance import at_budget
+        curve = {1: dict(median=2., p99=4., rmse=.4),
+                 4: dict(median=4., p99=6., rmse=.2),
+                 8: dict(median=5., p99=8., rmse=.35),
+                 16: dict(median=7., p99=9., rmse=None)}
+        self.assertEqual(at_budget(curve,4.,'median'),4)
+        self.assertEqual(at_budget(curve,4.,'p99'),1)
+        self.assertEqual(at_budget(curve,8.,'p99'),4)
+        self.assertIsNone(at_budget(curve,1.,'median'))
 
     def test_time_convergence_compares_real_costs(self):
         self.assertAlmostEqual(convergence(0.20, 0.10, 2.0, 8.0), 0.5)
@@ -95,6 +110,15 @@ class ReferenceMetrics(unittest.TestCase):
                 costs = list(csv.DictReader(f))
             self.assertEqual(len(costs), 8)
             self.assertEqual(float(costs[0]['speedup']), 1.5)
+            with (root/'budgets.csv').open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 2 * 2 * 3 * 4)
+            for row in rows:
+                if row['statistic'] != 'median':
+                    self.assertEqual(row['spp'], '')
+                elif row['spp']:
+                    self.assertLessEqual(float(row['median']), float(row['budget_ms']))
+                    self.assertEqual(float(row['rmse']), 1 / int(row['spp']))
 
     def test_workloads_do_not_inherit_reuse(self):
         self.assertEqual(options('gi')['TRACE_REUSE'], 'gi')

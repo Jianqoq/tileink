@@ -75,6 +75,7 @@ def main():
     ap.add_argument('--samples',type=int,default=512)
     ap.add_argument('--frames',type=int,default=1)
     ap.add_argument('--assets', type=Path, help='Khronos glTF-Binary directory, see imported.py')
+    ap.add_argument('--finishes', action='store_true',help='paired layered, textured and absorbing material data')
     ap.add_argument('--detail',action='store_true',help='additional physical features for the four industrial sets')
     ap.add_argument('--glass-roughness',type=float,help='override solid glass in both exports')
     ap.add_argument('--stress', action='store_true', help='foreground disocclusion and animated key light')
@@ -89,6 +90,10 @@ def main():
     if args.assets and (args.detail or args.scene not in ('automotive','machine','glass','interior')):
         ap.error('select a single imported industrial layout')
     materials=workshop.build(args.scene, args.assets)
+    textures = []
+    if args.finishes:
+        import finishes
+        textures = finishes.apply(materials, out)
     if args.detail:
         if args.scene not in ('interior','machine','glass','automotive'):
             ap.error('detailed export requires an industrial scene')
@@ -198,7 +203,7 @@ def main():
     scene.frame_set(1)
     meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
               width=args.width,height=scene.render.resolution_y,samples=args.samples,
-              blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene,detail=args.detail)
+              blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene,detail=args.detail,finishes=args.finishes,textures=textures)
     if args.assets:
         import imported
         meta['assets'] = imported.sources

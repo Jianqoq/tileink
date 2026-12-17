@@ -101,6 +101,7 @@ pub use transport::{
     GpuTransport, PathSampling, PathSchedule, TransportMode, TransportReuse, TransportSettings,
     TransportSignals,
 };
+mod allocation;
 mod energy;
 mod guiding;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};

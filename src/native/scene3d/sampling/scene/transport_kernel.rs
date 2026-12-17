@@ -18,6 +18,8 @@ pub(super) enum Signals {
     reason = "Independent HLSL compilation switches."
 )]
 pub(super) struct Features {
+    pub adaptive: bool,
+    pub compact: bool,
     pub blue: bool,
     pub optical: bool,
     pub guided: bool,
@@ -27,10 +29,12 @@ pub(super) struct Features {
     pub wave: bool,
     pub sorted: bool,
     pub photons: bool,
+    pub vcm: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pass {
     Integrate,
+    Allocate,
     Shadow,
     Emit,
 }
@@ -41,9 +45,13 @@ pub(super) fn kernel(
     pass: Pass,
 ) -> Result<ShaderPipeline> {
     let shadow = pass == Pass::Shadow;
+    let allocate = pass == Pass::Allocate;
     let emit = pass == Pass::Emit;
-    let features = if shadow || emit {
+    let features = if shadow || emit || allocate {
         Features {
+            adaptive: allocate,
+            compact: allocate && features.compact,
+            vcm: features.vcm && emit,
             photons: false,
             signals: Signals::Color,
             wave: false,
@@ -57,6 +65,8 @@ pub(super) fn kernel(
         features
     };
     let Features {
+        adaptive,
+        compact,
         blue,
         signals,
         guided,
@@ -65,6 +75,7 @@ pub(super) fn kernel(
         replay,
         wave,
         sorted,
+        vcm,
         photons,
     } = features;
     let split = signals != Signals::Color;
@@ -94,7 +105,19 @@ pub(super) fn kernel(
         inputs.extend(["prior_pose", "prior_secondary", "secondary_out"]);
     }
     if guided {
-        inputs.extend(["guide_in", "guide_hits", "guide_out"]);
+        inputs.extend(["guide_out", "world_table", "fine_table"]);
+    }
+    if allocate {
+        inputs.extend(["moments_in", "moment_hits", "cost_in"]);
+    } else if adaptive {
+        inputs.extend(["allocation", "moments_out", "cost_out"]);
+    }
+    if compact {
+        if allocate {
+            inputs.extend(["next_queue", "launch"]);
+        } else {
+            inputs.push("next_queue");
+        }
     }
     if cache {
         inputs.extend(["cached_hits", "irradiance"]);
@@ -112,9 +135,14 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            u32::from(compact),
+            u32::from(vcm),
+            u32::from(allocate),
+            u32::from(adaptive),
+            u32::from(shadow),
             u32::from(emit),
-            u32::from(photons || emit),
+            u32::from((photons && !vcm) || emit),
             u32::from(blue),
             u32::from(sorted),
             u32::from(guided),
@@ -130,6 +158,10 @@ pub(super) fn kernel(
             super::light_tree::ADDRESS,
             super::paths::PATH_LIBRARY,
             concat!(
+                "\n#if TI_WAVEFRONT || TI_SHADOW_ONLY || TI_COMPACT\n",
+                include_str!("../../../../shaders/sampling/scene/pixel_queue.hlsli"),
+                "\n#endif\n",
+                include_str!("../../../../shaders/sampling/scene/allocation_math.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/allocation.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/response.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
@@ -137,11 +169,13 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/replay_connection.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/vcm.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photon.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/world_key.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/guiding.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/motion.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/secondary.hlsli"),
-                "\n#if TI_WAVEFRONT\n",
+                "\n#if TI_WAVEFRONT || TI_SHADOW_ONLY\n",
                 include_str!("../../../../shaders/sampling/scene/path_queue.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/continuation.hlsli"),
@@ -152,11 +186,17 @@ pub(super) fn kernel(
         ),
     );
     indexed_kernel(
-        size,
+        if allocate {
+            [size[0].div_ceil(2), size[1]]
+        } else {
+            size
+        },
         &inputs,
         &header,
         "",
-        if emit {
+        if allocate {
+            "p.x*=2u; if(all(p<settings.region.xy)){ti_allocate(p);} }"
+        } else if emit {
             "if(all(p<settings.region.xy)){float4 v=ti_emit_photon(p);TI_STORE(p,v);} }"
         } else if shadow {
             include_str!("../../../../shaders/sampling/scene/shadow_dispatch.hlsli")
@@ -165,4 +205,246 @@ pub(super) fn kernel(
         },
         layout,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NativeBackend, NativeContext, NativeContextOptions};
+
+    fn context() -> Option<NativeContext> {
+        let api = if cfg!(feature = "dx12") {
+            NativeBackend::Dx12
+        } else if cfg!(feature = "vulkan") {
+            NativeBackend::Vulkan
+        } else {
+            return None;
+        };
+        Some(NativeContext::new(api, &NativeContextOptions::default()).unwrap())
+    }
+
+    #[test]
+    fn adaptive_cost_discounts_only_trusted_expensive_paths() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [1, 1];
+        let kernel = resident::build(
+            size, &[], include_str!("../../../../shaders/sampling/scene/allocation_math.hlsli"), "",
+            "if(p.x==0 && p.y==0)TI_STORE(p,float4(ti_priority(2,1,0),ti_priority(2,9,0),ti_priority(2,1,1),ti_priority(2,9,1))); }",
+        ).unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        let [cold, other, cheap, expensive] = rows[0];
+        assert_eq!(cold, other);
+        assert!(cheap > expensive && expensive > 0.);
+        assert!((cheap / expensive - 3.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn adaptive_stop_preserves_uncertain_or_new_receivers() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [1, 1];
+        let kernel = resident::build(
+            size,
+            &[],
+            include_str!("../../../../shaders/sampling/scene/allocation_math.hlsli"),
+            "",
+            "if(p.x==0 && p.y==0){
+            float4 h=float4(0,0,6,16);
+            TI_STORE(p,float4(ti_stop(16,h,0),ti_stop(16,float4(0,0.5,6,16),0),
+                ti_stop(16,float4(0,0,1,16),0),ti_stop(16,h,float3(1,1,1))));} }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        assert_eq!(rows[0], [8., 16., 16., 16.]);
+    }
+
+    #[test]
+    fn guide_gate_rejects_cuts_and_unproductive_receivers() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [1, 1];
+        let kernel = resident::build(
+            size,
+            &[],
+            include_str!("../../../../shaders/sampling/scene/world_key.hlsli"),
+            "",
+            "if(all(p==0)){
+            TI_STORE(p,float4(ti_wants_guide(false,1,0,0,1),ti_wants_guide(true,0,0,0,1),
+                            ti_wants_guide(true,1,1,0,1),ti_wants_guide(true,1,0,0,1)));} }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        assert_eq!(rows[0], [0., 0., 0., 1.]);
+    }
+
+    #[test]
+    fn world_refinement_responds_to_normals_energy_and_dark_cells() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [1, 1];
+        let kernel = resident::build(
+            size, &[], include_str!("../../../../shaders/sampling/scene/world_key.hlsli"), "",
+            "if(all(p==0)){
+            float4 a=ti_world_tag(float3(-0.01,0,0),0,false);
+            float4 b=ti_world_tag(float3(-0.01,0,0),0,true);
+            TI_STORE(p,float4(ti_refine(1,0,0),ti_refine(0.7,1,1),ti_refine(1,0,5),a.x==-1 && a.w!=b.w));} }",
+        ).unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        assert_eq!(rows[0], [0., 1., 1., 1.]);
+    }
+
+    #[test]
+    fn adaptive_pairs_do_not_alias_across_odd_rows() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [1, 1];
+        let kernel = resident::build(
+            size, &[], include_str!("../../../../shaders/sampling/scene/allocation_math.hlsli"), "",
+            "if(all(p==0))TI_STORE(p,float4(ti_tail_slot(uint2(1,1),5),ti_tail_slot(uint2(2,1),5),ti_tail_slot(uint2(3,1),5),ti_tail_slot(uint2(0,2),5))); }",
+        ).unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        assert_eq!(rows[0], [2., 3., 3., 4.]);
+    }
+
+    #[test]
+    fn complementary_levels_are_stable_across_split_branches() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [17, 1];
+        let kernel = resident::build(
+            size,
+            &[],
+            include_str!("../../../../shaders/sampling/scene/world_key.hlsli"),
+            "",
+            "if(all(p<settings.region.xy)){
+            bool a=ti_fine_probe(0,p,1);
+            TI_STORE(p,float4(a!=ti_fine_probe(1,p,1),a==ti_fine_probe(1u<<30,p,1),
+                ti_world_base(float4(-1,0,0,1),1),ti_world_base(float4(0,1,0,-2),3)));} }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        assert!(rows.iter().all(|p| *p == [1., 1., 0., 0.]));
+    }
+
+    #[test]
+    fn guided_coat_keeps_directions_below_the_base_normal() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [3, 1];
+        let source = concat!(
+            "#define TI_PREFIX 3\n#define TI_PHOTONS 1\n// TI_SCENE_FUNCTIONS\n",
+            include_str!("../../../../shaders/sampling/scene/media.hlsli"),
+            include_str!("../../../../shaders/sampling/scene/bsdf.hlsli"),
+            include_str!("../../../../shaders/sampling/scene/light_scatter.hlsli"),
+            include_str!("../../../../shaders/sampling/scene/guiding.hlsli")
+        );
+        let shader = resident::build(
+            size,
+            &["raw_data"],
+            source,
+            "",
+            "if(any(p>=settings.region.xy))return;
+            float3 g=float3(0,0,1);
+            TiLobes l=ti_uniform_lobes(g);
+            l.n=normalize(float3(-2,0,1));
+            l.t=ti_axis(l.n);
+            l.b=cross(l.n,l.t);
+            float4 guide=float4(normalize(float3(2,0,p.x==0?1:-1)),0.1f);
+            float4 second=float4(normalize(float3(1,0,1)),0.2f);
+            TiScatter x=ti_guided_sample(guide,second,l,g,g,float2(1,0),float2(0,0));
+            if(p.x==2){
+                x=ti_guided_sample(guide,second,l,g,g,float2(1,0),float2(0.15f,0));
+                TI_STORE(p,float4(dot(second.xyz,x.dir),x.pdf,ti_guided_pdf(guide,second,x.dir,ti_bsdf_pdf(l,g,x.dir,g)),0));
+                return;
+            }
+            float pdf=ti_bsdf_pdf(l,g,guide.xyz,g);
+            TI_STORE(p,float4(x.pdf,pdf,dot(l.n,guide.xyz),0.7f*pdf+1.432394488f*(0.1f+0.2f*pow(saturate(dot(guide.xyz,second.xyz)),8.0f))));
+            }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        let mut batch = crate::NativeShaderBatch::new(&d.context);
+        let mut raw = resident::params(size);
+        raw[4] = [0, 0, 1f32.to_bits(), 0.5f32.to_bits()];
+        raw[5] = [4, 0, (1f32 / 1.5).to_bits(), 0];
+        let data = batch.buffer(bytemuck::bytes_of(&raw).to_vec()).unwrap();
+        let output = batch.overwrite_texture(&image).unwrap();
+        batch.record(&shader, &[data, data, output]).unwrap();
+        batch.submit().unwrap().wait().unwrap();
+        let rows = d.read_f32(&image).unwrap();
+        let [sampled, coat, base_cos, expected] = rows[0];
+        assert!(coat > 0. && base_cos < 0.);
+        assert!((sampled - expected).abs() < 1e-5);
+        assert_eq!(rows[1][0], 0., "geometric backface");
+        assert!(rows[2][0] > 0.999 && rows[2][1] > 0.);
+        assert!((rows[2][1] - rows[2][2]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn independent_domain_permutations_cover_joint_quadrants() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let extent = [256, 4];
+        let kernel = resident::build(
+            extent,
+            &[],
+            include_str!("../../../../shaders/sampling/scene/domain_index.hlsli"),
+            "",
+            "if(all(p<settings.region.xy)){
+                uint x=ti_domain_index(p.x,ti_pcg(2*p.y+1),8);
+                uint y=ti_domain_index(p.x,ti_pcg(2*p.y+2),8);
+                TI_STORE(p,float4(x,y,0,0));
+            } }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, extent).unwrap();
+        resident::step(&d, &kernel, &resident::params(extent), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        for row in d.read_f32(&image).unwrap().as_chunks::<256>().0 {
+            let mut quadrants = [0; 4];
+            let mut seen = [[false; 256]; 2];
+            for p in row {
+                for i in 0..2 {
+                    let k = p[i] as usize;
+                    assert!(!seen[i][k]);
+                    seen[i][k] = true;
+                }
+                quadrants[(p[0] as usize & 1) * 2 + (p[1] as usize & 1)] += 1;
+            }
+            assert!(quadrants.iter().all(|&n| n > 24), "{quadrants:?}");
+        }
+    }
 }

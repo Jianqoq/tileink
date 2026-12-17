@@ -4,8 +4,8 @@
 body{font:14px system-ui;background:#15171a;color:#f5f5f6;margin:3vw}header,nav,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}h1{font-size:21px;font-weight:550;margin-right:auto}
 select,button{border:1px solid #50545c;padding:7px;background:#252930;color:inherit;border-radius:5px}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:14px}figure{margin:20px 0}img{display:block;width:100%;margin:8px 0}p,footer{color:#a1a5ac}input{accent-color:#58cbb1}a{color:#7fd5cb}figcaption{font-weight:500}
 </style>
-<header><h1>Tileink　/　光照传输</h1><select id=scene></select><select id=api><option>dx12</option><option>vulkan</option></select><select id=spp></select></header>
-<nav>左图<select id=left></select>右图<select id=right></select><button id=flip>交换</button><button id=dual>双后端</button></nav>
+<header><h1>Tileink　/　光照传输</h1><select id=scene></select><select id=api><option>dx12</option><option>vulkan</option></select></header>
+<nav>左图<select id=left></select><select id=spp aria-label="左图采样"></select>右图<select id=right></select><select id=other aria-label="右图采样"></select><button id=flip>交换</button><button id=dual>双后端</button></nav>
 <main><figure><figcaption></figcaption><a target=_blank><img></a></figure><figure><figcaption></figcaption><a target=_blank><img></a></figure><figure><figcaption></figcaption><a target=_blank><img></a></figure></main>
 <footer><button id=play>播放</button><input type=range min=0 value=0 id=pos><b></b>　← → 逐帧 · 空格播放 · 点击图像看原图　<a id=compare href="comparison.html">性能与误差对照</a>　<a href="results.csv">逐项数据 CSV</a></footer>
 <p>运动误差按相邻帧色差扣除对应参考帧的变化计算。split 锁定像素中心，提供未滤波的分量。各降噪器单独运行。第 0 帧没有降噪历史。缓存先在第 0 帧预热 24 帧，其他模式直接开始。</p>
@@ -14,11 +14,15 @@ const [list,prefix]=/*DATA*/, $=id=>document.getElementById(id), [scene,api,spp,
 const names={sharc:'SHaRC',nrc:'NRC',raw:'独立抖动',independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'split · 未降噪',pt:'ReSTIR PT',gi:'ReSTIR GI',di:'ReSTIR DI',enhanced:'Enhanced',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态光源'}
 function fill(menu,items){menu.replaceChildren(...items.map(i=>new Option(names[i]||i,i)))}
 fill(scene,Object.keys(list))
-function counts(old=spp.value){
+const other=$('other')
+function counts(a=spp.value,b=other.value){
  const c=list[scene.value].counts
- const available=c[left.value].filter(n=>c[right.value].includes(n))
- spp.replaceChildren(...available.map(n=>new Option(n+' SPP',n)))
- if(available.includes(+old))spp.value=old
+ const l=c[left.value], r=c[right.value]
+ const options=ns=>ns.map(n=>new Option(n+' SPP',n))
+ spp.replaceChildren(...options(l))
+ if(l.includes(+a))spp.value=a
+ other.replaceChildren(...(r.includes(+spp.value)?[new Option('跟随左图','')]:[]),...options(r))
+ if(r.includes(+b))other.value=b
 }
 const hash=location.hash.slice(1).split('/');let dual=false,timer
 function init(){const data=list[scene.value];pos.max=data.frames-1;[left,right].forEach(m=>fill(m,data.modes))
@@ -26,16 +30,22 @@ if(data.modes.includes('independent'))left.value='independent'
 else if(data.modes.includes('before'))left.value='before'
 right.value=['blue-final','blue-fast','blue','stratified'].find(k=>data.modes.includes(k))||data.modes.at(-1);counts()}
 if(list[hash[0]])scene.value=hash[0];else if(list.interior)scene.value='interior';init()
-;[left,right,spp,api,pos].forEach((m,i)=>{if(hash[i+1]&&(m===pos||[...m.options].some(o=>o.value===hash[i+1])))m.value=hash[i+1]});counts(hash[3])
-function draw(){counts();let s=scene.value,k=pos.value;document.querySelector('footer b').textContent='帧 '+k
+;[left,right,spp,api,pos].forEach((m,i)=>{if(hash[i+1]&&(m===pos||[...m.options].some(o=>o.value===hash[i+1])))m.value=hash[i+1]});counts(hash[3],hash[6])
+function draw(){let s=scene.value,k=pos.value;document.querySelector('footer b').textContent='帧 '+k
 $('compare').href='comparison.html#'+[s,left.value,right.value].join('/')
 document.querySelectorAll('figure').forEach((f,i)=>{let mode=i||dual?right.value:left.value, gpu=dual?['dx12','vulkan'][i]:api.value
-let url=i===2?'../'+prefix+s+'/cycles-'+k+'.png':mode+'/'+s+'/'+gpu+'-'+spp.value+'-'+k+'.png'
-f.querySelector('figcaption').textContent=i===2?'Blender Cycles · '+list[s].samples+' SPP':'Tileink · '+(names[mode]||mode)+' · '+gpu+' · '+spp.value+' SPP'
+const n=i||dual?(other.value||spp.value):spp.value
+let url=i===2?'../'+prefix+s+'/cycles-'+k+'.png':mode+'/'+s+'/'+gpu+'-'+n+'-'+k+'.png'
+f.querySelector('figcaption').textContent=i===2?'Blender Cycles · '+list[s].samples+' SPP':'Tileink · '+(names[mode]||mode)+' · '+gpu+' · '+n+' SPP'
 f.querySelector('img').src=f.querySelector('a').href=url})}
-scene.onchange=init;document.onchange=draw;pos.oninput=draw
+scene.onchange=init;left.onchange=right.onchange=spp.onchange=()=>counts();document.onchange=draw;pos.oninput=draw
 $('dual').onclick=()=>{dual=!dual;$('dual').textContent=dual?'退出双后端':'双后端';draw()}
-$('flip').onclick=()=>{[left.value,right.value]=[right.value,left.value];draw()}
+$('flip').onclick=()=>{
+ const a=spp.value,b=other.value
+ ;[left.value,right.value]=[right.value,left.value]
+ counts(b||a,b?a:'')
+ draw()
+}
 function step(d){let n=+pos.max+1;pos.value=(+pos.value+n+d)%n;draw()}
 $('play').onclick=()=>{if(timer)clearInterval(timer);timer=timer?null:setInterval(()=>step(1),250);$('play').textContent=timer?'暂停':'播放'}
 document.onkeydown=e=>{if(e.key==' '){e.preventDefault();$('play').click()}if(e.key=='ArrowRight'||e.key=='ArrowLeft'){e.preventDefault();step(e.key=='ArrowLeft'?-1:1)}};draw()

@@ -19,6 +19,32 @@ def equal_cost(curve, target):
     return min(candidates, default=(None, None))
 
 
+def at_budget(curve, budget, statistic):
+    """Best measured sequence error under a GPU time cap, including ties."""
+    candidates = [(p['rmse'], p[statistic], spp) for spp, p in curve.items()
+                  if p.get('rmse') is not None and p['rmse'] >= 0
+                  and p.get(statistic) and 0 < p[statistic] <= budget]
+    return min(candidates)[2] if candidates else None
+
+
+def export_budgets(root, measurements):
+    lookup = {}
+    fields = ['median', 'p95', 'p99', 'static_rmse', 'motion', 'rmse']
+    with (root/'budgets.csv').open('w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['scene','stage','api','statistic','budget_ms','spp',*fields])
+        for scene, stages in measurements.items():
+            for name, stage in stages.items():
+                for api, curve in stage.items():
+                    for stat in ['median','p95','p99']:
+                        for budget in [4,8,12,16]:
+                            spp = at_budget(curve, budget, stat)
+                            row = curve.get(spp, {})
+                            lookup['/'.join([scene,name,api,stat,str(budget)])] = spp
+                            w.writerow([scene,name,api,stat,budget,spp,*(row.get(k) for k in fields)])
+    return lookup
+
+
 def export_costs(root, measurements):
     with (root/'equal-quality.csv').open('w', newline='') as f:
         w = csv.writer(f)
@@ -65,6 +91,8 @@ def comparison(root):
         raise ValueError('no complete measurements')
     export_costs(root, measurements)
     template = Path(__file__).with_name('performance.html').read_text(encoding='utf8')
+    budgets = json.dumps(export_budgets(root, measurements)).replace('<', r'\u003c')
+    template = template.replace('/*BUDGETS*/', budgets)
     references = {}
     for scene in measurements:
         path = root.parent / ('lt9-' + scene) / 'scene.json'

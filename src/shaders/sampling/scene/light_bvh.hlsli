@@ -9,7 +9,8 @@ float ti_node_score(uint node,float3 pos,float3 n){
         float3 extent=0.5f*upper.xyz-0.5f*lower.xyz;
         float d=length(delta), radius=length(extent);
         float cosine=d>radius?saturate((dot(n,delta)+radius)/max(d-radius,1e-12f)):1.0f;
-        float factor=cosine;
+        // A zero axis is an isotropic or two-sided scattering event.
+        float factor=any(n!=0)?cosine:1.0f;
         if(node>=settings.layout_info.w){
             uint key=uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
             uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
@@ -22,7 +23,7 @@ float ti_node_score(uint node,float3 pos,float3 n){
         score+=lower.w*factor/(12.56637061f*max(max(d*d,radius*radius),1e-10f));
     }else if(node>=settings.layout_info.w && score>0.0f){
         uint key=uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
-        if(TI_LOAD(emitters,ti_emitter_at(key,0)).w==0.0f)score*=saturate(dot(n,-TI_LOAD(emitters,ti_emitter_at(key,1)).xyz));
+        if(any(n!=0) && TI_LOAD(emitters,ti_emitter_at(key,0)).w==0.0f)score*=saturate(dot(n,-TI_LOAD(emitters,ti_emitter_at(key,1)).xyz));
     }
     return score;
 }

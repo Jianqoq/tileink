@@ -128,7 +128,12 @@ impl Scene<'_> {
             Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
             _ => return Err("invalid TRACE_SCHEDULE".into()),
         };
-        pt.photon_radius = if fx == "photons" { 0.025 } else { 0. };
+        pt.vertex_merging = fx == "vcm";
+        pt.photon_radius = match fx.as_str() {
+            "photons" => 0.025,
+            "vcm" => 0.008,
+            _ => 0.,
+        };
         pt.caustic_splitting = matches!(fx.as_str(), "caustics" | "caustics4");
         pt.caustic_branches = if fx == "caustics4" { 4 } else { 2 };
         let cache = match fx.as_str() {
@@ -222,6 +227,17 @@ impl Scene<'_> {
             if env::var_os("TRACE_TIMINGS_ONLY").is_some() {
                 continue;
             }
+            // Explicit camera cut separates measurement and capture.
+            // Resetting only the filter leaves receiver and reservoir history.
+            self.hits
+                .run(
+                    self.view,
+                    PrimaryCamera {
+                        generation: u64::MAX,
+                        ..Default::default()
+                    },
+                )?
+                .wait()?;
             if let Some(f) = filter.as_mut() {
                 f.reset();
             }

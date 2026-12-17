@@ -228,12 +228,21 @@ fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Re
     malformed[12 * 8] = [99., 0., 0., 0.];
     malformed[12 * 24] = [0., 0., 0.25, 1.];
     let atlas = d.upload([12, 32], &malformed)?;
+    tracer.sampling = PathSampling::Adaptive;
     tracer
         .render_raster(view, &hits, &lights, &atlas, settings)?
         .wait()?;
     let result = d.read_f32(tracer.output().ok_or("missing film")?)?;
     assert_eq!(result[0][3], 0.);
     assert_eq!(result[1][3], 1.);
+    // External samples have no matching native receiver history. On return
+    // the next native frame must start fresh, then accumulate normally.
+    for age in [1., 2.] {
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        tracer.render(view, &hits, &lights, settings)?.wait()?;
+        let stats = d.read_f32(tracer.allocation_history().unwrap())?;
+        assert_eq!(stats[4 * 12 + 6][2], age, "native age after external hits");
+    }
     Ok(())
 }
 
@@ -341,7 +350,29 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
                 .is_err()
         );
     }
-    for (depth, samples, split) in [(0, 1, false), (6, 7, true), (4, 2, false), (2, 3, false)] {
+    t.photon_radius = 0.02;
+    t.vertex_merging = true;
+    t.schedule = PathSchedule::Wavefront;
+    assert!(
+        t.render(view, &hits, &lamps, TransportSettings::default())
+            .is_err()
+    );
+    t.schedule = PathSchedule::Megakernel;
+    // No area lights. No finite paths may be subtracted from the sky.
+    let cfg = TransportSettings::default();
+    t.render(view, &hits, &lamps, cfg)?.wait()?;
+    let finite = d.read_f32(t.output().unwrap())?;
+    t.vertex_merging = false;
+    t.photon_radius = 0.;
+    t.render(view, &hits, &lamps, cfg)?.wait()?;
+    assert_eq!(finite, d.read_f32(t.output().unwrap())?);
+    for (depth, samples, split) in [
+        (0, 1, false),
+        (6, 7, true),
+        (12, 2, false),
+        (4, 2, false),
+        (2, 3, false),
+    ] {
         let cfg = TransportSettings {
             rays: ReferenceSettings {
                 samples,
@@ -369,9 +400,8 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             let chunks = t.drain_chunks().collect::<Vec<_>>();
             assert_eq!(
                 chunks.len(),
-                // Only the adaptive cases exceed the per-submission
-                // dispatch limit. Blue noise uses exactly three paths.
-                usize::from(matches!(depth, 4 | 6) && schedule != PathSchedule::Megakernel),
+                // The fused continuation fits these paths in one submission.
+                usize::from(depth == 4 && schedule == PathSchedule::Wavefront),
                 "schedule {schedule:?} depth {depth}"
             );
             for chunk in chunks {
@@ -450,6 +480,9 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
         "guide {:?}",
         planes[4 * 9 + 4]
     );
+    // The final motion coordinate must still identify the same primary
+    // and secondary instance, even after the curved-interface fallback.
+    let old = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
     // A pan behind thin glass follows the background, not the pane.
     hits.run(
         view,
@@ -465,6 +498,15 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
     let motion = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
     assert!((motion[4][2] + 0.3).abs() < 0.002, "{:?}", motion[4]);
     assert!(motion[4][3].abs() < 0.002);
+    for (i, flow) in motion.iter().take(9).enumerate() {
+        if flow[2].abs() < 1e5 {
+            let x = (i as f32 % 3. + 0.5 + flow[2]).floor();
+            let y = ((i / 3) as f32 + 0.5 + flow[3]).floor();
+            assert!((0.0..3.).contains(&x) && (0.0..3.).contains(&y));
+            let target = old[9 + x as usize + 3 * y as usize];
+            assert_eq!((target[0], target[2]), (motion[i + 9][0], motion[i + 9][2]));
+        }
+    }
     hits.run(
         view,
         PrimaryCamera {
@@ -478,6 +520,41 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
         .wait()?;
     let motion = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
     assert!(motion[4][2] > 1e5);
+    // The same cut must also invalidate the proposal and variance buffers.
+    transport.path_guiding = true;
+    transport.sampling = PathSampling::Adaptive;
+    let cfg = TransportSettings {
+        rays: ReferenceSettings {
+            samples: 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for (cut, age) in [(3, 1.), (3, 2.), (3, 3.), (3, 4.), (4, 1.)] {
+        hits.run(
+            view,
+            PrimaryCamera {
+                generation: cut,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+        transport.render(view, &hits, &lights, cfg)?.wait()?;
+        let stats = d.read_f32(transport.allocation_history().unwrap())?;
+        assert!(stats.iter().all(|p| p[3] >= 1.));
+        assert!(stats.iter().all(|p| p.iter().all(|x| x.is_finite())));
+        let paths = stats.iter().map(|p| p[3]).sum::<f32>();
+        if age < 4. {
+            assert_eq!(stats[5][3], 4.);
+            assert_eq!(paths, 36.);
+        } else {
+            assert!(paths < 36., "converged dark pixels should release work");
+        }
+        assert_eq!(stats[4][2], age, "variance history for generation {cut}");
+    }
+    transport.sampling = PathSampling::Stratified;
+    transport.render(view, &hits, &lights, cfg)?.wait()?;
+    assert!(transport.allocation_history().is_none());
     Ok(())
 }
 
@@ -522,6 +599,7 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
         (TransportReuse::Indirect, PathSampling::Stratified, 5),
         (TransportReuse::Path, PathSampling::Adaptive, 3),
         (TransportReuse::Enhanced, PathSampling::Stratified, 1),
+        (TransportReuse::Off, PathSampling::Adaptive, 16),
         (TransportReuse::Off, PathSampling::Adaptive, 67),
     ]
     .into_iter()

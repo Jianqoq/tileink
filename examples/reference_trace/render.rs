@@ -21,6 +21,19 @@ struct Surface {
     spec: f32,
     glass: bool,
     ior: Option<f32>,
+    texture: Option<usize>,
+    #[serde(default)]
+    coat: f32,
+    #[serde(default)]
+    coat_roughness: f32,
+    #[serde(default)]
+    sheen: [f32; 3],
+    #[serde(default)]
+    sheen_roughness: f32,
+    #[serde(default)]
+    anisotropy: f32,
+    attenuation: Option<[f32; 3]>,
+    distance: Option<f32>,
     #[serde(default)]
     emission: [f32; 3],
 }
@@ -40,13 +53,22 @@ struct Export {
     seed: u32,
     bounces: u32,
     meshes: Vec<Surface>,
+    #[serde(default)]
+    textures: Vec<[u32; 2]>,
     cameras: Vec<Camera>,
     sky: [f32; 3],
 }
 impl Surface {
     fn material(&self) -> pbr::Material {
         let strength = Vec3::from(self.emission).max_element().max(1.);
-        pbr::Material {
+        let mut mat = pbr::Material {
+            clearcoat: self.coat,
+            coat_roughness: self.coat_roughness,
+            sheen: self.sheen,
+            sheen_roughness: self.sheen_roughness,
+            anisotropy: self.anisotropy,
+            attenuation_color: self.attenuation.unwrap_or([1.; 3]),
+            attenuation_distance: self.distance.unwrap_or(f32::INFINITY),
             color: Vec3::from(self.color).extend(1.).to_array(),
             roughness: self.rough,
             metallic: self.metal,
@@ -57,7 +79,20 @@ impl Surface {
             emissive: self.emission.map(|x| x / strength),
             emissive_strength: strength,
             ..Default::default()
+        };
+        if let Some(image) = self.texture {
+            mat.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+                image,
+                uv: 0,
+                address: [tileink::scene3d::AddressMode::Repeat; 2],
+                nearest: false,
+                minification: pbr::Minification::Linear,
+                offset: [0.; 2],
+                scale: [1.; 2],
+                rotation: 0.,
+            });
         }
+        mat
     }
 }
 pub fn run() -> Result<()> {
@@ -79,7 +114,24 @@ pub fn run() -> Result<()> {
     }
     let initial = ctx.memory_usage().map(|m| m.used_bytes);
     let device = SamplingDevice::new(&ctx);
-    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    // Materials share image indices across mesh groups and closed shells.
+    let extents = &export.textures;
+    if export
+        .meshes
+        .iter()
+        .filter_map(|m| m.texture)
+        .any(|id| id >= extents.len())
+    {
+        return Err("material references a missing base-colour image".into());
+    }
+    let texels = (0..extents.len())
+        .map(|id| fs::read(dir.join(format!("base-{id}.rgba"))))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let images = extents
+        .iter()
+        .copied()
+        .zip(texels.iter().map(Vec::as_slice));
+    let (atlas, job) = pbr::Atlas::upload(&ctx, images)?;
     job.wait()?;
     let mut meshes = Vec::new();
     let mut sources = Vec::new();

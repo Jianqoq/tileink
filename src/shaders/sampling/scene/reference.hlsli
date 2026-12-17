@@ -77,7 +77,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         radiance=bank_weight*ti_resolve_connection(p,mode.y,hit,view,frame,cone,media,signals.diffuse);
         signals.diffuse*=bank_weight;
     }
+#if TI_VCM
+    float reserved=0;
+    bool prior_connectable=false;
+#endif
     [loop]for(uint bounce=start;bounce<=settings.features.y+1u;bounce++){
+        signals.segments=float(bounce+1u);
 #if TI_SURFACE_ONLY
         TiVolume v=(TiVolume)0;
 #else
@@ -88,10 +93,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,bounce==1u?index&0x3fffffffu:index).x))/v.rate;
         bool volume=free_path<distance;
         if(bounce==1u)signals.distance=min(65504.0f,min(free_path,distance));
-        if(bounce>0)radiance+=beta*ti_panels(receiver,receiver_n,-view,min(distance,free_path),prev_pdf,atom,v);
+        float emission_weight=1;
+#if TI_VCM
+        emission_weight=ti_camera_share(reserved,bounce>0?bounce-1u:0u);
+#endif
+        if(bounce>0)radiance+=emission_weight*beta*ti_panels(receiver,receiver_n,-view,min(distance,free_path),prev_pdf,atom,v);
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
-            if(config.x!=0u)radiance+=beta*ti_environment(-view)*(atom?1:ti_power(prev_pdf,ti_source_mass(settings.region.z-1u,receiver,receiver_n)*ti_sky_density(-view)));
+            if(config.x!=0u)radiance+=beta*ti_environment(-view)*(atom?1:ti_power(prev_pdf,ti_source_mass(settings.region.z-1u,receiver,receiver_n)*ti_sky_mixture(-view,receiver_n,ti_sky_density(-view))));
             break;
         }
         uint2 face=uint2(hit.obj,hit.prim);
@@ -101,6 +110,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float eta=1;
         float2 pair_u=ti_path_sample(p,domains.y,bounce,index);
         if(volume){
+#if TI_VCM
+            // Surface connections never replace a phase-function vertex.
+            reserved=0;prior_connectable=false;
+#endif
             reused=false;
             if(bounce>settings.features.y)break;
             beta*=v.albedo;
@@ -116,7 +129,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }else{
             bool registered;
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
-            radiance+=beta*le;
+            radiance+=emission_weight*beta*le;
             float4 m[16],uv;
             if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv)){valid=false;break;}
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
@@ -165,7 +178,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
             }
 #if TI_GUIDING || TI_PHOTONS
-            float4 proposal=0;
+            float4 proposal=0,alternate=0;
             // A reservoir owns the original primary prefix. Fit proposals
             // only to independent paths, never change a replay density.
             // World-space photons also guide receivers behind transparent
@@ -175,15 +188,28 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 proposal=ti_photon_guide(hit,l);
 #endif
 #if TI_GUIDING
-                if(bounce==0u && proposal.w==0)proposal=ti_guide(p,hit,l);
+                // Screen history was already consumed by the training pass.
+                // Avoid refitting the same nine taps on every camera sample.
+                if(proposal.w==0 && bounce<2u && ti_wants_guide(TI_RAW(17).y!=0u,l.diffuse,l.glass,l.back,max(beta.x,max(beta.y,beta.z))))
+                    proposal=ti_world_guide(hit,l,ti_fine_probe(index,p,bounce),alternate);
 #endif
+            }
+#endif
+#if TI_VCM
+            bool eligible=ti_connectable(l,media);
+            if(prior_connectable)reserved+=ti_vm_share+(eligible?ti_vc_share:0);
+            prior_connectable=eligible;
+            if(eligible && bounce<settings.features.y){
+                float3 via_matte;
+                radiance+=beta*ti_vertex_estimate(hit,l,m,view,p,bounce,index,via_matte);
+                if(bounce==0u)signals.diffuse+=beta*via_matte;
             }
 #endif
             TiConnection c=(TiConnection)0;
             float local_weight=reused&&bounce>=mode.z&&bounce<=mode.w?1-bank_weight:1;
             if(local_weight>0 && settings.region.z!=0u){
 #if TI_SORTED
-                if(bounce>0){
+                if(start==1u && bounce==1u){
                     uint addr=(id+1u)*TI_RAW(3).w-32u;
                     float4 ray=asfloat(path_state.Load4(addr)),em=TI_LOAD(direct_light,p);
                     uint4 w=path_state.Load4(addr+16);
@@ -203,7 +229,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 }
                 float density=ti_bsdf_pdf(l,view,d,hit.normal);
 #if TI_GUIDING || TI_PHOTONS
-                density=ti_guided_pdf(proposal,d,density);
+                density=ti_guided_pdf(proposal,alternate,d,density);
+#endif
+#if TI_VCM
+                if(c.ray.density>0 && c.ray.distance_to_light<3e38f)
+                    local_weight*=ti_camera_share(reserved,bounce);
 #endif
                 float3 li=local_weight*ti_incident(c,density,outgoing);
                 radiance+=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
@@ -215,7 +245,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             if(signals.split && bounce==1u && TI_RAW(5).w==3u)
                 choices.y=frac(ti_path_sample(p,domains.x,bounce,index&0x3fffffffu).y+0.25f*float(index>>30u));
 #if TI_GUIDING || TI_PHOTONS
-            x=ti_guided_sample(proposal,l,hit.normal,view,pair_u,choices);
+            x=ti_guided_sample(proposal,alternate,l,hit.normal,view,pair_u,choices);
             if(bounce==0u)signals.proposal=x.dir;
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
@@ -275,16 +305,20 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             if(volume)frame=(TiFootprint)0;
             else frame=ti_scattered_frame(frame,view,l,dn,x,target);
         }
-        receiver=hit.position;receiver_n=hit.normal;
+        receiver=hit.position;receiver_n=ti_proposal_axis(hit,volume);
         hit=target;
         view=-x.dir;
         prev_pdf=x.pdf;
         atom=x.delta!=0u;
 #if TI_WAVEFRONT
+        // Sort only populated first extensions. Misses (including paths
+        // inside a medium) finish locally. The sparse tail stays in registers.
+        if(!TI_SORTED || (bounce==0 && found && settings.features.y>0)){
         ti_suspend(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
             cone,frame,signals,primary,fraction,reused);
         pending=true;
         return 0;
+        }
 #endif
     }
     signals.diffuse+=fraction*(radiance-primary);

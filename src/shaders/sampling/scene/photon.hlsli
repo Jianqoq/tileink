@@ -18,6 +18,9 @@ float4 ti_emit_photon(uint2 p){
     if(count==0u)return 0;
     uint id=p.x+settings.region.x*p.y;
     uint seed=ti_pcg(ti_pcg(id^0x459d78a1u)^ti_pcg(settings.region.w)^settings.options.x);
+#if TI_VCM
+    seed=ti_pcg(seed^ti_pcg(settings.options.w));
+#endif
     uint key=min(count-1u,uint(ti_photon_pair(seed).x*count));
     float4 le=TI_LOAD(emitters,ti_emitter_at(key,0));
     if(le.w<3||le.w>5)return 0;
@@ -42,13 +45,23 @@ float4 ti_emit_photon(uint2 p){
         }
     }
     float3 flux=le.xyz*area;
+#if TI_VCM
+    // Uniform emitter, area and cosine emission. The projected
+    // emission and directional cosine density cancel to pi.
+    if(le.w!=3)flux*=ti_coverage(face.x,face.y,uv,false);
+    uint depths=settings.features.y+1;
+    uint stop=min(depths-1u,uint(ti_photon_pair(seed).x*depths));
+    flux*=3.14159265f*float(count)*float(depths);
+#else
+    uint stop=min(settings.features.y,6u);
+#endif
     float3 axis=ti_axis(normal);
     float s,c;
     uv=ti_photon_pair(seed);
     sincos(6.28318530718f*uv.y,s,c);
     float3 d=sqrt(1-uv.x)*normal+sqrt(uv.x)*(axis*c+cross(normal,axis)*s);
     TiMedia media=ti_media(asfloat(TI_RAW(1).x));
-    [loop]for(uint step=0;step<=min(settings.features.y,6u);step++){
+    [loop]for(uint step=0;step<=stop;step++){
         TiHit hit;
         if(!ti_closest_from(origin,d,0,3.402823466e38f,255u,face,hit))break;
         float4 m[16],coord;
@@ -56,6 +69,15 @@ float4 ti_emit_photon(uint2 p){
         if(!ti_path_material(hit,-d,0,(TiFootprint)0,dn,m,coord))break;
         TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
         TiLobes l=ti_material_lobes(m,hit.normal,-d,boundary);
+#if TI_VCM
+        if((uint(m[1].w)&2u)!=0u)break;
+        flux*=ti_beer(ti_volume(media),hit.t,true);
+        if(step==stop){
+            if(!ti_connectable(l,media)||!all(isfinite(flux))||!any(flux>0))return 0;
+            ti_deposit(id,hit,-d,flux,step);
+            return float4(hit.position,1);
+        }
+#else
         flux*=ti_beer(ti_volume(media),hit.t,false);
         if(l.diffuse>0.5f){
             if(step==0u)break;
@@ -76,6 +98,7 @@ float4 ti_emit_photon(uint2 p){
             return float4(hit.position,energy);
         }
         if(max(m[1].x,m[8].z)<0.5f||m[1].y>0.65f)break;
+#endif
         float2 uv1=ti_photon_pair(seed);
         float2 uv2=ti_photon_pair(seed);
         TiScatter x=ti_sample_bsdf(l,hit.normal,-d,uv1,uv2);
@@ -92,7 +115,7 @@ float4 ti_emit_photon(uint2 p){
     }
     return 0;
 }
-#else
+#elif !TI_VCM
 float4 ti_photon_guide(TiHit hit,TiLobes l){
     if(l.diffuse<0.5f||l.glass>0||l.back>0)return 0;
     uint n=settings.region.x*settings.region.y;

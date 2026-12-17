@@ -1,4 +1,4 @@
-//! One indirect continuation dispatch per bounce. Counters and path
+//! Indirect continuation dispatches. Counters and path
 //! state are private to the submission, reused between sample passes.
 use super::{Result, invalid, paths::scratch};
 use crate::{NativeError, NativeShaderBatch, NativeShaderResource as Res, ShaderPipeline};
@@ -9,19 +9,14 @@ pub(super) struct Queue {
     state: Res,
 }
 impl Queue {
-    pub fn new(
-        b: &mut NativeShaderBatch,
-        [width, height]: [u32; 2],
-        stride: u32,
-        sorted: bool,
-    ) -> Result<Self> {
+    pub fn new(b: &mut NativeShaderBatch, [width, height]: [u32; 2], stride: u32) -> Result<Self> {
         let n = width
             .checked_mul(height)
             .ok_or_else(|| invalid("path count overflow"))?;
         let bytes = n
             .checked_mul(stride)
             .ok_or_else(|| invalid("path arena exceeds 32-bit GPU addressing"))?;
-        let len = 16 + n as usize * if sorted { 8 } else { 4 };
+        let len = 16 + n as usize * 4;
         Ok(Self {
             state: scratch(b, bytes as usize)?,
             lists: [scratch(b, len)?, scratch(b, len)?],
@@ -50,13 +45,13 @@ impl Queue {
         ]);
         Ok(())
     }
-    pub fn dispatch(&self, b: &mut NativeShaderBatch, depth: u32, shadow: bool) -> Result<()> {
+    pub const fn shadow_inputs(&self) -> [Res; 2] {
+        [self.lists[0], self.state]
+    }
+    pub fn dispatch(&self, b: &mut NativeShaderBatch, depth: u32) -> Result<()> {
         if depth > 0 {
             b.batch
-                .indirect(
-                    self.launch[1 - depth as usize % 2].0,
-                    if shadow { 12 } else { 0 },
-                )
+                .indirect(self.launch[1 - depth as usize % 2].0, 0)
                 .map_err(NativeError::Recording)?;
         }
         Ok(())

@@ -89,9 +89,11 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
         uint3 pos=(uint3(p,address.time_index)+uint3(shift,shift>>5u,shift>>10u))&31u;
         uint2 rank=uint2(TI_LOAD(ti_mask,uint2(pos.x,pos.y+32u*pos.z)).xy*255.0f+0.5f);
         uint k=ti_pcg(address.point_key^address.time_index);
-        uint n=(index*(k|1u)+ti_pcg(k))&((1u<<opt.y)-1u);
+        uint n=ti_domain_index(index,k,opt.y);
         uint b=reversebits(n);
-        uint2 delta=uint2(b,ti_pascal(b))^((rank<<24u)|(ti_scrambles(k).xy>>8u));
+        // Anchor the scrambled zero to the blue-noise shift.
+        uint2 net=ti_owen(uint3(b,ti_pascal(b),0),k).xy^ti_owen(uint3(0,0,0),k).xy;
+        uint2 delta=net^((rank<<24u)|(ti_scrambles(k).xy>>8u));
         return float2(delta>>8u)*(1.0f/16777216.0f);
     }
 #endif

@@ -46,6 +46,40 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
     }
     return sum;
 }
+// The same proposal axis must be reconstructible in the shadow queue
+// without resampling textures. A transmitting palette can illuminate both
+// sides. Never discard rear-facing light clusters for such receivers.
+float3 ti_proposal_axis(TiHit h,bool volume){
+    if(TI_RAW(17).x==0)return h.normal;
+    if(volume)return 0;
+    uint row=objects.Load(88+80*h.obj);
+    if(row<TI_ROWS(0).y && (read_image(0,int2(8,row)).z>0 || read_image(0,int2(10,row)).w>0))return 0;
+    return h.normal;
+}
+float ti_sky_mixture(float3 d,float3 axis,float pdf){
+    if(TI_RAW(17).x==0 || !any(axis!=0))return pdf;
+    return lerp(pdf,saturate(dot(d,axis))*0.31830988618f,0.25f);
+}
+TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
+    TiEmitterRay r;
+    if(u.x<0.25f){
+        float s,c;
+        sincos(6.28318530718f*u.y,s,c);
+        float3 t=ti_axis(axis);
+        r=(TiEmitterRay)0;
+        r.endpoint=uint2(~0u,~0u);
+        r.direction=sqrt(4*u.x)*(c*t+s*cross(axis,t))+sqrt(saturate(1-4*u.x))*axis;
+        r.emission=ti_environment(r.direction);
+        r.distance_to_light=3.402823466e38f;
+        r.cone=1;
+        r.density=ti_sky_density(r.direction);
+    }else{
+        u.x=(u.x-0.25f)/0.75f;
+        r=ti_light_ray(key,6u,float3(0,0,0),u-0.5f);
+    }
+    r.density=ti_sky_mixture(r.direction,axis,r.density);
+    return r;
+}
 struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
@@ -57,11 +91,14 @@ TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
     float2 uv=ti_path_sample(p,settings.layout_info.y,depth,index);
     float weight;
-    uint key=ti_light_bvh(h.position,h.normal,u,weight);
+    float3 axis=ti_proposal_axis(h,volume);
+    uint key=ti_light_bvh(h.position,axis,u,weight);
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
     c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
-    c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
+    if(kind==6u && TI_RAW(17).x!=0 && any(axis!=0))
+        c.ray=ti_environment_draw(key,uv,axis);
+    else c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
     // Only transmission can contribute from behind the geometric face.
     // Do not trace a shadow ray for an exactly zero integrand.
     if(c.ray.distance_to_light>0 && (volume||transmit||dot(h.normal,c.ray.direction)>0)){
