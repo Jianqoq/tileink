@@ -214,3 +214,54 @@ fn later_failure_does_not_remove_an_in_use_pipeline() -> Result<()> {
     assert!(cache.contains_key(first.preloads[0].key()));
     Ok(())
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn failed_partition_layout_does_not_poison_a_requested_standard_layout() -> Result<()> {
+    let shader = ShaderKernel::new(
+        ShaderSources {
+            metal: None,
+            hlsl: Some("// shared module".into()),
+        },
+        "trace",
+        [1; 3],
+        vec![
+            ShaderBinding {
+                name: "scene".into(),
+                slot: 0,
+                kind: Kind::Acceleration,
+            },
+            ShaderBinding {
+                name: "result".into(),
+                slot: 1,
+                kind: Kind::ReadWriteBuffer,
+            },
+        ],
+    )?;
+    let mut request = ComputeBatch::new();
+    super::super::program_shader::pipeline::preload(&mut request, &shader, false);
+    let mut both = ComputeBatch::new();
+    for p in [true, false] {
+        super::super::program_shader::pipeline::preload(&mut both, &shader, p);
+    }
+    let mut record = Capture::default();
+    record.observe(&both);
+    let plan = Manifest::read(&record.encode("test")?, "test")?;
+    assert_eq!(plan.kernels.len(), 2);
+    let mut job = Warmup::default();
+    let mut cache = Cache::new();
+    job.start(plan, &cache, |batch, out| {
+        for p in &batch.preloads {
+            if p.key().starts_with("ptlas/") {
+                return Err("partition pipeline failed".into());
+            }
+            out.insert(p.key().to_owned(), 1);
+        }
+        Ok(())
+    })?;
+    job.before(&request, &mut cache)?;
+    assert_eq!(cache.len(), 1);
+    assert!(job.finish(&mut cache).is_err());
+    assert_eq!(cache.len(), 1);
+    Ok(())
+}

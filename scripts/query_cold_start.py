@@ -45,12 +45,9 @@ def check_telemetry(path, start, end):
 
 def measure(exe, folder, idle):
     folder.mkdir(parents=True)
-    env = dict(os.environ, TILEINK_QUERY_TRACE="1", TILEINK_QUERY_CYCLES=str(CYCLES),
-               TILEINK_NATIVE_SHADER_CACHE_DIR=str(folder / "shaders"),
+    env = regression.measurement_environment(CYCLES)
+    env.update(TILEINK_NATIVE_SHADER_CACHE_DIR=str(folder / "shaders"),
                TILEINK_NATIVE_PIPELINE_CACHE_DIR=str(folder / "pipelines"))
-    for name in ("TILEINK_TEST_VALIDATION", "TILEINK_QUERY_CAPTURE",
-                 "TILEINK_QUERY_PIPELINE_RECORD", "TILEINK_QUERY_PIPELINE_MANIFEST"):
-        env.pop(name, None)
     with (folder / "device.csv").open("wb") as stats, (folder / "trace.log").open("wb") as log:
         monitor = subprocess.Popen(["nvidia-smi", "--query-gpu=" + FIELDS,
                                     "--format=csv,noheader,nounits", "-lms", "20"],

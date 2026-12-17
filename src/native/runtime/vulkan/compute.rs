@@ -109,9 +109,7 @@ impl Frame {
             #[cfg(feature = "dx12")]
             _ => return Err("DX12 synchronization requires a DX12 context".into()),
         };
-        // Finish all CPU compilation before acquiring transient resources or
-        // starting a command buffer. A failed shader leaves no recording to retire.
-        super::compute_pipeline::prepare(device, properties, pipelines, batch)?;
+
         let mut this = Self {
             pipelines: Vec::with_capacity(batch.passes().len()),
             timer: batch.timer.get().cloned(),
@@ -304,12 +302,15 @@ impl Frame {
             for (i, buffer) in batch.resources().iter().enumerate() {
                 if let Resource::Acceleration(map) = buffer {
                     if !map.built.get() {
-                        super::graphics::Geometry::stage(
+                        let bytes = super::graphics::Geometry::stage(
                             device,
                             command,
                             map.native.meshes.iter().map(AsRef::as_ref),
                             &mut this.mesh_copies,
                         );
+                        if let Some(p) = profile {
+                            p.setup.copied_mesh_bytes(bytes);
+                        }
                     }
                     continue;
                 }
@@ -418,7 +419,11 @@ impl Frame {
                         let Resource::Acceleration(map) = &batch.resources()[id.index()] else {
                             return Err("invalid build".into());
                         };
-                        map.native.record(device, command);
+                        map.native.record(
+                            device,
+                            command,
+                            sample.and_then(|s| s.build.as_deref()),
+                        )?;
                         if let Some(s) = sample {
                             s.end(command)?;
                         }
@@ -503,8 +508,11 @@ impl Frame {
                         s.after_barriers(command)?;
                     }
                 }
-                let pipeline = &pipelines[pass.key()];
-                this.pipelines.push(std::sync::Arc::clone(pipeline));
+                let pipeline = crate::native::runtime::compute::retain_pipeline(
+                    &mut this.pipelines,
+                    pipelines,
+                    pass.key(),
+                );
                 let set = device.allocate_descriptor_sets(
                     &vk::DescriptorSetAllocateInfo::default()
                         .descriptor_pool(this.commands.descriptors)

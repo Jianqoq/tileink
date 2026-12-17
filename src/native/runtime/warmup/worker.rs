@@ -1,5 +1,5 @@
-//! One job per distinct module. TLAS and PTLAS share a compile, but
-//! produce separate native layouts. Jobs do not borrow the render context.
+//! Each layout publishes independently. A driver failure for a partition
+//! layout must not invalidate the ordinary pipeline for the same shader.
 use super::{Cache, ComputeBatch, Kernel, Manifest, Result};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -11,9 +11,8 @@ use std::{
     thread::JoinHandle,
 };
 
-type Group = BTreeMap<String, Kernel>;
-type Queue = Arc<Mutex<VecDeque<Group>>>;
-type Outcome<P> = (Vec<String>, std::result::Result<Cache<P>, String>);
+type Queue = Arc<Mutex<VecDeque<(String, Kernel)>>>;
+type Outcome<P> = (String, std::result::Result<P, String>);
 #[derive(Default)]
 struct Done {
     success: AtomicUsize,
@@ -43,20 +42,13 @@ pub(super) struct Worker<P> {
     done: Arc<Done>,
 }
 
-fn queue(plan: Manifest) -> VecDeque<Group> {
-    let mut modules = BTreeMap::<String, Group>::new();
-    for (key, k) in plan.kernels {
-        modules
-            .entry(key.trim_start_matches("ptlas/").to_owned())
-            .or_default()
-            .insert(key, k);
-    }
-    let mut groups = modules.into_values().collect::<VecDeque<_>>();
+fn queue(plan: Manifest) -> VecDeque<(String, Kernel)> {
+    let mut groups = plan.kernels.into_iter().collect::<VecDeque<_>>();
     if !plan.first.is_empty() {
-        groups.make_contiguous().sort_by_key(|g| {
+        groups.make_contiguous().sort_by_key(|(key, k)| {
             plan.first
                 .iter()
-                .position(|s| g.contains_key(s) || g.values().any(|k| &k.entry == s))
+                .position(|s| key == s || &k.entry == s)
                 .unwrap_or(usize::MAX)
         });
     }
@@ -83,24 +75,19 @@ impl<P: Send + 'static> Worker<P> {
             .name("tileink-precompile".into())
             .spawn(move || {
                 super::super::program_shader::jobs::run(&slots, parallel, |()| {
-                    let Some(group) = work
+                    let Some((key, kernel)) = work
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .pop_front()
                     else {
                         return Ok(());
                     };
-                    let names = group.keys().cloned().collect::<Vec<_>>();
                     let mut out = Cache::new();
-                    let result = Manifest::batch(group)
+                    let result = Manifest::batch([(key.clone(), kernel)])
                         .and_then(|batch| {
                             compile(&batch, &mut out)?;
-                            if out.len() != names.len()
-                                || !names.iter().all(|key| out.contains_key(key))
-                            {
-                                return Err("incomplete pipeline compilation".into());
-                            }
-                            Ok(out)
+                            out.remove(&key)
+                                .ok_or_else(|| "incomplete pipeline compilation".into())
                         })
                         .map_err(|e| e.to_string());
                     let count = if result.is_ok() {
@@ -108,9 +95,9 @@ impl<P: Send + 'static> Worker<P> {
                     } else {
                         &record.failures
                     };
-                    count.fetch_add(names.len(), Ordering::Release);
+                    count.fetch_add(1, Ordering::Release);
                     sender
-                        .send((names, result))
+                        .send((key, result))
                         .map_err(|_| "pipeline receiver dropped".into())
                 })
                 .map(|_| ())
@@ -138,16 +125,16 @@ impl<P: Send + 'static> Worker<P> {
         }
     }
     fn receive(&mut self) -> Result<()> {
-        let (keys, result) = self
+        let (key, result) = self
             .receiver
             .recv()
             .map_err(|_| "pipeline worker stopped")?;
         match result {
-            Ok(compiled) => self.ready.extend(compiled),
+            Ok(state) => {
+                self.ready.insert(key, state);
+            }
             Err(error) => {
-                for key in keys {
-                    self.errors.insert(key, error.clone());
-                }
+                self.errors.insert(key, error);
             }
         }
         Ok(())
@@ -163,7 +150,7 @@ impl<P: Send + 'static> Worker<P> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .make_contiguous()
-            .sort_by_key(|g| !g.keys().any(|k| wanted.contains(k)));
+            .sort_by_key(|(key, _)| !wanted.contains(key));
         for key in &wanted {
             while !self.ready.contains_key(key) {
                 if let Some(e) = self.errors.get(key) {

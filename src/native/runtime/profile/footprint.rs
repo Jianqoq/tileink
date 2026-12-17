@@ -57,8 +57,34 @@ impl Footprint {
             Command::Dispatch(i) => {
                 let pass = &batch.passes()[*i];
                 let mut result = Self::new(pass.entry());
+                let mut geometry = std::collections::BTreeSet::new();
                 result.layout = Some(pass.key().to_owned());
                 for &(binding, id) in &pass.bindings {
+                    // The mesh descriptor table shares a batch ID with the AS,
+                    // but binds different native buffers.
+                    if let Resource::Acceleration(a) = &batch.resources()[id.index()] {
+                        let table = binding.kind == BindingKind::Read && binding.count > 1;
+                        let (kind, size) = if table {
+                            ("geometry", a.native.geometry_bytes(&mut geometry))
+                        } else {
+                            ("acceleration", a.native.bytes()[0])
+                        };
+                        if !result
+                            .resources
+                            .iter()
+                            .any(|r| r.index == id.index() && r.kind == kind)
+                        {
+                            result.resources.push(GpuResourceUse {
+                                index: id.index(),
+                                kind,
+                                bytes: size,
+                                read: true,
+                                write: false,
+                            });
+                            result.bytes += size;
+                        }
+                        continue;
+                    }
                     // Storage buffers may also perform read-modify-write.
                     result.bind(
                         batch,
@@ -111,6 +137,14 @@ impl Footprint {
     pub fn graphics(batch: &ComputeBatch, pass: &graphics::Pass) -> Self {
         let mut result = Self::new("graphics");
         result.bind(batch, pass.target, false, true);
+        let mut geometry = std::collections::BTreeSet::new();
+        for draw in &pass.draws {
+            result.bytes += draw.geometry.profile_bytes(&mut geometry);
+        }
+        if pass.needs_upload() {
+            result.bytes +=
+                pass.draws.len() as u64 * std::mem::size_of::<graphics::InstanceData>() as u64;
+        }
         for run in pass.runs() {
             for id in pass.textures(&run) {
                 result.bind(batch, id, true, false);
@@ -125,8 +159,16 @@ impl Footprint {
     pub fn transfers(batch: &ComputeBatch, setup: bool) -> Self {
         let mut result = Self::new(if setup { "setup" } else { "finish" });
         if setup {
+            let mut uniforms =
+                super::super::compute::uniforms::immutable_uniforms(batch).peekable();
             for (index, res) in batch.resources().iter().enumerate() {
-                let bytes = res.bytes().len() as u64;
+                if uniforms.next_if_eq(&index).is_some() {
+                    continue;
+                }
+                let bytes = match res {
+                    Resource::PersistentBuffer(upload) => upload.copies.iter().map(|c| c[2]).sum(),
+                    _ => res.bytes().len() as u64,
+                };
                 if bytes > 0 {
                     let kind = if matches!(res, Resource::Texture(_)) {
                         "texture"
@@ -150,4 +192,43 @@ impl Footprint {
         }
         result
     }
+}
+
+#[test]
+fn packed_constants_are_not_transfer_commands() -> super::Result<()> {
+    use crate::native::runtime::program::filter::{self, BasicFilter};
+    let mut batch = ComputeBatch::new();
+    let image = batch.texture_rgba8([2, 2], vec![0; 16])?;
+    filter::encode(
+        &mut batch,
+        BasicFilter::Clear,
+        crate::shared::filter_config::FilterConfig {
+            width: 2,
+            height: 2,
+            region_width: 2,
+            region_height: 2,
+            ..Default::default()
+        },
+        None,
+        None,
+        image,
+    )?;
+    let setup = Footprint::transfers(&batch, true);
+    // Clear stages the destination and a one-texel placeholder.
+    assert_eq!(setup.bytes, 16 + 4);
+    assert_eq!(setup.resources.len(), 2);
+    let (_, uniform) = batch.passes()[0]
+        .bindings
+        .iter()
+        .find(|(b, _)| b.kind == BindingKind::Uniform)
+        .unwrap();
+    let index = uniform.index();
+    assert!(setup.resources.iter().all(|r| r.index != index));
+    let bytes = batch.resources()[index].bytes().len() as u64;
+    batch.readback(*uniform)?;
+    assert_eq!(
+        Footprint::transfers(&batch, true).bytes,
+        setup.bytes + bytes
+    );
+    Ok(())
 }

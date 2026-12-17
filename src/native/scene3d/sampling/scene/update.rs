@@ -41,7 +41,7 @@ impl SceneStats {
                 .iter()
                 .filter(|x| {
                     if x.refresh {
-                        x.previous.is_none() || !build.refit
+                        x.previous.is_none() || !build.refit_meshes()
                     } else {
                         x.previous.is_none() && x.cached.is_none()
                     }
@@ -50,7 +50,7 @@ impl SceneStats {
             mesh_refits: build
                 .meshes
                 .iter()
-                .filter(|x| x.previous.is_some() && x.refresh && build.refit)
+                .filter(|x| x.previous.is_some() && x.refresh && build.refit_meshes())
                 .count(),
             instance_writes: build.instances.len(),
             partitions_touched_upper_bound: build
@@ -83,12 +83,27 @@ pub struct BuildPolicy {
     /// Minimum descriptor count, also useful for pre-sizing a known level.
     pub min_capacity: usize,
     pub max_refits: u32,
+    /// Optional top-level age for fixed placements and bounded deformation.
+    /// Does not change BLAS maintenance or ordinary transform updates.
+    /// Only opt in when animation stays within a predictable local envelope.
+    pub pose_top_refits: Option<u32>,
     /// Rebuild after this many complete populations worth of partial
     /// changes. Counts repeated moves too, since they can also expand bounds.
     pub turnover_limit: u32,
     pub max_changed_fraction: f32,
 }
 impl BuildPolicy {
+    /// Bound recurrent rebuilds separately for the two levels. An extended
+    /// top-level lifetime must never suppress periodic dynamic BLAS builds.
+    pub(super) fn refit_limits(self, age: u32, poses: bool) -> (bool, bool) {
+        let top = if poses {
+            self.pose_top_refits.unwrap_or(self.max_refits)
+        } else {
+            self.max_refits
+        };
+        let period = u64::from(self.max_refits) + 1;
+        (age < top, (u64::from(age) + 1).is_multiple_of(period))
+    }
     pub(super) fn permits(self, age: u32, writes: usize, changes: usize, active: usize) -> bool {
         age < self.max_refits
             && changes as f32 <= active as f32 * self.max_changed_fraction
@@ -112,6 +127,7 @@ impl Default for BuildPolicy {
             tlas: super::TlasPolicy::default(),
             min_capacity: 0,
             max_refits: 96,
+            pose_top_refits: None,
             turnover_limit: 4,
             max_changed_fraction: 0.75,
         }
@@ -208,6 +224,7 @@ impl QueryView {
         let meshes = self.next_inputs();
         let mut build = Build {
             resident: false,
+            rebuild_meshes: false,
             partition: None,
             reuse: Some(self.map.clone()),
             meshes,
@@ -280,4 +297,22 @@ fn cumulative_churn_prevents_unbounded_refits() {
     assert!(!p.permits(0, 0, 8, 10));
     assert!(!p.permits(10, 40, 1, 10));
     assert!(!p.permits(p.max_refits, 0, 0, 10));
+}
+
+#[test]
+fn bounded_motion_preserves_bottom_maintenance() {
+    let mut p = BuildPolicy {
+        max_refits: 2,
+        pose_top_refits: Some(8),
+        ..Default::default()
+    };
+    assert_eq!(p.refit_limits(2, false), (false, true));
+    assert_eq!(p.refit_limits(2, true), (true, true));
+    assert_eq!(p.refit_limits(3, true), (true, false));
+    assert_eq!(p.refit_limits(5, true), (true, true));
+    assert_eq!(p.refit_limits(8, true), (false, true));
+    p.max_refits = u32::MAX;
+    assert_eq!(p.refit_limits(u32::MAX, false), (false, true));
+    p.max_refits = 0;
+    assert_eq!(p.refit_limits(0, true), (true, true));
 }

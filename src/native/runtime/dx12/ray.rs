@@ -28,7 +28,7 @@ pub(crate) struct Storage {
     pub(super) work: workspace::Workspace,
     ops: Option<partition::Ops>,
     pub(in crate::native) metadata: Vec<[u32; 4]>,
-    refit: bool,
+    refit: super::super::ray::Refits,
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
     pub(in crate::native::runtime) standard: [u64; 2],
@@ -221,7 +221,7 @@ impl Dx12 {
             standard,
             ops,
             scratch_reused,
-            refit: data.refit,
+            refit: data.refits(),
             metadata,
             bottom,
             meshes: data
@@ -252,13 +252,32 @@ impl Storage {
     pub(in crate::native) fn descriptors(&self) -> super::super::buffer::Allocation {
         super::super::buffer::Allocation::Dx12(self.work.records.clone())
     }
+    pub(in crate::native::runtime) fn geometry_bytes(
+        &self,
+        seen: &mut std::collections::BTreeSet<usize>,
+    ) -> u64 {
+        self.meshes
+            .iter()
+            .map(|m| m.profile_bytes(seen))
+            .sum::<u64>()
+            + self
+                .poses
+                .iter()
+                .flatten()
+                .map(|p| u64::from(p.bytes))
+                .sum::<u64>()
+    }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         // SAFETY: storage owns all queried resources.
         let size = |r: &ID3D12Resource| unsafe { r.GetDesc().Width };
         let [records, scratch] = self.work.sizes();
         [size(&self.top), records, scratch]
     }
-    pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) -> Result<()> {
+    pub(super) fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        timers: Option<&super::super::profile::BuildTimers>,
+    ) -> Result<()> {
         let dxr: ID3D12GraphicsCommandList4 = list.cast()?;
         // Queue ordering protects the in-place TLAS and shared scratch even
         // with several recorded frames in flight. Writes are only recorded
@@ -294,6 +313,9 @@ impl Storage {
             }
             buffer::uav_barrier(list, out);
         };
+        if let Some(t) = timers {
+            t.bottom.mark_start(list)?;
+        }
         for (slot, g) in &self.geometry {
             let dst = &self.bottom[*slot].handle;
             let posed = self.poses[*slot].as_ref();
@@ -304,11 +326,19 @@ impl Storage {
             build(
                 blas(g, posed.is_some()),
                 dst,
-                posed.filter(|p| p.previous && self.refit).map(|_| dst),
+                posed
+                    .filter(|p| p.previous && self.refit.meshes)
+                    .map(|_| dst),
             );
             buffer::uav_barrier(list, &self.work.scratch);
         }
+        if let Some(t) = timers {
+            t.bottom.mark_end(list)?;
+        }
         self.compact_commands(list, &dxr);
+        if let Some(t) = timers {
+            t.top.mark_start(list)?;
+        }
         if let Some(ops) = &self.ops {
             ops.record(&dxr, self)?;
             buffer::uav_barrier(list, &self.top);
@@ -316,8 +346,11 @@ impl Storage {
             build(
                 tlas(partition::address(&self.work.records), self.count),
                 &self.top,
-                self.refit.then_some(&self.top),
+                self.refit.top.then_some(&self.top),
             );
+        }
+        if let Some(t) = timers {
+            t.top.mark_end(list)?;
         }
         Ok(())
     }

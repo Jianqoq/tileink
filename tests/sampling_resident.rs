@@ -319,6 +319,25 @@ fn gpu_profile_follows_the_submission_not_the_current_context_setting() -> Resul
             .any(|pass| pass.grid.is_some() && pass.resources.iter().any(|r| r.write))
     );
     for pass in p.passes {
+        if let Some(count) = pass.compute_invocations {
+            let size = pass
+                .workgroup
+                .unwrap()
+                .into_iter()
+                .map(u64::from)
+                .product::<u64>();
+            if let Some(grid) = pass.grid {
+                assert_eq!(
+                    count,
+                    size * grid.into_iter().map(u64::from).product::<u64>()
+                );
+            }
+        } else {
+            assert!(pass.grid.is_none() || cfg!(feature = "vulkan"));
+        }
+        if pass.layout.is_none() {
+            assert!(pass.compute_invocations.is_none());
+        }
         assert!(pass.elapsed <= p.elapsed);
         assert!(pass.logical_gb_per_second().is_none_or(f64::is_finite));
         if pass.barriers == 0 {

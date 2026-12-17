@@ -218,11 +218,12 @@ fn continuous_submissions_can_evict_without_releasing_recorded_layouts() {
     let mut installed: std::collections::BTreeMap<_, _> = (0..128)
         .map(|i| (format!("program:{i}"), Arc::new(i)))
         .collect();
-    let in_flight = std::sync::Arc::clone(&installed["program:1"]);
-    let handle = Arc::downgrade(&in_flight);
+    let mut frame = Vec::new();
+    let retained = super::super::compute::retain_pipeline(&mut frame, &installed, "program:1");
+    let handle = Arc::downgrade(retained);
     ComputeBatch::new().trim_pipelines(&mut installed, &std::collections::BTreeSet::new());
     assert!(installed.is_empty());
     assert!(handle.upgrade().is_some());
-    drop(in_flight);
+    drop(frame);
     assert!(handle.upgrade().is_none());
 }

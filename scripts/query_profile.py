@@ -29,6 +29,10 @@ def rows(captures):
             yield {
                 "frame": frame, "submission": stage, "index": index, "pass": step["name"],
                 "gpu_us": ns / 1000,
+                **{key + "_us": nanoseconds(step[key]) / 1000 if step.get(key) else None
+                   for key in ("blas", "tlas", "ptlas")},
+                "compute_invocations": step.get("compute_invocations"),
+                "workgroup": "x".join(map(str, step.get("workgroup") or [])),
                 "sync_us": nanoseconds(step["synchronization"]) / 1000,
                 "barriers": step["barriers"], "logical_bytes": size,
                 "logical_GB_s": round(size / ns, 3) if ns else None,

@@ -20,6 +20,22 @@ BACKENDS = ("dx12", "vulkan")
 WARMUP = 6
 
 
+def flight_tail(frames):
+    """Attribute the slowest 1% without excluding a rebuild or startup outlier."""
+    timed = [(float(p) + float(q), int(i), update) for i, p, q, update, _ in frames[WARMUP:]]
+    if not timed or any(not math.isfinite(t) or t <= 0 for t, _, _ in timed):
+        raise ValueError("flight: invalid timed frame")
+    worst = sorted(timed, reverse=True)[:math.ceil(len(timed) / 100)]
+    result = {"tail_frames": [i for _, i, _ in worst],
+              "tail_rebuilds": sum(u == "Rebuild" for _, _, u in worst)}
+    for k in ("Rebuild", "Refit"):
+        times = sorted(t for t, _, mode in timed if mode == k)
+        if times:
+            result[k.lower()] = dict(count=len(times), median=times[(len(times)-1)//2],
+                                     p99=times[math.ceil(.99*len(times))-1], maximum=times[-1])
+    return result
+
+
 def flight_startup(log, expected):
     frames = re.findall(r"frame=(\d+) pose=([\d.]+) query=([\d.]+) update=(\w+) layout=(\w+)", log)
     if len(frames) != expected + WARMUP or any(int(f[0]) != i for i, f in enumerate(frames)):
@@ -39,7 +55,7 @@ def flight_startup(log, expected):
     elapsed = [int(t) for t in re.findall(r"elapsed_us=(\d+)", log)]
     if elapsed and (len(elapsed) != len(frames) or any(b < a for a, b in zip(elapsed, elapsed[1:]))):
         raise ValueError("flight: inconsistent startup clock")
-    return dict(first_gap_ms=(elapsed[1] - elapsed[0]) / 1000 if elapsed else None,
+    return dict(**flight_tail(frames), first_gap_ms=(elapsed[1] - elapsed[0]) / 1000 if elapsed else None,
                 first_frame_ms=elapsed[0] / 1000 if elapsed else None, startup_ms=worst, startup_frame=frame, startup_update=update, startup_layout=layout,
                 startup_rebuilds=sum(u == "Rebuild" for _, _, u, _ in samples),
                 warmup_ms=warm, warmup_frame=index, warmup_update=method, warmup_layout=mode)
@@ -135,10 +151,16 @@ def check(rows, baseline, slowdown, growth, max_frame_ms=None, max_first_gap_ms=
     return failures
 
 
+def measurement_environment(cycles):
+    # Never inherit tracing destinations, injected startup jobs or validation.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("TILEINK_QUERY_") and key != "TILEINK_TEST_VALIDATION"}
+    env.update(TILEINK_QUERY_CYCLES=str(cycles), TILEINK_QUERY_TRACE="1")
+    return env
+
+
 def collect(folder, cycles):
-    env = dict(os.environ, TILEINK_QUERY_CYCLES=str(cycles), TILEINK_QUERY_TRACE="1")
-    for key in ("TILEINK_QUERY_CAPTURE", "TILEINK_TEST_VALIDATION"):
-        env.pop(key, None)
+    env = measurement_environment(cycles)
     rows, errors = {}, []
     for api in BACKENDS:
         flags = [] if api == "dx12" else ["--no-default-features", "--features", "vulkan"]

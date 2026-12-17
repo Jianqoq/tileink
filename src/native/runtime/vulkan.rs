@@ -7,6 +7,7 @@ pub(super) mod graphics;
 mod limits;
 pub(super) mod ray;
 mod staging;
+pub(super) mod statistics;
 pub(super) mod timing;
 mod upload;
 mod validation;
@@ -17,6 +18,7 @@ use ash::{Entry, vk};
 use std::collections::BTreeMap;
 
 pub struct Vulkan {
+    executable: Option<ash::khr::pipeline_executable_properties::Device>,
     pub(super) warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     graphics: GraphicsSupport,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
@@ -171,6 +173,14 @@ impl Vulkan {
         {
             return Err("native Vulkan nonuniform texture indexing is unavailable".into());
         }
+        // Compile before acquiring transient resources or opening a command buffer.
+        compute_pipeline::prepare(
+            &self.device,
+            &self.properties,
+            self.executable.as_ref(),
+            &mut self.compute_pipelines,
+            batch,
+        )?;
         let frame = compute::Frame::record(
             &self.device,
             &self.memory,

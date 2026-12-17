@@ -1,9 +1,11 @@
 void capture(uint2 p){
     uint w,h; dst.GetDimensions(w,h);
-    if(p.x>=w||p.y>=h)return;
-    uint i=p.x+p.y*w;
-    uint3 cfg=TI_RAW(0).xyz;
+    uint4 cfg=TI_RAW(0);
+    uint width=min(w,cfg.z-cfg.w);
+    if(p.x>=width)return;
+    uint i=cfg.w+p.x+p.y*width;
     if(i>=cfg.z)return;
+    p=uint2(i%w,i/w);
     if(i<cfg.x){
         dst[p]=asfloat(objects.Load4(32+80*(i/3)+16*(i%3)));
     }else if(i<cfg.x+cfg.y){

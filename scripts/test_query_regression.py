@@ -14,6 +14,17 @@ def log(count=4, frames=True):
 
 
 class Regression(unittest.TestCase):
+    def test_tail_records_update_kind_and_omits_only_warmup(self):
+        data = log(101).replace("frame=4 pose=0.1", "frame=4 pose=98.1")
+        data = data.replace("frame=6 pose=0.1", "frame=6 pose=6.1")
+        data = data.replace("frame=97 pose=0.1 query=0.9 update=Refit",
+                            "frame=97 pose=4.1 query=0.9 update=Rebuild")
+        row = flight_startup(data, 101)
+        self.assertEqual(row["tail_frames"], [6, 97])
+        self.assertEqual(row["tail_rebuilds"], 1)
+        self.assertEqual(row["refit"]["count"], 100)
+        self.assertEqual(row["rebuild"]["maximum"], 5)
+
     def test_flight_requires_the_requested_layout_from_the_first_frame(self):
         for mode in ("Partitioned", "Auto"):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "expected Standard"):
@@ -92,6 +103,22 @@ class Regression(unittest.TestCase):
         for word in ("p99", "numerical", "grew", "backend mismatch", "world mismatch",
                      "peak memory", "FPS"):
             self.assertTrue(any(word in error for error in errors), word)
+
+
+class MeasurementEnvironment(unittest.TestCase):
+    def test_no_profiles_or_inherited_manifests(self):
+        import os
+        from unittest.mock import patch
+        from query_regression import measurement_environment
+        with patch.dict(os.environ, {"TILEINK_QUERY_PROFILE": "a.json",
+                                     "TILEINK_QUERY_ALLOCATIONS": "b.json",
+                                     "TILEINK_QUERY_PIPELINE_MANIFEST": "c",
+                                     "TILEINK_QUERY_ON_DEMAND": "1",
+                                     "TILEINK_TEST_VALIDATION": "1",
+                                     "TILEINK_NATIVE_GPU": "selected"}, clear=True):
+            self.assertEqual(measurement_environment(18),
+                             dict(TILEINK_NATIVE_GPU="selected", TILEINK_QUERY_CYCLES="18",
+                                  TILEINK_QUERY_TRACE="1"))
 
 
 if __name__ == "__main__":

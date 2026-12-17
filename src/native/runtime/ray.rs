@@ -66,8 +66,26 @@ pub(in crate::native) struct Build {
     /// Sorted writes into the resident TLAS descriptor array.
     pub instances: Vec<Placement>,
     pub resident: bool,
+    pub rebuild_meshes: bool,
     pub count: usize,
     pub refit: bool,
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) struct Refits {
+    pub top: bool,
+    pub meshes: bool,
+}
+impl Build {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) const fn refits(&self) -> Refits {
+        Refits {
+            top: self.refit,
+            meshes: self.refit_meshes(),
+        }
+    }
+    pub(in crate::native) const fn refit_meshes(&self) -> bool {
+        self.refit && !self.rebuild_meshes
+    }
 }
 #[cfg(feature = "dx12")]
 pub(in crate::native) type Native = super::dx12::ray::Storage;
@@ -184,6 +202,7 @@ fn fixed_layout_only_reserves_its_own_records_and_shared_blas_scratch() {
     let build = Build {
         count: 100,
         resident: true,
+        rebuild_meshes: false,
         refit: false,
         instances: vec![],
         meshes: vec![],

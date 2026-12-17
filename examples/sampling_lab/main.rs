@@ -47,7 +47,7 @@ fn main() -> Result<()> {
     )?;
     writeln!(
         perf,
-        "sequence,mode,spp,fps,gpu_ms_p50,gpu_ms_p95,heap_base_bytes,heap_observed_bytes,texture_bytes,table_bytes"
+        "sequence,mode,spp,fps,gpu_ms_p50,gpu_ms_p95,gpu_ms_p99,heap_base_bytes,heap_observed_bytes,texture_bytes,table_bytes"
     )?;
     for seq in Sequence::ALL {
         let device = SamplingDevice::new(&ctx);

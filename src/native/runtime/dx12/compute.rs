@@ -113,7 +113,10 @@ impl Frame {
                         let mut copies =
                             super::super::graphics::resident::Copies::new(batch.acceptance());
                         for mesh in &map.native.meshes {
-                            mesh.stage(&frame.list, &mut copies);
+                            let bytes = mesh.stage(&frame.list, &mut copies);
+                            if let Some(p) = profile {
+                                p.setup.copied_mesh_bytes(bytes);
+                            }
                         }
                         frame.mesh_copies.push(std::rc::Rc::new(copies));
                     }
@@ -197,7 +200,8 @@ impl Frame {
                                 states[i] = next;
                             }
                         }
-                        map.native.record(&frame.list)?;
+                        map.native
+                            .record(&frame.list, sample.and_then(|s| s.build.as_deref()))?;
                         if let Some(s) = sample {
                             s.end(&frame.list)?;
                         }
@@ -254,11 +258,14 @@ impl Frame {
                         continue;
                     }
                 };
-                let pipeline = &pipelines[pass.key()];
                 if batch.skip_initialization(pass) {
                     continue;
                 }
-                frame.pipelines.push(pipeline.clone());
+                let pipeline = crate::native::runtime::compute::retain_pipeline(
+                    &mut frame.pipelines,
+                    pipelines,
+                    pass.key(),
+                );
                 frame.list.SetComputeRootSignature(&pipeline.signature);
                 frame.list.SetPipelineState(&pipeline.state);
                 required_states.collect(pass, batch.resources());

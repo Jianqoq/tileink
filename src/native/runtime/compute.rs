@@ -20,7 +20,7 @@ impl ResourceId {
 #[path = "compute/pipelines.rs"]
 mod pipelines;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-pub(super) use pipelines::Prepared;
+pub(super) use pipelines::{Prepared, retain_pipeline};
 #[path = "compute/filter_tiles.rs"]
 mod filter_tiles;
 #[path = "compute/persistent.rs"]

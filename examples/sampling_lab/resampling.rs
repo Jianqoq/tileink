@@ -215,15 +215,16 @@ fn record(
     ms.sort_unstable_by(f64::total_cmp);
     let p50 = f64::midpoint(ms[(ms.len() - 1) / 2], ms[ms.len() / 2]);
     let p95 = ms[(ms.len() * 95).div_ceil(100) - 1];
+    let p99 = ms[(ms.len() * 99).div_ceil(100) - 1];
     let fps = f64::from(frames) / elapsed;
     let (bias, rmse, still) = errors(&mut v, false)?;
     let (_, moving, delta) = errors(&mut v, true)?;
     println!(
-        "ReSTIR {label} {fps:.1} /s {p50:.4} / {p95:.4} ms, RMSE {rmse:.5} motion delta {delta:.5}"
+        "ReSTIR {label} {fps:.1} /s {p50:.4} / {p95:.4} / {p99:.4} ms, RMSE {rmse:.5} motion delta {delta:.5}"
     );
     writeln!(
         file,
-        "{label},{fps},{p50},{p95},{},{},{},{bias},{rmse},{still},{moving},{delta}",
+        "{label},{fps},{p50},{p95},{p99},{},{},{},{bias},{rmse},{still},{moving},{delta}",
         bytes(base),
         bytes(observed),
         v.bytes()
@@ -234,7 +235,7 @@ fn report(out: &Directory, name: &str) -> Result<File> {
     let mut file = File::create(out.join(name))?;
     writeln!(
         file,
-        "case,fps,gpu_ms_p50,gpu_ms_p95,heap_base_bytes,heap_observed_bytes,texture_bytes,bias,rmse,static_rms,motion_rmse,motion_rms"
+        "case,fps,gpu_ms_p50,gpu_ms_p95,gpu_ms_p99,heap_base_bytes,heap_observed_bytes,texture_bytes,bias,rmse,static_rms,motion_rmse,motion_rms"
     )?;
     Ok(file)
 }

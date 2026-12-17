@@ -6,6 +6,7 @@ pub(super) mod graphics;
 pub(super) mod ray;
 mod retirement;
 mod staging;
+pub(super) mod statistics;
 mod storage;
 mod texture_cache;
 pub(super) mod timing;

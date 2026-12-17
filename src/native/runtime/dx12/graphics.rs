@@ -14,6 +14,16 @@ pub(crate) struct Geometry {
     index: Stream,
 }
 impl Geometry {
+    pub(in crate::native::runtime) fn profile_bytes(
+        &self,
+        seen: &mut std::collections::BTreeSet<usize>,
+    ) -> u64 {
+        [self.vertex.as_ref(), &self.index]
+            .into_iter()
+            .filter(|s| seen.insert(std::ptr::from_ref(*s) as usize))
+            .map(|s| u64::from(s.bytes))
+            .sum()
+    }
     pub(super) fn buffers(&self) -> [(&ID3D12Resource, u32); 2] {
         [
             (&self.vertex.buffer, self.vertex.bytes),
@@ -25,7 +35,8 @@ impl Geometry {
         &self,
         list: &ID3D12GraphicsCommandList,
         uploads: &mut Copies<ID3D12Resource>,
-    ) {
+    ) -> u64 {
+        let mut bytes = 0;
         // Whichever pass first references a shared stream records its copy.
         // Copies rolls both streams back if command recording is abandoned.
         for (stream, state) in [
@@ -36,6 +47,7 @@ impl Geometry {
             (&self.index, D3D12_RESOURCE_STATE_INDEX_BUFFER),
         ] {
             if let Some(src) = uploads.stage(&stream.staging) {
+                bytes += u64::from(stream.bytes);
                 // SAFETY: Matching byte sizes. The pass and upload lease retain both buffers.
                 unsafe {
                     list.CopyResource(&stream.buffer, src);
@@ -48,6 +60,7 @@ impl Geometry {
                 );
             }
         }
+        bytes
     }
 }
 struct Stream {

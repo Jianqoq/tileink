@@ -277,6 +277,9 @@ impl Vulkan {
                         | vk::FormatFeatureFlags::TRANSFER_SRC,
                 );
             let mut this = Self {
+                executable: enabled.executable_stats.then(|| {
+                    ash::khr::pipeline_executable_properties::Device::new(&instance, &device)
+                }),
                 graphics: if graphics {
                     super::GraphicsSupport::Forward
                 } else {
@@ -357,9 +360,11 @@ impl Vulkan {
     ) -> Result<usize> {
         let device = self.device.clone();
         let properties = self.properties;
+        let executable = self.executable.clone();
+        let modules = compute_pipeline::Modules::default();
         self.warmup
             .start(plan, &self.compute_pipelines, move |batch, out| {
-                compute_pipeline::prepare(&device, &properties, out, batch)
+                modules.warm(&device, &properties, executable.as_ref(), out, batch)
             })
     }
     pub(in crate::native::runtime) fn finish_warmup(&mut self) -> Result<usize> {

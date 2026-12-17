@@ -737,3 +737,35 @@ fn quad_feedback_does_not_mistake_spatial_contrast_for_flicker() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn fresh_geometry_restores_rgb_on_rejection_and_cut() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, flag)?;
+    let mut settings = Settings::new(Strategy::Direct);
+    settings.spatial_passes = 0;
+    let mut sampler = GpuSceneSampler::new(&d, [13, 9], settings, 1)?;
+    for i in 0..4 {
+        let mut camera = frame(i);
+        camera.generation = u32::from(i >= 3);
+        if i == 1 {
+            camera.view_projection = Mat4::from_translation(Vec3::X * 8.);
+        }
+        sampler.run(view, camera)?.wait()?;
+        let expected = if i == 1 { 0. } else { 1. };
+        let records = sampler.read()?;
+        assert!(
+            records
+                .iter()
+                .all(|s| s.rgb.iter().all(|x| (x - expected).abs() < 1e-5))
+        );
+    }
+    Ok(())
+}

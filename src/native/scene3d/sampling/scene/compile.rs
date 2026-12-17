@@ -26,6 +26,7 @@ pub(super) fn compile<'a>(
         .collect::<HashMap<_, _>>();
     let mut build = Build {
         resident: false,
+        rebuild_meshes: false,
         partition: None,
         reuse: reuse.map(|v| v.map.clone()),
         meshes: vec![],

@@ -152,8 +152,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = LodChain::new(&plane);
     let tex = ctx.create_texture(1, 1)?;
     let mut scene = Scene3D::new(&ctx);
+    // Supply "transforms" to replay the same animation with full input.
+    let mut full = false;
+    let mut periodic = false;
+    let mut size = [1920_u32, 1080];
+    for option in std::env::args().skip(2) {
+        match option.as_str() {
+            "transforms" => full = true,
+            "periodic" => periodic = true,
+            "4k" => size = [3840, 2160],
+            _ => return Err("expected transforms, periodic or 4k".into()),
+        }
+    }
+    let [width, height] = size.map(|v| v as f32);
     let stride = (N + 2).div_ceil(1024) * 1024;
-    let mut rows = vec![[0.; 4]; 3 * stride];
+    let mut rows = full.then(|| vec![[0.; 4]; 3 * stride]);
     for i in 0..N + 2 {
         let (geometry, model) = match i {
             N => (&character, Mat4::from_translation(Vec3::Z * 0.25)),
@@ -177,21 +190,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tint: [1.; 4],
             },
         )?;
-        for j in 0..3 {
-            rows[i + j * stride] = model.row(j).to_array();
+        if let Some(rows) = &mut rows {
+            for j in 0..3 {
+                rows[i + j * stride] = model.row(j).to_array();
+            }
         }
     }
     point("assets");
-    let transforms = d.upload([1024, (stride / 1024 * 3) as u32], &rows)?;
+    let transforms = rows
+        .map(|rows| d.upload([1024, (stride / 1024 * 3) as u32], &rows))
+        .transpose()?;
     point("transforms");
     let mut cache = QueryCache::new(&d);
     cache.policy.tlas.mode = mode;
-    let size = [1920, 1080];
+    // Vegetation sway and joint motion repeat locally. The instance grid
+    // never migrates. Keep regular BLAS rebuilds, avoid re-sorting this grid.
+    if !periodic {
+        cache.policy.pose_top_refits = Some(u32::MAX);
+    }
+
     let mut vis = GpuVisibility::new(&d, size)?;
     vis.set_packed_surfaces(true)?;
     let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
     sampler.adaptive_budget(Some((1, 6.)))?;
-    sampler.prewarm_transforms(TransformStream::Local);
+    sampler.prewarm_transforms(if full {
+        TransformStream::Local
+    } else {
+        TransformStream::Poses
+    });
     let mut times = vec![];
     let trace = std::env::var_os("TILEINK_QUERY_TRACE").is_some();
     let mut costs = Vec::new();
@@ -256,8 +282,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 mask: 1,
                 endpoints: i == N as u64 + 1,
             })?
+        } else if let Some(t) = &transforms {
+            cache.gpu_transforms(t)?
         } else {
-            cache.gpu_transforms(&transforms)?
+            cache.gpu_poses()?
         };
         if frame == 0 {
             point("structure");
@@ -372,7 +400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             body += 1;
             (
                 0.25,
-                [0., 0., -0.01, 0.01, 0.01, -0.01][p as usize / 2] * 1920.,
+                [0., 0., -0.01, 0.01, 0.01, -0.01][p as usize / 2] * width,
                 0.,
             )
         } else if slot < N as f32 && p < 128 {
@@ -384,8 +412,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             (
                 0.5 + 0.002 * (p / 2) as f32 / 128.,
-                -tip * 0.04 * 0.002 * 1920.,
-                0.02 * 0.002 * 1080.,
+                -tip * 0.04 * 0.002 * width,
+                0.02 * 0.002 * height,
             )
         } else {
             return Err("invalid hit".into());
@@ -400,7 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         err = err.max((out[i][3] - depth).abs());
         velocity = velocity
-            .max((mv[0] - 240. - dx).abs())
+            .max((mv[0] - width / 8. - dx).abs())
             .max((mv[1] - dy).abs());
         hash = hash.wrapping_mul(16_777_619) ^ u64::from(slot.to_bits()) ^ i as u64;
     }

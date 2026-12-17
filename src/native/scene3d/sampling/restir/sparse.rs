@@ -306,6 +306,18 @@ impl GpuSparse {
         } else {
             2
         };
+        let old = self
+            .last
+            .as_ref()
+            .filter(|(stamp, _)| same_scene && current.follows(*stamp) && self.temporal.is_some());
+        // The built-in generator's scalar result and age zero can be
+        // recovered exactly. Only a guaranteed temporal consumer may
+        // bypass the public RGB plane. A reset must initialize all planes.
+        let bank_width = if self.geometry_segments != 0 && matches!(old, Some((_, Some(_)))) {
+            0
+        } else {
+            cols
+        };
         let params = |round| {
             uniform(
                 s,
@@ -314,7 +326,7 @@ impl GpuSparse {
                     ..current
                 },
                 round,
-                [1, cols, history, f.candidates],
+                [1, bank_width, history, f.candidates],
             )
         };
         let cfg = b.buffer(params(0))?;
@@ -350,10 +362,7 @@ impl GpuSparse {
         {
             b.prewarm(kernel, view.partition_count() != 0);
         }
-        let old = self
-            .last
-            .as_ref()
-            .filter(|(stamp, _)| same_scene && current.follows(*stamp) && self.temporal.is_some());
+
         let dup = self
             .duplicates
             .as_ref()

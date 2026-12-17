@@ -6,12 +6,12 @@ TiConfig c=settings;
     uint2 q=uint2(0,0);
     TiPool x=ti_zero(),y=ti_zero();
     if(inside){
-        x=ti_pool(src,p,size.y);
 #if TI_STAGE==2
+        x=ti_read_pool(src,p,size.y,c.layout_info.y==0u);
         float4 mv=TI_LOAD(receivers,p+uint2(0,2u*size.y));
         int2 prev=ti_previous(p,size,mv.xy);
         work=all(isfinite(mv.xy))&&ti_gate(c,receivers,previous,p,prev);
-        if(!work&&c.features.z!=0u&&all(isfinite(mv.zw))){
+        if(!work&&c.features.z!=0u&&any(mv.xy!=mv.zw)&&all(isfinite(mv.zw))){
             prev=ti_previous(p,size,mv.zw);
             work=ti_gate(c,receivers,previous,p,prev);
         }
@@ -60,6 +60,9 @@ TiConfig c=settings;
 #endif
             if(work)y=ti_pool(src,q,size.y);
         }
+        // A reciprocal pair has one owner. Other lanes still participate
+        // in compact replay barriers, but need no reservoir loads.
+        if(inside)x=ti_pool(src,p,size.y);
 #endif
     }
 #if defined(TI_GEOMETRY_EVAL) && TI_STAGE==2

@@ -179,6 +179,21 @@ impl Adapter {
             Device::Metal(_) => Ok(super::Timer::default()),
         }
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::runtime) fn counters(
+        &self,
+        count: u32,
+    ) -> Result<Option<super::profile::Counters>> {
+        if count == 0 {
+            return Ok(None);
+        }
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.counters(count).map(Some),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.counters(count),
+        }
+    }
     pub(crate) fn upload_geometry(
         &self,
         vertices: &[u8],

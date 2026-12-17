@@ -84,7 +84,7 @@ pub(crate) struct Storage {
     build_meshes: Vec<usize>,
     work: workspace::Workspace,
     pub(in crate::native) metadata: Vec<[u32; 4]>,
-    refit: bool,
+    refit: super::super::ray::Refits,
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
     pub(in crate::native::runtime) standard: [u64; 2],
@@ -361,7 +361,7 @@ impl Vulkan {
             top_reused,
             standard,
             scratch_reused,
-            refit: data.refit,
+            refit: data.refits(),
             metadata,
             bottom,
             meshes: data.meshes.iter().map(|m| Rc::clone(&m.geometry)).collect(),
@@ -400,6 +400,21 @@ impl Storage {
     pub(in crate::native) fn descriptors(&self) -> super::super::buffer::Allocation {
         super::super::buffer::Allocation::Vulkan(Rc::clone(&self.work.records))
     }
+    pub(in crate::native::runtime) fn geometry_bytes(
+        &self,
+        seen: &mut std::collections::BTreeSet<usize>,
+    ) -> u64 {
+        self.meshes
+            .iter()
+            .map(|m| m.profile_bytes(seen))
+            .sum::<u64>()
+            + self
+                .poses
+                .iter()
+                .flatten()
+                .map(|p| p.vertices.capacities[0])
+                .sum::<u64>()
+    }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         let [records, work] = self.work.sizes();
         [self.destination().capacities[0], records, work]
@@ -407,7 +422,12 @@ impl Storage {
     pub(super) fn top(&self) -> Option<vk::AccelerationStructureKHR> {
         self.ordinary().map(|l| l.handle)
     }
-    pub(super) fn record(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
+    pub(super) fn record(
+        &self,
+        device: &ash::Device,
+        cmd: vk::CommandBuffer,
+        timers: Option<&super::super::profile::BuildTimers>,
+    ) -> Result<()> {
         use vk::{AccessFlags as Access, PipelineStageFlags as Stage};
         // Readers of the previous TLAS, the last scratch write and any
         // staged descriptor changes must all precede the next build.
@@ -439,20 +459,29 @@ impl Storage {
             );
         }
         self.compact_commands(device, cmd);
+        if let Some(t) = timers {
+            t.bottom.mark_start(cmd)?;
+        }
         let bottom = self.build_meshes.iter().map(|&slot| {
             let l = &self.bottom[slot].handle;
             (
                 l,
                 self.poses[slot]
                     .as_ref()
-                    .filter(|p| p.previous && self.refit)
+                    .filter(|p| p.previous && self.refit.meshes)
                     .map(|_| l),
             )
         });
         for (l, previous) in bottom.chain(
             self.ordinary()
-                .map(|t| (t.as_ref(), self.refit.then_some(t.as_ref()))),
+                .map(|t| (t.as_ref(), self.refit.top.then_some(t.as_ref()))),
         ) {
+            if l.kind == Kind::TOP_LEVEL
+                && let Some(t) = timers
+            {
+                t.bottom.mark_end(cmd)?;
+                t.top.mark_start(cmd)?;
+            }
             let mut job = info(l.kind, l.dynamic, &l.geometry)
                 .dst_acceleration_structure(l.handle)
                 .scratch_data(vk::DeviceOrHostAddressKHR {
@@ -488,8 +517,16 @@ impl Storage {
             }
         }
         if let Some(ops) = self.ops() {
+            if let Some(t) = timers {
+                t.bottom.mark_end(cmd)?;
+                t.top.mark_start(cmd)?;
+            }
             ops.record(device, cmd, self.work.scratch);
         }
+        if let Some(t) = timers {
+            t.top.mark_end(cmd)?;
+        }
         self.report_sizes(device, cmd);
+        Ok(())
     }
 }

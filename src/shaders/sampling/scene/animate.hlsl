@@ -1,5 +1,7 @@
 ByteAddressBuffer config : register(t0);
+#ifndef POSES_ONLY
 Texture2D<float4> rows : register(t1);
+#endif
 #ifdef __spirv__
 // The object table consists of aligned 16-byte rows. Preserve vector
 // loads and stores in SPIR-V. D3D12 binds the buffer as a raw UAV.
@@ -82,6 +84,10 @@ void update_slot(uint3 group,uint thread) {
 #endif
     }
 #endif
+#ifdef POSES_ONLY
+    const uint pose_offset=16;
+    const bool moved=false;
+#else
     uint w,h;
     rows.GetDimensions(w,h);
 #ifdef WORLD_STREAM
@@ -126,14 +132,13 @@ void update_slot(uint3 group,uint thread) {
     // A translation built from a negative axis may contain signed zeros.
     // They do not change geometry or invalidate the endpoint distribution.
     bool moved=valid && !(all(asfloat(oldA)==a) && all(asfloat(oldB)==b) && all(asfloat(oldD)==d));
+#endif
     bool posed=false;
     uint4 descriptor=read_row(base-16);
     if(asfloat(descriptor.w)<0){
         uint slot=uint(asfloat(descriptor.x));
         posed=config.Load(pose_offset+4*slot)!=0;
     }
-    // Invalid matrices retain the last good rows, even after a layout switch.
-    uint4 r0=moved?asuint(a):oldA, r1=moved?asuint(b):oldB, r2=moved?asuint(d):oldD;
     if(moved || posed) {
         mark(base+48,c.w);
 #ifdef HISTORY_GATE
@@ -142,11 +147,14 @@ void update_slot(uint3 group,uint thread) {
         if(i!=0)prior=read_row(base-96).z;
         InterlockedOr(edits,descriptor.z==prior?1u:2u);
 #endif
+#ifndef POSES_ONLY
         if(moved) {
-            write_row(base,r0);
-            write_row(base+16,r1);
-            write_row(base+32,r2);
-        } else if(mode==0u) {
+            write_row(base,asuint(a));
+            write_row(base+16,asuint(b));
+            write_row(base+32,asuint(d));
+        } else
+#endif
+        if(mode==0u) {
             // A pose refresh refits its BLAS in place. The ordinary TLAS
             // reads the unchanged address from the retained descriptor.
             // PTLAS still needs an explicit write to update its bounds.
@@ -155,6 +163,13 @@ void update_slot(uint3 group,uint thread) {
     } else if(mode!=REBUILD) return;
 
     if(mode==REGROUP) return;
+    // No transform loads for pose-only refits on an ordinary TLAS.
+#ifdef POSES_ONLY
+    uint4 r0=read_row(base), r1=read_row(base+16), r2=read_row(base+32);
+#else
+    // Invalid matrices retain the last good rows, including on a rebuild.
+    uint4 r0=moved?asuint(a):oldA, r1=moved?asuint(b):oldB, r2=moved?asuint(d):oldD;
+#endif
     uint4 meta=packet.Load4(16+16*i);
     uint part=0, record=i;
     if(mode==COMPACT) {

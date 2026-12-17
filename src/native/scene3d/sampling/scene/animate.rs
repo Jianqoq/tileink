@@ -8,14 +8,14 @@ use crate::{
 };
 use std::rc::Rc;
 pub(super) struct Stream {
-    rows: NativeTexture,
+    rows: Option<NativeTexture>,
     origin: Option<super::SceneOrigin>,
     // Initial invalid rows have no split world translation yet.
     authored_origin: Option<super::SceneOrigin>,
     pub(super) world_positions: Option<Rc<Buffer>>,
     dirty: Option<NativeTexture>,
     header: Vec<u32>,
-    pub(super) layout: Rc<Buffer>,
+    pub(super) layout: Option<Rc<Buffer>>,
 }
 // ABI shared with animate.hlsl. Only rebuilds repopulate spare records.
 #[repr(u32)]
@@ -26,6 +26,9 @@ enum Operation {
     Regroup = 3,
 }
 impl QueryView {
+    pub(super) fn placements_held(&self) -> bool {
+        self.motion.as_ref().is_some_and(|s| s.rows.is_none())
+    }
     pub(in crate::native::scene3d::sampling) const fn resident_motion(&self) -> bool {
         self.motion.is_some()
     }
@@ -33,14 +36,19 @@ impl QueryView {
 
 // Updates can change transforms and topology without changing the layout.
 // A different layout is built only after an explicit policy change.
-fn plan(v: &QueryView, settings: super::BuildPolicy) -> Result<Build> {
-    let reuse = v.motion.is_some();
+fn plan(v: &QueryView, settings: super::BuildPolicy, poses: bool) -> Result<Build> {
+    let has_table = v.motion.as_ref().is_some_and(|m| m.layout.is_some());
     let policy = settings.tlas;
     let partition = policy.select(v.capacity(), v.map.adapter.partition_limit())?;
     let same = v.map.partition.as_ref().map(|g| g.size) == partition.then_some(policy.group_size);
-    let within_refit_limit = v.refits < settings.max_refits;
+    // Ordinary TLAS descriptors already hold every placement, including
+    // spare slots. Posing refreshes each BLAS at the same device address.
+    // A partition write or a placement change needs the full address table.
+    let reuse = has_table || (poses && same && !partition);
+    let (within_refit_limit, rebuild_meshes) = settings.refit_limits(v.refits, poses);
     let mut build = Build {
         resident: reuse,
+        rebuild_meshes,
         partition: None,
         reuse: Some(v.map.clone()),
         meshes: v.next_inputs(),
@@ -69,7 +77,14 @@ impl QueryCache {
     /// # Errors
     /// Missing baseline, incompatible device/format, pending build, or missing pose input.
     pub fn gpu_transforms(&mut self, rows: &NativeTexture) -> Result<&QueryView> {
-        self.animate(rows, None, None)
+        self.animate(Some(rows), None, None)
+    }
+    /// Advance only GPU pose streams while holding previously submitted local
+    /// transforms fixed. The GPU still invalidates history and refits bounds.
+    /// # Errors
+    /// Requires a submitted local scene. Use `gpu_world_transforms` for rebasing.
+    pub fn gpu_poses(&mut self) -> Result<&QueryView> {
+        self.animate(None, None, None)
     }
     /// Update from a GPU-produced list of dirty hit slots. Each RGBA32F texel's
     /// X is an integer slot, with negative values for padding. Duplicates and
@@ -82,7 +97,7 @@ impl QueryCache {
         rows: &NativeTexture,
         slots: &NativeTexture,
     ) -> Result<&QueryView> {
-        self.animate(rows, Some(slots), None)
+        self.animate(Some(rows), Some(slots), None)
     }
     /// Consume resident high/low world transforms. Supply four planes in
     /// slot order (see [`super::SceneOrigin::world_rows`]). The first scene
@@ -96,11 +111,11 @@ impl QueryCache {
         origin: super::SceneOrigin,
         dirty: Option<&NativeTexture>,
     ) -> Result<&QueryView> {
-        self.animate(rows, dirty, Some(origin))
+        self.animate(Some(rows), dirty, Some(origin))
     }
     fn animate(
         &mut self,
-        rows: &NativeTexture,
+        rows: Option<&NativeTexture>,
         dirty: Option<&NativeTexture>,
         origin: Option<super::SceneOrigin>,
     ) -> Result<&QueryView> {
@@ -109,7 +124,6 @@ impl QueryCache {
             .as_mut()
             .filter(|v| v.map.built.get())
             .ok_or_else(|| invalid("submit a scene before GPU animation"))?;
-        let (w, h) = rows.size();
         let old = v.motion.as_ref().and_then(|m| m.origin);
         if old.is_some() && origin.is_none() {
             return Err(invalid(
@@ -121,14 +135,17 @@ impl QueryCache {
         let extra = origin
             .map(|o| o.constants(authored_origin.unwrap_or(o), old.is_none()))
             .transpose()?;
-        let planes = if origin.is_some() { 4 } else { 3 };
-        if !rows.context.adapter.same_device(&v.map.adapter)
-            || rows.format != F::Rgba32Float
-            || rows.array
-            || !h.is_multiple_of(planes)
-            || (w as usize) * (h as usize / planes as usize) < v.keys.len()
-        {
-            return Err(invalid("invalid affine stream extent or format"));
+        if let Some(rows) = rows {
+            let (w, h) = rows.size();
+            let planes = if origin.is_some() { 4 } else { 3 };
+            if !rows.context.adapter.same_device(&v.map.adapter)
+                || rows.format != F::Rgba32Float
+                || rows.array
+                || !h.is_multiple_of(planes)
+                || (w as usize) * (h as usize / planes as usize) < v.keys.len()
+            {
+                return Err(invalid("invalid affine stream extent or format"));
+            }
         }
         if dirty.is_some_and(|t| {
             t.array || t.format != F::Rgba32Float || !t.context.adapter.same_device(&v.map.adapter)
@@ -141,16 +158,19 @@ impl QueryCache {
         if self.policy.min_capacity > v.capacity() {
             return Err(invalid("resubmit scene when growing a resident stream"));
         }
-        let build = plan(v, self.policy)?;
+        let build = plan(v, self.policy, rows.is_none())?;
         let partition = build.partition.is_some();
         let policy = self.policy.tlas;
-        let layout = if let Some(m) = &v.motion {
-            Rc::clone(&m.layout)
+        let hold = rows.is_none() && !partition && v.map.partition.is_none();
+        let layout = if hold {
+            None
+        } else if let Some(l) = v.motion.as_ref().and_then(|m| m.layout.as_ref()) {
+            Some(Rc::clone(l))
         } else {
-            Rc::new(
+            Some(Rc::new(
                 Buffer::new(&v.map.adapter, 16 * (1 + v.capacity()))
                     .map_err(NativeError::Recording)?,
-            )
+            ))
         };
         // Invalid producer data must survive any number of cell changes.
         // Keep split translations on the device, only for world streams.
@@ -170,9 +190,9 @@ impl QueryCache {
             .acceleration(&build)
             .map_err(NativeError::Recording)?;
         self.cursor = None;
-        // A refit preserves native slot storage. A rebuilt TLAS
-        // needs every record, even unchanged slots and unused capacity.
-        let operation = match (partition, build.refit) {
+        // Mode selects descriptor writes. Even a full rebuild consumes retained
+        // ordinary descriptors when neither transforms nor addresses changed.
+        let operation = match (partition, hold || build.refit) {
             (false, true) => Operation::Refit,
             (false, false) => Operation::Rebuild,
             (true, true) => Operation::Compact,
@@ -199,20 +219,24 @@ impl QueryCache {
         // A changed skeleton can affect instances absent from a transform list.
         let dirty =
             dirty.filter(|_| !rebase && build.refit && v.revision != u32::MAX && !refreshed);
-        v.stats.instance_writes = dirty.map_or_else(
-            || v.capacity(),
-            |t| {
-                let (w, h) = t.size();
-                v.keys.len().min(w as usize * h as usize)
-            },
-        );
+        v.stats.instance_writes = if hold {
+            0
+        } else {
+            dirty.map_or_else(
+                || v.capacity(),
+                |t| {
+                    let (w, h) = t.size();
+                    v.keys.len().min(w as usize * h as usize)
+                },
+            )
+        };
         v.stats.partitions_touched_upper_bound =
             map.partition.as_ref().map_or(0, |g| g.count as usize);
         v.allocation.2 = policy;
         v.motion = Some(Stream {
             world_positions,
             authored_origin,
-            rows: rows.clone(),
+            rows: rows.cloned(),
             origin,
             dirty: dirty.cloned(),
             header,
@@ -242,19 +266,28 @@ impl Stream {
         [objects, packet, assignment, output]: [Res; 4],
     ) -> Result<()> {
         let meta = b.buffer(bytemuck::cast_slice(&self.header).to_vec())?;
-        let input = b.import_texture(&self.rows)?;
         let groups = self
             .dirty
             .as_ref()
             .map_or_else(
-                || v.capacity() as u32,
+                || {
+                    if self.header[2] == Operation::Rebuild as u32 {
+                        v.capacity() as u32
+                    } else {
+                        v.keys.len().max(1) as u32
+                    }
+                },
                 |t| {
                     let (w, h) = t.size();
                     w * h
                 },
             )
             .div_ceil(64);
-        let mut args = vec![meta, input, objects, packet, assignment, output];
+        let mut args = vec![meta];
+        if let Some(rows) = &self.rows {
+            args.push(b.import_texture(rows)?);
+        }
+        args.extend([objects, packet, assignment, output]);
         if let Some(t) = &self.dirty {
             args.push(b.import_texture(t)?);
         }
@@ -268,12 +301,18 @@ impl Stream {
             };
             args.push(Res(resource.map_err(NativeError::Recording)?));
         }
-        let pipe = pipeline(
-            groups,
-            v.endpoints != 0,
-            self.dirty.is_some(),
+        let stream = match (
+            self.rows.is_some(),
             self.world_positions.is_some(),
-        )?;
+            self.dirty.is_some(),
+        ) {
+            (false, _, _) => TransformStream::Poses,
+            (_, true, true) => TransformStream::WorldDirty,
+            (_, true, false) => TransformStream::World,
+            (_, false, true) => TransformStream::LocalDirty,
+            (_, false, false) => TransformStream::Local,
+        };
+        let pipe = pipeline(groups, v.endpoints != 0, stream)?;
         b.record(&pipe, &args)
     }
 }
@@ -281,6 +320,7 @@ impl Stream {
 /// Descriptor variants a caller can request during scene loading.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransformStream {
+    Poses,
     Local,
     LocalDirty,
     World,
@@ -288,18 +328,23 @@ pub enum TransformStream {
 }
 impl TransformStream {
     pub(super) fn prewarm(self, b: &mut NativeShaderBatch, gate: bool) -> Result<()> {
-        let world = matches!(self, Self::World | Self::WorldDirty);
-        let dirty = matches!(self, Self::LocalDirty | Self::WorldDirty);
-        // Rebuilds, pose changes and world rebases all require the full variant.
-        if dirty {
-            b.prewarm(&pipeline(1, gate, false, world)?, false);
+        match self {
+            Self::LocalDirty => b.prewarm(&pipeline(1, gate, Self::Local)?, false),
+            Self::WorldDirty => b.prewarm(&pipeline(1, gate, Self::World)?, false),
+            _ => {}
         }
-        b.prewarm(&pipeline(1, gate, dirty, world)?, false);
+        b.prewarm(&pipeline(1, gate, self)?, false);
         Ok(())
     }
 }
 
-fn pipeline(groups: u32, gate: bool, dirty: bool, world: bool) -> Result<crate::ShaderPipeline> {
+fn pipeline(groups: u32, gate: bool, stream: TransformStream) -> Result<crate::ShaderPipeline> {
+    let dirty = matches!(
+        stream,
+        TransformStream::LocalDirty | TransformStream::WorldDirty
+    );
+    let world = matches!(stream, TransformStream::World | TransformStream::WorldDirty);
+    let poses = stream == TransformStream::Poses;
     let mut kinds = vec![
         R::Buffer,
         R::Texture(F::Rgba32Float),
@@ -318,6 +363,11 @@ fn pipeline(groups: u32, gate: bool, dirty: bool, world: bool) -> Result<crate::
     ];
 
     let mut source = String::new();
+    if poses {
+        kinds.remove(1);
+        slots.remove(1);
+        source.push_str("#define POSES_ONLY 1\n");
+    }
     if gate {
         source.push_str("#define HISTORY_GATE 1\n");
     }

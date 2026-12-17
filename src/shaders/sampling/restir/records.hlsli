@@ -53,7 +53,7 @@ struct TiPool {
     float4 record; // one-based key, confidence, contribution weight, origin
     float4 color;  // marginalized RGB and age
 };
-TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
+TiPool ti_read_pool(TI_IMAGE img,uint2 p,uint height,bool fresh){
     TiPool x;
 #if TI_GEOMETRY_POOL
     // The first two planes are the public record and estimated RGB.
@@ -73,8 +73,17 @@ TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
     x.sig=TI_LOAD(img,p+uint2(0,3u*height));
 #endif
     x.record=TI_LOAD(img,p);
+#if TI_GEOMETRY_POOL
+    // A newly generated geometry reservoir has no history. Its exact
+    // color is the scalar connection times the selected normalization.
+    if(fresh)x.color=float4(x.hit.xyz*x.record.z,0);
+    else
+#endif
     x.color=TI_LOAD(img,p+uint2(0,height));
     return x;
+}
+TiPool ti_pool(TI_IMAGE img,uint2 p,uint height){
+    return ti_read_pool(img,p,height,false);
 }
 #if TI_GEOMETRY_POOL
 float4 ti_metadata(TiPool x){
@@ -88,7 +97,11 @@ float4 ti_metadata(TiPool x){
 #endif
     return float4(x.hit[0],tag,x.endpoint);
 }
+#if TI_STAGE==1
+#define TI_WRITE(p,x) TI_STORE(p,x.record); if(c.layout_info.y!=0u){TI_STORE((p)+uint2(0,c.region.y),x.color);} TI_STORE((p)+uint2(0,2u*c.region.y),ti_metadata(x))
+#else
 #define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),ti_metadata(x))
+#endif
 #elif TI_SPARSE
 #define TI_WRITE(p,x) TI_STORE(p,x.record); TI_STORE((p)+uint2(0,c.region.y),x.color); TI_STORE((p)+uint2(0,2u*c.region.y),x.hit); TI_STORE((p)+uint2(0,3u*c.region.y),x.sig)
 #else

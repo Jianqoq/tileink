@@ -188,7 +188,14 @@ pub(super) fn dx(
             id: 0,
             kind,
             bytes,
-            local: !matches!(kind, AllocationKind::Upload | AllocationKind::Readback),
+            local: {
+                use windows::Win32::Graphics::Direct3D12::{
+                    D3D12_HEAP_TYPE_DEFAULT, D3D12_MEMORY_POOL_L0,
+                };
+                // SAFETY: node zero belongs to this live device. UMA shares L0.
+                let heap = unsafe { device.GetCustomHeapProperties(0, D3D12_HEAP_TYPE_DEFAULT) };
+                dx_local(kind, heap.MemoryPoolPreference == D3D12_MEMORY_POOL_L0)
+            },
             extent,
             buffers,
         }
@@ -218,4 +225,19 @@ pub(super) fn dx(
                 .untracked += 1;
         }
     }
+}
+
+#[cfg(all(test, feature = "dx12"))]
+#[test]
+fn unified_memory_places_host_heaps_on_the_local_segment() {
+    for kind in [AllocationKind::Upload, AllocationKind::Readback] {
+        assert!(dx_local(kind, true));
+        assert!(!dx_local(kind, false));
+    }
+    assert!(dx_local(AllocationKind::Acceleration, false));
+}
+
+#[cfg(feature = "dx12")]
+const fn dx_local(kind: AllocationKind, unified: bool) -> bool {
+    unified || !matches!(kind, AllocationKind::Upload | AllocationKind::Readback)
 }

@@ -9,7 +9,19 @@ use std::rc::{Rc, Weak};
 pub(in crate::native::scene3d::sampling) struct History {
     previous: Option<Weak<()>>,
     image: Option<NativeTexture>,
-    kernels: Option<(u32, [u32; 2], ShaderPipeline, ShaderPipeline)>,
+    kernels: Option<Kernels>,
+}
+
+struct Kernels {
+    meshes: u32,
+    grid: [u32; 2],
+    tail: [u32; 2],
+    store: ShaderPipeline,
+    store_poses: ShaderPipeline,
+    motion: ShaderPipeline,
+}
+fn extent(n: u32) -> [u32; 2] {
+    [n.min(4096), n.div_ceil(4096)]
 }
 impl History {
     pub(in crate::native::scene3d::sampling) fn publish(&mut self, scene: &QueryView) {
@@ -46,7 +58,9 @@ impl History {
             table.push([base, end, 0, 0]);
         }
         table[0][2] = end;
-        let grid = [end.min(4096), end.div_ceil(4096)];
+        let grid = extent(end);
+        let tail = extent(end - start);
+
         if self
             .image
             .as_ref()
@@ -62,7 +76,7 @@ impl History {
         if self
             .kernels
             .as_ref()
-            .is_none_or(|k| k.0 < layout.meshes || k.1 != grid)
+            .is_none_or(|k| k.meshes < layout.meshes || k.grid != grid || k.tail != tail)
         {
             let make = |extent, inputs: &[&'static str], src: &str, body: &str| {
                 let code =
@@ -71,24 +85,41 @@ impl History {
                     extent, inputs, &code, "", body, layout,
                 )
             };
-            let store = make(
-                grid,
-                &["raw_data", "mesh_buffers", "objects"],
-                include_str!("../../../../shaders/sampling/scene/capture.hlsli"),
-                "capture(p);}",
-            )?;
+            let capture = |extent| {
+                make(
+                    extent,
+                    &["raw_data", "mesh_buffers", "objects"],
+                    include_str!("../../../../shaders/sampling/scene/capture.hlsli"),
+                    "capture(p);}",
+                )
+            };
+            let store = capture(grid)?;
+            let store_poses = capture(tail)?;
             let motion = make(
                 size,
                 &["raw_data", "mesh_buffers", "objects", "prior_pose"],
                 include_str!("../../../../shaders/sampling/scene/motion.hlsli"),
                 "if(all(p<settings.region.xy))motion(p);}",
             )?;
-            self.kernels = Some((layout.meshes, grid, store, motion));
+            self.kernels = Some(Kernels {
+                meshes: layout.meshes,
+                grid,
+                tail,
+                store,
+                store_poses,
+                motion,
+            });
         }
-        let (_, _, store, motion) = self
+        let Kernels {
+            store,
+            store_poses,
+            motion,
+            ..
+        } = self
             .kernels
             .as_ref()
             .ok_or_else(|| invalid("no motion kernels"))?;
+        let valid = valid && self.previous.is_some();
         if valid {
             let prior = b.import_texture(image)?;
             b.record(
@@ -100,8 +131,16 @@ impl History {
             // This pass cannot run without history. Compile it alongside capture.
             b.prewarm(motion, false);
         }
-        let dst = b.overwrite_texture(image)?;
+        // An adjacent pose-only frame keeps every affine row. Update only
+        // the per-mesh index and vertex suffix. After a cut or a skipped
+        // snapshot a complete capture restores the prefix before reuse.
+        let (dst, kernel) = if valid && scene.placements_held() {
+            table[0][3] = start;
+            (b.import_texture(image)?, store_poses)
+        } else {
+            (b.overwrite_texture(image)?, store)
+        };
         let meta = b.buffer(bytemuck::cast_slice(&table).to_vec())?;
-        b.record(store, &[args[0], meta, args[2], args[3], dst])
+        b.record(kernel, &[args[0], meta, args[2], args[3], dst])
     }
 }

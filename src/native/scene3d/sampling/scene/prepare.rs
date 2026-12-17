@@ -43,7 +43,7 @@ impl QueryView {
         let mut bytes = Vec::with_capacity(16 + 16 * records.len());
         bytes.extend_from_slice(bytemuck::bytes_of(&[n, u32::from(partitioned), 0, 0]));
         bytes.extend_from_slice(bytemuck::cast_slice(records));
-        let packet = if let Some(m) = stream {
+        let packet = if let Some(layout) = stream.and_then(|m| m.layout.as_ref()) {
             let init = if records.is_empty() {
                 vec![]
             } else {
@@ -51,7 +51,7 @@ impl QueryView {
             };
             Res(b
                 .batch
-                .import_buffer(&m.layout, &init)
+                .import_buffer(layout, &init)
                 .map_err(NativeError::Recording)?)
         } else {
             b.buffer(bytes)?

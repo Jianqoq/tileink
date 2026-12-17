@@ -206,8 +206,12 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
     let chain = LodChain::new(&mesh).with_stream(&stream, None)?;
     let tex = ctx.create_texture(1, 1)?;
     let mut source = Scene3D::new(&ctx);
-    for dense in [false, true] {
+    for (dense, only_poses) in [(false, false), (true, false), (true, true)] {
         let mut cache = QueryCache::new(&d);
+        assert!(cache.gpu_poses().is_err());
+        if only_poses {
+            cache.policy.max_refits = 2;
+        }
         let mut v = GpuVisibility::new(&d, [8, 2])?;
         v.enable_motion();
         for (i, (x, morph, joint, generation, expected)) in [
@@ -215,7 +219,9 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
             (0.25, 0., 0., 0, -1.),
             (0.25, 1., 0., 0, -1.),
             (0.25, 1., 0.5, 0, -2.),
-            (0., 0., 0., 1, 0.),
+            (0.25, 1., 0., 1, 0.), // cut restores the complete pose snapshot
+            (0.25, 0., 0., 1, 1.),
+            (0., 0., 0., 2, 0.),
         ]
         .into_iter()
         .enumerate()
@@ -234,7 +240,11 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
             let mut item = layer(&chain, &tex, 0.5);
             item.model.w_axis.x = x;
             source.set(0, item)?;
-            let view = if dense && i > 0 {
+            let view = if only_poses && (2..=5).contains(&i) {
+                let snapshot = cache.gpu_poses()?;
+                assert_eq!(snapshot.stats().instance_writes, 0);
+                snapshot
+            } else if dense && i > 0 {
                 let rows = d.upload(
                     [1, 3],
                     &[[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.5]],

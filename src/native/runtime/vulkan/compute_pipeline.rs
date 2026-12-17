@@ -1,8 +1,10 @@
 //! Buffer compute layouts and lazily cached native SPIR-V pipelines.
 use super::super::{Result, pipeline_cache};
 pub(super) mod cache;
+mod executable;
 use super::super::program_shader::dxc;
 use crate::native::shaders::BindingKind;
+use ash::khr::pipeline_executable_properties::Device as Probe;
 use ash::vk;
 use std::{collections::BTreeMap, ffi::CString, sync::Arc};
 // The cache and all frames that actually bind this state share the
@@ -38,6 +40,7 @@ pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
 pub fn prepare(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
+    probe: Option<&Probe>,
     pipelines: &mut BTreeMap<String, Pipeline>,
     batch: &super::super::compute::ComputeBatch,
 ) -> Result<()> {
@@ -59,13 +62,14 @@ pub fn prepare(
     })?;
     // Each worker owns its layouts, shader module and pipeline cache.
     super::super::compute::Prepared::install(&pending, pipelines, true, |job| {
-        create(device, properties, job)
+        create(device, properties, probe, job)
     })
 }
 
 fn create(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
+    probe: Option<&Probe>,
     prepared: &super::super::compute::Prepared<'_>,
 ) -> Result<Pipeline> {
     let partitioned = prepared.partitioned;
@@ -139,6 +143,11 @@ fn create(
                 device.create_compute_pipelines(
                     cache,
                     &[vk::ComputePipelineCreateInfo::default()
+                        .flags(if probe.is_some() {
+                            vk::PipelineCreateFlags::CAPTURE_STATISTICS_KHR
+                        } else {
+                            vk::PipelineCreateFlags::empty()
+                        })
                         .stage(stage)
                         .layout(result.layout)],
                     None,
@@ -147,6 +156,9 @@ fn create(
         );
         device.destroy_shader_module(shader, None);
         result.pipeline = cached?.0;
+        if let Some(api) = probe {
+            executable::report(api, result.pipeline, prepared.key)?;
+        }
         Ok(Arc::new(result))
     }
 }
@@ -159,5 +171,53 @@ impl Drop for Handles {
             self.device
                 .destroy_descriptor_set_layout(self.bindings, None);
         }
+    }
+}
+
+// A prewarm can depend on either acceleration layout first. Synchronize
+// only the DXC work. Driver layout creation and publication stay separate.
+type SharedCode = Arc<std::sync::OnceLock<std::result::Result<Arc<dxc::Compiled>, String>>>;
+#[derive(Default)]
+pub(super) struct Modules(std::sync::Mutex<BTreeMap<String, SharedCode>>);
+impl Modules {
+    pub(super) fn warm(
+        &self,
+        device: &ash::Device,
+        properties: &vk::PhysicalDeviceProperties,
+        probe: Option<&Probe>,
+        out: &mut BTreeMap<String, Pipeline>,
+        batch: &super::super::compute::ComputeBatch,
+    ) -> Result<()> {
+        let Some(src) = batch
+            .preloads
+            .first()
+            .and_then(|p| p.native_source.as_ref())
+            .filter(|s| {
+                s.bindings
+                    .iter()
+                    .any(|b| b.kind == BindingKind::Acceleration)
+            })
+        else {
+            return prepare(device, properties, probe, out, batch);
+        };
+        let slot = Arc::clone(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(src.key.clone())
+                .or_default(),
+        );
+        let code = slot
+            .get_or_init(|| {
+                dxc::compile_batch(&[src], "spirv")
+                    .and_then(|mut c| c.pop().map(Arc::new).ok_or_else(|| "missing module".into()))
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(String::clone)?;
+        let pending = batch.prepare_pipelines(out, "spirv", |_| Some(Arc::clone(code)))?;
+        super::super::compute::Prepared::install(&pending, out, false, |job| {
+            create(device, properties, probe, job)
+        })
     }
 }

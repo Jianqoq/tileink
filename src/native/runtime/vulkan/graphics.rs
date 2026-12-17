@@ -19,6 +19,16 @@ pub(crate) struct Geometry {
     ray_input: bool,
 }
 impl Geometry {
+    pub(in crate::native::runtime) fn profile_bytes(
+        &self,
+        seen: &mut std::collections::BTreeSet<usize>,
+    ) -> u64 {
+        [self.vertex.as_ref(), self.index.as_ref()]
+            .into_iter()
+            .filter(|s| seen.insert(std::ptr::from_ref(*s) as usize))
+            .map(|s| s.arena.capacities[0])
+            .sum()
+    }
     pub(super) fn buffers(&self) -> [(&Arena, u64); 2] {
         [(&self.vertex.arena, 0), (&self.index.arena, self.offset)]
     }
@@ -27,7 +37,8 @@ impl Geometry {
         cmd: vk::CommandBuffer,
         meshes: impl Iterator<Item = &'a Self>,
         uploads: &mut Copies<Arena>,
-    ) {
+    ) -> u64 {
+        let mut bytes = 0;
         // SAFETY: staged and resident allocations are retained by the recorded frame.
         unsafe {
             let mut copied = false;
@@ -38,6 +49,7 @@ impl Geometry {
                 // even when a page draws before the source mesh has ever been bound.
                 for storage in [&mesh.vertex, &mesh.index] {
                     if let Some(staging) = uploads.stage(&storage.staging) {
+                        bytes += staging.capacities[0];
                         device.cmd_copy_buffer(
                             cmd,
                             staging.buffers[0],
@@ -76,6 +88,7 @@ impl Geometry {
                 );
             }
         }
+        bytes
     }
 }
 struct Storage {

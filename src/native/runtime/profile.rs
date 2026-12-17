@@ -10,13 +10,17 @@ mod footprint;
 use footprint::Footprint;
 
 #[cfg(feature = "dx12")]
+pub(super) use super::dx12::statistics::Counters;
+#[cfg(feature = "vulkan")]
+pub(super) use super::vulkan::statistics::Counters;
+#[cfg(feature = "dx12")]
 type List<'a> = &'a windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList;
 #[cfg(feature = "vulkan")]
 type List<'a> = ash::vk::CommandBuffer;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GpuResourceUse {
-    /// Submission-local ID, also used for indirect arguments and table members.
+    /// Submission-local ID. A geometry table and its AS can share an ID with different kinds.
     pub index: usize,
     pub kind: &'static str,
     pub bytes: u64,
@@ -30,6 +34,13 @@ pub struct GpuPassProfile {
     pub layout: Option<String>,
     pub grid: Option<[u32; 3]>,
     pub indirect: bool,
+    /// Hardware count including padded workgroup lanes. None when unavailable.
+    pub compute_invocations: Option<u64>,
+    pub workgroup: Option<[u32; 3]>,
+    /// Nested GPU intervals. BLAS includes the batch's scratch ordering.
+    pub blas: Option<Duration>,
+    pub tlas: Option<Duration>,
+    pub ptlas: Option<Duration>,
     pub elapsed: Duration,
     /// Timestamp interval around explicit dispatch barriers, including
     /// instrumentation overhead. This is not a hardware stall counter.
@@ -64,8 +75,17 @@ pub(crate) struct Node {
     sync: Option<Timer>,
     count: Cell<usize>,
     active: Cell<bool>,
+    mesh_copies: Cell<u64>,
+    counter: Option<(std::rc::Rc<Counters>, u32)>,
+    group: Option<[u32; 3]>,
+    pub(super) build: Option<Box<BuildTimers>>,
 }
 
+pub(super) struct BuildTimers {
+    pub(super) bottom: Timer,
+    pub(super) top: Timer,
+    partitioned: bool,
+}
 impl Node {
     fn new(adapter: &Adapter, layout: Footprint) -> Result<Self> {
         let sync = layout
@@ -79,14 +99,25 @@ impl Node {
             sync,
             count: Cell::default(),
             active: Cell::default(),
+            mesh_copies: Cell::default(),
+            counter: None,
+            group: None,
+            build: None,
         })
     }
     pub(super) fn begin(&self, list: List<'_>) -> Result<()> {
         self.active.set(true);
+        if let Some((bank, index)) = &self.counter {
+            bank.begin(list, *index);
+        }
         self.work.mark_start(list)
     }
     pub(super) fn end(&self, list: List<'_>) -> Result<()> {
-        self.work.mark_end(list)
+        self.work.mark_end(list)?;
+        if let Some((bank, index)) = &self.counter {
+            bank.end(list, *index);
+        }
+        Ok(())
     }
     pub(super) fn before_barriers(&self, list: List<'_>, count: usize) -> Result<()> {
         if count > 0
@@ -105,12 +136,38 @@ impl Node {
         }
         Ok(())
     }
+    pub(super) fn copied_mesh_bytes(&self, n: u64) {
+        self.mesh_copies.set(self.mesh_copies.get() + n);
+    }
     fn sample(&self) -> Result<GpuPassProfile> {
         let synchronization = match &self.sync {
             Some(t) if self.count.get() > 0 => t.elapsed()?,
             _ => Duration::ZERO,
         };
         Ok(GpuPassProfile {
+            compute_invocations: self
+                .counter
+                .as_ref()
+                .map(|(bank, i)| bank.read(*i))
+                .transpose()?,
+            workgroup: self.group,
+            blas: self
+                .build
+                .as_ref()
+                .map(|b| b.bottom.elapsed())
+                .transpose()?,
+            tlas: self
+                .build
+                .as_ref()
+                .filter(|b| !b.partitioned)
+                .map(|b| b.top.elapsed())
+                .transpose()?,
+            ptlas: self
+                .build
+                .as_ref()
+                .filter(|b| b.partitioned)
+                .map(|b| b.top.elapsed())
+                .transpose()?,
             name: self.layout.name.clone(),
             layout: self.layout.layout.clone(),
             grid: self.layout.grid,
@@ -119,7 +176,7 @@ impl Node {
             synchronization,
             barriers: self.count.get(),
             resources: self.layout.resources.clone(),
-            logical_bytes: self.layout.bytes,
+            logical_bytes: self.layout.bytes + self.mesh_copies.get(),
         })
     }
 }
@@ -132,10 +189,32 @@ pub(crate) struct Capture {
 }
 impl Capture {
     pub(crate) fn new(adapter: &Adapter, batch: &ComputeBatch) -> Result<Self> {
+        let bank = adapter
+            .counters(u32::try_from(batch.passes().len())?)?
+            .map(std::rc::Rc::new);
         let commands = batch
             .commands()
             .iter()
-            .map(|cmd| Node::new(adapter, Footprint::command(batch, cmd)))
+            .map(|cmd| {
+                let mut node = Node::new(adapter, Footprint::command(batch, cmd))?;
+                if let Command::Dispatch(index) = cmd {
+                    node.group = Some(batch.passes()[*index].artifact().workgroup);
+                    if let Some(pool) = &bank {
+                        node.counter = Some((std::rc::Rc::clone(pool), u32::try_from(*index)?));
+                    }
+                }
+                if let Command::BuildScene(id, _) = cmd
+                    && let super::compute::Resource::Acceleration(map) =
+                        &batch.resources()[id.index()]
+                {
+                    node.build = Some(Box::new(BuildTimers {
+                        bottom: adapter.timer()?,
+                        top: adapter.timer()?,
+                        partitioned: map.partition.is_some(),
+                    }));
+                }
+                Ok(node)
+            })
             .collect::<Result<_>>()?;
         Ok(Self {
             setup: Node::new(adapter, Footprint::transfers(batch, true))?,
@@ -159,6 +238,13 @@ impl Capture {
     pub(super) fn resolve(&self, list: List<'_>) {
         for n in self.active() {
             n.work.resolve_profile(list);
+            if let Some(b) = &n.build {
+                b.bottom.resolve_profile(list);
+                b.top.resolve_profile(list);
+            }
+            if let Some((bank, i)) = &n.counter {
+                bank.resolve(list, *i);
+            }
             if let Some(t) = &n.sync
                 && n.count.get() > 0
             {

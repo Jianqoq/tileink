@@ -87,7 +87,7 @@ impl QueryView {
                         .as_ref()
                         .map_or(0, |a| u64::from(a.state.size))
                     + self.motion.as_ref().map_or(0, |m| {
-                        u64::from(m.layout.state.size)
+                        m.layout.as_ref().map_or(0, |l| u64::from(l.state.size))
                             + m.world_positions
                                 .as_ref()
                                 .map_or(0, |b| u64::from(b.state.size))

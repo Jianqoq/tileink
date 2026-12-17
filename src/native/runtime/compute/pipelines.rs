@@ -8,6 +8,18 @@ use std::{
     sync::Arc,
 };
 
+/// A cached pipeline may be evicted while this command list is queued.
+/// Acquire a strong frame reference before binding the cached object.
+pub(in crate::native::runtime) fn retain_pipeline<'a, P: Clone>(
+    frame: &mut Vec<P>,
+    cache: &'a BTreeMap<String, P>,
+    key: &str,
+) -> &'a P {
+    let pipeline = &cache[key];
+    frame.push(pipeline.clone());
+    pipeline
+}
+
 pub(in crate::native::runtime) struct Prepared<'a> {
     pub(in crate::native::runtime) key: &'a str,
     #[cfg(feature = "vulkan")]

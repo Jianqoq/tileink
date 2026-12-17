@@ -7,6 +7,7 @@ pub(super) use commands::Commands;
 #[derive(Default)]
 pub(super) struct Cache {
     pub(super) images: images::Images,
+    pub(super) statistics: super::statistics::Pools,
     pub(super) queries: super::timing::Queries,
     pub(super) readbacks: super::compute_memory::readback::Pool,
     pub(super) samplers: super::compute_sampler::Cache,

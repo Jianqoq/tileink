@@ -23,6 +23,8 @@ fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family()
     reason = "independent logical device capabilities"
 )]
 pub(in crate::native) struct Enabled {
+    pub executable_stats: bool,
+    pub statistics: bool,
     pub ray_queries: bool,
     pub partition_limit: u32,
     pub ngx: bool,
@@ -99,6 +101,7 @@ pub(in crate::native) unsafe fn create(
             float16.shader_int8 = 0;
         }
         let core = vk::PhysicalDeviceFeatures::default()
+            .pipeline_statistics_query(supported.pipeline_statistics_query != 0)
             .shader_int16(fsr)
             .multi_draw_indirect(supported.multi_draw_indirect != 0)
             .shader_storage_image_extended_formats(fsr)
@@ -108,6 +111,17 @@ pub(in crate::native) unsafe fn create(
         } else {
             Vec::new()
         };
+        let mut capture = vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR::default();
+        let executable_stats = std::env::var_os("TILEINK_QUERY_EXECUTABLE_STATS").is_some()
+            && has(ash::khr::pipeline_executable_properties::NAME)
+            && {
+                let mut f = vk::PhysicalDeviceFeatures2::default().push_next(&mut capture);
+                instance.get_physical_device_features2(physical, &mut f);
+                capture.pipeline_executable_info != 0
+            };
+        if executable_stats {
+            table_extensions.push(ash::khr::pipeline_executable_properties::NAME.as_ptr());
+        }
         // DLSS SR imports images, pushes descriptors and queries device addresses.
         // Negotiate those capabilities independently of rendering features.
         let import = [
@@ -211,6 +225,9 @@ pub(in crate::native) unsafe fn create(
         if fsr {
             device_info = device_info.push_next(&mut float16);
         }
+        if executable_stats {
+            device_info = device_info.push_next(&mut capture);
+        }
         if maintenance_required {
             device_info = device_info.push_next(&mut maintenance);
         }
@@ -234,6 +251,8 @@ pub(in crate::native) unsafe fn create(
             instance.create_device(physical, &device_info, None)?,
             texture_tables,
             Enabled {
+                executable_stats,
+                statistics: core.pipeline_statistics_query != 0,
                 ray_queries,
                 partition_limit,
                 ngx,

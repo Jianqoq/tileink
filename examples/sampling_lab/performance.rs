@@ -54,16 +54,17 @@ pub fn evaluate(
         times.sort_unstable_by(f64::total_cmp);
         let median = f64::midpoint(times[(times.len() - 1) / 2], times[times.len() / 2]);
         let p95 = times[(95 * times.len()).div_ceil(100) - 1];
+        let p99 = times[(99 * times.len()).div_ceil(100) - 1];
         let fps = f64::from(frames) / elapsed;
         let textures = SIZE[0] * SIZE[1] * 16 * (1 + 2 * u32::from(adaptive));
         writeln!(
             out,
-            "{seq:?},{mode},{n},{fps:.3},{median:.6},{p95:.6},{},{},{textures},{}",
+            "{seq:?},{mode},{n},{fps:.3},{median:.6},{p95:.6},{p99:.6},{},{},{textures},{}",
             bytes(baseline),
             bytes(observed),
             device.table_bytes()
         )?;
-        println!("{seq:?} {mode} {n:3} spp {fps:8.1} fps {median:.4} / {p95:.4} ms");
+        println!("{seq:?} {mode} {n:3} spp {fps:8.1} fps {median:.4} / {p95:.4} / {p99:.4} ms");
     }
     Ok(())
 }
