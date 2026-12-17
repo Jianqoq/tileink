@@ -45,10 +45,14 @@ pub struct GpuVisibility {
     kernel: QueryKernel,
     moving: QueryKernel,
     hits: NativeTexture,
+    // A temporal consumer must reference the exact predecessor of this frame.
+    pub(super) stream: Rc<()>,
+    pub(super) serial: u64,
     spare: Option<NativeTexture>,
     debug: Option<super::diagnostic::Diagnostic>,
     motion: Option<super::motion::History>,
     material: Option<super::material::Evaluation>,
+    materials_ready: bool,
     surface: Option<super::surface::Surfaces>,
     last: Option<(PrimaryCamera, Weak<()>)>,
 }
@@ -62,6 +66,44 @@ pub(in crate::native::scene3d::sampling) struct Recorded {
     pub feedback: Option<[NativeShaderResource; 6]>,
 }
 impl GpuVisibility {
+    // A hit slot can refer to a different instance after a scene edit.
+    pub(super) fn matches_scene(&self, scene: &QueryView) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|(_, id)| id.ptr_eq(&Rc::downgrade(&scene.identity)))
+    }
+    pub(super) fn eye(&self) -> Result<[f32; 3]> {
+        let (camera, _) = self
+            .last
+            .as_ref()
+            .ok_or_else(|| invalid("missing light grid camera"))?;
+        let inv = camera.view_projection.inverse();
+        // In perspective the optical center maps to (0,0,z,0). Parallel
+        // rays have no finite center so anchor the grid at the near plane.
+        let h = if inv.z_axis.w == 0. {
+            inv * glam::Vec4::new(0., 0., if camera.reverse_z { 1. } else { 0. }, 1.)
+        } else {
+            inv.z_axis
+        };
+        Ok((h.truncate() / h.w).to_array())
+    }
+    /// Optical center for perspective or viewing direction for parallel rays.
+    pub(super) fn ray_origin(&self) -> Result<[f32; 4]> {
+        let (camera, _) = self
+            .last
+            .as_ref()
+            .ok_or_else(|| invalid("missing primary camera"))?;
+        let homogeneous = camera.view_projection.inverse().z_axis;
+        let source = if homogeneous.w == 0. {
+            homogeneous.truncate().normalize().extend(0.)
+        } else {
+            (homogeneous.truncate() / homogeneous.w).extend(1.)
+        };
+        if !source.is_finite() {
+            return Err(invalid("invalid projection for light reuse"));
+        }
+        Ok(source.to_array())
+    }
     pub(super) const fn extent(&self) -> (&SamplingDevice, [u32; 2]) {
         (&self.device, self.size)
     }
@@ -78,12 +120,15 @@ impl GpuVisibility {
             debug: None,
             motion: None,
             material: None,
+            materials_ready: false,
             surface: None,
             device: d.clone(),
             size,
             kernel: QueryKernel::new(QueryKind::Primary),
             moving: QueryKernel::new(QueryKind::Moving),
             hits: texture(d, [w, h * 4])?,
+            stream: Rc::new(()),
+            serial: 0,
             spare: None,
             last: None,
         })
@@ -147,7 +192,11 @@ impl GpuVisibility {
         )?;
         self.enable_surfaces()?;
         self.material = Some(m);
+        self.materials_ready = false;
         Ok(())
+    }
+    pub(super) fn current_materials(&self) -> Option<&NativeTexture> {
+        self.materials().filter(|_| self.materials_ready)
     }
     /// Full 4 by 4 atlas or Core 2 by 2 subset (full indices 0,1,12,14).
     #[must_use]
@@ -208,13 +257,7 @@ impl GpuVisibility {
         scene: &QueryView,
         camera: PrimaryCamera,
     ) -> Result<(Recorded, NativeTexture, bool)> {
-        let last = self.last.as_ref().filter(|(p, k)| {
-            p.generation == camera.generation
-                && p.mask == camera.mask
-                && p.reverse_z == camera.reverse_z
-                && (k.ptr_eq(&Rc::downgrade(&scene.identity))
-                    || scene.geometry_parent.as_ref().is_some_and(|v| k.ptr_eq(v)))
-        });
+        let last = self.previous(scene, camera);
         let matrices = matrices(camera.view_projection, last.map(|(p, _)| p.view_projection))?;
         let mut raw = bytemuck::bytes_of(&matrices).to_vec();
         let revision = if last
@@ -340,6 +383,19 @@ impl GpuVisibility {
             rotate,
         ))
     }
+    fn previous(
+        &self,
+        scene: &QueryView,
+        camera: PrimaryCamera,
+    ) -> Option<&(PrimaryCamera, Weak<()>)> {
+        self.last.as_ref().filter(|(p, k)| {
+            p.generation == camera.generation
+                && p.mask == camera.mask
+                && p.reverse_z == camera.reverse_z
+                && (k.ptr_eq(&Rc::downgrade(&scene.identity))
+                    || scene.geometry_parent.as_ref().is_some_and(|v| k.ptr_eq(v)))
+        })
+    }
     pub(super) fn publish(&mut self, scene: &QueryView, camera: PrimaryCamera, rotate: bool) {
         if rotate && let Some(next) = &mut self.spare {
             std::mem::swap(&mut self.hits, next);
@@ -347,6 +403,11 @@ impl GpuVisibility {
         if let Some(m) = &mut self.motion {
             m.publish(scene);
         }
+        if self.last.is_some() && self.previous(scene, camera).is_none() {
+            self.stream = Rc::new(());
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.materials_ready = self.material.is_some();
         self.last = Some((camera, Rc::downgrade(&scene.identity)));
     }
 }

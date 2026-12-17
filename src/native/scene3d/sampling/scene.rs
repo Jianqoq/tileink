@@ -8,6 +8,24 @@ use crate::{NativeError, NativeShaderBatch, NativeShaderResource, ShaderPipeline
 use std::rc::Rc;
 mod library;
 pub(super) use library::Library;
+mod environment;
+mod light;
+mod light_tree;
+pub use environment::GpuEnvironment;
+mod mesh_light;
+pub use light::{GpuLights, Light, LightKind};
+pub use mesh_light::MeshLight;
+mod light_selection;
+pub use light_selection::{LightClipmap, LightGrid, LightSelection};
+mod light_batch;
+pub use light_batch::{GpuLightBatch, LightRequest};
+mod light_budget;
+pub use light_budget::{CandidateBudget, LightStrategy, PrefixProposal, Scatter};
+mod light_reuse;
+pub use light_reuse::{EnhancedLights, LightReuse, RestirLights};
+mod light_draw;
+mod light_program;
+pub use light_draw::{GpuLightSampler, LightDraw};
 mod cache;
 mod opacity;
 #[derive(Clone, Copy, Default)]

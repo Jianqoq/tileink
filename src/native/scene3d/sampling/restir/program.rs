@@ -8,6 +8,15 @@ use crate::{
 };
 use std::fmt::Write;
 
+pub(super) const RECORDS: &str = concat!(
+    include_str!("../../../../shaders/sampling/bindings.hlsli"),
+    include_str!("../../../../shaders/sampling/restir/connect.hlsli"),
+    include_str!("../../../../shaders/sampling/restir/records.hlsli")
+);
+pub(super) const RESAMPLE: &str = concat!(
+    include_str!("../../../../shaders/sampling/restir/resample.hlsli"),
+    include_str!("../../../../shaders/sampling/restir/neighbor.hlsli")
+);
 const FORMAT: F = F::Rgba32Float;
 pub(super) enum Stage {
     Prepare,
@@ -57,8 +66,8 @@ impl Stage {
             u8::from(feature),
             Sequence::Pcg.shader_library(),
             shader::HISTORY,
-            include_str!("../../../../shaders/sampling/restir/records.hlsli"),
-            include_str!("../../../../shaders/sampling/restir/resample.hlsli")
+            RECORDS,
+            RESAMPLE
         );
         let groups = if stage == 4 {
             "float2 lineage[576];"
@@ -124,7 +133,7 @@ pub(super) fn configured_kernel(
             "scene_as" => (R::Acceleration, B::Acceleration),
             "raw_data" | "objects" | "worklist" | "feedback_config" => (R::Buffer, B::ReadBuffer),
             "feedback_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
-            "deltas" => (R::Texture(F::Rgba8Unorm), B::Texture),
+            "deltas" | "ti_mask" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
         slots.push((
@@ -143,7 +152,14 @@ pub(super) fn configured_kernel(
     for name in inputs {
         input(name);
     }
-    slots.push((slots.len() as u32, "dst", B::WriteTexture(FORMAT)));
+    // Binding 16 names the entire opacity array on Vulkan, including
+    // when the expanded sampler uses both result and history UAVs.
+    let dst = slots.len() as u32;
+    slots.push((
+        if dst == 16 { 17 } else { dst },
+        "dst",
+        B::WriteTexture(FORMAT),
+    ));
     kinds.push(R::Texture(FORMAT));
     // Inline queries require globally declared resources before their helpers.
     let (header, functions) = prelude

@@ -27,6 +27,106 @@
 - `budget/` 与 `allocator.rs` 提供 CPU 和 GPU 分配。标准差和时间变化共同决定优先级。分配器沿二叉树逐层拆分每个 8×8 组的整数预算，并在每次拆分时检查左右两侧的可用范围。没有全屏原子计数或 CPU 读回。预算目标是每个块的平均 SPP，不能保证每帧的毫秒上限。完成的 GPU 耗时经平滑后调整目标，并保留小数余量。
 - `diagnostics.rs`、`gpu.rs`、[sampling_lab](../../examples/sampling_lab/main.rs) 提供独立验证。常规渲染不创建测试纹理。相同设备的视口可以克隆 `SamplingDevice` 共享 STBN 表，历史和时间反馈按视口隔离。
 
+## 光源采样与 ReSTIR 路径复用
+
+[GpuLights](../../src/native/scene3d/sampling/scene/light.rs) 管理实际光源。[GpuLightSampler](../../src/native/scene3d/sampling/scene/light_draw.rs) 使用已发布的主命中，在 GPU 上生成候选、重采样并检测可见性。接口输出几何和概率数据，不计算光照积分或降噪。示例见[选灯和路径复用](../../website/docs/architecture/sampling.md)。
+
+```text
+引擎灯表、场景几何、线性经纬图
+                ↓
+     GPU 光源 BVH 与天空分布
+                ↓
+    主命中 或 反弹路径的最后一次命中
+                ↓
+    光源树遍历 或 ReGIR 网格
+                ↓
+    统一候选（光源叶号、UV、W）
+                ↓
+    独立抽样、Direct 或 Enhanced
+                ↓
+      末端命中点到发射点的可见性
+```
+
+### 准备与失效
+
+- CPU 校验并打包引擎输入，剔除黑灯，保留原始编号。位置与查询视图使用同一原点。灯的 `importance` 只调整抽样偏好。修改解析灯无需重建 BLAS、TLAS 或重发相机射线。
+- [光源树](../../src/native/scene3d/sampling/scene/light_tree.rs) 最多容纳 2²⁰ 个有效叶子。每个工作组在最多 1024 个叶子内按 Morton 码排序，自底向上归并功率和范围。第二次调度归并页根。保持容量的解析灯更新会重新打包上传灯表，已有树只重算变化页与上层节点。跨容量重建。该结构采用页内排序，跨页的空间局部性受输入顺序影响。
+- [MeshLight](../../src/native/scene3d/sampling/scene/mesh_light.rs) 通过稳定实例 ID 关联查询场景。每个三角形占一片叶子。CPU 只提供实例范围和常量发光值，GPU 读取当前 BLAS 使用的顶点、索引、变换及姿势流，计算世界空间三角形。单面取绕序法线，双面取绝对投影面积。采样点应用几何覆盖率，射线排除已知首尾图元。当前支持逐实例常量发光，未按发光纹理细分重要性。查询视图标识变化时重新展开网格灯并重建合并树，保守地丢弃该灯表的旧历史。
+- [GpuEnvironment](../../src/native/scene3d/sampling/scene/environment.rs) 接收已解码的线性经纬图。GPU 构建行内与跨行累计分布。纬度带按两端余弦差积分，在选中像素内均匀采样方位角和极角余弦。混入 1/64 的均匀球面提案，密度按完整混合计算，避免极亮像素附近的微小权重因浮点舍入失去支持。全黑环境不占叶子。
+
+### 选择与校正
+
+- `LightSelection::LightBvh` 默认按包围球、功率、距离、接收余弦和发射方向遍历。两子树估计均为零时按有效叶数拆分。叶数相差很大时分别计算两侧概率，以避免小数相减损失精度。设路径分支概率积为 q，灯数为 N。最终概率 p = 0.95 q + 0.05 / N，返回 W = 1 / p。
+- `ReGir(LightGrid)` 在世界网格内为每格保留若干独立蓄水池。每个池从 N 个有效叶子中均匀抽 M 次，按正目标值 t 重采样，输出 W = N Σt / (M t选中)。命中点等概率抽一个池。候选编号和帧号使用不重叠的地址位。格内命中可能相关。网格外回退到 BVH。
+- `ReGirClipmap(LightClipmap)` 将每层网格对齐世界格点，层间边长翻倍，选择覆盖命中点的最细层。相机移动时按世界格坐标循环寻址。新格立即重算，保留格按槽位轮换。换灯、换种子、改布局或帧号不连续时重建。透视相机跟随光心，正交相机跟随近裁面中心。
+- 工作原理参考 [PBRT](https://www.pbr-book.org/4ed/Light_Sources/Light_Sampling)、[RTXDI](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/Integration.md) 和 [ReSTIR](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct)。Tileink 使用自己的着色器和数据布局。
+
+### 重采样与时间历史
+
+[光源候选](../../src/shaders/sampling/scene/light_candidate.hlsli) 保存内部叶号、单位方形坐标和 W。重用同一面光点时，在当前接收点重算连接方向、面元投影和条件密度。天空保留抽样坐标。采用共同的源坐标，使重用过程无需把旧接收点的方向当成新方向。
+
+[灯光重采样](../../src/shaders/sampling/scene/light_di.hlsli) 和网格抽样共用 [TiReservoir](../../src/shaders/sampling/reuse.hlsli) 的流式更新与归一化。目标值是带正下限的贡献估计，包含发光亮度、接收余弦和几何或密度因子。每个候选按 t × W × M 加入，M 为代表样本数，初始为 1。替换后用权重和除以总 M 与选中目标值。W 是校正权重，不能再次取倒数当成通用概率。
+
+时间重投影检查视口连续性、帧号、灯表、相机切换、实例与图元、深度、法线和像素边界。Direct 在八邻域内取互异邻居，保存空间复用之前的时间历史。增强模式按轮次选择邻居，保存空间复用后的历史。两种方式都检查实例、深度和法线并在当前接收点估值。最终射线检查当前帧的遮挡，避免沿用旧可见性。阈值为 10% 相对深度差和 0.9 法线点积。当前是几何代理目标，未计算材质散射或着色。
+
+各策略的前三个竖排 RGBA32F 平面相同，依次是单位方向与距离、有效发光 RGB 与从 1 开始的公开灯号、W 与条件立体角密度及锥衰减和透过率。点光、聚光、方向光的密度为零，表示离散方向。面光的密度为距离平方除以投影面积。网格灯公开编号按实例合并，W 包含三角形的选择校正。连续样本后续乘 W 并除以非零条件密度。空样本和被挡住的样本都计入抽取次数。
+### 路径空间和候选预算
+
+真实灯表只接受 `LightStrategy::Direct` 与 `LightStrategy::Enhanced(EnhancedLights { .. })`。前者从首个表面直接选灯。后者在 GPU 上抽取包含首尾的 `min_bounces..=max_bounces`，范围为 0 到 7。0 次反弹直接连灯，1 次反弹经过一个中间表面。最后的连灯段不占反弹次数。切换路径域时丢弃旧历史。低层几何测试仍可单独验证间接重连与固定路径重放。
+
+| `CandidateBudget` | 分配方式 |
+| --- | --- |
+| `Fixed(n)` | 在允许的长度上均匀抽取 n 次 |
+| `Split { direct, indirect }` | 直接和间接各用指定数量，间接部分均匀抽取正反弹次数 |
+| `Combined { direct, enhanced }` | 一部分只抽直接光，另一部分在含 0 的完整范围抽样。共用一个蓄水池，按混合概率校正重叠 |
+| `Adaptive { min, max }` | GPU 读取上一帧候选目标的相对方差、运动长度及可用的材质特征。切镜或遮挡变化导致历史失效时用上限。混合域至少保留两次抽样 |
+
+每个有效分区必须有正预算。每像素最多 64 个候选，预留的最大数量加起始索引不能超过每帧采样块。自适应使用上帧方差提前分配，本帧不按抽样结果中途停止。它是启发式分配，不保证最小方差。
+
+令 L 为允许的长度数。对长度 k，混合概率 q(k) 为各策略选择该长度的概率按候选数加权后的均值。例如直接提案 2 个、统一提案 2 个，允许 0、1、2 次反弹时，三项概率分别为 2/3、1/6、1/6。入池前将 W 乘以 `1 / (L × q(k))`，跨像素和跨帧保留抽中的长度。后续只除以一次输出的规范长度概率 `1/L`。不要再除以 q，也不要把两个覆盖同一域的独立结果直接相加。
+
+`PrefixProposal::Reconnect` 在最后一个中间点按面积重连，立体角密度为距离平方除以活动实例数、实例三角形数、三角形面积和投影余弦绝对值的乘积。更早的中间点与 `Hemisphere` 使用均匀半球。方向重放沿用种子，在当前几何上重新求交。方向射线按二值覆盖率处理透明几何，重连使用线段透过率。掩码为零跳过遮挡查询，仍需找到实际表面。
+
+`Material(Scatter)` 为各次反弹指定同一提案。可选 Lambert 余弦半球、各向同性 GGX 可见法线、理想镜面、介电反射和折射，以及基础层和清漆层的混合。粗糙度取 0 到 1，eta 是入射介质与出射介质的折射率之比。多层提案对同方向连续概率密度求和，对重合的镜面事件单独合并概率质量。落到表面下方的无效反射计为空样本，不能一直重抽到成功。
+
+`Surface { fallback }` 读取首个命中点的求值结果。先用 `request_materials` 配置，再调用主可见性。Core 提供金属度、粗糙度和法线，Full 另提供清漆、透射和 IOR。遮罩排除的像素及次级顶点使用显式 fallback，避免把屏幕上的首个材质误用到后续表面。当前没有次级顶点纹理求值或嵌套介质栈。仅启用直接光且固定预算时无需材质纹理。
+
+Enhanced 追加两层输出。第 3 层是末端表面坐标与总段数。第 4 层 XY 保存种子的低、高 16 位，Y 的第 16 位起为离散事件掩码，最低位对应第一次反弹。Z 是前缀每一步的密度或离散概率质量之积，W 是规范长度概率。求路径和时还要除以这两项。前缀中断输出全零，仍计入样本数。
+
+### 共享和存储
+
+`GpuLightBatch::new(&primary, &requests)` 合并选灯器、复用参数、采样索引和遮挡掩码均相同的请求。使用同一个采样序列与帧号调用 `run`，按原请求序号读取 `output`。重复项共享纹理与一次历史推进。不同请求仍独立维护历史，批处理不合并任意估计量。共用灯表的采样器复用最近一次匹配网格、种子和帧号的 ReGIR 结果。更换灯表或网格会失效。多个交替网格会重新调度。
+
+`storage_bytes()` 统计输出与历史的逻辑字节数，不含共享网格、场景、属性图、驱动对齐和在途资源。1920 × 1080 时，Direct 带时间历史约 284.8 MiB。默认 Enhanced 将法线压为两个 12 位八面体坐标，种子、长度、计数与面编号保持整数精度。开启固定选灯后不必保留重选随机数，双历史和输出从 474.6 降至 411.3 MiB。关闭时间和空间复用后只分配一份 Enhanced 记录，约 284.8 MiB。
+
+### 真实灯表上的 Enhanced
+
+`LightStrategy::Enhanced` 复用通用采样器的 [Enhancements](../../src/native/scene3d/sampling/restir/config.rs) 开关和默认阈值。默认启用五个选项和重复抑制。切换选项、空间轮数或阈值会重置该视口的增强历史。设置与用法见[接入示例](../../website/docs/architecture/sampling.md)。
+
+1. **互选邻居**。`PAIRS` 在 GPU 每轮平移网格，每格独立选择模反射偏移。横向网格宽度为偶数，偏移为奇数，两次反射回到自身且没有自配对。两端共用兼容性判断，由序号较小的线程写回两端。`neighbors` 表示 0 到 8 轮。两份历史交替读写，最后一轮把可见性和代表样本一起写入输出。
+2. **双向足迹**。`FOOTPRINTS` 检查连接距离平方除以方向密度和投影余弦，正反两端都须达到 `footprint_scale` 倍主射线足迹。反向采用均匀半球密度，关闭时使用 `min_distance`。门控发生在样本复用时。对于接收点的任意一个样本键，邻居的分配比例是允许共享时的 (1 − defensive) × 邻居计数 / 总计数，不允许共享时为零。自适应预算按等额分配再应用保护份额，避免用历史波动决定其自身混合权重。本地项取对应键的互补比例，避免只丢弃供体造成权重损失。
+3. **末端显式连灯**。启用 `FORCE_NEE` 时固定已抽取的灯号与光源坐标，重新计算连接与可见性。关闭后重放原选择随机数，按当前表面重新遍历光源树或查询网格。选灯校正权重按新旧提案权重的比例更新。灯表变化时不延用旧样本。
+4. **备用运动**。启用 `ALTERNATE` 时，仅在主运动矢量不能找到合法历史后尝试 `GpuLightSampler::alternate_motion`。输入为视口大小的 RGBA32F，XY 是上一帧坐标减当前坐标，单位为像素。未提供第二张纹理时优先使用主命中的另一对位移分量。若两对位移相同，在有效重投影周围的 3×3 区域查找相同图元上最近的兼容点。该局部搜索不能代替真实的第二组运动数据。
+5. **RGB 边缘化**。`MARGINALIZE` 将最后一次有效合并的本地和邻居项按各自的复用比例、发光 RGB、锥衰减、全路径透过率及校正权重相加。没有合并或关闭该项时输出代表样本的加权值。第 4 个历史平面的 RGB 是归一化随机空间下的源颜色统计，A 是当前代表路径的透过率。关闭固定连灯才增加第 5 个平面用于重放选灯。统计值不再乘 W，不参与下次代表样本选择，也不包含 BSDF、辐亮度积分或降噪。
+6. **重复抑制**。增强历史保留空间复用后的代表，但历史计数只随时间增长。对有效重投影点，按需统计前一帧 17×17 邻域内相同 32 位起源种子的其他像素，D 为该数量除以 288。将历史上限按 D 的 `duplication` 次方从配置值插值到 1，向下取整。默认指数为 0.1。依赖样本的历史上限可能引入偏差，设为 `None` 可固定上限。历史上限为零时跳过时间复用。
+
+[着色器](../../src/shaders/sampling/scene/light_enhanced.hlsli)和[选项测试](../../tests/sampling_query/light_enhanced.rs)验证采样层的几何和统计行为。路径吞吐量、最终光照积分和降噪仍在接口之外。算法参考 [ReSTIR PT Enhanced](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/)。
+
+[路径域测试](../../tests/sampling_query/light_paths.rs) 在封闭盒检查连接、方向密度、路径长度和历史隔离，同时在孤立平面验证空路径。[概率校验](../../tests/sampling_query/light_sampling.rs) 用 FP64 参考检查重叠技术的单位质量、GGX 和多层方向密度、全反射与 Lambert 的均方误差收敛。参阅 [MIS](https://www.pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency)、[可见法线](https://www.pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory)和[介电界面](https://www.pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission)。
+
+### 自动验证
+
+[光源与遮挡](../../tests/sampling_query/lights.rs)、[分布与历史](../../tests/sampling_query/light_selection.rs) 和 [统计回归](../../tests/sampling_query/light_quality.rs) 覆盖了 12,291 盏灯的局部更新与重建、动态三角形、环境像素立体角、帧号冲突、越界、切镜、混合输入和遮挡变化。
+
+统计测试在 64 × 48 分辨率下每帧平移两个像素，交替切换遮挡掩码。两盏同位置灯的输入分别为 1 和 3。每帧检查 1 次独立抽取或一组 4 个初始 DI 候选，累计 12 帧，比较校正后标量的均值与已知总和 4、方差、重投影后一阶相关性、相邻帧绝对差和亮灯入选频率。这里的统计量不代表画面误差或同等性能预算下的收益。
+
+```powershell
+$env:TILEINK_REQUIRE_RAY_QUERY = '1'
+cargo test --release --test sampling_query light -- --test-threads=1 --show-output > target/lights-dx12.log
+cargo test --release --no-default-features --features vulkan --test sampling_query light -- --test-threads=1 --show-output > target/lights-vulkan.log
+python scripts/light_quality.py target/lights-dx12.log target/lights-vulkan.log
+```
+
 ## ReSTIR 的组合边界
 
 每个视口选择一种策略。外部传输接口允许调用方提供初始候选、序列、分布和自适应预算。这里的目标是把抽样、复用和能量校正从具体渲染算法里分离。场景模式另有内置的几何求交与候选生成，不生成光源或材质响应。

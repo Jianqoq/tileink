@@ -1,0 +1,303 @@
+//! Analytic emitters have no triangles. Moving a lamp changes the
+//! proposal distribution but must not invalidate BLAS, TLAS or hits.
+use super::light_tree::{self, BLOCK};
+use super::mesh_light::Sources;
+use super::{Result, SamplingDevice, invalid};
+use crate::NativeTexture;
+use glam::Vec3;
+use std::cell::OnceCell;
+use std::rc::Rc;
+
+/// In the same coordinate system as the query view. Directions point
+/// away from the emitter. A rectangle emits on its U cross V side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightKind {
+    Directional {
+        direction: [f32; 3],
+    },
+    Point {
+        position: [f32; 3],
+    },
+    /// Cone half-angles in radians, 0 <= inner < outer <= pi/2.
+    Spot {
+        position: [f32; 3],
+        direction: [f32; 3],
+        inner_angle: f32,
+        outer_angle: f32,
+    },
+    /// Full edge vectors, not half extents. Skewed panels are allowed.
+    Rectangle {
+        center: [f32; 3],
+        edge_u: [f32; 3],
+        edge_v: [f32; 3],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub kind: LightKind,
+    /// Linear RGB. Normal irradiance for a directional emitter, radiant
+    /// intensity for a point or spot, radiance for a panel.
+    pub emission: [f32; 3],
+    /// Positive proposal multiplier. It never scales the emitted RGB.
+    pub importance: f32,
+}
+
+impl Light {
+    #[must_use]
+    pub const fn new(kind: LightKind, emission: [f32; 3]) -> Self {
+        Self {
+            kind,
+            emission,
+            importance: 1.,
+        }
+    }
+
+    fn pack(self) -> Result<[[f32; 4]; 4]> {
+        let rgb = Vec3::from(self.emission);
+        if !rgb.is_finite()
+            || rgb.min_element() < 0.
+            || !self.importance.is_normal()
+            || self.importance <= 0.
+        {
+            return Err(invalid("invalid light emission or importance"));
+        }
+        let magnitude = rgb.max_element() * self.importance;
+        if rgb != Vec3::ZERO && (!rgb.max_element().is_normal() || !magnitude.is_normal()) {
+            return Err(invalid("light weight outside normal float range"));
+        }
+        let unit = |v| {
+            Vec3::from_array(v)
+                .try_normalize()
+                .ok_or_else(|| invalid("invalid light direction"))
+        };
+        let mut a = [0.; 4];
+        let mut b = [0.; 4];
+        let mut c = [0., 0., 0., self.importance];
+        let kind = match self.kind {
+            LightKind::Directional { direction } => {
+                a[..3].copy_from_slice(&unit(direction)?.to_array());
+                0.
+            }
+            LightKind::Point { position } => {
+                a[..3].copy_from_slice(&position);
+                1.
+            }
+            LightKind::Spot {
+                position,
+                direction,
+                inner_angle,
+                outer_angle,
+            } => {
+                a = Vec3::from(position).extend(inner_angle.cos()).to_array();
+                b = unit(direction)?
+                    .extend(outer_angle.cos().max(0.))
+                    .to_array();
+                if !(inner_angle >= 0.
+                    && inner_angle < outer_angle
+                    && outer_angle <= std::f32::consts::FRAC_PI_2
+                    && a[3] > b[3])
+                {
+                    return Err(invalid("invalid or indistinguishable spot cone angles"));
+                }
+                2.
+            }
+            LightKind::Rectangle {
+                center,
+                edge_u,
+                edge_v,
+            } => {
+                let (u, v) = (Vec3::from(edge_u), Vec3::from(edge_v));
+                let extent = u.abs() * 0.5 + v.abs() * 0.5;
+                if !u.cross(v).length_squared().is_normal()
+                    || !(Vec3::from(center).abs() + extent).is_finite()
+                {
+                    return Err(invalid("invalid light panel or area"));
+                }
+                a[..3].copy_from_slice(&center);
+                b[..3].copy_from_slice(&edge_u);
+                c[..3].copy_from_slice(&edge_v);
+                3.
+            }
+        };
+        if !a.iter().all(|v| v.is_finite()) {
+            return Err(invalid("invalid light position"));
+        }
+        Ok([rgb.extend(kind).to_array(), a, b, c])
+    }
+}
+
+/// Share one light list and its GPU hierarchy between views. The input order is preserved,
+/// including zero-emission entries. Empty and all-black lists yield no draws.
+pub struct GpuLights {
+    pub(super) base: Rc<LightSet>,
+    pub(super) source: Vec<Light>,
+    pub(super) extra: Sources,
+}
+
+pub(super) struct LightSet {
+    pub device: SamplingDevice,
+    pub data: NativeTexture,
+    pub tree: OnceCell<NativeTexture>,
+    pub active: u32,
+    pub grid: std::cell::RefCell<Option<super::light_selection::GridCache>>,
+    pub builds: std::cell::Cell<u64>,
+}
+
+impl GpuLights {
+    /// # Errors
+    /// Invalid light, over 2^20 sources or upload failure.
+    pub fn new(device: &SamplingDevice, lights: &[Light]) -> Result<Self> {
+        if lights.len() > BLOCK * BLOCK {
+            return Err(invalid("light hierarchy exceeds 2^20 entries"));
+        }
+        let active = lights.iter().filter(|l| l.emission != [0.; 3]).count();
+        let width = active.clamp(1, BLOCK);
+        let rows = active.max(1).div_ceil(BLOCK) * 5;
+        let mut values = vec![[0.; 4]; width * rows];
+        let mut live = 0;
+        for (i, light) in lights.iter().enumerate() {
+            let packed = light.pack()?;
+            if light.emission == [0.; 3] {
+                continue;
+            }
+            let base = live / BLOCK * 5 * width + live % BLOCK;
+            for (row, v) in packed.into_iter().enumerate() {
+                values[base + row * width] = v;
+            }
+            values[base + 4 * width][0] = (i + 1) as f32;
+            live += 1;
+        }
+        let data = device.upload([width as u32, rows as u32], &values)?;
+        Ok(Self {
+            base: Rc::new(LightSet {
+                device: device.clone(),
+                data,
+                tree: OnceCell::new(),
+                grid: std::cell::RefCell::default(),
+                builds: std::cell::Cell::default(),
+                active: active as u32,
+            }),
+            source: lights.to_vec(),
+            extra: Sources::default(),
+        })
+    }
+}
+impl LightSet {
+    pub(super) fn leaf_base(&self) -> u32 {
+        self.active.max(1).next_power_of_two()
+    }
+    pub(super) fn hierarchy(&self) -> Result<&NativeTexture> {
+        if let Some(tree) = self.tree.get() {
+            return Ok(tree);
+        }
+        let tree = light_tree::build(self, None, &[])?;
+        Ok(self.tree.get_or_init(|| tree))
+    }
+}
+impl GpuLights {
+    /// Reuse unchanged lists. Build replacements before publishing so a
+    /// failed edit leaves the previous list and hierarchy paired.
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn update(&mut self, lights: &[Light]) -> Result<bool> {
+        if self.source == lights {
+            return Ok(false);
+        }
+        let next = Self::new(&self.base.device, lights)?;
+        if let Some(old) = self.base.tree.get()
+            && self.base.leaf_base() == next.base.leaf_base()
+        {
+            let live = |l: &&Light| l.emission != [0.; 3];
+            let mut before = self.source.iter().filter(live);
+            let mut after = lights.iter().filter(live);
+            let mut dirty = Vec::new();
+            for block in 0..(next.base.leaf_base() as usize).div_ceil(BLOCK) {
+                let mut changed = false;
+                for _ in 0..BLOCK {
+                    changed |= before.next() != after.next();
+                }
+                if changed {
+                    dirty.push(block);
+                }
+            }
+            let tree = if dirty.is_empty() {
+                old.clone()
+            } else {
+                light_tree::build(&next.base, Some(old), &dirty)?
+            };
+            next.base.tree.get_or_init(|| tree);
+        }
+        self.base = next.base;
+        self.source = next.source;
+        self.extra.invalidate();
+        Ok(true)
+    }
+}
+
+impl GpuLights {
+    /// Number of actual grid submissions for the current light table.
+    #[must_use]
+    pub fn grid_builds(&self) -> u64 {
+        self.extra
+            .prepared
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.base.builds.get(), |(_, s)| s.builds.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_lights_are_rejected_before_upload() {
+        let valid = Light::new(LightKind::Point { position: [0.; 3] }, [1.; 3]);
+        assert!(valid.pack().is_ok());
+        for bad in [-1., f32::NAN, f32::INFINITY] {
+            assert!(
+                Light {
+                    emission: [1., bad, 1.],
+                    ..valid
+                }
+                .pack()
+                .is_err()
+            );
+            assert!(
+                Light {
+                    importance: bad,
+                    ..valid
+                }
+                .pack()
+                .is_err()
+            );
+        }
+        assert!(
+            Light {
+                importance: 0.,
+                ..valid
+            }
+            .pack()
+            .is_err()
+        );
+        for kind in [
+            LightKind::Directional { direction: [0.; 3] },
+            LightKind::Point {
+                position: [f32::NAN; 3],
+            },
+            LightKind::Rectangle {
+                center: [0.; 3],
+                edge_u: [1.; 3],
+                edge_v: [2.; 3],
+            },
+            LightKind::Spot {
+                position: [0.; 3],
+                direction: [1.; 3],
+                inner_angle: 0.1,
+                outer_angle: 0.1,
+            },
+        ] {
+            assert!(Light { kind, ..valid }.pack().is_err());
+        }
+    }
+}

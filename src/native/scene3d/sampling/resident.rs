@@ -25,13 +25,16 @@ pub(super) fn build(
     kernel(size, inputs, &prelude(extra), shared, body)
 }
 pub(super) fn prelude(extra: &str) -> String {
+    routed_prelude(super::Sequences::uniform(Sequence::Pcg), extra)
+}
+pub(super) fn routed_prelude(routes: super::Sequences, extra: &str) -> String {
     format!(
         "#define TI_SPARSE 0\n{}\n{}\n{}\n",
-        Sequence::Pcg.shader_library(),
+        routes.shader_library(),
         concat!(
             include_str!("../../../shaders/sampling/history.hlsli"),
             "\n",
-            include_str!("../../../shaders/sampling/restir/records.hlsli")
+            include_str!("../../../shaders/sampling/bindings.hlsli")
         ),
         extra
     )
@@ -101,7 +104,7 @@ pub(super) const fn params([w, h]: [u32; 2]) -> Params {
     v[0] = [w, h, 0, 0];
     v
 }
-fn step(
+pub(super) fn step(
     d: &SamplingDevice,
     k: &ShaderPipeline,
     params: &Params,

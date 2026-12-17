@@ -149,6 +149,140 @@ One submission covers primary rays, receivers, proposals, replay, occlusion and 
 
 The geometric estimator connects to triangles of instances marked `endpoints`, replaying uniform directions for intermediate segments. Triangles are two-sided. Material queries use MASK cutoffs and a BLEND threshold for closest hits (default 0.5). Terminal anchors use alpha coverage. Connection segments and `GpuQueries::transmittance` multiply 1 − α across blended intersections. Direct, indirect, path and enhanced modes use one, two, fixed and mixed segment counts respectively. Use `GpuQueries` for independent rays or `GpuSparse::new_scene` and `run_scene` for custom sampling. These interfaces perform no lighting integration or denoising.
 
+### Light selection and path reuse
+
+Create a shared light list and one sampler per view and active strategy. The following code assumes a sampling device named `device`, a prepared `view` and a consecutive frame number `frame`. Use the same coordinate origin for the camera, emitters and scene.
+
+```rust
+use tileink::scene3d::sampling::{
+    Domain, Sampler, Sequence, Sequences,
+    scene::{CandidateBudget, LightStrategy},
+    scene::{LightReuse, GpuLights, GpuLightSampler, GpuVisibility, Light, LightDraw,
+            LightKind, LightClipmap, LightSelection, PrimaryCamera, RestirLights},
+};
+
+let lamp = Light::new(
+    LightKind::Point { position: [0., 2., 0.] },
+    [5., 3., 1.],
+);
+let mut lights = GpuLights::new(&device, &[lamp])?;
+let mut primary = GpuVisibility::new(&device, [1280, 720])?;
+primary.enable_motion();
+let mut draws = GpuLightSampler::new(&primary)?;
+draws.selection = LightSelection::ReGirClipmap(LightClipmap::default());
+draws.reuse = LightReuse::Restir(RestirLights {
+    strategy: LightStrategy::Direct,
+    budget: CandidateBudget::Fixed(4),
+    history_limit: 32, neighbors: 4,
+});
+let routes = Sequences::default()
+    .with(Domain::LightChoice, Sequence::OwenSobol)
+    .with(Domain::LightSurface, Sequence::Stbn);
+let sampler = Sampler::new(42, routes, 4)?;
+
+// Submit per frame. Increment generation on camera cuts.
+let _hits = primary.run(view, PrimaryCamera::default())?;
+let _draw = draws.run(view, &primary, &lights, LightDraw {
+    sampler: sampler.frame(frame), index: 0, mask: 255,
+})?;
+let candidates = draws.output();
+```
+
+- `LightSelection::LightBvh` is the default. Each receiver traverses a hierarchy of light bounds and power estimates. Individual importance multipliers affect selection only.
+- `LightSelection::ReGir(LightGrid::default())` shares a bank of resampled candidates in each cell of a fixed world grid. The origin specifies the minimum corner.
+- `LightSelection::ReGirClipmap(LightClipmap::default())` follows the camera with four nested grids. Each successive level doubles the cell size. Newly exposed cells refresh immediately. Other slots rotate over `refresh_period` frames. A light list change refreshes the entire grid. Both grid modes use the BVH beyond the outer bounds.
+
+Each mode supports independent draws and reservoir reuse. The latter needs 1 to 64 consecutive candidates starting at `index` within the frame block. Set `history_limit` to zero to disable temporal reuse and `neighbors` to zero to disable spatial reuse. The limits are 65535 and 8. Current visibility is tested after resampling. Enhanced retains the post-spatial bank. Other modes keep pre-spatial history. Camera cuts, skipped frames or replacing the light table invalidate history.
+
+### Mesh emitters and sky
+
+The mesh light references a stable instance ID in the query scene. The GPU uses the current posed geometry. The environment expects linear RGB pixels in row-major latitude-longitude order, starting at +Y. Longitude increases from +X towards +Z.
+
+```rust
+use tileink::scene3d::sampling::scene::{GpuEnvironment, MeshLight};
+
+lights.set_mesh_lights(&[MeshLight {
+    instance,
+    emission: [6., 2., 1.],
+    two_sided: false,
+}])?;
+let sky = GpuEnvironment::from_latlong(&device, [width, height], pixels)?;
+lights.set_environment(Some(sky))?;
+```
+
+Each mesh has constant emission. Each triangle, analytic source and active sky takes one of up to 1,048,576 leaves. Pass an empty mesh list or `set_environment(None)` to remove these sources. A new query scene regenerates the combined table if mesh lights are present.
+
+The output consists of at least three vertically stacked RGBA32F planes.
+
+| Plane | RGB | Alpha |
+| --- | --- | --- |
+| 0 | Unit direction | Distance or maximum finite float for distant sources |
+| 1 | Emission | One-based light ID in analytic, mesh instance and sky order. Zero marks a null sample |
+| 2 | Correction weight W, conditional solid-angle density and cone falloff | Current transmittance |
+
+Multiply by W. For rectangles, triangles and sky, also divide by the conditional density. Discrete directions have a zero density marker. W is the inverse selection probability for an independent BVH draw and a generalized reservoir weight for grid proposals and ReSTIR. Count blocked and null draws in the budget.
+
+### Path ranges and proposals
+
+The emitter API accepts `LightStrategy::Direct` and `LightStrategy::Enhanced(EnhancedLights { .. })`. Direct connects the primary surface to a light. Enhanced chooses a bounce count in the inclusive range `min_bounces..=max_bounces` within 0 to 7. Zero connects directly. The final connection does not count as a bounce. Changing the domain invalidates history. The geometry test harness still exercises isolated reconnection and fixed replay.
+
+| Candidate budget | Allocation |
+| --- | --- |
+| `Fixed(n)` | Draw n times uniformly across the allowed lengths |
+| `Split { direct, indirect }` | Assign independent quotas to zero and positive bounce counts |
+| `Combined { direct, enhanced }` | Merge direct-only proposals with uniform proposals that can also draw zero bounces |
+| `Adaptive { min, max }` | Choose count and allocation on the GPU from prior relative variance, history validity, motion and available material features |
+
+Reserve the maximum number of candidates in the sampler block, up to 64. Each active stratum needs positive support. An adaptive mixed domain needs at least two draws. A history miss requests the maximum. The heuristic decides before seeing the new candidates.
+
+With L allowed lengths, let q be their mixture PMF weighted by the number of proposals per technique. Two direct draws and two uniform draws over 0 to 2 bounces yield masses 2/3, 1/6 and 1/6. Each offer incorporates `1 / (L × q)` into W. Receivers replay the selected length and report a canonical probability of `1/L`. Divide by this output once. Dividing again by q would apply the correction twice.
+
+`PrefixProposal::Reconnect` samples the final intermediate surface by area and converts its density to solid angle at the current receiver. Earlier steps use uniform hemispheres. `Hemisphere` replays directions on all steps. A prefix miss counts as a null sample even when the blocker mask is zero.
+
+`Material(Scatter)` uses a common proposal at every step. Choices include cosine-weighted Lambert, isotropic GGX visible normals, perfect reflection, smooth dielectric reflection and transmission, and layered base and coat proposals. Eta is incident IOR divided by transmitted IOR. The mixture sums continuous densities and handles coincident specular atoms separately. Invalid reflected directions count as null draws.
+
+`Surface { fallback }` requires `request_materials` before primary visibility. Core supplies metallic, roughness and normal. Full adds clearcoat, transmission and IOR. Masked pixels and secondary vertices use the explicit fallback. Secondary texture evaluation and nested medium stacks are outside this sampling interface.
+
+Enhanced output plane 3 holds the final position and segment count. Plane 4 holds two 16-bit replay seed halves, the product of prefix densities or discrete masses and the canonical length probability. Bits 16 and above in the second channel mark discrete events, starting at the first bounce. Divide by both probability factors when estimating a path sum.
+
+`GpuLightBatch` runs identical requests once per batch. It matches selection, reuse configuration, sample index and mask. Retrieve outputs by original request index. Distinct requests own separate histories. Use a Combined budget to weight overlapping proposals. Samplers sharing a light set can reuse its last matching ReGIR grid, seed and frame. At 1080p the default Enhanced output and two compact histories use 411.3 MiB. `storage_bytes()` excludes shared assets, in-flight resources and driver padding.
+
+### Enhanced reuse with real emitters
+
+```rust
+use tileink::scene3d::sampling::{
+    restir::Enhancements,
+    scene::EnhancedLights,
+};
+
+draws.reuse = LightReuse::Restir(RestirLights {
+    strategy: LightStrategy::Enhanced(EnhancedLights {
+        min_bounces: 0, max_bounces: 3,
+        enhancements: Enhancements::ALL,
+        duplication: Some(0.1),
+        ..Default::default()
+    }),
+    budget: CandidateBudget::Combined { direct: 1, enhanced: 3 },
+    history_limit: 32,
+    neighbors: 2,
+});
+```
+
+`neighbors` specifies zero to eight spatial rounds with a default radius of four pixels. Use `Enhancements::ALL.without(Enhancements::PAIRS)` for independent neighbor selection. The other switches can be disabled individually as well.
+
+| Switch | Enabled | Disabled |
+| --- | --- | --- |
+| `FOOTPRINTS` | Compare both projected footprints to `footprint_scale` times the camera footprint | Use `min_distance` |
+| `FORCE_NEE` | Preserve the sampled emitter and its coordinates | Replay the original selection variates at the receiving surface and correct the weight |
+| `ALTERNATE` | Try a secondary displacement when the primary reprojection fails | Only use the primary motion vector |
+| `MARGINALIZE` | Combine weighted RGB terms in the last reuse round | Keep only the weighted representative |
+
+Set `draws.alternate_motion` to a viewport-sized RGBA32F texture with previous minus current pixel coordinates in XY. With a single motion vector, the fallback searches only the same primitive near a valid reprojection. Camera cuts and light list changes invalidate history.
+
+`duplication` controls how repeated seeds in a 17×17 neighborhood shorten temporal history. This sample-dependent cap can introduce bias. Set it to `None` for a fixed cap. The `defensive` fraction reserves a minimum share for the receiving pixel.
+
+The fourth Enhanced history plane holds weighted visible emission and representative transmittance. A fifth plane is allocated only when FORCE_NEE is disabled. The RGB statistic already includes W.
+
 ### Incremental updates and time budgets
 
 - After the initial submission, call `cache.gpu_dirty_transforms(&rows, &slots)?` with the full three-plane transform image and a second RGBA32F image. Supply every changed zero-based hit slot in X. Negative values pad the list. The GPU processes duplicates once. A layout rebuild, version wrap or pose update may still read all transforms. Resubmit the scene when topology changes.

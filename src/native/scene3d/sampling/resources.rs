@@ -67,14 +67,17 @@ impl Sequence {
     }
 }
 impl super::Sequences {
+    pub(super) fn algorithm_mask(self) -> u32 {
+        Sequence::ALL
+            .into_iter()
+            .filter(|&s| self.uses(s))
+            .fold(0, |m, s| m | (1 << s as u32))
+    }
     /// Compile once per set of active sequences. Changing the domain
     /// assignment alone only changes the packed routing uniform.
     #[must_use]
     pub fn shader_library(self) -> String {
-        let mask = Sequence::ALL
-            .into_iter()
-            .filter(|&s| self.uses(s))
-            .fold(0u32, |m, s| m | (1 << s as u32));
+        let mask = self.algorithm_mask();
         let mut text = format!("#define TI_ALGORITHMS {mask}\n");
         text.push_str(source!("common.hlsli"));
         if self.uses(Sequence::OwenSobol) || self.uses(Sequence::ZPlusPlus) {

@@ -1,6 +1,20 @@
 #![cfg(any(feature = "dx12", feature = "vulkan"))]
 #[path = "support/graphics.rs"]
 mod graphics;
+#[path = "sampling_query/light_bindings.rs"]
+mod light_bindings;
+#[path = "sampling_query/light_enhanced.rs"]
+mod light_enhanced;
+#[path = "sampling_query/light_paths.rs"]
+mod light_paths;
+#[path = "sampling_query/light_quality.rs"]
+mod light_quality;
+#[path = "sampling_query/light_sampling.rs"]
+mod light_sampling;
+#[path = "sampling_query/light_selection.rs"]
+mod light_selection;
+#[path = "sampling_query/lights.rs"]
+mod lights;
 #[path = "sampling_query/visibility.rs"]
 mod visibility;
 use glam::{Mat4, Vec3};
@@ -407,20 +421,12 @@ fn open_segments_exclude_both_endpoints_at_oblique_angles() -> Result<()> {
 
 // Each isotropic query starting on a convex box has probability 1/2 of
 // entering the box and finding another face. Final segments stay inside.
-#[test]
-fn replay_in_a_closed_box_matches_the_known_measure() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let mut cache = QueryCache::new(&d);
-    if d.supports_partitioned_queries() {
-        cache.policy.tlas.mode = TlasMode::Partitioned;
-    }
-    cache.policy.tlas.group_size = 2;
-    let mut source = Scene3D::new(&ctx);
+fn enclosure<'a>(
+    ctx: &NativeContext,
+    chain: &'a LodChain<'a>,
+    tex: &'a NativeTexture,
+) -> Result<Scene3D<'a>> {
+    let mut source = Scene3D::new(ctx);
     for (i, axis) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
         .into_iter()
         .enumerate()
@@ -435,10 +441,27 @@ fn replay_in_a_closed_box_matches_the_known_measure() -> Result<()> {
                     axis.extend(0.),
                     axis.extend(1.),
                 ),
-                ..layer(&chain, &tex, 0.)
+                ..layer(chain, tex, 0.)
             },
         )?;
     }
+    Ok(source)
+}
+
+#[test]
+fn replay_in_a_closed_box_matches_the_known_measure() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut cache = QueryCache::new(&d);
+    if d.supports_partitioned_queries() {
+        cache.policy.tlas.mode = TlasMode::Partitioned;
+    }
+    cache.policy.tlas.group_size = 2;
+    let source = enclosure(&ctx, &chain, &tex)?;
     let scene = source.queries(&mut cache, |id| QueryFlags {
         mask: 1,
         endpoints: id == 5,

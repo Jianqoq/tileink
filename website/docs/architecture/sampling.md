@@ -149,6 +149,152 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 
 内置估计器把标有 `endpoints` 的实例三角形作为连接目标，按均匀方向重放中间线段，双面求交，材质场景支持 MASK 裁切。BLEND 的最近命中阈值默认为 0.5，终点按覆盖率加权，连接线段和 `GpuQueries::transmittance` 逐层累乘 1 − α。直接、间接、路径、增强四种配置分别使用一段、两段、固定段数和混合段数。独立查询可用 `GpuQueries`。自定义采样可用 `GpuSparse::new_scene` 和 `run_scene`。这些接口只计算几何采样，不给场景添加光照或降噪。
 
+### 在已有命中上抽取一盏灯
+
+DX12 和 Vulkan 使用同一套接口。先建立光源列表，再为每个视口分别选择抽样方式和是否复用。灯、网格和相机须使用相同的场景原点。下面假设已有采样设备 `device`、查询视图 `view` 和连续帧号 `frame`。
+
+```rust
+use tileink::scene3d::sampling::{
+    Domain, Sampler, Sequence, Sequences,
+    scene::{CandidateBudget, LightStrategy},
+    scene::{LightReuse, GpuLights, GpuLightSampler, GpuVisibility, Light, LightDraw,
+            LightKind, LightClipmap, LightSelection, PrimaryCamera, RestirLights},
+};
+
+let lamp = Light::new(
+    LightKind::Point { position: [0., 2., 0.] },
+    [5., 3., 1.],
+);
+let mut lights = GpuLights::new(&device, &[lamp])?;
+let mut primary = GpuVisibility::new(&device, [1280, 720])?;
+primary.enable_motion();
+let mut draws = GpuLightSampler::new(&primary)?;
+draws.selection = LightSelection::ReGirClipmap(LightClipmap::default());
+draws.reuse = LightReuse::Restir(RestirLights {
+    strategy: LightStrategy::Direct,
+    budget: CandidateBudget::Fixed(4),
+    history_limit: 32, neighbors: 4,
+});
+let routes = Sequences::default()
+    .with(Domain::LightChoice, Sequence::OwenSobol)
+    .with(Domain::LightSurface, Sequence::Stbn);
+let sampler = Sampler::new(42, routes, 4)?;
+
+// 每帧提交。使用本帧的相机，切镜时增加 generation。
+let _hits = primary.run(view, PrimaryCamera::default())?;
+let _draw = draws.run(view, &primary, &lights, LightDraw {
+    sampler: sampler.frame(frame), index: 0, mask: 255,
+})?;
+let candidates = draws.output();
+```
+
+| 选灯方式 | 行为 |
+| --- | --- |
+| `LightSelection::LightBvh` | 默认方式。按当前命中的位置和法线逐层遍历光源树 |
+| `LightSelection::ReGir(LightGrid::default())` | 在固定世界网格预选候选灯，`origin` 是网格最小角 |
+| `LightSelection::ReGirClipmap(LightClipmap::default())` | 跟随相机，对齐世界格点。默认 4 层，层间格宽翻倍 |
+
+ReGIR 每格保留 `slots` 个样本，每个样本从 `candidates` 次抽取中重采样而来。格内允许重复选中同一盏灯。两种网格均在覆盖范围外回退到光源树。多层网格支持 1 到 12 层，`refresh_period` 表示轮换所有槽位需要的帧数，不能超过槽位数。新进入的格子或灯表发生变化时立即刷新。纹理宽度是 X 格数乘槽位数，高度是 Y 格数乘 Z 格数乘层数，均需在设备限制内。
+
+每种选灯方式都能搭配 `LightReuse::Independent` 或 `LightReuse::Restir`。独立抽样是默认行为。复用模式从 `index` 开始取 1 到 64 个初始候选，不能超出每帧采样块。把 `history_limit` 设为 0 可关闭时间复用，最大为 65535。把 `neighbors` 设为 0 可关闭空间复用，最大为 8。两项都关闭时仍对当前像素的多个候选做一次重采样。
+
+重采样的目标值估计几何贡献。空间复用后会重新检查当前遮挡。时间历史保存在 `draws.reservoirs()`，增强模式保留空间复用后的结果，其他模式保留空间复用前的结果。相机切换、跳帧、更新灯表和更换视口会使历史失效。场景变化后要重新提交主可见性，单独修改解析灯只需 `lights.update(&list)?`。
+
+### 自发光网格和天空
+
+可以在提交抽样前附加网格灯和线性 HDR 图。下面的 `instance` 是查询场景中的实例 ID，`pixels` 是从顶部到下方逐行排列的线性 RGB，类型为 `&[[f32; 3]]`。
+
+```rust
+use tileink::scene3d::sampling::scene::{GpuEnvironment, MeshLight};
+
+lights.set_mesh_lights(&[MeshLight {
+    instance,
+    emission: [6., 2., 1.],
+    two_sided: false,
+}])?;
+let sky = GpuEnvironment::from_latlong(&device, [width, height], pixels)?;
+lights.set_environment(Some(sky))?;
+```
+
+网格灯支持每个实例一种发光颜色，直接读取场景中已变形的三角形。天空采用经纬图，顶端朝 +Y，经度从 +X 向 +Z 增加。传入空网格列表或 `set_environment(None)` 可分别移除。解析灯、网格三角形与天空共用最多 1,048,576 个有效叶子。查询视图变化时，包含网格灯的组合表会重新生成。每盏解析灯的 `importance` 调整选中倾向，不改写发光颜色。
+
+### 输出与复用边界
+
+`draws.output()` 是一张 RGBA32F 纹理，包含与视口同尺寸、上下叠放的三个公共平面。
+
+| 平面 | RGB | A |
+| --- | --- | --- |
+| 0 | 指向发射点的单位向量 | 距离，方向光与天空用最大有限浮点值 |
+| 1 | 线性发光 RGB | 从 1 开始的灯号。依次是解析灯、网格实例、天空，0 表示空样本 |
+| 2 | 选灯校正权重 W、条件立体角密度、聚光锥衰减 | 整条路径的透过率。掩码为 0 时跳过遮挡查询 |
+
+独立 BVH 抽样时 W 是选中概率的倒数。ReGIR 和 ReSTIR 提供经过重采样的校正权重。后续估计要乘以 W，矩形、网格三角形和天空还要除以条件立体角密度。其他灯的密度字段为 0。空样本和被遮挡的样本都要计入抽取次数。
+
+### 路径空间和候选预算
+
+真实灯表只接受 `LightStrategy::Direct` 与 `LightStrategy::Enhanced(EnhancedLights { .. })`。前者从首个表面直接选灯。后者在 GPU 上抽取包含首尾的 `min_bounces..=max_bounces`，范围为 0 到 7。0 次反弹直接连灯，1 次反弹经过一个中间表面。最后的连灯段不占反弹次数。切换路径域时丢弃旧历史。低层几何测试仍可单独验证间接重连与固定路径重放。
+
+| `CandidateBudget` | 分配方式 |
+| --- | --- |
+| `Fixed(n)` | 在允许的长度上均匀抽取 n 次 |
+| `Split { direct, indirect }` | 直接和间接各用指定数量，间接部分均匀抽取正反弹次数 |
+| `Combined { direct, enhanced }` | 一部分只抽直接光，另一部分在含 0 的完整范围抽样。共用一个蓄水池，按混合概率校正重叠 |
+| `Adaptive { min, max }` | GPU 读取上一帧候选目标的相对方差、运动长度及可用的材质特征。切镜或遮挡变化导致历史失效时用上限。混合域至少保留两次抽样 |
+
+每个有效分区必须有正预算。每像素最多 64 个候选，预留的最大数量加起始索引不能超过每帧采样块。自适应使用上帧方差提前分配，本帧不按抽样结果中途停止。它是启发式分配，不保证最小方差。
+
+令 L 为允许的长度数。对长度 k，混合概率 q(k) 为各策略选择该长度的概率按候选数加权后的均值。例如直接提案 2 个、统一提案 2 个，允许 0、1、2 次反弹时，三项概率分别为 2/3、1/6、1/6。入池前将 W 乘以 `1 / (L × q(k))`，跨像素和跨帧保留抽中的长度。后续只除以一次输出的规范长度概率 `1/L`。不要再除以 q，也不要把两个覆盖同一域的独立结果直接相加。
+
+`PrefixProposal::Reconnect` 在最后一个中间点按面积重连，立体角密度为距离平方除以活动实例数、实例三角形数、三角形面积和投影余弦绝对值的乘积。更早的中间点与 `Hemisphere` 使用均匀半球。方向重放沿用种子，在当前几何上重新求交。方向射线按二值覆盖率处理透明几何，重连使用线段透过率。掩码为零跳过遮挡查询，仍需找到实际表面。
+
+`Material(Scatter)` 为各次反弹指定同一提案。可选 Lambert 余弦半球、各向同性 GGX 可见法线、理想镜面、介电反射和折射，以及基础层和清漆层的混合。粗糙度取 0 到 1，eta 是入射介质与出射介质的折射率之比。多层提案对同方向连续概率密度求和，对重合的镜面事件单独合并概率质量。落到表面下方的无效反射计为空样本，不能一直重抽到成功。
+
+`Surface { fallback }` 读取首个命中点的求值结果。先用 `request_materials` 配置，再调用主可见性。Core 提供金属度、粗糙度和法线，Full 另提供清漆、透射和 IOR。遮罩排除的像素及次级顶点使用显式 fallback，避免把屏幕上的首个材质误用到后续表面。当前没有次级顶点纹理求值或嵌套介质栈。仅启用直接光且固定预算时无需材质纹理。
+
+Enhanced 追加两层输出。第 3 层是末端表面坐标与总段数。第 4 层 XY 保存种子的低、高 16 位，Y 的第 16 位起为离散事件掩码，最低位对应第一次反弹。Z 是前缀每一步的密度或离散概率质量之积，W 是规范长度概率。求路径和时还要除以这两项。前缀中断输出全零，仍计入样本数。
+
+### 共享和存储
+
+`GpuLightBatch::new(&primary, &requests)` 合并选灯器、复用参数、采样索引和遮挡掩码均相同的请求。使用同一个采样序列与帧号调用 `run`，按原请求序号读取 `output`。重复项共享纹理与一次历史推进。不同请求仍独立维护历史，批处理不合并任意估计量。共用灯表的采样器复用最近一次匹配网格、种子和帧号的 ReGIR 结果。更换灯表或网格会失效。多个交替网格会重新调度。
+
+`storage_bytes()` 统计输出与历史的逻辑字节数，不含共享网格、场景、属性图、驱动对齐和在途资源。1920 × 1080 时，Direct 带时间历史约 284.8 MiB。默认 Enhanced 将法线压为两个 12 位八面体坐标，种子、长度、计数与面编号保持整数精度。开启固定选灯后不必保留重选随机数，双历史和输出从 474.6 降至 411.3 MiB。关闭时间和空间复用后只分配一份 Enhanced 记录，约 284.8 MiB。
+
+### 使用真实光源的 Enhanced
+
+```rust
+use tileink::scene3d::sampling::{
+    restir::Enhancements,
+    scene::EnhancedLights,
+};
+
+draws.reuse = LightReuse::Restir(RestirLights {
+    strategy: LightStrategy::Enhanced(EnhancedLights {
+        min_bounces: 0, max_bounces: 3,
+        enhancements: Enhancements::ALL,
+        duplication: Some(0.1),
+        ..Default::default()
+    }),
+    budget: CandidateBudget::Combined { direct: 1, enhanced: 3 },
+    history_limit: 32,
+    neighbors: 2,
+});
+```
+
+`neighbors` 指 0 到 8 轮空间复用。默认在半径 4 像素内配对。可用 `Enhancements::ALL.without(Enhancements::PAIRS)` 禁用互选邻居。其余开关同样可单独关闭。
+
+| 选项 | 启用时 | 关闭时 |
+| --- | --- | --- |
+| `FOOTPRINTS` | 正反向足迹控制路径共享，阈值为主射线足迹的 `footprint_scale` 倍 | 使用最短连接距离 `min_distance` |
+| `FORCE_NEE` | 保留选中的真实灯与发射点坐标 | 按原随机数在接收点重新选择并校正权重 |
+| `ALTERNATE` | 主重投影失败后尝试备用位移 | 仅使用主运动矢量 |
+| `MARGINALIZE` | 保留最后一轮复用的加权 RGB 和 | 只保留代表样本的加权 RGB |
+
+可将视口大小的 RGBA32F 纹理赋给 `draws.alternate_motion`，XY 为上一帧坐标减当前坐标，单位为像素。没有独立的备用位移时，只在有效重投影附近搜索同一图元。切镜和灯表改变会清除历史。
+
+`duplication` 控制重复样本对历史上限的影响。默认在 17×17 邻域内按起源种子计数，重复越多，允许复用的历史越短。此自适应处理可能引入偏差。设为 `None` 可固定上限。`defensive` 是留给本地样本的最低份额。
+
+`draws.reservoirs()` 的第 4 个平面保存加权可见发光 RGB 与代表样本的透过率。关闭 `FORCE_NEE` 才会增加第 5 个平面用于重放选灯。RGB 是用于验证的采样统计，不能再乘 W。
+
 ### 增量更新和时间预算
 
 - 首次提交后可用 `cache.gpu_dirty_transforms(&rows, &slots)?`。保留完整的三层变换图，第二张 RGBA32F 纹理的 X 列出全部变化的零基实例槽。负值填充，重复索引只处理一次。布局重建、版本回绕或姿势变化时仍可能读取全表。拓扑变化时重新提交场景。

@@ -108,8 +108,8 @@ impl Operation {
             shader::REUSE,
             shader::GRIS,
             shader::IMPORTANCE,
-            include_str!("../../../../shaders/sampling/restir/records.hlsli"),
-            include_str!("../../../../shaders/sampling/restir/resample.hlsli"),
+            super::program::RECORDS,
+            super::program::RESAMPLE,
             include_str!("../../../../shaders/sampling/restir/live.hlsli"),
             scene,
             if budget == DrawBudget::Feedback {

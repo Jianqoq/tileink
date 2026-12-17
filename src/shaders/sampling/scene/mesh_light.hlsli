@@ -1,0 +1,39 @@
+if(any(p>=settings.region.xy))return;
+uint key=p.y*1024u+p.x;
+if(key>=settings.region.z)return;
+if(key<settings.region.w){
+    for(uint row=0u;row<5u;row++){
+        uint2 at=ti_emitter_at(key,row);
+        TI_STORE(at,TI_LOAD(emitters,at));
+    }
+    return;
+}
+if(settings.options.y!=0u && key+1u==settings.region.z){
+    uint w,h;
+    sky.GetDimensions(w,h);
+    float4 last=TI_LOAD(sky,uint2(w-1u,h-1u));
+    float mean=clamp(last.z/(2.0f*float(w-1u))*last.w,1e-12f,1e18f);
+    TI_STORE(ti_emitter_at(key,0),float4(mean,mean,mean,6));
+    TI_STORE(ti_emitter_at(key,1),float4(0,0,0,0));
+    TI_STORE(ti_emitter_at(key,2),float4(0,0,0,0));
+    TI_STORE(ti_emitter_at(key,3),float4(0,0,0,1));
+    TI_STORE(ti_emitter_at(key,4),float4(float(settings.options.y),0,0,0));
+    return;
+}
+uint lo=0u,hi=settings.options.x;
+while(lo+1u<hi){
+    uint mid=(lo+hi)/2u;
+    if(TI_RAW(2u*mid).x<=key)lo=mid;
+    else hi=mid;
+}
+uint4 range=TI_RAW(2u*lo);
+uint4 rgb=TI_RAW(2u*lo+1u);
+uint prim=key-range.x;
+float3 a,e,f;
+ti_triangle_edges(range.z,prim,a,e,f);
+TI_STORE(ti_emitter_at(key,0),float4(asfloat(rgb.xyz),4.0f+float(rgb.w)));
+TI_STORE(ti_emitter_at(key,1),float4(a+(e+f)/3.0f,0));
+TI_STORE(ti_emitter_at(key,2),float4(e,0));
+TI_STORE(ti_emitter_at(key,3),float4(f,1));
+TI_STORE(ti_emitter_at(key,4),float4(float(range.w),float(range.z),float(prim),0));
+}

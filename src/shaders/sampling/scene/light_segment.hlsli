@@ -1,0 +1,69 @@
+// The BVH leaf proxy and the final draw share the same cone and panel geometry.
+struct TiEmitterRay {
+    float3 direction;
+    float distance_to_light;
+    float density;
+    float cone;
+    uint2 endpoint;
+    float3 emission;
+};
+TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv){
+    TiEmitterRay r=(TiEmitterRay)0;
+    r.endpoint=uint2(~0u,~0u);
+    r.emission=TI_LOAD(emitters,ti_emitter_at(key,0)).xyz;
+    float4 a=TI_LOAD(emitters,ti_emitter_at(key,1));
+    if(kind==6u){
+        ti_sky_sample(uv+0.5f,r.direction,r.emission,r.density);
+        r.distance_to_light=3.402823466e38f;
+        r.cone=1.0f;
+        return r;
+    }
+    if(kind==0u){
+        r.direction=-a.xyz;
+        r.distance_to_light=3.402823466e38f;
+        r.cone=1.0f;
+        return r;
+    }
+    float4 b=TI_LOAD(emitters,ti_emitter_at(key,2));
+    float3 delta=a.xyz-position;
+    float3 area_vector=0;
+    if(kind>=3u){
+        float3 edge_v=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
+        area_vector=cross(b.xyz,edge_v);
+        if(kind==3u)delta+=b.xyz*uv.x+edge_v*uv.y;
+        else{
+            float2 unit=uv+0.5f;
+            float t=sqrt(unit.x);
+            float2 bary=t*float2(1.0f-unit.y,unit.y);
+            delta+=b.xyz*(bary.x-1.0f/3.0f)+edge_v*(bary.y-1.0f/3.0f);
+            area_vector*=0.5f;
+            r.endpoint=uint2(TI_LOAD(emitters,ti_emitter_at(key,4)).yz);
+            r.emission*=ti_coverage(r.endpoint.x,r.endpoint.y,bary,false);
+        }
+    }
+    float r2=dot(delta,delta);
+    if(!(r2>0.0f && isfinite(r2)))return r;
+    r.distance_to_light=sqrt(r2);
+    r.direction=delta/r.distance_to_light;
+    r.cone=1.0f;
+    if(kind==2u){
+        float ramp=saturate((dot(-r.direction,b.xyz)-b.w)/(a.w-b.w));
+        r.cone=ramp*ramp;
+    }else if(kind>=3u){
+        float projected=dot(area_vector,-r.direction);
+        if(kind==5u)projected=abs(projected);
+        r.density=projected>0.0f ? r2/projected : 0.0f;
+        if(!(r.density>0.0f && isfinite(r.density)))r.distance_to_light=0.0f;
+    }
+    return r;
+}
+float ti_light_visibility(float3 position, uint2 face, TiEmitterRay r){
+    uint mask=settings.layout_info.z;
+    if(mask==0u || r.cone==0.0f)return 1.0f;
+    return ti_transmittance(position,r.direction,0.0f,r.distance_to_light,face,r.endpoint,mask);
+}
+float2 ti_light_random(uint2 p,uint domain,uint index){
+    uint4 opt=settings.options;
+    TiAddress addr=ti_address(opt.x,p,settings.region.w,opt.y,domain,0u,0u,opt.z);
+    return ti_draw(addr,index,false TI_STBN_USE).xy;
+}

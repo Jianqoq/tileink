@@ -1,0 +1,128 @@
+// The canonical prefix lives in random-number space. Re-evaluate the
+// geometry at the current receiver. Never store a previous world-space
+// direction, area, face or visibility in a temporal reservoir.
+struct TiLightWalk {
+    float3 position;
+    float3 normal;
+    uint2 face;
+    float transmission;
+    float density;
+    float importance;
+    uint seed;
+    uint segments;
+    uint delta_mask;
+#if TI_LIGHT_STRATEGY == 3
+    float3 connection; // d^2, projected cosines at the source and destination
+    float forward_pdf;
+#endif
+};
+
+#if TI_LIGHT_STRATEGY != 0
+uint ti_path_seed(uint2 p,uint index){
+    uint base=ti_pcg(ti_pcg(settings.options.x^0x257f13abu)^settings.region.w);
+    return ti_pcg(ti_pcg(ti_pcg(base^p.x)^p.y)^index);
+}
+uint ti_path_index(uint key,uint count){
+    uint r=ti_pcg(key),threshold=(0u-count)%count;
+    [loop]for(uint k=1u;r<threshold;k++)r=ti_pcg(key+k);
+    return r%count;
+}
+float4 ti_path_record(TiLightWalk w){
+    return float4(float(w.seed&65535u),float(w.seed>>16u),float(w.segments),0.0f);
+}
+// Area reconnection. Uniform live instance, uniform triangle, uniform
+// barycentrics. Convert area to the *current* receiver's solid angle.
+// Keep the prefix PDF separate from the light-selection reservoir weight.
+bool ti_light_connect(inout TiLightWalk w,uint key,float2 u){
+    uint objects_count=uint(ti_table(objects,0u).x);
+    uint obj=ti_path_index(key^0xb62149a3u,objects_count);
+    uint count=uint(ti_table(objects,1u+5u*obj).y);
+    uint prim=ti_path_index(key^0x31f97d8bu,count);
+    uint2 to=uint2(obj,prim);
+    if(all(to==w.face))return false;
+    float3 a,e,f;
+    ti_triangle_edges(obj,prim,a,e,f);
+    float2 uv=sqrt(u.x)*float2(1.0f-u.y,u.y);
+    float3 end=a+e*uv.x+f*uv.y;
+    float3 v=end-w.position,area=cross(e,f);
+    float d2=dot(v,v),projected=abs(dot(area,v));
+    if(!(d2>0.0f && projected>0.0f))return false;
+    float inv_d=rsqrt(d2);
+    float pdf=ti_relay_density(d2,0.5f*projected*inv_d,objects_count,count);
+    if(!(pdf>0.0f && isfinite(pdf)))return false;
+    float3 normal=normalize(area);
+    float forward=abs(dot(w.normal,v))*inv_d;
+    float reverse=abs(dot(normal,v))*inv_d;
+    float coverage=ti_coverage(obj,prim,uv,false);
+    uint mask=settings.layout_info.z;
+    if(mask!=0u && coverage>0.0f)
+        coverage*=ti_transmittance(w.position,v,0.0f,1.0f,w.face,to,mask);
+    w.transmission*=coverage;
+    w.density*=pdf;
+    // Bound the proxy at both grazing footprints. Do not cull a
+    // candidate that could reconnect at a neighboring receiver.
+    w.importance*=clamp(forward/pdf,0.02f,8.0f);
+#if TI_LIGHT_STRATEGY == 3
+    w.connection=float3(d2,forward,reverse);
+    w.forward_pdf=pdf;
+#endif
+    w.position=end;
+    w.normal=dot(normal,v)>0.0f?-normal:normal;
+    w.face=to;
+    return true;
+}
+// Replay a hemisphere variate instead of reconnecting an old ray hit.
+// The surface normal faces the previous vertex, including on back faces.
+bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce,inout float3 view){
+#if TI_PREFIX>=3
+    TiScatter pick=ti_scatter(pixel,bounce,w.normal,view,u,key);
+    if(!(pick.pdf>0.0f))return false;
+    float3 dir=pick.dir;
+    w.density*=pick.pdf;
+    w.delta_mask|=pick.delta<<(bounce-1u);
+#else
+    float z=u.x, r=sqrt(1.0f-z*z);
+    float s,c;
+    sincos(6.28318530718f*u.y,s,c);
+    float3 dir=float3(r*c,r*s,z);
+    if(dot(dir,w.normal)<0.0f)dir=-dir;
+    w.density*=0.15915494309f;
+#endif
+    TiHit h;
+    if(!ti_closest_from(w.position,dir,0.0f,3.402823466e+38f,255u,w.face,h))return false;
+    view=-dir;
+    w.importance*=max(0.1f,abs(dot(dir,w.normal)));
+    w.position=h.position;
+    w.normal=h.normal;
+    w.face=uint2(h.obj,h.prim);
+    return true;
+}
+#endif
+
+TiLightWalk ti_light_walk(float3 pos,float3 n,uint2 face,uint seed,uint segments,uint2 pixel){
+    TiLightWalk w=(TiLightWalk)0;
+    w.position=pos; w.normal=n; w.face=face;
+    w.transmission=1.0f; w.density=1.0f; w.importance=1.0f;
+    w.seed=seed; w.segments=segments;
+#if TI_LIGHT_STRATEGY != 0
+    float4 camera=asfloat(TI_RAW(2u));
+    float3 view=camera.w==0.0f?-camera.xyz:normalize(camera.xyz-pos);
+    if(dot(n,view)<0.0f)view=-view;
+    [loop]for(uint i=1u;i<w.segments;i++){
+        uint key=ti_pcg(seed^ti_pcg(i));
+        float2 u=float2(ti_unit(ti_pcg(key)),ti_unit(ti_pcg(key^0xc45d1327u)));
+        bool valid;
+#if TI_PREFIX == 1
+        if(i+1u==w.segments)valid=ti_light_connect(w,key,u);
+        else
+#endif
+        valid=ti_light_step(w,u,key,pixel,i,view);
+        if(!valid || !(w.density>0.0f && isfinite(w.density))){
+            w.density=0.0f;
+            w.transmission=0.0f;
+            break;
+        }
+    }
+#endif
+    return w;
+}

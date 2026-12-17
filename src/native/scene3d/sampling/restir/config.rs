@@ -8,9 +8,11 @@ use super::{
 pub enum Strategy {
     /// Identity shift for directly sampled endpoints.
     Direct,
-    /// Reconnect to the secondary vertex in solid-angle measure.
+    /// Low-level reference for secondary reconnection tests.
+    #[doc(hidden)]
     Indirect,
-    /// Random replay up to a fixed roughness and distance test.
+    /// Low-level reference for fixed replay tests.
+    #[doc(hidden)]
     Path,
     /// Unified direct and indirect sampling with dual footprint tests.
     Enhanced,
@@ -27,6 +29,13 @@ impl Enhancements {
     pub const ALTERNATE: Self = Self(8);
     pub const MARGINALIZE: Self = Self(16);
     pub const ALL: Self = Self(31);
+    #[must_use]
+    pub const fn contains(self, flag: Self) -> bool {
+        self.0 & flag.0 == flag.0
+    }
+    pub(in crate::native::scene3d::sampling) const fn bits(self) -> u32 {
+        self.0
+    }
     #[must_use]
     pub const fn without(self, mask: Self) -> Self {
         Self(self.0 & !mask.0)
@@ -74,9 +83,9 @@ impl Settings {
         }
     }
     pub(super) fn uses(self, mask: Enhancements) -> bool {
-        self.strategy == Strategy::Enhanced && self.enhancements.0 & mask.0 != 0
+        self.strategy == Strategy::Enhanced && self.enhancements.contains(mask)
     }
-    pub(super) fn validate(self) -> Result<()> {
+    pub(in crate::native::scene3d::sampling) fn validate(self) -> Result<()> {
         if !self.gate.relative_depth.is_finite()
             || self.gate.relative_depth < 0.
             || !(-1.0..=1.).contains(&self.gate.min_cosine)

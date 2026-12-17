@@ -1,0 +1,51 @@
+// Invert the row/column CDFs, then sample azimuth and cos(theta)
+// uniformly in the texel. The small uniform sphere component retains
+// support even if adding a dim texel did not advance a float CDF.
+void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
+    uint w,h;
+    sky.GetDimensions(w,h);
+    w--;
+    const float pi=3.141592654f,uniform_part=0.015625f;
+    float total=TI_LOAD(sky,uint2(w,h-1u)).z;
+    bool uniform_draw=u.x<uniform_part||total<=0.0f;
+    float row_sample=u.y*total;
+    uint x=0u,y=0u;
+    if(uniform_draw){
+        y=min(h-1u,uint(acos(1.0f-2.0f*u.y)*float(h)/pi));
+    }else{
+        uint hi=h;
+        while(y+1u<hi){
+            uint mid=(hi+y)/2u;
+            if(TI_LOAD(sky,uint2(w,mid-1u)).z<=row_sample)y=mid;
+            else hi=mid;
+        }
+    }
+    float4 row=TI_LOAD(sky,uint2(w,y));
+    float prev_y=y>0u?TI_LOAD(sky,uint2(w,y-1u)).z:0.0f;
+    float col_sample=(u.x-uniform_part)/(1.0f-uniform_part)*row.x;
+    float longitude=total>0.0f?u.x/uniform_part:u.x;
+    if(uniform_draw)x=min(w-1u,uint(longitude*float(w)));
+    else{
+        uint hi=w;
+        while(x+1u<hi){
+            uint mid=(hi+x)/2u;
+            if(TI_LOAD(sky,uint2(mid-1u,y)).w<=col_sample)x=mid;
+            else hi=mid;
+        }
+    }
+    float4 texel=TI_LOAD(sky,uint2(x,y));
+    float prev_x=x>0u?TI_LOAD(sky,uint2(x-1u,y)).w:0.0f;
+    float dy=row.z-prev_y,dx=texel.w-prev_x;
+    float solid_angle=row.y*2.0f*pi/float(w);
+    float cosine=1.0f-2.0f*u.y;
+    if(!uniform_draw){
+        longitude=(float(x)+saturate((col_sample-prev_x)/max(dx,1e-35f)))/float(w);
+        cosine=cos(pi*float(y)/float(h))-row.y*saturate((row_sample-prev_y)/max(dy,1e-35f));
+    }
+    float radial=sqrt(saturate(1.0f-cosine*cosine));
+    float angle=2.0f*pi*longitude;
+    dir=float3(radial*cos(angle),clamp(cosine,-1.0f,1.0f),radial*sin(angle));
+    rgb=texel.xyz;
+    float importance=row.x>0.0f&&total>0.0f?(dy/total)*(dx/row.x)/solid_angle:0.0f;
+    pdf=total>0.0f?lerp(importance,0.25f/pi,uniform_part):0.25f/pi;
+}
