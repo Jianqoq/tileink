@@ -58,23 +58,25 @@ float3 ti_proposal_axis(TiHit h,bool volume){
 }
 float ti_sky_mixture(float3 d,float3 axis,float pdf){
     if(TI_RAW(17).x==0 || !any(axis!=0))return pdf;
-    return lerp(pdf,saturate(dot(d,axis))*0.31830988618f,0.25f);
+    return lerp(pdf,saturate(dot(d,axis))*0.31830988618f,asfloat(TI_RAW(22).z));
 }
 TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     TiEmitterRay r;
-    if(u.x<0.25f){
+    float mix_cos=asfloat(TI_RAW(22).z);
+    if(u.x<mix_cos){
         float s,c;
         sincos(6.28318530718f*u.y,s,c);
         float3 t=ti_axis(axis);
         r=(TiEmitterRay)0;
         r.endpoint=uint2(~0u,~0u);
-        r.direction=sqrt(4*u.x)*(c*t+s*cross(axis,t))+sqrt(saturate(1-4*u.x))*axis;
+        float radius2=u.x/max(mix_cos,1e-20f);
+        r.direction=sqrt(radius2)*(c*t+s*cross(axis,t))+sqrt(saturate(1-radius2))*axis;
         r.emission=ti_environment(r.direction);
         r.distance_to_light=3.402823466e38f;
         r.cone=1;
         r.density=ti_sky_density(r.direction);
     }else{
-        u.x=(u.x-0.25f)/0.75f;
+        u.x=(u.x-mix_cos)/(1-mix_cos);
         r=ti_light_ray(key,6u,float3(0,0,0),u-0.5f);
     }
     r.density=ti_sky_mixture(r.direction,axis,r.density);

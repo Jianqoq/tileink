@@ -127,7 +127,7 @@ fn compile(
         COLOR
     };
     let program = key.program;
-    let pbr = program != super::super::graphics::Program::Basic;
+    let pbr = program.slots() > 1;
     let samples = vk::SampleCountFlags::from_raw(key.samples);
 
     let mut s = Pipeline {

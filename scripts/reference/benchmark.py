@@ -59,6 +59,34 @@ def run(*cmd, **env):
     subprocess.run(cmd, cwd=ROOT, check=True, env=clean | env)
 
 
+def build_binaries(root):
+    binaries = {}
+    for backend, flags in [('dx12', []), ('vulkan', ['--no-default-features', '--features', 'vulkan'])]:
+        run('cargo', 'build', '--release', *flags, '--example', 'reference_trace')
+        src = Path(os.environ.get('CARGO_TARGET_DIR', ROOT/'target'))
+        binaries[backend] = root / f'{backend}.exe'
+        shutil.copy2(src / 'release/examples/reference_trace.exe', binaries[backend])
+    return binaries
+
+
+def measure(binaries, folder, output, stage, spp, timings, settle=0, target_error=None):
+    controls = options(stage) | dict(TRACE_FRAMES=str(timings), TRACE_SETTLE=str(settle))
+    if target_error is not None:
+        controls['TRACE_TARGET_ERROR'] = str(target_error)
+    for api, binary in binaries.items():
+        if spp == [1,2,4,8,16]:
+            run(binary, folder, 'bench', output, **controls)
+            continue
+        path = output/f'{api}.csv'
+        rows = []
+        for count in spp:
+            run(binary, folder, 'bench', output, TRACE_SPP=str(count), **controls)
+            header, row = path.read_text().splitlines()
+            rows.append(row)
+        path.write_text('\n'.join([header, *rows])+'\n')
+    shutil.copy2(folder/'scene.json', output)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output', type=Path)
@@ -83,12 +111,7 @@ def main():
     root.mkdir(parents=True, exist_ok=False)
     dest = root / 'results'
     blender = [args.blender, '-b', '--factory-startup', '-t', '1', '--python-exit-code', '1', '-P']
-    binaries = {}
-    for backend, flags in [('dx12', []), ('vulkan', ['--no-default-features', '--features', 'vulkan'])]:
-        run('cargo', 'build', '--release', *flags, '--example', 'reference_trace')
-        src = Path(os.environ.get('CARGO_TARGET_DIR', ROOT/'target'))
-        binaries[backend] = root / f'{backend}.exe'
-        shutil.copy2(src / 'release/examples/reference_trace.exe', binaries[backend])
+    binaries = build_binaries(root)
     for scene in args.scenes:
         model, extra = export_settings(scene)
         if args.assets:
@@ -103,19 +126,7 @@ def main():
         run(*blender, HERE/'images.py', '--', folder)
         for stage in args.stages:
             output = dest / stage / name
-            for api, binary in binaries.items():
-                controls = options(stage) | dict(TRACE_FRAMES=str(args.timings))
-                if args.spp == [1,2,4,8,16]:
-                    run(binary, folder, 'bench', output, **controls)
-                    continue
-                path = output/f'{api}.csv'
-                rows = []
-                for count in args.spp:
-                    run(binary, folder, 'bench', output, TRACE_SPP=str(count), **controls)
-                    header, row = path.read_text().splitlines()
-                    rows.append(row)
-                path.write_text('\n'.join([header, *rows])+'\n')
-            shutil.copy2(folder/'scene.json', output)
+            measure(binaries, folder, output, stage, args.spp, args.timings)
             run(*blender, HERE/'images.py', '--', output)
     for step in ('sweep', 'performance', 'gallery'):
         run(sys.executable, HERE/f'{step}.py', dest)

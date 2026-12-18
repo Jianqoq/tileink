@@ -31,8 +31,8 @@ def sweep(folder, results):
         for row in rows:
             spp = int(row['spp'])
             data = frames(results, meta, f'{api}-{spp}')
-            static = metric(ref[:1], data[:1])
             all_frames = metric(ref, data)
+            static = all_frames if len(ref) == 1 else metric(ref[:1], data[:1])
             elapsed = float(row['median']) if row.get('median') else None
             if baseline is None:
                 baseline = all_frames['rmse']

@@ -86,7 +86,12 @@ pub use feedback::FeedbackRate;
 mod motion;
 mod surface;
 pub use diagnostic::DebugView;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod raster;
 pub(super) mod visibility;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+use raster::Raster;
+pub(in crate::native::scene3d) use visibility::ViewBuffer;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 mod paths;
 mod photons;
@@ -258,7 +263,7 @@ enum QueryKind {
 /// kernels separate avoids rebinding history on cuts or on static frames.
 struct QueryKernel {
     kind: QueryKind,
-    cached: Option<(Layout, ShaderPipeline)>,
+    cached: Option<(Layout, bool, ShaderPipeline)>,
 }
 impl QueryKernel {
     const fn new(kind: QueryKind) -> Self {
@@ -266,11 +271,17 @@ impl QueryKernel {
     }
 
     fn get(&mut self, scene: &QueryView, size: [u32; 2]) -> Result<&ShaderPipeline> {
-        if self
-            .cached
-            .as_ref()
-            .is_none_or(|(n, _)| !n.supports(scene.descriptors()))
-        {
+        self.program(scene, size, false)
+    }
+    fn program(
+        &mut self,
+        scene: &QueryView,
+        size: [u32; 2],
+        raster: bool,
+    ) -> Result<&ShaderPipeline> {
+        if self.cached.as_ref().is_none_or(|(n, was_raster, _)| {
+            *was_raster != raster || !n.supports(scene.descriptors())
+        }) {
             let n = scene.descriptors();
             let (input, extra, body) =
                 if matches!(self.kind, QueryKind::Primary | QueryKind::Moving) {
@@ -292,7 +303,13 @@ impl QueryKernel {
             } else {
                 ""
             };
-            let header = super::resident::prelude(&format!("{QUERY}\n{motion}\n{extra}"));
+            let resolve = if raster {
+                include_str!("../../../shaders/sampling/scene/raster.hlsli")
+            } else {
+                ""
+            };
+            let header =
+                super::resident::prelude(&format!("{QUERY}\n{motion}\n{resolve}\n{extra}"));
             let mut inputs = vec![input];
             let queued_body;
             let body = if matches!(self.kind, QueryKind::Queued) {
@@ -309,16 +326,19 @@ impl QueryKernel {
             if n.masks > 0 {
                 inputs.push("opacity_maps");
             }
+            if raster {
+                inputs.push("raster_ids");
+            }
             if moving {
                 inputs.push("prior_pose");
             }
             let program =
                 super::restir::program::indexed_kernel(size, &inputs, &header, "", body, n)?;
-            self.cached = Some((n, program));
+            self.cached = Some((n, raster, program));
         }
         self.cached
             .as_ref()
-            .map(|v| &v.1)
+            .map(|v| &v.2)
             .ok_or_else(|| invalid("missing query program"))
     }
 }

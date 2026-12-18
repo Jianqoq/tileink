@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tileink · 原生光追对照</title>
+<style>
+*{box-sizing:border-box}body{background:#101417;color:#eff5f6;max-width:1560px;margin:auto;padding:2vw;font:15px/1.5 system-ui,sans-serif}
+header,nav,section,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+header{border-bottom:1px solid #374145}h1{font-size:1.55rem;margin:.5rem 0 1rem}a,strong{color:#8adfcc}
+label,p,small,footer{color:#afbdc3}select,button{display:block;margin:.28rem 0;padding:7px 10px;background:#202a30;color:inherit;border:1px solid #415057;border-radius:.35rem;font-size:1rem}
+select{color:#fff;width:100%}label{flex:1}nav{margin:1.1rem 0}section{padding:.5rem 0 1rem}b{display:block;font-size:1.15rem;font-variant-numeric:tabular-nums}
+figure{margin:0;position:relative;overflow:auto;background:#080b0c;max-height:76vh}
+#pair{position:relative;width:100%}#pair.exact{width:max-content}
+img{display:block;width:100%}#actual{position:absolute;inset:0;clip-path:inset(0 50% 0 0)}
+#bar{position:absolute;top:0;bottom:0;left:50%;border-right:1px solid white;box-shadow:0 0 2px #000}
+#split{width:100%;margin:10px 0;accent-color:#8adfcc;cursor:ew-resize}
+footer{justify-content:flex-start;gap:1.5rem}a{text-underline-offset:.25em}
+.runs{overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:8px;border-bottom:1px solid #374145}th:first-child,td:first-child{text-align:left}
+caption{text-align:left;margin:20px 0 8px;font-weight:600}th{font-weight:400;color:#afbdc3}
+tr.current{background:#17312e}td button{border:0;background:none;padding:0;color:#8adfcc;cursor:pointer;text-decoration:underline}
+@media(max-width:750px){body{padding:16px}label{flex:1 0 28%}section div{width:46%}h1{font-size:1.2rem}}
+</style>
+<header><h1>Tileink <strong> / </strong> 原生光追对照</h1><a href="measurements.csv">完整测量 CSV ↗</a></header>
+<nav>
+<label>场景<select id="scene"></select></label><label>分辨率<select id="height"></select></label>
+<label>后端<select id="api"></select></label><label>采样<select id="stage"></select></label>
+<label>路径预算<select id="spp"></select></label><label>环境旋转<select id="frame"></select></label>
+<label id="control" hidden>右侧对照<select id="source"></select></label>
+</nav>
+<section id="summary"></section>
+<header><strong id="lhs"></strong><button id="zoom">原始像素</button><span id="rhs"></span></header>
+<figure><div id="pair"><img id="ref" alt="Cycles 参考图"><img id="actual" alt="Tileink 原生渲染"><i id="bar"></i></div></figure>
+<input id="split" type="range" min="0" max="100" value="50" aria-label="调整两幅图的分界线">
+<footer><a id="blend">Blender 场景</a><a id="exr">参考 EXR</a><a id="rgb">渲染 RGB32F</a><span id="info"></span></footer>
+<div class="runs"><table>
+<caption>同场景、分辨率和后端的收敛对照</caption>
+<thead><tr><th>点击切换画面</th><th>P50 ms</th><th>P95 ms</th><th>峰值 MiB</th><th>RMSE</th><th>相对 1 SPP 降幅</th><th>时间收敛指数</th><th>实际 SPP</th></tr></thead>
+<tbody id="runs"></tbody>
+</table></div>
+<p>移动滑块对照左右画面。原始像素模式可滚动查看细节。预览按相同的 Standard 变换显示，高光会截白。误差在显示变换前计算。高亮区域取 Cycles 各帧最亮的 0.1% 像素，含并列值。对数 RMSE 取 log₂(1 + Y) 与参考图的差。旋转序列的指标覆盖全部角度，选择角度只切换预览。</p>
+<script>
+const rows=/*DATA*/, $=id=>document.getElementById(id)
+const label={hybrid:'Hybrid',path:'Path',car:'汽车',watch:'腕表',lounge:'室内',atrium:'中庭',stratified:'分层',guided:'路径引导',adaptive2:'自适应',dx12:'DX12',vulkan:'Vulkan'}
+function choose(id,options,initial){
+  const el=$(id), old=el.value||initial
+  el.replaceChildren(...Array.from(options,([key,value])=>new Option(value,key)))
+  if(options.has(old))el.value=old
+  return el.value
+}
+const mode=r=>r.phase?r.phase+'-'+r.stage:r.stage
+const title=r=>({before:'优化前 · ',after:'优化后 · '}[r.phase]||'')+label[r.stage]
+function compare(selected){
+  const group=rows.filter(r=>r.scene===selected.scene&&r.library===selected.library&&r.api===selected.api)
+  $('runs').replaceChildren(...group.map(r=>{
+    const initial=group.find(v=>mode(v)===mode(r)&&v.spp==='1')
+    const tr=document.createElement('tr'), first=document.createElement('td'), button=document.createElement('button')
+    if(r===selected)tr.className='current'
+    button.textContent=title(r)+' · '+r.spp+' SPP'
+    button.onclick=()=>{
+      $('stage').value=mode(r)
+      draw(r.spp)
+    }
+    first.append(button)
+    tr.append(first)
+    const drop=r===initial?'—':(100*(1-r.rmse/initial.rmse)).toFixed(1)+'%'
+    for(const value of [(+r.median).toFixed(2),(+r.p95).toFixed(2),(r.peak_bytes/1048576).toFixed(0),
+      (+r.rmse).toFixed(5),drop,r.time_convergence?(+r.time_convergence).toFixed(3):'—',
+      r.actual_spp!=null?(+r.actual_spp).toFixed(4):r.stage==='adaptive2'?'—':r.spp]){
+      const cell=document.createElement('td')
+      cell.textContent=value
+      tr.append(cell)
+    }
+    return tr
+  }))
+}
+function draw(budget){
+  let available=rows
+  const keyOf=(r,field)=>field==='scene'?r.library+'/'+r.scene.split('-')[0]:field==='stage'?mode(r):r[field]
+  for(const field of ['scene','height','api','stage','spp']){
+    const options=new Map()
+    for(const r of available){
+      const name=r.scene.split('-')[0]
+      const key=keyOf(r,field)
+      const text={stage:title(r),scene:label[name]+(+r.cameras>1?' · 旋转':''),height:r.width+' × '+r.height,spp:r.spp+' SPP'}
+      options.set(key,text[field]||label[key]||key)
+    }
+    if(field==='spp'&&budget) $('spp').replaceChildren()
+    const value=choose(field,options,field==='spp'?(budget||'4'):'')
+    available=available.filter(r=>keyOf(r,field)===value)
+  }
+  const r=available[0], i=choose('frame',new Map(r.yaw.map((y,n)=>[String(n),y+'°'])))
+  compare(r)
+  const path=v=>(v.image_root||v.run+'/'+v.stage)+'/'+v.scene+'/'+v.api+'-'+v.spp+'-'+i
+  const ref=r.library+'/'+r.scene+'/', gpu=path(r)
+  const choices=new Map([['cycles','Cycles']])
+  if(r.phase){
+    choices.set('peer','同模式前后对照')
+    if(!r.image_root)choices.set('full','优化后 · 分层')
+  }
+  $('control').hidden=!r.phase
+  const source=choose('source',choices,'cycles')
+  const peer=source==='cycles'?null:rows.find(v=>v.library===r.library&&v.scene===r.scene&&v.api===r.api&&v.spp===r.spp&&
+    (source==='peer'?v.stage===r.stage&&v.phase!==r.phase:v.phase==='after'&&v.stage==='stratified'))
+  $('ref').src=peer?path(peer)+'.png':ref+'cycles-'+i+'.png'
+  $('actual').src=gpu+'.png'
+  $('blend').href=ref+r.model+'.blend'
+  $('exr').href=ref+'cycles-'+i+'.exr'
+  $('rgb').href=gpu+'.rgb'
+  $('lhs').textContent='左 · '+title(r)+' · '+label[r.api]+' · '+r.spp+' SPP'
+  $('rhs').textContent=peer?'右 · '+title(peer)+' · '+peer.spp+' SPP':'右 · Cycles '+r.cycles_spp+' SPP'
+  $('ref').alt=$('rhs').textContent
+  $('info').textContent=r.hdri+' · '+Number(r.triangles).toLocaleString()+' 个三角形 · '+r.frames+' 帧计时'
+  if(r.target_error) $('info').textContent+=' · 目标误差 '+r.target_error+' · 减采样像素 '+(100*r.reduced_fraction).toFixed(2)+'%'
+  const stats={'GPU 中位数':(+r.median).toFixed(2)+' ms','GPU P95':(+r.p95).toFixed(2)+' ms',
+    '串行 FPS':(+r.fps).toFixed(1),'峰值显存':(+r.peak_bytes/1048576).toFixed(0)+' MiB',
+    '线性 RMSE':(+r.rmse).toFixed(5),'总能量偏差':((+r.energy-1)*100).toFixed(3)+'%',
+    '收敛指数':r.convergence?(+r.convergence).toFixed(3):'基准',
+    '前 0.01% 平方误差占比':(r.tail_fraction*100).toFixed(1)+'%',
+    '高亮 RGB RMSE':r.highlight_rmse.toFixed(5),'对数 RMSE':r.log_rmse.toFixed(5)}
+  $('summary').replaceChildren(...Object.entries(stats).map(([name,val])=>{
+    const item=document.createElement('div'),title=document.createElement('small'),number=document.createElement('b')
+    title.textContent=name
+    number.textContent=val
+    item.append(title,number)
+    return item
+  }))
+}
+$('split').oninput=e=>{
+  $('bar').style.left=e.target.value+'%'
+  $('actual').style.clipPath='inset(0 '+(100-e.target.value)+'% 0 0)'
+}
+$('zoom').onclick=()=>{
+  $('zoom').textContent=$('pair').classList.toggle('exact')?'适应窗口':'原始像素'
+}
+document.querySelector('nav').onchange=()=>draw()
+draw()
+</script>
+</html>

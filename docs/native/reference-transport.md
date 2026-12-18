@@ -1,6 +1,6 @@
 # GPU 光照传输与 Blender 对照
 
-[GpuTransport](../../src/native/scene3d/sampling/scene/transport.rs) 和 [GpuReferenceTracer](../../src/native/scene3d/sampling/scene/reference.rs) 共用场景、材质、光源和[积分内核](../../src/shaders/sampling/scene/reference.hlsli)。调用方显式创建它们，普通视口和 Studio 仍保持无光照。积分阶段输出未降噪的线性 RGB。可选择独立的间接光缓存和降噪后端。见[九项检查、双后端实测与复现方法](transport-sweep.md)。
+[GpuTransport](../../src/native/scene3d/sampling/scene/transport.rs) 和 [GpuReferenceTracer](../../src/native/scene3d/sampling/scene/reference.rs) 共用场景、材质、光源和[积分内核](../../src/shaders/sampling/scene/reference.hlsli)。可直接创建这些对象，也可以从 [Studio 的原生光追视口](live-rays.md) 接入。积分阶段输出未降噪的线性 RGB。可选择独立的间接光缓存和降噪后端。见[九项检查、双后端实测与复现方法](transport-sweep.md)。
 
 ## 模式与资源
 
@@ -10,9 +10,11 @@
 | Path | 积分器查询相机射线 | GPU 射线查询 | 可选复用，开启后相机样本与储备池对齐 |
 | Reference | 独立抖动，每次从帧 0 开始 | GPU 射线查询 | 禁用 |
 
-先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层和自适应模式按维度独立置换 Sobol 样本。每批至多 16 次调度，每次至多 4 个样本，两张 RGBA32F 图在同一队列交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
+先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层和自适应模式按维度独立置换 Sobol 样本。每批至多 16 次调度，每次至多 4 个样本，单批可直接写一张 RGBA32F 图，需要跨调度累积时再分配第二张图交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
 
-内置主可见性通过硬件射线查询获得。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。该入口不消费另一套可见性生成的储备池。目前验证用已知命中图集回灌，没有接通 Studio 的实机光栅 G-buffer。
+独立调用 `GpuVisibility::run` 使用硬件射线查询。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。该入口不消费另一套可见性生成的储备池。
+
+[原生视口 Hybrid](hybrid-gbuffer.md) 在 `Scene::render_rays` 内用索引绘制生成紧凑可见性，再解析到同一个 `GpuVisibility`，可以直接供储备池和光传输使用。它与独立 PBR 视口各自持有附件。
 
 `signals` 仅返回同一可见性流、同一序号的像素中心辐亮度、命中图集和材质图集。抖动、外部图集、重新提交相机和替换材质会使其不可用。打开 `split_signals` 可取得漫反射和高光辐亮度、各自的亮度加权命中距离、法线与粗糙度、漫反射率、F0 和自发光。`GpuRayFilter` 读取同一帧的分量与运动图集，分别接入 REBLUR、RELAX 或 DLSS RR。
 

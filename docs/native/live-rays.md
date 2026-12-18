@@ -4,11 +4,23 @@
 
 在支持硬件射线查询的 DX12 或 Vulkan 设备上，把场景、同设备的 RGBA8 输出、视口尺寸、相机、`pbr::RaySettings` 和解析光源传给 `pbr::Scene::render_rays`。每个视口持有一个 `Renderer3D`。返回的 `SceneFrame` 记录 GPU 提交。提交完成后，可以通过 `Renderer3D::ray_output()` 读取显示映射之前的线性 HDR。零尺寸、失败和切换渲染路径会使旧输出失效。
 
-- Hybrid 从已有的主可见性记录开始积分，Path 从相机射线开始。两者共用材质、光源表、采样和输出通道。
+- Hybrid 先用光栅深度选出像素中心的实例与三角形，解析出主命中后供后续阶段共用。固定机位、场景未变且没有时序消费者时，继续使用已解析的 G-buffer。无时序依赖的 Path 直接采样相机射线。见[实测、回退条件与验收记录](hybrid-gbuffer.md)。
 - Bevy 实体挂载 `RayLight` 后，系统按可见性和世界变换提取方向光、点光、聚光或矩形光。常量自发光网格参与选灯，贴图自发光仍在命中时求值。
 - Studio 的 Ray tracing 页分别设置 Scene 和 Game。项目保存到 `sampling.transport`，默认关闭。旧版 `sampling.rays` 预算不会开启新视口。Vulkan 必须在创建设备时请求射线查询能力。
 - 视口选择分层、独立或自适应采样。ReSTIR 可选 DI、GI、PT 或 Enhanced。使用 NRC 或 SHaRC 时关闭储备池，防止两个估计器同时替代同一段路径。缓存依赖本地 SDK 桥和兼容设备，建议先用 Native 作基线。
-- 降噪可选 Raw、REBLUR、RELAX 或原生 DLSS RR。各自单独运行，原生 RR 的输入和输出尺寸相同。光追视口不继承光栅视口的超分辨率和 MSAA。环境输入为常量 RGB，保留独立的光栅海面、天空和雾通道，它们尚未参与此积分器。
+- 降噪可选 Raw、REBLUR、RELAX 或原生 DLSS RR。各自单独运行，原生 RR 的输入和输出尺寸相同。光追视口不继承光栅视口的超分辨率和 MSAA。独立的光栅海面、天空和雾尚未参与此积分器。
+
+## HDR 环境
+
+用同设备的 `SamplingDevice` 和 `GpuEnvironment::from_hdr` 上传 Radiance RGBE，或将 EXR 解码为场景线性 RGB 后传给 `from_latlong`。经纬图首行朝 +Y，经度从 +X 向 +Z 增加。
+
+```rust
+let map = GpuEnvironment::from_hdr(&device, &bytes)?;
+let orientation = glam::Quat::from_rotation_y(yaw_radians);
+renderer.set_ray_environment(Some(map.rotated(orientation.to_array())?))?;
+```
+
+`rotated` 设置从贴图到世界的绝对旋转，四元数按 XYZW 排列。旋转共享辐射与重要性分布。改变方向会使旧输出和光照历史失效，等效的正负四元数不会重复重置。调整视口大小保留覆盖。调用 `renderer.set_ray_environment(None)?` 恢复 `RaySettings::environment` 的常量 RGB。底层接口直接用 `GpuLights::set_environment`。参见[原生分辨率与 Cycles 对照](native-hdri.md)。
 
 ## 路径调度和实验参数
 
@@ -23,7 +35,15 @@
 | `caustics` / `caustic_branches` | 关闭 / 2 | 首次漫反射后遇到低粗糙度金属或透射材质，复用前缀并平均 2 或 4 条后续路径。没有覆盖全部焦散路径。 |
 | `cache_interval` | 1 | NRC 和 SHaRC 在前九次训练后每 1 到 8 帧更新。预测仍按原分辨率查询，跳帧期间使用实际训练帧的矩阵。几何变化触发提前更新。 |
 
-自适应采样从 2 SPP 开始，按相邻像素对分配相机路径上限。GPU 结合材质、边界、历史亮度方差与首条路径段数分配配额。奇数宽度的末列不交换配额。历史稳定时允许提前停止，最终用各像素的实际配额归一化。1 SPP 跳过分配。4 至 32 SPP 的 Megakernel 在未开启顶点合并时，用间接调度处理超额样本。反弹、阴影和焦散分支仍有额外成本，不能用 SPP 保证帧时间。见[自适应采样与世界空间引导实测](adaptive-guiding.md)。
+### 自适应采样的目标误差
+
+`RaySettings::adaptive_target_error` 和 `GpuTransport::adaptive_target_error` 设置 `PathSampling::Adaptive` 的目标标准误差，单位为 `log2(1 + Y)`，Y 为场景线性亮度。默认 0.01。目标为 0 或预算只有 1、2 SPP 时使用完整分层采样，跳过分配，也不产生 `allocation_history()`。负值及非有限目标会被拒绝。
+
+从 3 SPP 起，至少三个有效历史帧才能释放路径。根据历史均值的方差、有效年龄和上一帧第一条路径的亮度偏差，估算满足目标所需的样本数。每个像素至少保留原预算的一半，向上取整。若完整预算也达不到目标，保留全额。相邻像素只能使用已释放的样本。奇数宽度的末列独立处理。按实际路径数归一化，当前帧的亮暗不会改变其自身被纳入估计的概率。
+
+在 Studio 的 Ray tracing 选择 Adaptive 后，用 Target error 设置每台相机的目标，Full 保留完整配额。Bevy 的 `rays::Options::adaptive_target_error` 会随项目保存。缺少该字段的旧项目使用 0.01。对于能量集中在小范围的环境图，窄反射、透射和无亮度历史的表面保留全额，其他像素在历史不足八帧时最多释放四分之一。
+
+这个目标约束的是对减少样本后误差的预测。少量历史可能漏掉罕见高光，实际 RGB 误差仍需对照高采样参考。查看 [HDRI 与目标误差复测](adaptive-hdri.md) 和 [早期分配方法](adaptive-guiding.md)。
 
 原生 `GpuTransport` 还提供实验性 `vertex_merging`。开启后设置正的 `photon_radius`，使用 Megakernel，关闭储备池、缓存和焦散分裂。关闭合并且半径为正时，光子只引导采样。见[固定预算和同误差对照](native-budget.md)。
 

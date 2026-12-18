@@ -41,8 +41,25 @@ struct Surface {
 struct Camera {
     #[serde(default)]
     key_light: Option<f32>,
+    #[serde(default)]
+    environment_yaw: f32,
     eye: [f32; 3],
     target: [f32; 3],
+}
+#[derive(Deserialize)]
+struct Panorama {
+    size: [u32; 2],
+}
+
+impl Camera {
+    fn world(&self, env: &GpuEnvironment) -> Result<GpuEnvironment> {
+        use glam::Quat;
+        // Blender Z-up, u = 1/2 - atan2(y, x) / tau. Native +Y is north
+        // and u = 0 points along local +X, so map X,Y,Z to -X,Z,Y.
+        let q = Quat::from_rotation_z(self.environment_yaw + std::f32::consts::PI)
+            * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        Ok(env.rotated(q.to_array())?)
+    }
 }
 #[derive(Deserialize)]
 struct Export {
@@ -57,6 +74,22 @@ struct Export {
     textures: Vec<[u32; 2]>,
     cameras: Vec<Camera>,
     sky: [f32; 3],
+    environment: Option<Panorama>,
+}
+
+impl Panorama {
+    fn upload(&self, device: &SamplingDevice, dir: &std::path::Path) -> Result<GpuEnvironment> {
+        let bytes = fs::read(dir.join("environment.f32"))?;
+        let (texels, tail) = bytes.as_chunks::<12>();
+        if !tail.is_empty() {
+            return Err("partial RGB32F environment texel".into());
+        }
+        let pixels: Vec<_> = texels
+            .iter()
+            .map(|v| std::array::from_fn(|i| f32::from_le_bytes(v.as_chunks::<4>().0[i])))
+            .collect();
+        Ok(GpuEnvironment::from_latlong(device, self.size, &pixels)?)
+    }
 }
 impl Surface {
     fn material(&self) -> pbr::Material {
@@ -190,9 +223,14 @@ pub fn run() -> Result<()> {
         max_error_pixels: 0.,
         max_transparent_layers: 1,
     };
+    let world = export
+        .environment
+        .as_ref()
+        .map(|e| e.upload(&device, &dir))
+        .transpose()?;
     if arg == "live" {
         let root = PathBuf::from(args.next().ok_or("expected results folder")?);
-        return live::run(&ctx, &scene, &export, initial, &root);
+        return live::run(&ctx, &scene, &export, world.as_ref(), initial, &root);
     }
     let mut cache = QueryCache::new(&device);
     let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
@@ -200,11 +238,13 @@ pub fn run() -> Result<()> {
     hits.request_materials(&atlas, &materials, MaterialOutput::Core, None)?;
     let mut lamps = GpuLights::new(&device, &[])?;
     lamps.set_mesh_lights(&sources)?;
-    lamps.set_environment(Some(GpuEnvironment::from_latlong(
-        &device,
-        [1, 1],
-        &[export.sky],
-    )?))?;
+    if world.is_none() {
+        lamps.set_environment(Some(GpuEnvironment::from_latlong(
+            &device,
+            [1, 1],
+            &[export.sky],
+        )?))?;
+    }
     let aspect = export.width as f32 / export.height as f32;
     let fov = 2. * (export.sensor / (2. * export.lens * aspect)).atan();
     let projection = glam::camera::rh::proj::directx::perspective(fov, aspect, 0.01, 10.);
@@ -221,6 +261,7 @@ pub fn run() -> Result<()> {
             view,
             hits: &mut hits,
             lamps: &mut lamps,
+            world: world.as_ref(),
             sources,
             key_light: 1.,
             export: &export,
@@ -232,6 +273,9 @@ pub fn run() -> Result<()> {
     }
     let mut pt = GpuReferenceTracer::new(&hits)?;
     for (i, key) in export.cameras.iter().enumerate() {
+        if let Some(env) = &world {
+            lamps.set_environment(Some(key.world(env)?))?;
+        }
         let vp = projection
             * glam::camera::rh::view::look_at_mat4(key.eye.into(), key.target.into(), Vec3::Z);
         hits.run(

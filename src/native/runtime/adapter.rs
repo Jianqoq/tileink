@@ -326,6 +326,15 @@ impl Adapter {
             Device::Metal(_) => None,
         }
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn raster_primitive_id(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(_) => true,
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.enabled.primitive_id,
+        }
+    }
     pub(in crate::native) fn ray_queries(&self) -> bool {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]

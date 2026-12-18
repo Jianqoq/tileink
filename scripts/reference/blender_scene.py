@@ -9,6 +9,7 @@ import numpy as np
 from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).parent))
 import workshop
+import panorama
 from benchmark import SCENES
 
 
@@ -79,15 +80,26 @@ def main():
     ap.add_argument('--detail',action='store_true',help='additional physical features for the four industrial sets')
     ap.add_argument('--glass-roughness',type=float,help='override solid glass in both exports')
     ap.add_argument('--stress', action='store_true', help='foreground disocclusion and animated key light')
-    ap.add_argument('--scene',choices=SCENES,default='workshop')
+    ap.add_argument('--hdri', type=Path, help='scene-linear HDR or EXR environment')
+    ap.add_argument('--yaw', type=float, default=0., help='world rotation about +Z in degrees')
+    ap.add_argument('--turn', type=float, default=0., help='degrees per frame with a fixed camera')
+    ap.add_argument('--world-only', action='store_true', help='remove both studio panels')
+    ap.add_argument('--scene',choices=[*SCENES, 'lounge', 'atrium'],default='workshop')
     ap.add_argument('--cpu',action='store_true')
     args = ap.parse_args(sys.argv[sys.argv.index('--')+1:])
     height = args.width*2//3 if args.height is None else args.height
     if min(args.width, height, args.samples, args.frames) < 1:
         ap.error('resolution, samples and frames must be positive')
+    if (args.turn or args.yaw) and not args.hdri:
+        ap.error('rotation requires --hdri')
+    if args.stress and args.world_only:
+        ap.error('the stress test requires a key light')
+    yaws = panorama.angles(args.yaw, args.turn, args.frames)
     out=args.folder.resolve()
     out.mkdir(exist_ok=True,parents=True)
-    if args.assets and (args.detail or args.scene not in ('automotive','machine','glass','interior')):
+    if args.scene == 'lounge' and not args.assets:
+        ap.error('the furnished lounge requires --assets')
+    if args.assets and (args.detail or args.scene not in ('automotive','machine','glass','interior','lounge')):
         ap.error('select a single imported industrial layout')
     materials=workshop.build(args.scene, args.assets)
     textures = []
@@ -143,7 +155,9 @@ def main():
     scene.world.use_nodes=True
     sky=[.23,.27,.34]
     scene.world.node_tree.nodes['Background'].inputs['Color'].default_value=(*sky,1)
-    for name,pos,size,rgb in [
+    if args.hdri:
+        environment, rotation = panorama.install(scene.world, args.hdri, out)
+    for name,pos,size,rgb in [] if args.world_only else [
         ('Softbox',(-.39,-.20,.68),(.65,.38),[6.,5.6,4.9]),
         ('Rim',(.46,.245,.56),(.16,.42),[4.,5.6,7.5])]:
         if args.scene == 'water' and name == 'Softbox':
@@ -171,6 +185,8 @@ def main():
     keys=[]
     scene.frame_end=args.frames
     eye,target = {
+        'atrium': ((.46,-2.30,.46), (0,.18,.37)),
+        'lounge': ((.21,-1.18,.37), (0,.12,.156)),
         'water': ((.17, -.78, .805), (0, 0, .046)),
         'optics': ((.321,-1.048,.475),(0,.012,.143)),
         'automotive': ((.73,-.865,.385),(0,0,.137)),
@@ -190,11 +206,17 @@ def main():
         strength = key.inputs['Emission Strength']
     bpy.context.view_layer.update()
     for frame in range(args.frames):
-        cam.location=(eye[0]-.09*frame/max(1,args.frames-1),*eye[1:])
+        offset = 0 if args.turn else .09*frame/max(1,args.frames-1)
+        cam.location=(eye[0]-offset,*eye[1:])
         cam.rotation_euler=(Vector(target)-cam.location).to_track_quat('-Z','Y').to_euler()
         cam.keyframe_insert('location',frame=frame+1)
         cam.keyframe_insert('rotation_euler',frame=frame+1)
         entry = dict(eye=list(cam.location),target=list(target))
+        if args.hdri:
+            # Rotate the lookup vector by the inverse of the light's rotation.
+            entry['environment_yaw'] = yaws[frame]
+            rotation.default_value[2] = -yaws[frame]
+            rotation.keyframe_insert('default_value', frame=frame+1)
         if args.stress:
             entry['key_light'] = .125 if args.frames//3 <= frame < 2*args.frames//3 else 1.
             strength.default_value = entry['key_light']
@@ -204,6 +226,8 @@ def main():
     meta=dict(meshes=export(scene,materials,out),sky=sky,cameras=keys,lens=55.,sensor=36.,
               width=args.width,height=scene.render.resolution_y,samples=args.samples,
               blender=bpy.app.version_string,seed=42,bounces=6,scene=args.scene,detail=args.detail,finishes=args.finishes,textures=textures)
+    if args.hdri:
+        meta['environment'] = environment
     if args.assets:
         import imported
         meta['assets'] = imported.sources

@@ -1,3 +1,7 @@
+float3 ti_sky_rotate(float3 v,float3 axis){
+    float3 t=2.0f*cross(axis,v);
+    return v+settings.sky_rotation.w*t+cross(axis,t);
+}
 // Invert the row/column CDFs, then sample azimuth and cos(theta)
 // uniformly in the texel. The small uniform sphere component retains
 // support even if adding a dim texel did not advance a float CDF.
@@ -44,7 +48,7 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
     }
     float radial=sqrt(saturate(1.0f-cosine*cosine));
     float angle=2.0f*pi*longitude;
-    dir=float3(radial*cos(angle),clamp(cosine,-1.0f,1.0f),radial*sin(angle));
+    dir=ti_sky_rotate(float3(radial*cos(angle),clamp(cosine,-1.0f,1.0f),radial*sin(angle)),settings.sky_rotation.xyz);
     rgb=texel.xyz;
     float importance=row.x>0.0f&&total>0.0f?(dy/total)*(dx/row.x)/solid_angle:0.0f;
     pdf=total>0.0f?lerp(importance,0.25f/pi,uniform_part):0.25f/pi;

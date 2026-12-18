@@ -21,6 +21,9 @@ struct TiConfig {
     float4 gates; // relative depth, cosine, exponent, radius
     uint4 layout_info; // atlas columns
     uint4 features; // footprint, forced NEE, alternate motion, marginalized RGB
+#if TI_HAS_SKY_ROTATION
+    float4 sky_rotation; // unit quaternion from panorama to scene space
+#endif
 #if TI_GEOMETRY_POOL
     uint4 anchors; // first and last candidate slots, total primitives, rejection threshold
 #endif

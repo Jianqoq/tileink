@@ -30,6 +30,7 @@ pub(in crate::native) struct Enabled {
     pub ngx: bool,
     pub radiance_cache: bool,
     pub multi_draw: bool,
+    pub primitive_id: bool,
     pub fsr: bool,
 }
 
@@ -102,6 +103,8 @@ pub(in crate::native) unsafe fn create(
             float16.shader_int8 = 0;
         }
         let core = vk::PhysicalDeviceFeatures::default()
+            // Fragment PrimitiveId requires Geometry capability in SPIR-V.
+            .geometry_shader(supported.geometry_shader != 0)
             .pipeline_statistics_query(supported.pipeline_statistics_query != 0)
             .shader_int16(fsr)
             .shader_int64(supported.shader_int64 != 0)
@@ -300,6 +303,7 @@ pub(in crate::native) unsafe fn create(
                 ngx,
                 fsr,
                 multi_draw: core.multi_draw_indirect != 0,
+                primitive_id: core.geometry_shader != 0,
             },
         ))
     }

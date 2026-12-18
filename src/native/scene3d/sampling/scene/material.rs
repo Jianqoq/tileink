@@ -14,12 +14,18 @@ pub enum MaterialOutput {
     Core,
 }
 pub(super) struct Evaluation {
-    mask: Option<NativeTexture>,
-    pub image: NativeTexture,
+    output: Option<MaterialPass>,
     table: Buffer,
     data: Vec<u8>,
     images: Vec<NativeTexture>,
     pub has_solids: bool,
+    pub solid_rows: Vec<bool>,
+}
+// Path transport fetches its own per-hit attributes. Only consumers of
+// screen-space material signals need this pass and the preceding surfaces.
+struct MaterialPass {
+    mask: Option<NativeTexture>,
+    image: NativeTexture,
     kernel: ShaderPipeline,
 }
 impl Evaluation {
@@ -47,10 +53,14 @@ impl Evaluation {
         size: [u32; 2],
         atlas: &pbr::Atlas,
         materials: &[pbr::Material],
-        output: MaterialOutput,
+        output: Option<MaterialOutput>,
         mask: Option<&NativeTexture>,
     ) -> Result<Self> {
-        let tiles = if output == MaterialOutput::Core { 2 } else { 4 };
+        let tiles = match output {
+            Some(MaterialOutput::Core) => 2,
+            Some(MaterialOutput::Full) => 4,
+            None => 1,
+        };
         if mask.is_some_and(|m| {
             m.size() != (size[0], size[1])
                 || m.array
@@ -81,48 +91,59 @@ impl Evaluation {
         }
         let table =
             Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?;
-        let mut code = super::super::resident::prelude(concat!(
-            "\n// TI_SCENE_FUNCTIONS\n",
-            include_str!("../../../../shaders/sampling/scene/packing.hlsli"),
-            include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
-            "\n",
-            include_str!("../../../../shaders/surface.hlsli"),
-            "\n",
-            include_str!("../../../../shaders/sampling/scene/evaluate.hlsli"),
-            include_str!("../../../../shaders/sampling/scene/material.hlsli")
-        ));
-        let mut inputs = vec!["raw_data", "visibility", "geo", "objects"];
-        if tiles == 2 {
-            code.insert_str(0, "#define CORE_ONLY 1\n");
-        }
-        if mask.is_some() {
-            inputs.push("demand");
-            code.insert_str(0, "#define DEMAND 1\n");
-        }
-        if !images.is_empty() {
-            inputs.push("opacity_maps");
-        }
-        let kernel = super::super::restir::program::indexed_kernel(
-            size,
-            &inputs,
-            &code,
-            "",
-            "if(all(p<settings.region.xy))evaluate_material(p);}",
-            Layout {
-                meshes: 0,
-                masks: images.len() as u32,
-                ..Default::default()
-            },
-        )?;
+        let output = if output.is_some() {
+            let mut code = super::super::resident::prelude(concat!(
+                "\n// TI_SCENE_FUNCTIONS\n",
+                include_str!("../../../../shaders/sampling/scene/packing.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/surface.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/sampling/scene/evaluate.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/material.hlsli")
+            ));
+            let mut inputs = vec!["raw_data", "visibility", "geo", "objects"];
+            if tiles == 2 {
+                code.insert_str(0, "#define CORE_ONLY 1\n");
+            }
+            if mask.is_some() {
+                inputs.push("demand");
+                code.insert_str(0, "#define DEMAND 1\n");
+            }
+            if !images.is_empty() {
+                inputs.push("opacity_maps");
+            }
+            let kernel = super::super::restir::program::indexed_kernel(
+                size,
+                &inputs,
+                &code,
+                "",
+                "if(all(p<settings.region.xy))evaluate_material(p);}",
+                Layout {
+                    meshes: 0,
+                    masks: images.len() as u32,
+                    ..Default::default()
+                },
+            )?;
+            Some(MaterialPass {
+                mask: mask.cloned(),
+                image: super::super::resident::texture(device, size.map(|n| n * tiles))?,
+                kernel,
+            })
+        } else {
+            None
+        };
         Ok(Self {
-            mask: mask.cloned(),
-            image: super::super::resident::texture(device, size.map(|n| n * tiles))?,
+            output,
             table,
             data,
             images,
             has_solids: materials.iter().any(|m| m.thickness > 0.),
-            kernel,
+            solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
         })
+    }
+    pub fn image(&self) -> Option<&NativeTexture> {
+        self.output.as_ref().map(|p| &p.image)
     }
     fn table(&self, b: &mut NativeShaderBatch) -> Result<Res> {
         let init = if self.table.state.initialized.get() {
@@ -161,16 +182,19 @@ impl Evaluation {
         surface: Res,
         objects: Res,
     ) -> Result<()> {
+        let Some(output) = &self.output else {
+            return Ok(());
+        };
         let table = self.table(b)?;
         let mut args = vec![config, table, hits, surface, objects];
-        if let Some(m) = &self.mask {
+        if let Some(m) = &output.mask {
             args.push(b.import_texture(m)?);
         }
         if !self.images.is_empty() {
             args.push(self.pages(b)?);
         }
-        args.push(b.overwrite_texture(&self.image)?);
-        b.record(&self.kernel, &args)
+        args.push(b.overwrite_texture(&output.image)?);
+        b.record(&output.kernel, &args)
     }
 }
 

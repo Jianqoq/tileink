@@ -6,14 +6,15 @@ import bpy
 import numpy as np
 
 
-def main(folder):
+def main(folder, archive=True, info=None):
     scene=bpy.context.scene
     scene.view_settings.view_transform='Standard'
     scene.view_settings.exposure=0
     scene.view_settings.gamma=1
     scene.render.dither_intensity=0
     settings=scene.render.image_settings
-    info=json.loads((folder/'scene.json').read_text())
+    if info is None:
+        info=json.loads((folder/'scene.json').read_text())
     w,h=info['width'],info['height']
     rgba=np.ones((h,w,4),np.float32)
     image=bpy.data.images.new('Scene linear output',width=w,height=h,float_buffer=True,alpha=True)
@@ -24,7 +25,7 @@ def main(folder):
             raise ValueError(f'Non-finite frame {path}')
         image.pixels.foreach_set(rgba.ravel())
         image.update()
-        if not path.stem.startswith('cycles-'):
+        if archive and not path.stem.startswith('cycles-'):
             settings.file_format='OPEN_EXR'
             settings.color_depth='32'
             image.save_render(str(path.with_suffix('.exr')),scene=scene)
@@ -32,6 +33,8 @@ def main(folder):
         settings.color_mode='RGB'
         settings.color_depth='8'
         image.save_render(str(path.with_suffix('.png')),scene=scene)
+    bpy.data.images.remove(image)
 
 
-main(Path(sys.argv[-1]).resolve())
+if __name__ == '__main__':
+    main(Path(sys.argv[-1]).resolve())

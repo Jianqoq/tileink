@@ -81,6 +81,57 @@ fn live_view_tracks_material_and_light_edits_and_rejects_stale_output() -> Resul
     Ok(())
 }
 
+#[test]
+fn live_environment_rotation_invalidates_output_and_survives_resize() -> Result<()> {
+    use tileink::scene3d::{Renderer3D, View};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material::default()],
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            model: Mat4::from_translation(Vec3::X * 100.),
+            material: 0,
+            geometry: &chain,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let config = pbr::RaySettings {
+        environment: [0., 0., 3.],
+        ..Default::default()
+    };
+    let draw = |renderer: &mut Renderer3D, n| -> Result<[f32; 4]> {
+        let target = ctx.create_texture(n, n)?;
+        scene
+            .render_rays(renderer, &target, [n, n], View::default(), config, &[])?
+            .wait()?;
+        let image = d.read_f32(renderer.ray_output().unwrap())?;
+        Ok(image[image.len() / 2])
+    };
+    let sky = GpuEnvironment::from_latlong(&d, [2, 1], &[[8., 0., 0.], [0., 2., 0.]])?;
+    renderer.set_ray_environment(Some(sky.clone()))?;
+    assert_eq!(draw(&mut renderer, 9)?, [0., 2., 0., 1.]);
+    renderer.set_ray_environment(Some(sky.rotated([0., 1., 0., 0.])?))?;
+    assert!(renderer.ray_output().is_none());
+    assert_eq!(draw(&mut renderer, 9)?, [8., 0., 0., 1.]);
+    renderer.set_ray_environment(Some(sky.rotated([0., -1., 0., 0.])?))?;
+    assert!(renderer.ray_output().is_some());
+    assert_eq!(draw(&mut renderer, 11)?, [8., 0., 0., 1.]);
+    renderer.set_ray_environment(None)?;
+    assert!(renderer.ray_output().is_none());
+    assert_eq!(draw(&mut renderer, 11)?, [0., 0., 3., 1.]);
+    Ok(())
+}
+
 fn measure(
     ctx: &NativeContext,
     d: &SamplingDevice,
@@ -371,6 +422,7 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
         (6, 7, true),
         (12, 2, false),
         (4, 2, false),
+        (4, 3, false),
         (2, 3, false),
     ] {
         let cfg = TransportSettings {
@@ -400,9 +452,11 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             let chunks = t.drain_chunks().collect::<Vec<_>>();
             assert_eq!(
                 chunks.len(),
-                // The fused continuation fits these paths in one submission.
-                usize::from(depth == 4 && schedule == PathSchedule::Wavefront),
-                "schedule {schedule:?} depth {depth}"
+                // At depth 4 the wavefront submission fits ten paths.
+                // Two strata need eight branches. Three adaptive strata
+                // reserve a fourth path, so sixteen branches span two jobs.
+                usize::from(depth == 4 && samples == 3 && schedule == PathSchedule::Wavefront),
+                "schedule {schedule:?} depth {depth} samples {samples}"
             );
             for chunk in chunks {
                 chunk.wait()?;
@@ -555,6 +609,19 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
     transport.sampling = PathSampling::Stratified;
     transport.render(view, &hits, &lights, cfg)?.wait()?;
     assert!(transport.allocation_history().is_none());
+    transport.sampling = PathSampling::Adaptive;
+    transport.adaptive_target_error = 0.;
+    transport.render(view, &hits, &lights, cfg)?.wait()?;
+    assert!(transport.allocation_history().is_none());
+    transport.adaptive_target_error = GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR;
+    let mut two = cfg;
+    two.rays.samples = 2;
+    transport.render(view, &hits, &lights, two)?.wait()?;
+    assert!(transport.allocation_history().is_none());
+    for invalid in [-0.01, f32::NAN, f32::INFINITY] {
+        transport.adaptive_target_error = invalid;
+        assert!(transport.render(view, &hits, &lights, cfg).is_err());
+    }
     Ok(())
 }
 
@@ -755,6 +822,64 @@ fn sky(d: &SamplingDevice, lights: &[Light]) -> Result<GpuLights> {
 }
 
 #[test]
+fn concentrated_environment_mis_integrates_a_bright_polar_cap() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut lights = GpuLights::new(&d, &[])?;
+    // Rotate north onto the diffuse normal. The normalized projected area
+    // of a polar cap of angular radius theta is sin(theta)^2.
+    let q = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    for (height, peak) in [(8, 48.), (32, 1024.)] {
+        let mut sky = vec![[1.; 3]; height];
+        sky[0] = [peak; 3];
+        let env = GpuEnvironment::from_latlong(&d, [1, height as u32], &sky)?;
+        lights.set_environment(Some(env.rotated(q.to_array())?))?;
+        let pixels = measure(
+            &ctx,
+            &d,
+            pbr::Material {
+                metallic: 0.,
+                specular: 0.,
+                ..Default::default()
+            },
+            &lights,
+            false,
+            256,
+        )?;
+        let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
+        let expected = 1. + (peak - 1.) * (std::f32::consts::PI / height as f32).sin().powi(2);
+        assert!((mean / expected - 1.).abs() < 0.025, "{mean} vs {expected}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rotated_environment_mis_integrates_the_visible_hemisphere() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // The diffuse normal faces -Z. The upper and lower sky hemispheres
+    // have unequal flux, so an unrotated BSDF lookup or PDF changes the mean.
+    let env = GpuEnvironment::from_latlong(&d, [1, 2], &[[8., 0., 0.], [0., 1., 0.]])?;
+    let mut lights = GpuLights::new(&d, &[])?;
+    for (sign, channel, value) in [(-1., 0, 8.), (1., 1, 1.)] {
+        let q = glam::Quat::from_rotation_x(sign * std::f32::consts::FRAC_PI_2);
+        lights.set_environment(Some(env.rotated(q.to_array())?))?;
+        let mat = pbr::Material {
+            metallic: 0.,
+            specular: 0.,
+            ..Default::default()
+        };
+        let pixels = measure(&ctx, &d, mat, &lights, false, 128)?;
+        let mean = pixels.iter().map(|p| p[channel]).sum::<f32>() / pixels.len() as f32;
+        assert!((mean / value - 1.).abs() < 0.03, "{mean}");
+        assert!(pixels.iter().all(|p| p[1 - channel] < 1e-4));
+    }
+    Ok(())
+}
+
+#[test]
 fn bvh_mis_preserves_diffuse_sky_with_occluded_lights() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -933,5 +1058,159 @@ fn ies_scales_the_connection_and_hdr_preserves_values_above_white() -> Result<()
         1,
     )?;
     assert_eq!(rgb[0], [4., 2., 1., 1.]);
+    Ok(())
+}
+
+#[test]
+fn hybrid_raster_tracks_depth_slot_changes_and_queued_frames() -> Result<()> {
+    use tileink::scene3d::{Renderer3D, View};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    for extended in [false, true] {
+        let mesh = if extended {
+            Mesh::with_attributes(&ctx, &vertices(), QUAD, &[pbr::Attributes::default(); 4])?
+        } else {
+            Mesh::new(&ctx, &vertices(), QUAD)?
+        };
+        let chain = LodChain::new(&mesh);
+        let mut renderer = Renderer3D::new(&ctx);
+        let size = [17, 13];
+        let target = ctx.create_texture(17, 13)?;
+        let config = pbr::RaySettings {
+            mode: TransportMode::Hybrid,
+            environment: [0.; 3],
+            bounces: 0,
+            ..Default::default()
+        };
+        let lights = [Light::lux([0., 0., -1.], [std::f32::consts::PI; 3])];
+        let draw =
+            |renderer: &mut Renderer3D, z, swap, cutout, view: View, cfg: pbr::RaySettings| {
+                let mut instances = [0., z].map(|depth| pbr::Instance {
+                    geometry: &chain,
+                    motion_id: 1,
+                    model: Mat4::from_translation(Vec3::Z * depth),
+                    material: 0,
+                });
+                instances[1].motion_id = 2;
+                instances[1].material = 1;
+                if swap {
+                    instances.swap(0, 1);
+                }
+                let mut materials = [0.25, 0.75].map(|red| pbr::Material {
+                    color: [red, 0., 0., 1.],
+                    metallic: 0.,
+                    specular: 0.,
+                    ..Default::default()
+                });
+                if cutout {
+                    materials[1].color[3] = 0.;
+                    materials[1].cutoff = Some(0.5);
+                }
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: &materials,
+                    instances: &instances,
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                scene.render_rays(renderer, &target, size, view, cfg, &lights)
+            };
+        let view = View::default();
+        let names = |frame: &tileink::scene3d::SceneFrame| {
+            frame
+                .submissions
+                .iter()
+                .map(|s| s.pass_info().unwrap().0)
+                .collect::<Vec<_>>()
+        };
+        let first = draw(&mut renderer, 0.4, false, false, view, config)?;
+        let first_names = names(&first);
+        let raster = first_names.contains(&"Raster visibility");
+        if cfg!(feature = "dx12") {
+            assert!(raster);
+        }
+        if raster {
+            assert_eq!(
+                first_names,
+                [
+                    "Raster visibility",
+                    "G-buffer resolve",
+                    "Ray transport",
+                    "Ray display"
+                ]
+            );
+        }
+        let same = draw(&mut renderer, 0.4, false, false, view, config)?;
+        if raster {
+            assert_eq!(names(&same), ["Ray transport", "Ray display"]);
+        }
+        let moved = draw(&mut renderer, -0.4, true, false, view, config)?;
+        assert_eq!(names(&moved), first_names);
+        // Queue all three without CPU waits. The last receiver must be the
+        // other object even when both instances share one indexed draw.
+        first.wait()?;
+        same.wait()?;
+        moved.wait()?;
+
+        let center = d.read_f32(renderer.ray_output().unwrap())?[110];
+        assert!((center[0] - 0.25).abs() < 0.001, "{center:?}");
+        let restored = draw(&mut renderer, 0.4, false, false, view, config)?;
+        restored.wait()?;
+        let front = d.read_f32(renderer.ray_output().unwrap())?[110];
+        assert!((front[0] - 0.75).abs() < 0.001, "{front:?}");
+        let mut pan = view;
+        pan.camera = Mat4::from_translation(Vec3::new(15., 0., -3.));
+        let changed = draw(&mut renderer, 0.4, false, false, pan, config)?;
+        assert_eq!(names(&changed), first_names);
+        changed.wait()?;
+        assert_eq!(d.read_f32(renderer.ray_output().unwrap())?[110][0], 0.);
+        let masked = draw(&mut renderer, 0.4, false, true, view, config)?;
+        assert!(names(&masked).contains(&"Primary visibility"));
+        masked.wait()?;
+        let rear = d.read_f32(renderer.ray_output().unwrap())?[110];
+        assert!((rear[0] - 0.25).abs() < 0.001, "{rear:?}");
+        let restored = draw(&mut renderer, 0.4, false, false, view, config)?;
+        assert_eq!(names(&restored), first_names);
+        restored.wait()?;
+        renderer.reset_history();
+        let cut = draw(&mut renderer, 0.4, false, false, view, config)?;
+        assert_eq!(names(&cut), first_names);
+        cut.wait()?;
+        let path = pbr::RaySettings {
+            mode: TransportMode::Path,
+            ..config
+        };
+        let raw = draw(&mut renderer, 0.4, false, false, view, path)?;
+        assert_eq!(names(&raw), ["Ray transport", "Ray display"]);
+        assert_eq!(raw.stats.surface_bytes, 17 * 13 * 16);
+        raw.wait()?;
+        let temporal = pbr::RaySettings {
+            sampling: PathSampling::Adaptive,
+            samples: 4,
+            ..config
+        };
+        for _ in 0..5 {
+            let frame = draw(&mut renderer, 0.4, false, false, view, temporal)?;
+            assert_eq!(names(&frame), first_names);
+            frame.wait()?;
+        }
+        let reuse = pbr::RaySettings {
+            reuse: TransportReuse::Direct,
+            ..config
+        };
+        let frame = draw(&mut renderer, 0.4, false, false, view, reuse)?;
+        assert!(names(&frame).contains(&"Light sampling"));
+        frame.wait()?;
+        assert!(
+            d.read_f32(renderer.ray_output().unwrap())?
+                .iter()
+                .all(|p| p[3] == 1.)
+        );
+    }
+    ctx.check_validation()?;
     Ok(())
 }

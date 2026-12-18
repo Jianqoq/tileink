@@ -4,11 +4,13 @@ title: Independent sampling
 
 # Independent sampling
 
-`tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. Ordinary 3D views and Studio keep their unlit output.
+`tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. In Studio, enable ray tracing per viewport.
 
 ## GPU light transport
 
 Create one `scene::GpuTransport` per view after setting up primary visibility. Hybrid consumes primary hits and traces secondary rays. Path traces the camera rays. Reference starts from a fresh jittered film. Use `render_raster` to supply a matching external visibility atlas in Hybrid mode.
+
+The live `pbr::Scene::render_rays` viewport rasterizes pixel-center instance and primitive IDs for Hybrid. Its resolved hits feed the downstream passes. An unchanged camera, scene and history generation can reuse those hits when motion is unnecessary. Cutouts, mixed vertex layouts, deformation and missing primitive ID support fall back to ray queries. Solid medium boundaries use precise per-pixel queries. Path skips the separate center pass when it has no temporal dependencies.
 
 ```rust
 use tileink::scene3d::sampling::scene::{
@@ -27,6 +29,8 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 Keep the instance between frames and advance both visibility and `settings.frame`. Reuse options are Off, Direct, Indirect, Path and Enhanced. Reuse runs with one pixel-centre sample. Indirect, Path and Enhanced use the same surface replay with different prefix lengths. Request matching primary guides with `signals(&primary)`. Radiance remains unfiltered.
 
 Use `Light::lumens` for point, spot and rectangular lights, or `Light::lux` for directional emitters. Point sources accept Type C IES profiles with TILT=NONE. Decode Radiance RGBE panoramas with `GpuEnvironment::from_hdr`.
+
+With `PathSampling::Adaptive`, set `adaptive_target_error` on `GpuTransport` or `pbr::RaySettings`. The default of 0.01 targets the predicted standard error of `log2(1 + Y)` after reducing samples, where Y is linear luminance. Zero disables early stopping. Budgets of 1 or 2 SPP use all stratified samples. Larger budgets require reliable history to drop paths. The fourth component of `allocation_history()` records the actual count. The method returns `None` when allocation is inactive. Short histories can miss rare highlights.
 
 On DX12 or Vulkan, submit visibility, materials and lights, then call `GpuReferenceTracer::new(&primary)` and `render(scene, &primary, &lights, settings)`. Wait for the last submission before reading scene-linear RGB from `output()`. Alpha reports the valid sample fraction. Reject reference frames below one. Each call starts fresh and allows up to 32 secondary hits.
 
@@ -233,8 +237,11 @@ lights.set_mesh_lights(&[MeshLight {
     two_sided: false,
 }])?;
 let sky = GpuEnvironment::from_latlong(&device, [width, height], pixels)?;
-lights.set_environment(Some(sky))?;
+let q = glam::Quat::from_rotation_y(yaw_radians);
+lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 ```
+
+`rotated` takes an absolute map-to-world quaternion in XYZW order. Rotation reuses the GPU panorama and importance distribution. Sampling and inverse PDF evaluation use the same orientation. For a native ray viewport, pass the map to `Renderer3D::set_ray_environment`. Pass `None` to restore `RaySettings::environment`.
 
 Each mesh has constant emission. Each triangle, analytic source and active sky takes one of up to 1,048,576 leaves. Pass an empty mesh list or `set_environment(None)` to remove these sources. A new query scene regenerates the combined table if mesh lights are present.
 

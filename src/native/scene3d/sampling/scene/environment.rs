@@ -2,14 +2,44 @@
 //! next to linear RGB and a marginal row CDF in the final column.
 use super::super::resident;
 use super::{GpuLights, Result, SamplingDevice, invalid};
-use crate::{NativeShaderBatch, NativeTexture};
+use crate::{NativeContext, NativeShaderBatch, NativeTexture};
+use glam::Quat;
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub struct GpuEnvironment {
     device: SamplingDevice,
     pub(super) table: NativeTexture,
     pub(super) active: bool,
+    pub(super) cosine_mix: f32,
+    rotation: Quat,
 }
+
+// Normalized effective solid angle, E[Y]^2 / E[Y^2]. The BSDF already
+// samples the receiver hemisphere. Spend fewer NEE draws on a duplicate
+// cosine proposal when narrow highlights carry the incident energy.
+fn cosine_weight(first: f64, second: f64, width: u32) -> f32 {
+    if second == 0. {
+        return 0.25;
+    }
+    let fraction = first * first / (second * 2. * f64::from(width));
+    if fraction < 1. / 64. {
+        // The CDF itself still contains a uniform component of this size.
+        0.
+    } else {
+        fraction.min(0.25) as f32
+    }
+}
+
+#[test]
+fn sky_proposal_tracks_concentration_and_is_invariant_to_exposure() {
+    assert_eq!(cosine_weight(2., 2., 1), 0.25);
+    assert_eq!(cosine_weight(0., 0., 16), 0.25);
+    assert_eq!(cosine_weight(2., 16., 1), 0.125);
+    assert_eq!(cosine_weight(20., 1600., 1), 0.125);
+    assert_eq!(cosine_weight(2., 512., 1), 0.);
+}
+
 impl GpuEnvironment {
     /// Decode a Radiance RGBE panorama without a display transform or 8-bit conversion.
     /// # Errors
@@ -44,12 +74,26 @@ impl GpuEnvironment {
         }
         let mut values = Vec::with_capacity(pixels.len());
         let mut peak = 0.0_f32;
-        for &[r, g, b] in pixels {
-            if [r, g, b].iter().any(|v| !v.is_finite() || *v < 0.) {
-                return Err(invalid("invalid environment radiance"));
+        let (mut first, mut second) = (0., 0.);
+        let pitch = std::f64::consts::PI / f64::from(h);
+        let mut north = 1.;
+        for (y, row) in pixels.chunks_exact(w as usize).enumerate() {
+            let south = (pitch * (y + 1) as f64).cos();
+            let mut sum = 0.;
+            let mut squares = 0.;
+            for &[r, g, b] in row {
+                if [r, g, b].iter().any(|v| !v.is_finite() || *v < 0.) {
+                    return Err(invalid("invalid environment radiance"));
+                }
+                peak = peak.max(r).max(g).max(b);
+                values.push([r, g, b, 0.]);
+                let luma = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+                sum += luma;
+                squares += luma * luma;
             }
-            peak = peak.max(r).max(g).max(b);
-            values.push([r, g, b, 0.]);
+            first += (north - south) * sum;
+            second += (north - south) * squares;
+            north = south;
         }
         let input = device.upload([w, h], &values)?;
         let table = resident::texture(device, [w + 1, h])?;
@@ -80,31 +124,91 @@ impl GpuEnvironment {
             device: device.clone(),
             table,
             active: peak > 0.,
+            cosine_mix: cosine_weight(first, second, w),
+            rotation: Quat::IDENTITY,
         })
+    }
+
+    /// Set the absolute map-to-world orientation (quaternion XYZW).
+    /// Shares the uploaded radiance and both CDFs. Rotation preserves solid
+    /// angle, so the proposal and its inverse PDF need no new weights.
+    /// # Errors
+    /// The quaternion cannot be normalized.
+    pub fn rotated(&self, xyzw: [f32; 4]) -> Result<Self> {
+        let q = Quat::from_array(xyzw);
+        if !q.length_squared().is_normal() {
+            return Err(invalid("invalid environment orientation"));
+        }
+        Ok(Self {
+            rotation: q.normalize(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn on_device(&self, context: &NativeContext) -> bool {
+        self.device.context.shares_device(context)
+    }
+
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.table.state, &other.table.state)
+            && (self.rotation == other.rotation || self.rotation == -other.rotation)
     }
 }
 impl GpuLights {
+    pub(in crate::native::scene3d) fn set_viewport_environment(
+        &mut self,
+        environment: Option<GpuEnvironment>,
+        fallback: [f32; 3],
+    ) -> Result<()> {
+        let sky = match environment {
+            None if fallback != [0.; 3] => Some(GpuEnvironment::from_latlong(
+                &self.base.device,
+                [1, 1],
+                &[fallback],
+            )?),
+            other => other,
+        };
+        self.set_environment(sky)
+    }
+
+    pub(super) fn lighting_params(&self, size: [u32; 2]) -> [[u32; 4]; 7] {
+        let mut cfg = [[0; 4]; 7];
+        cfg[..6].copy_from_slice(&resident::params(size));
+        if let Some(env) = &self.extra.environment {
+            cfg[6] = env.rotation.to_array().map(f32::to_bits);
+        }
+        cfg
+    }
+
     /// The sky follows all analytic and mesh emitters in public light IDs.
     /// # Errors
     /// The environment was uploaded to another device.
     pub fn set_environment(&mut self, environment: Option<GpuEnvironment>) -> Result<()> {
         if environment
             .as_ref()
-            .is_some_and(|e| !e.device.context.shares_device(&self.base.device.context))
+            .is_some_and(|e| !e.on_device(&self.base.device.context))
         {
             return Err(invalid("environment belongs to another device"));
         }
         let next = environment.filter(|e| e.active);
         match (&self.extra.environment, &next) {
             (None, None) => return Ok(()),
-            (Some(a), Some(b)) if std::rc::Rc::ptr_eq(&a.table.state, &b.table.state) => {
-                return Ok(());
+            (Some(a), Some(b)) if a.matches(b) => return Ok(()),
+            (Some(a), Some(b)) if Rc::ptr_eq(&a.table.state, &b.table.state) => {
+                // The hierarchy contains only integrated sky power. Move it
+                // to a fresh identity so weak history keys reject old lighting
+                // without rebuilding any GPU resources for a rotation.
+                let prepared = self.extra.prepared.get_mut();
+                *prepared = prepared.take().and_then(|(view, set)| {
+                    Rc::try_unwrap(set).ok().map(|set| (view, Rc::new(set)))
+                });
             }
-            _ => {}
+            _ => {
+                self.release_analytic_cache();
+                self.extra.invalidate();
+            }
         }
         self.extra.environment = next;
-        self.release_analytic_cache();
-        self.extra.invalidate();
         Ok(())
     }
 }

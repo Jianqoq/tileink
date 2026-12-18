@@ -70,6 +70,8 @@ pub struct Options {
     pub samples: u32,
     pub bounces: u32,
     pub sampling: Pattern,
+    /// Predicted standard error of log2(1 + luminance) after early stopping.
+    pub adaptive_target_error: f32,
     pub reuse: Reuse,
     pub cache: Cache,
     pub cache_interval: u32,
@@ -94,6 +96,7 @@ impl Default for Options {
             samples: 1,
             bounces: 4,
             sampling: Pattern::Stratified,
+            adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             reuse: Reuse::Off,
             cache: Cache::Native,
             cache_interval: 1,
@@ -110,6 +113,8 @@ impl Default for Options {
 impl Options {
     pub fn valid(&self) -> bool {
         (1..=65536).contains(&self.samples)
+            && self.adaptive_target_error.is_finite()
+            && self.adaptive_target_error >= 0.
             && matches!(self.caustic_branches, 2 | 4)
             && (1..=8).contains(&self.cache_interval)
             && self.bounces <= 32
@@ -140,6 +145,7 @@ impl Options {
                 PathSchedule::Megakernel
             },
             samples: self.samples,
+            adaptive_target_error: self.adaptive_target_error,
             bounces: self.bounces,
             caustics: self.caustics,
             path_guiding: self.path_guiding,
@@ -191,7 +197,17 @@ mod tests {
     fn camera_defaults_and_invalid_combinations() {
         let mut v: Options = serde_json::from_str("{}").unwrap();
         assert!(v.valid() && v.settings().is_none());
+        assert_eq!(
+            v.adaptive_target_error,
+            GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR
+        );
         v.mode = Mode::Path;
+        v.adaptive_target_error = f32::NAN;
+        assert!(!v.valid());
+        v.adaptive_target_error = -0.01;
+        assert!(!v.valid());
+        v.adaptive_target_error = 0.005;
+        assert_eq!(v.settings().unwrap().adaptive_target_error, 0.005);
         v.denoise = Denoise::RR;
         v.model = Model::F;
         v.reuse = Reuse::Path;

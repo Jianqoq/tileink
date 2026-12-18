@@ -1,6 +1,6 @@
 //! One resident continuation per pixel. The host records the bound on
 //! depth, never the number, addresses or materials of surviving paths.
-use super::super::{Domain, Sequence, Sequences, gpu, resident, restir::program::indexed_kernel};
+use super::super::{Domain, Sequence, Sequences, gpu, resident, restir::program::lighting_kernel};
 use super::{
     GpuLights, GpuVisibility, Layout, LightDraw, QueryView, Result, SamplingDevice, invalid,
 };
@@ -95,7 +95,7 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
             )
         ),
     );
-    indexed_kernel(
+    lighting_kernel(
         size,
         &inputs,
         &source,
@@ -235,7 +235,7 @@ impl GpuPathSampler {
         params[2] = primary.ray_origin()?.map(f32::to_bits);
         params[6] = primary.cone()?;
         let raw = b.buffer(bytemuck::bytes_of(&params).to_vec())?;
-        let mut cfg = resident::params(size);
+        let mut cfg = lights.lighting_params(size);
         cfg[0] = [size[0], size[1], set.active, s.frame];
         cfg[1] = [s.seed, s.bits, routes.packed(), draw.index];
         cfg[3] = [

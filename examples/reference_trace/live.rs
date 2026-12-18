@@ -1,13 +1,14 @@
 //! Measure the public viewport path. Include presentation conversion in GPU
 //! timestamps but never include the PNG readback or shader warmup.
 use super::*;
-use std::{path::Path, time::Instant};
+use std::{fmt::Write as _, path::Path, time::Instant};
 use tileink::scene3d::{Renderer3D, View};
 
 pub(super) fn run(
     ctx: &tileink::NativeContext,
     scene: &pbr::Scene<'_>,
     export: &Export,
+    world: Option<&GpuEnvironment>,
     initial: Option<u64>,
     root: &Path,
 ) -> Result<()> {
@@ -55,6 +56,9 @@ pub(super) fn run(
     let vertical_fov = 2. * (export.sensor / (2. * export.lens * aspect)).atan();
     let mut times = Vec::new();
     let mut wall = 0.;
+    let capture = env::var_os("TRACE_LINEAR").is_some();
+    let mut passes = std::collections::BTreeMap::new();
+    let mut initial_passes = Vec::new();
     let mut peak = 0;
     let backend = if cfg!(feature = "dx12") {
         "dx12"
@@ -70,6 +74,9 @@ pub(super) fn run(
         let k = j % (2 * n);
         let key = &export.cameras[k.min(2 * n - 1 - k)];
         let now = Instant::now();
+        if let Some(env) = world {
+            renderer.set_ray_environment(Some(key.world(env)?))?;
+        }
         for ((m, base), mesh) in materials
             .iter_mut()
             .zip(scene.materials)
@@ -98,7 +105,15 @@ pub(super) fn run(
             .render_rays(&mut renderer, &target, size, view, settings, &[])?
             .submissions
         {
-            ms += bench::elapsed(job)?;
+            let name = job.pass_info().map_or("Other", |info| info.0);
+            if capture && j == 0 {
+                initial_passes.push(name);
+            }
+            let duration = bench::elapsed(job)?;
+            if j >= 12 {
+                *passes.entry(name).or_insert(0.) += duration;
+            }
+            ms += duration;
         }
         if j >= 12 {
             wall += now.elapsed().as_secs_f64();
@@ -108,7 +123,24 @@ pub(super) fn run(
                     .ok_or("missing memory telemetry")?
                     .used_bytes,
             );
-            if env::var_os("TRACE_TIMINGS_ONLY").is_none() && j < 12 + n {
+            if capture && j < 12 + n {
+                let source = renderer.ray_output().ok_or("missing linear output")?;
+                let pixels = SamplingDevice::new(ctx).read_f32(source)?;
+                if pixels
+                    .iter()
+                    .any(|p| p[3] != 1. || !p.iter().all(|v| v.is_finite()))
+                {
+                    return Err("invalid viewport radiance".into());
+                }
+                let rgb: Vec<_> = pixels
+                    .iter()
+                    .flat_map(|p| p[..3].iter().flat_map(|x| x.to_le_bytes()))
+                    .collect();
+                fs::write(
+                    root.join(format!("{backend}-{samples}-{}.rgb", j - 12)),
+                    rgb,
+                )?;
+            } else if env::var_os("TRACE_TIMINGS_ONLY").is_none() && j < 12 + n {
                 target
                     .readback()?
                     .readback()?
@@ -129,6 +161,18 @@ pub(super) fn run(
             initial.ok_or("missing initial usage")?
         ),
     )?;
+    if capture {
+        fs::write(
+            root.join(format!("{backend}-{samples}-initial.txt")),
+            initial_passes.join("\n"),
+        )?;
+        let mut report = String::from("pass,mean_ms\n");
+        for (name, duration) in passes {
+            writeln!(report, "{name},{:.6}", duration / frames as f64)?;
+        }
+        fs::write(root.join(format!("{backend}-{samples}-passes.csv")), report)?;
+        return Ok(());
+    }
     target
         .readback()?
         .readback()?

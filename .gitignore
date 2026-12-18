@@ -1,4 +1,5 @@
 /target
+/artifacts/native-hdri/
 /viewer/target
 /bevy_tileink/target
 /tileink_runtime/target

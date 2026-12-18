@@ -130,6 +130,9 @@ impl World {
         let valid = self.frames.valid(primary, lights);
         let bank = self.update_bank(valid);
         self.both_valid = valid;
+        // Guiding reads and writes directions in the same dispatch. The
+        // adaptive allocator instead finishes reading before transport.
+        self.frames.samples.swap(0, 1);
         self.frames.publish(Some(primary), lights);
         self.tables.swap(bank, 2);
         self.bank = 1 - bank;
@@ -153,7 +156,6 @@ impl Field {
             && self.lights.ptr_eq(&Rc::downgrade(lights))
     }
     pub fn publish(&mut self, primary: Option<&GpuVisibility>, lights: &Rc<LightSet>) {
-        self.samples.swap(0, 1);
         // External hits have no native stream identity. Keep the current
         // statistics readable without pairing them with unrelated surfaces.
         let Some(primary) = primary else {

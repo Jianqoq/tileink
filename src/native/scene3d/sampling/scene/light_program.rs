@@ -2,7 +2,7 @@
 //! Frame numbers and tuning thresholds stay in GPU parameters.
 use super::super::{
     Sequence, Sequences, resident,
-    restir::{Enhancements, program::indexed_kernel},
+    restir::{Enhancements, program::lighting_kernel},
 };
 use super::{Layout, LightReuse, LightSelection, PrefixProposal, QUERY, Result};
 use crate::ShaderPipeline;
@@ -167,7 +167,7 @@ impl Programs {
                 } else {
                     include_str!("../../../../shaders/sampling/scene/light_draw.hlsli")
                 };
-                programs.push(indexed_kernel(size, &inputs, &header, "", body, layout)?);
+                programs.push(lighting_kernel(size, &inputs, &header, "", body, layout)?);
             }
             self.0 = Some((layout, mask, programs));
         }

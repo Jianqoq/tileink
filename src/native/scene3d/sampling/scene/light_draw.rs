@@ -92,12 +92,18 @@ impl GpuLightSampler {
         }
         let palette = if enhanced.is_some_and(super::EnhancedLights::needs_materials) {
             let palette = primary.palette()?;
-            atlas = palette.image.size().0 / size[0];
+            atlas = palette
+                .image()
+                .ok_or_else(|| invalid("missing screen materials"))?
+                .size()
+                .0
+                / size[0];
             Some(palette)
         } else {
             None
         };
         let environment = lights.extra.environment.as_ref();
+        let mut cfg = lights.lighting_params(self.size);
         let resolved = lights.resolve(scene)?;
         let lights = resolved.as_ref();
         let routes = Sequences::uniform(s.sequence(Domain::LightChoice))
@@ -107,7 +113,6 @@ impl GpuLightSampler {
         let programs =
             self.kernel
                 .prepare(self.size, layout, routes, self.selection, self.reuse, atlas)?;
-        let mut cfg = resident::params(self.size);
         cfg[0][2] = lights.active;
         cfg[0][3] = s.frame;
         cfg[1] = [s.seed, s.bits, routes.packed(), draw.index];

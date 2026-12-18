@@ -9,7 +9,6 @@ use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeTexture, Shade
 
 pub(super) struct History {
     pub moments: Field,
-    pub plan: NativeTexture,
     pilot: NativeTexture,
 }
 impl History {
@@ -17,7 +16,6 @@ impl History {
         let (device, size) = primary.extent();
         Ok(Self {
             moments: Field::new(primary)?,
-            plan: resident::texture(device, size)?,
             pilot: resident::texture(device, size)?,
         })
     }

@@ -111,6 +111,20 @@ pub(in crate::native::scene3d::sampling) fn indexed_kernel(
     configured_kernel(size, inputs, prelude, groups, body, descriptors, false)
 }
 
+// Declare the quaternion and its extra uniform row together. Other sky
+// consumers (e.g. the light tree build) don't sample directions.
+pub(in crate::native::scene3d::sampling) fn lighting_kernel(
+    size: [u32; 2],
+    inputs: &[&'static str],
+    prelude: &str,
+    groups: &str,
+    body: &str,
+    descriptors: super::super::scene::Layout,
+) -> Result<ShaderPipeline, NativeError> {
+    let prelude = format!("#define TI_HAS_SKY_ROTATION 1\n{prelude}");
+    configured_kernel(size, inputs, &prelude, groups, body, descriptors, true)
+}
+
 // Arrays occupy contiguous registers on DX12. Vulkan also requires
 // unique binding numbers across resource types. Never reuse the geometry
 // table at 30, the material buffer at 15, or a member of either image array.
@@ -135,15 +149,15 @@ pub(super) fn configured_kernel(
     groups: &str,
     body: &str,
     descriptors: super::super::scene::Layout,
-    anchors: bool,
+    extended: bool,
 ) -> Result<ShaderPipeline, NativeError> {
-    // Match the optional final uint4 of TiConfig on both backends.
+    // TiConfig may end with geometry anchors or a sky rotation.
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
             "combined opacity and material pages exceed the texture range",
         ));
     }
-    let mut slots = vec![(0, "settings", B::Uniform(if anchors { 112 } else { 96 }))];
+    let mut slots = vec![(0, "settings", B::Uniform(if extended { 112 } else { 96 }))];
     let mut kinds = vec![R::Buffer];
     let mut free = free_registers(descriptors.masks, descriptors.pages);
     let mut input = |name: &'static str| {
@@ -167,7 +181,7 @@ pub(super) fn configured_kernel(
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
-            "deltas" | "ti_mask" => (R::Texture(F::Rgba8Unorm), B::Texture),
+            "deltas" | "ti_mask" | "raster_ids" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
         slots.push((

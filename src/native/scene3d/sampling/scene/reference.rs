@@ -38,6 +38,7 @@ pub struct GpuReferenceTracer {
     pub(super) vertex_merging: bool,
     direct: Option<NativeTexture>,
     pub(super) sampling: super::PathSampling,
+    pub(super) adaptive_target_error: f32,
     device: SamplingDevice,
     size: [u32; 2],
     kernel: Option<(Layout, Features, ShaderPipeline)>,
@@ -52,7 +53,7 @@ pub struct GpuReferenceTracer {
     guides: Option<[NativeTexture; 2]>,
     pub(super) secondary: Option<[NativeTexture; 2]>,
     predecessor: Option<(std::rc::Weak<()>, u64)>,
-    images: [NativeTexture; 2],
+    pub(super) images: Vec<NativeTexture>,
     published: Option<usize>,
 }
 // Reusing one low-dimensional Sobol construction at every path decision
@@ -65,11 +66,12 @@ use super::transport_kernel::{Features, Pass, Signals, kernel};
 
 impl GpuReferenceTracer {
     /// # Errors
-    /// Allocation of the two floating point accumulation images failed.
+    /// Allocation of the scene-linear accumulation image failed.
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         let (device, size) = primary.extent();
         Ok(Self {
             sampling: super::PathSampling::Independent,
+            adaptive_target_error: super::GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             chunks: None,
             schedule: super::PathSchedule::default(),
             reset: None,
@@ -92,10 +94,7 @@ impl GpuReferenceTracer {
             guides: None,
             secondary: None,
             predecessor: None,
-            images: [
-                resident::texture(device, size)?,
-                resident::texture(device, size)?,
-            ],
+            images: vec![resident::texture(device, size)?],
             published: None,
         })
     }
@@ -150,6 +149,17 @@ impl GpuReferenceTracer {
         let options = input.settings.rays;
         let sampling = if input.settings.mode == super::TransportMode::Reference {
             super::PathSampling::Independent
+        } else if self.sampling == super::PathSampling::Adaptive {
+            if !self.adaptive_target_error.is_finite() || self.adaptive_target_error < 0. {
+                return Err(invalid("invalid adaptive target error"));
+            }
+            // Preserve both strata at low budgets. Bypass all allocation
+            // resources when no pixel can safely return a path.
+            if options.samples <= 2 || self.adaptive_target_error == 0. {
+                super::PathSampling::Stratified
+            } else {
+                self.sampling
+            }
         } else {
             self.sampling
         };
@@ -305,6 +315,9 @@ impl GpuReferenceTracer {
         // Retain complementary conditional weights throughout replay.
         raw[17][3] = self.photon_radius.to_bits();
         raw[17][0] = u32::from(self.joint_mis && input.bank.is_none());
+        if let Some(sky) = &lights.extra.environment {
+            raw[22][2] = sky.cosine_mix.to_bits();
+        }
         if self.guiding {
             if self.field.is_none() {
                 self.field = Some(super::guiding::World::new(primary)?);
@@ -318,6 +331,7 @@ impl GpuReferenceTracer {
             self.field = None;
         }
         if adaptive {
+            raw[22][1] = self.adaptive_target_error.to_bits();
             if self.adaptive.is_none() {
                 self.adaptive = Some(super::allocation::History::new(primary)?);
             }
@@ -406,7 +420,7 @@ impl GpuReferenceTracer {
         }
         raw[3][2] = raw.len() as u32 - raw[3][1];
         lights.append_profiles(&mut raw);
-        let mut cfg = resident::params(size);
+        let mut cfg = lights.lighting_params(size);
         raw[4][0] = u32::from(input.settings.mode == super::TransportMode::Hybrid);
         if let Some((_, lo, hi)) = input.bank {
             raw[4][1] = if input.settings.reuse == super::TransportReuse::Direct {
@@ -450,6 +464,15 @@ impl GpuReferenceTracer {
             set.leaf_base(),
         ];
         self.published = None;
+        // A single dense dispatch writes the final image directly. Only
+        // continuation dispatches need a second full-resolution texture.
+        if limit > if wave { 1 } else { 4 } {
+            if self.images.len() == 1 {
+                self.images.push(resident::texture(device, size)?);
+            }
+        } else {
+            self.images.truncate(1);
+        }
         let mut first = 0;
         let mut slot = 0;
         loop {
@@ -473,7 +496,24 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
-            let hits = b.import_texture(input.raster.unwrap_or_else(|| primary.hits()))?;
+            let hits = if primary.camera_only {
+                // No shader variant in this mode reads primary_hits.
+                // Bind an initialized SRV without allocating another atlas.
+                if input.settings.mode != super::TransportMode::Path
+                    || self.split
+                    || self.guiding
+                    || input.bank.is_some()
+                    || adaptive
+                    || input.raster.is_some()
+                {
+                    return Err(invalid(
+                        "primary visibility required for transport features",
+                    ));
+                }
+                sky
+            } else {
+                b.import_texture(input.raster.unwrap_or_else(|| primary.hits()))?
+            };
             let bank = if let Some((texture, ..)) = input.bank {
                 b.import_texture(texture)?
             } else {
@@ -488,7 +528,7 @@ impl GpuReferenceTracer {
             };
             let mut images = [prev; 2];
             images[slot] = b.overwrite_texture(&self.images[slot])?;
-            if first == 0 {
+            if first == 0 && self.images.len() > 1 {
                 images[1 - slot] = b.overwrite_texture(&self.images[1 - slot])?;
             }
             let prediction = if let Some(h) = input.history {
@@ -552,17 +592,25 @@ impl GpuReferenceTracer {
             };
             let moments = if let (Some(h), Some(allocate)) = (&self.adaptive, &self.allocator) {
                 let f = &h.moments;
-                let plan = &h.plan;
-                let cost = h.pilot(&mut b, first == 0 && raw[22][0] == 0)?;
+                // Allocation reads the previous moments and writes a complete
+                // plan. Transport consumes that plan and can now overwrite
+                // the same moments handle, just like the previous pilot.
+                let [history, plan] = &f.samples;
+                let reuse = first == 0 && raw[22][0] != 0;
+                let moments = if reuse {
+                    b.import_texture(history)?
+                } else {
+                    b.overwrite_texture(history)?
+                };
+                let cost = h.pilot(&mut b, first == 0 && !reuse)?;
                 let allocation = if first == 0 {
                     cfg[5] = [0, options.max_bounces, options.samples, sampling as u32];
                     let next = b.overwrite_texture(plan)?;
                     let mut inputs = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
                     inputs.extend(shared);
                     inputs.extend([sky, hits, bank]);
-                    if raw[22][0] != 0 {
-                        inputs
-                            .extend([b.import_texture(&f.samples[0])?, b.import_texture(&f.hits)?]);
+                    if reuse {
+                        inputs.extend([moments, b.import_texture(&f.hits)?]);
                     } else {
                         inputs.extend([sky, hits]);
                     }
@@ -575,7 +623,7 @@ impl GpuReferenceTracer {
                 } else {
                     b.import_texture(plan)?
                 };
-                Some([allocation, b.overwrite_texture(&f.samples[1])?, cost])
+                Some([allocation, moments, cost])
             } else {
                 None
             };

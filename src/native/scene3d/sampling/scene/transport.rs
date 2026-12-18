@@ -132,7 +132,8 @@ pub enum PathSampling {
     #[default]
     Independent,
     Stratified,
-    /// Allocate paths by material risk, reprojected variance and observed segment count.
+    /// At 3+ SPP, reduce budgets under a predicted error target and
+    /// redistribute spare samples by material risk and segment count.
     Adaptive,
     /// Owen nets with a spatiotemporal blue-noise digital shift for early vertices.
     BlueNoise,
@@ -182,12 +183,17 @@ pub struct GpuTransport {
     /// Include the discrete selection mass in both power-heuristic weights.
     pub joint_mis: bool,
     pub sampling: PathSampling,
+    /// Target standard error of log2(1 + luminance). Zero keeps the full
+    /// stratified budget. The estimate is based only on earlier frames.
+    pub adaptive_target_error: f32,
     core: GpuReferenceTracer,
     sampler: Option<GpuLightSampler>,
     sampling_job: Option<NativeSubmission>,
     guides: Option<(std::rc::Weak<()>, u64)>,
 }
 impl GpuTransport {
+    pub const DEFAULT_ADAPTIVE_TARGET_ERROR: f32 = 0.01;
+
     /// Opt in to timing multi-submit renders. Waiting on the last submission
     /// covers earlier work, but its timestamp range does not include it.
     pub fn capture_chunks(&mut self, enabled: bool) {
@@ -216,6 +222,7 @@ impl GpuTransport {
             cache_interval: 1,
             joint_mis: true,
             sampling: PathSampling::default(),
+            adaptive_target_error: Self::DEFAULT_ADAPTIVE_TARGET_ERROR,
             core: GpuReferenceTracer::new(primary)?,
             sampler: None,
             sampling_job: None,
@@ -325,6 +332,7 @@ impl GpuTransport {
             None
         };
         self.core.sampling = self.sampling;
+        self.core.adaptive_target_error = self.adaptive_target_error;
         let mut job = self.core.integrate(
             scene,
             primary,
@@ -397,6 +405,7 @@ impl GpuTransport {
         self.sampling_job = None;
         self.guides = None;
         self.core.sampling = self.sampling;
+        self.core.adaptive_target_error = self.adaptive_target_error;
         self.core.integrate(
             scene,
             primary,
@@ -419,7 +428,8 @@ impl GpuTransport {
         self.transport_job.take()
     }
     /// Log luminance mean, temporal variance, effective age and number of
-    /// paths allocated before optional caustic splitting. Only for adaptive SPP > 1.
+    /// paths allocated before optional caustic splitting. Only when
+    /// adaptive allocation is active (3+ SPP with a positive target).
     #[must_use]
     pub fn allocation_history(&self) -> Option<&NativeTexture> {
         self.core.output()?;
@@ -429,6 +439,9 @@ impl GpuTransport {
     pub fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
         self.cache_history = None;
+    }
+    pub(in crate::native::scene3d) const fn accumulation_planes(&self) -> u64 {
+        self.core.images.len() as u64
     }
     /// Linear RGB, fraction of valid samples in alpha. No temporal filtering.
     #[must_use]

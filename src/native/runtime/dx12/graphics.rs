@@ -69,6 +69,7 @@ struct Stream {
     bytes: u32,
 }
 pub(crate) struct Surface {
+    extended: bool,
     format: DXGI_FORMAT,
     multisampled: bool,
     size: [u32; 2],
@@ -329,6 +330,7 @@ impl Dx12 {
             device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
         }
         Ok(Surface {
+            extended: key.program == super::super::graphics::Program::VisibilityExtended,
             format,
             multisampled: samples > 1,
             size,
@@ -452,7 +454,7 @@ pub(super) fn record(
                         Some(&[D3D12_VERTEX_BUFFER_VIEW {
                             BufferLocation: mesh.vertex.buffer.GetGPUVirtualAddress(),
                             SizeInBytes: mesh.vertex.bytes,
-                            StrideInBytes: if pass.surface_inputs.is_some() {
+                            StrideInBytes: if surface.extended || pass.surface_inputs.is_some() {
                                 88
                             } else {
                                 32

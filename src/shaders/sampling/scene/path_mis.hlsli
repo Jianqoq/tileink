@@ -7,6 +7,8 @@ float ti_power(float a,float b){
     return ab.x*ab.x/dot(ab,ab);
 }
 uint2 ti_sky_pixel(float3 d,uint w,uint h){
+    // Evaluate radiance and MIS in the very same frame used for the draw.
+    d=ti_sky_rotate(d,-settings.sky_rotation.xyz);
     const float pi=3.141592654f;
     uint y=min(h-1u,uint(acos(clamp(d.y,-1,1))*float(h)/pi));
     float longitude=any(d.xz!=0)?atan2(d.z,d.x):0;

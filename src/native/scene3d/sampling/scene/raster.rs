@@ -1,0 +1,147 @@
+//! Native indexed depth/visibility pass for the Hybrid primary receiver.
+//! The compact G-buffer is RGBA8 (four exact ID bytes). The surface and
+//! its depth attachment are per viewport, independent of camera movement.
+use super::{QueryView, Result, graphics, invalid};
+use crate::native::runtime::compute::ComputeBatch;
+use crate::{NativeContext, NativeError, NativeSubmission, NativeTexture};
+use glam::Mat4;
+use std::rc::Rc;
+
+pub(super) struct Raster {
+    surface: Rc<graphics::Surface>,
+    program: graphics::Program,
+    ids: NativeTexture,
+    // The common indexed draw ABI reserves one texture slot.
+    placeholder: NativeTexture,
+}
+
+// Zero is the cleared background. Instance indices are physical TLAS
+// slots, not ordinals in the (potentially reordered) host draw list.
+fn primitive_bits(instances: usize, triangles: u32) -> Option<u32> {
+    let bits = triangles.checked_sub(1)?.bit_width();
+    (instances > 0 && bits < 32 && instances <= (u32::MAX >> bits) as usize).then_some(bits)
+}
+
+impl Raster {
+    pub(super) fn prepare(
+        cache: &mut Option<Self>,
+        ctx: &NativeContext,
+        scene: &QueryView,
+        size: [u32; 2],
+    ) -> Result<Option<u32>> {
+        let stride = scene.inputs[0].stride;
+        let mut triangles = 0;
+        // A raster pass must see the same topology and coverage as the AS.
+        // Fall back for cutouts, mixed layouts and GPU-deformed geometry
+        // until the vertex/fragment entry points support those resources.
+        if !ctx.adapter.raster_primitive_id()
+            || scene.motion.is_some()
+            || !scene.opacity.rows.is_empty()
+            || scene.inputs.iter().any(|input| {
+                triangles = triangles.max(input.indices / 3);
+                input.stride != stride || input.pose.is_some()
+            })
+        {
+            *cache = None;
+            return Ok(None);
+        }
+        let Some(bits) = primitive_bits(scene.keys.len(), triangles) else {
+            *cache = None;
+            return Ok(None);
+        };
+        let program = if stride == 88 {
+            graphics::Program::VisibilityExtended
+        } else {
+            graphics::Program::Visibility
+        };
+        if cache
+            .as_ref()
+            .is_none_or(|r| r.program != program || r.ids.size != size)
+        {
+            let surface = ctx
+                .adapter
+                .graphics_surface(
+                    graphics::SurfaceKey {
+                        size,
+                        blend: false,
+                        samples: 1,
+                        program,
+                        hdr: false,
+                    },
+                    &ctx.pipelines,
+                )
+                .map_err(NativeError::Recording)?;
+            *cache = Some(Self {
+                surface: Rc::new(surface),
+                program,
+                ids: ctx.create_texture(size[0], size[1])?,
+                placeholder: ctx.create_texture(1, 1)?,
+            });
+        }
+        Ok(Some(bits))
+    }
+
+    pub(super) fn draw(
+        &self,
+        scene: &QueryView,
+        vp: Mat4,
+        bits: u32,
+        solid_rows: &[bool],
+    ) -> Result<NativeSubmission> {
+        let mut batch = ComputeBatch::new();
+        let target = batch
+            .import_texture_inner(&self.ids, false)
+            .map_err(NativeError::Recording)?;
+        let texture = batch
+            .import_texture(&self.placeholder)
+            .map_err(NativeError::Recording)?;
+        let mut draws = Vec::with_capacity(scene.keys.len());
+        for (slot, key) in scene.keys.iter().enumerate() {
+            let mesh = &scene.inputs[key.slot];
+            let clip = vp * key.model;
+            if !clip.is_finite() {
+                return Err(invalid("invalid raster transform"));
+            }
+            let mut constants = [[0.; 4]; 8];
+            constants[..4].copy_from_slice(&clip.to_cols_array_2d());
+            // Closed solids need the exact hardware hit for the reverse
+            // boundary walk. Mark only the frontmost such pixels.
+            let solid = *solid_rows
+                .get(key.material)
+                .ok_or_else(|| invalid("missing raster material"))?;
+            constants[7] = [(slot + 1) as f32, bits as f32, f32::from(solid), 0.];
+            draws.push(graphics::Draw {
+                geometry: Rc::clone(&mesh.geometry),
+                count: mesh.indices,
+                texture,
+                stream: None,
+                prior: None,
+                meshlets: None,
+                candidates: None,
+                constants,
+            });
+        }
+        batch.graphics = Some(Rc::new(graphics::Pass {
+            surface: Rc::clone(&self.surface),
+            surface_inputs: None,
+            indirect: None,
+            meshlet_args: None,
+            draws,
+            target,
+        }));
+        self.ids.context.submit_compute(&batch)
+    }
+
+    pub(super) const fn ids(&self) -> &NativeTexture {
+        &self.ids
+    }
+}
+
+#[test]
+fn packed_visibility_reserves_background_without_truncation() {
+    assert_eq!(primitive_bits(1, 0), None);
+    assert_eq!(primitive_bits(42, 1), Some(0));
+    assert_eq!(primitive_bits(255, 1 << 24), Some(24));
+    assert_eq!(primitive_bits(256, 1 << 24), None);
+    assert_eq!(primitive_bits(256, 1 << 23), Some(23));
+}

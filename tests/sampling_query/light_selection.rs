@@ -410,6 +410,66 @@ fn regir_clipmap_reuses_world_cells_and_drops_obsolete_lamps() -> Result<()> {
 }
 
 #[test]
+fn environment_rotation_restarts_reservoirs_only_when_orientation_changes() -> Result<()> {
+    with_receivers(|d, scene, hits, mut samples, n| {
+        let mut lights = GpuLights::new(d, &[at([0.; 3])])?;
+        let sky = GpuEnvironment::from_latlong(d, [2, 1], &[[0.5; 3], [1.; 3]])?;
+        let mut draw = draw()?;
+        draw.index = 0;
+        samples.reuse = LightReuse::Restir(RestirLights {
+            history_limit: 8,
+            neighbors: 0,
+            budget: CandidateBudget::Fixed(4),
+            ..Default::default()
+        });
+        for (frame, q, expected) in [
+            (0, [0., 0., 0., 1.], 4.),
+            (1, [0., 0., 0., -1.], 8.),
+            (2, [0., 1., 0., 0.], 4.),
+            (3, [0., 1., 0., 0.], 8.),
+        ] {
+            lights.set_environment(Some(sky.rotated(q)?))?;
+            hits.run(scene, PrimaryCamera::default())?.wait()?;
+            draw.sampler = draw.sampler.frame(frame);
+            samples.run(scene, hits, &lights, draw)?.wait()?;
+            let reservoir = d.read_f32(samples.reservoirs().unwrap())?;
+            assert_eq!(reservoir[2 * n + 57][2], expected, "frame {frame}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn environment_rotation_moves_draws_without_changing_solid_angles() -> Result<()> {
+    with_receivers(|d, scene, hits, mut samples, n| {
+        let map = GpuEnvironment::from_latlong(
+            d,
+            [3, 2],
+            &[[1000.; 3], [1.; 3], [0.; 3], [0.; 3], [0.1; 3], [0.; 3]],
+        )?;
+        for invalid in [[0.; 4], [f32::NAN; 4], [f32::INFINITY; 4]] {
+            assert!(map.rotated(invalid).is_err());
+        }
+        let mut lights = GpuLights::new(d, &[])?;
+        let mut draw = draw()?;
+        draw.mask = 0;
+        lights.set_environment(Some(map.clone()))?;
+        samples.run(scene, hits, &lights, draw)?.wait()?;
+        let original = d.read_f32(samples.output().unwrap())?;
+        let q = glam::Quat::from_rotation_x(1.2) * glam::Quat::from_rotation_z(-0.6);
+        lights.set_environment(Some(map.rotated((q * 2.).to_array())?))?;
+        samples.run(scene, hits, &lights, draw)?.wait()?;
+        let rotated = d.read_f32(samples.output().unwrap())?;
+        assert_eq!(&original[n..], &rotated[n..]);
+        for i in 0..n {
+            let expected = q * Vec3::from_slice(&original[i]);
+            assert!(expected.distance(Vec3::from_slice(&rotated[i])) < 1e-5);
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn light_environment_integrates_solid_angle_and_preserves_hdr_support() -> Result<()> {
     with_receivers(|d, scene, hits, mut samples, n| {
         use std::f32::consts::PI;

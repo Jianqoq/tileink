@@ -19,6 +19,8 @@ pub struct RaySettings {
     pub bounces: u32,
     pub schedule: PathSchedule,
     pub sampling: PathSampling,
+    /// Predicted standard error in log2(1 + luminance). Zero disables early stopping.
+    pub adaptive_target_error: f32,
     pub reuse: TransportReuse,
     pub cache: RadianceCache,
     pub cache_interval: u32,
@@ -29,7 +31,7 @@ pub struct RaySettings {
     /// None selects virtual motion for RR, primary motion for NRD.
     pub secondary_motion: Option<bool>,
     pub joint_mis: bool,
-    /// Constant background radiance in linear RGB.
+    /// Constant linear RGB fallback when no ray environment is assigned.
     pub environment: [f32; 3],
     /// Display-only exposure in stops.
     pub exposure: f32,
@@ -42,6 +44,7 @@ impl Default for RaySettings {
             bounces: 4,
             schedule: PathSchedule::default(),
             sampling: PathSampling::Stratified,
+            adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             reuse: TransportReuse::Off,
             cache: RadianceCache::Native,
             cache_interval: 1,
@@ -59,6 +62,8 @@ impl Default for RaySettings {
 impl RaySettings {
     fn validate(self) -> Result<()> {
         if !(1..=65536).contains(&self.samples)
+            || !self.adaptive_target_error.is_finite()
+            || self.adaptive_target_error < 0.
             || self.bounces > 32
             || !(1..=8).contains(&self.cache_interval)
             || !matches!(self.caustic_branches, 2 | 4)
@@ -82,6 +87,8 @@ pub(in crate::native::scene3d) struct Viewport {
     settings: RaySettings,
     size: [u32; 2],
     queries: QueryCache,
+    receivers: ViewBuffer,
+    mesh_lights: Vec<MeshLight>,
     hits: GpuVisibility,
     lights: GpuLights,
     transport: GpuTransport,
@@ -92,16 +99,32 @@ pub(in crate::native::scene3d) struct Viewport {
     ready: bool,
 }
 impl Viewport {
-    fn new(ctx: &NativeContext, size: [u32; 2], settings: RaySettings) -> Result<Self> {
+    fn new(
+        ctx: &NativeContext,
+        size: [u32; 2],
+        settings: RaySettings,
+        environment: Option<GpuEnvironment>,
+    ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
-        let mut hits = GpuVisibility::new(&device, size)?;
+        let temporal = settings.filter.is_some()
+            || settings.reuse != TransportReuse::Off
+            || settings.cache != RadianceCache::Native
+            || settings.path_guiding
+            || (settings.sampling == PathSampling::Adaptive
+                && settings.samples >= 3
+                && settings.adaptive_target_error > 0.);
+        let mut hits = GpuVisibility::for_view(
+            &device,
+            size,
+            settings.mode == TransportMode::Path && !temporal,
+        )?;
         let optical = settings.secondary_motion.unwrap_or(matches!(
             settings.filter,
             Some(RayFilter::RayReconstruction(_))
         ));
         if optical && settings.filter.is_some() {
             hits.enable_secondary_motion();
-        } else {
+        } else if temporal {
             hits.enable_motion();
         }
         let mut transport = GpuTransport::new(&hits)?;
@@ -112,20 +135,17 @@ impl Viewport {
         transport.schedule = settings.schedule;
         transport.capture_chunks(true);
         transport.sampling = settings.sampling;
+        transport.adaptive_target_error = settings.adaptive_target_error;
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = settings.filter.is_some();
         transport.cache_interval = settings.cache_interval;
         transport.set_cache(settings.cache);
         let mut lights = GpuLights::new(&device, &[])?;
-        if settings.environment != [0.; 3] {
-            lights.set_environment(Some(GpuEnvironment::from_latlong(
-                &device,
-                [1, 1],
-                &[settings.environment],
-            )?))?;
-        }
+        lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
             queries: QueryCache::new(&device),
+            receivers: ViewBuffer::default(),
+            mesh_lights: Vec::new(),
             lights,
             filter: settings
                 .filter
@@ -150,10 +170,14 @@ impl Viewport {
             f.reset();
         }
     }
+    fn needs_screen(&self) -> bool {
+        self.filter.is_some() || self.settings.reuse != TransportReuse::Off
+    }
     fn sync(&mut self, scene: &Scene<'_>, sources: &[Light]) -> Result<()> {
-        let changed = self.hits.sync_palette(scene)?;
+        let changed = self.hits.sync_palette(scene, self.needs_screen())?;
         let relit = self.lights.update(sources)?;
-        let mut mesh = Vec::new();
+        let mesh = &mut self.mesh_lights;
+        mesh.clear();
         for item in scene.instances {
             let m = scene
                 .materials
@@ -172,7 +196,7 @@ impl Viewport {
                 });
             }
         }
-        self.lights.set_mesh_lights(&mesh)?;
+        self.lights.set_mesh_lights(mesh)?;
         if changed || relit {
             self.reset();
         }
@@ -200,20 +224,23 @@ impl Viewport {
             generation: self.generation,
         };
         let start = Instant::now();
+        let screen_planes = if self.needs_screen() { 13 } else { 0 };
         let query = scene.queries(&mut self.queries, |_| QueryFlags::default())?;
+        let mut receiver_bytes = 0;
         let submissions = record_passes(|jobs| {
-            jobs.push(
-                self.hits
-                    .run(
-                        query,
-                        PrimaryCamera {
-                            view_projection: matrix,
-                            generation: self.generation,
-                            ..Default::default()
-                        },
-                    )?
-                    .measured("Primary visibility", start, 0),
-            );
+            let primary = PrimaryCamera {
+                view_projection: matrix,
+                generation: self.generation,
+                ..Default::default()
+            };
+            receiver_bytes = self.receivers.submit(
+                &mut self.hits,
+                query,
+                primary,
+                config.mode == TransportMode::Hybrid,
+                jobs,
+                start,
+            )?;
             let start = Instant::now();
             let job = self.transport.render(
                 query,
@@ -268,16 +295,11 @@ impl Viewport {
         self.ready = true;
         let pixels = u64::from(self.size[0]) * u64::from(self.size[1]);
         let stats = SceneStats {
-            triangles: scene
-                .instances
-                .iter()
-                .map(|i| u64::from(i.geometry.original.count / 3))
-                .sum(),
+            triangles: query.triangle_count(),
             surface_bytes: pixels
                 * (16
-                    * (4 + 9
-                        + 4
-                        + 2
+                    * (screen_planes
+                        + self.transport.accumulation_planes()
                         + if config.cache != RadianceCache::Native {
                             15
                         } else if self.transport.split_signals {
@@ -285,13 +307,41 @@ impl Viewport {
                         } else {
                             0
                         })
-                    + if self.filter.is_some() { 88 } else { 0 }),
+                    + if self.filter.is_some() { 88 } else { 0 }
+                    + receiver_bytes),
             ..Default::default()
         };
         Ok(SceneFrame { submissions, stats })
     }
 }
+
 impl Renderer3D {
+    /// Override the ray viewport's constant sky, including after resizing.
+    /// Reuse a rotated map to relight without reallocating the viewport.
+    /// Passing `None` restores the fallback from `RaySettings`.
+    /// # Errors
+    /// A foreign device or failed fallback upload leaves the old sky intact.
+    pub fn set_ray_environment(&mut self, environment: Option<GpuEnvironment>) -> Result<()> {
+        if environment
+            .as_ref()
+            .is_some_and(|env| !env.on_device(&self.context))
+        {
+            return Err(invalid("ray environment belongs to another device"));
+        }
+        match (&self.ray_environment, &environment) {
+            (None, None) => return Ok(()),
+            (Some(a), Some(b)) if a.matches(b) => return Ok(()),
+            _ => {}
+        }
+        if let Some(v) = &mut self.rays {
+            v.lights
+                .set_viewport_environment(environment.clone(), v.settings.environment)?;
+            v.reset();
+        }
+        self.ray_environment = environment;
+        Ok(())
+    }
+
     /// Last submitted scene-linear image, before exposure and tone mapping.
     #[must_use]
     pub fn ray_output(&self) -> Option<&NativeTexture> {
@@ -315,9 +365,25 @@ impl Scene<'_> {
         settings: RaySettings,
         lights: &[Light],
     ) -> Result<SceneFrame> {
-        if let Some(v) = &mut renderer.rays {
-            v.ready = false;
+        let result = self.record_rays(renderer, target, size, view, settings, lights);
+        if result.is_err()
+            && let Some(v) = &mut renderer.rays
+        {
+            // Covers validation and allocation failures before the first
+            // submission as well as failures in a partially recorded frame.
+            v.reset();
         }
+        result
+    }
+    fn record_rays(
+        &self,
+        renderer: &mut Renderer3D,
+        target: &NativeTexture,
+        size: [u32; 2],
+        view: View,
+        settings: RaySettings,
+        lights: &[Light],
+    ) -> Result<SceneFrame> {
         if size.contains(&0) {
             renderer.reset_history();
             return Ok(SceneFrame {
@@ -341,18 +407,22 @@ impl Scene<'_> {
                         ..settings
                     }
         }) {
-            renderer.rays = Some(Box::new(Viewport::new(&renderer.context, size, settings)?));
+            // Drop obsolete view-sized attachments before allocating the
+            // replacement. In-flight submissions retain their own resources.
+            renderer.rays = None;
             renderer.pbr = None;
+            renderer.rays = Some(Box::new(Viewport::new(
+                &renderer.context,
+                size,
+                settings,
+                renderer.ray_environment.clone(),
+            )?));
         }
         let viewport = renderer
             .rays
             .as_mut()
             .ok_or_else(|| invalid("missing ray viewport"))?;
         viewport.settings.exposure = settings.exposure;
-        let result = viewport.render(self, target, view, lights);
-        if result.is_err() {
-            viewport.reset();
-        }
-        result
+        viewport.render(self, target, view, lights)
     }
 }

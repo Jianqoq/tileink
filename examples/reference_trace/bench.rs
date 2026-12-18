@@ -8,6 +8,7 @@ pub(super) struct Scene<'a> {
     pub view: &'a QueryView,
     pub hits: &'a mut GpuVisibility,
     pub lamps: &'a mut GpuLights,
+    pub world: Option<&'a GpuEnvironment>,
     pub sources: Vec<MeshLight>,
     pub key_light: f32,
     pub export: &'a Export,
@@ -42,6 +43,9 @@ impl Scene<'_> {
         i: usize,
     ) -> Result<f64> {
         let key = &self.export.cameras[i];
+        if let Some(env) = self.world {
+            self.lamps.set_environment(Some(key.world(env)?))?;
+        }
         let level = key.key_light.unwrap_or(1.);
         if self.key_light != level {
             for light in &mut self.sources {
@@ -112,6 +116,9 @@ impl Scene<'_> {
             "spp,frames,fps,median,p95,p99,peak_bytes,initial_bytes"
         )?;
         let mut pt = GpuTransport::new(self.hits)?;
+        if let Ok(target) = env::var("TRACE_TARGET_ERROR") {
+            pt.adaptive_target_error = target.parse()?;
+        }
         let fx = env::var("TRACE_FX").unwrap_or_default();
         pt.secondary_motion = match env::var("TRACE_OPTICS").as_deref() {
             Ok("on") => true,
@@ -171,6 +178,14 @@ impl Scene<'_> {
         let n = self.export.cameras.len();
         if n == 0 {
             return Err("missing cameras".into());
+        }
+        // A one-frame export otherwise never exercises trained guiding or
+        // early stopping. Keep these deterministic frames outside timings.
+        let settle: u32 = env::var("TRACE_SETTLE")
+            .unwrap_or_else(|_| "0".into())
+            .parse()?;
+        if settle != 0 && n != 1 {
+            return Err("TRACE_SETTLE requires a fixed camera".into());
         }
         let frames: u32 = env::var("TRACE_FRAMES")
             .unwrap_or_else(|_| "120".into())
@@ -247,8 +262,34 @@ impl Scene<'_> {
                     self.render(&mut pt, &mut filter, samples, warm + 76, 0)?;
                 }
             }
+            for frame in 0..settle {
+                self.render(&mut pt, &mut filter, samples, frame, 0)?;
+            }
             for i in 0..n {
-                self.render(&mut pt, &mut filter, samples, i as u32, i)?;
+                self.render(&mut pt, &mut filter, samples, settle + i as u32, i)?;
+                if let Some(history) = pt.allocation_history() {
+                    // Read the actual path counts after all timed submissions.
+                    let counts = self.device.read_f32(history)?;
+                    let mut paths = 0_u64;
+                    let mut reduced = 0;
+                    let mut extra = 0;
+                    for pixel in &counts {
+                        let n = pixel[3];
+                        if !n.is_finite() || n.fract() != 0. || n < 1. || n > 2. * samples as f32 {
+                            return Err("invalid adaptive path count".into());
+                        }
+                        paths += n as u64;
+                        reduced += usize::from(n < samples as f32);
+                        extra += usize::from(n > samples as f32);
+                    }
+                    if paths > u64::from(samples) * counts.len() as u64 {
+                        return Err("adaptive budget exceeded".into());
+                    }
+                    fs::write(
+                        root.join(format!("{backend}-{samples}-{i}.paths")),
+                        format!("{paths},{reduced},{extra}\n"),
+                    )?;
+                }
                 let rgba = self.device.read_f32(pt.output().ok_or("missing output")?)?;
                 if pt.split_signals {
                     let a = self.device.read_f32(

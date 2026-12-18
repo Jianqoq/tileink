@@ -71,7 +71,7 @@ pub(super) fn create(
 ) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
     let (vs, ps, hash) = key.stages();
     let (program, blend, samples) = (key.program, key.blend, key.samples);
-    let pbr = program != Program::Basic;
+    let pbr = program.slots() > 1;
     let root = root_signature(device, program)?;
     let attribute = |name: &'static std::ffi::CStr, offset, format| D3D12_INPUT_ELEMENT_DESC {
         SemanticName: PCSTR(name.as_ptr().cast()),

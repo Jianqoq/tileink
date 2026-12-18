@@ -1,5 +1,5 @@
 //! Compile-time transport features and the corresponding shader bindings.
-use super::super::{resident, restir::program::indexed_kernel};
+use super::super::{resident, restir::program::lighting_kernel};
 use super::reference::ROUTES;
 use super::{Layout, Result};
 use crate::ShaderPipeline;
@@ -185,7 +185,7 @@ pub(super) fn kernel(
             )
         ),
     );
-    indexed_kernel(
+    lighting_kernel(
         if allocate {
             [size[0].div_ceil(2), size[1]]
         } else {
@@ -256,8 +256,8 @@ mod tests {
             "",
             "if(p.x==0 && p.y==0){
             float4 h=float4(0,0,6,16);
-            TI_STORE(p,float4(ti_stop(16,h,0),ti_stop(16,float4(0,0.5,6,16),0),
-                ti_stop(16,float4(0,0,1,16),0),ti_stop(16,h,float3(1,1,1))));} }",
+            TI_STORE(p,float4(ti_stop(16,h,0,0.01),ti_stop(16,float4(0,0.5,6,16),0,0.01),
+                ti_stop(16,float4(0,0,1,16),0,0.01),ti_stop(16,h,float3(1,1,1),0.01)));} }",
         )
         .unwrap();
         let image = resident::texture(&d, size).unwrap();
@@ -267,6 +267,40 @@ mod tests {
             .unwrap();
         let rows = d.read_f32(&image).unwrap();
         assert_eq!(rows[0], [8., 16., 16., 16.]);
+    }
+
+    #[test]
+    fn adaptive_stop_enforces_the_error_after_removing_samples() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [2, 1];
+        let kernel = resident::build(
+            size,
+            &[],
+            include_str!("../../../../shaders/sampling/scene/allocation_math.hlsli"),
+            "",
+            "if(p.x==0 && p.y==0){
+            float4 h=float4(0,0.00004,5,16);
+            TI_STORE(p,float4(ti_stop(16,h,0,0.01),ti_stop(16,h,0,0.005),
+                ti_stop(16,h,0,0.02),ti_stop(16,h,0,0)));}
+            if(p.x==1 && p.y==0){
+            float4 h=float4(0.5,0,5,4);
+            TI_STORE(p,float4(ti_highlight_floor(4,h,0.1,0),ti_highlight_floor(4,h,0.6,1),
+                ti_highlight_floor(4,0,0.6,0),ti_highlight_floor(4,h,0.6,0)));} }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        resident::step(&d, &kernel, &resident::params(size), &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        // 0.00004 * 16 * (5/4) * (6/4) = 0.0012 per path. At 0.01,
+        // at least 12 samples are needed even though the cap is 16.
+        let rows = d.read_f32(&image).unwrap();
+        let [n, strict, loose, off] = rows[0];
+        assert!((12.0..=13.0).contains(&n));
+        assert_eq!([strict, loose, off], [16., 8., 16.]);
+        assert_eq!(rows[1], [4., 4., 4., 3.]);
     }
 
     #[test]

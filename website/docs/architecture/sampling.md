@@ -4,7 +4,7 @@ title: 独立采样
 
 # 独立采样
 
-`tileink::scene3d::sampling` 负责决定取多少样本、从哪里取、每个样本的概率和权重。仅创建计划不会提交 GPU 任务。常规 3D 视口和 Studio 保持原来的无光照行为。
+`tileink::scene3d::sampling` 负责决定取多少样本、从哪里取、每个样本的概率和权重。仅创建计划不会提交 GPU 任务。在 Studio 中按视口开启光追。
 
 ## GPU 光照传输
 
@@ -26,7 +26,11 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可通过 `render_raster` 提供外部图集。Path 追踪相机射线。复用选项有 Off、Direct、Indirect、Path、Enhanced。开启后使用一个像素中心样本。间接、路径和混合长度复用共享 Enhanced 的材质路径重放。用 `signals(&primary)` 查询匹配的中心样本和引导图。当前输出未降噪。
 
+原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。透明裁剪、混合顶点布局、变形网格或设备无法提供图元编号时，改用硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
+
 点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
+
+路径传输选择 `PathSampling::Adaptive` 时，可在 `GpuTransport` 或 `pbr::RaySettings` 设置 `adaptive_target_error`。默认值 0.01 约束预计保留样本的 `log2(1 + Y)` 标准误差，Y 是线性亮度。0 禁用提前停止。1、2 SPP 固定使用完整分层预算，3 SPP 起只在历史可靠时减少路径。诊断纹理 `allocation_history()` 的第四分量记录实际配额，未启用分配时返回 `None`。历史预测可能遗漏罕见高光。
 
 在 DX12 或 Vulkan 上先提交主可见性、材质和光源，再调用 `GpuReferenceTracer::new(&primary)` 与 `render(scene, &primary, &lights, settings)`。等待末次提交后读取 `output()` 的浮点线性 RGB。Alpha 为有效样本比例，低于 1 时不能用作参考。每次调用从零开始，支持最多 32 次次级命中。
 
@@ -239,8 +243,11 @@ lights.set_mesh_lights(&[MeshLight {
     two_sided: false,
 }])?;
 let sky = GpuEnvironment::from_latlong(&device, [width, height], pixels)?;
-lights.set_environment(Some(sky))?;
+let q = glam::Quat::from_rotation_y(yaw_radians);
+lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 ```
+
+`rotated` 接收从贴图到世界的绝对旋转四元数，分量顺序为 XYZW。旋转复用 GPU 上的经纬图与重要性分布，采样方向和反查密度使用同一朝向。使用原生光追视口时，将贴图传给 `Renderer3D::set_ray_environment`，传入 `None` 恢复 `RaySettings::environment`。
 
 网格灯支持每个实例一种发光颜色，直接读取场景中已变形的三角形。天空采用经纬图，顶端朝 +Y，经度从 +X 向 +Z 增加。传入空网格列表或 `set_environment(None)` 可分别移除。解析灯、网格三角形与天空共用最多 1,048,576 个有效叶子。查询视图变化时，包含网格灯的组合表会重新生成。每盏解析灯的 `importance` 调整选中倾向，不改写发光颜色。
 

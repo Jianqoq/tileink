@@ -39,17 +39,19 @@ impl GpuLights {
     /// # Errors
     /// Invalid radiance or duplicate instance.
     pub fn set_mesh_lights(&mut self, meshes: &[MeshLight]) -> Result<()> {
+        if meshes == self.extra.meshes {
+            return Ok(());
+        }
         let mut ids = std::collections::HashSet::new();
         for m in meshes {
             if !ids.insert(m.instance) || m.emission.iter().any(|v| !v.is_finite() || *v < 0.) {
                 return Err(invalid("invalid mesh light"));
             }
         }
-        if meshes != self.extra.meshes {
-            self.extra.meshes = meshes.to_vec();
-            self.release_analytic_cache();
-            self.extra.invalidate();
-        }
+        self.extra.meshes.clear();
+        self.extra.meshes.extend_from_slice(meshes);
+        self.release_analytic_cache();
+        self.extra.invalidate();
         Ok(())
     }
 

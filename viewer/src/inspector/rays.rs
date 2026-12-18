@@ -11,7 +11,7 @@ fn options(s: &mut Studio, game: bool) -> &mut Options {
     }
 }
 impl Panel {
-    fn ray_choices<T: Copy + Eq + 'static>(
+    fn ray_choices<T: Copy + PartialEq + 'static>(
         &self,
         game: bool,
         current: T,
@@ -97,6 +97,20 @@ impl Panel {
         self.slider("Samples", r.samples as f32, [1., 64.], move |s, v| {
             options(s, game).samples = v.round() as u32
         })?;
+        if r.sampling == Pattern::Adaptive {
+            self.group("Target error  ·  3+ SPP")?;
+            self.ray_choices(
+                game,
+                r.adaptive_target_error,
+                &[
+                    ("Full", 0.),
+                    ("0.005", 0.005),
+                    ("0.01", 0.01),
+                    ("0.02", 0.02),
+                ],
+                |q, v| q.adaptive_target_error = v,
+            )?;
+        }
         let depth = match r.reuse {
             Reuse::Path => [1., 7.],
             Reuse::Enhanced => [0., 7.],

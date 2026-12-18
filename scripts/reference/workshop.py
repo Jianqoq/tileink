@@ -138,6 +138,10 @@ def build(scene='workshop', assets=None):
     floor = finish('Honed concrete', (.315,.302,.276),rough=.55)
     lacquer = finish('Cinnabar', (.53,.053,.016),rough=.23)
     glass = finish('Optical glass', (.997,1.,.999),rough=.015,glass=True)
+    if scene == 'atrium':
+        import architecture
+        architecture.atrium()
+        return materials
     # Architectural reveal, panel joints and a recessed brass skirting.
     block("Backing", (0,.525,.28),(2,.04,1.28),black)
     for i in range(-4,5):
@@ -154,7 +158,10 @@ def build(scene='workshop', assets=None):
             block("Stone tile",(i*.31,j*.31,-.014),(.309,.309,.028),floor,.00042)
     if assets:
         import imported
-        imported.assemble(assets, scene)
+        imported.assemble(assets, 'interior' if scene == 'lounge' else scene)
+        if scene == 'lounge':
+            import architecture
+            architecture.lounge()
         return materials
     if scene == 'water':
         ripple_tank()
