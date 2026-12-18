@@ -408,10 +408,18 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
 #endif
         TiHit target;
+#if TI_LOCAL && !TI_LOCAL_RESUME
+        // Keep correlated branches together. The sparse adaptive tail is
+        // already compacted. Both must resolve the hit even at the cut.
+        bool keep_inline=signals.split;
+#if TI_COMPACT
+        keep_inline=keep_inline || index!=settings.options.w;
+#endif
+#endif
 #if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && TI_NO_MAPS
         // No ray footprint consumes the next surface before the split.
         found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
-        if(found && bounce!=TI_LOCAL_SPLIT)ti_resolve_geometry(target,x.dir);
+        if(found && (bounce!=TI_LOCAL_SPLIT || keep_inline))ti_resolve_geometry(target,x.dir);
 #else
         found=ti_closest_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
 #endif
@@ -429,13 +437,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         atom=x.delta!=0u;
 #if TI_LOCAL && !TI_LOCAL_RESUME
         // Misses finish here, including free-flight events in a medium.
-        // A split camera sample owns multiple correlated branches. Finish
-        // those together here. A sparse adaptive tail is already compacted.
-        if(bounce==TI_LOCAL_SPLIT && found && !signals.split
-#if TI_COMPACT
-            && index==settings.options.w
-#endif
-        ){
+        if(bounce==TI_LOCAL_SPLIT && found && !keep_inline){
             ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
                 prev_pdf,frame,origin,media,
                 signals,primary,fraction,reused

@@ -326,6 +326,10 @@ impl GpuReferenceTracer {
             }
         }
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
+        // Both Local passes use the same scene proofs as Deferred. They
+        // determine which fields can be reconstructed from the committed
+        // triangle and the immutable material table at the queue boundary.
+        let specialize = deferred || local;
         let mut features = Features {
             local_rows: 0,
             local_single: local
@@ -354,7 +358,7 @@ impl GpuReferenceTracer {
                 Signals::Color
             },
             volume: palette.has_solids,
-            single_solid: deferred
+            single_solid: specialize
                 && palette.has_solids
                 && scene
                     .keys
@@ -363,18 +367,18 @@ impl GpuReferenceTracer {
                     .take(2)
                     .count()
                     == 1,
-            standard: deferred && palette.standard,
+            standard: specialize && palette.standard,
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
-            lights: if !deferred || set.active > 1 {
+            lights: if !specialize || set.active > 1 {
                 LightSelection::Tree
             } else if set.active == 1 && lights.extra.environment.is_some() {
                 LightSelection::SkyOnly
             } else {
                 LightSelection::AtMostOne
             },
-            area_only: deferred && lights.base.active == 0 && lights.profiles.is_empty(),
+            area_only: specialize && lights.base.active == 0 && lights.profiles.is_empty(),
             replay: input.bank.is_some(),
         };
         if local {

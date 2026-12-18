@@ -793,7 +793,16 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
     // Exercise the full footprint/medium record with the same geometry.
     let mut coated = nested.clone();
     coated[2].clearcoat = 0.3;
-    for roulette in [false, true] {
+    use TransportMode::{Hybrid, Path};
+    use pbr::DirectLighting::{Deferred, Integrated};
+    // Only Deferred supports roulette and spatial filtering. The other
+    // modes exercise both queue cuts, nested IORs and the full fallback.
+    for (mode, direct_lighting, roulette) in [
+        (Hybrid, Deferred, false),
+        (Hybrid, Deferred, true),
+        (Hybrid, Integrated, false),
+        (Path, Integrated, false),
+    ] {
         let draw = |schedule, depth, palette: &[pbr::Material], filtered| -> Result<_> {
             let mut renderer = Renderer3D::new(&ctx);
             let scene = pbr::Scene {
@@ -805,8 +814,8 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
                 max_transparent_layers: 1,
             };
             let settings = pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting: pbr::DirectLighting::Deferred,
+                mode,
+                direct_lighting,
                 environment: [1.; 3],
                 schedule,
                 samples: if filtered { 3 } else { 1 },
@@ -815,7 +824,12 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
                 path_roulette: roulette,
                 ..Default::default()
             };
-            assert!(settings.supports_deferred_direct());
+            let pass = if direct_lighting == Deferred {
+                assert!(settings.supports_deferred_direct());
+                "Hybrid lighting"
+            } else {
+                "Ray transport"
+            };
             // Force a cluster barrier in every padded workgroup.
             let lamps = [Light::lux([0., 0., -1.], [0.1; 3]); 10];
             let mut captures = Vec::new();
@@ -835,7 +849,7 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
                     frame
                         .submissions
                         .iter()
-                        .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting")
+                        .any(|j| j.pass_info().unwrap().0 == pass)
                 );
                 frame.wait()?;
                 assert_eq!(renderer.ray_schedule(), Some(schedule));
@@ -850,6 +864,9 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
             (4, &coated, false),
             (4, &materials, true),
         ] {
+            if filtered && direct_lighting != Deferred {
+                continue;
+            }
             let expected = draw(PathSchedule::Megakernel, depth, palette, filtered)?;
             let actual = draw(PathSchedule::Local, depth, palette, filtered)?;
             assert_eq!(actual.len(), expected.len());
@@ -860,7 +877,7 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
             );
             for (a, b) in actual.iter().flatten().zip(expected.iter().flatten()) {
                 assert!(a.iter().all(|x| x.is_finite()) && a[3] == 1.);
-                assert_eq!(a, b);
+                assert_eq!(a, b, "{mode:?} {direct_lighting:?} {depth} panes");
             }
             assert!(expected[0].iter().any(|p| p[0] > 0.));
         }

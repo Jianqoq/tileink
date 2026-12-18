@@ -78,7 +78,9 @@ impl Features {
         max_bytes: u32,
     ) -> Result<u32> {
         let stride = self.local_stride(layout);
-        let capacity = max_bytes / stride / LOCAL_SIDE.pow(2) / cols;
+        // Include auxiliary signals in the byte budget even on a sky-only
+        // dispatch that divides evenly into wider bands.
+        let capacity = (max_bytes / stride / LOCAL_SIDE.pow(2) / cols).min(9 * 256 / stride);
         if capacity == 0 {
             return Err(super::invalid(
                 "one local path row exceeds the device buffer range",
@@ -91,9 +93,7 @@ impl Features {
                 }
             }
         }
-        // Auxiliary signals can make a path longer than the largest
-        // color-only record (256 B). Keep the same per-column byte budget.
-        Ok(rows.min(9).min(capacity).min(9 * 256 / stride))
+        Ok(rows.min(9).min(capacity))
     }
 
     // Keep in sync with local_continuation.hlsli. No half precision conversion.
@@ -354,13 +354,8 @@ mod tests {
         Some(NativeContext::new(api, &NativeContextOptions::default()).unwrap())
     }
 
-    #[test]
-    fn local_training_fits_texture_tables_and_device_buffer_range() {
-        // Two distinct arrays, the complete camera history and a photon
-        // proposal all remain live while the local queue is in use.
-        let size = [3840, 2160];
-        let grid = local_grid(size);
-        let mut f = Features {
+    fn training_features() -> Features {
+        Features {
             adaptive: true,
             compact: false,
             blue: false,
@@ -384,7 +379,54 @@ mod tests {
             punctual: false,
             photons: true,
             vcm: false,
+        }
+    }
+
+    #[test]
+    fn local_record_tracks_reconstructible_fields_and_auxiliary_budget() {
+        let mut layout = Layout {
+            meshes: 4,
+            masks: 0,
+            pages: 0,
+            opacity: false,
         };
+        let mut f = Features {
+            guided: false,
+            signals: Signals::Color,
+            volume: false,
+            standard: true,
+            area_only: true,
+            lights: LightSelection::SkyOnly,
+            ..training_features()
+        };
+        assert_eq!(f.local_stride(layout), 64);
+        assert_eq!(f.local_band_rows(layout, [64, 36], u32::MAX).unwrap(), 12);
+        f.volume = true;
+        f.single_solid = true;
+        assert_eq!(f.local_stride(layout), 80);
+        f.single_solid = false;
+        assert_eq!(f.local_stride(layout), 96);
+        f.guided = true;
+        f.vcm = true;
+        assert_eq!(f.local_stride(layout), 240);
+        assert_eq!(f.local_band_rows(layout, [64, 36], u32::MAX).unwrap(), 9);
+        f.guided = false;
+        f.vcm = false;
+        f.lights = LightSelection::AtMostOne;
+        assert_eq!(f.local_stride(layout), 128);
+        layout.pages = 1;
+        assert_eq!(f.local_stride(layout), 208);
+        f.standard = false;
+        assert_eq!(f.local_stride(layout), 256);
+    }
+
+    #[test]
+    fn local_training_fits_texture_tables_and_device_buffer_range() {
+        // Two distinct arrays, the complete camera history and a photon
+        // proposal all remain live while the local queue is in use.
+        let size = [3840, 2160];
+        let grid = local_grid(size);
+        let mut f = training_features();
         for (masks, pages) in [(0, 0), (1, 1), (1, 3), (3, 1)] {
             let layout = Layout {
                 meshes: 4,
