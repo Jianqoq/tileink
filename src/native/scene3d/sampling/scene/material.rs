@@ -57,6 +57,7 @@ impl Evaluation {
         materials: &[pbr::Material],
         output: Option<MaterialOutput>,
         mask: Option<&NativeTexture>,
+        previous: Option<&Self>,
     ) -> Result<Self> {
         let tiles = match output {
             Some(MaterialOutput::Core) => 2,
@@ -91,8 +92,6 @@ impl Evaluation {
                 "material evaluation supports 14 distinct atlas pages",
             ));
         }
-        let table =
-            Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?;
         let output = if output.is_some() {
             let mut code = super::super::resident::prelude(concat!(
                 "\n// TI_SCENE_FUNCTIONS\n",
@@ -134,6 +133,15 @@ impl Evaluation {
             })
         } else {
             None
+        };
+        // Keep the allocation, never the contents. The next batch uploads
+        // the complete new encoding in queue order before using the table.
+        // Only an accepted submission can mark it initialized again.
+        let table = if let Some(old) = previous.filter(|v| v.data.len() == data.len()) {
+            old.table.state.initialized.set(false);
+            old.table.clone()
+        } else {
+            Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?
         };
         Ok(Self {
             output,
@@ -223,3 +231,33 @@ pub(super) const PATH_SURFACE: &str = concat!(
     include_str!("../../../../shaders/sampling/scene/evaluate.hlsli"),
     include_str!("../../../../shaders/sampling/scene/path_surface.hlsli")
 );
+
+#[test]
+fn edited_palette_reuploads_even_when_reusing_its_table() -> Result<()> {
+    use std::rc::Rc;
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mut rows = [pbr::Material::default(), pbr::Material::default()];
+    let make = |materials: &[pbr::Material], old: Option<&Evaluation>| {
+        Evaluation::new(&d, [1, 1], &atlas, materials, None, None, old)
+    };
+    let first = make(&rows, None)?;
+    let mut batch = NativeShaderBatch::new(&ctx);
+    first.table(&mut batch)?;
+    batch.submit()?.wait()?;
+    assert!(first.table.state.initialized.get());
+    rows[0].color[0] = 0.25;
+    let edited = make(&rows, Some(&first))?;
+    assert_ne!(first.data, edited.data);
+    assert!(Rc::ptr_eq(&first.table.state, &edited.table.state));
+    assert!(!edited.table.state.initialized.get());
+    let mut abandoned = NativeShaderBatch::new(&ctx);
+    edited.table(&mut abandoned)?;
+    drop(abandoned);
+    assert!(!edited.table.state.initialized.get());
+    let smaller = make(&rows[..1], Some(&edited))?;
+    assert!(!Rc::ptr_eq(&edited.table.state, &smaller.table.state));
+    Ok(())
+}

@@ -56,15 +56,25 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
 // without resampling textures. A transmitting palette can illuminate both
 // sides. Never discard rear-facing light clusters for such receivers.
 float3 ti_proposal_axis(TiHit h,bool volume){
+#if TI_STANDARD && TI_NO_TRANSMISSION && TI_SURFACE_ONLY
+    // The palette guarantees zero transmission on both material rows.
+    // Neither the draw nor the complementary hit needs another lookup.
+    return h.normal;
+#else
     if(TI_RAW(17).x==0)return h.normal;
     if(volume)return 0;
     uint row=objects.Load(88+80*h.obj);
     if(row<TI_ROWS(0).y && (read_image(0,int2(8,row)).z>0 || read_image(0,int2(10,row)).w>0))return 0;
     return h.normal;
+#endif
 }
 float ti_sky_mixture(float3 d,float3 axis,float pdf){
+#if TI_CDF_TREE
+    return pdf;
+#else
     if(TI_RAW(17).x==0 || !any(axis!=0))return pdf;
     return lerp(pdf,saturate(dot(d,axis))*0.31830988618f,asfloat(TI_RAW(22).z));
+#endif
 }
 TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     TiEmitterRay r;
@@ -120,9 +130,12 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
 #if !TI_AREA_ONLY
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
+#if !TI_CDF_TREE
     if(kind==6u && TI_RAW(17).x!=0 && any(axis!=0))
         c.ray=ti_environment_draw(key,uv,axis);
-    else c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
+    else
+#endif
+        c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
     // Only transmission can contribute from behind the geometric face.
     // Do not trace a shadow ray for an exactly zero integrand.
     if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&

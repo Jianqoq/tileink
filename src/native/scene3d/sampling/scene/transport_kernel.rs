@@ -40,6 +40,7 @@ pub(super) struct Features {
     pub single_solid: bool,
     pub standard: bool,
     pub area_only: bool,
+    pub cdf_tree: bool,
     pub lights: LightSelection,
     pub roulette: bool,
     pub replay: bool,
@@ -173,6 +174,7 @@ pub(super) fn kernel(
         single_solid,
         standard,
         area_only,
+        cdf_tree,
         lights,
         roulette,
         replay,
@@ -265,6 +267,9 @@ pub(super) fn kernel(
     }
     if opaque {
         specialization.push_str("#define TI_NO_TRANSMISSION 1\n");
+    }
+    if cdf_tree {
+        specialization.push_str("#define TI_CDF_TREE 1\n");
     }
     let header = resident::routed_prelude(
         ROUTES,
@@ -406,6 +411,7 @@ mod tests {
             opaque: false,
             standard: false,
             area_only: false,
+            cdf_tree: false,
             lights: LightSelection::Tree,
             roulette: false,
             replay: false,

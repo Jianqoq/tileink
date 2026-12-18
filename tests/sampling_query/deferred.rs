@@ -907,3 +907,83 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn local_tree_tracks_sky_mixture_changes_without_changing_draws() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [0, 1].map(|i| pbr::Instance {
+        geometry: &chain,
+        motion_id: i as u64,
+        material: i,
+        model: if i == 0 {
+            Mat4::IDENTITY
+        } else {
+            Mat4::from_translation(Vec3::new(1., 0., 4.)) * Mat4::from_scale(Vec3::splat(0.125))
+        },
+    });
+    let materials = [
+        pbr::Material {
+            metallic: 0.,
+            roughness: 0.8,
+            ..Default::default()
+        },
+        pbr::Material {
+            emissive: [0., 1., 0.],
+            emissive_strength: 1.,
+            double_sided: true,
+            ..Default::default()
+        },
+    ];
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    // Same dimensions and leaf count. Only the concentrated map has zero
+    // cosine weight. Both the forward draw and complementary MIS must switch.
+    let mut rgb = [[1., 0., 0.]; 256];
+    let broad = GpuEnvironment::from_latlong(&d, [256, 1], &rgb)?;
+    rgb[64] = [4096., 0., 0.];
+    let narrow = GpuEnvironment::from_latlong(&d, [256, 1], &rgb)?;
+    let mut local = Renderer3D::new(&ctx);
+    let mut mega = Renderer3D::new(&ctx);
+    let size = [41, 33];
+    let target = ctx.create_texture(size[0], size[1])?;
+    for sky in [&narrow, &broad, &narrow] {
+        let render = |r: &mut Renderer3D, schedule| -> Result<_> {
+            r.set_ray_environment(Some(sky.clone()))?;
+            let settings = pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting: pbr::DirectLighting::Deferred,
+                samples: 1,
+                bounces: 6,
+                path_roulette: false,
+                schedule,
+                ..Default::default()
+            };
+            scene
+                .render_rays(r, &target, size, View::default(), settings, &[])?
+                .wait()?;
+            assert_eq!(r.ray_schedule(), Some(schedule));
+            Ok(d.read_f32(r.ray_output().unwrap())?)
+        };
+        let reference = render(&mut mega, PathSchedule::Megakernel)?;
+        let actual = render(&mut local, PathSchedule::Local)?;
+        assert!(actual.iter().any(|p| p[0] > 0.));
+        assert!(actual.iter().any(|p| p[1] > 0.));
+        for (a, b) in actual.iter().zip(reference) {
+            assert_eq!(*a, b);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

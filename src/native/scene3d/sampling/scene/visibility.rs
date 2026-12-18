@@ -219,6 +219,7 @@ impl GpuVisibility {
             materials,
             Some(output),
             mask,
+            self.material.as_ref(),
         )?;
         self.enable_surfaces()?;
         self.material = Some(m);
@@ -251,6 +252,7 @@ impl GpuVisibility {
                 scene.materials,
                 None,
                 None,
+                self.material.as_ref(),
             )?);
             self.materials_ready = false;
             self.surface = None;

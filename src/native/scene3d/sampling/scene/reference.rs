@@ -414,6 +414,18 @@ impl GpuReferenceTracer {
             } else {
                 LightSelection::AtMostOne
             },
+            // Mixed emitters dispatch by kind inside the light tree. A sky
+            // with zero cosine weight can use the same draw as every other
+            // leaf. Its power, rotation and CDF remain runtime inputs.
+            cdf_tree: single_path
+                && deferred
+                && local
+                && set.active > 1
+                && lights
+                    .extra
+                    .environment
+                    .as_ref()
+                    .is_some_and(|sky| sky.cosine_mix == 0.),
             area_only: specialize && lights.base.active == 0 && lights.profiles.is_empty(),
             replay: input.bank.is_some(),
         };
