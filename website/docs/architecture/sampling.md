@@ -28,6 +28,12 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。透明裁剪、混合顶点布局、变形网格或设备无法提供图元编号时，改用硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
 
+在 Studio 的 Hybrid 相机选择 Direct lighting → Deferred，或设置 `pbr::RaySettings::direct_lighting` 为 `pbr::DirectLighting::Deferred`，可将首表面直接光与散射合并。有效解析光源不超过 64 盏时，方向光、点光和聚光在局部最多 8 盏时逐灯计算，超过局部上限用光源树采样。面光、发光网格和环境继续采样。阴影用射线查询。融合路径无需直接光全屏图。
+
+每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，或设置 `path_roulette: true`，可在第一次间接光照后按路径权重随机终止。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。深度不足 2 或使用 Integrated 时忽略。
+
+`indirect_denoise` 按 GI、反射、折射分别设置空间降噪强度（0 到 1），默认全部关闭。三个分量共用相机完整采样预算。仅适用于固定 1 到 4 SPP、Raw、Megakernel 的 Deferred Hybrid。实际自适应分配、时域复用、辐射缓存、SDK 降噪、路径引导、焦散分支或不支持光栅可见性的场景沿用 Integrated，忽略这些选项。
+
 点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
 
 路径传输选择 `PathSampling::Adaptive` 时，可在 `GpuTransport` 或 `pbr::RaySettings` 设置 `adaptive_target_error`。默认值 0.01 约束预计保留样本的 `log2(1 + Y)` 标准误差，Y 是线性亮度。0 禁用提前停止。1、2 SPP 固定使用完整分层预算，3 SPP 起只在历史可靠时减少路径。诊断纹理 `allocation_history()` 的第四分量记录实际配额，未启用分配时返回 `None`。历史预测可能遗漏罕见高光。

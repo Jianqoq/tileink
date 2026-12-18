@@ -2,6 +2,10 @@
 // next-event connection and its continuation owns the complementary
 // emitter hit. Volume events count against the same depth limit.
 struct TiSignals {
+#if TI_SPATIAL
+    float3 gi,reflection,transmission;
+    float glass;
+#endif
     float segments;
     float4 training;
     float3 proposal;

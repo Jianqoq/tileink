@@ -571,6 +571,16 @@ pub(in crate::native::scene3d) struct ViewBuffer {
     raster: Option<super::Raster>,
 }
 impl ViewBuffer {
+    pub(in crate::native::scene3d) const fn rasterized(&self) -> bool {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            self.raster.is_some()
+        }
+        #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
+        {
+            false
+        }
+    }
     // Return logical attachment bytes per pixel, including retained depth.
     pub(in crate::native::scene3d) fn submit(
         &mut self,

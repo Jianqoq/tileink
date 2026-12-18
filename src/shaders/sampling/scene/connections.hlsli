@@ -87,25 +87,42 @@ struct TiConnection {
     float weight,mass;
     uint id;
 };
-TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index){
+TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact){
     TiConnection c=(TiConnection)0;
     if(settings.region.z==0u)return c;
-    float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
     float2 uv=ti_path_sample(p,settings.layout_info.y,depth,index);
     float weight;
     float3 axis=ti_proposal_axis(h,volume);
-    uint key=ti_light_bvh(h.position,axis,u,weight);
+    uint key=0;
+    weight=1;
+#if !TI_SINGLE_LIGHT
+    float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
+    if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
+#endif
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
+#if TI_PUNCTUAL
+    // These delta emitters are already integrated exactly. Retain the
+    // unconditional BVH probability for all remaining stochastic samples.
+    if(exact && kind<3u)return c;
+#endif
     c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
+#if !TI_AREA_ONLY
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
+#endif
     if(kind==6u && TI_RAW(17).x!=0 && any(axis!=0))
         c.ray=ti_environment_draw(key,uv,axis);
     else c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
     // Only transmission can contribute from behind the geometric face.
     // Do not trace a shadow ray for an exactly zero integrand.
-    if(c.ray.distance_to_light>0 && (volume||transmit||dot(h.normal,c.ray.direction)>0)){
+    if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&
+       (volume||transmit||dot(h.normal,c.ray.direction)>0))c.weight=weight;
+    return c;
+}
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index){
+    TiConnection c=ti_propose(h,volume,transmit,p,depth,index,false);
+    if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
-        c.weight=weight*ti_light_visibility(h.position,face,c.ray);
+        c.weight*=ti_light_visibility(h.position,face,c.ray);
     }
     return c;
 }
@@ -113,5 +130,9 @@ float3 ti_incident(TiConnection c,float pdf,TiVolume v){
     TiEmitterRay r=c.ray;
     float w=r.density>0?ti_power(r.density*c.mass,pdf)/r.density:
         (r.distance_to_light>3e38f?1:rcp(r.distance_to_light*r.distance_to_light));
-    return r.emission*(w*c.weight*r.cone*ti_profile(c.id,-r.direction))*ti_beer(v,r.distance_to_light,true);
+    float factor=w*c.weight*r.cone;
+#if !TI_AREA_ONLY
+    factor*=ti_profile(c.id,-r.direction);
+#endif
+    return r.emission*factor*ti_beer(v,r.distance_to_light,true);
 }

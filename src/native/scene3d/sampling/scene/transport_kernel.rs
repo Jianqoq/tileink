@@ -25,9 +25,18 @@ pub(super) struct Features {
     pub guided: bool,
     pub signals: Signals,
     pub volume: bool,
+    pub single_solid: bool,
+    pub standard: bool,
+    pub area_only: bool,
+    pub single_light: bool,
+    pub roulette: bool,
     pub replay: bool,
     pub wave: bool,
     pub sorted: bool,
+    pub deferred: bool,
+    pub clustered: bool,
+    pub spatial: bool,
+    pub punctual: bool,
     pub photons: bool,
     pub vcm: bool,
 }
@@ -72,9 +81,18 @@ pub(super) fn kernel(
         guided,
         optical,
         volume,
+        single_solid,
+        standard,
+        area_only,
+        single_light,
+        roulette,
         replay,
         wave,
         sorted,
+        deferred,
+        clustered,
+        spatial,
+        punctual,
         vcm,
         photons,
     } = features;
@@ -128,6 +146,9 @@ pub(super) fn kernel(
     if wave {
         inputs.extend(["worklist", "next_queue", "launch", "path_state"]);
     }
+    if spatial {
+        inputs.push("feedback_out");
+    }
     if sorted {
         inputs.push("direct_light");
     }
@@ -135,7 +156,20 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "{}#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            if standard {
+                "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n"
+            } else {
+                ""
+            },
+            u32::from(roulette),
+            u32::from(single_solid),
+            u32::from(area_only),
+            u32::from(single_light),
+            u32::from(deferred),
+            u32::from(clustered),
+            u32::from(spatial),
+            u32::from(punctual),
             u32::from(compact),
             u32::from(vcm),
             u32::from(allocate),
@@ -180,6 +214,7 @@ pub(super) fn kernel(
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/continuation.hlsli"),
                 "\n#if !TI_EMIT\n",
+                include_str!("../../../../shaders/sampling/scene/deferred.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
                 "\n#endif\n"
             )

@@ -12,9 +12,31 @@ use std::time::Instant;
 mod output;
 type Result<T> = std::result::Result<T, NativeError>;
 
+/// Ownership of first-surface lighting. Secondary hits always use ray transport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DirectLighting {
+    #[default]
+    Integrated,
+    /// Fuse raster-receiver lighting with scattering and trace shadow rays.
+    Deferred,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Roulette, caustics, guiding and joint MIS are independent controls."
+)]
 pub struct RaySettings {
     pub mode: TransportMode,
+    /// Opt into G-buffer lighting with ray-traced shadows for raw Hybrid.
+    /// Incompatible features retain the integrated estimator.
+    pub direct_lighting: DirectLighting,
+    /// Independent edge-aware strengths for diffuse GI, reflection and
+    /// transmission, from 0 to 1. All use the complete camera sample budget.
+    pub indirect_denoise: [f32; 3],
+    /// Deferred Hybrid only. Use compensated Russian roulette after the
+    /// first indirect hit. Preserves camera SPP, increases tail variance.
+    pub path_roulette: bool,
     pub samples: u32,
     pub bounces: u32,
     pub schedule: PathSchedule,
@@ -40,6 +62,9 @@ impl Default for RaySettings {
     fn default() -> Self {
         Self {
             mode: TransportMode::Path,
+            direct_lighting: DirectLighting::Integrated,
+            indirect_denoise: [0.; 3],
+            path_roulette: false,
             samples: 1,
             bounces: 4,
             schedule: PathSchedule::default(),
@@ -60,8 +85,30 @@ impl Default for RaySettings {
     }
 }
 impl RaySettings {
+    /// Whether this configuration can shade a raster receiver separately.
+    /// The actual scene must also support raster visibility.
+    #[must_use]
+    pub fn supports_deferred_direct(self) -> bool {
+        self.mode == TransportMode::Hybrid
+            // Bound work per full-screen dispatch just like the dense integrator.
+            && (1..=4).contains(&self.samples)
+            && self.schedule == PathSchedule::Megakernel
+            && self.filter.is_none()
+            && self.cache == RadianceCache::Native
+            && self.reuse == TransportReuse::Off
+            && !self.path_guiding
+            && !self.caustics
+            && !(self.sampling == PathSampling::Adaptive
+                && self.samples >= 3
+                && self.adaptive_target_error > 0.)
+    }
+
     fn validate(self) -> Result<()> {
         if !(1..=65536).contains(&self.samples)
+            || !self
+                .indirect_denoise
+                .iter()
+                .all(|x| (0.0..=1.0).contains(x))
             || !self.adaptive_target_error.is_finite()
             || self.adaptive_target_error < 0.
             || self.bounces > 32
@@ -242,6 +289,14 @@ impl Viewport {
                 start,
             )?;
             let start = Instant::now();
+            let deferred = config.direct_lighting == DirectLighting::Deferred
+                && config.supports_deferred_direct()
+                && self.receivers.rasterized();
+            self.transport.set_deferred_direct(
+                deferred,
+                config.indirect_denoise,
+                config.path_roulette,
+            );
             let job = self.transport.render(
                 query,
                 &self.hits,
@@ -268,7 +323,12 @@ impl Viewport {
                 jobs.push(j.measured("Ray transport", start, 0));
                 jobs.push(job?.measured("Radiance cache", start, 0));
             } else {
-                jobs.push(job?.measured("Ray transport", start, 0));
+                let name = if deferred {
+                    "Hybrid lighting"
+                } else {
+                    "Ray transport"
+                };
+                jobs.push(job?.measured(name, start, 0));
             }
             let color = if let Some(filter) = &mut self.filter {
                 let start = Instant::now();

@@ -1,4 +1,6 @@
 #![cfg(any(feature = "dx12", feature = "vulkan"))]
+#[path = "sampling_query/deferred.rs"]
+mod deferred;
 #[path = "support/graphics.rs"]
 mod graphics;
 #[path = "sampling_query/integration.rs"]

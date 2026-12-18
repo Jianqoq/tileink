@@ -62,10 +62,15 @@ uint ti_light_bvh(float3 pos,float3 n,float2 u,out float weight){
 }
 #if TI_INTEGRATE
 float ti_source_mass(uint key,float3 pos,float3 n){
+#if TI_SINGLE_LIGHT
+    // Keep MIS symmetric with ti_propose. The sole emitter has unit mass.
+    return 1;
+#else
     if(TI_RAW(17).x==0u||settings.region.z<=1u)return 1;
     uint leaf=uint(TI_LOAD(light_tree,ti_node_at(settings.layout_info.w+key,2)).y);
     float inverse;
     ti_walk_bvh(pos,n,0,leaf,inverse);
     return rcp(inverse);
+#endif
 }
 #endif

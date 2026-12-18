@@ -10,6 +10,32 @@
 - 视口选择分层、独立或自适应采样。ReSTIR 可选 DI、GI、PT 或 Enhanced。使用 NRC 或 SHaRC 时关闭储备池，防止两个估计器同时替代同一段路径。缓存依赖本地 SDK 桥和兼容设备，建议先用 Native 作基线。
 - 降噪可选 Raw、REBLUR、RELAX 或原生 DLSS RR。各自单独运行，原生 RR 的输入和输出尺寸相同。光追视口不继承光栅视口的超分辨率和 MSAA。独立的光栅海面、天空和雾尚未参与此积分器。
 
+## 路径长度与实时预算
+
+每台相机的 `bounces` 是首个表面之后允许的最大交互次数。GI、反射、折射共用计数。例如上限为 4，经历一次反射、两次折射后还剩一次交互。达到上限时仍计算最后一条射线看到的环境或发光表面。Scene 和 Game 可独立设置。默认值为 4。
+
+兼容 Deferred Hybrid 时，Studio 的 **Indirect paths** 提供 **Full depth** 和 **Russian roulette**。默认使用前者。启用 `path_roulette: true` 保留相机 SPP、首表面和第一次间接照明。随后根据路径的 RGB 权重估计继续概率，继续追踪的路径按概率倒数补偿。弱贡献路径仍有机会命中高亮。路径发生玻璃透射后，剩余段不再参与轮盘，避免放大玻璃后方的亮度波动。需要保留足够的反弹次数才能穿过多层玻璃。开关不改变深度上限。单帧噪声可能上升，尤其是多次反射的暗部。低于两次反弹或回退到 Integrated 时忽略该选项。基准程序可用 `TRACE_ROULETTE=1` 选择相同策略。
+
+Deferred 根据整个场景的材质和光源选择着色器。位于相机背后的物体仍参加光追。更改材质图、介质或灯光时重新判断适用性。详见[原生 1080p 和 1440p 的帧率与画质](hybrid-depth.md)。另见[DX12 与 Vulkan 光照差距排查及逐像素回归](hybrid-parity.md)。
+
+## Hybrid 直接光与间接光
+
+Studio 的 Scene 和 Game 相机各自选择 Hybrid → Direct lighting。默认 **Integrated** 从光源树采样。**Deferred** 在光栅 G-buffer 上求值，首表面的直接光与后续散射共用一次材质解码。阴影使用硬件射线查询。反射、GI 和折射沿路径继续传输。[本轮实测与适用范围](hybrid-fused.md) · [旧版双阶段对照](deferred-direct.md)。
+
+```rust
+let settings = pbr::RaySettings {
+    mode: TransportMode::Hybrid,
+    direct_lighting: pbr::DirectLighting::Deferred,
+    samples: 4,
+    indirect_denoise: [1.0, 0.6, 0.35],
+    ..Default::default()
+};
+```
+
+`indirect_denoise` 依次设置漫反射 GI、反射、折射的空间降噪强度。每项为 0 到 1，默认全零。各分量使用相机完整的 SPP，开关降噪不改变采样序列或预算。全零时不创建分量图。该空间滤波独立于 NRD 和 RR。
+
+`supports_deferred_direct()` 判断配置是否兼容。需要固定预算 1 到 4 SPP 的 Megakernel、Raw、无路径引导、无焦散分支、无 ReSTIR 和无辐射缓存。真正启用自适应分配或不支持光栅可见性时用 Integrated，分量选项也随之停用。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。
+
 ## HDR 环境
 
 用同设备的 `SamplingDevice` 和 `GpuEnvironment::from_hdr` 上传 Radiance RGBE，或将 EXR 解码为场景线性 RGB 后传给 `from_latlong`。经纬图首行朝 +Y，经度从 +X 向 +Z 增加。

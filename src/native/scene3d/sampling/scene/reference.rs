@@ -36,7 +36,11 @@ pub struct GpuReferenceTracer {
     photons: Option<super::photons::Photons>,
     pub(super) photon_radius: f32,
     pub(super) vertex_merging: bool,
-    direct: Option<NativeTexture>,
+    pub(super) direct: Option<NativeTexture>,
+    pub(super) deferred_direct: bool,
+    pub(super) path_roulette: bool,
+    pub(super) indirect_denoise: [f32; 3],
+    pub(super) indirect: Option<(NativeTexture, ShaderPipeline)>,
     pub(super) sampling: super::PathSampling,
     pub(super) adaptive_target_error: f32,
     device: SamplingDevice,
@@ -80,6 +84,10 @@ impl GpuReferenceTracer {
             photon_radius: 0.,
             vertex_merging: false,
             direct: None,
+            deferred_direct: false,
+            path_roulette: false,
+            indirect_denoise: [0.; 3],
+            indirect: None,
             device: device.clone(),
             size,
             kernel: None,
@@ -245,7 +253,43 @@ impl GpuReferenceTracer {
         }
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
         let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
+        let set = lights.resolve(scene)?;
+        let deferred = self.deferred_direct;
+        // Fused Hybrid owns a single dense dispatch. No queue can resume a
+        // partially accumulated lobe or reuse another lane's cluster mask.
+        if deferred
+            && (wave
+                || compact
+                || adaptive
+                || self.split
+                || input.bank.is_some()
+                || self.guiding
+                || photons
+                || options.samples > 4
+                || self.caustics != 1)
+        {
+            return Err(invalid("incompatible fused Hybrid configuration"));
+        }
+        let spatial = deferred && self.indirect_denoise != [0.; 3];
+        let mut lamps = [0u32; 2];
+        if deferred && lights.base.active <= 64 {
+            for (i, lamp) in lights
+                .source
+                .iter()
+                .filter(|l| l.emission != [0.; 3])
+                .enumerate()
+            {
+                if !matches!(lamp.kind, super::LightKind::Rectangle { .. }) {
+                    lamps[i / 32] |= 1 << (i % 32);
+                }
+            }
+        }
+        let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
         let features = Features {
+            deferred,
+            punctual: count_lamps != 0,
+            clustered: count_lamps > 8,
+            spatial,
             adaptive,
             compact,
             photons,
@@ -263,6 +307,21 @@ impl GpuReferenceTracer {
                 Signals::Color
             },
             volume: palette.has_solids,
+            single_solid: deferred
+                && palette.has_solids
+                && scene
+                    .keys
+                    .iter()
+                    .filter(|k| palette.solid_rows.get(k.material).copied().unwrap_or(true))
+                    .take(2)
+                    .count()
+                    == 1,
+            standard: deferred && palette.standard,
+            roulette: self.path_roulette && options.max_bounces >= 2,
+            // Count resolved emitters, including every mesh triangle and the sky.
+            // A live light change across this boundary must replace the kernel.
+            single_light: deferred && set.active <= 1,
+            area_only: deferred && lights.base.active == 0 && lights.profiles.is_empty(),
             replay: input.bank.is_some(),
         };
         if self
@@ -290,6 +349,23 @@ impl GpuReferenceTracer {
             self.photons = emission;
             self.kernel = Some((layout, features, step));
         }
+        if spatial && self.indirect.is_none() {
+            let height = size[1]
+                .checked_mul(3)
+                .ok_or_else(|| invalid("indirect atlas extent"))?;
+            self.indirect = Some((
+                resident::texture(device, [size[0], height])?,
+                resident::build(
+                    size,
+                    &["primary_hits", "layers", "unfiltered"],
+                    "",
+                    "",
+                    include_str!("../../../../shaders/sampling/scene/indirect_filter.hlsli"),
+                )?,
+            ));
+        } else if !spatial {
+            self.indirect = None;
+        }
         if sorted && self.direct.is_none() {
             self.direct = Some(resident::texture(device, size)?);
         } else if !sorted {
@@ -300,9 +376,11 @@ impl GpuReferenceTracer {
             .as_ref()
             .ok_or_else(|| invalid("missing reference shader"))?
             .2;
-        let set = lights.resolve(scene)?;
         let [reverse, mask] = primary.camera_flags()?;
-        let mut raw = vec![[0u32; 4]; 23];
+        let mut raw = vec![[0u32; 4]; 23 + usize::from(deferred)];
+        if deferred {
+            raw[23] = [lamps[0], lamps[1], count_lamps, lights.base.active];
+        }
         // Predictions are attached to their training camera. A one-frame
         // motion vector cannot address a multi-frame cache.
         if let Some(h) = input.history {
@@ -464,9 +542,7 @@ impl GpuReferenceTracer {
             set.leaf_base(),
         ];
         self.published = None;
-        // A single dense dispatch writes the final image directly. Only
-        // continuation dispatches need a second full-resolution texture.
-        if limit > if wave { 1 } else { 4 } {
+        if spatial || limit > if wave { 1 } else { 4 } {
             if self.images.len() == 1 {
                 self.images.push(resident::texture(device, size)?);
             }
@@ -483,9 +559,16 @@ impl GpuReferenceTracer {
             } else {
                 emitters
             };
+            // Keep the shared binding layout, but don't allocate and dispatch
+            // a hierarchy builder when both MIS directions use unit mass.
+            let tree = if features.single_light {
+                emitters
+            } else {
+                b.import_texture(set.hierarchy()?)?
+            };
             let shared = [
                 emitters,
-                b.import_texture(set.hierarchy()?)?,
+                tree,
                 sky,
                 b.buffer(bytemuck::cast_slice(&raw).to_vec())?,
             ];
@@ -632,6 +715,11 @@ impl GpuReferenceTracer {
                 .as_ref()
                 .map(|d| b.overwrite_texture(d))
                 .transpose()?;
+            let layers = self
+                .indirect
+                .as_ref()
+                .map(|(t, _)| b.overwrite_texture(t))
+                .transpose()?;
             let queue = if wave {
                 Some(super::wavefront::Queue::new(&mut b, size, stride)?)
             } else {
@@ -724,6 +812,7 @@ impl GpuReferenceTracer {
                         queue.dispatch(&mut b, depth)?;
                     }
                 } else {
+                    args.extend(layers);
                     args.extend_from_slice(&geometry);
                     args.push(images[slot]);
                     b.record(step, &args)?;
@@ -745,6 +834,15 @@ impl GpuReferenceTracer {
                 if first == limit {
                     break;
                 }
+            }
+            if let (Some(layers), Some((_, filter))) = (layers, &self.indirect) {
+                // One dense dispatch wrote the direct term and three indirect
+                // signals. Reuse the normal accumulation pair for composition.
+                let mut params = resident::params(size);
+                params[1][..3].copy_from_slice(&self.indirect_denoise.map(f32::to_bits));
+                let config = b.buffer(bytemuck::bytes_of(&params).to_vec())?;
+                b.record(filter, &[config, hits, layers, prev, images[slot]])?;
+                slot = 1 - slot;
             }
             let last = b.submit()?;
             if first == limit {

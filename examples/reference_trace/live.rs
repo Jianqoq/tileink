@@ -26,12 +26,27 @@ pub(super) fn run(
     let settings = pbr::RaySettings {
         samples,
         bounces: export.bounces,
+        path_roulette: match env::var("TRACE_ROULETTE").as_deref() {
+            Ok("1") => true,
+            Err(_) | Ok("0") => false,
+            _ => return Err("invalid TRACE_ROULETTE".into()),
+        },
         environment: export.sky,
         mode: match env::var("TRACE_MODE").as_deref() {
             Ok("hybrid") => TransportMode::Hybrid,
             Err(_) | Ok("path") => TransportMode::Path,
             _ => return Err("invalid TRACE_MODE".into()),
         },
+        direct_lighting: match env::var("TRACE_DIRECT").as_deref() {
+            Ok("deferred") => pbr::DirectLighting::Deferred,
+            Err(_) | Ok("integrated") => pbr::DirectLighting::Integrated,
+            _ => return Err("invalid TRACE_DIRECT".into()),
+        },
+        indirect_denoise: env::var("TRACE_INDIRECT_DENOISE")
+            .ok()
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .unwrap_or_default(),
         reuse: bench::reuse()?,
         cache: match env::var("TRACE_CACHE").as_deref() {
             Ok("nrc") => RadianceCache::Nrc { extent: 2. },
@@ -48,6 +63,37 @@ pub(super) fn run(
         },
         ..Default::default()
     };
+    // Optional point-light rig in world coordinates. Keep the stock
+    // Blender/Cycles inputs untouched for the regular viewport sweep.
+    let points: Vec<[[f32; 3]; 2]> = env::var("TRACE_POINTS")
+        .ok()
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_default();
+    let mut lamps: Vec<_> = points
+        .into_iter()
+        .map(|[position, intensity]| Light::new(LightKind::Point { position }, intensity))
+        .collect();
+    // Position, direction, RGB intensity and cone half angles in radians.
+    type Spot = ([f32; 3], [f32; 3], [f32; 3], [f32; 2]);
+    let spots: Vec<Spot> = env::var("TRACE_SPOTS")
+        .ok()
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_default();
+    lamps.extend(spots.into_iter().map(
+        |(position, direction, intensity, [inner_angle, outer_angle])| {
+            Light::new(
+                LightKind::Spot {
+                    position,
+                    direction,
+                    inner_angle,
+                    outer_angle,
+                },
+                intensity,
+            )
+        },
+    ));
     let mut renderer = Renderer3D::new(ctx);
     let size = [export.width, export.height];
     let target = ctx.create_texture(size[0], size[1])?;
@@ -102,7 +148,7 @@ pub(super) fn run(
         };
         let mut ms = 0.;
         for job in current
-            .render_rays(&mut renderer, &target, size, view, settings, &[])?
+            .render_rays(&mut renderer, &target, size, view, settings, &lamps)?
             .submissions
         {
             let name = job.pass_info().map_or("Other", |info| info.0);

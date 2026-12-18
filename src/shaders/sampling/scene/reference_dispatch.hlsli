@@ -1,3 +1,10 @@
+#if TI_CLUSTERED
+// Synchronize the full workgroup before discarding the edge lanes.
+uint2 cluster=ti_cluster(p,lane);
+#endif
+#if TI_SPATIAL
+float4 gi=0,reflection=0,transmission=0;
+#endif
 #if !TI_COMPACT
 const bool tail=false;
 #endif
@@ -76,7 +83,19 @@ uint branch=0;
 [loop]for(uint i=0;i<count && first+i<budget;){
     bool valid,pending;
     TiSignals g;
-    float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending);
+    float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending
+#if TI_CLUSTERED
+        ,cluster
+#endif
+    );
+#if TI_SPATIAL
+    valid=valid && all(isfinite(g.gi)) && all(isfinite(g.reflection)) && all(isfinite(g.transmission));
+    if(valid && all(isfinite(sample_rgb))){
+        gi+=float4(g.gi,ti_luma(g.albedo));
+        reflection+=float4(g.reflection,g.roughness);
+        transmission+=float4(g.transmission,g.glass);
+    }
+#endif
     float weight=g.split?rcp(float(passes)):1.0f;
 #endif
 #if TI_VARIANCE
@@ -146,6 +165,12 @@ feedback_out[p+step_y]=gloss;
 if(first+count==limit)training.rgb/=max(1,training.w);
 feedback_out[p+6u*step_y]=training;
 #endif
+#endif
+#if TI_SPATIAL
+uint2 row=uint2(0,settings.region.y);
+feedback_out[p]=gi/float(budget);
+feedback_out[p+row]=reflection/float(budget);
+feedback_out[p+2*row]=transmission/float(budget);
 #endif
 TI_STORE(p,sum);
 }

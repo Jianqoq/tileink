@@ -103,17 +103,23 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     l.film.w*=boundary.from_ior;
     float metal=saturate(m[1].x);
     float f=ti_interface_f(l,saturate(dot(l.n,view)));
+#if !TI_STANDARD
+    // Strict floating point cannot fold a zero material factor multiplied
+    // by a runtime Fresnel term. Leave absent lobes zero-initialized.
     float z;
     l.coat=saturate(m[5].x)*ti_glass_fresnel(saturate(dot(l.coat_n,view)),1.0f/1.5f,z);
     l.sheen=(1-l.coat)*saturate(max(m[6].x,max(m[6].y,m[6].z)))*0.5f;
     l.exponent=rcp(max(0.01f,m[6].w*m[6].w));
+#endif
     float body=1-l.coat-l.sheen;
     l.glass=body*(1-metal)*saturate(m[8].z);
     float opaque=body*(1-metal)*(1-saturate(m[8].z));
     float spec=saturate(m[4].a*max(m[4].r,max(m[4].g,m[4].b)));
     l.base=body*metal+opaque*clamp(f*spec,0.02f,0.98f);
     float scattering=max(0.0f,body-l.glass-l.base);
+#if !TI_STANDARD
     l.back=scattering*saturate(m[10].w);
+#endif
     l.diffuse=scattering-l.back;
     // Select the broad lobe by missing flux, including the radiance
     // conversion across the interface. Replay and light walks use the

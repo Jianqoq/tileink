@@ -20,5 +20,14 @@ bool ti_path_material(TiHit hit,float3 view,float diameter,TiFootprint footprint
     ti_attributes(float4(float(hit.obj),float(hit.prim),hit.uv),hit.normal,0,view,diameter,footprint,dn,attr);
     uv=attr[3];
     ti_evaluate(0,hit.obj,row,float4(hit.position,1),attr,m);
+#if TI_STANDARD
+    // Expose the palette invariants to the optimizer before both the
+    // connection and continuation use the same lobe and response code.
+    m[5].x=0;
+    m[6].rgb=0;
+    m[7].x=0;
+    m[8].x=0;
+    m[10].w=0;
+#endif
     return true;
 }

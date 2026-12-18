@@ -19,6 +19,7 @@ pub(super) struct Evaluation {
     data: Vec<u8>,
     images: Vec<NativeTexture>,
     pub has_solids: bool,
+    pub standard: bool,
     pub solid_rows: Vec<bool>,
 }
 // Path transport fetches its own per-hit attributes. Only consumers of
@@ -138,6 +139,18 @@ impl Evaluation {
             table,
             data,
             images,
+            // Independent of the atlas size. Normal and base color maps,
+            // specular/gloss workflow, glass and emission are still evaluated.
+            standard: materials.iter().all(|m| {
+                m.shader.is_none()
+                    && m.clearcoat == 0.
+                    && m.sheen == [0.; 3]
+                    && m.anisotropy == 0.
+                    && m.iridescence == 0.
+                    && m.diffuse_transmission == 0.
+                    && m.scatter_distance == f32::INFINITY
+                    && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
+            }),
             has_solids: materials.iter().any(|m| m.thickness > 0.),
             solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
         })

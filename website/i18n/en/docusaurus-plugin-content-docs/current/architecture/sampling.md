@@ -12,6 +12,12 @@ Create one `scene::GpuTransport` per view after setting up primary visibility. H
 
 The live `pbr::Scene::render_rays` viewport rasterizes pixel-center instance and primitive IDs for Hybrid. Its resolved hits feed the downstream passes. An unchanged camera, scene and history generation can reuse those hits when motion is unnecessary. Cutouts, mixed vertex layouts, deformation and missing primitive ID support fall back to ray queries. Solid medium boundaries use precise per-pixel queries. Path skips the separate center pass when it has no temporal dependencies.
 
+Select Direct lighting → Deferred on a Hybrid camera in Studio or set `direct_lighting: pbr::DirectLighting::Deferred` in `pbr::RaySettings`. First-hit lighting and scattering share material evaluation and trace visibility rays without a full-screen direct-light texture. For up to 64 active analytic lights, clusters with up to eight relevant directional, point or spot lights evaluate them individually. Larger sets retain light-tree sampling. Panels, meshes and the sky keep their stochastic estimators.
+
+Each view shares one `bounces` limit across reflection, refraction and GI after the camera hit. It defaults to 4. Deferred Hybrid specializes shading using the entire scene, including offscreen objects visible in mirrors. To reduce work after the first indirect hit, choose **Russian roulette** under **Indirect paths** in Studio or set `path_roulette: true`. Surviving paths receive reciprocal probability weights. After transmission through glass, paths continue without roulette up to the same depth limit. Camera SPP stays fixed, though individual frames can be noisier. This option defaults to off and has no effect below two bounces or with Integrated lighting.
+
+`indirect_denoise` controls spatial filter strengths from 0 to 1 for diffuse GI, reflection and refraction, in that order. All three use the full camera sample budget. The filter defaults to off. These controls require Deferred Hybrid with raw output, the megakernel and a fixed 1–4 SPP. Adaptive allocation, temporal reuse, caches, SDK denoising, guiding, caustic splitting and unsupported raster scenes use Integrated and ignore these controls.
+
 ```rust
 use tileink::scene3d::sampling::scene::{
     GpuTransport, TransportMode, TransportReuse, TransportSettings,

@@ -1,5 +1,43 @@
+// The deferred pass and the ray integrator use the same pixel center,
+// clipped camera ray and validated visibility encoding.
+float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
+    uint reverse=TI_RAW(0).y;
+    float2 clip=(pixel/settings.region.xy-0.5f)*float2(2,-2);
+    float4 a=ti_unproject(float4(clip,float(reverse),1));
+    float4 b=ti_unproject(float4(clip,float(1u-reverse),1));
+    origin=a.xyz/a.w;
+    float3 ray=b.w==0?b.xyz:b.xyz/b.w-origin;
+    far_t=b.w==0?3.402823466e38f:length(ray);
+    return ray;
+}
+bool ti_receiver(uint2 p,out TiHit hit,out bool valid){
+    hit=(TiHit)0;
+    valid=true;
+    uint2 row=uint2(0,settings.region.y);
+    float4 pos=TI_LOAD(primary_hits,p+3u*row);
+    if(pos.w<=0)return false;
+    float4 normal=TI_LOAD(primary_hits,p),face_id=TI_LOAD(primary_hits,p+row);
+    // Validate engine-provided raster indices before using them to
+    // address the unbounded geometry descriptor array.
+    if(!all(isfinite(pos))||!all(isfinite(normal))||!all(isfinite(face_id))||
+       normal.w<0 || abs(dot(normal.xyz,normal.xyz)-1)>0.002f ||
+       any(face_id.xy<0)||any(face_id.xy!=floor(face_id.xy))||
+       any(face_id.zw<0)||face_id.z+face_id.w>1.00001f||
+       face_id.x>=ti_table(objects,0u).x){valid=false;return false;}
+    if(face_id.y>=ti_table(objects,1u+uint(face_id.x)*5u).y){valid=false;return false;}
+    hit.position=pos.xyz;hit.t=normal.w;hit.normal=normal.xyz;
+    hit.obj=uint(face_id.x);hit.prim=uint(face_id.y);hit.uv=face_id.zw;
+    return true;
+}
 
-float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending){
+float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
+#if TI_CLUSTERED
+    ,uint2 cluster
+#endif
+){
+#if TI_SPATIAL
+    bool transmitted=false;
+#endif
     pending=false;
     signals=(TiSignals)0;
     valid=true;
@@ -14,11 +52,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     TiMedia media=ti_media(asfloat(TI_RAW(1).x));
     float3 radiance=0,beta=1,origin,view,primary=0,fraction=0;
     TiHit hit;
-    TiFootprint frame;
-    float2 cone;
+    TiFootprint frame=(TiFootprint)0;
+    float2 cone=0;
     float prev_pdf=1;
     float3 receiver=0,receiver_n=0;
     bool atom=true,found=true,reused=mode.y!=0u;
+#if TI_ROULETTE
+    bool refracted=false;
+#endif
     uint start=0;
 #if TI_WAVEFRONT
     start=settings.features.x;
@@ -38,32 +79,24 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             secondary_out[p+uint2(0,settings.region.y)]=0;
         }
 #endif
-        float2 u=mode.x+mode.y+TI_SIGNALS==0u?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
-        float2 clip=((float2(p)+u)/settings.region.xy-0.5f)*float2(2,-2);
-        float4 a=ti_unproject(float4(clip,float(config.y),1));
-        float4 b=ti_unproject(float4(clip,float(1u-config.y),1));
-        origin=a.xyz/a.w;
-        float3 ray=b.w==0?b.xyz:b.xyz/b.w-origin;
+        float2 u=!TI_DEFERRED && mode.x+mode.y+TI_SIGNALS==0u?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
+        float far_t;
+        float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
         view=-normalize(ray);
-        if(mode.x!=0u){
-            uint2 row=uint2(0,settings.region.y);
-            float4 pos=TI_LOAD(primary_hits,p+3u*row);
-            if(pos.w<=0){signals.emission=ti_environment(-view);return signals.emission;}
-            float4 normal=TI_LOAD(primary_hits,p),face_id=TI_LOAD(primary_hits,p+row);
-            // Validate engine-provided raster indices before using them to
-            // address the unbounded geometry descriptor array.
-            if(!all(isfinite(pos))||!all(isfinite(normal))||!all(isfinite(face_id))||
-               normal.w<0 || abs(dot(normal.xyz,normal.xyz)-1)>0.002f ||
-               any(face_id.xy<0)||any(face_id.xy!=floor(face_id.xy))||
-               any(face_id.zw<0)||face_id.z+face_id.w>1.00001f||
-               face_id.x>=ti_table(objects,0u).x){valid=false;return 0;}
-            if(face_id.y>=ti_table(objects,1u+uint(face_id.x)*5u).y){valid=false;return 0;}
-            hit.position=pos.xyz;hit.t=normal.w;hit.normal=normal.xyz;
-            hit.obj=uint(face_id.x);hit.prim=uint(face_id.y);hit.uv=face_id.zw;
-        }else if(!ti_closest(origin,-view,0,b.w==0?3.402823466e38f:length(ray),config.z,hit))
+        if(TI_DEFERRED || mode.x!=0u){
+            if(!ti_receiver(p,hit,valid)){
+                if(!valid)return 0;
+                signals.emission=ti_environment(-view);
+                return signals.emission;
+            }
+        }else if(!ti_closest(origin,-view,0,far_t,config.z,hit))
             {signals.emission=ti_environment(-view);return signals.emission;}
+#if !TI_STANDARD || !TI_NO_MAPS
+        // Without images or a material graph there is no footprint consumer.
+        // Break the loop-carried dependency explicitly for DXIL.
         frame=ti_camera_frame(hit.position,view,hit.normal);
         cone=ti_camera_cone(hit.position);
+#endif
 #if !TI_SURFACE_ONLY
         if(!ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
 #endif
@@ -97,7 +130,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_VCM
         emission_weight=ti_camera_share(reserved,bounce>0?bounce-1u:0u);
 #endif
+#if !TI_AREA_ONLY
         if(bounce>0)radiance+=emission_weight*beta*ti_panels(receiver,receiver_n,-view,min(distance,free_path),prev_pdf,atom,v);
+#endif
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
             if(config.x!=0u)radiance+=beta*ti_environment(-view)*(atom?1:ti_power(prev_pdf,ti_source_mass(settings.region.z-1u,receiver,receiver_n)*ti_sky_mixture(-view,receiver_n,ti_sky_density(-view))));
@@ -145,11 +180,15 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
             l=ti_material_lobes(m,hit.normal,view,boundary);
+#if !TI_DEFERRED
+            // Fused Hybrid requires one caustic pass. Other integrators
+            // can branch on an indirect glossy interface.
             // Decide before drawing any outgoing direction or emitter here.
             // Never condition the branching factor on an observed bright hit.
             if(bounce==1u && TI_RAW(5).w!=0u && any(fraction>0) &&
                 max(m[1].x,m[8].z)>0 && max(l.alpha.x,l.alpha.y)<0.25f)
                 signals.split=true;
+#endif
             float3 matte;
             if(bounce==0u){
                 signals.normal=l.n;
@@ -207,6 +246,26 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             TiConnection c=(TiConnection)0;
             float local_weight=reused&&bounce>=mode.z&&bounce<=mode.w?1-bank_weight:1;
+#if TI_DEFERRED
+            bool transmit=l.glass>0||m[10].w>0;
+            bool exact=false;
+#if TI_PUNCTUAL
+            if(bounce==0u && media.depth==0u && m[8].w<=0){
+                uint2 mask=TI_RAW(23).xy;
+#if TI_CLUSTERED
+                // Backfacing lights may illuminate a transmissive receiver.
+                if(!transmit)mask=cluster;
+#endif
+                exact=countbits(mask.x)+countbits(mask.y)<=8u;
+                if(exact){
+                    // All SPP share the same raster hit. Account for its
+                    // deterministic term once before the final averaging.
+                    if(index==0u)radiance+=float(settings.features.z)*ti_punctual(mask,hit,view,l,m,transmit);
+                    if(TI_RAW(23).z==settings.region.z)local_weight=0;
+                }
+            }
+#endif
+#endif
             if(local_weight>0 && settings.region.z!=0u){
 #if TI_SORTED
                 if(start==1u && bounce==1u){
@@ -218,7 +277,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     c.weight=asfloat(w.x);c.mass=asfloat(w.y);c.ray.density=asfloat(w.z);c.id=w.w;
                 }else
 #endif
+#if TI_DEFERRED
+                c=ti_propose(hit,false,transmit,p,bounce,index,exact);
+#else
                 c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
+#endif
             }
             if(c.weight>0){
                 float3 d=c.ray.direction;
@@ -236,9 +299,21 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     local_weight*=ti_camera_share(reserved,bounce);
 #endif
                 float3 li=local_weight*ti_incident(c,density,outgoing);
-                radiance+=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
+                float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
+#if TI_DEFERRED
+                // Resolve angular response, material, IES and attenuation
+                // before issuing a shadow ray. Never prune by brightness.
+                if(any(contribution>0))contribution*=ti_light_visibility(hit.position,face,c.ray);
+#endif
+                radiance+=contribution;
                 if(bounce==0u)signals.diffuse+=beta*li*matte;
             }
+#if TI_SPATIAL
+            if(bounce==0u){
+                primary=radiance;
+                signals.glass=l.glass;
+            }
+#endif
             float2 choices=ti_path_sample(p,domains.x,bounce,index);
             // Four-way fanout stratifies the Fresnel decision with a common
             // random rotation. Correlate no other suffix dimensions.
@@ -252,7 +327,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             if(x.pdf<=0)break;
             float3 f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
-            if(bounce==0u){fraction=saturate(matte/max(1e-30f,f));primary=radiance;}
+            if(bounce==0u){
+#if TI_SPATIAL
+                transmitted=x.through!=0u;
+#endif
+                fraction=saturate(matte/max(1e-30f,f));
+                primary=radiance;
+            }
 #if TI_CACHE
             // Only smooth, diffuse-dominated continuation is replaceable.
             // The remaining pixels trace full paths and train the next update.
@@ -298,13 +379,30 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             eta=x.through!=0u && l.thin==0u?l.eta:1;
         }
         if(!any(beta>0))break;
+#if TI_ROULETTE
+        // Keep camera and first indirect lighting intact. Only the suffix
+        // is random. Give dim paths a survival floor and compensate once
+        // per surviving segment, before tracing or observing the next hit.
+        // Do not repeatedly play roulette through a refractive stack.
+        // A weak path behind a window can dominate a small visible detail.
+        refracted=refracted || (x.through!=0u && l.glass>0);
+        if(bounce>=1u && !refracted){
+            float p_continue=clamp(4.0f*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
+            uint key=ti_pcg(settings.options.x^0xcef01327u^settings.region.w);
+            key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
+            if(ti_unit(ti_pcg(key^bounce))>=p_continue)break;
+            beta/=p_continue;
+        }
+#endif
         TiHit target;
         found=ti_closest_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
+#if !TI_STANDARD || !TI_NO_MAPS
         if(found){
             cone=ti_advance_cone(cone,target.t,x.spread,eta);
             if(volume)frame=(TiFootprint)0;
             else frame=ti_scattered_frame(frame,view,l,dn,x,target);
         }
+#endif
         receiver=hit.position;receiver_n=ti_proposal_axis(hit,volume);
         hit=target;
         view=-x.dir;
@@ -321,6 +419,17 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
 #endif
     }
+#if TI_SPATIAL
+    // Unlit, volume-only and invalid primary events have no surface guide.
+    if(any(signals.normal)){
+        float3 indirect=max(0,radiance-primary);
+        signals.gi=fraction*indirect;
+        float3 glossy=indirect-signals.gi;
+        if(transmitted)signals.transmission=glossy;
+        else signals.reflection=glossy;
+        radiance=primary;
+    }
+#endif
     signals.diffuse+=fraction*(radiance-primary);
     signals.training=float4(fraction*(radiance-primary),1);
 #if TI_GUIDING

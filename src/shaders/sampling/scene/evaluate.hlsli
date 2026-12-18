@@ -47,10 +47,16 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     }
     float3 n=TI_ATTR(0).xyz;
     float4 t=TI_ATTR(1);
+#if TI_NO_MAPS
+    // No normal descriptors exist. Preserve the interpolated normal on
+    // both layers and still evaluate vertex colors and the material graph.
+    values[13]=float4(n,1);
+#else
 #ifndef CORE_ONLY
     values[13]=float4(read_image(0,int2(52,row)).z>0?perturb_normal(n,t,tex[9].xyz,values[5].z):n,1);
 #endif
     if(read_image(0,int2(24,row)).z>0)n=perturb_normal(n,t,tex[2].xyz,values[3].x);
+#endif
     float4 base=values[0]*TI_ATTR(2)*tex[0];
     float metal=sg?0:values[1].x*tex[1].b;
     float rough=sg?1-(1-values[1].y)*tex[1].a:values[1].y*tex[1].g;
@@ -66,7 +72,9 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     values[7].x*=tex[13].r;
     values[7].w=lerp(values[7].z,values[7].w,tex[14].g);
     values[8].x*=tex[12].b;
+#if !TI_NO_MAPS
     if(read_image(0,int2(64,row)).z>0)values[8].y+=atan2(tex[12].g*2-1,tex[12].r*2-1);
+#endif
     values[8].zw*=float2(tex[15].r,tex[16].g);
     values[10]*=float4(tex[19].rgb,tex[18].a);
 #endif

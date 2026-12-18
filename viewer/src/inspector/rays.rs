@@ -60,6 +60,40 @@ impl Panel {
         if r.mode == Mode::Off {
             return Ok(());
         }
+        if r.mode == Mode::Hybrid {
+            let available = r.settings().is_some_and(|v| v.supports_deferred_direct());
+            self.group(if available {
+                "Direct lighting"
+            } else {
+                "Direct lighting  ·  Integrated fallback"
+            })?;
+            self.ray_choices(
+                game,
+                r.deferred_direct,
+                &[("Integrated", false), ("Deferred", true)],
+                |q, v| q.deferred_direct = v,
+            )?;
+            if available && r.deferred_direct {
+                if r.bounces >= 2 {
+                    self.group("Indirect paths")?;
+                    self.ray_choices(
+                        game,
+                        r.path_roulette,
+                        &[("Full depth", false), ("Russian roulette", true)],
+                        |q, v| q.path_roulette = v,
+                    )?;
+                }
+                self.group("Spatial denoising  ·  strength")?;
+                for (i, label) in ["GI filter", "Reflection filter", "Refraction filter"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    self.slider(label, r.indirect_denoise[i], [0., 1.], move |s, v| {
+                        options(s, game).indirect_denoise[i] = v;
+                    })?;
+                }
+            }
+        }
         let (nrd, rr) = s.ray_filters();
         let mut filters = vec![("Raw", Denoise::Off)];
         if nrd {

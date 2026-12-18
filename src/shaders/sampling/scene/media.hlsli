@@ -1,8 +1,13 @@
 // Nested closed volumes are identified by the live instance, never by
 // material ID (two nested shells may share a material). No mutation at TIR.
 struct TiMedia {
+#if TI_SINGLE_SOLID
+    uint ids[1];
+    float indices[1];
+#else
     uint ids[8];
     float indices[8];
+#endif
     uint depth;
     float exterior;
 };
@@ -27,6 +32,14 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
     t.slot=0u;
 #if !TI_SURFACE_ONLY
     if(volume){
+#if TI_SINGLE_SOLID
+        if(front)t.op=m.depth==0u?1u:4u;
+        else{
+            t.op=m.depth==0u?3u:2u;
+            if(m.depth==0u)t.from_ior=ior;
+            t.to_ior=m.exterior;
+        }
+#else
         if(front){
             t.op=m.depth<8u?1u:4u;
             [loop]for(uint j=0;j<m.depth;j++)if(m.ids[j]==object_id)t.op=4u;
@@ -44,6 +57,7 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
                 t.to_ior=j+1u<m.depth?t.from_ior:(j>0?m.indices[max(j,1u)-1u]:m.exterior);
             }
         }
+#endif
     }
 #endif
     return t;
@@ -53,10 +67,12 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
     if(t.op==4u)return false;
     if(t.op==2u){
         m.depth--;
+#if !TI_SINGLE_SOLID
         [loop]for(uint i=t.slot;i<m.depth;i++){
             m.ids[i]=m.ids[i+1u];
             m.indices[i]=m.indices[i+1u];
         }
+#endif
     }
     if(t.op==1u){
         m.ids[m.depth]=object_id;
@@ -103,12 +119,14 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
             if(ti_coverage(id.x,id.y,uv,true)>0)q.CommitNonOpaqueTriangleHit();
         }
         if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT){
+#if !TI_SINGLE_SOLID
             [loop]for(uint j=0;j<m.depth/2u;j++){
                 uint b=m.depth-1u-j;
                 uint id=m.ids[j];float eta=m.indices[j];
                 m.ids[j]=m.ids[b];m.indices[j]=m.indices[b];
                 m.ids[b]=id;m.indices[b]=eta;
             }
+#endif
             return true;
         }
         // Advance on one ray, without accumulating origin rounding errors.

@@ -1,0 +1,645 @@
+//! Validate the public raster / deferred / ray composition with real GPU draws.
+use super::*;
+use std::f32::consts::{PI, SQRT_2};
+use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
+
+#[test]
+fn primary_lamps_are_exact_shadowed_and_not_counted_twice() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 13)?;
+    let materials = [pbr::Material {
+        color: [0.25, 0.5, 0.75, 1.],
+        metallic: 0.,
+        specular: 0.,
+        ..Default::default()
+    }];
+    let lamps = [
+        Light::lux([0., 0., -1.], [PI, 0., 0.]),
+        Light::new(
+            LightKind::Point {
+                position: [2., 0., 2.],
+            },
+            [0., 8. * SQRT_2 * PI, 0.],
+        ),
+        Light::new(
+            LightKind::Spot {
+                position: [0., 0., 2.],
+                direction: [0., 0., -1.],
+                inner_angle: 0.1,
+                outer_angle: 0.5,
+            },
+            [0., 0., 4. * PI],
+        ),
+    ];
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Hybrid,
+        direct_lighting: pbr::DirectLighting::Deferred,
+        bounces: 0,
+        environment: [0.; 3],
+        ..Default::default()
+    };
+    let mut draw = |config: pbr::RaySettings,
+                    lights: &[Light],
+                    block: bool,
+                    cutout: bool|
+     -> Result<([f32; 4], bool, bool)> {
+        let instances = [
+            pbr::Instance {
+                geometry: &chain,
+                model: Mat4::IDENTITY,
+                motion_id: 1,
+                material: 0,
+            },
+            pbr::Instance {
+                geometry: &chain,
+                model: Mat4::from_translation(Vec3::new(1., 0., 1.))
+                    * Mat4::from_scale(Vec3::splat(0.04)),
+                motion_id: 2,
+                material: 0,
+            },
+        ];
+        let mut palette = materials.clone();
+        if cutout {
+            palette[0].cutoff = Some(0.5);
+        }
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &palette,
+            instances: &instances[..if block { 2 } else { 1 }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            [17, 13],
+            View::default(),
+            config,
+            lights,
+        )?;
+        let names = frame
+            .submissions
+            .iter()
+            .map(|job| job.pass_info().unwrap().0)
+            .collect::<Vec<_>>();
+        let deferred = names.contains(&"Hybrid lighting");
+        let raster = names.contains(&"Raster visibility");
+        if deferred {
+            assert_eq!(
+                &names[names.len() - 2..],
+                ["Hybrid lighting", "Ray display"]
+            );
+        }
+        frame.wait()?;
+        Ok((
+            d.read_f32(renderer.ray_output().unwrap())?[110],
+            deferred,
+            raster,
+        ))
+    };
+    let (color, enabled, raster) = draw(settings, &lamps, false, false)?;
+    assert_eq!(enabled, raster);
+    if cfg!(feature = "dx12") {
+        assert!(enabled);
+    }
+    if !enabled {
+        return Ok(());
+    }
+    let check = |color: [f32; 4], expected: [f32; 3]| {
+        assert_eq!(color[3], 1.);
+        for i in 0..3 {
+            assert!(
+                (color[i] - expected[i]).abs() < 0.001,
+                "{color:?} vs {expected:?}"
+            );
+        }
+    };
+    check(color, [0.25, 0.5, 0.75]);
+    let (next, enabled, _) = draw(settings, &lamps, true, false)?;
+    assert!(enabled);
+    check(next, [0.25, 0., 0.75]);
+    check(draw(settings, &lamps[..1], false, false)?.0, [0.25, 0., 0.]);
+    check(draw(settings, &[], false, false)?.0, [0.; 3]);
+    let four = pbr::RaySettings {
+        samples: 4,
+        ..settings
+    };
+    check(draw(four, &lamps, false, false)?.0, [0.25, 0.5, 0.75]);
+    let (masked, enabled, _) = draw(four, &lamps[..1], false, true)?;
+    assert!(!enabled);
+    check(masked, [0.25, 0., 0.]);
+    let temporal = pbr::RaySettings {
+        sampling: PathSampling::Adaptive,
+        ..four
+    };
+    assert!(!draw(temporal, &lamps, false, false)?.1);
+    let path = pbr::RaySettings {
+        mode: TransportMode::Path,
+        ..settings
+    };
+    assert!(!draw(path, &lamps, false, false)?.1);
+    // A mixed set with a black receiver-side panel must not dilute the
+    // punctual sum, even if the original BVH chooses that panel.
+    let mut mixed = lamps.to_vec();
+    mixed.push(Light::new(
+        LightKind::Rectangle {
+            center: [0., 0., -1.],
+            edge_u: [1., 0., 0.],
+            edge_v: [0., 1., 0.],
+        },
+        [1.; 3],
+    ));
+    check(draw(four, &mixed, false, false)?.0, [0.25, 0.5, 0.75]);
+    // A non-delta source retains the exact same stochastic MIS pairing.
+    let panel = [Light::new(
+        LightKind::Rectangle {
+            center: [0., 0., 2.],
+            edge_u: [1., 0., 0.],
+            edge_v: [0., -1., 0.],
+        },
+        [3.; 3],
+    )];
+    let raw = pbr::RaySettings {
+        direct_lighting: pbr::DirectLighting::Integrated,
+        ..four
+    };
+    let expected = draw(raw, &panel, false, false)?.0;
+    assert!(expected[0] > 0.);
+    check(
+        draw(four, &panel, false, false)?.0,
+        [expected[0], expected[1], expected[2]],
+    );
+    // Same lamp type, no punctual mask change. The compiled selection
+    // and complementary hit PDF must both follow the live emitter count.
+    let mut pair = [panel[0], panel[0]];
+    pair[1].emission = [0., 7., 0.];
+    let both = draw(raw, &pair, false, false)?.0;
+    for (lights, color) in [
+        (panel.as_slice(), expected),
+        (pair.as_slice(), both),
+        (panel.as_slice(), expected),
+    ] {
+        let (actual, active, _) = draw(four, lights, false, false)?;
+        assert!(active);
+        check(actual, [color[0], color[1], color[2]]);
+    }
+    // Disabled emitters must not use up the eight analytic slots. The
+    // ninth active emitter switches the entire set back to BVH sampling.
+    let mut many = vec![Light::lux([0., 0., -1.], [0.; 3])];
+    many.extend(lamps.into_iter().cycle().take(8));
+    check(draw(settings, &many, false, false)?.0, [0.75, 1.5, 1.5]);
+    many.push(lamps[2]);
+    let integrated = pbr::RaySettings {
+        direct_lighting: pbr::DirectLighting::Integrated,
+        ..settings
+    };
+    let expected = draw(integrated, &many, false, false)?.0;
+    let (sampled, enabled, _) = draw(settings, &many, false, false)?;
+    assert!(enabled);
+    check(sampled, [expected[0], expected[1], expected[2]]);
+    // Spotlights facing away leave just three local emitters. Exercise
+    // word 1, a partial 8x8 tile and the upper bound of the cluster list.
+    let away = Light::new(
+        LightKind::Spot {
+            position: [0., 0., 2.],
+            direction: [0., 0., 1.],
+            inner_angle: 0.1,
+            outer_angle: 0.4,
+        },
+        [100.; 3],
+    );
+    let mut sparse = vec![away; 61];
+    sparse.extend(lamps);
+    check(draw(settings, &sparse, false, false)?.0, [0.25, 0.5, 0.75]);
+    check(draw(settings, &sparse, true, false)?.0, [0.25, 0., 0.75]);
+    let filtered = pbr::RaySettings {
+        indirect_denoise: [1., 0.25, 0.5],
+        ..four
+    };
+    check(draw(filtered, &sparse, false, false)?.0, [0.25, 0.5, 0.75]);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn deferred_keeps_normal_maps_and_coat_when_switching_materials() -> Result<()> {
+    use tileink::scene3d::AddressMode;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (empty, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [([1, 1], &[255, 128, 255, 255][..])])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [pbr::Instance {
+        geometry: &chain,
+        model: Mat4::IDENTITY,
+        motion_id: 1,
+        material: 0,
+    }];
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(9, 9)?;
+    let mut material = pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        coat_roughness: 0.4,
+        ..Default::default()
+    };
+    let map = pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [AddressMode::Repeat; 2],
+        nearest: false,
+        minification: pbr::Minification::default(),
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    };
+    let light = [Light::lux([0., 0., -1.], [PI; 3])];
+    for (mapped, coated) in [(false, false), (true, false), (true, true), (false, false)] {
+        material.maps[pbr::Slot::Normal as usize] = mapped.then_some(map);
+        material.clearcoat = if coated { 1. } else { 0. };
+        let scene = pbr::Scene {
+            atlas: if mapped { &atlas } else { &empty },
+            materials: std::slice::from_ref(&material),
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let mut draw = |direct_lighting| -> Result<f32> {
+            let frame = scene.render_rays(
+                &mut renderer,
+                &target,
+                [9, 9],
+                View::default(),
+                pbr::RaySettings {
+                    mode: TransportMode::Hybrid,
+                    direct_lighting,
+                    bounces: 0,
+                    environment: [0.; 3],
+                    ..Default::default()
+                },
+                &light,
+            )?;
+            if direct_lighting == pbr::DirectLighting::Deferred {
+                let contains = |name| {
+                    frame
+                        .submissions
+                        .iter()
+                        .any(|j| j.pass_info().unwrap().0 == name)
+                };
+                assert_eq!(contains("Hybrid lighting"), contains("Raster visibility"));
+                if cfg!(feature = "dx12") {
+                    assert!(contains("Hybrid lighting"));
+                }
+            }
+            frame.wait()?;
+            Ok(d.read_f32(renderer.ray_output().unwrap())?[40][0])
+        };
+        let fused = draw(pbr::DirectLighting::Deferred)?;
+        if coated {
+            let reference = draw(pbr::DirectLighting::Integrated)?;
+            assert!((fused - reference).abs() < 0.001, "{fused} vs {reference}");
+            assert!(fused > 0.75, "missing clearcoat contribution {fused}");
+        } else {
+            let expected = if mapped { 1. / SQRT_2 } else { 1. };
+            assert!((fused - expected).abs() < 0.001, "{fused} vs {expected}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn hybrid_spatial_filters_keep_full_sample_contributions() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(19, 11)?;
+    let mut draw = |material: pbr::Material, indirect_denoise| -> Result<Option<Vec<[f32; 4]>>> {
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[material],
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                model: Mat4::IDENTITY,
+                material: 0,
+                geometry: &chain,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Hybrid,
+            direct_lighting: pbr::DirectLighting::Deferred,
+            environment: [1.; 3],
+            samples: 4,
+            bounces: 1,
+            indirect_denoise,
+            ..Default::default()
+        };
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            [19, 11],
+            View::default(),
+            settings,
+            &[],
+        )?;
+        let fused = frame
+            .submissions
+            .iter()
+            .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting");
+        frame.wait()?;
+        if cfg!(feature = "dx12") {
+            assert!(fused);
+        }
+        if !fused {
+            return Ok(None);
+        }
+        let pixels = d.read_f32(renderer.ray_output().unwrap())?;
+        assert!(
+            pixels
+                .iter()
+                .all(|p| p[3] == 1. && p.iter().all(|v| v.is_finite()))
+        );
+        Ok(Some(pixels))
+    };
+    let mirror = pbr::Material {
+        roughness: 0.,
+        ..Default::default()
+    };
+    let glass = pbr::Material {
+        roughness: 0.,
+        metallic: 0.,
+        transmission: 1.,
+        ior: 1.,
+        ..Default::default()
+    };
+    for (material, channel) in [(mirror, 1), (glass, 2)] {
+        let Some(full) = draw(material.clone(), [0.; 3])? else {
+            return Ok(());
+        };
+        let mut strengths = [0.; 3];
+        strengths[channel] = 1.;
+        let filtered = draw(material, strengths)?.unwrap();
+        let center = full.len() / 2;
+        assert!(full[center][0] > 0.9, "{channel}: {:?}", full[center]);
+        assert!(
+            (filtered[center][0] - full[center][0]).abs() < 0.001,
+            "{channel}: {:?}",
+            filtered[center]
+        );
+    }
+    let matte = pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        ..Default::default()
+    };
+    let full = draw(matte.clone(), [0.; 3])?.unwrap();
+    let other = draw(matte.clone(), [0., 1., 1.])?.unwrap();
+    let filtered = draw(matte, [1., 0., 0.])?.unwrap();
+    let mut changed = 0;
+    for i in 0..full.len() {
+        assert!((other[i][0] - full[i][0]).abs() < 0.001);
+        changed += usize::from((filtered[i][0] - full[i][0]).abs() > 0.0001);
+    }
+    assert!(changed > 0);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let mut renderer = Renderer3D::new(&ctx);
+    let size = [129, 97];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let pair = |second| {
+        [0, 1].map(|i| pbr::Instance {
+            motion_id: i as u64 + 1,
+            model: if i == 0 { Mat4::IDENTITY } else { second },
+            material: i,
+            geometry: &chain,
+        })
+    };
+    // Two index-matched panes must retain their full transmitted tint.
+    // For a non-transmissive control, fold the same white sky path with
+    // two smooth mirrors. Near-normal incidence keeps the first tint exact.
+    let instances = pair(Mat4::from_translation(-0.25 * Vec3::Z));
+    let mirrors = pair(Mat4::from_translation(4. * Vec3::Z) * Mat4::from_rotation_y(PI / 3.));
+    let pane = pbr::Material {
+        metallic: 0.,
+        roughness: 0.,
+        transmission: 1.,
+        ior: 1.,
+        ..Default::default()
+    };
+    let mut draw =
+        |materials: &[pbr::Material], roulette, bounces| -> Result<Option<Vec<[f32; 4]>>> {
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials,
+                instances: if materials[0].transmission > 0. {
+                    &instances
+                } else {
+                    &mirrors
+                },
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let settings = pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting: pbr::DirectLighting::Deferred,
+                environment: [1.; 3],
+                path_roulette: roulette,
+                bounces,
+                ..Default::default()
+            };
+            let frame = scene.render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View {
+                    vertical_fov: 0.02,
+                    ..View::default()
+                },
+                settings,
+                &[],
+            )?;
+            let fused = frame
+                .submissions
+                .iter()
+                .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting");
+            frame.wait()?;
+            if cfg!(feature = "dx12") {
+                assert!(fused);
+            }
+            if !fused {
+                return Ok(None);
+            }
+            Ok(Some(d.read_f32(renderer.ray_output().unwrap())?))
+        };
+    let mut panes = [pane.clone(), pane];
+    panes[0].color = [0.125, 0.0625, 0., 1.];
+    let Some(full) = draw(&panes, false, 2)? else {
+        return Ok(());
+    };
+    let check = |image: &[[f32; 4]], value: f32| {
+        assert!(
+            image.iter().all(|v| (v[0] - value).abs() < 1e-5
+                && (v[1] - value * 0.5).abs() < 1e-5
+                && v[2].abs() < 1e-6
+                && v[3] == 1.),
+            "{:?}",
+            image[image.len() / 2]
+        );
+    };
+    check(&full, 0.125);
+    check(&draw(&panes, true, 1)?.unwrap(), 0.125);
+    check(&draw(&panes, true, 2)?.unwrap(), 0.125);
+    let mut metal = [0, 1].map(|_| pbr::Material {
+        roughness: 0.,
+        metallic: 1.,
+        ..Default::default()
+    });
+    for (tint, survivor) in [(0.125, 0.25), (0.015_625, 0.125)] {
+        metal[0].color = [tint, tint * 0.5, 0., 1.];
+        check(&draw(&metal, false, 2)?.unwrap(), tint);
+        let pixels = draw(&metal, true, 2)?.unwrap();
+        let mut sum = 0.;
+        for v in &pixels {
+            assert!(
+                v[3] == 1.
+                    && (v[0] == 0. || (v[0] - survivor).abs() < 1e-5)
+                    && (v[1] - v[0] * 0.5).abs() < 1e-5
+                    && v[2].abs() < 1e-6,
+                "{v:?}"
+            );
+            sum += v[0];
+        }
+        let mean = sum / pixels.len() as f32;
+        assert!((mean - tint).abs() < 0.004, "{mean} vs {tint}");
+    }
+    // Change material features without changing topology, resolution or
+    // sampling. A stale single-medium or clear-medium program leaks light.
+    panes[0].color = [0.5, 0.25, 0., 1.];
+    panes[0].thickness = 1.;
+    check(&draw(&panes, true, 2)?.unwrap(), 0.5);
+    panes[0].attenuation_color = [0.5; 3];
+    panes[0].attenuation_distance = 1.;
+    check(&draw(&panes, true, 2)?.unwrap(), 0.);
+    panes[1].thickness = 1.;
+    let nested = draw(&panes, true, 2)?.unwrap();
+    // The tinted first interval spans 0.25 at the central pixel.
+    check(
+        &nested[nested.len() / 2..=nested.len() / 2],
+        0.5 * 0.5_f32.powf(0.25),
+    );
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn deferred_mirror_tracks_an_offscreen_material_graph() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 13)?;
+    // The camera at Z=3 faces the mirror at zero. Only its reflection
+    // sees the second plane at Z=4, behind the eye.
+    let instances = [0, 1].map(|i| pbr::Instance {
+        motion_id: i as u64 + 1,
+        model: Mat4::from_translation(Vec3::Z * (i as f32 * 4.)),
+        material: i,
+        geometry: &chain,
+    });
+    let mut materials = [
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ..Default::default()
+        },
+        pbr::Material {
+            workflow: pbr::Workflow::Unlit,
+            double_sided: true,
+            color: [1., 0., 0., 1.],
+            ..Default::default()
+        },
+    ];
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Hybrid,
+        direct_lighting: pbr::DirectLighting::Deferred,
+        environment: [0.; 3],
+        bounces: 2,
+        ..Default::default()
+    };
+    let graph = Some(std::sync::Arc::new("color=rgb(0,1,0)".parse()?));
+    for custom in [false, true, false] {
+        materials[1].shader = if custom { graph.clone() } else { None };
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            [17, 13],
+            View::default(),
+            settings,
+            &[],
+        )?;
+        let fused = frame
+            .submissions
+            .iter()
+            .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting");
+        frame.wait()?;
+        if cfg!(feature = "dx12") {
+            assert!(fused);
+        }
+        if !fused {
+            return Ok(());
+        }
+        let c = d.read_f32(renderer.ray_output().unwrap())?[110];
+        let channel = usize::from(custom);
+        assert!(
+            c[channel] > 0.999 && c[1 - channel] < 0.001 && c[2] < 0.001 && c[3] == 1.,
+            "{custom} {c:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

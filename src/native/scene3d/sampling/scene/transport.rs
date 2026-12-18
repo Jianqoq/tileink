@@ -440,8 +440,20 @@ impl GpuTransport {
         self.cache = cache;
         self.cache_history = None;
     }
-    pub(in crate::native::scene3d) const fn accumulation_planes(&self) -> u64 {
+    pub(in crate::native::scene3d) const fn set_deferred_direct(
+        &mut self,
+        enabled: bool,
+        denoise: [f32; 3],
+        roulette: bool,
+    ) {
+        self.core.deferred_direct = enabled;
+        self.core.indirect_denoise = denoise;
+        self.core.path_roulette = enabled && roulette;
+    }
+    pub(in crate::native::scene3d) fn accumulation_planes(&self) -> u64 {
         self.core.images.len() as u64
+            + u64::from(self.core.direct.is_some())
+            + 3 * u64::from(self.core.indirect.is_some())
     }
     /// Linear RGB, fraction of valid samples in alpha. No temporal filtering.
     #[must_use]

@@ -62,7 +62,7 @@ mod geometry;
 pub mod graph;
 mod material;
 pub(super) mod rays;
-pub use rays::RaySettings;
+pub use rays::{DirectLighting, RaySettings};
 mod transparency;
 pub use atlas::{Atlas, AtlasImage, reduce_rgba8};
 pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;

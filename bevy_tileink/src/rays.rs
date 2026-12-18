@@ -3,7 +3,10 @@
 use bevy_ecs::prelude::Component;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
-use tileink::scene3d::{pbr::RaySettings, sampling::scene::*};
+use tileink::scene3d::{
+    pbr::{DirectLighting, RaySettings},
+    sampling::scene::*,
+};
 
 #[derive(Component, Clone, Copy, Debug)]
 #[require(bevy_transform::components::Transform)]
@@ -62,6 +65,11 @@ options! {
 #[serde(default)]
 pub struct Options {
     pub mode: Mode,
+    pub deferred_direct: bool,
+    /// Compensated secondary path termination in Deferred Hybrid.
+    pub path_roulette: bool,
+    /// Spatial strength for diffuse GI, reflection and transmission.
+    pub indirect_denoise: [f32; 3],
     pub wavefront: bool,
     pub path_guiding: bool,
     pub secondary_motion: Option<bool>,
@@ -88,6 +96,9 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
+            deferred_direct: false,
+            path_roulette: false,
+            indirect_denoise: [0.; 3],
             path_guiding: false,
             secondary_motion: None,
             joint_mis: true,
@@ -113,6 +124,10 @@ impl Default for Options {
 impl Options {
     pub fn valid(&self) -> bool {
         (1..=65536).contains(&self.samples)
+            && self
+                .indirect_denoise
+                .iter()
+                .all(|x| (0.0..=1.0).contains(x))
             && self.adaptive_target_error.is_finite()
             && self.adaptive_target_error >= 0.
             && matches!(self.caustic_branches, 2 | 4)
@@ -139,12 +154,19 @@ impl Options {
                 Mode::Path => TransportMode::Path,
                 Mode::Hybrid => TransportMode::Hybrid,
             },
+            direct_lighting: if self.deferred_direct {
+                DirectLighting::Deferred
+            } else {
+                DirectLighting::Integrated
+            },
             schedule: if self.wavefront {
                 PathSchedule::Wavefront
             } else {
                 PathSchedule::Megakernel
             },
             samples: self.samples,
+            indirect_denoise: self.indirect_denoise,
+            path_roulette: self.path_roulette,
             adaptive_target_error: self.adaptive_target_error,
             bounces: self.bounces,
             caustics: self.caustics,
@@ -232,6 +254,37 @@ mod tests {
         v.samples = 0;
         assert!(!v.valid());
     }
+    #[test]
+    fn hybrid_lighting_is_opt_in_and_respects_the_transport_budget() {
+        let mut v = Options {
+            mode: Mode::Hybrid,
+            ..Default::default()
+        };
+        assert_eq!(
+            v.settings().unwrap().direct_lighting,
+            DirectLighting::Integrated
+        );
+        v.deferred_direct = true;
+        assert!(!v.settings().unwrap().path_roulette);
+        v.path_roulette = true;
+        assert!(v.settings().unwrap().path_roulette);
+        assert_eq!(
+            v.settings().unwrap().direct_lighting,
+            DirectLighting::Deferred
+        );
+        assert!(v.settings().unwrap().supports_deferred_direct());
+        v.indirect_denoise = [1., 0.25, 0.];
+        assert_eq!(v.settings().unwrap().indirect_denoise, v.indirect_denoise);
+        v.indirect_denoise[2] = f32::NAN;
+        assert!(!v.valid());
+        v.indirect_denoise[2] = 0.;
+        v.samples = 5;
+        assert!(!v.settings().unwrap().supports_deferred_direct());
+        v.samples = 1;
+        v.reuse = Reuse::Direct;
+        assert!(!v.settings().unwrap().supports_deferred_direct());
+    }
+
     #[test]
     fn lights_follow_hierarchy_and_visibility() {
         use crate::RenderFrame;

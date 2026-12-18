@@ -1,0 +1,159 @@
+"""Paired live Hybrid tests at native resolution, constant camera SPP and lighting."""
+import argparse
+import csv
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from compare import frames, metric
+from direct_sweep import measure
+from native_scenes import SCENES, SIZES
+from native_sweep import reference
+from viewport_sweep import pan_input
+
+
+def display(rgb):
+    """Match ray_output.hlsl at EV 0 before RGBA8 quantization."""
+    x = np.clip(rgb, 0, 65504)
+    x = np.clip((x * (2.51*x + .03)) / (x * (2.43*x + .59) + .14), 0, 1)
+    return np.where(x < .0031308, 12.92*x, 1.055*x**(1/2.4) - .055)
+
+
+def compare(library, baseline, current, output, scenes, heights, count, depths, paired=False):
+    writer = None
+    with output.open('x', newline='') as out:
+        for i, name in enumerate(scenes):
+            signature = None
+            for j, height in enumerate(heights):
+                scene = library/f'{name}-{height}'
+                inputs = reference(scene, height)
+                if signature is not None and signature != inputs:
+                    raise ValueError(f'changed model, camera or light in {scene}')
+                signature = inputs
+                meta = json.loads((scene/'scene.json').read_text())
+                ref = frames(scene, meta, 'cycles')
+                screen = display(ref)
+                with TemporaryDirectory(dir=output.parent) as scratch:
+                    src = pan_input(scene, meta, Path(scratch))
+                    path = src/'scene.json'
+                    pan = json.loads(path.read_text())
+                    for k, depth in enumerate(depths):
+                        path.write_text(json.dumps(dict(pan, bounces=depth)))
+                        for a, api in enumerate(('dx12', 'vulkan')):
+                            configs = [('before', baseline), ('full', current), ('roulette', current)]
+                            if paired:
+                                # Pair identical path decisions in both executables.
+                                configs.append(('before-roulette', baseline))
+                            if (i+j+k+a) % 2:
+                                configs.reverse()
+                            rows, shots = {}, {}
+                            for order, (mode, build) in enumerate(configs):
+                                dest = src/mode
+                                timing = measure(build/f'{api}.exe', src, dest, api, 'fused', 1,
+                                                 count, TRACE_ROULETTE=str(int(mode.endswith('roulette'))))
+                                pixels = frames(dest, pan, f'{api}-1')
+                                if not np.isfinite(pixels).all():
+                                    raise ValueError('non-finite radiance')
+                                shots[mode] = pixels
+                                error = metric(ref, pixels[:1])
+                                residual = np.abs(display(pixels[:1])-screen)
+                                rows[mode] = dict(scene=name, height=height, width=meta['width'],
+                                                  cycles_spp=meta['samples'], api=api, bounces=depth,
+                                                  mode=mode, order=order, **timing, rmse=error['rmse'],
+                                                  mae=error['mae'], energy=error['energy_ratio'],
+                                                  display_mae=residual.mean(dtype=np.float64),
+                                                  display_p99=np.quantile(residual, .99))
+                            if depth >= 2 and np.array_equal(shots['full'], shots['roulette']):
+                                raise ValueError(f'no roulette effect in {scene} on {api}')
+                            for mode, row in rows.items():
+                                # Only A has a Cycles reference. Compare B against the matched
+                                # pre-change capture at B, never against A.
+                                before = 'before-roulette' if paired and mode.endswith('roulette') else 'before'
+                                delta = shots[mode]-shots[before]
+                                rms = np.sqrt(np.mean(delta*delta, axis=(1, 2, 3), dtype=np.float64))
+                                row.update(delta_a=rms[0], delta_b=rms[1])
+                                if paired:
+                                    row.update(changed_a=np.count_nonzero(np.any(delta[0] != 0, axis=-1)),
+                                               changed_b=np.count_nonzero(np.any(delta[1] != 0, axis=-1)))
+                                if writer is None:
+                                    writer = csv.DictWriter(out, row.keys(), lineterminator='\n')
+                                    writer.writeheader()
+                                writer.writerow(row)
+                            out.flush()
+                            print(scene.name, api, depth, {m: r['fps'] for m, r in rows.items()},
+                                  flush=True)
+
+
+def confirm(library, current, output, scenes, heights, count, profiles, repeats):
+    """Repeat selected profiles, measuring bright pixels independently of the background."""
+    writer = None
+    with output.open('x', newline='') as out:
+        for i, name in enumerate(scenes):
+            for j, height in enumerate(heights):
+                scene = library/f'{name}-{height}'
+                reference(scene, height)
+                meta = json.loads((scene/'scene.json').read_text())
+                ref = frames(scene, meta, 'cycles')
+                screen = display(ref)
+                y = ref @ np.array([.2126, .7152, .0722], dtype=np.float32)
+                bright = y >= np.quantile(y, .95)
+                with TemporaryDirectory(dir=output.parent) as scratch:
+                    src = pan_input(scene, meta, Path(scratch))
+                    path = src/'scene.json'
+                    pan = json.loads(path.read_text())
+                    for n in range(repeats):
+                        for k, profile in enumerate(profiles):
+                            depth, mode = profile.split('-')
+                            path.write_text(json.dumps(dict(pan, bounces=int(depth))))
+                            apis = ['dx12', 'vulkan']
+                            if (i+j+n+k) % 2:
+                                apis.reverse()
+                            for api in apis:
+                                timing = measure(current/f'{api}.exe', src, src/'take', api,
+                                                 'fused', 1, count,
+                                                 TRACE_ROULETTE=str(int(mode == 'roulette')))
+                                rgb = frames(src/'take', meta, f'{api}-1')
+                                error = metric(ref, rgb)
+                                residual = np.abs(display(rgb)-screen)
+                                row = dict(scene=name, height=height, api=api, bounces=depth,
+                                           mode=mode, repeat=n, **timing, rmse=error['rmse'],
+                                           mae=error['mae'], energy=error['energy_ratio'],
+                                           display_mae=residual.mean(dtype=np.float64),
+                                           bright_mae=residual[bright].mean(dtype=np.float64))
+                                if writer is None:
+                                    writer = csv.DictWriter(out, row.keys(), lineterminator='\n')
+                                    writer.writeheader()
+                                writer.writerow(row)
+                                out.flush()
+                                print(scene.name, profile, api, n, row['fps'], flush=True)
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('library', type=Path)
+    p.add_argument('baseline', type=Path)
+    p.add_argument('current', type=Path)
+    p.add_argument('output', type=Path)
+    p.add_argument('--scenes', nargs='+', choices=SCENES, default=list(SCENES))
+    p.add_argument('--heights', nargs='+', type=int, choices=SIZES, default=[1080, 1440])
+    p.add_argument('--depths', nargs='+', type=int, choices=range(2, 33), default=[4, 6])
+    p.add_argument('--frames', type=int, default=48)
+    profile = p.add_mutually_exclusive_group()
+    profile.add_argument('--paired', action='store_true',
+                         help='compare both full-depth and roulette profiles against matching baselines')
+    profile.add_argument('--confirm', nargs='+', choices=[f'{d}-{m}' for d in range(2, 33)
+                                                         for m in ('full', 'roulette')])
+    p.add_argument('--repeats', type=int, default=1)
+    args = p.parse_args()
+    if args.frames < 4 or args.frames % 4:
+        p.error('frames must contain whole A/B/B/A cycles')
+    if args.repeats < 1 or (args.repeats != 1 and not args.confirm):
+        p.error('repeats requires --confirm and a positive count')
+    if args.confirm:
+        confirm(args.library.resolve(), args.current.resolve(), args.output.resolve(),
+                args.scenes, args.heights, args.frames, args.confirm, args.repeats)
+    else:
+        compare(args.library.resolve(), args.baseline.resolve(), args.current.resolve(),
+                args.output.resolve(), args.scenes, args.heights, args.frames, args.depths, args.paired)

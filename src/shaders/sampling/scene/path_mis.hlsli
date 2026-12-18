@@ -69,6 +69,10 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     uint4 opt=settings.options;
     TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
 #if TI_INTEGRATE
+#if TI_DEFERRED
+    // Dense, single-branch dispatch. All indices are in the base net.
+    const uint branch=0u;
+#else
     // A secondary branch shares the exact primary address. Subsequent
     // dimensions are scrambled independently, including BSDF selection.
     uint branch=index>>30u;
@@ -80,6 +84,7 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
         address.point_key=ti_pcg(address.point_key^0x1e1b357du);
         index-=settings.features.z;
     }
+#endif
 #if TI_BLUE_PATH
     // Shift every point of a dyadic net by the same word. Leading bits
     // come from the STBN volume, lower bits retain per-pixel randomness.
