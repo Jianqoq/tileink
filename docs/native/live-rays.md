@@ -42,6 +42,8 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 
 在 `reference_trace live`、`bench` 或离线参考模式中设置 `TRACE_SCHEDULE=local`，控制台打印实际调度。默认值为 `mega`。参见[功能与性能验证](local-coverage.md)、[最初的对照实验](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
 
+Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 1 SPP 光照会自动使用独立计算着色器。Mega 和 Local 的调度选择不变。适用条件、启动成本及固定输入的硬件计数见 [Vulkan 连续慢帧验证](vulkan-registers.md)。
+
 `supports_deferred_direct()` 判断配置是否兼容。需要固定预算 1 到 4 SPP 的 Megakernel 或 Local、Raw、无路径引导、无焦散分支、无 ReSTIR 和无辐射缓存。真正启用自适应分配或不支持光栅可见性时用 Integrated，分量选项也随之停用。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。
 
 ## HDR 环境

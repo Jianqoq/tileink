@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 pub struct Vulkan {
     executable: Option<ash::khr::pipeline_executable_properties::Device>,
+    objects: Option<std::sync::Arc<compute_pipeline::Objects>>,
     pub(super) warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     graphics: GraphicsSupport,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
@@ -178,6 +179,7 @@ impl Vulkan {
             &self.device,
             &self.properties,
             self.executable.as_ref(),
+            self.objects.as_ref(),
             &mut self.compute_pipelines,
             batch,
         )?;

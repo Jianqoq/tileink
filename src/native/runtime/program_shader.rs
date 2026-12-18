@@ -25,6 +25,8 @@ use std::rc::Rc;
 #[derive(Debug)]
 pub(crate) struct NativeSource {
     pub(crate) key: String,
+    #[cfg(feature = "vulkan")]
+    pub(crate) shader_object: bool,
     pub(crate) entry: Rc<str>,
     pub(crate) bindings: Vec<crate::native::shaders::Binding>,
     pub(crate) workgroup: [u32; 3],

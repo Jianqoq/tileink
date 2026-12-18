@@ -1,5 +1,34 @@
 use super::*;
 use crate::{ShaderInput, ShaderProgram, ShaderSources};
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn shader_objects_and_pipelines_have_distinct_native_cache_entries() {
+    use crate::shared::shader::ShaderKernelCode;
+    let make = || {
+        ShaderProgram::new(
+            ShaderSources {
+                metal: None,
+                hlsl: Some("[numthreads(8,8,1)] void sample_main() {}".into()),
+            },
+            "sample_main",
+            ShaderInput::None,
+            1,
+        )
+        .unwrap()
+    };
+    let regular = make();
+    let mut standalone = make();
+    let ShaderKernelCode::Source { shader_object, .. } = &mut standalone.kernel.code else {
+        unreachable!()
+    };
+    *shader_object = true;
+    let a = pipeline::source(&regular.kernel);
+    let b = pipeline::source(&standalone.kernel);
+    assert!(!a.shader_object && b.shader_object);
+    assert_eq!(a.text(false).unwrap(), b.text(false).unwrap());
+    assert_ne!(a.key, b.key);
+}
 #[test]
 fn pipeline_cache_population_does_not_change_execution_plan_fingerprint() {
     use crate::{ShaderBinding, ShaderBindingKind, ShaderKernel, ShaderTextureFormat};
@@ -94,6 +123,8 @@ fn preload(entry: &str) -> super::super::compute::Pass {
     // Missing HLSL ensures that a cached module can never be silently recompiled.
     let source = Rc::new(NativeSource {
         key: format!("program:{entry}"),
+        #[cfg(feature = "vulkan")]
+        shader_object: false,
         entry: entry.into(),
         bindings: vec![],
         workgroup: [8, 8, 1],

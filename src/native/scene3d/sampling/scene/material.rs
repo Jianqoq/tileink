@@ -19,6 +19,8 @@ pub(super) struct Evaluation {
     data: Vec<u8>,
     images: Vec<NativeTexture>,
     pub has_solids: bool,
+    #[cfg(feature = "vulkan")]
+    pub has_transmission: bool,
     pub standard: bool,
     pub solid_rows: Vec<bool>,
 }
@@ -152,6 +154,8 @@ impl Evaluation {
                     && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
             }),
             has_solids: materials.iter().any(|m| m.thickness > 0.),
+            #[cfg(feature = "vulkan")]
+            has_transmission: materials.iter().any(|m| m.transmission != 0.),
             solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
         })
     }

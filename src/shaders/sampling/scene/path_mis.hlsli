@@ -67,6 +67,10 @@ struct TiPair {
 };
 float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     uint4 opt=settings.options;
+#if TI_STANDALONE && !TI_LOCAL && (!TI_DEFERRED || TI_SINGLE_SOLID)
+    // The single-sample net has log2(1) index bits.
+    opt.y=0u;
+#endif
     TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
 #if TI_INTEGRATE
 #if TI_DEFERRED

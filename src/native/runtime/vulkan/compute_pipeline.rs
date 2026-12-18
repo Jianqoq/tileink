@@ -2,10 +2,12 @@
 use super::super::{Result, pipeline_cache};
 pub(super) mod cache;
 mod executable;
+mod object;
 use super::super::program_shader::dxc;
 use crate::native::shaders::BindingKind;
 use ash::khr::pipeline_executable_properties::Device as Probe;
 use ash::vk;
+pub(super) use object::Objects;
 use std::{collections::BTreeMap, ffi::CString, sync::Arc};
 // The cache and all frames that actually bind this state share the
 // allocation. Vulkan does not retain objects when recording a command.
@@ -18,10 +20,29 @@ pub struct Handles {
     device: ash::Device,
     pub bindings: vk::DescriptorSetLayout,
     pub layout: vk::PipelineLayout,
-    pub pipeline: vk::Pipeline,
+    program: Program,
     // Switching the acceleration descriptor changes the pipeline layout,
     // but does not change the compiled and validated SPIR-V module.
     ray_code: Option<Arc<dxc::Compiled>>,
+}
+enum Program {
+    Pipeline(vk::Pipeline),
+    Shader(object::Shader),
+}
+impl Handles {
+    pub(super) fn bind(&self, command: vk::CommandBuffer) {
+        // SAFETY: Frame retains this state through completion. The device
+        // and compatible layout belong to the recording compute queue.
+        unsafe {
+            match &self.program {
+                Program::Pipeline(p) => {
+                    self.device
+                        .cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, *p);
+                }
+                Program::Shader(shader) => shader.bind(command),
+            }
+        }
+    }
 }
 pub const fn descriptor(kind: BindingKind) -> vk::DescriptorType {
     match kind {
@@ -41,6 +62,7 @@ pub fn prepare(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
     probe: Option<&Probe>,
+    objects: Option<&Arc<Objects>>,
     pipelines: &mut BTreeMap<String, Pipeline>,
     batch: &super::super::compute::ComputeBatch,
 ) -> Result<()> {
@@ -62,7 +84,7 @@ pub fn prepare(
     })?;
     // Each worker owns its layouts, shader module and pipeline cache.
     super::super::compute::Prepared::install(&pending, pipelines, true, |job| {
-        create(device, properties, probe, job)
+        create(device, properties, probe, objects, job)
     })
 }
 
@@ -70,6 +92,7 @@ fn create(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
     probe: Option<&Probe>,
+    objects: Option<&Arc<Objects>>,
     prepared: &super::super::compute::Prepared<'_>,
 ) -> Result<Pipeline> {
     let partitioned = prepared.partitioned;
@@ -90,7 +113,7 @@ fn create(
             device: device.clone(),
             bindings: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
-            pipeline: vk::Pipeline::null(),
+            program: Program::Pipeline(vk::Pipeline::null()),
             ray_code: if ray { prepared.code.clone() } else { None },
         };
         let bindings: Vec<_> = artifact
@@ -124,6 +147,21 @@ fn create(
             .iter()
             .map(|&b| u32::from_le_bytes(b))
             .collect();
+        if prepared.shader_object
+            && let Some(api) = objects
+        {
+            // The extension requires word-aligned SPIR-V even though its
+            // Rust interface accepts a byte slice. No VkPipeline is recorded
+            // for this program, including during prewarm.
+            let desc = vk::ShaderCreateInfoEXT::default()
+                .stage(vk::ShaderStageFlags::COMPUTE)
+                .code_type(vk::ShaderCodeTypeEXT::SPIRV)
+                .code(bytemuck::cast_slice(&words))
+                .name(&name)
+                .set_layouts(std::slice::from_ref(&result.bindings));
+            result.program = Program::Shader(api.load(artifact.cache_key, partitioned, desc)?);
+            return Ok(Arc::new(result));
+        }
         let shader = device
             .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)?;
         let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -155,9 +193,10 @@ fn create(
             },
         );
         device.destroy_shader_module(shader, None);
-        result.pipeline = cached?.0;
+        let pipeline = cached?.0;
+        result.program = Program::Pipeline(pipeline);
         if let Some(api) = probe {
-            executable::report(api, result.pipeline, prepared.key)?;
+            executable::report(api, pipeline, prepared.key)?;
         }
         Ok(Arc::new(result))
     }
@@ -166,7 +205,9 @@ impl Drop for Handles {
     fn drop(&mut self) {
         // SAFETY: This owner exclusively owns the pipeline and layouts; pending frames retain it until completion.
         unsafe {
-            self.device.destroy_pipeline(self.pipeline, None);
+            if let Program::Pipeline(p) = self.program {
+                self.device.destroy_pipeline(p, None);
+            }
             self.device.destroy_pipeline_layout(self.layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.bindings, None);
@@ -185,6 +226,7 @@ impl Modules {
         device: &ash::Device,
         properties: &vk::PhysicalDeviceProperties,
         probe: Option<&Probe>,
+        objects: Option<&Arc<Objects>>,
         out: &mut BTreeMap<String, Pipeline>,
         batch: &super::super::compute::ComputeBatch,
     ) -> Result<()> {
@@ -198,7 +240,7 @@ impl Modules {
                     .any(|b| b.kind == BindingKind::Acceleration)
             })
         else {
-            return prepare(device, properties, probe, out, batch);
+            return prepare(device, properties, probe, objects, out, batch);
         };
         let slot = Arc::clone(
             self.0
@@ -217,7 +259,7 @@ impl Modules {
             .map_err(String::clone)?;
         let pending = batch.prepare_pipelines(out, "spirv", |_| Some(Arc::clone(code)))?;
         super::super::compute::Prepared::install(&pending, out, false, |job| {
-            create(device, properties, probe, job)
+            create(device, properties, probe, objects, job)
         })
     }
 }

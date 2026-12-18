@@ -30,7 +30,7 @@ if(settings.features.x>0){
 if(any(p>=settings.region.xy))return;
 #endif
 // Only the owner of the completed pixel writes its result.
-#if TI_LOCAL_SINGLE && !TI_LOCAL_LOOP
+#if (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || (TI_STANDALONE && !(TI_DEFERRED && TI_LOCAL))
 bool valid,pending;
 TiSignals g;
 float3 sample_rgb=ti_reference(p,0u,valid,g,pending

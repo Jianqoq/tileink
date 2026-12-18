@@ -1,0 +1,4 @@
+run,active_samples,nonzero_local_ld,nonzero_local_st,local_st_above_1M,local_st_above_1M_near_32regs,median_est_regs,max_ld_sectors,max_st_sectors
+mega-final-2800-hw,108798,4252,4252,3258,1189,128.0,9584901,6504886
+mega-switch-3100-hw,97134,0,0,0,0,96.0,0,0
+local-switch-3600-hw,95626,0,0,0,0,96.01,0,0

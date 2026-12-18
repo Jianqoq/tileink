@@ -27,6 +27,9 @@ bool ti_path_material(TiHit hit,float3 view,float diameter,TiFootprint footprint
     m[6].rgb=0;
     m[7].x=0;
     m[8].x=0;
+#if TI_NO_TRANSMISSION
+    m[8].z=0;
+#endif
     m[10].w=0;
 #endif
     return true;

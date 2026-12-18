@@ -41,6 +41,8 @@ impl Capture {
             .into_iter()
             .map(|(key, src)| {
                 let entry = Kernel {
+                    #[cfg(feature = "vulkan")]
+                    shader_object: src.shader_object,
                     entry: src.entry.to_string(),
                     workgroup: src.workgroup,
                     sources: ShaderSources {
@@ -64,6 +66,11 @@ impl Capture {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Kernel {
+    // Existing manifests describe ordinary pipelines. Only standalone
+    // shaders need the extra field to reproduce the native cache key.
+    #[cfg(feature = "vulkan")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shader_object: bool,
     sources: ShaderSources,
     entry: String,
     workgroup: [u32; 3],
@@ -110,6 +117,14 @@ impl Manifest {
         let mut batch = ComputeBatch::new();
         for (key, k) in kernels {
             let kernel = ShaderKernel::new(k.sources, &k.entry, k.workgroup, k.bindings)?;
+            #[cfg(feature = "vulkan")]
+            let mut kernel = kernel;
+            #[cfg(feature = "vulkan")]
+            if let crate::shared::shader::ShaderKernelCode::Source { shader_object, .. } =
+                &mut kernel.code
+            {
+                *shader_object = k.shader_object;
+            }
             pipeline::preload(&mut batch, &kernel, key.starts_with("ptlas/"));
             if batch.preloads.last().is_none_or(|p| p.key() != key) {
                 return Err("pipeline manifest source or layout changed".into());

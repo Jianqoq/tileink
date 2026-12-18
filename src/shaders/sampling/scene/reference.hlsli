@@ -1,3 +1,7 @@
+// Local and the single-volume integrator can release material data
+// before traversal without extending a full nested-medium stack's lifetime.
+#define TI_DEFER_VISIBILITY (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID))
+
 // The deferred pass and the ray integrator use the same pixel center,
 // clipped camera ray and validated visibility encoding.
 float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
@@ -193,7 +197,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
             l=ti_material_lobes(m,hit.normal,view,boundary);
-#if !TI_DEFERRED
+#if !TI_DEFERRED && !TI_STANDALONE
             // Fused Hybrid requires one caustic pass. Other integrators
             // can branch on an indirect glossy interface.
             // Decide before drawing any outgoing direction or emitter here.
@@ -296,6 +300,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
 #endif
             }
+#if TI_DEFER_VISIBILITY
+            float3 nee=0;
+#endif
             if(c.weight>0){
                 float3 d=c.ray.direction;
                 TiVolume outgoing=v;
@@ -313,12 +320,16 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
                 float3 li=local_weight*ti_incident(c,density,outgoing);
                 float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
+#if TI_DEFER_VISIBILITY
+                nee=contribution;
+#else
 #if TI_DEFERRED
                 // Resolve angular response, material, IES and attenuation
                 // before issuing a shadow ray. Never prune by brightness.
                 if(any(contribution>0))contribution*=ti_light_visibility(hit.position,face,c.ray);
 #endif
                 radiance+=contribution;
+#endif
                 if(bounce==0u)signals.diffuse+=beta*li*matte;
             }
 #if TI_SPATIAL
@@ -338,8 +349,19 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
 #endif
+#if TI_DEFER_VISIBILITY
+            // Evaluate both responses before tracing visibility so the
+            // material does not stay live across traversal. A rejected
+            // continuation still contributes its direct illumination.
+            float3 f=0;
+            if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+            if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray);
+            radiance+=nee;
+            if(x.pdf<=0)break;
+#else
             if(x.pdf<=0)break;
             float3 f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+#endif
             if(bounce==0u){
 #if TI_SPATIAL
                 signals.transmitted=x.through!=0u;

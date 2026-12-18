@@ -20,6 +20,18 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
     };
     let mut hash = Sha256::new();
     hash.update(b"tileink-native-pipeline-v1");
+    #[cfg(feature = "vulkan")]
+    let shader_object = matches!(
+        kernel.code,
+        ShaderKernelCode::Source {
+            shader_object: true,
+            ..
+        }
+    );
+    #[cfg(feature = "vulkan")]
+    if shader_object {
+        hash.update(b"vulkan-shader-object");
+    }
     for s in [
         Some(kernel.entry.as_ref()),
         sources.metal.as_deref(),
@@ -75,6 +87,8 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
         .collect();
     Rc::new(NativeSource {
         key: format!("program:{}", hex::encode(&hash.finalize())),
+        #[cfg(feature = "vulkan")]
+        shader_object,
         entry: std::rc::Rc::clone(&kernel.entry),
         bindings,
         workgroup: kernel.workgroup,

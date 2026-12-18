@@ -26,6 +26,8 @@ pub(super) enum LightSelection {
     reason = "Independent HLSL compilation switches."
 )]
 pub(super) struct Features {
+    pub standalone: bool,
+    pub opaque: bool,
     pub adaptive: bool,
     pub compact: bool,
     pub blue: bool,
@@ -134,6 +136,8 @@ pub(super) fn kernel(
     let emit = pass == Pass::Emit;
     let features = if shadow || emit || allocate {
         Features {
+            standalone: false,
+            opaque: false,
             adaptive: allocate,
             compact: allocate && features.compact,
             vcm: features.vcm && emit,
@@ -152,6 +156,8 @@ pub(super) fn kernel(
         features
     };
     let Features {
+        standalone,
+        opaque,
         adaptive,
         compact,
         blue,
@@ -243,7 +249,11 @@ pub(super) fn kernel(
         ROUTES,
         &format!(
             "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
-            if standard {
+            if opaque {
+                "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n#define TI_STANDALONE 1\n#define TI_NO_TRANSMISSION 1\n"
+            } else if standalone {
+                "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n#define TI_STANDALONE 1\n"
+            } else if standard {
                 "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n"
             } else {
                 ""
@@ -314,7 +324,7 @@ pub(super) fn kernel(
             )
         ),
     );
-    lighting_kernel(
+    let pipeline = lighting_kernel(
         if local {
             [local_grid(size)[0] * LOCAL_SIDE, local_rows * LOCAL_SIDE]
         } else if allocate {
@@ -335,7 +345,20 @@ pub(super) fn kernel(
             include_str!("../../../../shaders/sampling/scene/reference_dispatch.hlsli")
         },
         layout,
-    )
+    )?;
+    #[cfg(feature = "vulkan")]
+    if standalone {
+        let mut pipeline = pipeline;
+        for step in std::rc::Rc::make_mut(&mut pipeline.passes) {
+            if let crate::shared::shader::ShaderKernelCode::Source { shader_object, .. } =
+                &mut step.kernel.code
+            {
+                *shader_object = true;
+            }
+        }
+        return Ok(pipeline);
+    }
+    Ok(pipeline)
 }
 
 #[cfg(test)]
@@ -364,6 +387,8 @@ mod tests {
             signals: Signals::Training,
             volume: true,
             single_solid: false,
+            standalone: false,
+            opaque: false,
             standard: false,
             area_only: false,
             lights: LightSelection::Tree,

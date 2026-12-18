@@ -519,11 +519,7 @@ impl Frame {
                         .set_layouts(&[pipeline.bindings]),
                 )?[0];
                 this.write_bindings(batch, pass, set, grids[index])?;
-                device.cmd_bind_pipeline(
-                    command,
-                    vk::PipelineBindPoint::COMPUTE,
-                    pipeline.pipeline,
-                );
+                pipeline.bind(command);
                 device.cmd_bind_descriptor_sets(
                     command,
                     vk::PipelineBindPoint::COMPUTE,

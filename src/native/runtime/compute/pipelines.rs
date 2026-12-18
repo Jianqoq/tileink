@@ -21,6 +21,8 @@ pub(in crate::native::runtime) fn retain_pipeline<'a, P: Clone>(
 }
 
 pub(in crate::native::runtime) struct Prepared<'a> {
+    #[cfg(feature = "vulkan")]
+    pub(in crate::native::runtime) shader_object: bool,
     pub(in crate::native::runtime) key: &'a str,
     #[cfg(feature = "vulkan")]
     pub(in crate::native::runtime) partitioned: bool,
@@ -145,6 +147,8 @@ impl ComputeBatch {
                 };
                 Ok(Prepared {
                     key: pass.key(),
+                    #[cfg(feature = "vulkan")]
+                    shader_object: pass.native_source.as_ref().is_some_and(|s| s.shader_object),
                     template,
                     code,
                     #[cfg(feature = "vulkan")]

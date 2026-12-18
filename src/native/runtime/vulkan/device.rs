@@ -24,6 +24,7 @@ fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family()
 )]
 pub(in crate::native) struct Enabled {
     pub executable_stats: bool,
+    pub shader_objects: bool,
     pub statistics: bool,
     pub ray_queries: bool,
     pub partition_limit: u32,
@@ -252,10 +253,41 @@ pub(in crate::native) unsafe fn create(
         if radiance_cache {
             table_extensions.extend(extensions.map(std::ffi::CStr::as_ptr));
         }
+        // Some Windows NVIDIA compute pipelines change register allocations
+        // mid-stream. Only opt in on owned, ray-capable devices. Imported
+        // devices must never infer enabled extensions from physical support.
+        let mut objects = vk::PhysicalDeviceShaderObjectFeaturesEXT::default();
+        let mut rendering = vk::PhysicalDeviceDynamicRenderingFeatures::default();
+        let shader_objects = cfg!(windows)
+            && ray_queries
+            && !executable_stats
+            && api >= vk::API_VERSION_1_3
+            && has(ash::ext::shader_object::NAME)
+            && {
+                let props = instance.get_physical_device_properties(physical);
+                props.vendor_id == 0x10de && props.api_version >= vk::API_VERSION_1_3
+            }
+            && {
+                let mut features = vk::PhysicalDeviceFeatures2::default()
+                    .push_next(&mut rendering)
+                    .push_next(&mut objects);
+                instance.get_physical_device_features2(physical, &mut features);
+                objects.shader_object != 0 && rendering.dynamic_rendering != 0
+            };
+        if shader_objects {
+            table_extensions.push(ash::ext::shader_object::NAME.as_ptr());
+        }
         let mut device_info = vk::DeviceCreateInfo::default()
             .enabled_features(&core)
             .queue_create_infos(&queues)
             .enabled_extension_names(&table_extensions);
+        if shader_objects {
+            objects.p_next = std::ptr::null_mut();
+            rendering.p_next = std::ptr::null_mut();
+            device_info = device_info
+                .push_next(&mut rendering)
+                .push_next(&mut objects);
+        }
         if radiance_cache {
             storage =
                 vk::PhysicalDevice16BitStorageFeatures::default().storage_buffer16_bit_access(true);
@@ -296,6 +328,7 @@ pub(in crate::native) unsafe fn create(
             texture_tables,
             Enabled {
                 executable_stats,
+                shader_objects,
                 statistics: core.pipeline_statistics_query != 0,
                 ray_queries,
                 partition_limit,

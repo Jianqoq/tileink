@@ -329,8 +329,30 @@ impl GpuReferenceTracer {
         // Both Local passes use the same scene proofs as Deferred. They
         // determine which fields can be reconstructed from the committed
         // triangle and the immutable material table at the queue boundary.
-        let specialize = deferred || local;
+        #[cfg(feature = "vulkan")]
+        let standalone = context.adapter.supports_shader_objects()
+            && options.samples == 1
+            && self.caustics == 1
+            && !spatial
+            && !self.split
+            && !wave
+            && !cache
+            && !self.guiding
+            && !photons
+            && input.bank.is_none()
+            && palette.standard
+            && layout.pages == 0;
+        #[cfg(not(feature = "vulkan"))]
+        let standalone = false;
+        let specialize = deferred || local || standalone;
         let mut features = Features {
+            standalone,
+            // Thin sheets can transmit without owning a volume. Check
+            // the entire palette, including secondary-only surfaces.
+            #[cfg(feature = "vulkan")]
+            opaque: standalone && !palette.has_transmission && !palette.has_solids,
+            #[cfg(not(feature = "vulkan"))]
+            opaque: false,
             local_rows: 0,
             local_single: local
                 && options.samples == 1

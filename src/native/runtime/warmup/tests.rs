@@ -5,8 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-fn plan() -> Result<(ComputeBatch, Manifest)> {
-    let k = ShaderKernel::new(
+fn draw_kernel() -> Result<ShaderKernel> {
+    Ok(ShaderKernel::new(
         ShaderSources {
             metal: None,
             hlsl: Some("// test".into()),
@@ -18,7 +18,11 @@ fn plan() -> Result<(ComputeBatch, Manifest)> {
             slot: 0,
             kind: Kind::ReadWriteBuffer,
         }],
-    )?;
+    )?)
+}
+
+fn plan() -> Result<(ComputeBatch, Manifest)> {
+    let k = draw_kernel()?;
     let mut batch = ComputeBatch::new();
     for _ in 0..2 {
         super::super::program_shader::pipeline::preload(&mut batch, &k, true);
@@ -46,6 +50,31 @@ fn manifest_is_deduplicated_and_rechecks_source_identity() -> Result<()> {
         .sources
         .hlsl = Some("// changed".into());
     assert!(Manifest::batch(manifest.kernels).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn shader_object_survives_manifest_round_trip() -> Result<()> {
+    use crate::shared::shader::ShaderKernelCode;
+    let mut kernel = draw_kernel()?;
+    let ShaderKernelCode::Source { shader_object, .. } = &mut kernel.code else {
+        unreachable!()
+    };
+    *shader_object = true;
+    let mut batch = ComputeBatch::new();
+    pipeline::preload(&mut batch, &kernel, false);
+    let mut capture = Capture::default();
+    capture.observe(&batch);
+    let manifest = Manifest::read(&capture.encode("Vulkan")?, "Vulkan")?;
+    let replay = Manifest::batch(manifest.kernels)?;
+    assert_eq!(batch.preloads[0].key(), replay.preloads[0].key());
+    assert!(
+        replay.preloads[0]
+            .native_source
+            .as_ref()
+            .is_some_and(|s| s.shader_object)
+    );
     Ok(())
 }
 

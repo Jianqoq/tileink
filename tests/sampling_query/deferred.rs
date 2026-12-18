@@ -783,6 +783,13 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
         },
     ];
     materials[0].color = [0.25, 0.25, 0.25, 1.];
+    // Thin transmission owns no volume. Switching it off must select
+    // the opaque one-sample programs for both the producer and the resume.
+    let mut opaque = materials.clone();
+    for material in &mut opaque {
+        material.transmission = 0.;
+        material.roughness = 0.5;
+    }
     // The third interface sees the IOR set at the second one. Reloading
     // exterior IOR or sorting the stack by material would change its result.
     let mut nested = materials.clone();
@@ -858,8 +865,11 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
             Ok(captures)
         };
         for (depth, palette, filtered) in [
+            (4, &opaque, false),
             (4, &materials, false),
             (2, &materials, false),
+            // A single solid keeps only one entry in the medium stack.
+            (1, &nested, false),
             (4, &nested, false),
             (4, &coated, false),
             (4, &materials, true),

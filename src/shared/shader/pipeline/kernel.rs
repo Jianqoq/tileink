@@ -62,6 +62,8 @@ pub struct ShaderKernel {
 pub(crate) enum ShaderKernelCode {
     Source {
         sources: Rc<ShaderSources>,
+        #[cfg(all(tileink_native_runtime, feature = "vulkan"))]
+        shader_object: bool,
         #[cfg(tileink_native_runtime)]
         native: Rc<std::cell::OnceCell<Rc<crate::native::runtime::program_shader::NativeSource>>>,
     },
@@ -126,6 +128,8 @@ impl ShaderKernel {
         Ok(Self {
             code: ShaderKernelCode::Source {
                 sources,
+                #[cfg(all(tileink_native_runtime, feature = "vulkan"))]
+                shader_object: false,
                 #[cfg(tileink_native_runtime)]
                 native: Rc::new(std::cell::OnceCell::new()),
             },
