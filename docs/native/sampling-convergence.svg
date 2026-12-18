@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 660" width="1080" height="660" role="img" aria-labelledby="title description">
+<title id="title">DX12 原生 1080p 达到 Cycles 64 SPP 误差门槛的采样数量</title>
+<desc id="description">以 RMSE 和 MAE 各自相对目标的倍数中较高者为纵坐标，数值不超过 1 时达标。采样数量按对数排列。客厅由 256 降到 80，中庭保持 64，汽车由 96 降到 80，手表由 513 降到 96。</desc>
+<rect width="1080" height="660" fill="#fff"/>
+<g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="15" fill="#253449">
+<text x="40.00" y="36.00" text-anchor="start" font-size="24" fill="#28394e" font-weight="650">达到 Cycles 64 SPP 误差门槛所需的样本</text>
+<text x="40.00" y="64.00" text-anchor="start" font-size="16" fill="#52647b" font-weight="400">DX12  ·  1920 × 1080  ·  第 1 帧</text>
+<path d="M746.00 38.00 L782.00 38.00" fill="none" stroke="#b64b12" stroke-width="3" />
+<circle cx="764" cy="38" r="4.5" fill="#b64b12"/>
+<text x="795.00" y="44.00" text-anchor="start" font-size="17" fill="#b64b12" font-weight="600">优化前</text>
+<path d="M903.00 38.00 L939.00 38.00" fill="none" stroke="#0657b7" stroke-width="3" />
+<circle cx="921" cy="38" r="4.5" fill="#0657b7"/>
+<text x="952.00" y="44.00" text-anchor="start" font-size="17" fill="#0657b7" font-weight="600">优化后</text>
+<text x="72.00" y="109.00" text-anchor="start" font-size="19" fill="#28394e" font-weight="650">客厅</text>
+<rect x="72" y="245.00" width="435" height="60" fill="#edf7f3"/>
+<path d="M72.00 305.00 L507.00 305.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="60.00" y="310.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">0×</text>
+<path d="M72.00 245.00 L507.00 245.00" fill="none" stroke="#50866e" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="60.00" y="250.00" text-anchor="end" font-size="14" fill="#396c55" font-weight="600">1×</text>
+<path d="M72.00 185.00 L507.00 185.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="60.00" y="190.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">2×</text>
+<path d="M72.00 125.00 L507.00 125.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="60.00" y="130.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">3×</text>
+<text x="72.00" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">16</text>
+<path d="M72.00 305.00 L72.00 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="153.74" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">32</text>
+<path d="M153.74 305.00 L153.74 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="235.47" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">64</text>
+<path d="M235.47 305.00 L235.47 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="317.21" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">128</text>
+<path d="M317.21 305.00 L317.21 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="398.95" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">256</text>
+<path d="M398.95 305.00 L398.95 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="480.69" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">512</text>
+<path d="M480.69 305.00 L480.69 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<polyline fill="none" stroke="#b64b12" stroke-width="2.5" stroke-linejoin="round" points="72.00,167.86 119.81,180.97 153.74,193.36 201.55,221.03 235.47,231.84 261.79,232.42 283.29,237.04 317.21,243.04 331.10,241.25 343.53,242.05 365.03,243.92 383.20,244.93 398.95,246.14"/>
+<circle cx="72.00" cy="167.86" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="119.81" cy="180.97" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="153.74" cy="193.36" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="201.55" cy="221.03" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="235.47" cy="231.84" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="261.79" cy="232.42" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="283.29" cy="237.04" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="317.21" cy="243.04" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="331.10" cy="241.25" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="343.53" cy="242.05" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="365.03" cy="243.92" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="383.20" cy="244.93" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="398.95" cy="246.14" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<polyline fill="none" stroke="#0657b7" stroke-width="2.5" stroke-linejoin="round" points="72.00,178.80 119.81,201.69 153.74,216.28 201.55,231.80 235.47,241.69 261.79,247.42 283.29,252.12 317.21,258.68 331.10,260.68"/>
+<circle cx="72.00" cy="178.80" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="119.81" cy="201.69" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="153.74" cy="216.28" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="201.55" cy="231.80" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="235.47" cy="241.69" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="261.79" cy="247.42" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="283.29" cy="252.12" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="317.21" cy="258.68" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="331.10" cy="260.68" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<text x="507.00" y="109.00" text-anchor="end" font-size="17" fill="#28394e" font-weight="600">256 → 80 SPP</text>
+<text x="599.00" y="109.00" text-anchor="start" font-size="19" fill="#28394e" font-weight="650">中庭</text>
+<rect x="599" y="245.00" width="435" height="60" fill="#edf7f3"/>
+<path d="M599.00 305.00 L1034.00 305.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="587.00" y="310.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">0×</text>
+<path d="M599.00 245.00 L1034.00 245.00" fill="none" stroke="#50866e" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="587.00" y="250.00" text-anchor="end" font-size="14" fill="#396c55" font-weight="600">1×</text>
+<path d="M599.00 185.00 L1034.00 185.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="587.00" y="190.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">2×</text>
+<path d="M599.00 125.00 L1034.00 125.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="587.00" y="130.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">3×</text>
+<text x="599.00" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">16</text>
+<path d="M599.00 305.00 L599.00 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="680.74" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">32</text>
+<path d="M680.74 305.00 L680.74 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="762.47" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">64</text>
+<path d="M762.47 305.00 L762.47 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="844.21" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">128</text>
+<path d="M844.21 305.00 L844.21 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="925.95" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">256</text>
+<path d="M925.95 305.00 L925.95 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="1007.69" y="326.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">512</text>
+<path d="M1007.69 305.00 L1007.69 309.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<polyline fill="none" stroke="#b64b12" stroke-width="2.5" stroke-linejoin="round" points="599.00,206.53 646.81,220.97 680.74,231.23 728.55,241.60 762.47,250.46 788.79,251.40 810.29,255.86 844.21,261.93 858.10,261.59"/>
+<circle cx="599.00" cy="206.53" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="646.81" cy="220.97" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="680.74" cy="231.23" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="728.55" cy="241.60" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="762.47" cy="250.46" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="788.79" cy="251.40" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="810.29" cy="255.86" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="844.21" cy="261.93" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="858.10" cy="261.59" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<polyline fill="none" stroke="#0657b7" stroke-width="2.5" stroke-linejoin="round" points="599.00,202.79 646.81,222.47 680.74,232.98 728.55,243.72 762.47,250.68 788.79,254.55 810.29,257.83 844.21,262.43 858.10,263.72"/>
+<circle cx="599.00" cy="202.79" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="646.81" cy="222.47" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="680.74" cy="232.98" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="728.55" cy="243.72" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="762.47" cy="250.68" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="788.79" cy="254.55" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="810.29" cy="257.83" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="844.21" cy="262.43" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="858.10" cy="263.72" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<text x="1034.00" y="109.00" text-anchor="end" font-size="17" fill="#28394e" font-weight="600">64 → 64 SPP</text>
+<text x="72.00" y="362.00" text-anchor="start" font-size="19" fill="#28394e" font-weight="650">汽车</text>
+<rect x="72" y="498.00" width="435" height="60" fill="#edf7f3"/>
+<path d="M72.00 558.00 L507.00 558.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="60.00" y="563.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">0×</text>
+<path d="M72.00 498.00 L507.00 498.00" fill="none" stroke="#50866e" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="60.00" y="503.00" text-anchor="end" font-size="14" fill="#396c55" font-weight="600">1×</text>
+<path d="M72.00 438.00 L507.00 438.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="60.00" y="443.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">2×</text>
+<path d="M72.00 378.00 L507.00 378.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="60.00" y="383.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">3×</text>
+<text x="72.00" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">16</text>
+<path d="M72.00 558.00 L72.00 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="153.74" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">32</text>
+<path d="M153.74 558.00 L153.74 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="235.47" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">64</text>
+<path d="M235.47 558.00 L235.47 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="317.21" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">128</text>
+<path d="M317.21 558.00 L317.21 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="398.95" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">256</text>
+<path d="M398.95 558.00 L398.95 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="480.69" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">512</text>
+<path d="M480.69 558.00 L480.69 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<polyline fill="none" stroke="#b64b12" stroke-width="2.5" stroke-linejoin="round" points="72.00,411.85 119.81,443.91 153.74,461.87 201.55,478.70 235.47,496.29 261.79,489.59 283.29,499.09 317.21,511.88 331.10,507.51"/>
+<circle cx="72.00" cy="411.85" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="119.81" cy="443.91" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="153.74" cy="461.87" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="201.55" cy="478.70" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="235.47" cy="496.29" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="261.79" cy="489.59" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="283.29" cy="499.09" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="317.21" cy="511.88" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="331.10" cy="507.51" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<polyline fill="none" stroke="#0657b7" stroke-width="2.5" stroke-linejoin="round" points="72.00,422.24 119.81,449.09 153.74,467.26 201.55,484.59 235.47,496.68 261.79,502.13 283.29,507.53 317.21,515.08 331.10,516.48"/>
+<circle cx="72.00" cy="422.24" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="119.81" cy="449.09" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="153.74" cy="467.26" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="201.55" cy="484.59" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="235.47" cy="496.68" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="261.79" cy="502.13" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="283.29" cy="507.53" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="317.21" cy="515.08" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="331.10" cy="516.48" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<text x="507.00" y="362.00" text-anchor="end" font-size="17" fill="#28394e" font-weight="600">96 → 80 SPP</text>
+<text x="599.00" y="362.00" text-anchor="start" font-size="19" fill="#28394e" font-weight="650">手表</text>
+<rect x="599" y="498.00" width="435" height="60" fill="#edf7f3"/>
+<path d="M599.00 558.00 L1034.00 558.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="587.00" y="563.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">0×</text>
+<path d="M599.00 498.00 L1034.00 498.00" fill="none" stroke="#50866e" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="587.00" y="503.00" text-anchor="end" font-size="14" fill="#396c55" font-weight="600">1×</text>
+<path d="M599.00 438.00 L1034.00 438.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="587.00" y="443.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">2×</text>
+<path d="M599.00 378.00 L1034.00 378.00" fill="none" stroke="#dce3eb" stroke-width="1" />
+<text x="587.00" y="383.00" text-anchor="end" font-size="14" fill="#56647a" font-weight="400">3×</text>
+<text x="599.00" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">16</text>
+<path d="M599.00 558.00 L599.00 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="680.74" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">32</text>
+<path d="M680.74 558.00 L680.74 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="762.47" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">64</text>
+<path d="M762.47 558.00 L762.47 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="844.21" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">128</text>
+<path d="M844.21 558.00 L844.21 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="925.95" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">256</text>
+<path d="M925.95 558.00 L925.95 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<text x="1007.69" y="579.00" text-anchor="middle" font-size="14" fill="#56647a" font-weight="400">512</text>
+<path d="M1007.69 558.00 L1007.69 562.00" fill="none" stroke="#9eacb7" stroke-width="1" />
+<polyline fill="none" stroke="#b64b12" stroke-width="2.5" stroke-linejoin="round" points="599.00,403.62 646.81,414.22 680.74,423.95 728.55,456.32 762.47,464.20 788.79,464.83 810.29,468.41 844.21,473.35 858.10,480.83 870.53,481.67 892.03,483.01 910.20,483.79 925.95,484.65 952.26,484.70 973.76,485.37 1007.69,486.16 1007.92,509.20 1034.00,510.63"/>
+<circle cx="599.00" cy="403.62" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="646.81" cy="414.22" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="680.74" cy="423.95" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="728.55" cy="456.32" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="762.47" cy="464.20" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="788.79" cy="464.83" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="810.29" cy="468.41" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="844.21" cy="473.35" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="858.10" cy="480.83" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="870.53" cy="481.67" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="892.03" cy="483.01" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="910.20" cy="483.79" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="925.95" cy="484.65" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="952.26" cy="484.70" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="973.76" cy="485.37" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="1007.69" cy="486.16" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="1007.92" cy="509.20" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<circle cx="1034.00" cy="510.63" r="3.1" stroke="#fff" stroke-width=".7" fill="#b64b12"/>
+<polyline fill="none" stroke="#0657b7" stroke-width="2.5" stroke-linejoin="round" points="599.00,429.37 646.81,451.08 680.74,465.15 728.55,480.28 762.47,490.00 788.79,495.75 810.29,500.44 844.21,506.93 858.10,508.96 870.53,510.82 892.03,513.97"/>
+<circle cx="599.00" cy="429.37" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="646.81" cy="451.08" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="680.74" cy="465.15" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="728.55" cy="480.28" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="762.47" cy="490.00" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="788.79" cy="495.75" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="810.29" cy="500.44" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="844.21" cy="506.93" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="858.10" cy="508.96" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="870.53" cy="510.82" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<circle cx="892.03" cy="513.97" r="3.1" stroke="#fff" stroke-width=".7" fill="#0657b7"/>
+<text x="1034.00" y="362.00" text-anchor="end" font-size="17" fill="#28394e" font-weight="600">513 → 96 SPP</text>
+<text x="540.00" y="633.00" text-anchor="middle" font-size="16" fill="#3b4e64" font-weight="400">横轴为每像素样本数（对数刻度）。纵轴为 RMSE 和 MAE 相对目标的较大比值，绿色区域表示两项均达标。</text>
+</g>
+</svg>

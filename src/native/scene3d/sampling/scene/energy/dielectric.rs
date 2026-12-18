@@ -46,9 +46,16 @@ pub(in crate::native::scene3d::sampling::scene) fn glass() -> &'static [[u32; 4]
                 for (i, p) in row.iter_mut().enumerate() {
                     let mu = (step * i as f64).max(1e-6);
                     *p = [eta.recip(), eta].map(|r| loss(mu, alpha, r));
-                    for c in 0..2 {
-                        mean[c] +=
-                            p[c] * (i as f64 * step * step) * if i + 1 == SIDE { 1. } else { 2. };
+                }
+                // The shader interpolates directional loss before multiplying
+                // by cosine. Integrate 2 * mu * lerp(Li, Li+1, t) on each
+                // interval exactly. Sampling only at the knots would give
+                // the grazing knot zero weight, even for a sharp glass lobe.
+                for (i, pair) in row.windows(2).enumerate() {
+                    let k = 3. * i as f64;
+                    for (c, total) in mean.iter_mut().enumerate() {
+                        *total +=
+                            ((k + 1.) * pair[0][c] + (k + 2.) * pair[1][c]) * step * step / 3.;
                     }
                 }
                 result.extend(
@@ -75,14 +82,25 @@ fn dielectric_furnace() {
                     assert_eq!(v[c], 0.);
                     continue;
                 }
+                // Integrate the interpolated shader response independently.
+                // Two Gauss points are exact for cosine times a linear segment.
                 let mut recovered = 0.;
-                for (i, d) in row.iter().enumerate() {
-                    let p = d.map(|x| f64::from(f32::from_bits(x)));
-                    recovered += v[c] * (p[c] + p[1 - c] / eta.powi(2)) / norm
-                        * (i as f64 / 144.)
-                        * if i == 12 { 1. } else { 2. };
+                let step = 1. / (SIDE - 1) as f64;
+                for (i, pair) in row.windows(2).enumerate() {
+                    let [a, b] =
+                        [pair[0], pair[1]].map(|x| x.map(|y| f64::from(f32::from_bits(y))));
+                    for t in [0.5 - 0.5 / 3f64.sqrt(), 0.5 + 0.5 / 3f64.sqrt()] {
+                        let mu = (i as f64 + t) * step;
+                        let lerp = |j: usize| a[j] + t * (b[j] - a[j]);
+                        let weight = lerp(c) + lerp(1 - c) / eta.powi(2);
+                        recovered += v[c] * weight * mu * step / norm;
+                    }
                 }
-                assert!((recovered - v[c]).abs() < 1e-6);
+                assert!(
+                    (recovered - v[c]).abs() < 1e-6,
+                    "expected {}, integrated {recovered} at eta {eta}",
+                    v[c]
+                );
             }
         }
     }

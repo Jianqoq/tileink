@@ -131,6 +131,8 @@ pub struct TransportSignals<'a> {
 pub enum PathSampling {
     #[default]
     Independent,
+    /// Independently scrambled 2D Sobol nets. Increasing the fixed sample
+    /// count preserves earlier draws for the same pixel, frame and domain.
     Stratified,
     /// At 3+ SPP, reduce budgets under a predicted error target and
     /// redistribute spare samples by material risk and segment count.

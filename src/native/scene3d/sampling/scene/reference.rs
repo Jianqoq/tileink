@@ -365,6 +365,13 @@ impl GpuReferenceTracer {
         let mut features = Features {
             standalone,
             dense_local,
+            // Keep the one-path kernel and blue-noise sequence intact.
+            // Producer, resume and replay must agree on the permutation.
+            progressive: options.samples > 1
+                && matches!(
+                    sampling,
+                    super::PathSampling::Stratified | super::PathSampling::Adaptive
+                ),
             // Thin sheets can transmit without owning a volume. Check
             // the entire palette, including secondary-only surfaces.
             opaque: (standalone || dense_local) && !palette.has_transmission && !palette.has_solids,

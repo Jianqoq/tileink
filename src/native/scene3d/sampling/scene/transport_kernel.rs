@@ -28,6 +28,7 @@ pub(super) enum LightSelection {
 pub(super) struct Features {
     pub standalone: bool,
     pub dense_local: bool,
+    pub progressive: bool,
     pub opaque: bool,
     pub adaptive: bool,
     pub compact: bool,
@@ -160,6 +161,7 @@ pub(super) fn kernel(
     let Features {
         standalone,
         dense_local,
+        progressive,
         opaque,
         adaptive,
         compact,
@@ -257,6 +259,9 @@ pub(super) fn kernel(
     }
     if dense_local {
         specialization.push_str("#define TI_DENSE_LOCAL 1\n");
+    }
+    if progressive {
+        specialization.push_str("#define TI_PROGRESSIVE 1\n");
     }
     if opaque {
         specialization.push_str("#define TI_NO_TRANSMISSION 1\n");
@@ -397,6 +402,7 @@ mod tests {
             single_solid: false,
             standalone: false,
             dense_local: false,
+            progressive: true,
             opaque: false,
             standard: false,
             area_only: false,
@@ -706,6 +712,104 @@ mod tests {
         assert!((rows[2][1] - rows[2][2]).abs() < 1e-5);
     }
 
+    // Use the actual integration sampler. Each row is one pixel and each
+    // column is one path. Uniform 1D histograms alone missed the coupling.
+    #[test]
+    fn stratified_domains_are_progressive_and_do_not_lock_hemispheres() {
+        use super::super::super::{Domain, SamplingDevice, restir::program};
+        let Some(ctx) = context() else { return };
+        let d = SamplingDevice::new(&ctx);
+        let extent = [256, 512];
+        let header = resident::routed_prelude(
+            ROUTES,
+            concat!(
+                "\n#define TI_INTEGRATE 1\n#define TI_PROGRESSIVE 1\n",
+                "// TI_SCENE_FUNCTIONS\n",
+                include_str!("../../../../shaders/sampling/scene/path_sample.hlsli")
+            ),
+        );
+        let kernel = program::kernel(
+            extent,
+            &[],
+            &header,
+            "",
+            "if(all(p<settings.region.xy)){
+                uint2 pixel=uint2(p.y,0);
+                float2 choice=ti_path_sample(pixel,settings.layout_info.x,0u,p.x);
+                float2 direction=ti_path_sample(pixel,settings.layout_info.y,0u,p.x);
+                TI_STORE(p,float4(choice,direction));
+            } }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, extent).unwrap();
+        let draw = |count: u32, frame: u32| {
+            let mut cfg = resident::params(extent);
+            cfg[0][3] = frame;
+            cfg[1] = [42, count.next_power_of_two().ilog2(), ROUTES.packed(), 0];
+            cfg[4] = [
+                Domain::ScatterChoice as u32,
+                Domain::ScatterDirection as u32,
+                0,
+                0,
+            ];
+            cfg[5] = [0, 6, count, 1];
+            resident::step(&d, &kernel, &cfg, &[], &image)
+                .unwrap()
+                .wait()
+                .unwrap();
+            d.read_f32(&image).unwrap()
+        };
+        let full = draw(256, 1);
+        for n in [16, 64, 128, 256] {
+            let mut variance = 0.;
+            for row in full.as_chunks::<256>().0 {
+                let mut cells = [[false; 256]; 2];
+                let mut same = 0;
+                for p in &row[..n] {
+                    assert!(p.iter().all(|&x| (0.0..1.0).contains(&x)));
+                    same += usize::from((p[0] < 0.5) == (p[2] < 0.5));
+                    for (seen, pair) in cells.iter_mut().zip(p.chunks_exact(2)) {
+                        let cols = 1 << (n.ilog2() / 2);
+                        let rows = n / cols;
+                        let cell = (pair[0] * cols as f32) as usize
+                            + cols * (pair[1] * rows as f32) as usize;
+                        assert!(!seen[cell], "duplicate dyadic cell at {n} SPP");
+                        seen[cell] = true;
+                    }
+                }
+                variance += (same as f64 / n as f64 - 0.5).powi(2);
+            }
+            // Allow twice the variance of independently permuted pairs.
+            let scaled = variance * n as f64 / f64::from(extent[1]);
+            assert!(
+                scaled < 1.,
+                "joint half-plane variance at {n} SPP: {scaled}"
+            );
+        }
+        for n in [16, 64, 128, 144] {
+            let shorter = draw(n, 1);
+            for (a, b) in shorter
+                .as_chunks::<256>()
+                .0
+                .iter()
+                .zip(full.as_chunks::<256>().0)
+            {
+                assert!(
+                    a[..n as usize] == b[..n as usize],
+                    "changed prefix at {n} SPP"
+                );
+            }
+        }
+        let next = draw(256, 2);
+        assert_ne!(next[0], full[0]);
+        assert_ne!(next[1], full[1]);
+        // Crossing a frame epoch for the largest budget must not disturb
+        // the common prefix or make every frame visit the same point set.
+        let high = draw(65536, 65537);
+        let short = draw(128, 65537);
+        assert!(high[..128] == short[..128]);
+        assert!(!next[..256].contains(&full[0]));
+    }
     #[test]
     fn independent_domain_permutations_cover_joint_quadrants() {
         let Some(ctx) = context() else { return };

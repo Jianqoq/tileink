@@ -54,9 +54,44 @@ pub(super) fn run(
     initial: Option<u64>,
     root: &Path,
 ) -> Result<()> {
-    let samples = env::var("TRACE_SPP")
-        .unwrap_or_else(|_| "1".into())
-        .parse()?;
+    if let Ok(list) = env::var("TRACE_SWEEP") {
+        // An independent viewport per budget keeps the frame address and
+        // residency comparable. Reuse only the immutable asset uploads.
+        let budgets: Vec<u32> = list
+            .split(',')
+            .map(str::parse)
+            .collect::<std::result::Result<_, _>>()?;
+        for samples in budgets {
+            run_budget(
+                ctx,
+                scene,
+                export,
+                world,
+                initial,
+                &root.join(samples.to_string()),
+                Some(samples),
+            )?;
+        }
+        return Ok(());
+    }
+    run_budget(ctx, scene, export, world, initial, root, None)
+}
+
+fn run_budget(
+    ctx: &tileink::NativeContext,
+    scene: &pbr::Scene<'_>,
+    export: &Export,
+    world: Option<&GpuEnvironment>,
+    initial: Option<u64>,
+    root: &Path,
+    budget: Option<u32>,
+) -> Result<()> {
+    let samples = match budget {
+        Some(value) => value,
+        None => env::var("TRACE_SPP")
+            .unwrap_or_else(|_| "1".into())
+            .parse()?,
+    };
     let frames: usize = env::var("TRACE_FRAMES")
         .unwrap_or_else(|_| "120".into())
         .parse()?;
@@ -75,6 +110,11 @@ pub(super) fn run(
     if motion != Motion::Fixed && n != 1 {
         return Err("procedural motion requires one exported camera".into());
     }
+    let sweep = budget.is_some();
+    if sweep && (motion != Motion::Fixed || n != 1) {
+        return Err("TRACE_SWEEP requires one static camera".into());
+    }
+    let warmup = if sweep { 1 } else { PREFIX };
     let group = env::var("TRACE_MOVE_PREFIX").unwrap_or_default();
     let moving: Vec<_> = export
         .meshes
@@ -174,7 +214,7 @@ pub(super) fn run(
     let vertical_fov = 2. * (export.sensor / (2. * export.lens * aspect)).atan();
     let mut times = Vec::new();
     let mut wall = 0.;
-    let capture = env::var_os("TRACE_LINEAR").is_some();
+    let capture = sweep || env::var_os("TRACE_LINEAR").is_some();
     // Validate a full motion cycle without retaining 120 full-size RGB dumps.
     let check_cycle =
         capture && motion != Motion::Fixed && env::var_os("TRACE_CHECK_CYCLE").is_some();
@@ -278,8 +318,11 @@ pub(super) fn run(
                     .ok_or("missing memory telemetry")?
                     .used_bytes,
             );
-        } else if phase == "capture" && j >= PREFIX {
-            let keep = motion == Motion::Fixed || (j - PREFIX).is_multiple_of(PERIOD / 4);
+        }
+        // Static convergence runs read only the last completed frame,
+        // after all timed work. Motion capture uses the separate replay.
+        if (phase == "capture" && j >= warmup) || (sweep && measured && j == warmup + frames - 1) {
+            let keep = motion == Motion::Fixed || (j - warmup).is_multiple_of(PERIOD / 4);
             if !keep && !check_cycle {
                 return Ok(());
             }
@@ -292,7 +335,7 @@ pub(super) fn run(
                             let width = size[0] as usize;
                             eprintln!(
                                 "invalid radiance on replay frame {} at ({}, {}): {pixel:?}",
-                                j - PREFIX,
+                                j - warmup,
                                 index % width,
                                 index / width
                             );
@@ -308,14 +351,14 @@ pub(super) fn run(
                     .flat_map(|p| p[..3].iter().flat_map(|x| x.to_le_bytes()))
                     .collect();
                 fs::write(
-                    root.join(format!("{backend}-{samples}-{}.rgb", j - PREFIX)),
+                    root.join(format!("{backend}-{samples}-{}.rgb", j - warmup)),
                     rgb,
                 )?;
             } else if png {
                 target
                     .readback()?
                     .readback()?
-                    .save(root.join(format!("{backend}-{}.png", j - PREFIX)))?;
+                    .save(root.join(format!("{backend}-{}.png", j - warmup)))?;
             }
         }
         Ok(())
@@ -323,10 +366,10 @@ pub(super) fn run(
 
     {
         let mut renderer = Renderer3D::new(ctx);
-        for j in 0..PREFIX {
+        for j in 0..warmup {
             draw(&mut renderer, j, "prefix")?;
         }
-        for j in PREFIX..PREFIX + frames {
+        for j in warmup..warmup + frames {
             draw(&mut renderer, j, "measure")?;
         }
     }
@@ -338,7 +381,7 @@ pub(super) fn run(
             .readback()?
             .save(root.join(format!("{backend}.png")))?;
     }
-    if capture || png {
+    if !sweep && (capture || png) {
         let mut replay = Renderer3D::new(ctx);
         let replay_frames = if motion == Motion::Fixed {
             n
@@ -347,7 +390,7 @@ pub(super) fn run(
         } else {
             PERIOD * 3 / 4 + 1
         };
-        for j in 0..PREFIX + frames.min(replay_frames) {
+        for j in 0..warmup + frames.min(replay_frames) {
             draw(&mut replay, j, "capture")?;
         }
     }

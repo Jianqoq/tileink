@@ -65,62 +65,6 @@ float ti_emitter_pdf(uint key,uint kind,float3 pos,float3 d,out float distance,o
 struct TiPair {
     float4 light_ray,light_pdf,scatter_pdf,visibility;
 };
-float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
-    uint4 opt=settings.options;
-#if (TI_STANDALONE && !TI_LOCAL && (!TI_DEFERRED || TI_SINGLE_SOLID)) || (TI_DENSE_LOCAL && (TI_SURFACE_ONLY || TI_SINGLE_SOLID))
-    // The single-sample net has log2(1) index bits.
-    opt.y=0u;
-#endif
-    TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
-#if TI_INTEGRATE
-#if TI_DEFERRED
-    // Dense, single-branch dispatch. All indices are in the base net.
-    const uint branch=0u;
-#else
-    // A secondary branch shares the exact primary address. Subsequent
-    // dimensions are scrambled independently, including BSDF selection.
-    uint branch=index>>30u;
-    if(branch!=0u){
-        index&=0x3fffffffu;
-        if(bounce>0u)address.point_key=ti_pcg(address.point_key^(0xd932dc6bu*branch));
-    }
-    if(index>=settings.features.z){
-        address.point_key=ti_pcg(address.point_key^0x1e1b357du);
-        index-=settings.features.z;
-    }
-#endif
-#if TI_BLUE_PATH
-    // Shift every point of a dyadic net by the same word. Leading bits
-    // come from the STBN volume, lower bits retain per-pixel randomness.
-    // Keep a separate toroidal translation per domain and per suffix.
-    if(bounce<2u){
-        uint2 tile=p>>5u;
-        uint key=ti_pcg(address.key^(address.time_index>>5u)^(bounce>0u?branch:0u)*0x19a4c117u);
-        uint shift=ti_pcg(ti_pcg(key^tile.x)^tile.y);
-        uint3 pos=(uint3(p,address.time_index)+uint3(shift,shift>>5u,shift>>10u))&31u;
-        uint2 rank=uint2(TI_LOAD(ti_mask,uint2(pos.x,pos.y+32u*pos.z)).xy*255.0f+0.5f);
-        uint k=ti_pcg(address.point_key^address.time_index);
-        uint n=ti_domain_index(index,k,opt.y);
-        uint b=reversebits(n);
-        // Anchor the scrambled zero to the blue-noise shift.
-        uint2 net=ti_owen(uint3(b,ti_pascal(b),0),k).xy^ti_owen(uint3(0,0,0),k).xy;
-        uint2 delta=net^((rank<<24u)|(ti_scrambles(k).xy>>8u));
-        return float2(delta>>8u)*(1.0f/16777216.0f);
-    }
-#endif
-    // Independently permute each 2D Sobol net. A common index (even with
-    // per-dimension digital shifts) couples emitter choice to BSDF lobes.
-    if(settings.features.w!=0u && domain!=TI_RAW(0).w){
-        uint k=ti_pcg(address.point_key^settings.region.w);
-        uint mask=(1u<<opt.y)-1u;
-        uint n=(index*(k|1u)+ti_pcg(k))&mask;
-        n^=n>>max(1u,opt.y/2u);
-        address.sequence_id=1u;
-        return ti_draw(address,n,false TI_STBN_USE).xy;
-    }
-#endif
-    return ti_draw(address,index,false TI_STBN_USE).xy;
-}
 float2 ti_path_random(uint2 p,uint domain){
     return ti_path_sample(p,domain,settings.features.x,settings.options.w);
 }

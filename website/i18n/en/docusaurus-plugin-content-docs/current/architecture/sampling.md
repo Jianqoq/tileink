@@ -42,6 +42,8 @@ Keep the instance between frames and advance both visibility and `settings.frame
 
 Use `Light::lumens` for point, spot and rectangular lights, or `Light::lux` for directional emitters. Point sources accept Type C IES profiles with TILT=NONE. Decode Radiance RGBE panoramas with `GpuEnvironment::from_hdr`.
 
+`PathSampling::Stratified` scrambles a separate 2D Sobol sequence for each use, including camera jitter, light selection, lobe selection and scattering direction. With the same seed, pixel, frame and path settings, raising the budget from 128 to 144 SPP preserves the first 128 draws. Each render still computes the full budget. A few bright paths can increase the error in an individual image.
+
 With `PathSampling::Adaptive`, set `adaptive_target_error` on `GpuTransport` or `pbr::RaySettings`. The default of 0.01 targets the predicted standard error of `log2(1 + Y)` after reducing samples, where Y is linear luminance. Zero disables early stopping. Budgets of 1 or 2 SPP use all stratified samples. Larger budgets require reliable history to drop paths. The fourth component of `allocation_history()` records the actual count. The method returns `None` when allocation is inactive. Short histories can miss rare highlights.
 
 On DX12 or Vulkan, submit visibility, materials and lights, then call `GpuReferenceTracer::new(&primary)` and `render(scene, &primary, &lights, settings)`. Wait for the last submission before reading scene-linear RGB from `output()`. Alpha reports the valid sample fraction. Reject reference frames below one. Each call starts fresh and allows up to 32 secondary hits.

@@ -1,0 +1,3 @@
+scene,height,api,build,spp,frame,x,y,alpha,valid_samples
+car,1440,dx12,before,144,1,1148,742,0.9930556,143
+car,1440,vulkan,before,144,1,1148,742,0.9930556,143

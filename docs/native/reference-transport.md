@@ -10,7 +10,7 @@
 | Path | 积分器查询相机射线 | GPU 射线查询 | 可选复用，开启后相机样本与储备池对齐 |
 | Reference | 独立抖动，每次从帧 0 开始 | GPU 射线查询 | 禁用 |
 
-先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层和自适应模式按维度独立置换 Sobol 样本。默认 Megakernel 每批至多 16 次积分调度，每次至多 4 个样本，单批可直接写一张 RGBA32F 图，需要跨调度累积时再分配第二张图交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
+先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层模式为每个像素、帧、反弹和采样用途独立扰动二维 Sobol 序列。保持其余参数不变时，增加固定样本数会保留先前的取样。自适应模式共用这套生成器，实际配额和额外分支仍由分配器决定。见[收敛验证](sampling-convergence.md)。默认 Megakernel 每批至多 16 次积分调度，每次至多 4 个样本，单批可直接写一张 RGBA32F 图，需要跨调度累积时再分配第二张图交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
 
 三个模式均可选 [Local 调度](local-coverage.md)。在 `GpuTransport` 或 `GpuReferenceTracer` 设置 `schedule = PathSchedule::Local`，通过 `active_schedule()` 检查输出。反弹上限低于 2 时使用 Megakernel。Local 在每个条带上依次发射首段和后续路径，每次处理一个样本。一般每次提交至多 16 个样本。使用稀疏追加队列的自适应分配会把分配和追加留在同一提交内，最多 32 个名义样本。焦散分支不重复入队，顶点合并保留原先每四个样本一组的光子图种子。
 
@@ -30,7 +30,7 @@
 
 ## 材质与介质
 
-[着色响应](../../src/shaders/sampling/scene/response.hlsli) 对介电反射使用视线与微表面半向量的夹角。用于提案的最小选择概率不参与能量分配。[GGX 表](../../src/native/scene3d/sampling/scene/energy.rs) 在进程内预计算一次，按 33 × 33 个视角和粗糙度节点，每格积分 4096 个可见法线。GPU 双线性查表，以方向缺失能量和余弦平均值形成 Kulla–Conty 型多散射项。金属按颜色补偿，介电层按剩余能量分配漫反射，清漆与绒面保留分层预算。各向异性补偿采用等效粗糙度，非 1.5 折射率使用近似调整。薄膜、绒面和粗糙玻璃与 Cycles 的处理仍有差异。
+[着色响应](../../src/shaders/sampling/scene/response.hlsli) 对介电反射使用视线与微表面半向量的夹角。用于提案的最小选择概率不参与能量分配。[GGX 表](../../src/native/scene3d/sampling/scene/energy.rs) 在进程内预计算一次，按 33 × 33 个视角和粗糙度节点，每格积分 4096 个可见法线。GPU 双线性查表，以方向缺失能量和余弦平均值形成 Kulla–Conty 型多散射项。金属按颜色补偿，介电层按剩余能量分配漫反射，清漆与绒面保留分层预算。各向异性补偿采用等效粗糙度，非 1.5 折射率使用近似调整。[实体玻璃补偿表](../../src/native/scene3d/sampling/scene/energy/dielectric.rs) 对方向损失的分段线性插值乘以余弦后精确积分，使掠射角附近的能量也计入双向归一化。薄膜、绒面和粗糙玻璃与 Cycles 的处理仍有差异。
 
 [介质栈](../../src/shaders/sampling/scene/media.hlsli) 支持八层闭合实体，以实例区分共享材质。最后进入者生效，离开埋藏的实体时只更新成员关系。相机反向检查最多 128 次交点。每个体应独立实例化，绕序一致。玻璃和液体分别设置折射率、厚度标记、衰减颜色和参考距离。根据实际世界距离执行 [Beer–Lambert 吸收](../../src/shaders/sampling/scene/medium_transport.hlsli)，体散射采用均匀介质、指数自由程与各向同性相函数。散射色为碰撞后的存活权重，散射距离为平均自由程。无穷距离关闭对应效果。当前不支持空间变化密度、各向异性相函数或光谱色散。
 
