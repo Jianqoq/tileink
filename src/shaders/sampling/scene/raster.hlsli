@@ -9,7 +9,13 @@ bool ti_raster_hit(uint2 p,float3 eye,float3 dir,float far_t,out TiHit hit){
     if(key==0u)return false;
     // Raster depth resolved the front face. A volume needs the same
     // numerical boundary convention as the following hardware crossings.
-    if(key==~0u)return ti_closest(eye,dir,0,far_t,255u,hit);
+    if(key==~0u){
+        if(!ti_trace_from(eye,dir,0,far_t,255u,uint2(~0u,~0u),~0u,hit))return false;
+        // Match the surface anchor of secondary crossings. At a glass rim
+        // the rounded camera segment can already be outside the side wall.
+        ti_resolve_geometry(hit,dir,true);
+        return true;
+    }
     uint bits=settings.region.z;
     uint obj=(key>>bits)-1u;
     uint prim=key&((1u<<bits)-1u);

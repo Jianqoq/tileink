@@ -1,5 +1,7 @@
 # 原生分辨率光追视口
 
+参见[四个 Blender 场景的动态光照、玻璃接触和 Cycles 对照](dynamic-lighting.md)，其中包含原生 1080p、1440p 和 4K 的逐帧数据。
+
 ## 接入
 
 在支持硬件射线查询的 DX12 或 Vulkan 设备上，把场景、同设备的 RGBA8 输出、视口尺寸、相机、`pbr::RaySettings` 和解析光源传给 `pbr::Scene::render_rays`。每个视口持有一个 `Renderer3D`。返回的 `SceneFrame` 记录 GPU 提交。提交完成后，可以通过 `Renderer3D::ray_output()` 读取显示映射之前的线性 HDR。零尺寸、失败和切换渲染路径会使旧输出失效。

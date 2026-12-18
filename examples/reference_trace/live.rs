@@ -5,6 +5,46 @@ use std::{fmt::Write as _, path::Path, time::Instant};
 use tileink::scene3d::{Renderer3D, View};
 
 const PREFIX: usize = 12;
+const PERIOD: usize = 120;
+
+// One full cycle returns to the exported Blender pose. Use the same frame
+// index for the timed run and replay, independent of host speed.
+#[derive(Clone, Copy, PartialEq)]
+enum Motion {
+    Fixed,
+    Camera,
+    Light,
+    Objects,
+    Full,
+}
+
+impl Motion {
+    fn pose(self, key: &Camera, frame: usize) -> (Camera, Mat4) {
+        let tick = (frame % PERIOD + PERIOD - PREFIX) % PERIOD;
+        let mut pose = Camera { ..*key };
+        let mut transform = Mat4::IDENTITY;
+        if self == Self::Fixed || tick == 0 {
+            return (pose, transform);
+        }
+        let (s, c) = (std::f32::consts::TAU * tick as f32 / PERIOD as f32).sin_cos();
+        let center = Vec3::from(key.target);
+        if matches!(self, Self::Camera | Self::Full) {
+            let offset = Vec3::from(key.eye) - center;
+            let orbit = glam::Quat::from_rotation_z(0.09 * s);
+            pose.eye = (center + orbit * offset * (1. - 0.025 * (1. - c))).into();
+        }
+        if matches!(self, Self::Light | Self::Full) {
+            pose.environment_yaw += 0.35 * s;
+            pose.key_light = Some(key.key_light.unwrap_or(1.) * (1. + 0.25 * s));
+        }
+        if matches!(self, Self::Objects | Self::Full) {
+            transform = Mat4::from_translation(center)
+                * Mat4::from_rotation_z(-0.12 * s)
+                * Mat4::from_translation(-center);
+        }
+        (pose, transform)
+    }
+}
 
 pub(super) fn run(
     ctx: &tileink::NativeContext,
@@ -24,6 +64,32 @@ pub(super) fn run(
     if frames == 0 || n == 0 {
         return Err("missing frames or cameras".into());
     }
+    let motion = match env::var("TRACE_MOTION").as_deref() {
+        Err(_) | Ok("fixed") => Motion::Fixed,
+        Ok("camera") => Motion::Camera,
+        Ok("light") => Motion::Light,
+        Ok("objects") => Motion::Objects,
+        Ok("full") => Motion::Full,
+        _ => return Err("invalid TRACE_MOTION".into()),
+    };
+    if motion != Motion::Fixed && n != 1 {
+        return Err("procedural motion requires one exported camera".into());
+    }
+    let group = env::var("TRACE_MOVE_PREFIX").unwrap_or_default();
+    let moving: Vec<_> = export
+        .meshes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m.name.starts_with(&group) && m.emission == [0.; 3]).then_some(i))
+        .collect();
+    if matches!(motion, Motion::Full | Motion::Objects) && moving.is_empty() {
+        return Err("no movable instances match TRACE_MOVE_PREFIX".into());
+    }
+    let mut instances: Vec<_> = scene
+        .instances
+        .iter()
+        .map(|i| pbr::Instance { ..*i })
+        .collect();
 
     let settings = pbr::RaySettings {
         samples,
@@ -109,6 +175,12 @@ pub(super) fn run(
     let mut times = Vec::new();
     let mut wall = 0.;
     let capture = env::var_os("TRACE_LINEAR").is_some();
+    // Validate a full motion cycle without retaining 120 full-size RGB dumps.
+    let check_cycle =
+        capture && motion != Motion::Fixed && env::var_os("TRACE_CHECK_CYCLE").is_some();
+    if check_cycle && frames < PERIOD {
+        return Err("TRACE_CHECK_CYCLE requires at least 120 measured frames".into());
+    }
     let mut passes = std::collections::BTreeMap::new();
     let mut initial_passes = Vec::new();
     let mut peak = 0;
@@ -124,12 +196,19 @@ pub(super) fn run(
     }
     let png = !capture && env::var_os("TRACE_TIMINGS_ONLY").is_none();
     let mut timeline = Vec::new();
+    let mut invalid_pixels = 0;
     let start = Instant::now();
     let mut draw = |renderer: &mut Renderer3D, j: usize, phase: &'static str| -> Result<()> {
         let measured = phase == "measure";
         let k = j % (2 * n);
         let key = &export.cameras[k.min(2 * n - 1 - k)];
         let now = Instant::now();
+        let (key, model) = motion.pose(key, j);
+        if matches!(motion, Motion::Full | Motion::Objects) {
+            for &i in &moving {
+                instances[i].model = model * scene.instances[i].model;
+            }
+        }
         if let Some(env) = world {
             renderer.set_ray_environment(Some(key.world(env)?))?;
         }
@@ -154,6 +233,7 @@ pub(super) fn run(
         };
         let current = pbr::Scene {
             materials: &materials,
+            instances: &instances,
             ..*scene
         };
         let mut ms = 0.;
@@ -199,14 +279,29 @@ pub(super) fn run(
                     .used_bytes,
             );
         } else if phase == "capture" && j >= PREFIX {
+            let keep = motion == Motion::Fixed || (j - PREFIX).is_multiple_of(PERIOD / 4);
+            if !keep && !check_cycle {
+                return Ok(());
+            }
             if capture {
                 let source = renderer.ray_output().ok_or("missing linear output")?;
                 let pixels = SamplingDevice::new(ctx).read_f32(source)?;
-                if pixels
-                    .iter()
-                    .any(|p| p[3] != 1. || !p.iter().all(|v| v.is_finite()))
-                {
-                    return Err("invalid viewport radiance".into());
+                for (index, pixel) in pixels.iter().enumerate() {
+                    if pixel[3] != 1. || !pixel.iter().all(|v| v.is_finite()) {
+                        if invalid_pixels < 8 {
+                            let width = size[0] as usize;
+                            eprintln!(
+                                "invalid radiance on replay frame {} at ({}, {}): {pixel:?}",
+                                j - PREFIX,
+                                index % width,
+                                index / width
+                            );
+                        }
+                        invalid_pixels += 1;
+                    }
+                }
+                if !keep {
+                    return Ok(());
                 }
                 let rgb: Vec<_> = pixels
                     .iter()
@@ -245,7 +340,14 @@ pub(super) fn run(
     }
     if capture || png {
         let mut replay = Renderer3D::new(ctx);
-        for j in 0..PREFIX + frames.min(n) {
+        let replay_frames = if motion == Motion::Fixed {
+            n
+        } else if check_cycle {
+            PERIOD
+        } else {
+            PERIOD * 3 / 4 + 1
+        };
+        for j in 0..PREFIX + frames.min(replay_frames) {
             draw(&mut replay, j, "capture")?;
         }
     }
@@ -283,5 +385,67 @@ pub(super) fn run(
         }
         fs::write(root.join(format!("{backend}-{samples}-passes.csv")), report)?;
     }
+    if invalid_pixels != 0 {
+        return Err(format!("invalid viewport radiance in {invalid_pixels} samples").into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motion_replays_the_export_and_isolates_each_change() {
+        let key = Camera {
+            eye: [3., -4., 1.],
+            target: [1., 2., 0.25],
+            environment_yaw: 0.25,
+            key_light: Some(2.),
+        };
+        for frame in [PREFIX, PREFIX + PERIOD, PREFIX + 2 * PERIOD] {
+            let (pose, model) = Motion::Full.pose(&key, frame);
+            assert_eq!(pose.eye, key.eye);
+            assert_eq!(pose.target, key.target);
+            assert_eq!(pose.environment_yaw, key.environment_yaw);
+            assert_eq!(pose.key_light, key.key_light);
+            assert_eq!(model, Mat4::IDENTITY);
+        }
+        for tick in [0, PREFIX + PERIOD / 4, PREFIX + PERIOD * 3 / 4] {
+            let (full, model) = Motion::Full.pose(&key, tick);
+            assert_ne!(full.eye, key.eye);
+            assert_ne!(full.key_light, key.key_light);
+            assert_ne!(full.environment_yaw, key.environment_yaw);
+            assert_ne!(model, Mat4::IDENTITY);
+            let pivot = Vec3::from(key.target);
+            assert!((model.transform_point3(pivot) - pivot).length() < 1e-6);
+            for mode in [
+                Motion::Camera,
+                Motion::Objects,
+                Motion::Light,
+                Motion::Fixed,
+            ] {
+                let (camera, transform) = mode.pose(&key, tick);
+                assert_eq!(
+                    camera.eye,
+                    if mode == Motion::Camera {
+                        full.eye
+                    } else {
+                        key.eye
+                    }
+                );
+                let light = if mode == Motion::Light { &full } else { &key };
+                assert_eq!(camera.environment_yaw, light.environment_yaw);
+                assert_eq!(camera.key_light, light.key_light);
+                assert_eq!(
+                    transform,
+                    if mode == Motion::Objects {
+                        model
+                    } else {
+                        Mat4::IDENTITY
+                    }
+                );
+            }
+        }
+    }
 }

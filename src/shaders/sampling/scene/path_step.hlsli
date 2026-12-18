@@ -35,7 +35,8 @@ else{
     else{
         if(bounce>=settings.features.z)survival=asfloat(settings.features.w);
         if(survival<1 && ti_path_random(p,domains.z).x>=survival)status=3u;
-        else if(!ti_closest_from(ti_depart(hit,pick.through!=0u,m[8].w>0),pick.dir,0,3.402823466e38f,255u,uint2(hit.obj,hit.prim),next.hit))status=4u;
+        else if(!ti_closest_from(ti_scatter_origin(hit,pick.through!=0u,m[8].w>0,state.view,bounce>0u && state.media.depth>0u),
+                pick.dir,0,3.402823466e38f,255u,uint2(hit.obj,hit.prim),next.hit))status=4u;
         else{
             float eta=pick.through!=0u && l.thin==0u?l.eta:1;
             next.cone=ti_advance_cone(state.cone,next.hit.t,pick.spread,eta);

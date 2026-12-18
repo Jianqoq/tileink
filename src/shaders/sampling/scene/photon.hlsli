@@ -109,7 +109,7 @@ float4 ti_emit_photon(uint2 p){
             if(!ti_cross(media,boundary,hit.obj))break;
             if(l.thin==0u)flux/=l.eta*l.eta;
         }
-        origin=ti_depart(hit,x.through!=0u,l.thin==0u);
+        origin=ti_scatter_origin(hit,x.through!=0u,l.thin==0u,-d,media.depth>0u);
         d=x.dir;
         face=uint2(hit.obj,hit.prim);
     }

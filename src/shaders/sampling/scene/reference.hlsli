@@ -1,6 +1,7 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
-#define TI_DEFER_VISIBILITY (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID))
+#define TI_DEFER_VISIBILITY (TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
+#define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 
 // The deferred pass and the ray integrator use the same pixel center,
 // clipped camera ray and validated visibility encoding.
@@ -355,6 +356,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             // continuation still contributes its direct illumination.
             float3 f=0;
             if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+#if TI_EARLY_ORIGIN
+            // Release the incident direction and contact geometry before
+            // tracing the shadow. Only reflection consumes membership,
+            // so crossing a transmitted boundary below cannot change it.
+            origin=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,bounce>0u && media.depth>0u);
+#endif
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray);
             radiance+=nee;
             if(x.pdf<=0)break;
@@ -410,7 +417,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             beta*=f/x.pdf;
             if(x.through!=0u && !ti_cross(media,boundary,hit.obj)){valid=false;break;}
-            origin=ti_depart(hit,x.through!=0u,m[8].w>0);
+#if !TI_EARLY_ORIGIN
+            origin=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,bounce>0u && media.depth>0u);
+#endif
             eta=x.through!=0u && l.thin==0u?l.eta:1;
         }
         if(!any(beta>0))break;
@@ -438,12 +447,16 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         keep_inline=keep_inline || index!=settings.options.w;
 #endif
 #endif
+        uint enclosing=~0u;
+#if !TI_SURFACE_ONLY
+        if(!volume && media.depth>0u)enclosing=media.ids[media.depth-1u];
+#endif
+        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target);
 #if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && TI_NO_MAPS
         // No ray footprint consumes the next surface before the split.
-        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
-        if(found && (bounce!=TI_LOCAL_SPLIT || keep_inline))ti_resolve_geometry(target,x.dir);
+        if(found && (bounce!=TI_LOCAL_SPLIT || keep_inline))ti_resolve_geometry(target,x.dir,true);
 #else
-        found=ti_closest_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
+        if(found)ti_resolve_geometry(target,x.dir,true);
 #endif
 #if !TI_STANDARD || !TI_NO_MAPS
         if(found){

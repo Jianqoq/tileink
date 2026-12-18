@@ -800,6 +800,8 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
     // Exercise the full footprint/medium record with the same geometry.
     let mut coated = nested.clone();
     coated[2].clearcoat = 0.3;
+    let mut single = materials.clone();
+    single[0].thickness = 0.1;
     use TransportMode::{Hybrid, Path};
     use pbr::DirectLighting::{Deferred, Integrated};
     // Only Deferred supports roulette and spatial filtering. The other
@@ -810,8 +812,16 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
         (Hybrid, Integrated, false),
         (Path, Integrated, false),
     ] {
-        let draw = |schedule, depth, palette: &[pbr::Material], filtered| -> Result<_> {
-            let mut renderer = Renderer3D::new(&ctx);
+        // Keep both renderers alive across palette changes. The same mesh
+        // and camera must switch the producer and resume programs together.
+        let mut mega = Renderer3D::new(&ctx);
+        let mut local = Renderer3D::new(&ctx);
+        let mut draw = |schedule, depth, palette: &[pbr::Material], filtered| -> Result<_> {
+            let renderer = if schedule == PathSchedule::Local {
+                &mut local
+            } else {
+                &mut mega
+            };
             let scene = pbr::Scene {
                 atlas: &atlas,
                 materials: palette,
@@ -842,7 +852,7 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
             let mut captures = Vec::new();
             for _ in 0..2 {
                 let frame = scene.render_rays(
-                    &mut renderer,
+                    renderer,
                     &target,
                     size,
                     View {
@@ -870,7 +880,9 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
             (2, &materials, false),
             // A single solid keeps only one entry in the medium stack.
             (1, &nested, false),
+            (4, &single, false),
             (4, &nested, false),
+            (4, &single, false),
             (4, &coated, false),
             (4, &materials, true),
         ] {

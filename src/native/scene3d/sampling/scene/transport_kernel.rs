@@ -27,6 +27,7 @@ pub(super) enum LightSelection {
 )]
 pub(super) struct Features {
     pub standalone: bool,
+    pub dense_local: bool,
     pub opaque: bool,
     pub adaptive: bool,
     pub compact: bool,
@@ -137,6 +138,7 @@ pub(super) fn kernel(
     let features = if shadow || emit || allocate {
         Features {
             standalone: false,
+            dense_local: false,
             opaque: false,
             adaptive: allocate,
             compact: allocate && features.compact,
@@ -157,6 +159,7 @@ pub(super) fn kernel(
     };
     let Features {
         standalone,
+        dense_local,
         opaque,
         adaptive,
         compact,
@@ -245,19 +248,24 @@ pub(super) fn kernel(
         inputs.push("direct_light");
     }
     layout.append_inputs(&mut inputs, true);
+    let mut specialization = String::new();
+    if standard {
+        specialization.push_str("#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n");
+    }
+    if standalone {
+        specialization.push_str("#define TI_STANDALONE 1\n");
+    }
+    if dense_local {
+        specialization.push_str("#define TI_DENSE_LOCAL 1\n");
+    }
+    if opaque {
+        specialization.push_str("#define TI_NO_TRANSMISSION 1\n");
+    }
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
             "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
-            if opaque {
-                "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n#define TI_STANDALONE 1\n#define TI_NO_TRANSMISSION 1\n"
-            } else if standalone {
-                "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n#define TI_STANDALONE 1\n"
-            } else if standard {
-                "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n"
-            } else {
-                ""
-            },
+            specialization,
             u32::from(local),
             u32::from(local_single),
             u32::from(pass == Pass::LocalResume),
@@ -388,6 +396,7 @@ mod tests {
             volume: true,
             single_solid: false,
             standalone: false,
+            dense_local: false,
             opaque: false,
             standard: false,
             area_only: false,

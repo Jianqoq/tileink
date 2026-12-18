@@ -329,9 +329,7 @@ impl GpuReferenceTracer {
         // Both Local passes use the same scene proofs as Deferred. They
         // determine which fields can be reconstructed from the committed
         // triangle and the immutable material table at the queue boundary.
-        #[cfg(feature = "vulkan")]
-        let standalone = context.adapter.supports_shader_objects()
-            && options.samples == 1
+        let single_path = options.samples == 1
             && self.caustics == 1
             && !spatial
             && !self.split
@@ -342,17 +340,34 @@ impl GpuReferenceTracer {
             && input.bank.is_none()
             && palette.standard
             && layout.pages == 0;
+        #[cfg(feature = "vulkan")]
+        let standalone = single_path && context.adapter.supports_shader_objects();
         #[cfg(not(feature = "vulkan"))]
         let standalone = false;
         let specialize = deferred || local || standalone;
+        let single_solid = specialize
+            && palette.has_solids
+            && scene
+                .keys
+                .iter()
+                .filter(|k| palette.solid_rows.get(k.material).copied().unwrap_or(true))
+                .take(2)
+                .count()
+                == 1;
+        // Producer and resume must agree on where a dense path is cut.
+        // The Vulkan single-volume shader can use the same cut as DX12.
+        let dense_local = single_path
+            && local
+            && deferred
+            && !self.path_roulette
+            && options.max_bounces >= 3
+            && (context.backend() == crate::NativeBackend::Dx12 || (standalone && single_solid));
         let mut features = Features {
             standalone,
+            dense_local,
             // Thin sheets can transmit without owning a volume. Check
             // the entire palette, including secondary-only surfaces.
-            #[cfg(feature = "vulkan")]
-            opaque: standalone && !palette.has_transmission && !palette.has_solids,
-            #[cfg(not(feature = "vulkan"))]
-            opaque: false,
+            opaque: (standalone || dense_local) && !palette.has_transmission && !palette.has_solids,
             local_rows: 0,
             local_single: local
                 && options.samples == 1
@@ -380,15 +395,7 @@ impl GpuReferenceTracer {
                 Signals::Color
             },
             volume: palette.has_solids,
-            single_solid: specialize
-                && palette.has_solids
-                && scene
-                    .keys
-                    .iter()
-                    .filter(|k| palette.solid_rows.get(k.material).copied().unwrap_or(true))
-                    .take(2)
-                    .count()
-                    == 1,
+            single_solid,
             standard: specialize && palette.standard,
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,

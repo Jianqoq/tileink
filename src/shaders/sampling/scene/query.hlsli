@@ -187,15 +187,15 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
 }
 // Reconstruct from the committed triangle in exactly one place. A queued
 // hit may defer this until shading without re-tracing or storing a normal.
-void ti_resolve_geometry(inout TiHit h,float3 d){
+void ti_resolve_geometry(inout TiHit h,float3 d,bool anchor){
     float3 a,e,f;
     ti_triangle_edges(h.obj,h.prim,a,e,f);
-#if defined(TI_PREFIX) && TI_PREFIX==4
     // Re-anchor at the primitive. o + d*t can lie on the opposite side
     // after a long ray is rounded, especially at a tangent.
-    precise float3 on_surface=a+(h.uv.x*e+h.uv.y*f);
-    h.position=on_surface;
-#endif
+    if(anchor){
+        precise float3 on_surface=a+(h.uv.x*e+h.uv.y*f);
+        h.position=on_surface;
+    }
     // Squaring a valid cross product can overflow even for an ordinary
     // unit triangle under a large affine scale. Preserve the common path.
     float3 area=cross(e,f);
@@ -209,7 +209,18 @@ void ti_resolve_geometry(inout TiHit h,float3 d){
     float3 n=normalize(area);
     h.normal=dot(n,d)>0.0f?-n:n;
 }
-bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
+// An embedded reflector can meet the wall of the enclosing solid. If
+// rounding puts the launch point on the far side, an inward ray reports
+// that same wall as a second entrance. Only the current solid can have
+// this contact. An outward crossing is a real exit even at t == 0.
+bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
+    float3 a,e,f;
+    ti_triangle_edges(id.x,id.y,a,e,f);
+    float3 area=cross(e,f);
+    float slope=dot(area,d);
+    return slope<0 && -slope*t<=dot(abs(area),abs(o))*2.38418579e-7f;
+}
+bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h){
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
@@ -225,6 +236,9 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ou
         uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
         float2 uv=q.CandidateTriangleBarycentrics();
         if(ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
+        if(enclosing!=~0u && id.x==enclosing && id.x!=source.x){
+            if(ti_inward_contact(id,o,d,q.CandidateTriangleRayT()))continue;
+        }
         if(ti_coverage(id.x,id.y,uv,true)>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
@@ -238,8 +252,12 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ou
     return true;
 }
 bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
-    if(!ti_trace_from(o,d,lo,hi,mask,source,h))return false;
-    ti_resolve_geometry(h,d);
+    if(!ti_trace_from(o,d,lo,hi,mask,source,~0u,h))return false;
+#if defined(TI_PREFIX) && TI_PREFIX==4
+    ti_resolve_geometry(h,d,true);
+#else
+    ti_resolve_geometry(h,d,false);
+#endif
     return true;
 }
 

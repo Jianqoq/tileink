@@ -83,16 +83,47 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
     return true;
 }
 #if TI_PREFIX==4
-// A point on a rounded crease can land across both adjacent faces.
-// Start a solid continuation on the chosen geometric side. Scale the
-// displacement by the projected coordinate uncertainty, not the distance
-// to the camera. Thin sheets and ordinary visibility rays keep exact ends.
+// Only the launch point moves. Preserve the measured hit for shading,
+// path length, light pdfs and motion. Account for the two FP32 roundings
+// of the reconstructed point and the new origin at the scale of the hit.
 float3 ti_depart(TiHit hit,bool through,bool solid){
     if(!solid)return hit.position;
     float3 n=through?-hit.normal:hit.normal;
     float error=dot(abs(n),abs(hit.position))*2.38418579e-7f;
-    precise float3 start=hit.position+n*error;
+    // A normal offset alone can cross the neighbouring wall of a fold.
+    // Each barycentric coordinate times its altitude is the signed
+    // distance to that edge. Resolve only overlaps with the error ball,
+    // along the corresponding in-plane inward perpendiculars.
+    float3 a,e,f;
+    ti_triangle_edges(hit.obj,hit.prim,a,e,f);
+    float3 g=cross(e,f);
+    float3 side=float3(length(e-f),length(f),length(e));
+    float3 w=float3(1-hit.uv.x-hit.uv.y,hit.uv);
+    float3 clearance=w*length(g)/side;
+    float eps=length(hit.position)*2.38418579e-7f;
+    float3 origin=hit.position;
+    if(any(clearance<eps) && all(side>0) && dot(g,g)>=1.17549435e-38f && isfinite(dot(g,g))){
+        float3 norm=normalize(g);
+        float3 dist=max(0,eps-clearance)/side;
+        origin+=cross(norm,dist.x*(f-e)-dist.y*f+dist.z*e);
+    }
+    precise float3 start=origin+n*error;
     return start;
+}
+float3 ti_scatter_origin(TiHit hit,bool through,bool solid,float3 view,bool arrived_inside){
+#if !TI_SURFACE_ONLY
+    // Reflection on an embedded surface stays in the incident medium.
+    // Its normal can point out of the enclosing shell where they meet.
+    // Only the segment just traced is known to be on the incident side.
+    // Primary membership is queried at the point itself. Moving it back
+    // toward the camera could cross a shell already counted by ti_interior.
+    if(arrived_inside && !solid && !through){
+        float error=dot(abs(view),abs(hit.position))*2.38418579e-7f;
+        precise float3 inside=hit.position+view*min(error,hit.t);
+        return inside;
+    }
+#endif
+    return ti_depart(hit,through,solid);
 }
 // Trace backward from the first hit. An odd number of crossings of a
 // closed shell puts the incident ray inside it. Reverse the recovered

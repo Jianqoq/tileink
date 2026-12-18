@@ -1,14 +1,19 @@
 #if TI_LOCAL
-// In the SPIR-V sky-only surface kernel, the producer runs faster with
+// In the sky-only surface kernel, the producer runs faster with
 // the general sample loop. Without roulette, more paths survive the second
 // hit, so defer compaction by one hit. Both passes must agree on the cut.
-#if defined(__spirv__) && TI_SURFACE_ONLY && TI_STANDARD && TI_NO_MAPS && TI_SKY_ONLY && TI_AREA_ONLY
+#if (defined(__spirv__) || TI_DENSE_LOCAL) && TI_SURFACE_ONLY && TI_STANDARD && TI_NO_MAPS && TI_SKY_ONLY && TI_AREA_ONLY
 #define TI_LOCAL_LOOP (!TI_LOCAL_RESUME)
 #if !TI_ROULETTE
 #define TI_LOCAL_SPLIT 2u
 #endif
 #else
 #define TI_LOCAL_LOOP 0
+#if TI_DENSE_LOCAL && (TI_SURFACE_ONLY || TI_SINGLE_SOLID)
+// Keep coherent short paths together for one more hit. A nested stack
+// instead benefits from the earlier cut at lower live-state pressure.
+#define TI_LOCAL_SPLIT 2u
+#endif
 #endif
 #ifndef TI_LOCAL_SPLIT
 #define TI_LOCAL_SPLIT 1u
@@ -55,7 +60,7 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
     view=float3(a.w,b.xy);
     beta=float3(b.zw,c.x);radiance=c.yzw;
     cone=0;
-    ti_resolve_geometry(hit,-view);
+    ti_resolve_geometry(hit,-view,true);
     a0+=64;
 #else
     float4 ha=asfloat(path_state.Load4(a0+16));

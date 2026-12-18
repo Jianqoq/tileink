@@ -56,7 +56,7 @@ float3 ti_resolve_connection(uint2 p,uint mode,TiHit hit,float3 view,TiFootprint
         beta*=f/x.pdf;
         if(x.through!=0u && !ti_cross(media,boundary,hit.obj))return 0;
         TiHit target;
-        float3 start=ti_depart(hit,x.through!=0u,m[8].w>0);
+        float3 start=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,i>1u && media.depth>0u);
         if(!ti_closest_from(start,x.dir,0,3.402823466e38f,255u,uint2(hit.obj,hit.prim),target))return 0;
         cone=ti_advance_cone(cone,target.t,x.spread,x.through!=0u && l.thin==0u?l.eta:1);
         frame=ti_scattered_frame(frame,view,l,dn,x,target);
