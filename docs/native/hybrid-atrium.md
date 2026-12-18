@@ -1,6 +1,6 @@
 # Hybrid 中庭的后端差距与 Vulkan 慢帧
 
-[上一轮结果](hybrid-parity.md) · [四场景原始结果](hybrid-atrium.csv) · [旧版逐帧记录](hybrid-atrium-diagnosis.csv) · [冷暖启动](hybrid-atrium-startup.csv) · [持续渲染](hybrid-atrium-long.csv)
+[上一轮结果](hybrid-parity.md) · [四场景原始结果](hybrid-atrium.csv) · [旧版逐帧记录](hybrid-atrium-diagnosis.csv) · [冷暖启动](hybrid-atrium-startup.csv) · [持续渲染](hybrid-atrium-long.csv) · [波内分支审查](warp-review.md)
 
 **中庭开启路径轮盘时的 DX12 性能差距已解决。Vulkan 持续渲染时的尖峰仍未定位到触发机制。** 两端保留原来的 8×8 工作组、12 帧启动序列和全部测量帧。未增加固定时长的预热，也没有修改系统电源或驱动设置。
 
