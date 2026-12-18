@@ -143,9 +143,9 @@ pub enum PathSampling {
 pub enum PathSchedule {
     #[default]
     Megakernel,
-    /// Pack surviving paths within 40x40 regions in single-sample deferred
-    /// Hybrid. Trades additional GPU memory for denser continuation waves.
-    /// Other configurations use the megakernel.
+    /// Pack surviving paths within 40x40 regions in all transport modes.
+    /// Trades auxiliary GPU memory for denser continuation waves. Depths
+    /// below two have no eligible suffix and use the megakernel.
     Local,
     /// Compact surviving paths and launch the next bounce indirectly.
     Wavefront,
@@ -168,7 +168,7 @@ pub struct GpuTransport {
     /// With merging off, deposits only guide the camera proposal.
     pub photon_radius: f32,
     /// Experimental finite-area emitter connections and surface merging.
-    /// Requires a positive `photon_radius`, megakernel scheduling, no
+    /// Requires a positive `photon_radius`, Megakernel or Local scheduling, no
     /// caustic splitting, no reservoir replay and no radiance cache.
     /// The finite merge radius introduces bias. Disabled by default.
     pub vertex_merging: bool,
@@ -458,6 +458,11 @@ impl GpuTransport {
         self.core.images.len() as u64
             + u64::from(self.core.direct.is_some())
             + 3 * u64::from(self.core.indirect.is_some())
+    }
+    /// Schedule used for the most recently published radiance image.
+    #[must_use]
+    pub fn active_schedule(&self) -> Option<PathSchedule> {
+        self.core.active_schedule()
     }
     /// Linear RGB, fraction of valid samples in alpha. No temporal filtering.
     #[must_use]

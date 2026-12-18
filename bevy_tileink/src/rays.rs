@@ -70,6 +70,8 @@ pub struct Options {
     pub path_roulette: bool,
     /// Spatial strength for diffuse GI, reflection and transmission.
     pub indirect_denoise: [f32; 3],
+    /// Local and Wavefront are mutually exclusive schedules.
+    pub local_paths: bool,
     pub wavefront: bool,
     pub path_guiding: bool,
     pub secondary_motion: Option<bool>,
@@ -103,6 +105,7 @@ impl Default for Options {
             secondary_motion: None,
             joint_mis: true,
             caustic_branches: 2,
+            local_paths: false,
             wavefront: false,
             samples: 1,
             bounces: 4,
@@ -123,7 +126,8 @@ impl Default for Options {
 }
 impl Options {
     pub fn valid(&self) -> bool {
-        (1..=65536).contains(&self.samples)
+        !(self.local_paths && self.wavefront)
+            && (1..=65536).contains(&self.samples)
             && self
                 .indirect_denoise
                 .iter()
@@ -159,7 +163,9 @@ impl Options {
             } else {
                 DirectLighting::Integrated
             },
-            schedule: if self.wavefront {
+            schedule: if self.local_paths {
+                PathSchedule::Local
+            } else if self.wavefront {
                 PathSchedule::Wavefront
             } else {
                 PathSchedule::Megakernel
@@ -254,6 +260,23 @@ mod tests {
         v.samples = 0;
         assert!(!v.valid());
     }
+    #[test]
+    fn local_schedule_round_trips_and_old_projects_keep_their_schedule() {
+        let mut v: Options = serde_json::from_str(r#"{"mode":"Hybrid"}"#).unwrap();
+        assert_eq!(v.settings().unwrap().schedule, PathSchedule::Megakernel);
+        v = serde_json::from_str(r#"{"mode":"Path","wavefront":true}"#).unwrap();
+        assert_eq!(v.settings().unwrap().schedule, PathSchedule::Wavefront);
+        v.local_paths = true;
+        assert!(!v.valid());
+        v.wavefront = false;
+        for mode in [Mode::Path, Mode::Hybrid] {
+            v.mode = mode;
+            let saved: Options = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+            assert!(saved.valid());
+            assert_eq!(saved.settings().unwrap().schedule, PathSchedule::Local);
+        }
+    }
+
     #[test]
     fn hybrid_lighting_is_opt_in_and_respects_the_transport_budget() {
         let mut v = Options {

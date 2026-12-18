@@ -176,6 +176,12 @@ pub(super) fn run(
             ms += duration;
         }
         let elapsed = now.elapsed().as_secs_f64();
+        if phase == "prefix" && j == 0 {
+            println!(
+                "transport schedule {:?}",
+                renderer.ray_schedule().ok_or("missing schedule")?
+            );
+        }
         timeline.push((
             phase,
             j,

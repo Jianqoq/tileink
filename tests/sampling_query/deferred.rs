@@ -794,7 +794,7 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
     let mut coated = nested.clone();
     coated[2].clearcoat = 0.3;
     for roulette in [false, true] {
-        let draw = |schedule, depth, palette: &[pbr::Material]| -> Result<_> {
+        let draw = |schedule, depth, palette: &[pbr::Material], filtered| -> Result<_> {
             let mut renderer = Renderer3D::new(&ctx);
             let scene = pbr::Scene {
                 atlas: &atlas,
@@ -809,11 +809,15 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
                 direct_lighting: pbr::DirectLighting::Deferred,
                 environment: [1.; 3],
                 schedule,
+                samples: if filtered { 3 } else { 1 },
+                indirect_denoise: if filtered { [0.6, 1., 0.25] } else { [0.; 3] },
                 bounces: 6,
                 path_roulette: roulette,
                 ..Default::default()
             };
             assert!(settings.supports_deferred_direct());
+            // Force a cluster barrier in every padded workgroup.
+            let lamps = [Light::lux([0., 0., -1.], [0.1; 3]); 10];
             let mut captures = Vec::new();
             for _ in 0..2 {
                 let frame = scene.render_rays(
@@ -825,7 +829,7 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
                         ..View::default()
                     },
                     settings,
-                    &[],
+                    if filtered { &lamps } else { &[] },
                 )?;
                 assert!(
                     frame
@@ -834,13 +838,20 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
                         .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting")
                 );
                 frame.wait()?;
+                assert_eq!(renderer.ray_schedule(), Some(schedule));
                 captures.push(d.read_f32(renderer.ray_output().unwrap())?);
             }
             Ok(captures)
         };
-        for (depth, palette) in [(4, &materials), (2, &materials), (4, &nested), (4, &coated)] {
-            let expected = draw(PathSchedule::Megakernel, depth, palette)?;
-            let actual = draw(PathSchedule::Local, depth, palette)?;
+        for (depth, palette, filtered) in [
+            (4, &materials, false),
+            (2, &materials, false),
+            (4, &nested, false),
+            (4, &coated, false),
+            (4, &materials, true),
+        ] {
+            let expected = draw(PathSchedule::Megakernel, depth, palette, filtered)?;
+            let actual = draw(PathSchedule::Local, depth, palette, filtered)?;
             assert_eq!(actual.len(), expected.len());
             assert!(
                 actual

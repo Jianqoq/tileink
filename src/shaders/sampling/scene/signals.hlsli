@@ -5,6 +5,7 @@ struct TiSignals {
 #if TI_SPATIAL
     float3 gi,reflection,transmission;
     float glass;
+    bool transmitted;
 #endif
     float segments;
     float4 training;

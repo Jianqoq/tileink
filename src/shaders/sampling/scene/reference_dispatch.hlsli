@@ -1,15 +1,19 @@
-#if TI_CLUSTERED
+#if TI_LOCAL
+p.y+=asuint(settings.gates.z);
+#endif
+#if TI_CLUSTERED && TI_LOCAL_RESUME
+// Only bounce zero consumes the mask. Compacted lanes no longer share
+// a raster workgroup and must not enter a cluster barrier.
+uint2 cluster=0;
+#elif TI_CLUSTERED
 // Synchronize the full workgroup before discarding the edge lanes.
 uint2 cluster=ti_cluster(p,lane);
 #endif
 #if TI_SPATIAL
 float4 gi=0,reflection=0,transmission=0;
 #endif
-#if !TI_COMPACT
+#if !TI_COMPACT || TI_LOCAL_RESUME
 const bool tail=false;
-#endif
-#if TI_LOCAL
-p.y+=asuint(settings.gates.z);
 #endif
 #if TI_LOCAL_RESUME
 uint local_address;
@@ -26,12 +30,15 @@ if(settings.features.x>0){
 if(any(p>=settings.region.xy))return;
 #endif
 // Only the owner of the completed pixel writes its result.
-#if TI_LOCAL && !TI_LOCAL_LOOP
+#if TI_LOCAL_SINGLE && !TI_LOCAL_LOOP
 bool valid,pending;
 TiSignals g;
 float3 sample_rgb=ti_reference(p,0u,valid,g,pending
 #if TI_LOCAL_RESUME
     ,local_address
+#endif
+#if TI_CLUSTERED
+    ,cluster
 #endif
 );
 if(pending)return;
@@ -103,11 +110,14 @@ uint branch=0;
     bool valid,pending;
     TiSignals g;
     float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending
+#if TI_LOCAL_RESUME
+        ,local_address
+#endif
 #if TI_CLUSTERED
         ,cluster
 #endif
     );
-#if TI_LOCAL_LOOP
+#if TI_LOCAL
     if(pending)return;
 #endif
 #if TI_SPATIAL
@@ -190,6 +200,16 @@ feedback_out[p+6u*step_y]=training;
 #endif
 #if TI_SPATIAL
 uint2 row=uint2(0,settings.region.y);
+#if TI_LOCAL
+// Each completed sample has exactly one writer. The three-layer UAV is
+// also the running sum, in the same order as the dense SPP loop.
+if(first!=0u){
+    gi+=feedback_out[p];
+    reflection+=feedback_out[p+row];
+    transmission+=feedback_out[p+2*row];
+}
+if(first+count!=limit)budget=1u;
+#endif
 feedback_out[p]=gi/float(budget);
 feedback_out[p+row]=reflection/float(budget);
 feedback_out[p+2*row]=transmission/float(budget);

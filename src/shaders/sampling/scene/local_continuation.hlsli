@@ -29,7 +29,7 @@ bool ti_local_pop(inout uint2 p,uint lane,out uint address){
     uint tile=ti_local_tile(p);
     uint2 group=(p%TI_LOCAL_SIDE)/8u;
     uint rank=(group.y*(TI_LOCAL_SIDE/8u)+group.x)*64u+lane;
-    if(rank>=next_queue.Load(tile*4))return false;
+    if(rank>=local_counts.Load(tile*4))return false;
     address=ti_local_address(tile,rank);
     uint id=path_state.Load(address);
     p=uint2(id%settings.region.x,id/settings.region.x);
@@ -37,7 +37,12 @@ bool ti_local_pop(inout uint2 p,uint lane,out uint address){
 }
 void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out float3 radiance,
     out float2 cone,out bool atom,out bool refracted,out float3 receiver,out float3 receiver_n,
-    out float prev_pdf,out TiFootprint frame,out float3 origin,inout TiMedia media){
+    out float prev_pdf,out TiFootprint frame,out float3 origin,inout TiMedia media,
+    inout TiSignals g,inout float3 primary,inout float3 fraction,inout bool reused
+#if TI_VCM
+    ,out float reserved,out bool prior_connectable
+#endif
+){
     uint4 hd=path_state.Load4(a0);
     hit.obj=hd.y; hit.prim=hd.z;
     atom=(hd.w&1u)!=0;
@@ -79,12 +84,32 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
     frame.vy=asfloat(path_state.Load3(a0+36));
     a0+=48;
 #endif
+#if TI_REPLAY
+    reused=(hd.w&64u)!=0;
+#endif
+#if TI_SIGNALS || TI_GUIDING
+    ti_load_guides(a0,g,primary,fraction);
+    a0+=112+16*TI_GUIDING;
+#endif
+#if TI_SPATIAL
+    float4 n=asfloat(path_state.Load4(a0)),albedo=asfloat(path_state.Load4(a0+16));
+    g.normal=n.xyz;g.roughness=n.w;g.albedo=albedo.xyz;g.glass=albedo.w;
+    g.transmitted=(hd.w&128u)!=0;
+    primary=asfloat(path_state.Load3(a0+32));
+    fraction=asfloat(path_state.Load3(a0+48));
+    a0+=64;
+#endif
+#if TI_VCM
+    uint2 partition=path_state.Load2(a0);
+    reserved=asfloat(partition.x);prior_connectable=partition.y!=0;
+    a0+=16;
+#endif
 #if !TI_SURFACE_ONLY
 #if !TI_STANDARD
     origin=asfloat(path_state.Load3(a0));
     a0+=16;
 #endif
-    media.depth=hd.w>>2;
+    media.depth=(hd.w>>2)&15u;
     [loop]for(uint u=0;u<media.depth;u++){
 #if TI_STANDARD && !TI_SINGLE_SOLID
         // Both ti_interior and ti_cross use the same palette IOR. Preserve
@@ -105,14 +130,26 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
 // A lane can reserve at most one record. Preserve all floating-point bits.
 void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     float2 cone,bool atom,bool refracted,float3 receiver,float3 receiver_n,
-    float prev_pdf,TiFootprint frame,float3 origin,TiMedia media){
+    float prev_pdf,TiFootprint frame,float3 origin,TiMedia media,
+    TiSignals g,float3 primary,float3 fraction,bool reused
+#if TI_VCM
+    ,float reserved,bool prior_connectable
+#endif
+){
     uint pixelId=p.x+p.y*settings.region.x;
     uint flags=(media.depth<<2)|uint(atom);
     flags|=uint(refracted)<<1;
+    // Bits 2..5 hold the depth of the eight-entry medium stack.
+#if TI_REPLAY
+    flags|=uint(reused)<<6;
+#endif
+#if TI_SPATIAL
+    flags|=uint(g.transmitted)<<7;
+#endif
     uint tile=ti_local_tile(p);
     uint n=WaveActiveCountBits(true);
     uint baseSlot=0;
-    if(WaveIsFirstLane())next_queue.InterlockedAdd(tile*4,n,baseSlot);
+    if(WaveIsFirstLane())local_counts.InterlockedAdd(tile*4,n,baseSlot);
     uint at=ti_local_address(tile,WaveReadLaneFirst(baseSlot)+WavePrefixCountBits(true));
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,flags));
 #if TI_STANDARD && TI_NO_MAPS
@@ -139,6 +176,21 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store3(at+24,asuint(frame.vx));
     path_state.Store3(at+36,asuint(frame.vy));
     at+=48;
+#endif
+#if TI_SIGNALS || TI_GUIDING
+    ti_save_guides(at,g,primary,fraction);
+    at+=112+16*TI_GUIDING;
+#endif
+#if TI_SPATIAL
+    path_state.Store4(at,asuint(float4(g.normal,g.roughness)));
+    path_state.Store4(at+16,asuint(float4(g.albedo,g.glass)));
+    path_state.Store3(at+32,asuint(primary));
+    path_state.Store3(at+48,asuint(fraction));
+    at+=64;
+#endif
+#if TI_VCM
+    path_state.Store2(at,uint2(asuint(reserved),uint(prior_connectable)));
+    at+=16;
 #endif
 #if !TI_SURFACE_ONLY
 #if !TI_STANDARD

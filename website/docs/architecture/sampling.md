@@ -32,9 +32,11 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，或设置 `path_roulette: true`，可在第一次间接光照后按路径权重随机终止。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。深度不足 2 或使用 Integrated 时忽略。
 
-在 `pbr::RaySettings` 中选择 `schedule: PathSchedule::Local` 可在 Deferred Hybrid 中按 40×40 像素区域压紧存活路径。通常在第二次间接命中后压紧。在 Vulkan 的标准无贴图、无实体介质、仅环境光路径中，关闭轮盘时推迟到第三次间接命中。各条带复用一份全精度路径缓冲。通常每次处理至多 360 行。无需纹理足迹和上一段光源采样数据的短记录可在整除时扩到 480 行。标准无贴图材质在恢复时从命中三角形重建位置和法线，保留每个像素的采样序列和轮盘设置。需要光栅首击、1 SPP、至少两次反弹，并关闭间接空间滤波。分块灯光或其他不兼容配置沿用 Megakernel。默认仍为 `PathSchedule::Megakernel`。
+在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。
 
-`indirect_denoise` 按 GI、反射、折射分别设置空间降噪强度（0 到 1），默认全部关闭。三个分量共用相机完整采样预算。仅适用于固定 1 到 4 SPP、Raw、Megakernel 的 Deferred Hybrid。实际自适应分配、时域复用、辐射缓存、SDK 降噪、路径引导、焦散分支或不支持光栅可见性的场景沿用 Integrated，忽略这些选项。
+Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上的标准无贴图、无实体介质、仅环境光的 Deferred 路径关闭轮盘时推迟到第三次。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、储备池、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
+
+`indirect_denoise` 按 GI、反射、折射分别设置空间降噪强度（0 到 1），默认全部关闭。三个分量共用相机完整采样预算。仅适用于固定 1 到 4 SPP、Raw、Megakernel 或 Local 的 Deferred Hybrid。实际自适应分配、时域复用、辐射缓存、SDK 降噪、路径引导、焦散分支或不支持光栅可见性的场景沿用 Integrated，忽略这些选项。
 
 点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
 

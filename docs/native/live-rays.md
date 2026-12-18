@@ -34,7 +34,11 @@ let settings = pbr::RaySettings {
 
 `indirect_denoise` 依次设置漫反射 GI、反射、折射的空间降噪强度。每项为 0 到 1，默认全零。各分量使用相机完整的 SPP，开关降噪不改变采样序列或预算。全零时不创建分量图。该空间滤波独立于 NRD 和 RR。
 
-在 `pbr::RaySettings` 中选择 `schedule: PathSchedule::Local` 可在 Deferred Hybrid 中按 40×40 像素区域压紧存活路径。通常在第二次间接命中后压紧。在 Vulkan 的标准无贴图、无实体介质、仅环境光路径中，关闭轮盘时推迟到第三次间接命中。各条带复用一份全精度路径缓冲。通常每次处理至多 360 行。无需纹理足迹和上一段光源采样数据的短记录可在整除时扩到 480 行。标准无贴图材质在恢复时从命中三角形重建位置和法线，保留每个像素的采样序列和轮盘设置。需要光栅首击、1 SPP、至少两次反弹，并关闭间接空间滤波。分块灯光或其他不兼容配置沿用 Megakernel。默认仍为 `PathSchedule::Megakernel`。 在 `reference_trace live` 中设 `TRACE_SCHEDULE=local` 复测，默认值是 `mega`。详见[局部路径压紧实测](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
+在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。
+
+Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上的标准无贴图、无实体介质、仅环境光的 Deferred 路径关闭轮盘时推迟到第三次。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、储备池、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
+
+在 `reference_trace live`、`bench` 或离线参考模式中设置 `TRACE_SCHEDULE=local`，控制台打印实际调度。默认值为 `mega`。参见[功能与性能验证](local-coverage.md)、[最初的对照实验](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
 
 `supports_deferred_direct()` 判断配置是否兼容。需要固定预算 1 到 4 SPP 的 Megakernel 或 Local、Raw、无路径引导、无焦散分支、无 ReSTIR 和无辐射缓存。真正启用自适应分配或不支持光栅可见性时用 Integrated，分量选项也随之停用。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。
 

@@ -413,6 +413,11 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
     let cfg = TransportSettings::default();
     t.render(view, &hits, &lamps, cfg)?.wait()?;
     let finite = d.read_f32(t.output().unwrap())?;
+    t.schedule = PathSchedule::Local;
+    t.render(view, &hits, &lamps, cfg)?.wait()?;
+    assert_eq!(t.active_schedule(), Some(PathSchedule::Local));
+    assert_eq!(finite, d.read_f32(t.output().unwrap())?);
+    t.schedule = PathSchedule::Megakernel;
     t.vertex_merging = false;
     t.photon_radius = 0.;
     t.render(view, &hits, &lamps, cfg)?.wait()?;
@@ -449,6 +454,12 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             t.schedule = schedule;
             t.capture_chunks(true);
             t.render(view, &hits, &lamps, cfg)?.wait()?;
+            let actual = if schedule == PathSchedule::Local && depth < 2 {
+                PathSchedule::Megakernel
+            } else {
+                schedule
+            };
+            assert_eq!(t.active_schedule(), Some(actual));
             let chunks = t.drain_chunks().collect::<Vec<_>>();
             assert_eq!(
                 chunks.len(),
@@ -464,12 +475,18 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             let mut values = d.read_f32(t.output().unwrap())?;
             assert!(values.iter().all(|p| p[3] == 1.));
             if split {
-                values.extend(d.read_f32(t.signals(&hits).unwrap().split.unwrap())?);
+                let signals = t.signals(&hits).unwrap();
+                values.extend(d.read_f32(signals.split.unwrap())?);
+                values.extend(d.read_f32(signals.secondary.unwrap())?);
             }
             Ok(values)
         };
         let a = render(PathSchedule::Megakernel)?;
-        for schedule in [PathSchedule::Wavefront, PathSchedule::Sorted] {
+        for schedule in [
+            PathSchedule::Wavefront,
+            PathSchedule::Sorted,
+            PathSchedule::Local,
+        ] {
             let b = render(schedule)?;
             for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
                 assert!(
@@ -479,6 +496,22 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             }
         }
     }
+    // Cross a Local submission boundary with an odd sample count. The
+    // published schedule must not change until a new image is submitted.
+    let mut offline = GpuReferenceTracer::new(&hits)?;
+    let rays = ReferenceSettings {
+        samples: 17,
+        ..Default::default()
+    };
+    assert_eq!(offline.active_schedule(), None);
+    offline.render(view, &hits, &lamps, rays)?.wait()?;
+    let expected = d.read_f32(offline.output().unwrap())?;
+    offline.schedule = PathSchedule::Local;
+    assert_eq!(offline.active_schedule(), Some(PathSchedule::Megakernel));
+    offline.render(view, &hits, &lamps, rays)?.wait()?;
+    assert_eq!(offline.active_schedule(), Some(PathSchedule::Local));
+    assert_eq!(d.read_f32(offline.output().unwrap())?, expected);
+    ctx.check_validation()?;
     Ok(())
 }
 

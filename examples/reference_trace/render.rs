@@ -272,6 +272,7 @@ pub fn run() -> Result<()> {
         .run(&root);
     }
     let mut pt = GpuReferenceTracer::new(&hits)?;
+    pt.schedule = bench::schedule()?;
     for (i, key) in export.cameras.iter().enumerate() {
         if let Some(env) = &world {
             lamps.set_environment(Some(key.world(env)?))?;
@@ -311,7 +312,10 @@ pub fn run() -> Result<()> {
             .flat_map(|p| p[..3].iter().flat_map(|x| x.to_le_bytes()))
             .collect();
         fs::write(dir.join(format!("{backend}-{samples}-{i}.rgb")), rgb)?;
-        println!("{backend}: frame {i}, {samples} spp");
+        println!(
+            "{backend}: frame {i}, {samples} spp, {:?}",
+            pt.active_schedule().ok_or("missing schedule")?
+        );
     }
     Ok(())
 }

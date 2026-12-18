@@ -160,6 +160,12 @@ pub(super) fn configured_kernel(
     let mut slots = vec![(0, "settings", B::Uniform(if extended { 112 } else { 96 }))];
     let mut kinds = vec![R::Buffer];
     let mut free = free_registers(descriptors.masks, descriptors.pages);
+    // DX12 texture arrays consume consecutive t-registers but no
+    // u-registers. Vulkan binds an array at its first binding only. The
+    // interior slots can therefore host the two Local UAVs on both APIs.
+    let mut array_uavs = (17..16 + descriptors.masks)
+        .chain(17 + descriptors.masks..16 + descriptors.masks + descriptors.pages);
+    let local = inputs.contains(&"local_counts");
     let mut input = |name: &'static str| {
         let (kind, binding) = match name {
             "mesh_buffers" => (R::Acceleration, B::GeometryTable(descriptors.meshes)),
@@ -171,9 +177,8 @@ pub(super) fn configured_kernel(
                 R::TextureTable(descriptors.pages),
                 B::TextureTable(descriptors.pages),
             ),
-            "next_queue" | "path_state" | "launch" | "photon_grid" | "guide_slots" => {
-                (R::Buffer, B::ReadWriteBuffer)
-            }
+            "next_queue" | "local_counts" | "path_state" | "launch" | "photon_grid"
+            | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)
@@ -190,6 +195,9 @@ pub(super) fn configured_kernel(
                 "path_maps" => 16 + descriptors.masks,
                 "path_table" => 15,
                 "mesh_buffers" => 30,
+                "path_state" | "local_counts" if local => {
+                    array_uavs.next().or_else(|| free.next()).unwrap_or(0)
+                }
                 _ => free.next().unwrap_or(0),
             },
             name,

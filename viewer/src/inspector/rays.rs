@@ -60,6 +60,21 @@ impl Panel {
         if r.mode == Mode::Off {
             return Ok(());
         }
+        self.group(if r.local_paths && r.bounces < 2 {
+            "Path schedule (Megakernel below 2 bounces)"
+        } else {
+            "Path schedule"
+        })?;
+        self.ray_choices(
+            game,
+            (r.local_paths, r.wavefront),
+            &[
+                ("Megakernel", (false, false)),
+                ("Local", (true, false)),
+                ("Wavefront", (false, true)),
+            ],
+            |q, choice| (q.local_paths, q.wavefront) = choice,
+        )?;
         if r.mode == Mode::Hybrid {
             let available = r.settings().is_some_and(|v| v.supports_deferred_direct());
             self.group(if available {

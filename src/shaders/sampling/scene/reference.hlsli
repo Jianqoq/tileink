@@ -38,9 +38,6 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     ,uint2 cluster
 #endif
 ){
-#if TI_SPATIAL
-    bool transmitted=false;
-#endif
     pending=false;
     signals=(TiSignals)0;
     valid=true;
@@ -63,11 +60,20 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_ROULETTE || TI_LOCAL
     bool refracted=false;
 #endif
+#if TI_VCM
+    float reserved=0;
+    bool prior_connectable=false;
+#endif
     uint start=0;
 #if TI_LOCAL_RESUME
     start=TI_LOCAL_SPLIT+1u;
     ti_local_load(local_address,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
-        prev_pdf,frame,origin,media);
+        prev_pdf,frame,origin,media,
+        signals,primary,fraction,reused
+#if TI_VCM
+        ,reserved,prior_connectable
+#endif
+    );
 #else
 #if TI_WAVEFRONT
     start=settings.features.x;
@@ -115,13 +121,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     // independent connection per depth as a defensive estimator. Both
     // weights are fixed before sampling; never reject a bright winner.
     float bank_weight=mode.y==2u?rcp(2.0f+float(mode.w-mode.z)):1.0f;
+#if TI_REPLAY
     if(start==0 && reused){
         radiance=bank_weight*ti_resolve_connection(p,mode.y,hit,view,frame,cone,media,signals.diffuse);
         signals.diffuse*=bank_weight;
     }
-#if TI_VCM
-    float reserved=0;
-    bool prior_connectable=false;
 #endif
     [loop]for(uint bounce=start;bounce<=settings.features.y+1u;bounce++){
         signals.segments=float(bounce+1u);
@@ -338,7 +342,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             float3 f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
             if(bounce==0u){
 #if TI_SPATIAL
-                transmitted=x.through!=0u;
+                signals.transmitted=x.through!=0u;
 #endif
                 fraction=saturate(matte/max(1e-30f,f));
                 primary=radiance;
@@ -425,9 +429,20 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         atom=x.delta!=0u;
 #if TI_LOCAL && !TI_LOCAL_RESUME
         // Misses finish here, including free-flight events in a medium.
-        if(bounce==TI_LOCAL_SPLIT && found){
+        // A split camera sample owns multiple correlated branches. Finish
+        // those together here. A sparse adaptive tail is already compacted.
+        if(bounce==TI_LOCAL_SPLIT && found && !signals.split
+#if TI_COMPACT
+            && index==settings.options.w
+#endif
+        ){
             ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
-                prev_pdf,frame,origin,media);
+                prev_pdf,frame,origin,media,
+                signals,primary,fraction,reused
+#if TI_VCM
+                ,reserved,prior_connectable
+#endif
+            );
             pending=true;
             return 0;
         }
@@ -449,7 +464,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float3 indirect=max(0,radiance-primary);
         signals.gi=fraction*indirect;
         float3 glossy=indirect-signals.gi;
-        if(transmitted)signals.transmission=glossy;
+        if(signals.transmitted)signals.transmission=glossy;
         else signals.reflection=glossy;
         radiance=primary;
     }

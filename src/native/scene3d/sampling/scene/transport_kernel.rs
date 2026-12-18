@@ -42,7 +42,8 @@ pub(super) struct Features {
     pub wave: bool,
     pub sorted: bool,
     pub deferred: bool,
-    pub local: bool,
+    pub local_rows: u32,
+    pub local_single: bool,
     pub clustered: bool,
     pub spatial: bool,
     pub punctual: bool,
@@ -70,15 +71,29 @@ impl Features {
 
     // A short record can cover more rows without growing the old working
     // set. Only widen when the entire last dispatch will be useful.
-    pub(super) fn local_band_rows(self, layout: Layout, rows: u32) -> u32 {
+    pub(super) fn local_band_rows(
+        self,
+        layout: Layout,
+        [cols, rows]: [u32; 2],
+        max_bytes: u32,
+    ) -> Result<u32> {
+        let stride = self.local_stride(layout);
+        let capacity = max_bytes / stride / LOCAL_SIDE.pow(2) / cols;
+        if capacity == 0 {
+            return Err(super::invalid(
+                "one local path row exceeds the device buffer range",
+            ));
+        }
         if self.standard && layout.pages == 0 && !self.local_receiver() {
             for height in (10..=12).rev() {
-                if rows.is_multiple_of(height) {
-                    return height;
+                if height <= capacity && rows.is_multiple_of(height) {
+                    return Ok(height);
                 }
             }
         }
-        rows.min(9)
+        // Auxiliary signals can make a path longer than the largest
+        // color-only record (256 B). Keep the same per-column byte budget.
+        Ok(rows.min(9).min(capacity).min(9 * 256 / stride))
     }
 
     // Keep in sync with local_continuation.hlsli. No half precision conversion.
@@ -101,6 +116,10 @@ impl Features {
         64 + medium
             + 80 * u32::from(layout.pages > 0 || !self.standard)
             + 32 * u32::from(self.local_receiver())
+            + 112 * u32::from(self.signals != Signals::Color || self.guided)
+            + 16 * u32::from(self.guided)
+            + 64 * u32::from(self.spatial)
+            + 16 * u32::from(self.vcm)
     }
 }
 
@@ -120,6 +139,8 @@ pub(super) fn kernel(
             vcm: features.vcm && emit,
             photons: false,
             signals: Signals::Color,
+            local_rows: 0,
+            local_single: false,
             wave: false,
             sorted: false,
             guided: false,
@@ -147,13 +168,15 @@ pub(super) fn kernel(
         wave,
         sorted,
         deferred,
-        local,
+        local_rows,
+        local_single,
         clustered,
         spatial,
         punctual,
         vcm,
         photons,
     } = features;
+    let local = local_rows != 0;
     let split = signals != Signals::Color;
     let cache = signals == Signals::Training;
     let mut inputs = vec![
@@ -163,8 +186,10 @@ pub(super) fn kernel(
         "raw_data",
         "previous",
         "primary_hits",
-        "reservoir_samples",
     ];
+    if !local || !cache {
+        inputs.push("reservoir_samples");
+    }
     if blue {
         inputs.push("ti_mask");
     }
@@ -205,7 +230,7 @@ pub(super) fn kernel(
         inputs.extend(["worklist", "next_queue", "launch", "path_state"]);
     }
     if local {
-        inputs.extend(["path_state", "next_queue"]);
+        inputs.extend(["path_state", "local_counts"]);
     }
     if spatial {
         inputs.push("feedback_out");
@@ -217,13 +242,14 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "{}#define TI_LOCAL {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             if standard {
                 "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n"
             } else {
                 ""
             },
             u32::from(local),
+            u32::from(local_single),
             u32::from(pass == Pass::LocalResume),
             LOCAL_SIDE,
             u32::from(roulette),
@@ -266,7 +292,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
+                "\n#if TI_REPLAY\n",
                 include_str!("../../../../shaders/sampling/scene/replay_connection.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/vcm.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photon.hlsli"),
@@ -288,11 +316,7 @@ pub(super) fn kernel(
     );
     lighting_kernel(
         if local {
-            let [x, y] = local_grid(size);
-            [
-                x * LOCAL_SIDE,
-                features.local_band_rows(layout, y) * LOCAL_SIDE,
-            ]
+            [local_grid(size)[0] * LOCAL_SIDE, local_rows * LOCAL_SIDE]
         } else if allocate {
             [size[0].div_ceil(2), size[1]]
         } else {
@@ -328,6 +352,60 @@ mod tests {
             return None;
         };
         Some(NativeContext::new(api, &NativeContextOptions::default()).unwrap())
+    }
+
+    #[test]
+    fn local_training_fits_texture_tables_and_device_buffer_range() {
+        // Two distinct arrays, the complete camera history and a photon
+        // proposal all remain live while the local queue is in use.
+        let size = [3840, 2160];
+        let grid = local_grid(size);
+        let mut f = Features {
+            adaptive: true,
+            compact: false,
+            blue: false,
+            optical: true,
+            guided: true,
+            signals: Signals::Training,
+            volume: true,
+            single_solid: false,
+            standard: false,
+            area_only: false,
+            lights: LightSelection::Tree,
+            roulette: false,
+            replay: false,
+            wave: false,
+            sorted: false,
+            deferred: false,
+            local_rows: 0,
+            local_single: false,
+            clustered: false,
+            spatial: false,
+            punctual: false,
+            photons: true,
+            vcm: false,
+        };
+        for (masks, pages) in [(0, 0), (1, 1), (1, 3), (3, 1)] {
+            let layout = Layout {
+                meshes: 4,
+                masks,
+                pages,
+                opacity: masks != 0,
+            };
+            assert_eq!(f.local_stride(layout), 384);
+            let bytes = grid[0] * LOCAL_SIDE.pow(2) * f.local_stride(layout);
+            assert!(f.local_band_rows(layout, grid, bytes - 1).is_err());
+            f.local_rows = f.local_band_rows(layout, grid, 128 << 20).unwrap();
+            assert_eq!(f.local_rows, 2);
+            for pass in [
+                Pass::Integrate,
+                Pass::LocalResume,
+                Pass::Emit,
+                Pass::Allocate,
+            ] {
+                kernel(size, layout, f, pass).unwrap();
+            }
+        }
     }
 
     #[test]

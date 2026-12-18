@@ -30,7 +30,8 @@ impl Default for ReferenceSettings {
 )]
 pub struct GpuReferenceTracer {
     pub(super) chunks: Option<Vec<NativeSubmission>>,
-    pub(super) schedule: super::PathSchedule,
+    /// Schedule for the next render. The default is Megakernel.
+    pub schedule: super::PathSchedule,
     reset: Option<ShaderPipeline>,
     shadows: Option<ShaderPipeline>,
     local_resume: Option<(
@@ -120,6 +121,23 @@ impl GpuReferenceTracer {
     pub fn output(&self) -> Option<&NativeTexture> {
         self.published.map(|i| &self.images[i])
     }
+    /// Schedule of the published image, independent of pending setting changes.
+    #[must_use]
+    pub fn active_schedule(&self) -> Option<super::PathSchedule> {
+        use super::PathSchedule;
+        self.published?;
+        let f = self.kernel.as_ref()?.1;
+        Some(if f.local_rows != 0 {
+            PathSchedule::Local
+        } else if f.sorted {
+            PathSchedule::Sorted
+        } else if f.wave {
+            PathSchedule::Wavefront
+        } else {
+            PathSchedule::Megakernel
+        })
+    }
+
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
         Some(&self.guides.as_ref()?[self.published?])
     }
@@ -178,13 +196,25 @@ impl GpuReferenceTracer {
         } else {
             self.sampling
         };
-        // A compact tail lives inside one 16-dispatch submission. Larger
-        // offline batches retain bounded four-path dispatches across chunks.
+        // A compact adaptive tail shares its submission with allocation.
+        // Larger offline batches carry sums across bounded submissions.
         let wave = matches!(
             self.schedule,
             super::PathSchedule::Wavefront | super::PathSchedule::Sorted
         );
+        // No second indirect hit can survive a shallower path. Otherwise
+        // compaction is independent of the owner of primary visibility.
+        let local = self.schedule == super::PathSchedule::Local && options.max_bounces >= 2;
+        // A full cache, optics, both guides and two texture tables can
+        // occupy all available registers. In that combination the same
+        // budget is consumed in ordered steps without a second queue.
+        let full_layout = local
+            && input.history.is_some()
+            && self.optical
+            && self.guiding
+            && self.photon_radius > 0.;
         let compact = sampling == super::PathSampling::Adaptive
+            && !full_layout
             && !wave
             && (4..=32).contains(&options.samples)
             && !self.vertex_merging;
@@ -258,7 +288,7 @@ impl GpuReferenceTracer {
                 || self.photon_radius <= 0.)
         {
             return Err(invalid(
-                "vertex merging needs a positive radius and independent, uncached megakernel paths",
+                "vertex merging needs a positive radius and independent, uncached Megakernel or Local paths",
             ));
         }
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
@@ -296,18 +326,13 @@ impl GpuReferenceTracer {
             }
         }
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
-        // Only a single color sample can finish in either dispatch. A resumed
-        // pixel doesn't own the first pass's cluster or screen-space guides.
-        let local = self.schedule == super::PathSchedule::Local
-            && deferred
-            && options.samples == 1
-            && options.max_bounces >= 2
-            && count_lamps <= 8
-            && !spatial
-            && !cache
-            && !self.optical;
-        let features = Features {
-            local,
+        let mut features = Features {
+            local_rows: 0,
+            local_single: local
+                && options.samples == 1
+                && !spatial
+                && !self.split
+                && self.caustics == 1,
             deferred,
             punctual: count_lamps != 0,
             clustered: count_lamps > 8,
@@ -352,6 +377,13 @@ impl GpuReferenceTracer {
             area_only: deferred && lights.base.active == 0 && lights.profiles.is_empty(),
             replay: input.bank.is_some(),
         };
+        if local {
+            features.local_rows = features.local_band_rows(
+                layout,
+                local_grid(size),
+                context.adapter.limits().storage_buffer_bytes,
+            )?;
+        }
         if self
             .kernel
             .as_ref()
@@ -375,8 +407,7 @@ impl GpuReferenceTracer {
                 .then(|| kernel(size, layout, features, Pass::Shadow))
                 .transpose()?;
             self.local_resume = if local {
-                let [cols, rows] = local_grid(size);
-                let bytes = (cols * features.local_band_rows(layout, rows))
+                let bytes = (local_grid(size)[0] * features.local_rows)
                     .checked_mul(LOCAL_SIDE.pow(2))
                     .and_then(|n| n.checked_mul(features.local_stride(layout)))
                     .ok_or_else(|| invalid("local path state exceeds 32-bit addressing"))?;
@@ -590,7 +621,10 @@ impl GpuReferenceTracer {
             set.leaf_base(),
         ];
         self.published = None;
-        if spatial || limit > if wave { 1 } else { 4 } {
+        // One sample per pixel owns the local slot. Accumulate in sample
+        // order between passes, never allocate one queue per SPP.
+        let paths_per_step = if wave || local { 1 } else { 4 };
+        if spatial || limit > paths_per_step {
             if self.images.len() == 1 {
                 self.images.push(resident::texture(device, size)?);
             }
@@ -773,13 +807,27 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
+            let local_state = self
+                .local_resume
+                .as_ref()
+                .map(|(_, scratch)| {
+                    scratch
+                        .bind(&mut b.batch)
+                        .map(crate::NativeShaderResource)
+                        .map_err(crate::NativeError::Recording)
+                })
+                .transpose()?;
             let mut photon_inputs = None;
             for _ in 0..if wave && !sorted {
                 (64 / (options.max_bounces + 2)).max(1)
+            } else if local && compact {
+                // The allocator and its indirect tail share one submission.
+                limit
             } else {
                 16
             } {
-                let count = (limit - first).min(if wave { 1 } else { 4 });
+                let count = (limit - first).min(paths_per_step);
+                cfg[3][2..].fill(0);
                 cfg[1][3] = first;
                 cfg[5] = [count, options.max_bounces, options.samples, sampling as u32];
                 let mut args = vec![if wave {
@@ -789,11 +837,15 @@ impl GpuReferenceTracer {
                 }];
                 args.extend(shared);
                 args.push(prev);
-                args.extend([hits, bank]);
+                args.push(hits);
+                let bank_slot = args.len();
+                args.push(bank);
                 args.extend(mask);
                 let base = args.len();
                 if let Some(map) = &self.photons {
-                    if photon_inputs.is_none() || self.vertex_merging {
+                    // VCM seeds its map from the first sample in a dense
+                    // four-sample batch. Preserve those exact map boundaries.
+                    if photon_inputs.is_none() || (self.vertex_merging && first.is_multiple_of(4)) {
                         photon_inputs = Some(map.prepare(
                             &mut b,
                             bytemuck::bytes_of(&cfg),
@@ -804,6 +856,11 @@ impl GpuReferenceTracer {
                     if let Some(inputs) = photon_inputs {
                         args.extend(inputs);
                     }
+                }
+                // Emission uses the common base layout. Only camera
+                // integration with a cache can drop its unused bank.
+                if local && cache {
+                    args.remove(bank_slot);
                 }
                 if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
@@ -860,16 +917,12 @@ impl GpuReferenceTracer {
                         queue.dispatch(&mut b, depth)?;
                     }
                 } else {
-                    if let Some((_, scratch)) = &self.local_resume {
+                    if let Some(state) = local_state {
                         let [cols, rows] = local_grid(size);
                         let count = cols
                             .checked_mul(rows)
                             .ok_or_else(|| invalid("local tile count"))?;
-                        args.push(crate::NativeShaderResource(
-                            scratch
-                                .bind(&mut b.batch)
-                                .map_err(crate::NativeError::Recording)?,
-                        ));
+                        args.push(state);
                         // Only counters need clearing. Each active slot is initialized
                         // by the producer, and the tail skips all unoccupied slots.
                         args.push(b.buffer(vec![0; count as usize * 4])?);
@@ -879,10 +932,8 @@ impl GpuReferenceTracer {
                     args.push(images[slot]);
                     if let Some((resume, _)) = &self.local_resume {
                         let [cols, rows] = local_grid(size);
-                        for row in
-                            (0..rows).step_by(features.local_band_rows(layout, rows) as usize)
-                        {
-                            // gates.zw are unused by this color-only reference path.
+                        for row in (0..rows).step_by(features.local_rows as usize) {
+                            // gates.zw address the current band and its first counter.
                             // Keep pixel coordinates and sample domains global.
                             if row != 0 {
                                 cfg[3][2] = row * LOCAL_SIDE;
@@ -899,6 +950,7 @@ impl GpuReferenceTracer {
                     if first + count == limit
                         && let Some([_, launch]) = tail
                     {
+                        cfg[3][2..].fill(0);
                         cfg[5][0] |= 1 << 31;
                         args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                         b.record(step, &args)?;
@@ -915,7 +967,7 @@ impl GpuReferenceTracer {
                 }
             }
             if let (Some(layers), Some((_, filter))) = (layers, &self.indirect) {
-                // One dense dispatch wrote the direct term and three indirect
+                // The completed samples wrote the direct term and three indirect
                 // signals. Reuse the normal accumulation pair for composition.
                 let mut params = resident::params(size);
                 params[1][..3].copy_from_slice(&self.indirect_denoise.map(f32::to_bits));

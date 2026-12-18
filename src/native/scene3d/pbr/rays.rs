@@ -402,6 +402,16 @@ impl Renderer3D {
         Ok(())
     }
 
+    /// Actual schedule of the current ray output, including depth fallback.
+    #[must_use]
+    pub fn ray_schedule(&self) -> Option<PathSchedule> {
+        self.rays
+            .as_ref()
+            .filter(|v| v.ready)?
+            .transport
+            .active_schedule()
+    }
+
     /// Last submitted scene-linear image, before exposure and tone mapping.
     #[must_use]
     pub fn ray_output(&self) -> Option<&NativeTexture> {
