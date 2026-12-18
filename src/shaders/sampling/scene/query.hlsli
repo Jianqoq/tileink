@@ -185,7 +185,31 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     return (from && all(abs(delta)<=max(start,tolerance)))||
            (to && all(abs(tail)<=max(end,tolerance)));
 }
-bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
+// Reconstruct from the committed triangle in exactly one place. A queued
+// hit may defer this until shading without re-tracing or storing a normal.
+void ti_resolve_geometry(inout TiHit h,float3 d){
+    float3 a,e,f;
+    ti_triangle_edges(h.obj,h.prim,a,e,f);
+#if defined(TI_PREFIX) && TI_PREFIX==4
+    // Re-anchor at the primitive. o + d*t can lie on the opposite side
+    // after a long ray is rounded, especially at a tangent.
+    precise float3 on_surface=a+(h.uv.x*e+h.uv.y*f);
+    h.position=on_surface;
+#endif
+    // Squaring a valid cross product can overflow even for an ordinary
+    // unit triangle under a large affine scale. Preserve the common path.
+    float3 area=cross(e,f);
+    float norm2=dot(area,area);
+    if(!(norm2>=1.17549435e-38f && isfinite(norm2))){
+        e/=max(abs(e.x),max(abs(e.y),abs(e.z)));
+        f/=max(abs(f.x),max(abs(f.y),abs(f.z)));
+        area=cross(e,f);
+        area/=max(abs(area.x),max(abs(area.y),abs(area.z)));
+    }
+    float3 n=normalize(area);
+    h.normal=dot(n,d)>0.0f?-n:n;
+}
+bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
@@ -207,28 +231,15 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
     h.obj=q.CommittedInstanceID();
     h.prim=q.CommittedPrimitiveIndex();
     h.t=q.CommittedRayT();
+#if !defined(TI_PREFIX) || TI_PREFIX!=4
     h.position=o+d*h.t;
-    h.uv=q.CommittedTriangleBarycentrics();
-    float3 a,e,f;
-    ti_triangle_edges(h.obj,h.prim,a,e,f);
-#if defined(TI_PREFIX) && TI_PREFIX==4
-    // Re-anchor at the primitive. o + d*t can lie on the opposite side
-    // after a long ray is rounded, especially at a tangent.
-    precise float3 on_surface=a+(h.uv.x*e+h.uv.y*f);
-    h.position=on_surface;
 #endif
-    // Squaring a valid cross product can overflow even for an ordinary
-    // unit triangle under a large affine scale. Preserve the common path.
-    float3 area=cross(e,f);
-    float norm2=dot(area,area);
-    if(!(norm2>=1.17549435e-38f && isfinite(norm2))){
-        e/=max(abs(e.x),max(abs(e.y),abs(e.z)));
-        f/=max(abs(f.x),max(abs(f.y),abs(f.z)));
-        area=cross(e,f);
-        area/=max(abs(area.x),max(abs(area.y),abs(area.z)));
-    }
-    float3 n=normalize(area);
-    h.normal=dot(n,d)>0.0f?-n:n;
+    h.uv=q.CommittedTriangleBarycentrics();
+    return true;
+}
+bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
+    if(!ti_trace_from(o,d,lo,hi,mask,source,h))return false;
+    ti_resolve_geometry(h,d);
     return true;
 }
 

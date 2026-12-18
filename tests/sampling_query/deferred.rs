@@ -744,3 +744,116 @@ fn deferred_mirror_tracks_an_offscreen_material_graph() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    // Three panes keep full and partial tiles active at either queue cut.
+    // The final seven rows reuse the first band's slots.
+    let size = [83, 727];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let instances = [0, 1, 2, 3].map(|i| pbr::Instance {
+        motion_id: i as u64 + 1,
+        model: Mat4::from_translation(-0.25 * i as f32 * Vec3::Z),
+        material: i,
+        geometry: &chain,
+    });
+    let pane = pbr::Material {
+        metallic: 0.,
+        roughness: 0.,
+        transmission: 1.,
+        ior: 1.,
+        ..Default::default()
+    };
+    let mut materials = [
+        pane.clone(),
+        pane.clone(),
+        pane,
+        pbr::Material {
+            metallic: 0.,
+            roughness: 0.7,
+            color: [0.25, 0.5, 0.9, 1.],
+            ..Default::default()
+        },
+    ];
+    materials[0].color = [0.25, 0.25, 0.25, 1.];
+    // The third interface sees the IOR set at the second one. Reloading
+    // exterior IOR or sorting the stack by material would change its result.
+    let mut nested = materials.clone();
+    for (material, ior) in nested.iter_mut().zip([1.52, 1.24, 1.43]) {
+        material.ior = ior;
+        material.thickness = 0.1;
+    }
+    // Exercise the full footprint/medium record with the same geometry.
+    let mut coated = nested.clone();
+    coated[2].clearcoat = 0.3;
+    for roulette in [false, true] {
+        let draw = |schedule, depth, palette: &[pbr::Material]| -> Result<_> {
+            let mut renderer = Renderer3D::new(&ctx);
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: palette,
+                instances: &instances[..depth],
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let settings = pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting: pbr::DirectLighting::Deferred,
+                environment: [1.; 3],
+                schedule,
+                bounces: 6,
+                path_roulette: roulette,
+                ..Default::default()
+            };
+            assert!(settings.supports_deferred_direct());
+            let mut captures = Vec::new();
+            for _ in 0..2 {
+                let frame = scene.render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View {
+                        vertical_fov: 0.02,
+                        ..View::default()
+                    },
+                    settings,
+                    &[],
+                )?;
+                assert!(
+                    frame
+                        .submissions
+                        .iter()
+                        .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting")
+                );
+                frame.wait()?;
+                captures.push(d.read_f32(renderer.ray_output().unwrap())?);
+            }
+            Ok(captures)
+        };
+        for (depth, palette) in [(4, &materials), (2, &materials), (4, &nested), (4, &coated)] {
+            let expected = draw(PathSchedule::Megakernel, depth, palette)?;
+            let actual = draw(PathSchedule::Local, depth, palette)?;
+            assert_eq!(actual.len(), expected.len());
+            assert!(
+                actual
+                    .iter()
+                    .all(|pixels| pixels.len() == (size[0] * size[1]) as usize)
+            );
+            for (a, b) in actual.iter().flatten().zip(expected.iter().flatten()) {
+                assert!(a.iter().all(|x| x.is_finite()) && a[3] == 1.);
+                assert_eq!(a, b);
+            }
+            assert!(expected[0].iter().any(|p| p[0] > 0.));
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

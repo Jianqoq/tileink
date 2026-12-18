@@ -42,6 +42,7 @@ pub(super) struct Features {
     pub wave: bool,
     pub sorted: bool,
     pub deferred: bool,
+    pub local: bool,
     pub clustered: bool,
     pub spatial: bool,
     pub punctual: bool,
@@ -51,10 +52,58 @@ pub(super) struct Features {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pass {
     Integrate,
+    LocalResume,
     Allocate,
     Shadow,
     Emit,
 }
+// One region spans five 8x8 groups on each axis. The resume dispatch
+// includes padding so that even a partial right/bottom region has all ranks.
+pub(super) const LOCAL_SIDE: u32 = 40;
+pub(super) fn local_grid(size: [u32; 2]) -> [u32; 2] {
+    size.map(|n| n.div_ceil(LOCAL_SIDE))
+}
+impl Features {
+    fn local_receiver(self) -> bool {
+        self.lights != LightSelection::SkyOnly || !self.area_only
+    }
+
+    // A short record can cover more rows without growing the old working
+    // set. Only widen when the entire last dispatch will be useful.
+    pub(super) fn local_band_rows(self, layout: Layout, rows: u32) -> u32 {
+        if self.standard && layout.pages == 0 && !self.local_receiver() {
+            for height in (10..=12).rev() {
+                if rows.is_multiple_of(height) {
+                    return height;
+                }
+            }
+        }
+        rows.min(9)
+    }
+
+    // Keep in sync with local_continuation.hlsli. No half precision conversion.
+    pub(super) fn local_stride(self, layout: Layout) -> u32 {
+        let medium = if self.volume {
+            // Standard materials still need IOR history but never free flight.
+            let stack = if self.single_solid {
+                16
+            } else if self.standard {
+                32
+            } else {
+                64
+            };
+            stack + 16 * u32::from(!self.standard)
+        } else {
+            0
+        };
+        // Mapped and graph materials also need the resolved hit, cone
+        // and footprint before suspending the continuation.
+        64 + medium
+            + 80 * u32::from(layout.pages > 0 || !self.standard)
+            + 32 * u32::from(self.local_receiver())
+    }
+}
+
 pub(super) fn kernel(
     size: [u32; 2],
     layout: Layout,
@@ -98,6 +147,7 @@ pub(super) fn kernel(
         wave,
         sorted,
         deferred,
+        local,
         clustered,
         spatial,
         punctual,
@@ -154,6 +204,9 @@ pub(super) fn kernel(
     if wave {
         inputs.extend(["worklist", "next_queue", "launch", "path_state"]);
     }
+    if local {
+        inputs.extend(["path_state", "next_queue"]);
+    }
     if spatial {
         inputs.push("feedback_out");
     }
@@ -164,12 +217,15 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "{}#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "{}#define TI_LOCAL {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             if standard {
                 "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n"
             } else {
                 ""
             },
+            u32::from(local),
+            u32::from(pass == Pass::LocalResume),
+            LOCAL_SIDE,
             u32::from(roulette),
             u32::from(single_solid),
             u32::from(area_only),
@@ -222,6 +278,7 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/path_queue.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/continuation.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/local_continuation.hlsli"),
                 "\n#if !TI_EMIT\n",
                 include_str!("../../../../shaders/sampling/scene/deferred.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
@@ -230,7 +287,13 @@ pub(super) fn kernel(
         ),
     );
     lighting_kernel(
-        if allocate {
+        if local {
+            let [x, y] = local_grid(size);
+            [
+                x * LOCAL_SIDE,
+                features.local_band_rows(layout, y) * LOCAL_SIDE,
+            ]
+        } else if allocate {
             [size[0].div_ceil(2), size[1]]
         } else {
             size

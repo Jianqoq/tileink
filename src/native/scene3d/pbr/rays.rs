@@ -92,7 +92,7 @@ impl RaySettings {
         self.mode == TransportMode::Hybrid
             // Bound work per full-screen dispatch just like the dense integrator.
             && (1..=4).contains(&self.samples)
-            && self.schedule == PathSchedule::Megakernel
+            && matches!(self.schedule, PathSchedule::Megakernel | PathSchedule::Local)
             && self.filter.is_none()
             && self.cache == RadianceCache::Native
             && self.reuse == TransportReuse::Off

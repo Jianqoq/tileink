@@ -34,7 +34,9 @@ let settings = pbr::RaySettings {
 
 `indirect_denoise` 依次设置漫反射 GI、反射、折射的空间降噪强度。每项为 0 到 1，默认全零。各分量使用相机完整的 SPP，开关降噪不改变采样序列或预算。全零时不创建分量图。该空间滤波独立于 NRD 和 RR。
 
-`supports_deferred_direct()` 判断配置是否兼容。需要固定预算 1 到 4 SPP 的 Megakernel、Raw、无路径引导、无焦散分支、无 ReSTIR 和无辐射缓存。真正启用自适应分配或不支持光栅可见性时用 Integrated，分量选项也随之停用。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。
+在 `pbr::RaySettings` 中选择 `schedule: PathSchedule::Local` 可在 Deferred Hybrid 中按 40×40 像素区域压紧存活路径。通常在第二次间接命中后压紧。在 Vulkan 的标准无贴图、无实体介质、仅环境光路径中，关闭轮盘时推迟到第三次间接命中。各条带复用一份全精度路径缓冲。通常每次处理至多 360 行。无需纹理足迹和上一段光源采样数据的短记录可在整除时扩到 480 行。标准无贴图材质在恢复时从命中三角形重建位置和法线，保留每个像素的采样序列和轮盘设置。需要光栅首击、1 SPP、至少两次反弹，并关闭间接空间滤波。分块灯光或其他不兼容配置沿用 Megakernel。默认仍为 `PathSchedule::Megakernel`。 在 `reference_trace live` 中设 `TRACE_SCHEDULE=local` 复测，默认值是 `mega`。详见[局部路径压紧实测](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
+
+`supports_deferred_direct()` 判断配置是否兼容。需要固定预算 1 到 4 SPP 的 Megakernel 或 Local、Raw、无路径引导、无焦散分支、无 ReSTIR 和无辐射缓存。真正启用自适应分配或不支持光栅可见性时用 Integrated，分量选项也随之停用。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。
 
 ## HDR 环境
 

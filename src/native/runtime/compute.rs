@@ -483,6 +483,7 @@ pub use copy::{Command, TextureCopy};
 #[path = "compute/buffers.rs"]
 mod buffers;
 pub use buffers::BufferUpload;
+pub(in crate::native) use buffers::PrivateScratch;
 
 #[path = "compute/image_storage.rs"]
 mod image_storage;

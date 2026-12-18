@@ -33,6 +33,10 @@ pub struct GpuReferenceTracer {
     pub(super) schedule: super::PathSchedule,
     reset: Option<ShaderPipeline>,
     shadows: Option<ShaderPipeline>,
+    local_resume: Option<(
+        ShaderPipeline,
+        crate::native::runtime::compute::PrivateScratch,
+    )>,
     photons: Option<super::photons::Photons>,
     pub(super) photon_radius: f32,
     pub(super) vertex_merging: bool,
@@ -66,7 +70,9 @@ pub struct GpuReferenceTracer {
 pub(super) const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
-use super::transport_kernel::{Features, LightSelection, Pass, Signals, kernel};
+use super::transport_kernel::{
+    Features, LOCAL_SIDE, LightSelection, Pass, Signals, kernel, local_grid,
+};
 
 impl GpuReferenceTracer {
     /// # Errors
@@ -80,6 +86,7 @@ impl GpuReferenceTracer {
             schedule: super::PathSchedule::default(),
             reset: None,
             shadows: None,
+            local_resume: None,
             photons: None,
             photon_radius: 0.,
             vertex_merging: false,
@@ -173,8 +180,12 @@ impl GpuReferenceTracer {
         };
         // A compact tail lives inside one 16-dispatch submission. Larger
         // offline batches retain bounded four-path dispatches across chunks.
+        let wave = matches!(
+            self.schedule,
+            super::PathSchedule::Wavefront | super::PathSchedule::Sorted
+        );
         let compact = sampling == super::PathSampling::Adaptive
-            && self.schedule == super::PathSchedule::Megakernel
+            && !wave
             && (4..=32).contains(&options.samples)
             && !self.vertex_merging;
         let limit = if sampling == super::PathSampling::Adaptive && !compact {
@@ -221,7 +232,6 @@ impl GpuReferenceTracer {
         } else if !self.split {
             self.guides = None;
         }
-        let wave = self.schedule != super::PathSchedule::Megakernel;
         let sorted = self.schedule == super::PathSchedule::Sorted;
         if !matches!(self.caustics, 1 | 2 | 4) {
             return Err(invalid("caustic branches must be 1, 2 or 4"));
@@ -255,8 +265,9 @@ impl GpuReferenceTracer {
         let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
         let set = lights.resolve(scene)?;
         let deferred = self.deferred_direct;
-        // Fused Hybrid owns a single dense dispatch. No queue can resume a
-        // partially accumulated lobe or reuse another lane's cluster mask.
+        // Deferred Hybrid handles the complete first surface in screen order.
+        // General wavefront and adaptive queues cannot resume its lobe sums
+        // or reuse another pixel's cluster mask.
         if deferred
             && (wave
                 || compact
@@ -285,7 +296,18 @@ impl GpuReferenceTracer {
             }
         }
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
+        // Only a single color sample can finish in either dispatch. A resumed
+        // pixel doesn't own the first pass's cluster or screen-space guides.
+        let local = self.schedule == super::PathSchedule::Local
+            && deferred
+            && options.samples == 1
+            && options.max_bounces >= 2
+            && count_lamps <= 8
+            && !spatial
+            && !cache
+            && !self.optical;
         let features = Features {
+            local,
             deferred,
             punctual: count_lamps != 0,
             clustered: count_lamps > 8,
@@ -352,6 +374,23 @@ impl GpuReferenceTracer {
             self.shadows = sorted
                 .then(|| kernel(size, layout, features, Pass::Shadow))
                 .transpose()?;
+            self.local_resume = if local {
+                let [cols, rows] = local_grid(size);
+                let bytes = (cols * features.local_band_rows(layout, rows))
+                    .checked_mul(LOCAL_SIDE.pow(2))
+                    .and_then(|n| n.checked_mul(features.local_stride(layout)))
+                    .ok_or_else(|| invalid("local path state exceeds 32-bit addressing"))?;
+                // The renderer already serializes its submissions. A single, exact-sized
+                // allocation can outlive every band and frame of this kernel variant.
+                let scratch = crate::native::runtime::compute::PrivateScratch::new(
+                    &scene.map.adapter,
+                    bytes as usize,
+                )
+                .map_err(crate::NativeError::Recording)?;
+                Some((kernel(size, layout, features, Pass::LocalResume)?, scratch))
+            } else {
+                None
+            };
             self.photons = emission;
             self.kernel = Some((layout, features, step));
         }
@@ -522,12 +561,15 @@ impl GpuReferenceTracer {
         };
         cfg[0] = [size[0], size[1], set.active, frame];
         cfg[1] = [sampler.seed, sampler.bits, ROUTES.packed(), 0];
-        let stride = 144
-            + 32 * u32::from(sorted)
-            + 64 * u32::from(palette.has_solids)
-            + 48 * u32::from(layout.pages > 0)
-            + 112 * u32::from(self.split || self.guiding)
-            + 16 * u32::from(self.guiding);
+        let stride = if local {
+            features.local_stride(layout)
+        } else {
+            144 + 32 * u32::from(sorted)
+                + 64 * u32::from(palette.has_solids)
+                + 48 * u32::from(layout.pages > 0)
+                + 112 * u32::from(self.split || self.guiding)
+                + 16 * u32::from(self.guiding)
+        };
         // Row 5.xy belongs to the IES directory, even when it is empty.
         raw[3][3] = stride;
         raw[5][2] = input
@@ -818,10 +860,41 @@ impl GpuReferenceTracer {
                         queue.dispatch(&mut b, depth)?;
                     }
                 } else {
+                    if let Some((_, scratch)) = &self.local_resume {
+                        let [cols, rows] = local_grid(size);
+                        let count = cols
+                            .checked_mul(rows)
+                            .ok_or_else(|| invalid("local tile count"))?;
+                        args.push(crate::NativeShaderResource(
+                            scratch
+                                .bind(&mut b.batch)
+                                .map_err(crate::NativeError::Recording)?,
+                        ));
+                        // Only counters need clearing. Each active slot is initialized
+                        // by the producer, and the tail skips all unoccupied slots.
+                        args.push(b.buffer(vec![0; count as usize * 4])?);
+                    }
                     args.extend(layers);
                     args.extend_from_slice(&geometry);
                     args.push(images[slot]);
-                    b.record(step, &args)?;
+                    if let Some((resume, _)) = &self.local_resume {
+                        let [cols, rows] = local_grid(size);
+                        for row in
+                            (0..rows).step_by(features.local_band_rows(layout, rows) as usize)
+                        {
+                            // gates.zw are unused by this color-only reference path.
+                            // Keep pixel coordinates and sample domains global.
+                            if row != 0 {
+                                cfg[3][2] = row * LOCAL_SIDE;
+                                cfg[3][3] = row * cols;
+                                args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
+                            }
+                            b.record(step, &args)?;
+                            b.record(resume, &args)?;
+                        }
+                    } else {
+                        b.record(step, &args)?;
+                    }
                     // The indirect tail consumes unnormalized sums from the dense prefix.
                     if first + count == limit
                         && let Some([_, launch]) = tail

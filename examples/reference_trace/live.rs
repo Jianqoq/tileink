@@ -28,6 +28,11 @@ pub(super) fn run(
     let settings = pbr::RaySettings {
         samples,
         bounces: export.bounces,
+        schedule: match env::var("TRACE_SCHEDULE").as_deref() {
+            Ok("local") => PathSchedule::Local,
+            Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
+            _ => return Err("invalid live TRACE_SCHEDULE".into()),
+        },
         path_roulette: match env::var("TRACE_ROULETTE").as_deref() {
             Ok("1") => true,
             Err(_) | Ok("0") => false,

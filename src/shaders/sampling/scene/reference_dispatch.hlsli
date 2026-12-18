@@ -8,7 +8,13 @@ float4 gi=0,reflection=0,transmission=0;
 #if !TI_COMPACT
 const bool tail=false;
 #endif
-#if TI_COMPACT
+#if TI_LOCAL
+p.y+=asuint(settings.gates.z);
+#endif
+#if TI_LOCAL_RESUME
+uint local_address;
+if(!ti_local_pop(p,lane,local_address))return;
+#elif TI_COMPACT
 bool tail=(settings.features.x>>31)!=0u;
 if(tail){if(!ti_pop(p,lane))return;}
 else if(any(p>=settings.region.xy))return;
@@ -19,6 +25,19 @@ if(settings.features.x>0){
 #else
 if(any(p>=settings.region.xy))return;
 #endif
+// Only the owner of the completed pixel writes its result.
+#if TI_LOCAL && !TI_LOCAL_LOOP
+bool valid,pending;
+TiSignals g;
+float3 sample_rgb=ti_reference(p,0u,valid,g,pending
+#if TI_LOCAL_RESUME
+    ,local_address
+#endif
+);
+if(pending)return;
+float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
+TI_STORE(p,result);
+#else
 uint first=settings.options.w,count=settings.features.x;
 uint budget=ti_budget(p);
 uint limit=settings.features.z+(settings.features.w==2u?min(settings.features.z/2u,max(1u,settings.features.z/4u)):0u);
@@ -88,6 +107,9 @@ uint branch=0;
         ,cluster
 #endif
     );
+#if TI_LOCAL_LOOP
+    if(pending)return;
+#endif
 #if TI_SPATIAL
     valid=valid && all(isfinite(g.gi)) && all(isfinite(g.reflection)) && all(isfinite(g.transmission));
     if(valid && all(isfinite(sample_rgb))){
@@ -173,4 +195,5 @@ feedback_out[p+row]=reflection/float(budget);
 feedback_out[p+2*row]=transmission/float(budget);
 #endif
 TI_STORE(p,sum);
+#endif
 }

@@ -31,6 +31,9 @@ bool ti_receiver(uint2 p,out TiHit hit,out bool valid){
 }
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
+#if TI_LOCAL_RESUME
+    ,uint local_address
+#endif
 #if TI_CLUSTERED
     ,uint2 cluster
 #endif
@@ -57,10 +60,15 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     float prev_pdf=1;
     float3 receiver=0,receiver_n=0;
     bool atom=true,found=true,reused=mode.y!=0u;
-#if TI_ROULETTE
+#if TI_ROULETTE || TI_LOCAL
     bool refracted=false;
 #endif
     uint start=0;
+#if TI_LOCAL_RESUME
+    start=TI_LOCAL_SPLIT+1u;
+    ti_local_load(local_address,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
+        prev_pdf,frame,origin,media);
+#else
 #if TI_WAVEFRONT
     start=settings.features.x;
     uint id=p.x+p.y*settings.region.x;
@@ -101,6 +109,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         if(!ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
 #endif
     }
+#endif
     uint3 domains=asuint(settings.gates.xyz);
     // A single replay represents an entire depth interval. Keep an
     // independent connection per depth as a defensive estimator. Both
@@ -395,7 +404,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
 #endif
         TiHit target;
+#if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && TI_NO_MAPS
+        // No ray footprint consumes the next surface before the split.
+        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
+        if(found && bounce!=TI_LOCAL_SPLIT)ti_resolve_geometry(target,x.dir);
+#else
         found=ti_closest_from(origin,x.dir,0,3.402823466e38f,255u,face,target);
+#endif
 #if !TI_STANDARD || !TI_NO_MAPS
         if(found){
             cone=ti_advance_cone(cone,target.t,x.spread,eta);
@@ -408,6 +423,15 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         view=-x.dir;
         prev_pdf=x.pdf;
         atom=x.delta!=0u;
+#if TI_LOCAL && !TI_LOCAL_RESUME
+        // Misses finish here, including free-flight events in a medium.
+        if(bounce==TI_LOCAL_SPLIT && found){
+            ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
+                prev_pdf,frame,origin,media);
+            pending=true;
+            return 0;
+        }
+#endif
 #if TI_WAVEFRONT
         // Sort only populated first extensions. Misses (including paths
         // inside a medium) finish locally. The sparse tail stays in registers.

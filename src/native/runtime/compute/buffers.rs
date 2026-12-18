@@ -17,6 +17,25 @@ pub struct BufferUpload {
     pub copies: Vec<[u64; 3]>,
     pub accepted: Rc<Cell<bool>>,
 }
+/// Device-local work area private to an ordered producer and consumer.
+/// The producer must initialize every byte its consumer reads in the same
+/// batch. Inactive slots may remain unwritten. Never expose the underlying
+/// buffer to uploads, readback, or users that expect persistent contents.
+pub(in crate::native) struct PrivateScratch(Buffer);
+
+impl PrivateScratch {
+    pub(in crate::native) fn new(
+        adapter: &crate::native::runtime::adapter::Adapter,
+        bytes: usize,
+    ) -> Result<Self> {
+        Buffer::new(adapter, bytes).map(Self)
+    }
+
+    pub(in crate::native) fn bind(&self, batch: &mut ComputeBatch) -> Result<ResourceId> {
+        batch.persistent_buffer(&self.0, &[], true)
+    }
+}
+
 impl ComputeBatch {
     /// A later consumer can read an earlier GPU producer in the same batch.
     /// Reuse its resource ID so transitions and memory barriers stay ordered.

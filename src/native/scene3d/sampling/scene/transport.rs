@@ -143,6 +143,10 @@ pub enum PathSampling {
 pub enum PathSchedule {
     #[default]
     Megakernel,
+    /// Pack surviving paths within 40x40 regions in single-sample deferred
+    /// Hybrid. Trades additional GPU memory for denser continuation waves.
+    /// Other configurations use the megakernel.
+    Local,
     /// Compact surviving paths and launch the next bounce indirectly.
     Wavefront,
     /// Sort first-hit extensions by material, batch shadow queries and fuse the sparse tail.
