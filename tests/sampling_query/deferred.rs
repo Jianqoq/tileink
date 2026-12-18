@@ -230,6 +230,107 @@ fn primary_lamps_are_exact_shadowed_and_not_counted_twice() -> Result<()> {
 }
 
 #[test]
+fn deferred_distinguishes_sky_from_a_single_offscreen_triangle() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let quad = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let triangle = Mesh::new(&ctx, &vertices(), &[0, 2, 1])?;
+    let receiver = LodChain::new(&quad);
+    let emitter = LodChain::new(&triangle);
+    let instances = [
+        pbr::Instance {
+            geometry: &receiver,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+            material: 0,
+        },
+        pbr::Instance {
+            // Behind the camera, but visible to both NEE and BSDF rays.
+            geometry: &emitter,
+            model: Mat4::from_translation(Vec3::Z * 4.),
+            motion_id: 2,
+            material: 1,
+        },
+    ];
+    let sky = GpuEnvironment::from_latlong(&d, [1, 1], &[[1., 0., 0.]])?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(9, 9)?;
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Hybrid,
+        direct_lighting: pbr::DirectLighting::Deferred,
+        samples: 4,
+        bounces: 1,
+        environment: [0.; 3],
+        ..Default::default()
+    };
+    // Keep the topology, descriptor count and analytic lamp mask constant.
+    // A count-only shader key would misinterpret the triangle as the sky.
+    for (environment, lit) in [
+        (true, false),
+        (false, true),
+        (true, false),
+        (true, true),
+        (false, false),
+    ] {
+        renderer.set_ray_environment(environment.then(|| sky.clone()))?;
+        let surface = pbr::Material {
+            metallic: 0.,
+            specular: 0.,
+            color: [0.5, 0.5, 0.5, 1.],
+            ..Default::default()
+        };
+        let lamp = pbr::Material {
+            double_sided: true,
+            color: [0., 0., 0., 1.],
+            emissive: if lit { [0., 1., 0.] } else { [0.; 3] },
+            emissive_strength: 2.,
+            metallic: 0.,
+            specular: 0.,
+            ..Default::default()
+        };
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[surface, lamp],
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            [9, 9],
+            View::default(),
+            settings,
+            &[],
+        )?;
+        let fused = frame
+            .submissions
+            .iter()
+            .any(|job| job.pass_info().unwrap().0 == "Hybrid lighting");
+        frame.wait()?;
+        if cfg!(feature = "dx12") {
+            assert!(fused);
+        }
+        let pixels = d.read_f32(renderer.ray_output().unwrap())?;
+        for channel in 0..3 {
+            let sum: f32 = pixels.iter().map(|p| p[channel]).sum();
+            assert!(sum.is_finite());
+            assert_eq!(
+                sum > 0.,
+                [environment, lit, false][channel],
+                "sky={environment}, mesh={lit}, channel={channel}, sum={sum}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn deferred_keeps_normal_maps_and_coat_when_switching_materials() -> Result<()> {
     use tileink::scene3d::AddressMode;
     let Some((ctx, d)) = device()? else {

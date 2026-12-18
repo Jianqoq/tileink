@@ -66,7 +66,7 @@ pub struct GpuReferenceTracer {
 pub(super) const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
-use super::transport_kernel::{Features, Pass, Signals, kernel};
+use super::transport_kernel::{Features, LightSelection, Pass, Signals, kernel};
 
 impl GpuReferenceTracer {
     /// # Errors
@@ -318,9 +318,15 @@ impl GpuReferenceTracer {
                     == 1,
             standard: deferred && palette.standard,
             roulette: self.path_roulette && options.max_bounces >= 2,
-            // Count resolved emitters, including every mesh triangle and the sky.
-            // A live light change across this boundary must replace the kernel.
-            single_light: deferred && set.active <= 1,
+            // Resolution counts every emitting mesh triangle and the environment,
+            // including emitters that are invisible to the raster camera.
+            lights: if !deferred || set.active > 1 {
+                LightSelection::Tree
+            } else if set.active == 1 && lights.extra.environment.is_some() {
+                LightSelection::SkyOnly
+            } else {
+                LightSelection::AtMostOne
+            },
             area_only: deferred && lights.base.active == 0 && lights.profiles.is_empty(),
             replay: input.bank.is_some(),
         };
@@ -561,10 +567,10 @@ impl GpuReferenceTracer {
             };
             // Keep the shared binding layout, but don't allocate and dispatch
             // a hierarchy builder when both MIS directions use unit mass.
-            let tree = if features.single_light {
-                emitters
-            } else {
+            let tree = if features.lights == LightSelection::Tree {
                 b.import_texture(set.hierarchy()?)?
+            } else {
+                emitters
             };
             let shared = [
                 emitters,

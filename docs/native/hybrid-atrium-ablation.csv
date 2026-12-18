@@ -1,0 +1,14 @@
+run,order,api,variant,frames,median,p95,peak_gpu_ms,changed
+env,0,dx12,original,128,3.847168,4.557824,4.798464,0
+env,0,vulkan,original,128,3.516064,11.804256,12.729792,0
+env,1,dx12,sky,128,3.350528,4.078592,4.317184,0
+env,1,vulkan,sky,128,3.082848,3.660928,13.024736,0
+env,2,dx12,no_mesh_lookup,128,3.804160,4.542464,4.773888,0
+env,2,vulkan,no_mesh_lookup,128,3.359232,3.941824,13.172544,0
+env,3,dx12,sky+no_mesh_lookup,128,3.300352,4.052992,4.161536,0
+env,3,vulkan,sky+no_mesh_lookup,128,3.348640,4.181184,12.09408,0
+env,5,dx12,sky+no_mesh_lookup,128,3.304448,3.804160,4.09088,0
+env,5,vulkan,sky+no_mesh_lookup,128,3.345408,4.118752,4.187872,0
+env,6,dx12,original,128,3.846144,4.581376,4.666368,0
+env,6,vulkan,original,128,3.354528,4.134112,4.20528,0
+first,9,dx12,unsafe_no_edge_check,112,3.000320,3.724288,3.866624,96

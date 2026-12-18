@@ -10,6 +10,11 @@ float3 ti_environment(float3 direction){
 }
 float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,float3 n,out bool registered){
     registered=false;
+#if TI_SKY_ONLY
+    // No mesh is registered in the emitter list. The caller still adds
+    // local material emission for every unregistered hit.
+    return 0;
+#else
     uint4 info=TI_RAW(1);
     uint lo=0u,hi=info.w;
     while(lo<hi){
@@ -31,6 +36,7 @@ float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,f
         }
     }
     return 0;
+#endif
 }
 // Analytic panels are absent from the TLAS. Trace the complementary ray
 // against their compact index list without reselecting a random emitter.
@@ -99,7 +105,12 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
     if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
 #endif
+#if TI_SKY_ONLY
+    // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
+    const uint kind=6u;
+#else
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
+#endif
 #if TI_PUNCTUAL
     // These delta emitters are already integrated exactly. Retain the
     // unconditional BVH probability for all remaining stochastic samples.

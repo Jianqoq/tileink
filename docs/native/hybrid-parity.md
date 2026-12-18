@@ -1,6 +1,6 @@
 # Hybrid 光照的 DX12 与 Vulkan 性能差距
 
-[视口接入](live-rays.md) · [本轮 64 条原始数据](hybrid-parity.csv) · [着色器对照](hybrid-parity-ablation.csv) · [上一版反弹与路径轮盘测试](hybrid-depth.md)
+[视口接入](live-rays.md) · [本轮 64 条原始数据](hybrid-parity.csv) · [着色器对照](hybrid-parity-ablation.csv) · [上一版反弹与路径轮盘测试](hybrid-depth.md) · [后续中庭与 Vulkan 慢帧复测](hybrid-atrium.md)
 
 ## 差距从哪里来
 

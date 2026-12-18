@@ -56,6 +56,11 @@ def options(stage):
 def run(*cmd, **env):
     clean = {k: v for k, v in os.environ.items()
              if not k.startswith('TRACE_')}
+    if len(cmd) > 2 and cmd[2] == 'live':
+        # Some Windows runners give each invocation a new LOCALAPPDATA.
+        # Keep verified shader artifacts across runs, honoring user overrides.
+        target = Path(clean.get('CARGO_TARGET_DIR', ROOT/'target'))
+        clean.setdefault('TILEINK_NATIVE_SHADER_CACHE_DIR', str(target/'reference-shaders'))
     subprocess.run(cmd, cwd=ROOT, check=True, env=clean | env)
 
 

@@ -4,6 +4,8 @@ use super::*;
 use std::{fmt::Write as _, path::Path, time::Instant};
 use tileink::scene3d::{Renderer3D, View};
 
+const PREFIX: usize = 12;
+
 pub(super) fn run(
     ctx: &tileink::NativeContext,
     scene: &pbr::Scene<'_>,
@@ -94,7 +96,6 @@ pub(super) fn run(
             )
         },
     ));
-    let mut renderer = Renderer3D::new(ctx);
     let size = [export.width, export.height];
     let target = ctx.create_texture(size[0], size[1])?;
 
@@ -116,7 +117,11 @@ pub(super) fn run(
     for (m, mesh) in materials.iter_mut().zip(&export.meshes) {
         m.double_sided = mesh.emission != [0.; 3];
     }
-    for j in 0..frames + 12 {
+    let png = !capture && env::var_os("TRACE_TIMINGS_ONLY").is_none();
+    let mut timeline = Vec::new();
+    let start = Instant::now();
+    let mut draw = |renderer: &mut Renderer3D, j: usize, phase: &'static str| -> Result<()> {
+        let measured = phase == "measure";
         let k = j % (2 * n);
         let key = &export.cameras[k.min(2 * n - 1 - k)];
         let now = Instant::now();
@@ -147,29 +152,43 @@ pub(super) fn run(
             ..*scene
         };
         let mut ms = 0.;
+        let mut lighting = 0.;
         for job in current
-            .render_rays(&mut renderer, &target, size, view, settings, &lamps)?
+            .render_rays(renderer, &target, size, view, settings, &lamps)?
             .submissions
         {
             let name = job.pass_info().map_or("Other", |info| info.0);
-            if capture && j == 0 {
+            if capture && phase == "prefix" && j == 0 {
                 initial_passes.push(name);
             }
             let duration = bench::elapsed(job)?;
-            if j >= 12 {
+            if matches!(name, "Hybrid lighting" | "Ray transport") {
+                lighting += duration;
+            }
+            if measured {
                 *passes.entry(name).or_insert(0.) += duration;
             }
             ms += duration;
         }
-        if j >= 12 {
-            wall += now.elapsed().as_secs_f64();
+        let elapsed = now.elapsed().as_secs_f64();
+        timeline.push((
+            phase,
+            j,
+            now.duration_since(start).as_secs_f64(),
+            elapsed,
+            ms,
+            lighting,
+        ));
+        if measured {
+            wall += elapsed;
             times.push(ms);
             peak = peak.max(
                 ctx.memory_usage()
                     .ok_or("missing memory telemetry")?
                     .used_bytes,
             );
-            if capture && j < 12 + n {
+        } else if phase == "capture" && j >= PREFIX {
+            if capture {
                 let source = renderer.ray_output().ok_or("missing linear output")?;
                 let pixels = SamplingDevice::new(ctx).read_f32(source)?;
                 if pixels
@@ -183,17 +202,52 @@ pub(super) fn run(
                     .flat_map(|p| p[..3].iter().flat_map(|x| x.to_le_bytes()))
                     .collect();
                 fs::write(
-                    root.join(format!("{backend}-{samples}-{}.rgb", j - 12)),
+                    root.join(format!("{backend}-{samples}-{}.rgb", j - PREFIX)),
                     rgb,
                 )?;
-            } else if env::var_os("TRACE_TIMINGS_ONLY").is_none() && j < 12 + n {
+            } else if png {
                 target
                     .readback()?
                     .readback()?
-                    .save(root.join(format!("{backend}-{}.png", j - 12)))?;
+                    .save(root.join(format!("{backend}-{}.png", j - PREFIX)))?;
             }
         }
+        Ok(())
+    };
+
+    {
+        let mut renderer = Renderer3D::new(ctx);
+        for j in 0..PREFIX {
+            draw(&mut renderer, j, "prefix")?;
+        }
+        for j in PREFIX..PREFIX + frames {
+            draw(&mut renderer, j, "measure")?;
+        }
     }
+    // Replay the identical prefix on a fresh renderer after measurement.
+    // No readback, disk IO or additional warmup alters the timed stream.
+    if !capture {
+        target
+            .readback()?
+            .readback()?
+            .save(root.join(format!("{backend}.png")))?;
+    }
+    if capture || png {
+        let mut replay = Renderer3D::new(ctx);
+        for j in 0..PREFIX + frames.min(n) {
+            draw(&mut replay, j, "capture")?;
+        }
+    }
+    let mut report = String::from("phase,frame,start_ms,wall_ms,gpu_ms,lighting_ms\n");
+    for (phase, j, start_s, wall_s, gpu_ms, lighting_ms) in timeline {
+        writeln!(
+            report,
+            "{phase},{j},{:.6},{:.6},{gpu_ms:.6},{lighting_ms:.6}",
+            start_s * 1000.,
+            wall_s * 1000.
+        )?;
+    }
+    fs::write(root.join(format!("{backend}-{samples}-frames.csv")), report)?;
     times.sort_by(f64::total_cmp);
     let q = |p: usize| times[(frames * p).div_ceil(100) - 1];
     fs::write(
@@ -217,11 +271,6 @@ pub(super) fn run(
             writeln!(report, "{name},{:.6}", duration / frames as f64)?;
         }
         fs::write(root.join(format!("{backend}-{samples}-passes.csv")), report)?;
-        return Ok(());
     }
-    target
-        .readback()?
-        .readback()?
-        .save(root.join(format!("{backend}.png")))?;
     Ok(())
 }

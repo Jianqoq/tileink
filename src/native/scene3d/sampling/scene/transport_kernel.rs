@@ -12,6 +12,14 @@ pub(super) enum Signals {
     Split,
     Training,
 }
+// Environment and a single finite emitter have equal selection mass,
+// but different sampling code. Include that distinction in the kernel key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LightSelection {
+    Tree,
+    AtMostOne,
+    SkyOnly,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -28,7 +36,7 @@ pub(super) struct Features {
     pub single_solid: bool,
     pub standard: bool,
     pub area_only: bool,
-    pub single_light: bool,
+    pub lights: LightSelection,
     pub roulette: bool,
     pub replay: bool,
     pub wave: bool,
@@ -84,7 +92,7 @@ pub(super) fn kernel(
         single_solid,
         standard,
         area_only,
-        single_light,
+        lights,
         roulette,
         replay,
         wave,
@@ -156,7 +164,7 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "{}#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "{}#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             if standard {
                 "#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n"
             } else {
@@ -165,7 +173,8 @@ pub(super) fn kernel(
             u32::from(roulette),
             u32::from(single_solid),
             u32::from(area_only),
-            u32::from(single_light),
+            u32::from(lights != LightSelection::Tree),
+            u32::from(lights == LightSelection::SkyOnly),
             u32::from(deferred),
             u32::from(clustered),
             u32::from(spatial),

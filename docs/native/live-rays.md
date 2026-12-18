@@ -136,4 +136,6 @@ cargo run --release --example reference_trace -- target/scene-1080 live target/l
 cargo run --release --no-default-features --features vulkan --example reference_trace -- target/scene-1080 live target/live-1080
 ```
 
+`live` 会在输出目录写入 `<backend>-<SPP>-frames.csv`。首帧包含管线准备。从首帧起记录原有的 12 帧启动序列，然后连续测量 `TRACE_FRAMES` 帧。需要图像时，在测量结束后用新视口从头回放相同的相机与采样序列，并在原来的帧号读回。时间线分别标为 `prefix`、`measure` 和 `capture`。通过 Python 测量脚本启动时，着色器缓存默认放在 Cargo 目标目录的 `reference-shaders` 下。可用 `TILEINK_NATIVE_SHADER_CACHE_DIR` 指定目录。详见[中庭复测](hybrid-atrium.md)。
+
 `target/scene-1080` 是导出目录的副本，保留 `triangles.bin`，将 `scene.json` 的 width、height 设为 1920 和 1080。固定机位对照时只保留 cameras 的第一项，用 `bench` 替换 `live`，设置 `TRACE_FX=off`、`TRACE_SAMPLING=stratified` 和对应的 `TRACE_SPP`。改变尺寸后需另行渲染同尺寸参考图才能计算误差。
