@@ -111,8 +111,17 @@ impl GpuEnvironment {
             "",
             include_str!("../../../../shaders/sampling/scene/env_marginal.hlsli"),
         )?;
+        let cosine_mix = cosine_weight(first, second, w);
         let mut cfg = resident::params([w, h]);
-        cfg[2][0] = peak.max(f32::MIN_POSITIVE).to_bits();
+        let scale = peak.max(f32::MIN_POSITIVE);
+        cfg[2][0] = scale.to_bits();
+        // For concentrated skies the BSDF rarely finds a narrow emitter.
+        // Put 1/4 of the importance draws on Y^2. Normalize both proposals
+        // to the same integrated power: the light selector also reads it.
+        // Y on the GPU is divided by scale. A black sky keeps cosine_mix > 0.
+        if cosine_mix == 0. {
+            cfg[2][1] = ((first * f64::from(scale) / second) as f32).to_bits();
+        }
         let mut batch = NativeShaderBatch::new(&device.context);
         let settings = batch.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
         let src = batch.import_texture(&input)?;
@@ -124,7 +133,7 @@ impl GpuEnvironment {
             device: device.clone(),
             table,
             active: peak > 0.,
-            cosine_mix: cosine_weight(first, second, w),
+            cosine_mix,
             rotation: Quat::IDENTITY,
         })
     }

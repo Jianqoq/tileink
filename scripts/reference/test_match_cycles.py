@@ -33,7 +33,7 @@ class MatchCycles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             args = SimpleNamespace(library=root, targets=root/'targets.csv', curve=root/'curve.csv',
-                                   after=root, frames=3, detail_from=root/'prior.csv', output=root/'detail.csv')
+                                   after=root, frames=3, detail_reference=None, detail_from=root/'prior.csv', output=root/'detail.csv')
             common = dict(scene='a', height=1080, rmse=.1, mae=.05, p99=.3)
             bench.write(args.targets, [dict(common, spp=64)])
             bench.write(args.detail_from, [
@@ -48,6 +48,31 @@ class MatchCycles(unittest.TestCase):
             measure.assert_called_once_with(root/'dx12.exe', root/'a-1080', [80], 3)
             self.assertEqual([(r['spp'], r['passed']) for r in bench.read(args.output)],
                              [('64', '0'), ('80', '1'), ('64', '1')])
+
+    def test_frozen_gate_rechecks_both_builds_against_the_same_three_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(library=root, targets=root/'targets.csv', curve=root/'curve.csv',
+                                   before=root/'before', after=root/'after', frames=3,
+                                   detail_reference=root/'history.csv', detail_from=root/'pair.csv',
+                                   output=root/'result.csv')
+            common = dict(scene='a', height=1080, spp=64, rmse=.1, mae=.05, p99=.3)
+            bench.write(args.targets, [common])
+            old = [dict(common, api=api, build='before', frames=3, passed=1, cycles_spp=64, p99=.25)
+                   for api in ('dx12', 'vulkan')]
+            bench.write(args.detail_reference, old)
+            pair = [dict(r, build=b, p99=.28 if b == 'before' else .24,
+                         mae=.051 if b == 'after' else .05) for r in old for b in ('before', 'after')]
+            bench.write(args.detail_from, pair)
+            bench.write(args.curve, [dict(r, p99=.25, mae=.05, spp=80) for r in pair])
+            with (patch.object(bench, 'measure', return_value=[dict(rmse=.1, mae=.05, p99=.25, spp=80, frames=3)]) as measure,
+                  patch.object(bench, 'SCENES', ['a']), patch.object(bench, 'HEIGHTS', [1080]),
+                  patch('builtins.print')):
+                bench.check_detail(args)
+            self.assertEqual([call.args[0] for call in measure.call_args_list],
+                             [root/b/f'{api}.exe' for api in ('dx12', 'vulkan') for b in ('before', 'after')])
+            self.assertEqual([(r['spp'], r['passed']) for r in bench.read(args.output)],
+                             [('64', '0'), ('80', '1')] * 4)
 
     def test_limits_are_unique_and_finite(self):
         target = dict(scene='a', height='1080', spp='16', rmse=0.1, mae=0.06)

@@ -142,6 +142,7 @@ def check_detail(args):
     """Also protect the old attained quality and the high-error tail at Cycles 64."""
     targets = limits(read(args.targets))
     curve, matched = read(args.curve), read(args.detail_from)
+    reference = read(args.detail_reference) if args.detail_reference else matched
     results = []
     for h in HEIGHTS:
         for scene in SCENES:
@@ -149,30 +150,36 @@ def check_detail(args):
                 def matches(row):
                     return row['scene'] == scene and int(row['height']) == h and row['api'] == api
 
-                before, after = ([r for r in matched if matches(r) and int(r['cycles_spp']) == 64
-                                  and int(r['passed']) and r['build'] == b] for b in ('before', 'after'))
-                if len(before) != 1 or len(after) != 1 or int(after[0]['frames']) != args.frames:
-                    raise ValueError(f'incompatible measurements for {scene}, {h}, {api}')
-                gate = detail_limits(targets[scene, h, 64], before[0])
+                def confirmed(data, build):
+                    found = [r for r in data if matches(r) and int(r['cycles_spp']) == 64
+                             and int(r['passed']) and r['build'] == build]
+                    if len(found) != 1 or int(found[0]['frames']) != args.frames:
+                        raise ValueError(f'incompatible measurements for {scene}, {h}, {api}, {build}')
+                    return found[0]
+
+                gate = detail_limits(targets[scene, h, 64], confirmed(reference, 'before'))
 
                 def meets(r):
                     return all(0 <= float(r[k]) <= limit for k, limit in gate.items())
 
-                row = after[0]
-                options = sorted({int(r['spp']) for r in curve if matches(r) and r['build'] == 'after'
-                                  and int(r['spp']) > int(row['spp']) and meets(r)})
-                while True:
-                    ok = meets(row)
-                    results.append(dict(row, passed=int(ok)))
-                    write(args.output, results)
-                    print(scene, h, api, row['spp'], ok, flush=True)
-                    if ok:
-                        break
-                    if not options:
-                        raise ValueError(f'no confirmed detail match for {scene}, {h}, {api}')
-                    [r] = measure(args.after / f'{api}.exe', args.library / f'{scene}-{h}',
-                                  [options.pop(0)], args.frames)
-                    row = dict(scene=scene, height=h, api=api, build='after', cycles_spp=64, **r)
+                # A frozen gate lets two later revisions repeat a historical
+                # comparison without moving the target with either revision.
+                for build in (('before', 'after') if args.detail_reference else ('after',)):
+                    row = confirmed(matched, build)
+                    options = sorted({int(r['spp']) for r in curve if matches(r) and r['build'] == build
+                                      and int(r['spp']) > int(row['spp']) and meets(r)})
+                    while True:
+                        ok = meets(row)
+                        results.append(dict(row, passed=int(ok)))
+                        write(args.output, results)
+                        print(scene, h, api, build, row['spp'], ok, flush=True)
+                        if ok:
+                            break
+                        if not options:
+                            raise ValueError(f'no confirmed detail match for {scene}, {h}, {api}, {build}')
+                        [r] = measure(getattr(args, build) / f'{api}.exe', args.library / f'{scene}-{h}',
+                                      [options.pop(0)], args.frames)
+                        row = dict(scene=scene, height=h, api=api, build=build, cycles_spp=64, **r)
 
 
 def main():
@@ -183,7 +190,11 @@ def main():
     options = p.add_mutually_exclusive_group()
     options.add_argument('--detail-from', type=Path, help='protect RMSE, MAE and P99 using a previous match CSV')
     options.add_argument('--refresh', action='store_true', help='rerender each point of the input curve before timing')
+    p.add_argument('--detail-reference', type=Path,
+                   help='apply a historical match CSV before limits to both builds in --detail-from')
     args = p.parse_args()
+    if args.detail_reference and not args.detail_from:
+        p.error('--detail-reference requires --detail-from')
     if args.frames < 1 or args.output.exists():
         p.error('need positive frame count and a new output path')
     for name in ('library', 'before', 'after'):

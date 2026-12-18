@@ -659,6 +659,64 @@ mod tests {
     }
 
     #[test]
+    fn incident_reflection_stays_inside_a_touching_shell() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [2, 1];
+        // The reflector lies 3/8 ULP above a translated vertex. The
+        // enclosing plane is 1/4 ULP above it. Rounding the reflector
+        // first loses that displacement and then the 3/8 ULP retreat.
+        let shader = resident::build(
+            size,
+            &[],
+            concat!(
+                "#define TI_PREFIX 3\n// TI_SCENE_FUNCTIONS\n",
+                include_str!("../../../../shaders/sampling/scene/media.hlsli")
+            ),
+            "",
+            "if(any(p>=settings.region.xy))return;
+             float scale=p.x==0u?1.0f:-4.0f;
+             float step=scale*1.1920928955078125e-7f;
+             float3 a=float3(scale,0,0),e=float3(1.5f*step,1,0),f=float3(0,0,1);
+             float3 origin=ti_incident_origin(a,e,f,0.25f.xx,float3(0.375f*step,0,0));
+             TI_STORE(p,float4(origin,0));
+             }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        let mut batch = crate::NativeShaderBatch::new(&d.context);
+        let data = batch
+            .buffer(bytemuck::bytes_of(&resident::params(size)).to_vec())
+            .unwrap();
+        let output = batch.overwrite_texture(&image).unwrap();
+        batch.record(&shader, &[data, output]).unwrap();
+        batch.submit().unwrap().wait().unwrap();
+        for (origin, scale) in d.read_f32(&image).unwrap().iter().zip([1.0, -4.0]) {
+            assert_eq!(origin[0], scale * (1. + f32::EPSILON));
+            assert_eq!(&origin[1..3], &[0.25, 0.25]);
+        }
+    }
+
+    #[test]
+    fn concentrated_sky_preserves_flux_and_samples_the_peak_more_often() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        for exposure in [1.0, 128.0] {
+            let mut rgb = [[exposure; 3]; 256];
+            rgb[0] = [256. * exposure; 3];
+            let env = super::super::GpuEnvironment::from_latlong(&d, [256, 1], &rgb).unwrap();
+            let table = d.read_f32(&env.table).unwrap();
+            assert_eq!(&table[0][..3], &rgb[0]);
+            assert_eq!(&table[1][..3], &rgb[1]);
+            let [total, _, marginal, peak] = table[256];
+            let share = table[0][3] / total;
+            let expected = 0.75 * 256. / 511. + 0.25 * 65536. / (65536. + 255.);
+            assert!((share - expected).abs() < 1e-5, "peak probability {share}");
+            assert!((marginal * peak / (2. * 511. * exposure) - 1.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn guided_coat_keeps_directions_below_the_base_normal() {
         let Some(ctx) = context() else { return };
         let d = super::super::super::SamplingDevice::new(&ctx);
