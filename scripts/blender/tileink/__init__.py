@@ -1,0 +1,225 @@
+"""Tileink's Blender RenderEngine, backed by a persistent native renderer."""
+from concurrent.futures import ThreadPoolExecutor
+import math
+import time
+
+import bpy
+from bpy.props import EnumProperty, IntProperty, PointerProperty
+from bpy.app.handlers import persistent
+
+from .scene import SceneCache, columns
+from .worker import Worker
+
+
+def choices(*names):
+    return [(n, n, "") for n in names]
+
+
+class Settings(bpy.types.PropertyGroup):
+    backend: EnumProperty(name="Backend", items=[("dx12", "DX12", ""), ("vulkan", "Vulkan", "")])
+    mode: EnumProperty(name="Transport", items=choices("Hybrid", "Path"))
+    samples: IntProperty(name="Samples", default=1, min=1, max=4096)
+    bounces: IntProperty(name="Bounces", default=6, min=0, max=32)
+    filter: EnumProperty(
+        name="Ray filter",
+        items=choices("Off", "Reblur", "Relax") + [
+            ("RR", "RR", "Use the default Ray Reconstruction model"),
+            ("RR_F", "RR (F)", "Request Ray Reconstruction preset F"),
+        ],
+    )
+    cache: EnumProperty(name="Radiance cache", items=choices("Off", "Nrc", "Sharc"))
+
+
+class RenderPanel(bpy.types.Panel):
+    bl_label = "Tileink"
+    bl_idname = "RENDER_PT_tileink"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "render"
+
+    @classmethod
+    def poll(cls, context):
+        return context.engine == "TILEINK"
+
+    def draw(self, context):
+        for key in ("backend", "mode", "samples", "bounces", "filter", "cache"):
+            self.layout.prop(context.scene.tileink, key)
+
+
+def camera_for(scene, graph, size):
+    cam = scene.camera
+    if not cam or cam.data.type != "PERSP" or cam.data.shift_x or cam.data.shift_y:
+        raise ValueError("Use a centered perspective camera")
+    r = scene.render
+    projection = cam.calc_matrix_camera(graph, x=size[0], y=size[1],
+                                        scale_x=r.pixel_aspect_x, scale_y=r.pixel_aspect_y)
+    if r.pixel_aspect_x != r.pixel_aspect_y or r.use_border:
+        raise ValueError("Tileink requires square pixels and a full frame")
+    return dict(view=columns(cam.matrix_world.normalized().inverted()),
+                fov=2 * math.atan(1 / projection[1][1]),
+                near=cam.data.clip_start, far=cam.data.clip_end)
+
+
+def view_camera(context):
+    rv = context.region_data
+    if not rv.is_perspective:
+        raise ValueError("Switch to perspective view to preview Tileink")
+    return dict(view=columns(rv.view_matrix), fov=2 * math.atan(1 / rv.window_matrix[1][1]),
+                near=context.space_data.clip_start, far=context.space_data.clip_end)
+
+
+# Blender normally destroys RenderEngine between animation frames. Only
+# completed workers may move between engines. Viewports and stills stay private.
+_animation_sessions = {}
+
+
+@persistent
+def _end_animation(scene, *_):
+    for key in list(_animation_sessions):
+        if scene is None or key[0] == scene.original.session_uid:
+            worker, _, pool, _ = _animation_sessions.pop(key)
+            worker.close()
+            pool.shutdown(wait=True)
+
+
+class TileinkEngine(bpy.types.RenderEngine):
+    bl_idname = "TILEINK"
+    bl_label = "Tileink"
+    bl_use_preview = False
+    bl_use_shading_nodes_custom = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.worker = None
+        self.pool = None
+        self.pending = None
+        self.texture = None
+        self.last_view = None
+        self.dirty = True
+
+    def close(self):
+        if self.worker is not None:
+            self.worker.close(self.pending)
+            self.worker = None
+        if self.pool is not None:
+            self.pool.shutdown(wait=True)
+            self.pool = None
+        self.pending = None
+        self.last_view = None
+
+    def __del__(self):
+        self.close()
+
+    def ensure(self, graph):
+        backend = graph.scene_eval.tileink.backend
+        if not self.worker or self.worker.backend != backend:
+            self.close()
+            self.worker = Worker(backend)
+            self.cache = SceneCache(self.worker.root)
+            self.pool = ThreadPoolExecutor(max_workers=1)
+
+    def start(self, graph, camera, size, *, single_frame=False):
+        request = self.cache.export(graph, camera, size)
+        request["single_frame"] = single_frame
+        for message in sorted(self.cache.warnings):
+            self.report({"WARNING"}, message)
+        self.worker.start(request)
+        # Only pipe I/O and NumPy in the background. Never pass bpy data.
+        self.pending = self.pool.submit(self.worker.receive)
+
+    def render(self, depsgraph):
+        scene = depsgraph.scene_eval
+        r = scene.render
+        size = [max(1, n * r.resolution_percentage // 100) for n in (r.resolution_x, r.resolution_y)]
+        try:
+            camera = camera_for(scene, depsgraph, size)
+            sequence = self.is_animation and scene.tileink.filter != "Off"
+            continuous = False
+            if sequence:
+                key = (scene.original.session_uid, depsgraph.view_layer.name, scene.tileink.backend)
+                previous = _animation_sessions.pop(key, None)
+                if previous:
+                    self.close()
+                    self.worker, self.cache, self.pool, stamp = previous
+                    continuous = stamp == (scene.frame_current, scene.camera.original.session_uid)
+            self.ensure(depsgraph)
+            self.cache.invalidate(depsgraph)
+            if not continuous:
+                self.cache.reset = True
+            self.update_stats("Tileink", "Rendering")
+            self.start(depsgraph, camera, size, single_frame=not sequence)
+            while not self.pending.done():
+                if self.test_break():
+                    self.close()
+                    return
+                time.sleep(.01)
+            pixels, _ = self.pending.result()
+            self.pending = None
+            result = self.begin_result(0, 0, *size)
+            try:
+                result.layers[0].passes["Combined"].rect = pixels.reshape(-1, 4)
+            except Exception:
+                self.end_result(result, cancel=True)
+                raise
+            self.end_result(result)
+            self.update_progress(1.)
+            if sequence:
+                stamp = (scene.frame_current + 1, scene.camera.original.session_uid)
+                _animation_sessions[key] = self.worker, self.cache, self.pool, stamp
+                self.worker = self.cache = self.pool = None
+        except Exception as error:
+            self.close()
+            self.report({"ERROR"}, str(error))
+
+    def view_update(self, context, depsgraph):
+        if self.worker:
+            self.cache.invalidate(depsgraph)
+        self.dirty = True
+        self.tag_redraw()
+
+    def view_draw(self, context, depsgraph):
+        import gpu
+        from gpu_extras.presets import draw_texture_2d
+        try:
+            self.ensure(depsgraph)
+            if self.pending and self.pending.done():
+                pixels, _ = self.pending.result()
+                self.pending = None
+                height, width, _ = pixels.shape
+                buf = gpu.types.Buffer("FLOAT", pixels.size, pixels.ravel())
+                self.texture = gpu.types.GPUTexture((width, height), format="RGBA32F", data=buf)
+            size = [context.region.width, context.region.height]
+            view = view_camera(context)
+            if not self.pending and (self.dirty or self.last_view != (view, size)):
+                self.start(depsgraph, view, size)
+                self.last_view = view, size
+                self.dirty = False
+            if self.texture:
+                self.bind_display_space_shader(depsgraph.scene_eval)
+                try:
+                    draw_texture_2d(self.texture, (0, 0), *size)
+                finally:
+                    self.unbind_display_space_shader()
+            if self.pending:
+                self.tag_redraw()
+        except Exception as error:
+            self.close()
+            self.texture = None
+            self.update_stats("Tileink", str(error))
+
+
+def register():
+    for cls in (Settings, TileinkEngine, RenderPanel):
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.tileink = PointerProperty(type=Settings)
+    for event in ("render_init", "render_complete", "render_cancel"):
+        getattr(bpy.app.handlers, event).append(_end_animation)
+
+
+def unregister():
+    for event in ("render_init", "render_complete", "render_cancel"):
+        getattr(bpy.app.handlers, event).remove(_end_animation)
+    _end_animation(None)
+    del bpy.types.Scene.tileink
+    for cls in (RenderPanel, TileinkEngine, Settings):
+        bpy.utils.unregister_class(cls)

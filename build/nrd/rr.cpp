@@ -129,7 +129,8 @@ struct Context {
             if (mask & 2) p.pInSpecularHitDistance = img[5];
             p.pInColor = img[6];
             if (mask & 4) p.pInDiffuseHitDistance = img[7];
-            p.pInOutput = img[8];
+            p.pInMotionVectorsReflections = img[8];
+            p.pInOutput = img[9];
             p.pInWorldToViewMatrix = const_cast<float*>(frame.current.view);
             p.pInViewToClipMatrix = const_cast<float*>(frame.current.projection);
         }
@@ -164,17 +165,22 @@ struct Context {
         sr.Feature.InPerfQualityValue = quality;
         // Store 1 - hardware depth to retain precision in the FP16 guide.
         sr.InFeatureCreateFlags = c.InFeatureCreateFlags | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+        const unsigned count = mask ? 10 : 9;
         if (device.vk) {
             auto cmd = reinterpret_cast<VkCommandBuffer>(command);
             if (!feature) check(mask
                 ? NGX_VULKAN_CREATE_DLSSD_EXT1(device.vk,cmd,1,1,&feature,params,&c)
                 : NGX_VULKAN_CREATE_DLSS_EXT1(device.vk,cmd,1,1,&feature,params,&sr), "Vulkan create");
-            NVSDK_NGX_Resource_VK refs[9], *textures[9];
-            for (unsigned i=0;i<9;++i) {
+            NVSDK_NGX_Resource_VK refs[10], *textures[10];
+            for (unsigned i=0;i<count;++i) {
+                const bool output = i + 1 == count;
+                const auto format = mask && (i == 0 || i == 8) ? VK_FORMAT_R16G16_SFLOAT :
+                    mask && (i == 2 || i == 5 || i == 7) ? VK_FORMAT_R32_SFLOAT :
+                    VK_FORMAT_R16G16B16A16_SFLOAT;
                 refs[i] = NVSDK_NGX_Create_ImageView_Resource_VK(
-                    reinterpret_cast<VkImageView>(images[i+9]),reinterpret_cast<VkImage>(images[i]),
-                    {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1},VK_FORMAT_R16G16B16A16_SFLOAT,
-                    i==8 ? width : w, i==8 ? height : h, i==8);
+                    reinterpret_cast<VkImageView>(images[i+count]),reinterpret_cast<VkImage>(images[i]),
+                    {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1},format,
+                    output ? width : w, output ? height : h, output);
                 textures[i] = &refs[i];
             }
             if (!mask) {
@@ -191,8 +197,8 @@ struct Context {
             if (!feature) check(mask
                 ? NGX_D3D12_CREATE_DLSSD_EXT(cmd,1,1,&feature,params,&c)
                 : NGX_D3D12_CREATE_DLSS_EXT(cmd,1,1,&feature,params,&sr), "DX12 create");
-            ID3D12Resource* textures[9];
-            for (unsigned i=0;i<9;++i) textures[i]=reinterpret_cast<ID3D12Resource*>(images[i]);
+            ID3D12Resource* textures[10];
+            for (unsigned i=0;i<count;++i) textures[i]=reinterpret_cast<ID3D12Resource*>(images[i]);
             if (!mask) {
                 NVSDK_NGX_D3D12_DLSS_Eval_Params p{};
                 setup(p,textures,frame,w,h);
@@ -207,7 +213,7 @@ struct Context {
 };
 }
 
-TK_API uint32_t tileink_rr_version() {return 3;}
+TK_API uint32_t tileink_rr_version() {return 4;}
 TK_API uint32_t tileink_dlss_features(Runtime* runtime) {return runtime->features;}
 TK_API bool tileink_dlss_size(Runtime* runtime, uint32_t w, uint32_t h, uint32_t mode, uint32_t* size) noexcept {
     try {
@@ -235,7 +241,7 @@ TK_API void* tileink_rr_create(Runtime* device, uint32_t mask, uint32_t preset,
     uint32_t mode, uint32_t w, uint32_t h) noexcept {
     try {
         std::lock_guard guard(lock);
-        if (mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
+        if ((mask && mask != 14) || mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
         return new Context(*device, mask, preset, mode, w, h);
     } catch (...) {return nullptr;}
 }

@@ -131,6 +131,14 @@ pub struct ComputeBatch {
     filter_tile_cache: rustc_hash::FxHashMap<Vec<u32>, filter_tiles::CachedFilterTiles>,
 }
 impl ComputeBatch {
+    pub(crate) fn has_shader_writer(&self, target: ResourceId) -> bool {
+        self.passes.iter().any(|pass| {
+            pass.bindings
+                .iter()
+                .any(|(binding, resource)| *resource == target && binding.kind.writable())
+        })
+    }
+
     pub(crate) fn acceptance(&self) -> std::rc::Rc<std::cell::Cell<bool>> {
         std::rc::Rc::clone(&self.accepted)
     }

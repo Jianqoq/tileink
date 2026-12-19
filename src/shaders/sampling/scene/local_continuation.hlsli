@@ -92,7 +92,15 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
 #if TI_REPLAY
     reused=(hd.w&64u)!=0;
 #endif
-#if TI_SIGNALS || TI_GUIDING
+#if TI_FILM_SINGLE
+    float4 matte=asfloat(path_state.Load4(a0));
+    g.diffuse=matte.xyz;g.distance=matte.w;
+    g.emission=asfloat(path_state.Load3(a0+16));
+    g.other_surface=path_state.Load(a0+28)!=0;
+    primary=asfloat(path_state.Load3(a0+32));
+    fraction=asfloat(path_state.Load3(a0+48));
+    a0+=64;
+#elif TI_SIGNALS || TI_GUIDING
     ti_load_guides(a0,g,primary,fraction);
     a0+=112+16*TI_GUIDING;
 #endif
@@ -182,7 +190,15 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store3(at+36,asuint(frame.vy));
     at+=48;
 #endif
-#if TI_SIGNALS || TI_GUIDING
+#if TI_FILM_SINGLE
+    // Sample zero publishes the immutable guides before compacting.
+    // Only the in-progress radiance split crosses the queue boundary.
+    path_state.Store4(at,asuint(float4(g.diffuse,g.distance)));
+    path_state.Store4(at+16,uint4(asuint(g.emission),uint(g.other_surface)));
+    path_state.Store3(at+32,asuint(primary));
+    path_state.Store3(at+48,asuint(fraction));
+    at+=64;
+#elif TI_SIGNALS || TI_GUIDING
     ti_save_guides(at,g,primary,fraction);
     at+=112+16*TI_GUIDING;
 #endif

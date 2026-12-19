@@ -72,14 +72,6 @@ pub(super) fn create(
 ) -> Result<vk::Pipeline> {
     let (vs, ps, hash) = key.stages();
     let (program, blend) = (key.program, key.blend);
-    // The visibility vertex shader consumes only position. Keep the
-    // original stride for interleaved geometry, including extended meshes.
-    let (stride, count) = match program {
-        Program::Basic => (32, 3),
-        Program::Visibility => (32, 1),
-        Program::VisibilityExtended => (88, 1),
-        _ => (88, 7),
-    };
     let device = &surface.device;
     let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
         let words = ash::util::read_spv(&mut std::io::Cursor::new(bytes))?;
@@ -89,7 +81,6 @@ pub(super) fn create(
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)?
         })
     };
-    let bindings = [vk::VertexInputBindingDescription::default().stride(stride)];
     let attributes = [
         (0, 0, vk::Format::R32G32B32_SFLOAT),
         (1, 12, vk::Format::R32G32B32_SFLOAT),
@@ -105,8 +96,25 @@ pub(super) fn create(
             .offset(offset)
             .format(format)
     });
+    // Visibility needs position, plus UVs and vertex alpha for cutouts.
+    let cutout = [
+        attributes[0],
+        attributes[2],
+        attributes[4],
+        attributes[5],
+        attributes[6],
+    ];
+    let (stride, used) = match program {
+        Program::Basic => (32, &attributes[..3]),
+        Program::Visibility => (32, &attributes[..1]),
+        Program::VisibilityExtended => (88, &attributes[..1]),
+        Program::Cutout => (32, &cutout[..2]),
+        Program::CutoutExtended => (88, &cutout[..]),
+        _ => (88, &attributes[..]),
+    };
+    let bindings = [vk::VertexInputBindingDescription::default().stride(stride)];
     let input = vk::PipelineVertexInputStateCreateInfo::default()
-        .vertex_attribute_descriptions(&attributes[..count])
+        .vertex_attribute_descriptions(used)
         .vertex_binding_descriptions(&bindings);
     let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
         .topology(vk::PrimitiveTopology::TRIANGLE_LIST);

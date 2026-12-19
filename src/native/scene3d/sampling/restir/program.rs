@@ -183,6 +183,7 @@ pub(super) fn configured_kernel(
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)
             }
+            "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
@@ -257,7 +258,7 @@ pub(super) fn configured_kernel(
                 "texture2d<float,access::read>",
                 "texture",
             ),
-            B::WriteTexture(_) => (
+            B::WriteTexture(_) | B::ReadWriteTexture(_) => (
                 "#ifdef __spirv__\n[[vk::image_format(\"rgba32f\")]]\n#endif\nRWTexture2D<float4>",
                 "u",
                 "texture2d<float,access::write>",

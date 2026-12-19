@@ -9,7 +9,7 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
 #endif
     TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
 #if TI_INTEGRATE
-#if TI_DEFERRED
+#if TI_DEFERRED || TI_FILM_SINGLE
     // Dense, single-branch dispatch. All indices are in the base net.
     const uint branch=0u;
 #else

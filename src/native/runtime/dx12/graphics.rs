@@ -330,7 +330,11 @@ impl Dx12 {
             device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
         }
         Ok(Surface {
-            extended: key.program == super::super::graphics::Program::VisibilityExtended,
+            extended: matches!(
+                key.program,
+                super::super::graphics::Program::VisibilityExtended
+                    | super::super::graphics::Program::CutoutExtended
+            ),
             format,
             multisampled: samples > 1,
             size,

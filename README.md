@@ -4,6 +4,8 @@ Tileink is a tile-based GPU renderer for Rust. It provides immediate `Canvas` re
 
 The native `Renderer3D` renders unlit meshes, material graphs, particles, sky, ocean and fog without a Bevy dependency. [bevy_tileink](bevy_tileink/README.md) adapts Bevy worlds for [Studio](viewer/README.md) and the standalone games.
 
+Tileink’s [long-term goal](ROADMAP.md#项目长期目标) is to give high-quality offline rendering and real-time game rendering equal priority in its 3D renderer.
+
 ## Backends
 
 Windows supports DX12 (default) and Vulkan. macOS uses Metal. Linux supports Vulkan shader compilation and shared-code checks. Native device execution currently requires Windows or macOS. Select one feature per build.
@@ -42,6 +44,8 @@ can shift the origin to the previous logical pixel. The geometry query preserves
 edges where the recorder retains them and runs only when requested.
 
 ## Texture exchange and 3D
+
+The [Blender extension](scripts/blender/README.md) provides a Tileink viewport and final renders on Windows. The [native ray plugin API](docs/native/render-plugins.md) exposes per-view reconstruction and ordered linear effects. It also supports existing NRD and DLSS Ray Reconstruction settings.
 
 Open the [interactive model viewer](viewer/README.md) with `cargo run --release --manifest-path viewer/Cargo.toml`. The independent application uses native gfx_ui and Shadcn controls. It accepts GLB, glTF, OBJ with MTL, and ASCII or binary STL. Its desktop and importer dependencies stay out of the renderer crate.
 

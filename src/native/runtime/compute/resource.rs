@@ -61,6 +61,8 @@ mod tests {
             (F::Rgba8Unorm, 4),
             (F::Rgba16Float, 8),
             (F::Rgb10a2Unorm, 4),
+            (F::R32Float, 4),
+            (F::Rg16Float, 4),
             (F::Rgba32Float, 16),
         ] {
             let texture = Resource::Texture(

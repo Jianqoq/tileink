@@ -128,9 +128,47 @@ impl Surface {
         mat
     }
 }
+#[path = "blender.rs"]
+mod blender;
+
+fn decode_vertices(part: &[u8]) -> Result<Vec<Vertex>> {
+    if part.is_empty() || !part.len().is_multiple_of(96) {
+        return Err("incomplete triangle list".into());
+    }
+    let vertices: Vec<_> = part
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|v| {
+            let word = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+            Vertex {
+                position: [word(0), word(4), word(8)],
+                normal: [word(12), word(16), word(20)],
+                uv: [word(24), word(28)],
+            }
+        })
+        .collect();
+    Ok(vertices)
+}
+fn upload_mesh(ctx: &tileink::NativeContext, part: &[u8]) -> Result<Mesh> {
+    let vertices = decode_vertices(part)?;
+    create_mesh(ctx, &vertices)
+}
+fn create_mesh(ctx: &tileink::NativeContext, vertices: &[Vertex]) -> Result<Mesh> {
+    Ok(Mesh::new(
+        ctx,
+        vertices,
+        &(0..u32::try_from(vertices.len())?).collect::<Vec<_>>(),
+    )?)
+}
 pub fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let dir = PathBuf::from(args.next().ok_or("expected export folder")?);
+    if dir.as_os_str() == "--blender" {
+        return blender::serve(&PathBuf::from(
+            args.next().ok_or("expected exchange directory")?,
+        ));
+    }
     let arg = args.next().ok_or("expected sample count or bench")?;
     let benchmark = arg == "bench" || arg == "live";
     let samples = if benchmark {
@@ -174,24 +212,7 @@ pub fn run() -> Result<()> {
         }
         let (part, tail) = stream.split_at(item.count * 32);
         stream = tail;
-        let vertices: Vec<_> = part
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .map(|v| {
-                let word = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
-                Vertex {
-                    position: [word(0), word(4), word(8)],
-                    normal: [word(12), word(16), word(20)],
-                    uv: [word(24), word(28)],
-                }
-            })
-            .collect();
-        meshes.push(Mesh::new(
-            &ctx,
-            &vertices,
-            &(0..u32::try_from(item.count)?).collect::<Vec<_>>(),
-        )?);
+        meshes.push(upload_mesh(&ctx, part)?);
         if item.emission != [0.; 3] {
             sources.push(MeshLight {
                 instance: row as u64 + 1,

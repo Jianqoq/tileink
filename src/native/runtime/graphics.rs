@@ -17,6 +17,10 @@ pub(crate) enum Program {
     Visibility,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     VisibilityExtended,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Cutout,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    CutoutExtended,
     Surface,
     Blocks,
     Graph,
@@ -48,6 +52,10 @@ impl Program {
         }
         let vertex = if matches!(self, Self::Visibility | Self::VisibilityExtended) {
             shader!("visibility_vertex_main")
+        } else if matches!(self, Self::Cutout) {
+            shader!("cutout_vertex_main")
+        } else if matches!(self, Self::CutoutExtended) {
+            shader!("cutout_ext_vertex_main")
         } else if matches!(self, Self::Basic) {
             shader!("vertex_main")
         } else if matches!(
@@ -61,6 +69,7 @@ impl Program {
         let fragment = match self {
             Self::Basic => shader!("fragment_main"),
             Self::Visibility | Self::VisibilityExtended => shader!("visibility_fragment_main"),
+            Self::Cutout | Self::CutoutExtended => shader!("cutout_fragment_main"),
             Self::Surface => shader!("surface_fragment_main"),
             Self::Blocks => shader!("blocks_fragment_main"),
             Self::Graph => shader!("graph_fragment_main"),
@@ -76,7 +85,7 @@ impl Program {
         match self {
             Self::Basic => 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::Visibility | Self::VisibilityExtended => 1,
+            Self::Visibility | Self::VisibilityExtended | Self::Cutout | Self::CutoutExtended => 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Self::Resolve | Self::ResolveFixed => 6,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

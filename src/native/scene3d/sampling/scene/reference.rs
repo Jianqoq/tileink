@@ -43,6 +43,7 @@ pub struct GpuReferenceTracer {
     pub(super) vertex_merging: bool,
     pub(super) direct: Option<NativeTexture>,
     pub(super) deferred_direct: bool,
+    pub(super) hybrid_film: Option<[f32; 2]>,
     pub(super) path_roulette: bool,
     pub(super) indirect_denoise: [f32; 3],
     pub(super) indirect: Option<(NativeTexture, ShaderPipeline)>,
@@ -59,7 +60,7 @@ pub struct GpuReferenceTracer {
     field: Option<super::guiding::World>,
     pub(super) joint_mis: bool,
     pub(super) caustics: u32,
-    guides: Option<[NativeTexture; 2]>,
+    guides: Option<Vec<NativeTexture>>,
     pub(super) secondary: Option<[NativeTexture; 2]>,
     predecessor: Option<(std::rc::Weak<()>, u64)>,
     pub(super) images: Vec<NativeTexture>,
@@ -93,6 +94,7 @@ impl GpuReferenceTracer {
             vertex_merging: false,
             direct: None,
             deferred_direct: false,
+            hybrid_film: None,
             path_roulette: false,
             indirect_denoise: [0.; 3],
             indirect: None,
@@ -138,8 +140,16 @@ impl GpuReferenceTracer {
         })
     }
 
+    pub(super) fn guide_planes(&self) -> u64 {
+        self.guides.as_ref().map_or(0, |images| {
+            images.len() as u64 * u64::from(images[0].size().1 / self.size[1])
+        })
+    }
+
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
-        Some(&self.guides.as_ref()?[self.published?])
+        let guides = self.guides.as_ref()?;
+        let index = self.published?;
+        guides.get(if guides.len() == 1 { 0 } else { index })
     }
 
     /// Jitter primary rays using the visibility camera and trace all paths
@@ -242,12 +252,23 @@ impl GpuReferenceTracer {
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
         let cache = input.history.is_some();
-        let planes = if cache { 7 } else { 6 };
+        let film = self.hybrid_film;
+        let planes = if cache || film.is_some() { 7 } else { 6 };
+        // Local produces each pixel exactly once per sample, either inline
+        // or in its continuation. No invocation reads another pixel's sums.
+        let film_single = film.is_some()
+            && !cache
+            && !self.guiding
+            && self.optical
+            && local
+            && self.caustics == 1
+            && sampling != super::PathSampling::Adaptive;
+        let guide_count = if film_single { 1 } else { 2 };
         if self.split
             && self
                 .guides
                 .as_ref()
-                .is_none_or(|g| g[0].size().1 != size[1] * planes)
+                .is_none_or(|g| g.len() != guide_count || g[0].size().1 != size[1] * planes)
         {
             let extent = [
                 size[0],
@@ -255,10 +276,11 @@ impl GpuReferenceTracer {
                     .checked_mul(planes)
                     .ok_or_else(|| invalid("guide extent"))?,
             ];
-            self.guides = Some([
-                resident::texture(device, extent)?,
-                resident::texture(device, extent)?,
-            ]);
+            self.guides = Some(
+                std::iter::repeat_with(|| resident::texture(device, extent))
+                    .take(guide_count)
+                    .collect::<Result<Vec<_>>>()?,
+            );
         } else if !self.split {
             self.guides = None;
         }
@@ -363,6 +385,10 @@ impl GpuReferenceTracer {
             && options.max_bounces >= 3
             && (context.backend() == crate::NativeBackend::Dx12 || (standalone && single_solid));
         let mut features = Features {
+            film: film.is_some(),
+            // Each dispatch covers exactly one sample, with no adaptive tail
+            // or caustic branches. Both Local kernels use the same index.
+            film_single,
             standalone,
             dense_local,
             // Keep the one-path kernel and blue-noise sequence intact.
@@ -396,6 +422,8 @@ impl GpuReferenceTracer {
             optical: self.optical,
             signals: if cache {
                 Signals::Training
+            } else if self.split && film.is_some() {
+                Signals::Coverage
             } else if self.split {
                 Signals::Split
             } else {
@@ -404,6 +432,8 @@ impl GpuReferenceTracer {
             volume: palette.has_solids,
             single_solid,
             standard: specialize && palette.standard,
+            base_map_only: layout.pages > 0 && palette.base_map_only,
+            repeat_bilinear: !scene.extended && scene.opacity.repeat_bilinear(),
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
@@ -508,6 +538,12 @@ impl GpuReferenceTracer {
         let mut raw = vec![[0u32; 4]; 23 + usize::from(deferred)];
         if deferred {
             raw[23] = [lamps[0], lamps[1], count_lamps, lights.base.active];
+        }
+        if let Some([x, y]) = film {
+            // Projection displacement, in pixels. Undo it for samples
+            // whose positions are specified in the unshifted film.
+            raw[22][3] = raw.len() as u32;
+            raw.push([x.to_bits(), y.to_bits(), 0, 0]);
         }
         // Predictions are attached to their training camera. A one-frame
         // motion vector cannot address a multi-frame cache.
@@ -759,11 +795,11 @@ impl GpuReferenceTracer {
             };
             let mut aux = [sky; 2];
             if let Some(guides) = &self.guides {
-                for j in 0..2 {
-                    aux[j] = if first == 0 || j == slot {
-                        b.overwrite_texture(&guides[j])?
+                for (j, guide) in guides.iter().enumerate() {
+                    aux[j] = if first == 0 || (!film_single && j == slot) {
+                        b.overwrite_texture(guide)?
                     } else {
-                        b.import_texture(&guides[j])?
+                        b.import_texture(guide)?
                     };
                 }
             }
@@ -914,7 +950,9 @@ impl GpuReferenceTracer {
                 if local && cache {
                     args.remove(bank_slot);
                 }
-                if self.split {
+                if film_single {
+                    args.push(aux[0]);
+                } else if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
                 if let Some(inputs) = optics {

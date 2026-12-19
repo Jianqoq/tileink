@@ -12,6 +12,9 @@ void ti_save_guides(uint a,TiSignals g,float3 primary,float3 fraction){
     path_state.Store3(a+72,asuint(primary));
     path_state.Store3(a+84,asuint(fraction));
     path_state.Store2(a+96,asuint(g.motion));
+#if TI_COVERAGE
+    path_state.Store(a+104,uint(g.other_surface));
+#endif
 }
 void ti_load_guides(uint a,inout TiSignals g,out float3 primary,out float3 fraction){
 #if TI_GUIDING
@@ -22,6 +25,9 @@ void ti_load_guides(uint a,inout TiSignals g,out float3 primary,out float3 fract
     g.f0=f.xyz;g.specular_distance=f.w;
     g.albedo=asfloat(path_state.Load3(a+48));g.emission=asfloat(path_state.Load3(a+60));
     g.motion=asfloat(path_state.Load2(a+96));
+#if TI_COVERAGE
+    g.other_surface=path_state.Load(a+104)!=0;
+#endif
     primary=asfloat(path_state.Load3(a+72));fraction=asfloat(path_state.Load3(a+84));
 }
 #endif

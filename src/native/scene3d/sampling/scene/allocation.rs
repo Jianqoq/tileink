@@ -35,7 +35,7 @@ fn tail_bytes([w, h]: [u32; 2], signals: Signals) -> Result<usize> {
     let stride = match signals {
         Signals::Color => 16,
         Signals::Split => 48,
-        Signals::Training => 64,
+        Signals::Training | Signals::Coverage => 64,
     };
     let row = w
         .checked_mul(4)
@@ -64,6 +64,7 @@ mod tests {
         for (mode, bytes) in [
             (Signals::Color, 16),
             (Signals::Split, 48),
+            (Signals::Coverage, 64),
             (Signals::Training, 64),
         ] {
             assert_eq!(tail_bytes([5, 3], mode).unwrap(), 16 + 4 * 15 + 6 * bytes);

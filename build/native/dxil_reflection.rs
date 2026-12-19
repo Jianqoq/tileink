@@ -67,7 +67,11 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
                 .filter(|(_, r)| {
                     matches!(
                         r.kind,
-                        Kind::Write | Kind::TextureWrite | Kind::TextureWritePacked
+                        Kind::Write
+                            | Kind::TextureWrite
+                            | Kind::TextureWritePacked
+                            | Kind::TextureWriteScalar
+                            | Kind::TextureWriteRg16
                     )
                 })
                 .all(|(name, _)| expected.iter().any(|(active, _)| active == name)),
@@ -123,7 +127,10 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
             Kind::Acceleration => ("t", ["texture", "i32", "ras"]),
             Kind::Write => ("u", ["UAV", "byte", "r/w"]),
             Kind::Texture | Kind::TextureTable => ("t", ["texture", "f32", "2d"]),
-            Kind::TextureWrite | Kind::TextureWritePacked => ("u", ["UAV", "f32", "2d"]),
+            Kind::TextureWrite
+            | Kind::TextureWritePacked
+            | Kind::TextureWriteScalar
+            | Kind::TextureWriteRg16 => ("u", ["UAV", "f32", "2d"]),
             Kind::TextureArray => ("t", ["texture", "f32", "2darray"]),
             Kind::Sampler => ("s", ["sampler", "NA", "NA"]),
         };

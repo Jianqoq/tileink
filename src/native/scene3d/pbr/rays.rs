@@ -10,6 +10,7 @@ use crate::{NativeContext, NativeError, NativeSubmission, NativeTexture, ShaderT
 use std::time::Instant;
 
 mod output;
+use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
 type Result<T> = std::result::Result<T, NativeError>;
 
 /// Ownership of first-surface lighting. Secondary hits always use ray transport.
@@ -37,7 +38,11 @@ pub struct RaySettings {
     /// Deferred Hybrid only. Use compensated Russian roulette after the
     /// first indirect hit. Preserves camera SPP, increases tail variance.
     pub path_roulette: bool,
+    /// Paths per pixel. See `RayPlan::subpixel_visibility` for the film pattern.
     pub samples: u32,
+    /// Restart temporal history for an independent image. Hybrid film
+    /// coverage is identical for stills and continuous frames.
+    pub single_frame: bool,
     pub bounces: u32,
     pub schedule: PathSchedule,
     pub sampling: PathSampling,
@@ -66,6 +71,7 @@ impl Default for RaySettings {
             indirect_denoise: [0.; 3],
             path_roulette: false,
             samples: 1,
+            single_frame: false,
             bounces: 4,
             schedule: PathSchedule::default(),
             sampling: PathSampling::Stratified,
@@ -139,7 +145,9 @@ pub(in crate::native::scene3d) struct Viewport {
     hits: GpuVisibility,
     lights: GpuLights,
     transport: GpuTransport,
-    filter: Option<GpuRayFilter>,
+    plugins: Chain,
+    plan: RayPlan,
+    active_direct: DirectLighting,
     display: crate::ShaderPipeline,
     index: u32,
     generation: u64,
@@ -151,31 +159,24 @@ impl Viewport {
         size: [u32; 2],
         settings: RaySettings,
         environment: Option<GpuEnvironment>,
+        plugins: &[Box<dyn RayPlugin>],
     ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
-        let temporal = settings.filter.is_some()
-            || settings.reuse != TransportReuse::Off
-            || settings.cache != RadianceCache::Native
-            || settings.path_guiding
-            || (settings.sampling == PathSampling::Adaptive
-                && settings.samples >= 3
-                && settings.adaptive_target_error > 0.);
+        let plan = RayPlan::resolve(settings, plugins)?;
         let mut hits = GpuVisibility::for_view(
             &device,
             size,
-            settings.mode == TransportMode::Path && !temporal,
+            settings.mode == TransportMode::Path && plan.motion == RayMotion::None,
         )?;
-        let optical = settings.secondary_motion.unwrap_or(matches!(
-            settings.filter,
-            Some(RayFilter::RayReconstruction(_))
-        ));
-        if optical && settings.filter.is_some() {
-            hits.enable_secondary_motion();
-        } else if temporal {
-            hits.enable_motion();
+        match plan.motion {
+            RayMotion::Secondary => hits.enable_secondary_motion(),
+            RayMotion::Primary => hits.enable_motion(),
+            RayMotion::None => {}
         }
         let mut transport = GpuTransport::new(&hits)?;
-        transport.secondary_motion = optical;
+        transport.secondary_motion = settings
+            .secondary_motion
+            .unwrap_or(plan.motion == RayMotion::Secondary);
         transport.joint_mis = settings.joint_mis;
         transport.caustic_branches = settings.caustic_branches;
         transport.path_guiding = settings.path_guiding;
@@ -184,9 +185,9 @@ impl Viewport {
         transport.sampling = settings.sampling;
         transport.adaptive_target_error = settings.adaptive_target_error;
         transport.caustic_splitting = settings.caustics;
-        transport.split_signals = settings.filter.is_some();
+        transport.split_signals = plan.split_signals;
         transport.cache_interval = settings.cache_interval;
-        transport.set_cache(settings.cache);
+        transport.set_cache(plan.cache);
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
@@ -194,10 +195,9 @@ impl Viewport {
             receivers: ViewBuffer::default(),
             mesh_lights: Vec::new(),
             lights,
-            filter: settings
-                .filter
-                .map(|m| GpuRayFilter::new(&hits, m))
-                .transpose()?,
+            plugins: Chain::new(ctx, size, settings.filter, plugins)?,
+            plan,
+            active_direct: DirectLighting::Integrated,
             display: output::pipeline(size)?,
             size,
             settings,
@@ -213,12 +213,10 @@ impl Viewport {
         self.generation = self.generation.wrapping_add(1);
         self.ready = false;
         self.transport.set_cache(self.settings.cache);
-        if let Some(f) = &mut self.filter {
-            f.reset();
-        }
+        self.plugins.reset();
     }
     fn needs_screen(&self) -> bool {
-        self.filter.is_some() || self.settings.reuse != TransportReuse::Off
+        self.plan.split_signals || self.settings.reuse != TransportReuse::Off
     }
     fn sync(&mut self, scene: &Scene<'_>, sources: &[Light]) -> Result<()> {
         let changed = self.hits.sync_palette(scene, self.needs_screen())?;
@@ -259,11 +257,23 @@ impl Viewport {
         self.sync(scene, sources)?;
         let vp = view.matrices(self.size)?;
         let config = self.settings;
-        let (matrix, jitter) = if matches!(config.filter, Some(RayFilter::RayReconstruction(_))) {
+        // The first sample owns the G-buffer, motion and any history. Keep
+        // the cache training camera locked to its receiver. For small raw
+        // budgets start on the rotated grid used by the lighting shader.
+        let film = self.plan.subpixel_visibility;
+        let (matrix, jitter) = if self.plan.jitter {
             aa::jittered(vp, self.size, self.size, self.index)
+        } else if film && !self.plan.split_signals && matches!(config.samples, 2 | 4) {
+            let shift = if config.samples == 2 {
+                [0.25, 0.25]
+            } else {
+                [0.125, 0.375]
+            };
+            (aa::shifted(vp, self.size, shift), shift)
         } else {
             (vp, [0.; 2])
         };
+        self.transport.set_hybrid_film(film.then_some(jitter));
         let camera = FilterCamera {
             view: view.camera,
             projection: vp * view.camera.inverse(),
@@ -284,14 +294,22 @@ impl Viewport {
                 &mut self.hits,
                 query,
                 primary,
-                config.mode == TransportMode::Hybrid,
+                // Reconstruction consumes a matched set of per-hit guides.
+                // Retain ray-query coverage for masked filters. A different
+                // edge winner can change several reconstructed pixels.
+                config.mode == TransportMode::Hybrid
+                    && !(self.plan.split_signals && query.has_coverage()),
                 jobs,
                 start,
             )?;
             let start = Instant::now();
-            let deferred = config.direct_lighting == DirectLighting::Deferred
-                && config.supports_deferred_direct()
-                && self.receivers.rasterized();
+            let deferred =
+                self.plan.direct == DirectLighting::Deferred && self.receivers.rasterized();
+            self.active_direct = if deferred {
+                DirectLighting::Deferred
+            } else {
+                DirectLighting::Integrated
+            };
             self.transport.set_deferred_direct(
                 deferred,
                 config.indirect_denoise,
@@ -330,18 +348,9 @@ impl Viewport {
                 };
                 jobs.push(job?.measured(name, start, 0));
             }
-            let color = if let Some(filter) = &mut self.filter {
-                let start = Instant::now();
-                jobs.push(filter.run(&self.hits, &self.transport, camera)?.measured(
-                    "Ray filter",
-                    start,
-                    0,
-                ));
-                filter.output()
-            } else {
-                self.transport.output()
-            }
-            .ok_or_else(|| invalid("missing ray radiance"))?;
+            let color = self
+                .plugins
+                .submit(&self.hits, &self.transport, camera, jobs)?;
             output::submit(
                 &self.display,
                 &target.context,
@@ -360,14 +369,8 @@ impl Viewport {
                 * (16
                     * (screen_planes
                         + self.transport.accumulation_planes()
-                        + if config.cache != RadianceCache::Native {
-                            15
-                        } else if self.transport.split_signals {
-                            12
-                        } else {
-                            0
-                        })
-                    + if self.filter.is_some() { 88 } else { 0 }
+                        + u64::from(config.cache != RadianceCache::Native))
+                    + self.plugins.bytes_per_pixel()
                     + receiver_bytes),
             ..Default::default()
         };
@@ -416,9 +419,27 @@ impl Renderer3D {
     #[must_use]
     pub fn ray_output(&self) -> Option<&NativeTexture> {
         let v = self.rays.as_ref().filter(|v| v.ready)?;
-        v.filter
+        v.plugins.output(&v.transport)
+    }
+    /// Last accepted index from the first ray pass reporting temporal history.
+    /// Zero means the filter started a new sequence, including camera cuts.
+    #[must_use]
+    pub fn ray_history_index(&self) -> Option<u32> {
+        self.rays
             .as_ref()
-            .map_or_else(|| v.transport.output(), GpuRayFilter::output)
+            .filter(|v| v.ready)?
+            .plugins
+            .history_index()
+    }
+
+    /// Negotiated features of the last successfully submitted ray frame.
+    #[must_use]
+    pub fn ray_plan(&self) -> Option<RayPlan> {
+        let v = self.rays.as_ref().filter(|v| v.ready)?;
+        Some(RayPlan {
+            direct: v.active_direct,
+            ..v.plan
+        })
     }
 }
 impl Scene<'_> {
@@ -486,6 +507,7 @@ impl Scene<'_> {
                 size,
                 settings,
                 renderer.ray_environment.clone(),
+                &renderer.ray_plugins,
             )?));
         }
         let viewport = renderer
@@ -493,6 +515,9 @@ impl Scene<'_> {
             .as_mut()
             .ok_or_else(|| invalid("missing ray viewport"))?;
         viewport.settings.exposure = settings.exposure;
+        if settings.single_frame {
+            viewport.reset();
+        }
         viewport.render(self, target, view, lights)
     }
 }

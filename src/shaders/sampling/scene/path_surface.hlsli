@@ -30,7 +30,9 @@ bool ti_path_material(TiHit hit,float3 view,float diameter,TiFootprint footprint
 #if TI_NO_TRANSMISSION
     m[8].z=0;
 #endif
+#if !TI_BASE_MAP_ONLY
     m[10].w=0;
+#endif
 #endif
     return true;
 }

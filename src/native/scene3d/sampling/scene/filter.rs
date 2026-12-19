@@ -57,6 +57,65 @@ fn stationary_surface_has_zero_sdk_motion_across_camera_jitter() {
         assert_eq!(current[i] - previous[i] + delta[i], 0.);
     }
 }
+#[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]
+#[test]
+fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
+    use crate::scene3d::sampling::SamplingDevice;
+    let api = if cfg!(feature = "dx12") {
+        crate::NativeBackend::Dx12
+    } else {
+        crate::NativeBackend::Vulkan
+    };
+    let ctx = crate::NativeContext::new(api, &crate::NativeContextOptions::default())?;
+    let device = SamplingDevice::new(&ctx);
+    let size = [4, 1];
+    let mut hits = [[0.; 4]; 16];
+    hits[8..12].fill([0.25, 0.25, 0., 0.]);
+    hits[12..].fill([0., 0., 1., 1.]);
+    let mut lobes = [[0.; 4]; 24];
+    // A finite distance survives even when the previous object mismatches.
+    // The dominant lobe may instead be transmission.
+    lobes[16..18].fill([1., 1., 1., 5.]);
+    lobes[19][3] = 65504.;
+    lobes[12..16].fill([0., 0., 0., 1e8]);
+    lobes[20..24].fill([0., 0., 0., 1e8]);
+    let hits = device.upload([4, 4], &hits)?;
+    let lobes = device.upload([4, 6], &lobes)?;
+    let color = device.upload(size, &[[1.; 4]; 4])?;
+    let mut paths = [[1e8, 1e8, 0., 0.]; 4];
+    paths[1] = [-1.25, 0.625, 1e8, 1e8];
+    let optics = device.upload(size, &paths)?;
+    let kernel = pipeline(RayFilter::RayReconstruction(RayModel::F), size, false)?;
+    let mut b = NativeShaderBatch::new(&ctx);
+    let params = [[0.0f32, 0., 1., 0.], [0.25, -0.125, 0., 1.]];
+    let mut args = vec![
+        b.buffer(bytemuck::bytes_of(&params).to_vec())?,
+        b.import_texture(&hits)?,
+        b.import_texture(&lobes)?,
+        b.import_texture(&color)?,
+    ];
+    for &format in &sdk::RR_FORMATS[..9] {
+        args.push(b.overwrite_texture(&ctx.create_texture_format(size, 1, false, format)?)?);
+    }
+    args.push(b.import_texture(&optics)?);
+    b.record(&kernel, &args)?;
+    for slot in [4, 12] {
+        b.batch
+            .readback(args[slot].0)
+            .map_err(NativeError::Recording)?;
+    }
+    let data = b.submit()?.readback()?;
+    // Half-float pairs after jitter removal and conversion to normalized UV.
+    // Every primary is (+.125,+.125). Reflections are respectively
+    // rejected, valid (-.25,+.5), untraced and missed.
+    assert_eq!(data[0], bytemuck::bytes_of(&[0x3000u16; 8]));
+    assert_eq!(
+        data[1],
+        bytemuck::bytes_of(&[0x4000u16, 0x4000, 0xb400, 0x3800, 0, 0, 0x4000, 0x4000])
+    );
+    ctx.check_validation()?;
+    Ok(())
+}
 struct History {
     stream: Weak<()>,
     serial: u64,
@@ -64,11 +123,15 @@ struct History {
     frame: Frame,
 }
 pub struct GpuRayFilter {
+    kernel: FilterPass,
+    out: NativeTexture,
+}
+pub(in crate::native::scene3d) struct FilterPass {
     session: Rc<sdk::Session>,
     prepare: ShaderPipeline,
     compose: ShaderPipeline,
     planes: Vec<NativeTexture>,
-    out: NativeTexture,
+    pending: Option<History>,
     history: Option<History>,
 }
 impl GpuRayFilter {
@@ -76,7 +139,53 @@ impl GpuRayFilter {
     /// Rejects missing SDKs or unsupported hardware without falling back silently.
     pub fn new(primary: &GpuVisibility, method: RayFilter) -> Result<Self> {
         let (device, size) = primary.extent();
-        let ctx = &device.context;
+        Ok(Self {
+            kernel: FilterPass::new(&device.context, size, method)?,
+            out: super::super::resident::texture(device, size)?,
+        })
+    }
+    pub fn reset(&mut self) {
+        self.kernel.reset();
+    }
+    #[must_use]
+    pub fn output(&self) -> Option<&NativeTexture> {
+        self.kernel.history.as_ref().map(|_| &self.out)
+    }
+    /// # Errors
+    /// Requires split signals and visibility from the same submission chain.
+    pub fn run(
+        &mut self,
+        primary: &GpuVisibility,
+        transport: &GpuTransport,
+        camera: FilterCamera,
+    ) -> Result<NativeSubmission> {
+        let mut batch = NativeShaderBatch::new(&self.out.context);
+        let color = transport
+            .output()
+            .ok_or_else(|| invalid("missing transport output"))?;
+        let output = batch.overwrite_texture(&self.out)?;
+        self.kernel.record(
+            &mut batch,
+            RayFrame {
+                color,
+                primary,
+                transport,
+                camera,
+                output,
+            },
+        )?;
+        let job = batch.submit()?;
+        self.kernel.accepted();
+        Ok(job)
+    }
+}
+use crate::scene3d::pbr::plugins::{RayFrame, RayPass};
+impl FilterPass {
+    pub(in crate::native::scene3d) fn new(
+        ctx: &crate::NativeContext,
+        size: [u32; 2],
+        method: RayFilter,
+    ) -> Result<Self> {
         let preset = match method {
             RayFilter::RayReconstruction(m) => Some(m as u32),
             _ => None,
@@ -84,13 +193,15 @@ impl GpuRayFilter {
         let rr = preset.is_some();
         let session = sdk::Session::filter(ctx, size, preset, method == RayFilter::Relax)
             .ok_or_else(|| invalid("ray reconstruction unavailable"))?;
-        let planes = (0..9)
+        let planes = (0..session.image_count())
             .map(|i| {
                 ctx.create_texture_format(
                     size,
                     1,
                     false,
-                    if !rr && i == 1 {
+                    if rr {
+                        sdk::RR_FORMATS[i]
+                    } else if i == 1 {
                         F::Rgb10a2Unorm
                     } else {
                         F::Rgba16Float
@@ -103,34 +214,48 @@ impl GpuRayFilter {
             prepare: pipeline(method, size, false)?,
             compose: pipeline(method, size, true)?,
             planes,
-            out: super::super::resident::texture(device, size)?,
             history: None,
+            pending: None,
         })
     }
-    pub fn reset(&mut self) {
+}
+impl RayPass for FilterPass {
+    fn scratch_bytes_per_pixel(&self) -> u32 {
+        if self.session.nrd() {
+            68
+        } else {
+            sdk::RR_FORMATS
+                .iter()
+                .map(|f| f.bytes_per_pixel() as u32)
+                .sum()
+        }
+    }
+    fn reset(&mut self) {
         self.history = None;
+        self.pending = None;
     }
-    #[must_use]
-    pub fn output(&self) -> Option<&NativeTexture> {
-        self.history.as_ref().map(|_| &self.out)
+    fn history_index(&self) -> Option<u32> {
+        self.history.as_ref().map(|h| h.frame.index)
     }
-    /// # Errors
-    /// Requires split signals and visibility from the same submission chain.
-    pub fn run(
-        &mut self,
-        primary: &GpuVisibility,
-        transport: &GpuTransport,
-        camera: FilterCamera,
-    ) -> Result<NativeSubmission> {
+    fn accepted(&mut self) {
+        self.history = self.pending.take();
+    }
+    fn record(&mut self, b: &mut NativeShaderBatch, input: RayFrame<'_>) -> Result<()> {
+        let RayFrame {
+            primary,
+            transport,
+            camera,
+            output,
+            ..
+        } = input;
         let signals = transport
             .signals(primary)
             .ok_or_else(|| invalid("stale primary guides"))?;
         let split = signals
             .split
             .ok_or_else(|| invalid("split path signals required"))?;
-        let (device, size) = primary.extent();
+        let (_, size) = primary.extent();
         if size != self.session.size
-            || !device.context.shares_device(&self.out.context)
             || [camera.view, camera.projection]
                 .iter()
                 .any(|m| !m.is_finite() || m.determinant() == 0.)
@@ -156,15 +281,20 @@ impl GpuRayFilter {
             index: history.map_or(0, |h| h.frame.index.wrapping_add(1)),
             sun: [0.; 3],
         };
-        let mut b = NativeShaderBatch::new(&device.context);
+
         let [x, y] = jitter_correction(current.jitter, previous.jitter);
-        let shift = [x, y, 0., 0.];
+        let shift = [
+            x,
+            y,
+            f32::from(transport.has_coverage()),
+            f32::from(signals.secondary.is_some()),
+        ];
         let params =
             b.buffer(bytemuck::bytes_of(&[camera.view.row(2).to_array(), shift]).to_vec())?;
         let vis = b.import_texture(signals.visibility)?;
         let lobes = b.import_texture(split)?;
         let combined = b.import_texture(signals.radiance)?;
-        let mut img = Vec::with_capacity(9);
+        let mut img = Vec::with_capacity(self.planes.len());
         for (i, plane) in self.planes.iter().enumerate() {
             img.push(if self.session.nrd() && i >= 7 && history.is_some() {
                 b.import_texture(plane)?
@@ -173,7 +303,18 @@ impl GpuRayFilter {
             });
         }
         let mut args = vec![params, vis, lobes, combined];
-        args.extend_from_slice(&img[..if self.session.nrd() { 6 } else { 8 }]);
+        if self.session.nrd() {
+            args.extend_from_slice(&img[..6]);
+        } else {
+            args.extend_from_slice(&img[..img.len() - 1]);
+            // A manually configured transport may omit the optical atlas.
+            // shift.w prevents reads from the placeholder in that case.
+            args.push(if let Some(secondary) = signals.secondary {
+                b.import_texture(secondary)?
+            } else {
+                lobes
+            });
+        }
         b.record(&self.prepare, &args)?;
         b.batch
             .reconstruct(sdk::Pass {
@@ -182,24 +323,23 @@ impl GpuRayFilter {
                 images: img.iter().map(|v| v.0).collect(),
             })
             .map_err(NativeError::Recording)?;
-        let result = b.overwrite_texture(&self.out)?;
+
         let mut resolve = vec![combined, lobes, img[3]];
         if self.session.nrd() {
             resolve.extend([img[7], img[8]]);
         } else {
-            resolve.push(img[8]);
+            resolve.push(img[img.len() - 1]);
         }
-        resolve.push(result);
+        resolve.push(output);
         b.record(&self.compose, &resolve)?;
         self.history = None;
-        let job = b.submit()?;
-        self.history = Some(History {
+        self.pending = Some(History {
             stream,
             serial: primary.serial,
             generation: camera.generation,
             frame,
         });
-        Ok(job)
+        Ok(())
     }
 }
 fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<ShaderPipeline> {
@@ -230,7 +370,7 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<Shader
             "spec_out",
         ];
         if rr {
-            names.extend(["hdr_out", "distance_out"]);
+            names.extend(["hdr_out", "distance_out", "reflection_out", "optics"]);
         }
         (
             "prepare",
@@ -247,18 +387,21 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<Shader
     let mut resources = Vec::new();
     let mut bindings = Vec::new();
     for (i, name) in names.iter().enumerate() {
-        let format = if (compose && (i < 2 || i == write)) || (!compose && i < 4) {
-            F::Rgba32Float
-        } else if !compose && i == 5 && !rr {
-            F::Rgb10a2Unorm
-        } else {
-            F::Rgba16Float
-        };
+        let format =
+            if (compose && (i < 2 || i == write)) || (!compose && (i < 4 || *name == "optics")) {
+                F::Rgba32Float
+            } else if !compose && rr {
+                sdk::RR_FORMATS[i - 4]
+            } else if !compose && i == 5 {
+                F::Rgb10a2Unorm
+            } else {
+                F::Rgba16Float
+            };
         let (kind, usage) = if !compose && i == 0 {
             (B::Uniform(32), R::Buffer)
         } else {
             (
-                if i >= write {
+                if i >= write && *name != "optics" {
                     B::WriteTexture(format)
                 } else {
                     B::Texture

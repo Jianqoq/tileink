@@ -230,7 +230,8 @@ impl Session {
         matches!(&self.engine,Engine::Filter(f) if f.nrd())
     }
     pub(crate) const fn image_count(&self) -> usize {
-        match self.engine {
+        match &self.engine {
+            Engine::Filter(f) if !f.nrd() => RR_FORMATS.len(),
             Engine::Filter(_) => 9,
             Engine::Cache(_) => 3,
             _ => 4,
@@ -272,6 +273,24 @@ impl Drop for Native {
         unsafe { (self.api.destroy)(self.handle.as_ptr()) }
     }
 }
+// RR v4 order mirrors Context::setup in build/nrd/rr.cpp. Both velocities
+// have two components. Depth and hit distances keep full scalar precision.
+pub(crate) const RR_FORMATS: [crate::ShaderTextureFormat; 10] = {
+    use crate::ShaderTextureFormat::{R32Float, Rg16Float, Rgba16Float};
+    [
+        Rg16Float,
+        Rgba16Float,
+        R32Float,
+        Rgba16Float,
+        Rgba16Float,
+        R32Float,
+        Rgba16Float,
+        R32Float,
+        Rg16Float,
+        Rgba16Float,
+    ]
+};
+
 /// Only carry the camera state consumed by this particular SDK.
 pub(crate) enum Parameters {
     Upscale(Frame),

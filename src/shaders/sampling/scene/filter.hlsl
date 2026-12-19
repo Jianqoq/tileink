@@ -9,23 +9,33 @@ Texture2D<float4> combined:register(t3);
 #else
 #define HALF_IMAGE RWTexture2D<float4>
 #endif
-HALF_IMAGE motion_out:register(u4);
 #if RR
-HALF_IMAGE normal_out:register(u5);
+#ifdef __spirv__
+#define SCALAR_IMAGE [[vk::image_format("r32f")]] RWTexture2D<float>
+#define VELOCITY_IMAGE [[vk::image_format("rg16f")]] RWTexture2D<float2>
 #else
+#define SCALAR_IMAGE RWTexture2D<float>
+#define VELOCITY_IMAGE RWTexture2D<float2>
+#endif
+VELOCITY_IMAGE motion_out:register(u4);
+HALF_IMAGE normal_out:register(u5);
+SCALAR_IMAGE depth_out:register(u6);
+SCALAR_IMAGE spec_out:register(u9);
+HALF_IMAGE hdr_out:register(u10);
+SCALAR_IMAGE distance_out:register(u11);
+VELOCITY_IMAGE reflection_out:register(u12);
+Texture2D<float4> optics:register(t13);
+#else
+HALF_IMAGE motion_out:register(u4);
 #ifdef __spirv__
 [[vk::image_format("rgb10a2")]]
 #endif
 RWTexture2D<float4> normal_out:register(u5);
-#endif
 HALF_IMAGE depth_out:register(u6);
+HALF_IMAGE spec_out:register(u9);
+#endif
 HALF_IMAGE albedo_out:register(u7);
 HALF_IMAGE diffuse_out:register(u8);
-HALF_IMAGE spec_out:register(u9);
-#if RR
-HALF_IMAGE hdr_out:register(u10);
-HALF_IMAGE distance_out:register(u11);
-#endif
 float4 pack_signal(float4 value,float z,float rough){
     float3 c=clamp(value.rgb,0,65504);
 #if RELAX
@@ -38,6 +48,21 @@ float4 pack_signal(float4 value,float z,float rough){
     return float4(y,0.5f*(c.r-c.b),c.g-y,hit);
 #endif
 }
+#if !RR
+// A surface seen only along one axis (a sliver, bevel or wire) has no
+// two-dimensional footprint for spatial reconstruction. Do not let a
+// neighboring wall supply its radiance. Use geometric, not mapped, normals.
+bool supports_guide(int2 q,int2 extent,float id,float3 n){
+    if(any(q<0)||any(q>=extent))return false;
+    return visibility[q+int2(0,extent.y)].x==id && dot(visibility[q].xyz,n)>0.9999f;
+}
+bool has_footprint(int2 p,int2 extent){
+    float id=visibility[p+int2(0,extent.y)].x;
+    float3 n=visibility[p].xyz;
+    return (supports_guide(p+int2(1,0),extent,id,n)||supports_guide(p-int2(1,0),extent,id,n)) &&
+           (supports_guide(p+int2(0,1),extent,id,n)||supports_guide(p-int2(0,1),extent,id,n));
+}
+#endif
 [numthreads(8,8,1)]
 void prepare(uint2 p:SV_DispatchThreadID){
     uint w,h;combined.GetDimensions(w,h);
@@ -49,27 +74,58 @@ void prepare(uint2 p:SV_DispatchThreadID){
     float4 specular=lobes[p+4*step_y];
     if(specular.w>0)s.w=specular.w;
     float3 base=lobes[p+3*step_y].rgb;
+    float4 layer=float4(0,0,0,1);
+    if(shift.z>0)layer=lobes[p+6*step_y];
+#if !RR
+    layer.w=abs(layer.w);
+    // A sky guide has no finite depth for a foreground fragment.
+    // Preserve the measured pixel in composition in that case.
+    float coverage=position.w>0?layer.w:0;
+    // Encode only the composition choice in FP16. Read the actual
+    // coverage from the full-precision atlas, including near-unity values.
+    float resolve=1;
+    if(shift.z>0 && layer.w<1)
+        resolve=coverage>0 && has_footprint(p,uint2(w,h))?0.5f:0;
+#endif
     float2 mv=visibility[p+2*step_y].xy;
-    // Both native SDKs take one velocity. Smooth surfaces carry the
-    // dominant secondary path, other pixels retain primary geometry motion.
+#if RR
+    // A rejected reflection must never invalidate the primary surface.
+    // optics.xy is the mirror path even when transmission dominates.
+    motion_out[p]=clamp((mv+shift.xy)/float2(w,h),-2,2);
+    // An untraced lobe has no reflected object. Only a traced optical
+    // path can carry a rejection, even when its hit distance is finite.
+    float2 reflected=0;
+    if(shift.w>0 && specular.w>0)
+        reflected=clamp((optics[p].xy+shift.xy)/float2(w,h),-2,2);
+    reflection_out[p]=reflected;
+    depth_out[p]=z;
+#else
+    // NRD has one motion guide.
     if(specular.w>0 && specular.w<65504)
         mv=float2(lobes[p+3*step_y].w,lobes[p+5*step_y].w);
     motion_out[p]=float4(clamp((mv+shift.xy)/float2(w,h),-2,2),0,0);
     depth_out[p]=float4(z,0,0,0);
+#endif
     float3 n=dot(nr.xyz,nr.xyz)>0?normalize(nr.xyz):float3(0,0,1);
 #if RR
     normal_out[p]=float4(n,nr.w);
-    albedo_out[p]=float4(base,0);
+    // Directly visible sky and emission carry no scattered-light noise.
+    // Do not erase subpixel emitters by reconstructing them from a single
+    // depth. Never bypass RR on a pixel containing reflected radiance.
+    bool visible_only=layer.w<0 && layer.w>-1 && any(combined[p].rgb>0);
+    albedo_out[p]=float4(base,visible_only?1:0);
     diffuse_out[p]=float4(specular.xyz,0);
-    spec_out[p]=float4(s.w,0,0,0);
+    spec_out[p]=s.w;
+    // Resolve all visible surfaces before reconstruction. Off-surface
+    // radiance is noisy, too, and must not be added after the SDK.
     hdr_out[p]=clamp(combined[p],0,65504);
-    distance_out[p]=float4(d.w,0,0,0);
+    distance_out[p]=d.w;
 #else
     float3 q=n/dot(abs(n),1.0f.xxx);
     float r=max(nr.w,1.5f/512)*(n.z<0?-1:1);
     normal_out[p]=float4(float3(q.x+q.y,q.y-q.x,r)*0.5f+0.5f,0);
     float3 tint=max(0.02f,base);
-    albedo_out[p]=float4(tint,z<65000 && combined[p].w==1);
+    albedo_out[p]=float4(tint,z<65000 && combined[p].w==1?resolve:0);
     diffuse_out[p]=pack_signal(float4(d.rgb/tint,d.w),z,1);
     spec_out[p]=pack_signal(s,z,nr.w);
 #endif

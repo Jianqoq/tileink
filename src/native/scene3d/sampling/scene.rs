@@ -101,6 +101,7 @@ mod transport;
 mod transport_kernel;
 pub use radiance::RadianceCache;
 mod filter;
+pub(in crate::native::scene3d) use filter::FilterPass;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
 pub use transport::{
     GpuTransport, PathSampling, PathSchedule, TransportMode, TransportReuse, TransportSettings,
@@ -122,6 +123,9 @@ type Result<T> = std::result::Result<T, NativeError>;
 pub(super) const INPUTS: [&str; 3] = ["scene_as", "mesh_buffers", "objects"];
 pub(super) const QUERY: &str = concat!(
     "\n// TI_SCENE_FUNCTIONS\n",
+    "#ifdef TI_MASKS\n#define TI_ALPHA_PAGE(tex) opacity_maps[NonUniformResourceIndex(tex)]\n",
+    include_str!("../../../shaders/sampling/scene/alpha.hlsli"),
+    "\n#undef TI_ALPHA_PAGE\n#endif\n",
     include_str!("../../../shaders/sampling/scene/query.hlsli")
 );
 const EXACT: usize = 1 << 24;
@@ -198,12 +202,15 @@ impl QueryView {
     pub const fn mesh_count(&self) -> usize {
         self.meshes.len()
     }
+    pub(in crate::native::scene3d) const fn has_coverage(&self) -> bool {
+        !self.opacity.rows.is_empty()
+    }
     pub(super) const fn descriptors(&self) -> Layout {
         Layout {
             meshes: (3 * self.map.meshes as u32).next_power_of_two(),
             masks: self.opacity.images.len() as u32,
             pages: 0,
-            opacity: !self.opacity.rows.is_empty(),
+            opacity: self.has_coverage(),
         }
     }
     pub(super) fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {

@@ -88,7 +88,11 @@ pub(super) fn create(
         attribute(c"UVONE", 64, DXGI_FORMAT_R32G32_FLOAT),
         attribute(c"UVPAIR", 72, DXGI_FORMAT_R32G32B32A32_FLOAT),
     ];
-    let attributes = &vertex[..if pbr { 7 } else { 3 }];
+    let attributes = &vertex[..if pbr || program == Program::CutoutExtended {
+        7
+    } else {
+        3
+    }];
     let shader = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
         pShaderBytecode: bytes.as_ptr().cast(),
         BytecodeLength: bytes.len(),

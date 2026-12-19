@@ -1202,7 +1202,7 @@ fn hybrid_raster_tracks_depth_slot_changes_and_queued_frames() -> Result<()> {
         changed.wait()?;
         assert_eq!(d.read_f32(renderer.ray_output().unwrap())?[110][0], 0.);
         let masked = draw(&mut renderer, 0.4, false, true, view, config)?;
-        assert!(names(&masked).contains(&"Primary visibility"));
+        assert_eq!(names(&masked), first_names);
         masked.wait()?;
         let rear = d.read_f32(renderer.ray_output().unwrap())?[110];
         assert!((rear[0] - 0.25).abs() < 0.001, "{rear:?}");

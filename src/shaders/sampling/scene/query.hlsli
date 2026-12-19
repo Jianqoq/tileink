@@ -36,41 +36,27 @@ void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f
 }
 
 #ifdef TI_MASKS
-int ti_wrap(int i,int n,uint mode){
-    if(mode==0u)return clamp(i,0,n-1);
-    int period=mode==1u?n:2*n;
-    int x=i-period*int(floor(float(i)/float(period)));
-    return x<n?x:period-1-x;
-}
-float ti_alpha_texel(uint tex,uint4 rect,uint4 blocks,int2 p,uint mode){
-    uint2 uv=uint2(ti_wrap(p.x,int(rect.z),mode%3u),ti_wrap(p.y,int(rect.w),(mode/3u)%3u));
-    uint2 xy;
-    if(rect.x<16384u){
-        uint w,h;
-        opacity_maps[NonUniformResourceIndex(tex)].GetDimensions(w,h);
-        uint x=rect.x+uv.x+uv.y*rect.z;
-        xy=uint2(x%w,x/w+rect.y);
-    }else{
-        uint index=rect.y+uv.x/blocks.x+(uv.y/blocks.y)*((rect.z+blocks.x-1u)/blocks.x);
-        xy=uint2(index%blocks.z,index/blocks.z)*blocks.xy+uv%blocks.xy;
-    }
-    return opacity_maps[NonUniformResourceIndex(tex)].Load(int3(xy,0)).a;
-}
-float ti_alpha_map(uint tex,uint i,float2 uv){
+#if TI_REPEAT_BILINEAR
+// Equivalent level-zero bilinear taps. Wrapping is exact for power-of-two
+// extents, including the negative neighbour across a repeating seam.
+float ti_repeat_alpha(uint i,float2 uv){
     uint4 rect=uint4(ti_table(objects,i+1u));
-    float4 tr=ti_table(objects,i+2u);
-    float4 scale=ti_table(objects,i+3u);
-    uint4 blocks=uint4(ti_table(objects,i+4u));
-    uv*=scale.xy;
-    uv=tr.xy+float2(tr.z*uv.x-tr.w*uv.y,tr.w*uv.x+tr.z*uv.y);
-    uint mode=uint(scale.w);
-    float2 p=uv*rect.zw;
-    if((mode/9u)%2u!=0)return ti_alpha_texel(tex,rect,blocks,int2(floor(p)),mode);
-    p-=0.5f;
-    int2 q=int2(floor(p));
+    float2 p=uv*rect.zw-0.5f;
+    uint2 q=uint2(int2(floor(p)));
+    uint2 a=q&(rect.zw-1u),b=(q+1u)&(rect.zw-1u);
+    uint4 at=rect.x+uint4(a.x,b.x,a.x,b.x)+uint4(a.y,a.y,b.y,b.y)*rect.z;
+    uint w,h;
+    opacity_maps[0].GetDimensions(w,h);
+    uint4 x=at&(w-1u),y=(at>>firstbitlow(w))+rect.y;
+    float4 alpha;
+    [unroll]for(uint k=0;k<4;k++)alpha[k]=opacity_maps[0].Load(int3(x[k],y[k],0)).a;
     float2 t=frac(p);
-    return lerp(lerp(ti_alpha_texel(tex,rect,blocks,q,mode),ti_alpha_texel(tex,rect,blocks,q+int2(1,0),mode),t.x),
-                lerp(ti_alpha_texel(tex,rect,blocks,q+int2(0,1),mode),ti_alpha_texel(tex,rect,blocks,q+1,mode),t.x),t.y);
+    return lerp(lerp(alpha.x,alpha.y,t.x),lerp(alpha.z,alpha.w,t.x),t.y);
+}
+#endif
+float ti_alpha_map(uint tex,uint i,float2 uv){
+    return ti_sample_alpha(tex,uint4(ti_table(objects,i+1u)),ti_table(objects,i+2u),
+                           ti_table(objects,i+3u),uint4(ti_table(objects,i+4u)),uv);
 }
 #endif
 
@@ -92,6 +78,12 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
     float3 weights=float3(1.0f-bary.x-bary.y,bary);
     float opacity=m.x;
+#if TI_REPEAT_BILINEAR
+    float2 uv=0;
+    [unroll]for(uint k=0;k<3;k++)
+        uv+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(32u*ids[k]+24u));
+    opacity*=ti_repeat_alpha(i,uv);
+#else
     if(stride>32u){
         float alpha=0;
         [unroll]for(uint k=0;k<3;k++)alpha+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load(stride*ids[k]+60u));
@@ -107,6 +99,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
         }
         opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
     }
+#endif
 #endif
     return !binary && m.w>0.0f ? saturate(opacity) : (opacity>=m.y ? 1.0f : 0.0f);
 #endif

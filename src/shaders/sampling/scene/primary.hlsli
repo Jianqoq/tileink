@@ -9,8 +9,9 @@ void ti_primary(uint2 p){
     float2 clip=(center/size-0.5f)*float2(2,-2);
     uint4 camera=TI_RAW(8u);
     float near_z=camera.z!=0u?1.0f:0.0f;
-    float4 start=ti_project(0u,float4(clip,near_z,1));
-    float4 end=ti_project(0u,float4(clip,1.0f-near_z,1));
+    // Select the precomposed depth-one or depth-zero column.
+    float4 start=ti_project(0u,float4(clip,near_z,1.0f-near_z));
+    float4 end=ti_project(0u,float4(clip,1.0f-near_z,near_z));
     float3 a=start.xyz/start.w;
     float3 v=end.w==0?end.xyz:end.xyz/end.w-a;
     float len=length(v);

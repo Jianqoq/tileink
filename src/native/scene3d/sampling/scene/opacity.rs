@@ -22,6 +22,32 @@ impl PartialEq for Opacity {
     }
 }
 impl Opacity {
+    /// A single regular atlas with repeating power-of-two masks can use
+    /// integer wrapping and a fixed descriptor for all candidate hits.
+    pub fn repeat_bilinear(&self) -> bool {
+        self.images.len() == 1
+            && self.images[0].size[0].is_power_of_two()
+            && self
+                .rows
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .all(Self::regular_repeat)
+    }
+
+    fn regular_repeat(row: &[[f32; 4]; 5]) -> bool {
+        let [x, _, w, h] = row[1];
+        // Material::encode packs U + 3*V + 9*nearest + 18*minification.
+        // Coverage always uses mip zero. Repeat on both axes gives 1 + 3.
+        row[0][2] == 1.
+            && x < 16384.
+            && (w as u32).is_power_of_two()
+            && (h as u32).is_power_of_two()
+            && row[2] == [0., 0., 1., 0.]
+            && row[3][..3] == [1., 1., 0.]
+            && (row[3][3] as u32) % 18 == 4
+    }
+
     pub fn index(&self, i: usize) -> u32 {
         self.indices.get(i).copied().unwrap_or_default()
     }
@@ -64,5 +90,33 @@ impl Opacity {
             out.rows.extend(rows);
         }
         Ok(out)
+    }
+}
+
+#[test]
+fn integer_wrapping_requires_an_untransformed_regular_mask() {
+    let valid = [
+        [0.8, 0.5, 1., 1.],
+        [7., 3., 256., 512.],
+        [0., 0., 1., 0.],
+        [1., 1., 0., 4. + 18.],
+        [0.; 4],
+    ];
+    assert!(Opacity::regular_repeat(&valid));
+    for (row, column, value) in [
+        (0, 2, 0.),     // no image
+        (1, 0, 16384.), // block compressed
+        (1, 2, 255.),
+        (1, 3, 511.),
+        (2, 1, 0.25),
+        (2, 2, -1.),
+        (3, 0, 2.),
+        (3, 2, 1.),  // UV1
+        (3, 3, 3.),  // clamp U
+        (3, 3, 13.), // nearest
+    ] {
+        let mut other = valid;
+        other[row][column] = value;
+        assert!(!Opacity::regular_repeat(&other));
     }
 }

@@ -64,14 +64,15 @@ pub(super) fn jittered(
     let n = index % phases.max(1) + 1;
     let x = halton(n, 2);
     let y = halton(n, 3);
-    (
-        Mat4::from_translation(Vec3::new(
-            2. * x / size[0] as f32,
-            -2. * y / size[1] as f32,
-            0.,
-        )) * camera,
-        [x, y],
-    )
+    (shifted(camera, size, [x, y]), [x, y])
+}
+
+pub(super) fn shifted(camera: Mat4, size: [u32; 2], [x, y]: [f32; 2]) -> Mat4 {
+    Mat4::from_translation(Vec3::new(
+        2. * x / size[0] as f32,
+        -2. * y / size[1] as f32,
+        0.,
+    )) * camera
 }
 
 #[test]

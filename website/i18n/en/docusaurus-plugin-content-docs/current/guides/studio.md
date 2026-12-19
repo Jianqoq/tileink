@@ -88,6 +88,18 @@ Freeze a frame in Profiler and select **Resources** to see pass bindings and the
 
 Scene weather controls time of day, clouds, wind and fog. The optional asynchronous sky update can overlap the ocean simulation.
 
+## Render in Blender
+
+From the repository root on Windows, run `./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"` with your local Blender path. Install `target/blender/tileink-windows-x64.zip` from disk in Preferences and select Tileink as the render engine. Choose DX12 or Vulkan, then use Rendered shading in a perspective viewport or press F12. Final renders support centered perspective cameras, square pixels and a subset of Principled BSDF inputs.
+
+Blender runs generators, modifiers and simulations. Tileink reads evaluated meshes and instances from the dependency graph, including geometry from Geometry Nodes, Ocean, cloth and rigid bodies. Collection instances can share the same mesh. Studio runs its own ocean and hull physics.
+
+For foliage, connect an image's Color to Principled Base Color and route its Alpha through Math → Round to Alpha for a 0.5 cutout. Enabling Thin Wall maps Subsurface Weight to thin diffuse transmission. The two controls work independently. Hybrid discards holes before writing depth and can keep Deferred lighting when raster visibility is available. A direct Alpha link uses the ray tracer's closest-hit cutoff (default 0.5) and continuous attenuation on shadow rays. Camera rays do not composite a stack of partially transparent surfaces. Masked scenes using RR or NRD retain ray-query visibility and Integrated lighting. Shadows, reflections, refraction and indirect lighting still use ray tracing.
+
+Optional REBLUR, RELAX and DLSS RR require their local runtimes. Off skips all denoising commands. Viewport timing includes scene export and image readback, so it differs from native game timing.
+
+For narrow gaps and fine edges in stills and animation, choose Hybrid with Radiance cache set to Off and at least two samples per pixel. The first sample uses the shared raster or ray-query hit. Other samples test different positions in the pixel, at the cost of additional primary ray intersections. A single sample only sees one position per frame. RR reconstructs the combined color of pixels with scattered light. REBLUR and RELAX retain some measured edge colors that can still show grain. With these settings, RR receives the integrated pixel color and motion at the pixel center. At 1 SPP it still jitters the projection each frame. Extension 0.1.3 requires RR bridge ABI 4 for separate surface and reflection motion. Choose RR for the runtime default or RR (F) to request preset F. Switching presets restarts history. Each F12 still starts without history. Use **Render Animation** (Ctrl+F12) to carry RR history across frames, even with Persistent Data disabled. For deforming foliage, cloth and water, the bridge checks vertex and corner order, material slots, UVs and point IDs when present. The GPU uses the previous pose and object transform to compute motion vectors. Camera switches, skipped animation frames and incompatible mesh correspondence restart history.
+
 ## Headless tests
 
 Use `studio.game_app()` for manual calls to `App::update` or `studio.game_app_with` for additional plugin setup before initialization finishes. Both include unsaved edits and defer Startup until the first update. The desktop runner handles its own plugin initialization.

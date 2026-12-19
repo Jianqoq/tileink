@@ -268,6 +268,111 @@ fn motion_shares_the_primary_dispatch_and_preserves_misses() -> Result<()> {
 }
 
 #[test]
+fn evaluated_stream_reprojects_nonrigid_vertices_with_prior_transform() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let base = vertices();
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let (pose, upload) = Stream::from_vertices(&ctx, &base)?;
+    upload.wait()?;
+    let chain = LodChain::new(&mesh).with_stream(&pose, None)?;
+    let tex = ctx.create_texture(1, 1)?;
+    let mut source = Scene3D::new(&ctx);
+    let mut cache = QueryCache::new(&d);
+    let mut visibility = GpuVisibility::new(&d, [8, 2])?;
+    visibility.enable_secondary_motion();
+    let mut bad = base;
+    bad[0].normal = [0.; 3];
+    assert!(pose.update_vertices(&bad).is_err());
+    assert!(pose.update_vertices(&base[..3]).is_err());
+    let mut prior = (0., 0., 0);
+    for (shear, x, generation) in [
+        (0., 0., 0),
+        (0.5, 0.25, 0),
+        (-0.25, 0., 0),
+        (0., 0., 1),
+        (0.25, 0., 1),
+    ] {
+        let data = base.map(|mut v| {
+            v.position[0] += v.position[1] * shear;
+            v
+        });
+        let job = pose.update_vertices(&data)?;
+        let mut item = layer(&chain, &tex, 0.5);
+        item.model.w_axis.x = x;
+        source.set(0, item)?;
+        let query = source.queries(&mut cache, |_| QueryFlags::default())?;
+        visibility
+            .run(
+                query,
+                PrimaryCamera {
+                    generation,
+                    ..Default::default()
+                },
+            )?
+            .wait()?;
+        job.wait()?;
+        let values = d.read_f32(visibility.hits())?;
+        for (pixel, y) in [(3, 0.5), (11, -0.5)] {
+            let expected = if generation == prior.2 {
+                4. * ((prior.0 - shear) * y + prior.1 - x)
+            } else {
+                0.
+            };
+            let velocity = values[32 + pixel];
+            assert!(
+                (velocity[0] - expected).abs() < 1e-4 && velocity[1].abs() < 1e-4,
+                "{velocity:?} expected {expected}"
+            );
+        }
+        prior = (shear, x, generation);
+    }
+    Ok(())
+}
+
+#[test]
+fn primary_rays_reproject_to_pixel_centers_with_short_near_plane() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[0.5])?;
+    let mut cache = QueryCache::new(&d);
+    let query = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut visibility = GpuVisibility::new(&d, [1920, 8])?;
+    let camera = glam::camera::rh::view::look_at_mat4(
+        Vec3::new(1.1, 1.32, 3.36),
+        Vec3::new(-0.15, 0.53, 0.5),
+        Vec3::Y,
+    );
+    let vp = glam::camera::rh::proj::directx::perspective(0.54, 16. / 9., 0.005, 100.) * camera;
+    visibility
+        .run(
+            query,
+            PrimaryCamera {
+                view_projection: vp,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+    let values = d.read_f32(visibility.hits())?;
+    let n = 1920 * 8;
+    for p in [240, 940, 1700, 7 * 1920 + 1350] {
+        assert_eq!(values[3 * n + p][3], 1.);
+        let drift = values[2 * n + p][0];
+        assert!(
+            drift.abs() < 0.003,
+            "stationary hit moved by {drift} pixels"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
     use tileink::scene3d::{
         deform::{Deformer, Influence, MorphDelta, Pose},

@@ -112,6 +112,10 @@ pub struct TransportSignals<'a> {
     /// Six full-resolution rows of planes, top to bottom: diffuse and
     /// specular radiance (alpha = energy-weighted hit distance), world
     /// normal/roughness, diffuse albedo, F0 and unfiltered emission.
+    /// Multisample Hybrid reconstruction appends an off-surface RGB
+    /// contribution and the signed guide coverage. Its magnitude is the
+    /// fraction on the guide. Negative indicates only directly visible
+    /// emission or sky, with no scattered radiance in any sample.
     pub split: Option<&'a NativeTexture>,
     /// Reflection xy and refraction zw in pixels, then surface and target
     /// identities. Magnitudes >= 1e5 reject history at a cut or disocclusion.
@@ -176,8 +180,9 @@ pub struct GpuTransport {
     pub vertex_merging: bool,
     /// Two or four independent suffixes share one pixel sample and its prefix.
     pub caustic_branches: u32,
-    /// Align all paths to the visibility sample. Use projection jitter
-    /// for temporal AA. Off by default to avoid auxiliary allocations.
+    /// Emit guide-aligned diffuse and specular signals. Viewport Hybrid
+    /// keeps other surfaces separate when sampling across a pixel.
+    /// Off by default to avoid auxiliary allocations.
     pub split_signals: bool,
     /// Track virtual images through smooth dielectric and metal interfaces.
     pub secondary_motion: bool,
@@ -456,8 +461,15 @@ impl GpuTransport {
         self.core.indirect_denoise = denoise;
         self.core.path_roulette = enabled && roulette;
     }
+    pub(in crate::native::scene3d) const fn set_hybrid_film(&mut self, shift: Option<[f32; 2]>) {
+        self.core.hybrid_film = shift;
+    }
+    pub(in crate::native::scene3d) const fn has_coverage(&self) -> bool {
+        self.core.hybrid_film.is_some() && self.core.split
+    }
     pub(in crate::native::scene3d) fn accumulation_planes(&self) -> u64 {
         self.core.images.len() as u64
+            + self.core.guide_planes()
             + u64::from(self.core.direct.is_some())
             + 3 * u64::from(self.core.indirect.is_some())
     }
@@ -471,8 +483,8 @@ impl GpuTransport {
     pub fn output(&self) -> Option<&NativeTexture> {
         self.core.output()
     }
-    /// Pixel-centre guides are invalid for jittered film samples, external
-    /// G-buffers and newer camera frames. Never pair them silently.
+    /// Only the visibility generation used for the first sample supplies
+    /// valid guides. External G-buffers have no matching generation here.
     #[must_use]
     pub fn signals<'a>(&'a self, primary: &'a GpuVisibility) -> Option<TransportSignals<'a>> {
         let (stream, serial) = self.guides.as_ref()?;

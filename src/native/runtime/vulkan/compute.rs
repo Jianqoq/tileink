@@ -435,7 +435,7 @@ impl Frame {
                             .reconstruction
                             .as_ref()
                             .ok_or("missing reconstruction")?;
-                        let mut handles = [0; 18];
+                        let mut handles = [0; 2 * super::super::reconstruction::RR_FORMATS.len()];
                         for (i, id) in pass.images.iter().enumerate() {
                             let GpuResource::Image(image) = &gpu[id.index()] else {
                                 unreachable!("validated reconstruction image")

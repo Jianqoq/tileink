@@ -170,6 +170,8 @@ impl Options {
             } else {
                 PathSchedule::Megakernel
             },
+            // A live view owns temporal history across consecutive renders.
+            single_frame: false,
             samples: self.samples,
             indirect_denoise: self.indirect_denoise,
             path_roulette: self.path_roulette,
@@ -221,6 +223,23 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn realtime_rr_keeps_temporal_history_in_both_camera_modes() {
+        for mode in [Mode::Hybrid, Mode::Path] {
+            let options = Options {
+                mode,
+                denoise: Denoise::RR,
+                ..Options::default()
+            };
+            let settings = options.settings().unwrap();
+            assert!(!settings.single_frame);
+            assert!(matches!(
+                settings.filter,
+                Some(RayFilter::RayReconstruction(_))
+            ));
+        }
+    }
+
     #[test]
     fn camera_defaults_and_invalid_combinations() {
         let mut v: Options = serde_json::from_str("{}").unwrap();

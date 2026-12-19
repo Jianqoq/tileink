@@ -63,7 +63,7 @@ fn load(rr: bool) -> Option<Api> {
         let version = lib
             .get::<unsafe extern "C" fn() -> u32>(format!("{name}_version").as_bytes())
             .ok()?;
-        if version() != (if rr { 3 } else { 2 }) {
+        if version() != (if rr { 4 } else { 2 }) {
             return None;
         }
         Some(Api {
@@ -178,9 +178,9 @@ impl Filter {
             if n.capabilities & 1 == 0 {
                 return None;
             }
-            // SAFETY: mask 6 supplies both hit distances, native resolution.
+            // SAFETY: mask 14 supplies both hit distances and reflection motion at native resolution.
             let handle = NonNull::new(unsafe {
-                (n.feature)(n.handle.as_ptr(), 6, model, 0, size[0], size[1])
+                (n.feature)(n.handle.as_ptr(), 14, model, 0, size[0], size[1])
             })?;
             return Some(Self {
                 api: n.api,
@@ -215,7 +215,7 @@ impl Filter {
         command: usize,
         images: &[u64],
     ) -> super::Result<()> {
-        // SAFETY: the batch retains all nine validated images and the feature
+        // SAFETY: the batch retains all validated images and the feature
         // through command retirement. Vulkan supplies image views after handles.
         if unsafe {
             (self.api.record)(

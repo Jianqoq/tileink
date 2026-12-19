@@ -1,4 +1,6 @@
 #![cfg(any(feature = "dx12", feature = "vulkan"))]
+#[path = "sampling_query/coverage.rs"]
+mod coverage;
 #[path = "sampling_query/deferred.rs"]
 mod deferred;
 #[path = "support/graphics.rs"]
@@ -23,6 +25,8 @@ mod light_secondary;
 mod light_selection;
 #[path = "sampling_query/lights.rs"]
 mod lights;
+#[path = "sampling_query/plugins.rs"]
+mod plugins;
 #[path = "sampling_query/transport.rs"]
 mod transport;
 #[path = "sampling_query/visibility.rs"]

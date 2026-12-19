@@ -112,8 +112,20 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     uint key=0;
     weight=1;
 #if !TI_SINGLE_LIGHT
-    float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
-    if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
+#if TI_PUNCTUAL
+    // If exact lighting leaves only the environment, every draw can
+    // sample it. The conditional selection probability is one. Keep the
+    // original tree mass in both MIS weights (see the BSDF sky miss).
+    bool sky_remaining=exact && TI_RAW(0).x!=0u && TI_RAW(23).z+1u==settings.region.z;
+    if(sky_remaining){
+        key=settings.region.z-1u;
+        c.mass=ti_source_mass(key,h.position,axis);
+    }else
+#endif
+    {
+        float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
+        if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
+    }
 #endif
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
@@ -126,7 +138,10 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     // unconditional BVH probability for all remaining stochastic samples.
     if(exact && kind<3u)return c;
 #endif
-    c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
+#if TI_PUNCTUAL && !TI_SINGLE_LIGHT
+    if(!sky_remaining)
+#endif
+        c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
 #if !TI_AREA_ONLY
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif

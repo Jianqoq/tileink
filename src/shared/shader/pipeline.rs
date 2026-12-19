@@ -19,6 +19,8 @@ pub enum ShaderTextureFormat {
     Rgba8Unorm,
     /// Packed 10-bit RGB and 2-bit alpha.
     Rgb10a2Unorm,
+    R32Float,
+    Rg16Float,
     Rgba16Float,
     Rgba32Float,
 }
@@ -26,7 +28,7 @@ impl ShaderTextureFormat {
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Rgba8Unorm | Self::Rgb10a2Unorm => 4,
+            Self::Rgba8Unorm | Self::Rgb10a2Unorm | Self::R32Float | Self::Rg16Float => 4,
             Self::Rgba16Float => 8,
             Self::Rgba32Float => 16,
         }

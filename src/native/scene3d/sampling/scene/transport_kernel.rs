@@ -10,6 +10,7 @@ use crate::ShaderPipeline;
 pub(super) enum Signals {
     Color,
     Split,
+    Coverage,
     Training,
 }
 // Environment and a single finite emitter have equal selection mass,
@@ -26,6 +27,8 @@ pub(super) enum LightSelection {
     reason = "Independent HLSL compilation switches."
 )]
 pub(super) struct Features {
+    pub film: bool,
+    pub film_single: bool,
     pub standalone: bool,
     pub dense_local: bool,
     pub progressive: bool,
@@ -39,6 +42,8 @@ pub(super) struct Features {
     pub volume: bool,
     pub single_solid: bool,
     pub standard: bool,
+    pub base_map_only: bool,
+    pub repeat_bilinear: bool,
     pub area_only: bool,
     pub cdf_tree: bool,
     pub lights: LightSelection,
@@ -121,7 +126,11 @@ impl Features {
         64 + medium
             + 80 * u32::from(layout.pages > 0 || !self.standard)
             + 32 * u32::from(self.local_receiver())
-            + 112 * u32::from(self.signals != Signals::Color || self.guided)
+            + if self.film_single {
+                64
+            } else {
+                112 * u32::from(self.signals != Signals::Color || self.guided)
+            }
             + 16 * u32::from(self.guided)
             + 64 * u32::from(self.spatial)
             + 16 * u32::from(self.vcm)
@@ -160,6 +169,8 @@ pub(super) fn kernel(
         features
     };
     let Features {
+        film,
+        film_single,
         standalone,
         dense_local,
         progressive,
@@ -173,6 +184,8 @@ pub(super) fn kernel(
         volume,
         single_solid,
         standard,
+        base_map_only,
+        repeat_bilinear,
         area_only,
         cdf_tree,
         lights,
@@ -212,7 +225,9 @@ pub(super) fn kernel(
     if photons {
         inputs.push("photons");
     }
-    if split {
+    if film_single && local {
+        inputs.push("film_signals");
+    } else if split {
         inputs.extend(["prior_signals", "feedback_out"]);
     }
     if optical {
@@ -253,8 +268,17 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if repeat_bilinear {
+        specialization.push_str("#define TI_REPEAT_BILINEAR 1\n");
+    }
     if standard {
-        specialization.push_str("#define TI_STANDARD 1\n#define FIXED_MATERIAL 1\n");
+        specialization.push_str("#define TI_STANDARD 1\n");
+    }
+    if standard || base_map_only {
+        specialization.push_str("#define FIXED_MATERIAL 1\n");
+    }
+    if base_map_only {
+        specialization.push_str("#define TI_BASE_MAP_ONLY 1\n");
     }
     if standalone {
         specialization.push_str("#define TI_STANDALONE 1\n");
@@ -264,6 +288,15 @@ pub(super) fn kernel(
     }
     if progressive {
         specialization.push_str("#define TI_PROGRESSIVE 1\n");
+    }
+    if film {
+        specialization.push_str("#define TI_HYBRID_FILM 1\n");
+    }
+    if film_single && local {
+        specialization.push_str("#define TI_FILM_SINGLE 1\n#define feedback_out film_signals\n");
+    }
+    if signals == Signals::Coverage {
+        specialization.push_str("#define TI_COVERAGE 1\n");
     }
     if opaque {
         specialization.push_str("#define TI_NO_TRANSMISSION 1\n");
@@ -397,6 +430,8 @@ mod tests {
 
     fn training_features() -> Features {
         Features {
+            film: false,
+            film_single: false,
             adaptive: true,
             compact: false,
             blue: false,
@@ -410,6 +445,8 @@ mod tests {
             progressive: true,
             opaque: false,
             standard: false,
+            base_map_only: false,
+            repeat_bilinear: false,
             area_only: false,
             cdf_tree: false,
             lights: LightSelection::Tree,

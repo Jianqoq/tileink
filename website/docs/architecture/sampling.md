@@ -26,9 +26,9 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可通过 `render_raster` 提供外部图集。Path 追踪相机射线。复用选项有 Off、Direct、Indirect、Path、Enhanced。开启后使用一个像素中心样本。间接、路径和混合长度复用共享 Enhanced 的材质路径重放。用 `signals(&primary)` 查询匹配的中心样本和引导图。当前输出未降噪。
 
-原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。透明裁剪、混合顶点布局、变形网格或设备无法提供图元编号时，改用硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
+原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。Alpha 裁剪和混合覆盖会在写深度前按首命中阈值筛选，和光追使用相同的基础色贴图、顶点及材质透明度。混合覆盖的阴影仍按每层透明度衰减。启用 RR 或 NRD 时，带遮罩的场景保留硬件射线查询生成首命中和降噪引导数据。混用顶点布局、使用 GPU 变形流或设备无法提供图元编号时，也使用硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
 
-在 Studio 的 Hybrid 相机选择 Direct lighting → Deferred，或设置 `pbr::RaySettings::direct_lighting` 为 `pbr::DirectLighting::Deferred`，可将首表面直接光与散射合并。有效解析光源不超过 64 盏时，方向光、点光和聚光在局部最多 8 盏时逐灯计算，超过局部上限用光源树采样。面光、发光网格和环境继续采样。阴影用射线查询。融合路径无需直接光全屏图。
+在 Studio 的 Hybrid 相机选择 Direct lighting → Deferred，或设置 `pbr::RaySettings::direct_lighting` 为 `pbr::DirectLighting::Deferred`，可将首表面直接光与散射合并。有效解析光源不超过 64 盏时，方向光、点光和聚光在局部最多 8 盏时逐灯计算，超过局部上限用光源树采样。面光、发光网格和环境继续采样。有多种光源的场景里，漫透射薄片用双面光源树选灯。其他表面逐灯计算后若只剩环境光，直接对环境采样。阴影用射线查询。融合路径无需直接光全屏图。
 
 每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，或设置 `path_roulette: true`，可在第一次间接光照后按路径权重随机终止。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。深度不足 2 或使用 Integrated 时忽略。
 

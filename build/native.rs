@@ -135,9 +135,17 @@ pub fn generate() -> io::Result<()> {
             .replace("/* SURFACE */", &read("surface.hlsli")?)
             .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?);
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
+        let visibility = read("hybrid_visibility.hlsl")?;
+        let cutout =
+            visibility.replace("/* ALPHA SAMPLING */", &read("sampling/scene/alpha.hlsli")?);
         for (prefix, source) in [
             ("", read("viewport.hlsl")?),
-            ("visibility_", read("hybrid_visibility.hlsl")?),
+            ("visibility_", visibility),
+            ("cutout_", format!("#define TI_CUTOUT 1\n{cutout}")),
+            (
+                "cutout_ext_",
+                format!("#define TI_CUTOUT 1\n#define TI_EXTENDED 1\n{cutout}"),
+            ),
             ("surface_", format!("#define FIXED_MATERIAL 1\n{pbr}")),
             ("blocks_", format!("#define FIXED_MATERIAL 1\n{blocks}")),
             ("resolve_", format!("#define VISIBILITY_RESOLVE 1\n{pbr}")),
@@ -158,8 +166,16 @@ pub fn generate() -> io::Result<()> {
         ] {
             for &target in &targets {
                 for (entry, profile) in [("vertex_main", "vs_6_0"), ("fragment_main", "ps_6_0")] {
-                    if !matches!(prefix, "" | "visibility_" | "surface_" | "resolve_")
-                        && entry == "vertex_main"
+                    if (entry == "vertex_main"
+                        && !matches!(
+                            prefix,
+                            "" | "visibility_"
+                                | "cutout_"
+                                | "cutout_ext_"
+                                | "surface_"
+                                | "resolve_"
+                        ))
+                        || (entry == "fragment_main" && prefix == "cutout_ext_")
                     {
                         continue;
                     }

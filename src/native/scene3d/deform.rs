@@ -47,6 +47,71 @@ pub struct Stream {
     pub(super) bounds: std::cell::Cell<Option<[glam::Vec3; 2]>>,
 }
 impl Stream {
+    fn allocate(ctx: &NativeContext, count: usize) -> Result<Self, NativeError> {
+        if count == 0 || count > 256 * 16384 {
+            return Err(invalid("invalid deformation vertex count"));
+        }
+        Ok(Self {
+            bounds: std::cell::Cell::default(),
+            count,
+            image: ctx.create_texture_format(
+                [768, count.div_ceil(256) as u32],
+                1,
+                false,
+                F::Rgba32Float,
+            )?,
+        })
+    }
+
+    /// Start a fixed-topology stream from an externally evaluated mesh.
+    /// Keep this stream and its bind mesh alive across adjacent frames.
+    /// # Errors
+    /// Rejects empty, oversized or malformed poses and device failures.
+    pub fn from_vertices(
+        ctx: &NativeContext,
+        vertices: &[Vertex],
+    ) -> Result<(Self, NativeSubmission), NativeError> {
+        let stream = Self::allocate(ctx, vertices.len())?;
+        let upload = stream.update_vertices(vertices)?;
+        Ok((stream, upload))
+    }
+
+    /// Replace positions and normals in bind vertex order on the native queue.
+    /// UVs and indices stay on the bind mesh. Tangents are derived from gradients.
+    /// The caller must start a new stream if the vertex correspondence changes.
+    /// # Errors
+    /// Rejects mismatched counts, invalid positions or normals and upload failures.
+    pub fn update_vertices(&self, vertices: &[Vertex]) -> Result<NativeSubmission, NativeError> {
+        use glam::Vec3;
+        if vertices.len() != self.count {
+            return Err(invalid("pose vertex count mismatch"));
+        }
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        let size = self.count.next_multiple_of(256) * 48;
+        let mut bytes = Vec::with_capacity(size);
+        for v in vertices {
+            let position = Vec3::from(v.position);
+            let normal = Vec3::from(v.normal);
+            if !position.is_finite() || normal.try_normalize().is_none() {
+                return Err(invalid("invalid evaluated position or normal"));
+            }
+            min = min.min(position);
+            max = max.max(position);
+            bytes.extend_from_slice(bytemuck::bytes_of(&[
+                position.extend(1.).to_array(),
+                normal.extend(0.).to_array(),
+                [0.; 4],
+            ]));
+        }
+        bytes.resize(size, 0);
+        let batch = ComputeBatch::with_texture_upload(&self.image, bytes)
+            .map_err(NativeError::Recording)?;
+        let upload = self.image.context.submit_compute(&batch)?;
+        self.bounds.set(Some([min, max]));
+        Ok(upload)
+    }
+
     /// Read back one evaluated GPU pose. Drawing the mesh does not require a readback.
     /// # Errors
     /// Fails on mismatched source streams or a device readback error.
@@ -191,16 +256,7 @@ impl Deformer {
     /// # Errors
     /// Propagates native allocation failures.
     pub fn stream(&self) -> Result<Stream, NativeError> {
-        Ok(Stream {
-            bounds: std::cell::Cell::default(),
-            count: self.count,
-            image: self.atlas.context.create_texture_format(
-                [768, self.count.div_ceil(256) as u32],
-                1,
-                false,
-                F::Rgba32Float,
-            )?,
-        })
+        Stream::allocate(&self.atlas.context, self.count)
     }
     /// Submit an isolated pose. Use `evaluate_batch` to share submission and
     /// matrix composition across multiple outputs.

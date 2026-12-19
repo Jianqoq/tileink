@@ -1,0 +1,69 @@
+# Tileink for Blender
+
+The Windows x64 extension supplies a Blender render engine with F12 output and a perspective Rendered viewport. It was tested with Blender 5.3.1 on an RTX 4090. The manifest targets Blender 5.0 and later. The example worker is built locally from this repository for each graphics API.
+
+## Build and run
+
+From the repository root, with a Windows Rust toolchain and Blender installed, run
+
+```powershell
+./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"
+```
+
+In Blender Preferences choose **Install from Disk**, select `target/blender/tileink-windows-x64.zip`, and enable **Tileink Renderer**. Set **Render Engine → Tileink**. Select DX12 or Vulkan, Hybrid or Path, the sample count and bounce limit in Render Properties. Select perspective view and Rendered shading for interactive updates. For F12 use a centered perspective camera, square pixels and the full frame. Save the Combined pass as 32-bit OpenEXR for linear output. PNG follows Blender's display transform.
+
+The worker requires a supported hardware ray query device and Tileink's normal shader compiler setup. If discovery fails set `TILEINK_NATIVE_DXC_PATH` to the DXC executable before starting Blender. For a source checkout you can override the two worker paths with `TILEINK_BLENDER_DX12` and `TILEINK_BLENDER_VULKAN`. Use absolute paths to trusted executables.
+
+In extension 0.1.3, choose **RR** for the runtime default or **RR (F)** to request preset F. Switching the preset starts a new history. This is an SDK hint. The worker reports the request in `rr_preset_hint`. Rebuild the optional RR bridge (ABI 4) together with the extension. Older bridges cannot receive separate motion textures. The extension zip excludes SDK binaries.
+
+For fine gaps, rails or bevels in stills and animations, choose **Hybrid**, **Radiance cache → Off** and more than one sample. The first sample uses the shared hit from raster visibility when available, or from the primary ray query. Additional samples test visibility at different positions inside the pixel. This costs extra primary intersections at the same sample count. One sample cannot capture partial coverage within a frame. RR receives combined HDR for pixels with scattered light. Directly visible emission and sky retain measured coverage when no scattering contributes. REBLUR and RELAX can leave grain from other surfaces on narrow edges. In this mode, animation and viewport RR use the same pixel footprint as stills. At 1 SPP, RR uses temporal projection jitter. See [Hybrid coverage and denoising](../../docs/native/hybrid-coverage.md).
+
+### Optional NVIDIA filters
+
+The ZIP contains no vendor bridge DLLs. The extension uses the same native SDK adapters as the renderer. For example, with existing bridges built in this checkout, start Blender from the following environment.
+
+```powershell
+$env:TILEINK_NRD = (Resolve-Path target/nrd/Release/tileink_nrd.dll).Path
+$env:TILEINK_DLSS_RR = (Resolve-Path target/nrd/Release/tileink_rr.dll).Path
+$env:PATH = "$(Resolve-Path target/nrd/Release);$env:PATH"
+& "F:/Blender/blender.exe"
+```
+
+REBLUR and RELAX use NVIDIA NRD. RR uses DLSS Ray Reconstruction at native resolution. These settings apply to Tileink renders. Blender's Cycles denoiser is independent. Off is the default. The bridge also exposes the renderer's existing NRC and SHARC cache selections, which require their respective installations. Unavailable SDKs should produce a render error. Each F12 render starts with empty temporal history. Sequencing independent F12 images also restarts RR on every frame. Use **Render Animation** (Ctrl+F12) for temporal reconstruction. A viewport owns its worker. An animation retains its own worker per scene, view layer and backend until completion or cancellation, even with Persistent Data disabled. History starts over at a camera switch or nonconsecutive animation frame. The worker reply reports the accepted filter frame in `history_index` (zero on reset, null without a filter). A single frame can lose shadows or fine reflections with temporal reconstruction, so check the raw output as well.
+
+## What crosses the boundary
+
+* Each session owns a local child process, a private temporary directory, a scene cache and at most one in-flight request. The process reads versioned JSON on stdin, local mesh and texture files named by numeric IDs and one optional HDR environment. The only per-frame readback is a scene-linear float image. Stdout carries status and errors. No network service or project scripts are required.
+* The dependency graph supplies evaluated meshes, curves, text, surfaces and instances. For each material slot, the bridge exports positions, corner normals and the active UV map in local space. Camera and transform edits reuse GPU meshes. Material edits update instance parameters. Ocean waves can update a shared pose in place. Changing grid resolution requires a new bind mesh. Studio's own spectral ocean, physics and hull contacts are separate.
+* Base color, a direct base-color image, metallic, roughness, specular, transmission as a glass switch, IOR, emission, coat and sheen use a subset of Principled BSDF. Unsupported links use defaults with a warning. The bridge supports a constant background or an equirectangular environment with yaw, point, spot, sun and rectangular lamps. Disk and ellipse lamps are approximated by rectangles. Complex shader networks, volumes, simulation attributes such as foam, arbitrary camera projection, render borders and multi-pass compositing are outside this version.
+* The viewport reuses the worker until a backend change, cancellation or failure. It redraws on edits, without a continuous progressive render loop. Scene export, file exchange, linear image readback and Blender display are additional host costs. Native frame rates measure the separate renderer workload.
+
+### Generated geometry and foliage
+
+Blender runs the add-on, modifiers and simulations. Tileink reads their evaluated results through `depsgraph.object_instances`. Collection copies share a geometry stream per evaluated source and material slot. Geometry Nodes can produce both an empty host and separate instance meshes. Distinguish these by evaluated data identity, keeping the motion ID tied to the object, parent, slot and persistent instance path. For a deforming source, a fresh evaluated data ID triggers a new position and normal upload. The bridge checks the bind source, point and corner order, triangle loops, material slots, active UVs and a point-domain integer `id` attribute when present. A compatible update retains the native mesh and pose stream. The GPU uses the current triangle and barycentric coordinates to reproject the previous pose through the previous object and camera transforms. Topology or correspondence changes start new history. Without persistent point IDs, a generator must preserve point semantics under identical connectivity. Arbitrary remeshing cannot provide that guarantee.
+
+The standalone still and RAW paths use the latest evaluated mesh directly. For native Hybrid with the radiance cache off, both RAW and RR test several positions per pixel at higher SPP. RR receives current-to-previous surface and reflected motion in separate textures. A rejected mirror path can no longer erase the motion of a thin foreground object.
+
+For textured foliage the following two inputs have separate roles.
+
+* Connect the same image's Color to Base Color and its Alpha through Math → Round to Alpha for a 0.5 cutout. A direct Alpha link uses the renderer's blend policy. A color texture alone leaves coverage opaque.
+* Where Blender exposes Principled Thin Wall, a constant enabled flag maps Subsurface Weight to Tileink's thin diffuse transmission. The weight can come from a number, a Value node, an object scalar attribute or a small tree of Subtract nodes. This redistributes diffuse energy between sides of the surface. It does not model full subsurface transport or prescribe the resulting pixel brightness.
+
+Hybrid can use raster visibility and Deferred direct lighting with both cutouts and direct Alpha links. The visibility pass discards holes before writing depth and primitive IDs. It follows the same closest-hit rule as Path, including base, vertex and texture alpha. Round selects a hard 0.5 cutoff. Direct Alpha links use the renderer's blend cutoff (default 0.5) for closest hits and continuous transmittance on shadow rays. Neither mode composites a stack of partially transparent camera surfaces. Thin Wall controls backlighting independently. Reflections, refraction, shadows and indirect light still trace rays. When reconstruction consumes per-hit guides (RR, REBLUR or RELAX), masked scenes keep ray-query primary coverage and Integrated lighting. Other eligibility checks, including support for primitive IDs and compatible mesh layouts, still apply.
+
+For diagnostics, launch Blender with `TILEINK_BLENDER_PROFILE=1`. The worker includes `timing` in each reply on timestamp-capable devices. `render_ms` covers the native render call through completion of its submissions, excluding stream transfer, asset upload and output readback. `gpu_ms` sums submission timestamps. `used_bytes` samples the backend's memory report after rendering, before readback. Leave the variable unset for normal rendering.
+
+## Regression tests
+
+From a writable repository root, after packaging,
+
+```powershell
+$env:TILEINK_BLENDER_DX12 = (Resolve-Path target/blender/tileink/bin/dx12.exe).Path
+$env:TILEINK_BLENDER_VULKAN = (Resolve-Path target/blender/tileink/bin/vulkan.exe).Path
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_tileink.py -- --sdk
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_evaluated.py
+```
+
+Omit `--sdk` on hosts without the optional bridges. The test changes an Ocean modifier, moves objects, checks asset reuse, sends a bad protocol version, verifies recovery and rereads an F12 EXR. With the SDKs it also switches filters, checks RR indices through Ocean deformation, resets on a resolution change and runs Blender animation with Persistent Data disabled. See [native plugins and benchmark](../../docs/native/render-plugins.md) for the native A/B matrix.
+
+The evaluated-mesh test uses Blender's built-in Geometry Nodes, cloth and rigid body tools. It also checks a backlit textured sheet in Hybrid and Path on both backends. The thin-sheet test requires a Blender version exposing Principled Thin Wall. No third-party generators are required to run the tests.

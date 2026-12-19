@@ -1,4 +1,26 @@
 #if TI_CLUSTERED
+#if TI_HYBRID_FILM
+// The raster cluster bounds only cover sample zero. A newly exposed
+// surface can be in a different depth slice, with the opposite normal.
+// Cull only provably dark candidates, falling back to the tree above 8.
+uint2 ti_film_lights(uint2 remaining,TiHit hit){
+    uint2 mask=0;
+    uint count=0;
+    [loop]while(any(remaining) && count<=8u){
+        uint word=remaining.x==0?1u:0u;
+        uint bit=firstbitlow(remaining[word]);
+        uint key=32u*word+bit;
+        remaining[word]&=remaining[word]-1u;
+        uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
+        TiEmitterRay r=ti_light_ray(key,kind,hit.position,0);
+        if(r.distance_to_light>0 && r.cone>0 && dot(hit.normal,r.direction)>0){
+            mask[word]|=1u<<bit;
+            count++;
+        }
+    }
+    return mask;
+}
+#endif
 // One 8x8 workgroup owns two depth slices. The group bounds include
 // every covered receiver, even on partial tiles. No frame-sized light list.
 groupshared uint ti_range[2];

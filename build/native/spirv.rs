@@ -115,7 +115,11 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                 .filter(|(_, r)| {
                     matches!(
                         r.kind,
-                        Kind::Write | Kind::TextureWrite | Kind::TextureWritePacked
+                        Kind::Write
+                            | Kind::TextureWrite
+                            | Kind::TextureWritePacked
+                            | Kind::TextureWriteScalar
+                            | Kind::TextureWriteRg16
                     )
                 })
                 .all(|(name, _)| expected.iter().any(|(active, _)| active == name)),
@@ -196,6 +200,8 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             Kind::Texture
                 | Kind::TextureWrite
                 | Kind::TextureWritePacked
+                | Kind::TextureWriteScalar
+                | Kind::TextureWriteRg16
                 | Kind::TextureArray
                 | Kind::TextureTable
         ) {
@@ -214,6 +220,10 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
                     && image.1[1..]
                         == if resource.kind == Kind::TextureWritePacked {
                             [1, 2, 0, 0, 2, 11] // SpvImageFormatRgb10A2
+                        } else if resource.kind == Kind::TextureWriteScalar {
+                            [1, 2, 0, 0, 2, 3] // SpvImageFormatR32f
+                        } else if resource.kind == Kind::TextureWriteRg16 {
+                            [1, 2, 0, 0, 2, 7] // SpvImageFormatRg16f
                         } else if resource.kind == Kind::TextureWrite {
                             [
                                 1,

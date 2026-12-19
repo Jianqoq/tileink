@@ -98,6 +98,18 @@ cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --featu
 
 场景天气控制昼夜、云量、风和雾。开启异步天空后，设备可同时更新天空和水体模拟。
 
+## 在 Blender 使用 Tileink
+
+在 Windows 仓库根目录运行 `./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"`，按本机安装位置调整路径。在 Blender 偏好设置中从磁盘安装 `target/blender/tileink-windows-x64.zip`，将渲染引擎切换为 Tileink。选择 DX12 或 Vulkan，使用透视视口的渲染模式预览，或用 F12 输出全帧。当前支持居中的透视相机、方形像素和部分 Principled BSDF 输入。
+
+Blender 运行生成器、修改器和模拟。Tileink 从依赖图读取求值后的网格与实例，包括 Geometry Nodes、Ocean、布料和刚体的几何结果。多个集合实例可以共用同一份网格。Studio 内的海洋和船体物理模拟独立运行。
+
+制作树叶时，可将同一张贴图的颜色接入 Principled BSDF 的基础色，将 Alpha 通过数学节点 Round 接入 Alpha，按 0.5 裁出轮廓。启用 Thin Wall 后，桥接将次表面权重映射到薄片漫透射。两项可以独立控制。Hybrid 现在可以在写入深度前裁掉叶片空隙，满足光栅可见性条件时使用 Deferred 直接光。直接连接 Alpha 时，首个可见表面仍按光追的阈值判定（默认 0.5），阴影按连续透明度衰减。相机尚不逐层混合半透明表面的颜色。带遮罩的场景开启 RR 或 NRD 后，使用光追首命中和 Integrated 直接光。阴影、反射、折射和间接光继续用光追计算。
+
+可选的 REBLUR、RELAX 和 DLSS RR 需要相应的本机运行库。选择 Off 时不会录制降噪命令。视口还需要导出场景和回读图像，帧率不能直接等同于原生游戏。
+
+要在静帧和动画中保留细缝和窄边，可选 Hybrid，将 Radiance cache 设为 Off，每像素采样数调到 2 或更高。首个样本复用光栅或光追首命中，其余样本在像素内不同位置检测遮挡，代价是更多主射线求交。1 SPP 的单帧只有一个可见性样本。RR 对含有散射光的像素处理完整颜色。REBLUR 和 RELAX 会保留部分细边的实测颜色，仍可能看到颗粒。在此配置下，RR 以像素中心为运动基准，按像素内实际覆盖的多个表面积分。1 SPP 时仍逐帧抖动投影。扩展 0.1.3 需要第 4 版 RR 桥接库，分别传入表面与反射运动。选择 RR 由运行时决定模型，选择 RR (F) 显式请求 F。切换模型会重新开始历史。每次 F12 单帧渲染都从空历史开始。用“渲染动画”（Ctrl+F12）可在连续帧之间保留 RR 历史，无需开启“持久数据”。树叶、布料和水面发生变形时，桥接会核对顶点、角点、材质槽、UV 以及网格提供的点 ID。对应关系保持不变时，GPU 会用上一帧姿态和物体变换计算运动矢量。动画切换相机、跳帧或网格对应关系失效时会重新开始。
+
 ## 无窗口测试
 
 用 `studio.game_app()` 构建可直接调用 `App::update` 的游戏。添加宿主插件时用 `studio.game_app_with` 在初始化结束前配置。两者都保留当前未保存的编辑，首次更新才运行 Startup。桌面游戏由窗口运行器完成初始化。

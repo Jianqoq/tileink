@@ -29,7 +29,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     #ifdef CORE_ONLY
     [unroll]for(int j=0;j<3;j++){
 #else
-#if TI_NO_MAPS
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY
     [unroll]
 #else
     [loop]
@@ -40,6 +40,10 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
         // The atlas has no referenced images. Keep graph evaluation,
         // vertex colors and all constant factors, with identity texels.
         tex[j]=1;
+#elif TI_BASE_MAP_ONLY
+        // Only the base map is bound. Keep all scalar lobes, including
+        // diffuse transmission, and sample the same mip and footprint.
+        tex[j]=j==0?mapped(0,0,0,v,row,0,true):1;
 #else
         bool color=j==0||(j==1&&sg)||j==4||j==6||j==10||j==19;
         tex[j]=mapped(0,0,0,v,row,j,color);
@@ -47,7 +51,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     }
     float3 n=TI_ATTR(0).xyz;
     float4 t=TI_ATTR(1);
-#if TI_NO_MAPS
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY
     // No normal descriptors exist. Preserve the interpolated normal on
     // both layers and still evaluate vertex colors and the material graph.
     values[13]=float4(n,1);
@@ -72,7 +76,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     values[7].x*=tex[13].r;
     values[7].w=lerp(values[7].z,values[7].w,tex[14].g);
     values[8].x*=tex[12].b;
-#if !TI_NO_MAPS
+#if !TI_NO_MAPS && !TI_BASE_MAP_ONLY
     if(read_image(0,int2(64,row)).z>0)values[8].y+=atan2(tex[12].g*2-1,tex[12].r*2-1);
 #endif
     values[8].zw*=float2(tex[15].r,tex[16].g);

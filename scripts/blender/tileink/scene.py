@@ -1,0 +1,369 @@
+"""Export local-space geometry per material slot and track evaluated poses."""
+import hashlib
+import math
+import numpy as np
+
+
+def columns(m):
+    return list(sum((tuple(c) for c in m.col), ()))
+
+
+def incoming(socket):
+    return socket.links[0].from_node if socket.is_linked else None
+
+
+def scalar_input(socket, obj, depth=0):
+    """Read spatially constant values without evaluating a shader per vertex."""
+    if not socket.is_linked:
+        return socket.default_value
+    source = socket.links[0].from_socket
+    node = source.node
+    if node.type == "VALUE":
+        return source.default_value
+    if node.type == "ATTRIBUTE" and node.attribute_type == "OBJECT" and source.type == "VALUE":
+        value = obj.get(node.attribute_name, 0.)
+        if isinstance(value, (int, float)):
+            return float(value)
+    if node.type == "MATH" and node.operation == "SUBTRACT" and depth < 4:
+        a, b = (scalar_input(node.inputs[i], obj, depth + 1) for i in (0, 1))
+        if a is not None and b is not None:
+            return max(0., min(1., a - b)) if node.use_clamp else a - b
+    return None
+
+
+def surface_options(obj, inputs, base_texture):
+    """Read thin-sheet scattering separately from the texture's silhouette."""
+    options = {}
+    wall = inputs.get("Thin Wall")
+    if wall is not None and not wall.is_linked and wall.default_value:
+        weight = scalar_input(inputs["Subsurface Weight"], obj)
+        if weight is not None:
+            options["thin_diffuse"] = max(0., min(1., weight))
+    alpha = inputs["Alpha"]
+    if base_texture is not None and alpha.is_linked:
+        source = alpha.links[0].from_socket
+        rounded = source.node.type == "MATH" and source.node.operation == "ROUND"
+        if rounded:
+            mask = source.node.inputs[0]
+            if not mask.is_linked:
+                return options
+            source = mask.links[0].from_socket
+        if source.node == base_texture and source.identifier == "Alpha":
+            if rounded:
+                options["alpha_cutoff"] = .5
+            else:
+                options["alpha_blend"] = True
+    return options
+
+
+def surface(tree, kind):
+    for node in tree.nodes:
+        if node.type == kind and node.is_active_output:
+            return incoming(node.inputs["Surface"])
+    return None
+
+
+def correspondence(mesh, tri, slots, loops, uv):
+    """Fingerprint bind data in the exact order used by the triangle stream."""
+    digest = hashlib.blake2b(digest_size=32)
+    digest.update(np.asarray([len(mesh.vertices), len(loops), len(tri)], "<u8"))
+    for data in (loops, tri, slots, uv):
+        digest.update(data)
+    # Geometry Nodes can supply persistent point IDs. Check those too,
+    # including permutations that leave the connectivity unchanged.
+    ids = mesh.attributes.get("id")
+    if ids and ids.domain == "POINT" and ids.data_type == "INT":
+        values = np.empty(len(mesh.vertices), "i")
+        ids.data.foreach_get("value", values)
+        digest.update(values)
+    return digest.digest()
+
+
+def uses_uv(mat):
+    if not mat or not mat.node_tree:
+        return False
+    node = surface(mat.node_tree, "OUTPUT_MATERIAL")
+    if not node or node.type != "BSDF_PRINCIPLED":
+        return False
+    tex = incoming(node.inputs["Base Color"])
+    return bool(tex and tex.type == "TEX_IMAGE" and tex.image)
+
+
+def triangles(obj, scene, mode):
+    mesh = obj.to_mesh()
+    try:
+        mesh.calc_loop_triangles()
+        tri = np.empty((len(mesh.loop_triangles), 3), "i")
+        mesh.loop_triangles.foreach_get("loops", tri.ravel())
+        slots = np.empty(len(tri), "i")
+        mesh.loop_triangles.foreach_get("material_index", slots)
+        loops = np.empty(len(mesh.loops), "i")
+        mesh.loops.foreach_get("vertex_index", loops)
+        xyz = np.empty((len(mesh.vertices), 3), "f")
+        mesh.vertices.foreach_get("co", xyz.ravel())
+        normals = np.empty((len(loops), 3), "f")
+        mesh.corner_normals.foreach_get("vector", normals.ravel())
+        uv = np.zeros((len(loops), 2), "f")
+        if mesh.uv_layers.active:
+            mesh.uv_layers.active.data.foreach_get("uv", uv.ravel())
+        vertices = np.column_stack((xyz[loops], normals, uv)).astype("<f4")
+        if not np.isfinite(vertices).all():
+            raise ValueError(f"Non-finite mesh data in {obj.name}")
+        bind = None
+        if (obj.is_deform_modified(scene, mode) or getattr(obj.original.data, "shape_keys", None)
+                or any(m.type in {"OCEAN", "CLOTH", "MESH_SEQUENCE_CACHE", "SOFT_BODY"}
+                       for m in obj.modifiers)):
+            source = getattr(obj.original.data, "session_uid", None)
+            bind = (source, correspondence(mesh, tri, slots, loops, uv))
+        for slot in np.unique(slots):
+            yield int(slot), vertices[tri[slots == slot].ravel()], bind
+    finally:
+        obj.to_mesh_clear()
+
+
+def lamp(obj, matrix):
+    data = obj.data
+    rotation = matrix.to_quaternion()
+    from mathutils import Vector
+    direction = list(rotation @ Vector((0, 0, -1)))
+    position = list(matrix.translation)
+    rgb = [data.energy * c for c in data.color]
+    if data.type == "SUN":
+        return {"Directional": dict(direction=direction)}, rgb
+    if data.type == "AREA":
+        width = data.size * matrix.col[0].xyz.length
+        height = (data.size_y if data.shape in {"RECTANGLE", "ELLIPSE"} else data.size) * matrix.col[1].xyz.length
+        kind = {"Rectangle": dict(center=position,
+                u=list(rotation @ Vector((width, 0, 0))),
+                v=list(rotation @ Vector((0, -height, 0))))}
+        return kind, [v / (math.pi * width * height) for v in rgb]
+    if data.type == "SPOT":
+        angle = min(math.pi / 2, data.spot_size / 2)
+        kind = {"Spot": dict(position=position, direction=direction,
+                           inner=angle * (1 - max(data.spot_blend, 0.0001)), outer=angle)}
+    else:
+        kind = {"Point": dict(position=position)}
+    return kind, [v / (4 * math.pi) for v in rgb]
+
+
+class SceneCache:
+    def __init__(self, root):
+        self.root = root
+        self.counter = 0
+        self.geometry = {}
+        self.identities = {}
+        self.bindings = {}
+        self.static_assets = {}
+        self.shading = None
+        self.textures = {}
+        self.environment = None
+        self.reset = True
+        self.warnings = set()
+
+    def allocate(self):
+        self.counter += 1
+        return self.counter
+
+    def invalidate(self, graph):
+        dirty = set()
+        for change in graph.updates:
+            item = change.id.original
+            if change.is_updated_geometry:
+                dirty.add(item.session_uid)
+            if item.id_type == "IMAGE":
+                self.textures.pop(item.session_uid, None)
+                self.environment = None
+                self.reset = True
+        if dirty:
+            self.geometry = {key: parts for key, parts in self.geometry.items()
+                             if dirty.isdisjoint(key)}
+
+    def material(self, obj, mat, images):
+        fallback = list(mat.diffuse_color[:3]) if mat else [0.8] * 3
+        result = dict(color=fallback, metal=mat.metallic if mat else 0.,
+                      rough=mat.roughness if mat else .5, spec=.5, glass=False)
+        if not mat or not mat.node_tree:
+            return result, {}
+        node = surface(mat.node_tree, "OUTPUT_MATERIAL")
+        if not node or node.type != "BSDF_PRINCIPLED":
+            if node and node.type == "EMISSION":
+                result["emission"] = [x * node.inputs["Strength"].default_value
+                                      for x in node.inputs["Color"].default_value[:3]]
+                result["color"] = [0.] * 3
+            else:
+                self.warnings.add(f"{mat.name}: using diffuse fallback")
+            return result, {}
+        inputs = node.inputs
+
+        def val(key):
+            return inputs[key].default_value
+
+        tex = incoming(inputs["Base Color"])
+        color = list(val("Base Color")[:3])
+        if tex and tex.type == "TEX_IMAGE" and tex.image:
+            image = tex.image
+            key = image.session_uid
+            if key not in self.textures:
+                w, h = image.size
+                values = np.empty((h, w, 4), "f")
+                image.pixels.foreach_get(values.ravel())
+                rgb = values[:, :, :3].clip(0, 1)
+                values[:, :, :3] = np.where(rgb < 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+                index = self.allocate()
+                (values.clip(0, 1) * 255).round().astype("u1").tofile(self.root / f"{index}.rgba")
+                self.textures[key] = dict(id=index, size=[w, h])
+            info = self.textures[key]
+            if info not in images:
+                images.append(info)
+            result["texture"] = images.index(info)
+            color = [1.] * 3
+        options = surface_options(obj, inputs, tex if "texture" in result else None)
+        supported = set()
+        if "texture" in result:
+            supported.add("Base Color")
+        if "thin_diffuse" in options:
+            supported.add("Subsurface Weight")
+        if "alpha_cutoff" in options or "alpha_blend" in options:
+            supported.add("Alpha")
+        for socket in inputs:
+            if socket.is_linked and socket.name not in supported:
+                self.warnings.add(f"{mat.name}: unsupported link on {socket.name}")
+        emission = [x * val("Emission Strength") for x in val("Emission Color")[:3]]
+        result.update(color=color, rough=val("Roughness"), metal=val("Metallic"),
+                      spec=val("Specular IOR Level"), emission=emission,
+                      glass=val("Transmission Weight") > 0., ior=max(1., val("IOR")),
+                      coat=val("Coat Weight"), coat_roughness=val("Coat Roughness"),
+                      sheen=[val("Sheen Weight") * c for c in val("Sheen Tint")[:3]],
+                      sheen_roughness=val("Sheen Roughness"))
+        return result, options
+
+    def world(self, world):
+        default = dict(sky=[0., 0., 0.], environment=None, yaw=0.)
+        if not world:
+            return default
+        bg = surface(world.node_tree, "OUTPUT_WORLD") if world.node_tree else None
+        if not bg or bg.type != "BACKGROUND":
+            return dict(default, sky=list(world.color))
+        strength = bg.inputs["Strength"].default_value
+        source = incoming(bg.inputs["Color"])
+        if not source:
+            return dict(default, sky=[x * strength for x in bg.inputs["Color"].default_value[:3]])
+        if source.type == "VECT_MATH" and source.operation == "MAXIMUM":
+            source = incoming(source.inputs[0])
+        if not source or source.type != "TEX_ENVIRONMENT" or not source.image:
+            raise ValueError("Expected Background with a constant or environment texture")
+        image = source.image
+        key = (image.session_uid, strength)
+        if not self.environment or self.environment[0] != key:
+            w, h = image.size
+            pixels = np.empty((h, w, 4), "f")
+            image.pixels.foreach_get(pixels.ravel())
+            (pixels[::-1, :, :3].clip(0) * strength).astype("<f4").tofile(self.root / "environment.f32")
+            self.environment = key, dict(size=[w, h], id=self.allocate())
+        mapping = incoming(source.inputs["Vector"])
+        yaw = -mapping.inputs["Rotation"].default_value.z if mapping and mapping.type == "MAPPING" else 0.
+        return dict(default, environment=self.environment[1], yaw=yaw)
+
+    def export(self, graph, camera, size):
+        scene = graph.scene_eval
+        settings = scene.tileink
+        objects, lights, images = [], [], []
+        active = set()
+        self.warnings.clear()
+        identities, bindings, surfaces = {}, {}, {}
+        streams, claimed = {}, set()
+        mode = "RENDER" if graph.mode == "RENDER" else "PREVIEW"
+        for instance in graph.object_instances:
+            obj = instance.object
+            if not instance.show_self:
+                continue
+            matrix = instance.matrix_world
+            if obj.type == "LIGHT":
+                lights.append(lamp(obj, matrix))
+                continue
+            if obj.type not in {"MESH", "CURVE", "FONT", "SURFACE"}:
+                continue
+            # Geometry Nodes can expose an empty host and several generated
+            # meshes with the same original object. A simulation can also
+            # replace its evaluated data between frames without an edit.
+            owner = obj.original.session_uid
+            # Re-evaluating subdivision can vary unused UVs in the final
+            # bits. A newly textured slot must request its complete data.
+            mapped = tuple(uses_uv(slot.material) for slot in obj.material_slots) if mode == "RENDER" else ()
+            key = (owner, obj.data.original.session_uid, obj.data.session_uid, mapped)
+            active.add(key)
+            if key not in self.geometry:
+                parts = []
+                for slot, stream, bind in triangles(obj, scene, mode):
+                    # A fresh render depsgraph can mark every static object
+                    # dirty. Reuse only byte-identical exported attributes.
+                    asset = None
+                    if bind is None:
+                        attributes = stream
+                        if mode == "RENDER" and not (slot < len(mapped) and mapped[slot]):
+                            attributes = np.ascontiguousarray(stream[:, :6])
+                        content = (owner, slot, hashlib.blake2b(attributes, digest_size=32).digest())
+                        asset = self.static_assets.get(content)
+                    if asset is None:
+                        asset = self.allocate()
+                        stream.tofile(self.root / f"{asset}.bin")
+                        if bind is None:
+                            self.static_assets[content] = asset
+                    parts.append((slot, asset, len(stream), bind))
+                self.geometry[key] = parts
+            for slot, token, count, bind in self.geometry[key]:
+                # Keep motion identity independent of the evaluated mesh.
+                identity = (owner, slot, tuple(instance.persistent_id),
+                            instance.parent.original.session_uid if instance.parent else 0)
+                identities[identity] = self.identities.get(identity) or self.allocate()
+                # Only the evaluated buffer expires on a depsgraph update.
+                # A stable instance may reuse its bind layout even when Blender
+                # assigns fresh evaluated data IDs on every animation frame.
+                previous = self.bindings.get(identity)
+                pose = None
+                if bind is not None:
+                    if token not in streams:
+                        prior = previous[1] if previous and previous[0] == bind else None
+                        pose = prior if prior and prior not in claimed else self.allocate()
+                        streams[token] = pose
+                        claimed.add(pose)
+                    pose = streams[token]
+                bindings[identity] = (bind if pose else token, pose)
+                if previous != bindings[identity]:
+                    self.reset = True
+                mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
+                properties, options = self.material(obj, mat, images)
+                surfaces[identity] = (properties, options)
+                objects.append(dict(id=identities[identity], geometry=token, pose=pose,
+                                    material=dict(properties, count=count), model=columns(matrix),
+                                    **options))
+        if not objects:
+            raise ValueError("Tileink requires at least one visible triangle")
+        if len(self.identities) != len(identities):
+            self.reset = True
+        self.bindings = bindings
+        self.identities = identities
+        self.geometry = {key: value for key, value in self.geometry.items() if key in active}
+        live = {token for parts in self.geometry.values() for _, token, _, _ in parts}
+        self.static_assets = {k: v for k, v in self.static_assets.items() if v in live}
+        for path in self.root.glob("*.bin"):
+            if path.stem.isdecimal() and int(path.stem) not in live:
+                path.unlink()
+        self.textures = {k: v for k, v in self.textures.items() if v in images}
+        live_textures = {str(i["id"]) for i in images}
+        for path in self.root.glob("*.rgba"):
+            if path.stem.isdecimal() and path.stem not in live_textures:
+                path.unlink()
+        world = self.world(scene.world)
+        # Render graphs report WORLD updates even on unchanged frames.
+        # Compare the values actually delivered to the worker.
+        shading = (world, lights, surfaces, images)
+        if self.shading != shading:
+            self.reset = True
+        self.shading = shading
+        result = dict(version=1, size=size, objects=objects, lights=lights, images=images,
+                      samples=settings.samples, bounces=settings.bounces, reset=self.reset,
+                      mode=settings.mode, cache=settings.cache, filter=settings.filter,
+                      **camera, **world)
+        self.reset = False
+        return result

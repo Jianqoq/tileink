@@ -14,6 +14,8 @@ pub enum Kind {
     Texture,
     TextureWrite,
     TextureWritePacked,
+    TextureWriteScalar,
+    TextureWriteRg16,
     TextureArray,
     TextureTable,
     Sampler,
@@ -89,6 +91,8 @@ impl Interface {
                     Kind::Texture => 3,
                     Kind::TextureWrite => 4,
                     Kind::TextureWritePacked => 9,
+                    Kind::TextureWriteScalar => 10,
+                    Kind::TextureWriteRg16 => 11,
                     Kind::TextureArray => 5,
                     Kind::Sampler => 6,
                     Kind::TextureTable => 7,
@@ -222,7 +226,11 @@ fn validate_inner(abi: &Interface, raw_uniforms: bool) -> io::Result<()> {
         | Kind::TextureArray
         | Kind::TextureTable
         | Kind::Acceleration => 0,
-        Kind::Write | Kind::TextureWrite | Kind::TextureWritePacked => 1,
+        Kind::Write
+        | Kind::TextureWrite
+        | Kind::TextureWritePacked
+        | Kind::TextureWriteScalar
+        | Kind::TextureWriteRg16 => 1,
         Kind::Uniform => 2,
         Kind::Sampler => 3,
     };
@@ -266,7 +274,7 @@ pub fn binding_declarations(abi: &Interface, entry: &str) -> io::Result<String> 
                 Kind::Write => "Write",
                 Kind::Uniform => "Uniform",
                 Kind::Texture => "Texture",
-                Kind::TextureWrite | Kind::TextureWritePacked => "TextureWrite",
+                Kind::TextureWrite | Kind::TextureWritePacked | Kind::TextureWriteScalar | Kind::TextureWriteRg16 => "TextureWrite",
                 Kind::TextureArray => "TextureArray",
                 Kind::Sampler => "Sampler",
                 Kind::TextureTable => "TextureTable",

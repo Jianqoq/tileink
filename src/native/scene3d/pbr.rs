@@ -61,6 +61,7 @@ pub(super) fn camera_rays(header: &mut Row, camera: glam::Mat4) {
 mod geometry;
 pub mod graph;
 mod material;
+pub mod plugins;
 pub(super) mod rays;
 pub use rays::{DirectLighting, RaySettings};
 mod transparency;

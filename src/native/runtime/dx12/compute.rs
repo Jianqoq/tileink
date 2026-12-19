@@ -213,7 +213,7 @@ impl Frame {
                             .reconstruction
                             .as_ref()
                             .ok_or("missing reconstruction")?;
-                        let mut handles = [0u64; 9];
+                        let mut handles = [0u64; super::super::reconstruction::RR_FORMATS.len()];
                         for (key, id) in pass.images.iter().enumerate() {
                             let i = id.index();
                             let tex = gpu.get(i);

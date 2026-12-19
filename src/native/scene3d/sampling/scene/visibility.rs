@@ -25,11 +25,21 @@ impl Default for PrimaryCamera {
         }
     }
 }
+// Store the two clip-depth endpoints directly. For a short near plane,
+// inverse.column(2) and inverse.column(3) almost cancel at z=1. Adding
+// them after FP32 quantization moves the primary hit by a fraction of a
+// pixel before reprojection. X/Y columns still encode ray differentials.
+fn ray_basis(vp: Mat4) -> Mat4 {
+    let mut inverse = vp.as_dmat4().inverse();
+    inverse.z_axis += inverse.w_axis;
+    inverse.as_mat4()
+}
+
 pub(super) fn matrices(vp: Mat4, previous: Option<Mat4>) -> Result<[[[f32; 4]; 4]; 2]> {
     if !vp.is_finite() || vp.determinant() == 0. {
         return Err(invalid("invalid camera matrix"));
     }
-    let inv = vp.inverse();
+    let inv = ray_basis(vp);
     if !inv.is_finite() {
         return Err(invalid("nonfinite inverse projection"));
     }
@@ -274,7 +284,7 @@ impl GpuVisibility {
             .ok_or_else(|| invalid("missing primary camera"))?
             .0
             .view_projection;
-        let inverse = vp.inverse().transpose().to_cols_array_2d();
+        let inverse = ray_basis(vp).transpose().to_cols_array_2d();
         Ok([
             inverse[0],
             inverse[1],
@@ -302,7 +312,7 @@ impl GpuVisibility {
             .last
             .as_ref()
             .ok_or_else(|| invalid("missing camera"))?;
-        let inv = camera.view_projection.inverse();
+        let inv = camera.view_projection.as_dmat4().inverse();
         let w = inv.z_axis.w;
         let scale = if w == 0. {
             inv.w_axis.w.abs()
@@ -310,9 +320,9 @@ impl GpuVisibility {
             let eye = inv.z_axis.truncate() / w;
             (inv.w_axis.truncate() - eye * inv.w_axis.w).length()
         };
-        let pixel = (inv.x_axis.truncate().length() / self.size[0] as f32)
-            .max(inv.y_axis.truncate().length() / self.size[1] as f32);
-        let diameter = 2. * pixel / scale;
+        let pixel = (inv.x_axis.truncate().length() / f64::from(self.size[0]))
+            .max(inv.y_axis.truncate().length() / f64::from(self.size[1]));
+        let diameter = (2. * pixel / scale) as f32;
         if !diameter.is_finite() {
             return Err(invalid("invalid ray cone"));
         }
@@ -643,6 +653,12 @@ impl ViewBuffer {
                 );
                 return Ok(64 + 12);
             }
+        }
+        // A view may have just switched from opaque raster visibility
+        // to ray-query coverage after a material edit.
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            self.raster = None;
         }
         #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
         let _ = hybrid;

@@ -1,0 +1,61 @@
+scene,height,api,filter,trial,build,order,frames,wall,gpu,wall99,gpu99,wall_max,slow,fps,peak_mib,stages
+watch,1080,dx12,off,0,base,1,240,6.3956,6.001664,7.192,6.75328,7.2388,0,154.03969089368695,428.6640625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1080,dx12,off,0,after,2,240,6.706300000000001,6.432768,7.4376,6.9632,7.7424,0,151.24937656897598,428.6640625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1080,vulkan,off,0,base,2,240,6.61035,6.2633600000000005,7.5663,7.137536,7.768,0,149.05850919132033,444.33203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1080,vulkan,off,0,after,1,240,6.4939,6.224912,7.3171,7.008288,7.5359,0,151.2862546477974,444.33203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1080,dx12,off,0,base,1,240,3.474,3.2896,4.1801,3.994624,4.4982,0,282.35649554647335,400.53515625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1080,dx12,off,0,after,2,240,3.4581999999999997,3.279872,4.3085,4.061184,4.446,0,281.81295440137234,400.53515625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1080,vulkan,off,0,base,2,240,3.36725,3.170368,4.1428,3.84384,5.5292,1,289.6808790945638,416.01953125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1080,vulkan,off,0,after,1,240,3.3479,3.163232,4.0411,3.761792,5.4023,1,292.2343115227502,416.01953125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1080,dx12,off,0,base,1,240,5.6654,5.357568,6.9,6.413312,7.1697,0,171.50467050093943,438.15234375,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1080,dx12,off,0,after,2,240,5.59875,5.359616,6.4589,6.299648,6.643,0,172.26962867066203,438.15234375,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1080,vulkan,off,0,base,2,240,5.3687000000000005,5.1527519999999996,6.3381,6.00464,7.4896,0,180.23775613005503,453.89453125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1080,vulkan,off,0,after,1,240,5.382149999999999,5.150096,6.1889,5.885472,7.4661,0,180.44890273533468,453.89453125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1080,dx12,off,0,base,1,240,4.7163,4.502528,5.6627,5.331968,5.723,0,205.17279952386232,426.94140625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1080,dx12,off,0,after,2,240,4.770949999999999,4.493824,5.7288,5.167104,5.9694,0,204.0789254836415,426.94140625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1080,vulkan,off,0,base,2,240,4.5176,4.287568,5.3078,5.097568,5.516,0,216.4039807872939,442.33203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1080,vulkan,off,0,after,1,240,4.5183,4.2828479999999995,5.317,5.03472,5.3952,0,216.96190058624913,442.33203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1440,dx12,off,0,base,1,240,10.802900000000001,10.491392,11.9204,11.665408,11.9946,0,91.8826678239799,603.4765625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1440,dx12,off,0,after,2,240,10.76465,10.486784,11.9797,11.730944,12.0651,0,91.90439461541341,603.4765625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1440,vulkan,off,0,base,2,240,11.5466,11.250304,12.6211,12.224992,13.2094,0,86.65714641627567,618.89453125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1440,vulkan,off,0,after,1,240,11.12505,10.843568000000001,12.3572,12.010848,12.7993,0,88.93825620910393,618.89453125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1440,dx12,off,0,base,1,240,5.8038,5.603328,6.6944,6.419456,7.2714,0,170.82952110648557,583.59765625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1440,dx12,off,0,after,2,240,5.8264,5.618688,6.6431,6.396928,6.6811,0,169.46298240021014,583.59765625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1440,vulkan,off,0,base,2,240,5.719799999999999,5.496656,6.6305,6.290304,7.5386,0,172.48721169032075,598.83203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,1440,vulkan,off,0,after,1,240,5.712350000000001,5.505184,6.6278,6.296224,8.2009,0,172.20866437758298,598.83203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1440,dx12,off,0,base,1,240,9.9022,9.646592,10.9504,10.494976,11.1479,0,101.38718795452617,637.58984375,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1440,dx12,off,0,after,2,240,9.295,9.057792,10.4373,9.991168,10.6656,0,105.0232764400365,637.58984375,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1440,vulkan,off,0,base,2,240,9.014949999999999,8.781392,10.0874,9.762272,10.9542,0,108.18519249436376,653.08203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,1440,vulkan,off,0,after,1,240,9.10315,8.780704,10.0299,9.712,11.1298,0,107.62416296988877,653.08203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1440,dx12,off,0,base,1,240,8.05855,7.800319999999999,9.1428,8.756224,9.2805,0,121.02662041029235,598.25390625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1440,dx12,off,0,after,2,240,8.047,7.800832,8.8113,8.51968,8.9073,0,121.99499637522368,598.25390625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1440,vulkan,off,0,base,2,240,8.25355,7.886495999999999,9.1213,8.707424,9.4358,0,121.86591337283413,613.39453125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,1440,vulkan,off,0,after,1,240,7.90105,7.638368,8.8779,8.667776,9.4916,0,124.70591487428761,613.39453125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,2160,dx12,off,0,base,1,240,24.02695,23.706623999999998,28.2321,27.782144,28.7751,0,41.270991780624044,1073.2890625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,2160,dx12,off,0,after,2,240,23.7854,23.440896000000002,26.0588,25.59488,26.7521,0,41.800527048912045,1073.2890625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,2160,vulkan,off,0,base,2,240,24.4672,24.149888,29.8649,29.298304,48.6904,1,40.248635948572314,1089.26953125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,2160,vulkan,off,0,after,1,240,25.6652,25.277583999999997,27.7316,27.297632,28.1722,0,39.01854317245728,1089.26953125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,2160,dx12,off,0,base,1,240,13.13185,12.901888,14.5817,14.241792,14.6933,0,76.17352455850302,1013.53515625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,2160,dx12,off,0,after,2,240,13.218,12.964864,14.5507,14.362624,14.7951,0,75.80750868951466,1013.53515625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,2160,vulkan,off,0,base,2,240,12.73035,12.434144,14.1166,13.691264,14.1223,0,78.4210368613836,1029.33203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+atrium,2160,vulkan,off,0,after,1,240,13.22785,12.926064,14.3288,13.929024,14.4398,0,76.02871845453636,1029.33203125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,2160,dx12,off,0,base,1,240,20.98605,20.70016,22.5979,22.313984,23.1213,0,47.26113175405142,1072.21484375,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,2160,dx12,off,0,after,2,240,21.56135,21.310464,23.4136,23.140352,23.8228,0,46.30440939333563,1072.21484375,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,2160,vulkan,off,0,base,2,240,20.3701,20.08824,22.5538,22.136704,23.0148,0,48.47418710151567,1088.26953125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+car,2160,vulkan,off,0,after,1,240,21.6753,21.412256,22.3745,22.001792,22.4592,0,47.02718990633476,1088.26953125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,2160,dx12,off,0,base,1,240,17.87805,17.611776,19.5283,19.126272,19.595,0,55.978726218079586,1061.00390625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,2160,dx12,off,0,after,2,240,17.9606,17.693184000000002,19.9478,19.47648,19.9776,0,54.96400544693293,1061.00390625,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,2160,vulkan,off,0,base,2,240,18.46085,18.129503999999997,19.4372,18.991296,20.7047,0,54.59967698831093,1076.70703125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+lounge,2160,vulkan,off,0,after,1,240,18.1785,17.830528,19.1928,18.914432,19.3962,0,55.40152776638006,1076.70703125,Raster visibility|G-buffer resolve|Hybrid lighting|Ray display
+watch,1080,dx12,reblur,0,base,1,120,20.3522,13.3504,21.5338,14.287872,22.5181,0,49.18946823971308,1639.875,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,dx12,reblur,0,after,2,120,19.4222,12.65664,21.2466,13.894656,21.3897,0,51.38372298110034,1639.875,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,dx12,relax,0,base,2,120,19.43715,12.723199999999999,21.5629,13.78304,29.6421,1,51.015616773067535,1660.625,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,dx12,relax,0,after,1,120,19.3856,12.676608,21.1441,13.9264,21.2472,0,51.38648222916272,1660.625,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,dx12,rr,0,base,1,120,20.35655,13.259775999999999,21.6595,14.21824,21.7471,0,48.92656741966829,1995.9375,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,dx12,rr,0,after,2,120,20.15945,13.467648,21.2028,14.266368,21.4957,0,49.626254339764245,1995.9375,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,vulkan,reblur,0,base,2,120,17.3435,13.263216,18.7059,14.327232,18.7431,0,57.417850367550805,1675.89453125,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,vulkan,reblur,0,after,1,120,16.7654,12.721648,18.0355,13.561728,18.4198,0,59.3771338657483,1675.89453125,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,vulkan,relax,0,base,1,120,17.3848,13.169424,18.9104,14.372768,18.9558,0,57.33749061994488,1696.95703125,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,vulkan,relax,0,after,2,120,16.9197,12.734384,18.3329,13.898336,18.9526,0,58.62974087413426,1696.95703125,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,vulkan,rr,0,base,2,120,18.5382,14.089535999999999,20.3109,15.31456,21.5648,0,53.96801882188625,1999.76953125,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display
+watch,1080,vulkan,rr,0,after,1,120,18.6532,14.206544000000001,21.0149,15.458368,48.8589,1,53.223633510930256,1999.76953125,Raster visibility|G-buffer resolve|Ray transport|Ray filter|Ray display

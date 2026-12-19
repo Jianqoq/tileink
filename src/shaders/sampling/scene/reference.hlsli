@@ -3,13 +3,12 @@
 #define TI_DEFER_VISIBILITY (TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 
-// The deferred pass and the ray integrator use the same pixel center,
-// clipped camera ray and validated visibility encoding.
+// The camera matrix includes the raster sample's projection displacement.
 float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
     uint reverse=TI_RAW(0).y;
     float2 clip=(pixel/settings.region.xy-0.5f)*float2(2,-2);
-    float4 a=ti_unproject(float4(clip,float(reverse),1));
-    float4 b=ti_unproject(float4(clip,float(1u-reverse),1));
+    float4 a=ti_unproject(float4(clip,float(reverse),float(1u-reverse)));
+    float4 b=ti_unproject(float4(clip,float(1u-reverse),float(reverse)));
     origin=a.xyz/a.w;
     float3 ray=b.w==0?b.xyz:b.xyz/b.w-origin;
     far_t=b.w==0?3.402823466e38f:length(ray);
@@ -34,6 +33,40 @@ bool ti_receiver(uint2 p,out TiHit hit,out bool valid){
     hit.obj=uint(face_id.x);hit.prim=uint(face_id.y);hit.uv=face_id.zw;
     return true;
 }
+
+#if TI_HYBRID_FILM
+// Sample zero owns the raster hit. Remaining rays must be allowed to
+// see even triangles which cover no pixel center anywhere in the image.
+float2 ti_film_offset(uint2 p,uint domain,uint index){
+    if(index==0u)return 0.5f;
+    float2 shift=asfloat(TI_RAW(TI_RAW(22).w).xy);
+#if !TI_SIGNALS
+    // Rotated 2x and 4x patterns. The first location is set in rays.rs.
+    if(settings.features.z==2u)return shift+0.75f;
+    if(settings.features.z==4u && index<4u){
+        float2 uv=index==1u?float2(7,3):(index==2u?float2(1,5):float2(5,7));
+        return shift+uv*0.125f;
+    }
+#endif
+    return shift+ti_path_sample(p,domain,0u,index);
+}
+#endif
+
+#if TI_COVERAGE
+// Never invent an SDK guide by averaging unrelated depths or normals.
+// Allow a shared, coplanar surface to span a tessellation boundary.
+bool ti_same_surface(uint2 p,TiHit hit){
+    uint2 row=uint2(0,settings.region.y);
+    float4 pos=TI_LOAD(primary_hits,p+3u*row);
+    if(pos.w<=0)return false;
+    float4 ids=TI_LOAD(primary_hits,p+row);
+    if(uint(ids.x)!=hit.obj)return false;
+    if(uint(ids.y)==hit.prim)return true;
+    float4 plane=TI_LOAD(primary_hits,p);
+    return dot(plane.xyz,hit.normal)>0.9999f &&
+        abs(dot(hit.position-pos.xyz,plane.xyz))<=1e-5f*max(plane.w,1e-6f);
+}
+#endif
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
@@ -98,18 +131,34 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             secondary_out[p+uint2(0,settings.region.y)]=0;
         }
 #endif
+#if TI_HYBRID_FILM
+        // Caustic branches share a film sample. Only the primary path
+        // paired with the reservoir can reuse its visibility.
+        uint sample_id=index&0x3fffffffu;
+        float2 u=ti_film_offset(p,config.w,sample_id);
+        bool raster_sample=sample_id==0u;
+#else
         float2 u=!TI_DEFERRED && mode.x+mode.y+TI_SIGNALS==0u?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
+        bool raster_sample=TI_DEFERRED || mode.x!=0u;
+#endif
         float far_t;
         float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
         view=-normalize(ray);
-        if(TI_DEFERRED || mode.x!=0u){
+        if(raster_sample){
             if(!ti_receiver(p,hit,valid)){
                 if(!valid)return 0;
                 signals.emission=ti_environment(-view);
                 return signals.emission;
             }
-        }else if(!ti_closest(origin,-view,0,far_t,config.z,hit))
-            {signals.emission=ti_environment(-view);return signals.emission;}
+        }else if(!ti_closest(origin,-view,0,far_t,config.z,hit)){
+#if TI_COVERAGE
+            signals.other_surface=true;
+#endif
+            signals.emission=ti_environment(-view);return signals.emission;
+        }
+#if TI_COVERAGE
+        else signals.other_surface=!ti_same_surface(p,hit);
+#endif
 #if !TI_STANDARD || !TI_NO_MAPS
         // Without images or a material graph there is no footprint consumer.
         // Break the loop-carried dependency explicitly for DXIL.
@@ -198,7 +247,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
             l=ti_material_lobes(m,hit.normal,view,boundary);
-#if !TI_DEFERRED && !TI_STANDALONE
+#if !TI_DEFERRED && !TI_STANDALONE && !TI_FILM_SINGLE
             // Fused Hybrid requires one caustic pass. Other integrators
             // can branch on an indirect glossy interface.
             // Decide before drawing any outgoing direction or emitter here.
@@ -272,13 +321,25 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 uint2 mask=TI_RAW(23).xy;
 #if TI_CLUSTERED
                 // Backfacing lights may illuminate a transmissive receiver.
-                if(!transmit)mask=cluster;
+                if(!transmit){
+#if TI_HYBRID_FILM
+                    mask=index==0u?cluster:ti_film_lights(mask,hit);
+#else
+                    mask=cluster;
 #endif
-                exact=countbits(mask.x)+countbits(mask.y)<=8u;
+                }
+#endif
+                // Backlighting can arrive from either side of a thin sheet.
+                // With mixed emitters keep the two-sided tree proposal on
+                // these receivers. Opaque surfaces still sum punctual lights.
+                exact=countbits(mask.x)+countbits(mask.y)<=8u
+                    && (m[10].w<=0 || TI_RAW(23).z==settings.region.z);
                 if(exact){
-                    // All SPP share the same raster hit. Account for its
-                    // deterministic term once before the final averaging.
+#if TI_HYBRID_FILM
+                    radiance+=ti_punctual(mask,hit,view,l,m,transmit);
+#else
                     if(index==0u)radiance+=float(settings.features.z)*ti_punctual(mask,hit,view,l,m,transmit);
+#endif
                     if(TI_RAW(23).z==settings.region.z)local_weight=0;
                 }
             }

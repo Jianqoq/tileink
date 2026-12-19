@@ -32,11 +32,9 @@ impl Raster {
         let stride = scene.inputs[0].stride;
         let mut triangles = 0;
         // A raster pass must see the same topology and coverage as the AS.
-        // Fall back for cutouts, mixed layouts and GPU-deformed geometry
-        // until the vertex/fragment entry points support those resources.
+        // Mixed layouts and GPU-deformed geometry need other vertex streams.
         if !ctx.adapter.raster_primitive_id()
             || scene.motion.is_some()
-            || !scene.opacity.rows.is_empty()
             || scene.inputs.iter().any(|input| {
                 triangles = triangles.max(input.indices / 3);
                 input.stride != stride || input.pose.is_some()
@@ -49,10 +47,11 @@ impl Raster {
             *cache = None;
             return Ok(None);
         };
-        let program = if stride == 88 {
-            graphics::Program::VisibilityExtended
-        } else {
-            graphics::Program::Visibility
+        let program = match (stride == 88, scene.opacity.rows.is_empty()) {
+            (false, true) => graphics::Program::Visibility,
+            (true, true) => graphics::Program::VisibilityExtended,
+            (false, false) => graphics::Program::Cutout,
+            (true, false) => graphics::Program::CutoutExtended,
         };
         if cache
             .as_ref()
@@ -92,7 +91,7 @@ impl Raster {
         let target = batch
             .import_texture_inner(&self.ids, false)
             .map_err(NativeError::Recording)?;
-        let texture = batch
+        let placeholder = batch
             .import_texture(&self.placeholder)
             .map_err(NativeError::Recording)?;
         let mut draws = Vec::with_capacity(scene.keys.len());
@@ -109,7 +108,38 @@ impl Raster {
             let solid = *solid_rows
                 .get(key.material)
                 .ok_or_else(|| invalid("missing raster material"))?;
-            constants[7] = [(slot + 1) as f32, bits as f32, f32::from(solid), 0.];
+            let mut texture = placeholder;
+            if scene.opacity.rows.is_empty() {
+                constants[7] = [(slot + 1) as f32, bits as f32, f32::from(solid), 0.];
+            } else {
+                let base = if solid {
+                    u32::MAX
+                } else {
+                    ((slot + 1) as u32) << bits
+                };
+                constants[7][0] = f32::from_bits(base);
+                if key.alpha != 0 {
+                    // The query table is one-based. Both cutout and blend use
+                    // binary closest hits. Only segments use continuous alpha.
+                    let i = key.alpha as usize - 1;
+                    let rows = &scene.opacity.rows[i..i + 5];
+                    let [factor, cutoff, page, _] = rows[0];
+                    constants[7][1] = factor;
+                    constants[7][2] = cutoff;
+                    if page > 0. {
+                        texture = batch
+                            .import_texture(&scene.opacity.images[page as usize - 1])
+                            .map_err(NativeError::Recording)?;
+                        constants[4..7].copy_from_slice(&rows[1..4]);
+                        // The 128-byte instance ABI leaves one scalar for
+                        // compressed block footprint and page pitch.
+                        if rows[1][0] >= 16384. {
+                            let [w, h, pitch, _] = rows[4];
+                            constants[7][3] = w + 16. * h + 256. * pitch;
+                        }
+                    }
+                }
+            }
             draws.push(graphics::Draw {
                 geometry: Rc::clone(&mesh.geometry),
                 count: mesh.indices,

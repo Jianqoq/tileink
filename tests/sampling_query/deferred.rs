@@ -132,9 +132,20 @@ fn primary_lamps_are_exact_shadowed_and_not_counted_twice() -> Result<()> {
         samples: 4,
         ..settings
     };
-    check(draw(four, &lamps, false, false)?.0, [0.25, 0.5, 0.75]);
+    // At 4 SPP each sample has its own incidence angle and distance.
+    // Integrate cos(theta) / r^2 at the four rotated-grid locations.
+    let pixel = 6. * (View::default().vertical_fov * 0.5).tan() / 13.;
+    let mut expected_four = [0.25, 0., 0.];
+    for (x, y) in [(-1., -3.), (3., -1.), (-3., 1.), (1., 3.)] {
+        let point = Vec3::new(x, y, 0.) * (pixel / 8.);
+        let distance = (Vec3::new(2., 0., 2.) - point).length();
+        let spot = (2. * Vec3::Z - point).length();
+        expected_four[1] += 0.5 * 8. * SQRT_2 * 2. / distance.powi(3) / 4.;
+        expected_four[2] += 0.75 * 4. * 2. / spot.powi(3) / 4.;
+    }
+    check(draw(four, &lamps, false, false)?.0, expected_four);
     let (masked, enabled, _) = draw(four, &lamps[..1], false, true)?;
-    assert!(!enabled);
+    assert!(enabled);
     check(masked, [0.25, 0., 0.]);
     let temporal = pbr::RaySettings {
         sampling: PathSampling::Adaptive,
@@ -157,7 +168,7 @@ fn primary_lamps_are_exact_shadowed_and_not_counted_twice() -> Result<()> {
         },
         [1.; 3],
     ));
-    check(draw(four, &mixed, false, false)?.0, [0.25, 0.5, 0.75]);
+    check(draw(four, &mixed, false, false)?.0, expected_four);
     // A non-delta source retains the exact same stochastic MIS pairing.
     let panel = [Light::new(
         LightKind::Rectangle {
@@ -224,7 +235,7 @@ fn primary_lamps_are_exact_shadowed_and_not_counted_twice() -> Result<()> {
         indirect_denoise: [1., 0.25, 0.5],
         ..four
     };
-    check(draw(filtered, &sparse, false, false)?.0, [0.25, 0.5, 0.75]);
+    check(draw(filtered, &sparse, false, false)?.0, expected_four);
     ctx.check_validation()?;
     Ok(())
 }
@@ -982,6 +993,86 @@ fn local_tree_tracks_sky_mixture_changes_without_changing_draws() -> Result<()> 
         assert!(actual.iter().any(|p| p[1] > 0.));
         for (a, b) in actual.iter().zip(reference) {
             assert_eq!(*a, b);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn exact_lamp_keeps_the_environment_draw_and_complementary_weight() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            color: [1.; 4],
+            metallic: 0.,
+            specular: 0.,
+            cutoff: Some(0.5),
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let sky = GpuEnvironment::from_latlong(&device, [1, 1], &[[0., 0., 1.]])?;
+    renderer.set_ray_environment(Some(sky))?;
+    let size = [96, 96];
+    let target = ctx.create_texture(size[0], size[1])?;
+    // A bright red sun dominates the tree but is already summed exactly.
+    // The remaining sky draw must not disappear whenever that sun wins.
+    let sun = Light::lux([0., 0., -1.], [64. * PI, 0., 0.]);
+    for bounces in [0, 1] {
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Hybrid,
+            direct_lighting: pbr::DirectLighting::Deferred,
+            samples: 1,
+            bounces,
+            ..Default::default()
+        };
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                settings,
+                std::slice::from_ref(&sun),
+            )?
+            .wait()?;
+        let direct = renderer.ray_plan().unwrap().direct;
+        if cfg!(feature = "dx12") {
+            assert_eq!(direct, pbr::DirectLighting::Deferred);
+        }
+        if direct != pbr::DirectLighting::Deferred {
+            continue;
+        }
+        let pixels = device.read_f32(renderer.ray_output().unwrap())?;
+        assert!(
+            pixels
+                .iter()
+                .all(|p| (p[0] - 64.).abs() < 0.001 && p[3] == 1.)
+        );
+        let lit = pixels.iter().filter(|p| p[2] > 0.).count();
+        assert!(lit > pixels.len() / 3, "only {lit} sky contributions");
+        if bounces == 1 {
+            // Unit Lambertian reflectance under unit sky radiance. Include
+            // the complementary BSDF miss and test for a double count.
+            let mean = pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
+            assert!((mean - 1.).abs() < 0.04, "blue mean {mean}");
         }
     }
     ctx.check_validation()?;

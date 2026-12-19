@@ -94,6 +94,8 @@ impl Image {
             usage |= vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
             match texture.format {
                 crate::ShaderTextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+                crate::ShaderTextureFormat::R32Float => vk::Format::R32_SFLOAT,
+                crate::ShaderTextureFormat::Rg16Float => vk::Format::R16G16_SFLOAT,
                 crate::ShaderTextureFormat::Rgb10a2Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
                 crate::ShaderTextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
                 crate::ShaderTextureFormat::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,

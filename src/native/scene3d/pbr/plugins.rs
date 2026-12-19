@@ -1,0 +1,341 @@
+//! Per-view ray extensions. Factories describe their inputs before the first
+//! allocation. Sessions only record GPU work; the host submits and retires it.
+use super::{DirectLighting, RaySettings, Renderer3D, invalid};
+use crate::scene3d::sampling::scene::{
+    FilterCamera, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
+    TransportMode, TransportReuse,
+};
+use crate::{
+    NativeContext, NativeError, NativeShaderBatch, NativeShaderResource, NativeSubmission,
+    NativeTexture, ShaderTextureFormat,
+};
+use std::time::Instant;
+
+/// One reconstruction may precede any number of ordered scene-linear effects.
+/// Filters consume matching visibility and split signals. Effects only require color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RayStage {
+    Filter {
+        secondary_motion: bool,
+        jitter: bool,
+    },
+    LinearEffect,
+}
+
+/// A factory is retained across resizes. Return stable metadata for its lifetime.
+pub trait RayPlugin {
+    fn name(&self) -> &'static str;
+    fn stage(&self) -> RayStage;
+    /// # Errors
+    /// Report unsupported hardware or allocation failures before recording.
+    fn create(
+        &self,
+        device: &NativeContext,
+        size: [u32; 2],
+    ) -> Result<Box<dyn RayPass>, NativeError>;
+}
+
+/// Borrowed until the recording callback returns. The output is a separate
+/// full-resolution RGBA32F target. Preserve valid sample fraction in alpha.
+pub struct RayFrame<'a> {
+    pub color: &'a NativeTexture,
+    pub primary: &'a GpuVisibility,
+    pub transport: &'a GpuTransport,
+    pub camera: FilterCamera,
+    pub output: NativeShaderResource,
+}
+
+pub trait RayPass {
+    /// Write every pixel of frame.output. The host owns submission and waits.
+    /// # Errors
+    /// A recording failure aborts the frame and resets all sessions.
+    fn record(
+        &mut self,
+        batch: &mut NativeShaderBatch,
+        frame: RayFrame<'_>,
+    ) -> Result<(), NativeError>;
+    /// Commit pending history only after the queue accepts the batch.
+    fn accepted(&mut self) {}
+    /// Zero-based index of the last accepted frame in this temporal sequence.
+    /// Stateless passes and passes without telemetry return None.
+    fn history_index(&self) -> Option<u32> {
+        None
+    }
+    /// Also called after a partial failure, including a later effect failing.
+    fn reset(&mut self) {}
+    /// Additional viewport texture storage, excluding the host-owned output.
+    fn scratch_bytes_per_pixel(&self) -> u32 {
+        0
+    }
+}
+
+impl RayPlugin for RayFilter {
+    fn name(&self) -> &'static str {
+        "Ray filter"
+    }
+    fn stage(&self) -> RayStage {
+        let rr = matches!(self, Self::RayReconstruction(_));
+        RayStage::Filter {
+            secondary_motion: rr,
+            jitter: rr,
+        }
+    }
+    fn create(&self, ctx: &NativeContext, size: [u32; 2]) -> Result<Box<dyn RayPass>, NativeError> {
+        Ok(Box::new(crate::scene3d::sampling::scene::FilterPass::new(
+            ctx, size, *self,
+        )?))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RayMotion {
+    None,
+    Primary,
+    Secondary,
+}
+
+/// The active plan is available after successful rendering. Direct lighting
+/// also depends on whether raster visibility succeeded for this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RayPlan {
+    pub motion: RayMotion,
+    pub jitter: bool,
+    /// Hybrid resolves multiple film locations around a stable pixel center.
+    /// Sample zero owns the temporal reconstructor's motion and depth guides.
+    pub subpixel_visibility: bool,
+    pub split_signals: bool,
+    pub cache: RadianceCache,
+    pub direct: DirectLighting,
+    pub passes: usize,
+}
+impl RayPlan {
+    pub(super) fn resolve(
+        s: RaySettings,
+        plugins: &[Box<dyn RayPlugin>],
+    ) -> Result<Self, NativeError> {
+        let mut filter = s.filter.map(|f| f.stage());
+        if let Some(p) = plugins.first()
+            && let role @ RayStage::Filter { .. } = p.stage()
+        {
+            if filter.is_some() {
+                return Err(invalid("two ray filters requested"));
+            }
+            filter = Some(role);
+        }
+        let temporal = filter.is_some()
+            || s.reuse != TransportReuse::Off
+            || s.cache != RadianceCache::Native
+            || s.path_guiding
+            || (s.sampling == PathSampling::Adaptive
+                && s.samples >= 3
+                && s.adaptive_target_error > 0.);
+        let secondary = s.secondary_motion.unwrap_or(matches!(
+            filter,
+            Some(RayStage::Filter {
+                secondary_motion: true,
+                ..
+            })
+        ));
+        let motion = if secondary && filter.is_some() {
+            RayMotion::Secondary
+        } else if temporal {
+            RayMotion::Primary
+        } else {
+            RayMotion::None
+        };
+        let direct = if filter.is_none() && s.supports_deferred_direct() {
+            s.direct_lighting
+        } else {
+            DirectLighting::Integrated
+        };
+        let subpixel_visibility =
+            s.mode == TransportMode::Hybrid && s.samples > 1 && s.cache == RadianceCache::Native;
+        // A resolved pixel integrates the unshifted footprint. Advertising
+        // the first sample's jitter would move that entire integral twice.
+        let jitter =
+            !subpixel_visibility && matches!(filter, Some(RayStage::Filter { jitter: true, .. }));
+        Ok(Self {
+            motion,
+            jitter,
+            subpixel_visibility,
+            split_signals: filter.is_some(),
+            cache: s.cache,
+            direct,
+            passes: plugins.len() + usize::from(s.filter.is_some()),
+        })
+    }
+}
+
+impl Renderer3D {
+    /// Register in execution order. An empty vector removes all extensions.
+    /// Existing RaySettings.filter remains supported and precedes linear effects.
+    /// # Errors
+    /// Duplicate names and late filters leave the current viewport untouched.
+    pub fn set_ray_plugins(&mut self, plugins: Vec<Box<dyn RayPlugin>>) -> Result<(), NativeError> {
+        for (i, p) in plugins.iter().enumerate() {
+            if p.name().trim().is_empty()
+                || plugins[..i].iter().any(|q| q.name() == p.name())
+                || (i > 0 && matches!(p.stage(), RayStage::Filter { .. }))
+            {
+                return Err(invalid("invalid ray plugin name or order"));
+            }
+        }
+        if !self.ray_plugins.is_empty() || !plugins.is_empty() {
+            self.rays = None;
+            self.ray_plugins = plugins;
+        }
+        Ok(())
+    }
+}
+
+struct Active {
+    name: &'static str,
+    pass: Box<dyn RayPass>,
+    out: NativeTexture,
+}
+
+pub(super) struct Chain(Vec<Active>);
+impl Chain {
+    pub(super) fn new(
+        ctx: &NativeContext,
+        size: [u32; 2],
+        builtin: Option<RayFilter>,
+        plugins: &[Box<dyn RayPlugin>],
+    ) -> Result<Self, NativeError> {
+        let factories = builtin
+            .as_ref()
+            .map(|f| f as &dyn RayPlugin)
+            .into_iter()
+            .chain(plugins.iter().map(AsRef::as_ref));
+        let mut active = Vec::new();
+        for p in factories {
+            active.push(Active {
+                name: p.name(),
+                pass: p.create(ctx, size)?,
+                out: ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba32Float)?,
+            });
+        }
+        Ok(Self(active))
+    }
+
+    pub(super) fn history_index(&self) -> Option<u32> {
+        self.0.iter().find_map(|a| a.pass.history_index())
+    }
+    pub(super) fn reset(&mut self) {
+        for a in &mut self.0 {
+            a.pass.reset();
+        }
+    }
+    pub(super) fn bytes_per_pixel(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|a| 16 + u64::from(a.pass.scratch_bytes_per_pixel()))
+            .sum()
+    }
+    pub(super) fn output<'a>(&'a self, transport: &'a GpuTransport) -> Option<&'a NativeTexture> {
+        self.0
+            .last()
+            .map_or_else(|| transport.output(), |a| Some(&a.out))
+    }
+    pub(super) fn submit<'a>(
+        &'a mut self,
+        primary: &GpuVisibility,
+        transport: &'a GpuTransport,
+        camera: FilterCamera,
+        jobs: &mut Vec<NativeSubmission>,
+    ) -> Result<&'a NativeTexture, NativeError> {
+        let mut color = transport
+            .output()
+            .ok_or_else(|| invalid("missing ray radiance"))?;
+        for active in &mut self.0 {
+            let start = Instant::now();
+            let mut batch = NativeShaderBatch::new(&active.out.context);
+            let output = batch.overwrite_texture(&active.out)?;
+            active.pass.record(
+                &mut batch,
+                RayFrame {
+                    color,
+                    primary,
+                    transport,
+                    camera,
+                    output,
+                },
+            )?;
+            if !batch.batch.has_shader_writer(output.0) {
+                return Err(invalid("ray plugin did not write output"));
+            }
+            jobs.push(batch.submit()?.measured(active.name, start, 0));
+            active.pass.accepted();
+            color = &active.out;
+        }
+        Ok(color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::sampling::scene::RayModel;
+    #[test]
+    fn filters_negotiate_guides_before_allocation() {
+        let raw = RaySettings {
+            mode: TransportMode::Hybrid,
+            direct_lighting: DirectLighting::Deferred,
+            ..RaySettings::default()
+        };
+        let bare = RayPlan::resolve(raw, &[]).unwrap();
+        assert!(!bare.subpixel_visibility);
+        assert_eq!(
+            (bare.passes, bare.motion, bare.direct),
+            (0, RayMotion::None, DirectLighting::Deferred)
+        );
+        for f in [
+            RayFilter::Relax,
+            RayFilter::Reblur,
+            RayFilter::RayReconstruction(RayModel::Default),
+        ] {
+            let registered: Vec<Box<dyn RayPlugin>> = vec![Box::new(f)];
+            let s = RaySettings {
+                filter: Some(f),
+                ..raw
+            };
+            let plan = RayPlan::resolve(s, &[]).unwrap();
+            assert_eq!(plan, RayPlan::resolve(raw, &registered).unwrap());
+            assert!(RayPlan::resolve(s, &registered).is_err());
+            assert_eq!(plan.direct, DirectLighting::Integrated);
+            assert!(plan.split_signals);
+            assert_eq!(plan.jitter, matches!(f, RayFilter::RayReconstruction(_)));
+            let multi = RaySettings { samples: 4, ..s };
+            let still = RaySettings {
+                single_frame: true,
+                ..multi
+            };
+            assert!(!plan.subpixel_visibility);
+            let continuous = RayPlan::resolve(multi, &[]).unwrap();
+            assert!(continuous.subpixel_visibility);
+            assert!(!continuous.jitter);
+            assert_eq!(plan.motion, continuous.motion);
+            assert!(RayPlan::resolve(still, &[]).unwrap().subpixel_visibility);
+            assert_eq!(
+                plan.motion,
+                if plan.jitter {
+                    RayMotion::Secondary
+                } else {
+                    RayMotion::Primary
+                }
+            );
+            assert_eq!(
+                RayPlan::resolve(
+                    RaySettings {
+                        secondary_motion: Some(false),
+                        ..s
+                    },
+                    &[]
+                )
+                .unwrap()
+                .motion,
+                RayMotion::Primary
+            );
+        }
+    }
+}

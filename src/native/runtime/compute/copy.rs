@@ -37,6 +37,8 @@ impl ComputeBatch {
             let cache = pass.session.image_count() == 3;
             let format = if cache {
                 crate::ShaderTextureFormat::Rgba32Float
+            } else if pass.session.image_count() == super::super::reconstruction::RR_FORMATS.len() {
+                super::super::reconstruction::RR_FORMATS[i]
             } else if i == 1 && pass.session.nrd() {
                 crate::ShaderTextureFormat::Rgb10a2Unorm
             } else {

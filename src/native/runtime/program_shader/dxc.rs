@@ -218,6 +218,14 @@ pub(crate) fn interface(source: &NativeSource) -> abi::Interface {
                 K::Acceleration => (Kind::Acceleration, 0),
                 K::ReadWriteBuffer => (Kind::Write, 4),
                 K::Texture => (Kind::Texture, 4),
+                K::WriteTexture(crate::ShaderTextureFormat::R32Float)
+                | K::ReadWriteTexture(crate::ShaderTextureFormat::R32Float) => {
+                    (Kind::TextureWriteScalar, 4)
+                }
+                K::WriteTexture(crate::ShaderTextureFormat::Rg16Float)
+                | K::ReadWriteTexture(crate::ShaderTextureFormat::Rg16Float) => {
+                    (Kind::TextureWriteRg16, 4)
+                }
                 K::WriteTexture(crate::ShaderTextureFormat::Rgb10a2Unorm)
                 | K::ReadWriteTexture(crate::ShaderTextureFormat::Rgb10a2Unorm) => {
                     (Kind::TextureWritePacked, 4)

@@ -13,6 +13,10 @@ pub enum MaterialOutput {
     Full,
     Core,
 }
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Volume, transmission, lobe and texture specialization have independent proofs."
+)]
 pub(super) struct Evaluation {
     output: Option<MaterialPass>,
     table: Buffer,
@@ -21,6 +25,7 @@ pub(super) struct Evaluation {
     pub has_solids: bool,
     pub has_transmission: bool,
     pub standard: bool,
+    pub base_map_only: bool,
     pub solid_rows: Vec<bool>,
 }
 // Path transport fetches its own per-hit attributes. Only consumers of
@@ -143,6 +148,10 @@ impl Evaluation {
         } else {
             Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?
         };
+        let base_map_only = !images.is_empty()
+            && materials
+                .iter()
+                .all(|m| m.shader.is_none() && m.maps[1..].iter().all(Option::is_none));
         Ok(Self {
             output,
             table,
@@ -156,12 +165,15 @@ impl Evaluation {
                     && m.sheen == [0.; 3]
                     && m.anisotropy == 0.
                     && m.iridescence == 0.
-                    && m.diffuse_transmission == 0.
+                    && (m.diffuse_transmission == 0. || base_map_only)
                     && m.scatter_distance == f32::INFINITY
                     && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
             }),
             has_solids: materials.iter().any(|m| m.thickness > 0.),
-            has_transmission: materials.iter().any(|m| m.transmission != 0.),
+            base_map_only,
+            has_transmission: materials
+                .iter()
+                .any(|m| m.transmission != 0. || m.diffuse_transmission != 0.),
             solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
         })
     }

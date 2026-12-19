@@ -45,13 +45,23 @@ if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
 TI_STORE(p,result);
 #else
+#if TI_FILM_SINGLE
+uint first=settings.options.w,count=1u;
+uint budget=settings.features.z;
+uint limit=budget;
+#else
 uint first=settings.options.w,count=settings.features.x;
 uint budget=ti_budget(p);
 uint limit=settings.features.z+(settings.features.w==2u?min(settings.features.z/2u,max(1u,settings.features.z/4u)):0u);
+#endif
 #if TI_COMPACT
 // One winner at most per horizontal pair. The indirect pass resumes
 // from the exact accumulated value, with no reordering of float sums.
+#if TI_COVERAGE
+uint stride=64u;
+#else
 uint stride=16u*(1u+2u*TI_SIGNALS+TI_CACHE);
+#endif
 uint offset=16+4*settings.region.x*settings.region.y+
     stride*ti_tail_slot(p,settings.region.x);
 count&=0x7fffffffu;
@@ -76,16 +86,31 @@ float4 sum=0;
 #if TI_SIGNALS
 uint2 step_y=uint2(0,settings.region.y);
 float4 diffuse=0,gloss=0;
+#if TI_COVERAGE
+// Premultiplied radiance from non-guide surfaces, plus the number of
+// samples belonging to the guide. Keep both across chunks and queues.
+float4 layer=0;
+#if TI_FILM_SINGLE
+if(first!=0u)layer=feedback_out[p+6u*step_y];
+#else
+if(first!=0u && !tail)layer=TI_LOAD(prior_signals,p+6u*step_y);
+#endif
+#endif
 #if TI_CACHE
 float4 training=0;
 if(first!=0u && !tail)training=TI_LOAD(prior_signals,p+6u*step_y);
 #endif
 if(first!=0u && !tail){
+#if TI_FILM_SINGLE
+    diffuse=feedback_out[p];
+    gloss=feedback_out[p+step_y];
+#else
     // Alternating output textures must retain the first path's stable guides.
     [unroll]for(uint plane=2;plane<=5;plane++)
         feedback_out[p+plane*step_y]=TI_LOAD(prior_signals,p+plane*step_y);
     diffuse=TI_LOAD(prior_signals,p);
     gloss=TI_LOAD(prior_signals,p+step_y);
+#endif
 }
 #endif
 #if TI_COMPACT
@@ -94,6 +119,9 @@ if(tail){
 #if TI_SIGNALS
     diffuse=asfloat(next_queue.Load4(offset+16));
     gloss=asfloat(next_queue.Load4(offset+32));
+#if TI_COVERAGE
+    layer=asfloat(next_queue.Load4(offset+48));
+#endif
 #if TI_CACHE
     training=asfloat(next_queue.Load4(offset+48));
 #endif
@@ -106,7 +134,12 @@ if(sample_index<budget && (branch==0u || g.split)){
     float weight=g.split?rcp(float(passes)):1.0f;
 #else
 uint branch=0;
+#if TI_FILM_SINGLE
+{
+    const uint i=0;
+#else
 [loop]for(uint i=0;i<count && first+i<budget;){
+#endif
     bool valid,pending;
     TiSignals g;
     float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending
@@ -117,6 +150,14 @@ uint branch=0;
         ,cluster
 #endif
     );
+#if TI_FILM_SINGLE && !TI_LOCAL_RESUME
+    if(first==0u){
+        feedback_out[p+2u*step_y]=float4(g.normal,g.roughness);
+        feedback_out[p+3u*step_y]=float4(g.albedo,g.motion.x);
+        feedback_out[p+4u*step_y]=float4(g.f0,g.specular_distance);
+        feedback_out[p+5u*step_y]=float4(g.emission,g.motion.y);
+    }
+#endif
 #if TI_LOCAL
     if(pending)return;
 #endif
@@ -140,14 +181,33 @@ uint branch=0;
 #endif
 #if TI_SIGNALS
     if(valid && all(isfinite(sample_rgb))){
+#if TI_COVERAGE
+        // The magnitude is the guide weight. A negative weight marks
+        // visibility-only samples (sky, emission, unlit surfaces). Once
+        // any path has scattered light the sign stays positive, including
+        // across chunk and queue boundaries. Sample zero owns the guide.
+        bool visible_only=layer.w<=0 && all(sample_rgb==g.emission);
+        layer.w=abs(layer.w);
+        if(g.other_surface)layer.rgb+=weight*sample_rgb;
+        else
+#endif
+        {
+#if TI_COVERAGE
+        layer.w+=weight;
+#endif
         float3 spec=max(0,sample_rgb-g.diffuse-g.emission);
         float2 weights=float2(ti_luma(g.diffuse),ti_luma(spec));
         diffuse+=weight*float4(g.diffuse,weights.x*g.distance);
         gloss+=weight*float4(spec,weights.y*g.distance);
+        }
+#if TI_COVERAGE
+        if(visible_only)layer.w=-layer.w;
+#endif
 #if TI_CACHE
         training+=weight*g.training;
 #endif
     }
+#if !TI_FILM_SINGLE
     if(first==0u && branch==0u
 #if !TI_WAVEFRONT
         && i==0u
@@ -159,8 +219,9 @@ uint branch=0;
         feedback_out[p+5u*step_y]=float4(g.emission,g.motion.y);
     }
 #endif
+#endif
     if(valid && all(isfinite(sample_rgb)))sum+=weight*float4(sample_rgb,1);
-#if !TI_WAVEFRONT
+#if !TI_WAVEFRONT && !TI_FILM_SINGLE
     branch=g.split && branch+1u<passes?branch+1u:0u;
     if(branch==0u)i++;
 #endif
@@ -171,6 +232,9 @@ if(!tail && first+count==limit && budget>limit){
 #if TI_SIGNALS
     next_queue.Store4(offset+16,asuint(diffuse));
     next_queue.Store4(offset+32,asuint(gloss));
+#if TI_COVERAGE
+    next_queue.Store4(offset+48,asuint(layer));
+#endif
 #if TI_CACHE
     next_queue.Store4(offset+48,asuint(training));
 #endif
@@ -188,9 +252,18 @@ if(first+count==limit){
 if(first+count==limit){
     diffuse.w/=max(ti_luma(diffuse.rgb),1e-20f);
     gloss.w/=max(ti_luma(gloss.rgb),1e-20f);
+#if TI_COVERAGE
+    diffuse.rgb/=max(abs(layer.w),1.0f);
+    gloss.rgb/=max(abs(layer.w),1.0f);
+    layer/=float(budget);
+#else
     diffuse.rgb/=float(budget);
     gloss.rgb/=float(budget);
+#endif
 }
+#if TI_COVERAGE
+feedback_out[p+6u*step_y]=layer;
+#endif
 feedback_out[p]=diffuse;
 feedback_out[p+step_y]=gloss;
 #if TI_CACHE

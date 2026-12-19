@@ -1,0 +1,440 @@
+//! Local, versioned Blender bridge. stdin carries one request per frame.
+//! Large buffers stay in the private session directory. Only integer asset
+//! identifiers cross the boundary. Native resources survive viewport updates.
+use super::{
+    Camera, Deserialize, LodChain, Mat4, Mesh, Msaa, Panorama, Result, SamplingDevice, Surface,
+    create_mesh, decode_vertices, fs, pbr,
+};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Write},
+    path::Path,
+};
+use tileink::{
+    NativeContext, NativeTexture,
+    scene3d::{
+        Renderer3D, View,
+        deform::Stream,
+        sampling::scene::{
+            GpuEnvironment, Light, LightKind, PathSchedule, RadianceCache, RayFilter, RayModel,
+            TransportMode,
+        },
+    },
+};
+
+#[derive(Deserialize)]
+struct Instance {
+    id: u64,
+    geometry: u64,
+    // Stable across evaluated poses only while bind corner order and UVs match.
+    pose: Option<u64>,
+    model: [f32; 16],
+    material: Surface,
+    // Optical properties can vary by object even when the mesh and
+    // Blender material slots are shared. Some(0) is still a thin sheet.
+    thin_diffuse: Option<f32>,
+    alpha_cutoff: Option<f32>,
+    #[serde(default)]
+    alpha_blend: bool,
+}
+#[derive(Deserialize, PartialEq, Eq, Clone)]
+struct Image {
+    id: u64,
+    size: [u32; 2],
+}
+#[derive(Deserialize)]
+enum Lamp {
+    Point {
+        position: [f32; 3],
+    },
+    Directional {
+        direction: [f32; 3],
+    },
+    Spot {
+        position: [f32; 3],
+        direction: [f32; 3],
+        inner: f32,
+        outer: f32,
+    },
+    Rectangle {
+        center: [f32; 3],
+        u: [f32; 3],
+        v: [f32; 3],
+    },
+}
+impl From<Lamp> for LightKind {
+    fn from(lamp: Lamp) -> Self {
+        match lamp {
+            Lamp::Point { position } => Self::Point { position },
+            Lamp::Directional { direction } => Self::Directional { direction },
+            Lamp::Spot {
+                position,
+                direction,
+                inner,
+                outer,
+            } => Self::Spot {
+                position,
+                direction,
+                inner_angle: inner,
+                outer_angle: outer,
+            },
+            Lamp::Rectangle { center, u, v } => Self::Rectangle {
+                center,
+                edge_u: u,
+                edge_v: v,
+            },
+        }
+    }
+}
+
+#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
+enum Filter {
+    Off,
+    Reblur,
+    Relax,
+    RR,
+    #[serde(rename = "RR_F")]
+    RrF,
+}
+#[derive(Deserialize)]
+enum Mode {
+    Hybrid,
+    Path,
+}
+#[derive(Deserialize)]
+enum Cache {
+    Off,
+    Nrc,
+    Sharc,
+}
+#[derive(Deserialize)]
+struct RenderRequest {
+    version: u32,
+    size: [u32; 2],
+    view: [f32; 16],
+    fov: f32,
+    near: f32,
+    far: f32,
+    objects: Vec<Instance>,
+    lights: Vec<(Lamp, [f32; 3])>,
+    images: Vec<Image>,
+    sky: [f32; 3],
+    environment: Option<Image>,
+    yaw: f32,
+    samples: u32,
+    bounces: u32,
+    filter: Filter,
+    mode: Mode,
+    cache: Cache,
+    #[serde(default)]
+    single_frame: bool,
+    reset: bool,
+}
+struct Asset {
+    mesh: Mesh,
+    bind: u64,
+    current: u64,
+    stream: Option<Stream>,
+}
+
+impl Instance {
+    fn asset(&self) -> u64 {
+        self.pose.unwrap_or(self.geometry)
+    }
+}
+
+struct Session {
+    renderer: Renderer3D,
+    meshes: HashMap<u64, Asset>,
+    atlas: Option<(Vec<Image>, pbr::Atlas)>,
+    sky: Option<(Image, GpuEnvironment)>,
+    target: Option<NativeTexture>,
+    filter: Filter,
+}
+impl Session {
+    fn new(ctx: &NativeContext) -> Self {
+        Self {
+            renderer: Renderer3D::new(ctx),
+            meshes: HashMap::new(),
+            atlas: None,
+            sky: None,
+            target: None,
+            filter: Filter::Off,
+        }
+    }
+    fn assets(&mut self, ctx: &NativeContext, dir: &Path, f: &RenderRequest) -> Result<usize> {
+        // RAW and standalone stills keep the static mesh path (including
+        // raster visibility). Temporal passes need a pose from frame zero.
+        let temporal = !f.single_frame && f.filter != Filter::Off;
+        let mut live = HashMap::new();
+        for o in &f.objects {
+            let pose = temporal && o.pose.is_some();
+            if live
+                .insert(o.asset(), (o.geometry, pose))
+                .is_some_and(|old| old != (o.geometry, pose))
+            {
+                return Err("conflicting pose instances".into());
+            }
+        }
+        self.meshes.retain(|key, asset| {
+            live.get(key)
+                .is_some_and(|&(id, pose)| pose || asset.bind == id)
+        });
+        let mut uploaded = 0;
+        for (key, (id, pose)) in live {
+            if self
+                .meshes
+                .get(&key)
+                .is_some_and(|a| a.current == id && (!pose || a.stream.is_some()))
+            {
+                continue;
+            }
+            let vertices = decode_vertices(&fs::read(dir.join(format!("{id}.bin")))?)?;
+            let asset = match self.meshes.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(Asset {
+                    mesh: create_mesh(ctx, &vertices)?,
+                    bind: id,
+                    current: id,
+                    stream: None,
+                }),
+            };
+            if pose {
+                // Queue ordered. The visibility pass owns its previous vertex
+                // snapshot, so all instances share this one pose upload.
+                if let Some(stream) = &asset.stream {
+                    drop(stream.update_vertices(&vertices)?);
+                } else {
+                    let (stream, upload) = Stream::from_vertices(ctx, &vertices)?;
+                    drop(upload);
+                    asset.stream = Some(stream);
+                }
+            }
+            asset.current = id;
+            uploaded += 1;
+        }
+        if self
+            .atlas
+            .as_ref()
+            .is_none_or(|(images, _)| images != &f.images)
+        {
+            let pixels = f
+                .images
+                .iter()
+                .map(|i| fs::read(dir.join(format!("{}.rgba", i.id))))
+                .collect::<io::Result<Vec<_>>>()?;
+            let (atlas, job) = pbr::Atlas::upload(
+                ctx,
+                f.images
+                    .iter()
+                    .zip(&pixels)
+                    .map(|(i, p)| (i.size, p.as_slice())),
+            )?;
+            job.wait()?;
+            self.atlas = Some((f.images.clone(), atlas));
+        }
+        if self.sky.as_ref().map(|(i, _)| i) != f.environment.as_ref() {
+            self.sky = if let Some(i) = &f.environment {
+                let env = Panorama { size: i.size }.upload(&SamplingDevice::new(ctx), dir)?;
+                Some((i.clone(), env))
+            } else {
+                None
+            };
+        }
+        let world = self
+            .sky
+            .as_ref()
+            .map(|(_, sky)| {
+                Camera {
+                    key_light: None,
+                    environment_yaw: f.yaw,
+                    eye: [0.; 3],
+                    target: [0.; 3],
+                }
+                .world(sky)
+            })
+            .transpose()?;
+        self.renderer.set_ray_environment(world)?;
+        Ok(uploaded)
+    }
+
+    fn draw(
+        &mut self,
+        ctx: &NativeContext,
+        dir: &Path,
+        f: RenderRequest,
+        profile: bool,
+    ) -> Result<serde_json::Value> {
+        let [w, h] = f.size;
+        if f.version != 1 || w == 0 || h == 0 || w > 16384 || h > 16384 || f.objects.is_empty() {
+            return Err("invalid protocol, image extent or empty scene".into());
+        }
+        let uploaded = self.assets(ctx, dir, &f)?;
+        if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
+            self.target = Some(ctx.create_texture(w, h)?);
+        }
+        if self.filter != f.filter {
+            let method = match f.filter {
+                Filter::Off => None,
+                Filter::Reblur => Some(RayFilter::Reblur),
+                Filter::Relax => Some(RayFilter::Relax),
+                Filter::RR => Some(RayFilter::RayReconstruction(RayModel::Default)),
+                Filter::RrF => Some(RayFilter::RayReconstruction(RayModel::F)),
+            };
+            self.renderer.set_ray_plugins(
+                method
+                    .into_iter()
+                    .map(|m| Box::new(m) as Box<dyn pbr::plugins::RayPlugin>)
+                    .collect(),
+            )?;
+            self.filter = f.filter;
+        }
+        if f.reset && !f.single_frame {
+            self.renderer.reset_history();
+        }
+        let mut materials = Vec::new();
+        let mut chains = Vec::new();
+        for obj in &f.objects {
+            if obj.material.texture.is_some_and(|i| i >= f.images.len()) {
+                return Err("missing image".into());
+            }
+            let mut m = obj.material.material();
+            m.diffuse_transmission = obj.thin_diffuse.unwrap_or(0.);
+            m.cutoff = obj.alpha_cutoff;
+            m.blend = obj.alpha_blend;
+            m.double_sided = obj.material.emission != [0.; 3]
+                || obj.thin_diffuse.is_some()
+                || m.cutoff.is_some()
+                || m.blend;
+            materials.push(m);
+            let asset = &self.meshes[&obj.asset()];
+            let mut chain = LodChain::new(&asset.mesh);
+            if !f.single_frame
+                && f.filter != Filter::Off
+                && let Some(stream) = &asset.stream
+            {
+                chain = chain.with_stream(stream, None)?;
+            }
+            chains.push(chain);
+        }
+        let instances: Vec<_> = f
+            .objects
+            .iter()
+            .zip(&chains)
+            .enumerate()
+            .map(|(material, (o, geometry))| pbr::Instance {
+                geometry,
+                material,
+                model: Mat4::from_cols_array(&o.model),
+                motion_id: o.id,
+            })
+            .collect();
+        let scene = pbr::Scene {
+            instances: &instances,
+            materials: &materials,
+            atlas: &self.atlas.as_ref().ok_or("missing atlas")?.1,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let lamps: Vec<_> = f
+            .lights
+            .into_iter()
+            .map(|(l, e)| Light::new(l.into(), e))
+            .collect();
+        let settings = pbr::RaySettings {
+            samples: f.samples,
+            single_frame: f.single_frame,
+            bounces: f.bounces,
+            environment: f.sky,
+            mode: match f.mode {
+                Mode::Hybrid => TransportMode::Hybrid,
+                Mode::Path => TransportMode::Path,
+            },
+            cache: match f.cache {
+                Cache::Off => RadianceCache::Native,
+                Cache::Nrc => RadianceCache::Nrc { extent: 2. },
+                Cache::Sharc => RadianceCache::Sharc,
+            },
+            direct_lighting: pbr::DirectLighting::Deferred,
+            schedule: PathSchedule::Local,
+            ..Default::default()
+        };
+        let camera = View {
+            camera: Mat4::from_cols_array(&f.view),
+            vertical_fov: f.fov,
+            near: f.near,
+            far: f.far,
+        };
+        let start = profile.then(std::time::Instant::now);
+        let result = scene.render_rays(
+            &mut self.renderer,
+            self.target.as_ref().ok_or("missing target")?,
+            f.size,
+            camera,
+            settings,
+            &lamps,
+        )?;
+        let timing = if let Some(start) = start {
+            let mut gpu_ms = 0.;
+            for job in result.submissions {
+                gpu_ms += super::bench::elapsed(job)?;
+            }
+            Some(serde_json::json!({
+                "render_ms": start.elapsed().as_secs_f64() * 1000.,
+                "gpu_ms": gpu_ms,
+                "used_bytes": ctx.memory_usage().map(|m| m.used_bytes)
+            }))
+        } else {
+            for job in result.submissions {
+                job.wait()?;
+            }
+            None
+        };
+        let linear = SamplingDevice::new(ctx)
+            .read_f32(self.renderer.ray_output().ok_or("missing ray output")?)?;
+        if linear
+            .iter()
+            .any(|pixel| pixel[3] != 1. || !pixel.iter().all(|x| x.is_finite()))
+        {
+            return Err("non-finite or incomplete radiance".into());
+        }
+        fs::write(dir.join("linear.rgba"), bytemuck::cast_slice(&linear))?;
+        let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
+        let mut reply = serde_json::json!({"uploaded":uploaded,"plugins":plan.passes,
+            "history_index":self.renderer.ray_history_index(),
+            "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
+        reply["rr_preset_hint"] = match self.filter {
+            Filter::RR => "Default".into(),
+            Filter::RrF => "F".into(),
+            _ => serde_json::Value::Null,
+        };
+        if let Some(timing) = timing {
+            reply["timing"] = timing;
+        }
+        Ok(reply)
+    }
+}
+
+pub(super) fn serve(dir: &Path) -> Result<()> {
+    let mut ctx = super::super::graphics::context()?;
+    let profile = std::env::var_os("TILEINK_BLENDER_PROFILE").is_some();
+    ctx.set_gpu_timing(profile)?;
+    let mut session = Session::new(&ctx);
+    for line in io::stdin().lock().lines() {
+        let request = line?;
+        let result = serde_json::from_str(&request)
+            .map_err(Into::into)
+            .and_then(|f| session.draw(&ctx, dir, f, profile));
+        let reply = match result {
+            Ok(info) => info,
+            Err(e) => {
+                session = Session::new(&ctx);
+                serde_json::json!({"error":e.to_string()})
+            }
+        };
+        println!("TILEINK {reply}");
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
