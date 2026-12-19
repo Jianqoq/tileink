@@ -6,10 +6,16 @@ float pitch=3.141592654f/float(settings.region.y);
 float band=2.0f*sin(0.5f*pitch)*sin((float(p.y)+0.5f)*pitch);
 float sum=0.0f;
 for(uint x=0u;x<width;x++){
+#if TI_REWEIGHT_SKY
+    // One invocation owns the whole row. RGB survives every CDF change.
+    float3 rgb=dst[uint2(x,p.y)].xyz;
+#else
     float3 rgb=TI_LOAD(radiance,uint2(x,p.y)).xyz;
+#endif
     float Y=ti_luma(rgb/settings.rules.x);
     // Only the CDF changes. Draw and MIS lookup both use its differences.
     if(settings.rules.y>0)Y*=lerp(1.0f,Y*settings.rules.y,0.25f);
+    else if(settings.rules.z>0)Y=max(Y-settings.rules.z,0.0f);
     sum+=Y;
     TI_STORE(uint2(x,p.y),float4(rgb,sum));
 }

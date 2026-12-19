@@ -4,12 +4,23 @@ use super::super::resident;
 use super::{GpuLights, Result, SamplingDevice, invalid};
 use crate::{NativeContext, NativeShaderBatch, NativeTexture};
 use glam::Quat;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
+
+// All orientations share one resident distribution. Only a change between
+// standalone draws and compensated MIS requires another pair of scans.
+struct SkyProposal {
+    scale: f32,
+    square_scale: f32,
+    cutoff: f32,
+    compensated: Cell<bool>,
+}
 
 #[derive(Clone)]
 pub struct GpuEnvironment {
     device: SamplingDevice,
-    pub(super) table: NativeTexture,
+    table: NativeTexture,
+    proposal: Rc<SkyProposal>,
+    pub(super) mean: f32,
     pub(super) active: bool,
     pub(super) cosine_mix: f32,
     rotation: Quat,
@@ -126,13 +137,76 @@ impl GpuEnvironment {
         let input = device.upload([w, h], &values)?;
         let extent = sky_extent(w, h, limit);
         let table = resident::texture(device, [w + 1 + extent[3] / 4, h])?;
+        let cosine_mix = cosine_weight(first, second, w);
+        let scale = peak.max(f32::MIN_POSITIVE);
+        // "first" omits the common longitude step of 2*pi/w. Keep actual
+        // emitter power independent of the CDF used to draw a direction.
+        let mean = first / (2. * f64::from(w));
+        let (square_scale, cutoff) = if cosine_mix == 0. {
+            // Standalone draws mix Y with Y^2 of equal integrated mass.
+            // For MIS, remove the broad component sampled by continuation:
+            // the incident flux spread over one hemisphere, in scaled units.
+            (
+                (first * f64::from(scale) / second) as f32,
+                (2. * mean / f64::from(scale)) as f32,
+            )
+        } else {
+            (0., 0.)
+        };
+        let environment = Self {
+            device: device.clone(),
+            table,
+            extent,
+            proposal: Rc::new(SkyProposal {
+                scale,
+                square_scale,
+                cutoff,
+                compensated: Cell::new(false),
+            }),
+            mean: mean as f32,
+            active: peak > 0.,
+            cosine_mix,
+            rotation: Quat::IDENTITY,
+        };
+        environment.build_cdf(Some(&input), false)?;
+        Ok(environment)
+    }
+
+    fn build_cdf(&self, input: Option<&NativeTexture>, compensated: bool) -> Result<()> {
+        let [w, h, rows_index, columns] = self.extent;
+        let mut cfg = resident::params([w, h]);
+        cfg[1][0] = rows_index;
+        cfg[1][1] = columns;
+        cfg[2][0] = self.proposal.scale.to_bits();
+        if compensated {
+            cfg[2][2] = self.proposal.cutoff.to_bits();
+        } else {
+            cfg[2][1] = self.proposal.square_scale.to_bits();
+        }
+        let mut batch = NativeShaderBatch::new(&self.device.context);
+        let settings = batch.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
+        let dst = if input.is_some() {
+            batch.overwrite_texture(&self.table)?
+        } else {
+            batch.import_texture(&self.table)?
+        };
         let rows = resident::build(
             [1, h],
-            &["radiance"],
-            "",
+            if input.is_some() { &["radiance"] } else { &[] },
+            if input.is_some() {
+                ""
+            } else {
+                "#define TI_REWEIGHT_SKY 1\n"
+            },
             "",
             include_str!("../../../../shaders/sampling/scene/env_rows.hlsli"),
         )?;
+        if let Some(source) = input {
+            let src = batch.import_texture(source)?;
+            batch.record(&rows, &[settings, src, dst])?;
+        } else {
+            batch.record(&rows, &[settings, dst])?;
+        }
         let marginal = resident::build(
             [1, 1],
             &[],
@@ -140,34 +214,18 @@ impl GpuEnvironment {
             "",
             include_str!("../../../../shaders/sampling/scene/env_marginal.hlsli"),
         )?;
-        let cosine_mix = cosine_weight(first, second, w);
-        let mut cfg = resident::params([w, h]);
-        let scale = peak.max(f32::MIN_POSITIVE);
-        cfg[2][0] = scale.to_bits();
-        cfg[1][0] = extent[2];
-        cfg[1][1] = extent[3];
-        // For concentrated skies the BSDF rarely finds a narrow emitter.
-        // Put 1/4 of the importance draws on Y^2. Normalize both proposals
-        // to the same integrated power: the light selector also reads it.
-        // Y on the GPU is divided by scale. A black sky keeps cosine_mix > 0.
-        if cosine_mix == 0. {
-            cfg[2][1] = ((first * f64::from(scale) / second) as f32).to_bits();
-        }
-        let mut batch = NativeShaderBatch::new(&device.context);
-        let settings = batch.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
-        let src = batch.import_texture(&input)?;
-        let dst = batch.overwrite_texture(&table)?;
-        batch.record(&rows, &[settings, src, dst])?;
         batch.record(&marginal, &[settings, dst])?;
         let _job = batch.submit()?;
-        Ok(Self {
-            device: device.clone(),
-            table,
-            extent,
-            active: peak > 0.,
-            cosine_mix,
-            rotation: Quat::IDENTITY,
-        })
+        self.proposal.compensated.set(compensated);
+        Ok(())
+    }
+
+    pub(super) fn distribution(&self, compensated: bool) -> Result<&NativeTexture> {
+        if self.proposal.cutoff > 0. && self.proposal.compensated.get() != compensated {
+            // Ordered on the same GPU queue as the previous user of the table.
+            self.build_cdf(None, compensated)?;
+        }
+        Ok(&self.table)
     }
 
     /// Set the absolute map-to-world orientation (quaternion XYZW).

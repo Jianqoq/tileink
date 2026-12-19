@@ -279,6 +279,79 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
 }
 
 #[test]
+fn filtered_stratified_sky_reduces_variance_without_losing_background_energy() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            color: [1.; 4],
+            metallic: 0.,
+            specular: 0.,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    // Rotate a small polar emitter onto the receiver. Its projected
+    // area is sin(theta)^2. The unit background must survive compensation.
+    let mut rgb = [[1.; 3]; 32];
+    rgb[0] = [1024.; 3];
+    let sky = GpuEnvironment::from_latlong(&d, [1, 32], &rgb)?
+        .rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?;
+    let expected = 1. + 1023. * (std::f32::consts::PI / 32.).sin().powi(2);
+    let size = [96, 96];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let measure = |sampling, samples| -> Result<_> {
+        let probe = Probe::default();
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+        renderer.set_ray_environment(Some(sky.clone()))?;
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Hybrid,
+            direct_lighting: pbr::DirectLighting::Deferred,
+            schedule: PathSchedule::Local,
+            sampling,
+            samples,
+            bounces: 6,
+            path_roulette: false,
+            ..Default::default()
+        };
+        scene
+            .render_rays(&mut renderer, &target, size, View::default(), settings, &[])?
+            .wait()?;
+        let signals = d.read_f32(&probe.split.take().unwrap())?;
+        let plane = &signals[..(size[0] * size[1]) as usize];
+        let mean = plane.iter().map(|p| p[1]).sum::<f32>() / plane.len() as f32;
+        assert!(
+            (mean / expected - 1.).abs() < 0.035,
+            "{sampling:?}: {mean} vs {expected}"
+        );
+        Ok(plane.iter().map(|p| (p[1] - expected).powi(2)).sum::<f32>() / plane.len() as f32)
+    };
+    let before = measure(PathSampling::Independent, 1)?;
+    let after = measure(PathSampling::Stratified, 1)?;
+    assert!(after < before * 0.5, "MSE {before} -> {after}");
+    // The progressive shader must still advance the index within a frame.
+    assert!(measure(PathSampling::Stratified, 4)? < after);
+    assert_eq!(before, measure(PathSampling::Independent, 1)?);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

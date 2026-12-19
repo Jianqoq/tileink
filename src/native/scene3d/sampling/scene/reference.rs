@@ -408,6 +408,11 @@ impl GpuReferenceTracer {
             && set.active == 2
             && lights.extra.environment.is_some();
         let linear_repeat = terminal_visibility && palette.linear_repeat;
+        let concentrated_sky = lights
+            .extra
+            .environment
+            .as_ref()
+            .is_some_and(|sky| sky.cosine_mix == 0.);
         let mut features = Features {
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
             film: film.is_some(),
@@ -511,18 +516,20 @@ impl GpuReferenceTracer {
             } else {
                 LightSelection::AtMostOne
             },
-            // Mixed emitters dispatch by kind inside the light tree. A sky
-            // with zero cosine weight can use the same draw as every other
-            // leaf. Its power, rotation and CDF remain runtime inputs.
+            // The filtered Local pass owns both MIS directions. Stratify
+            // the primary pair for the same fixed sampling mode across
+            // budgets, independently of the light-tree specialization.
+            stratified_sky: film_single
+                && self.split
+                && deferred
+                && concentrated_sky
+                && sampling == super::PathSampling::Stratified,
+            // A sky with zero cosine weight can use the same draw as any leaf.
             cdf_tree: (single_path || self.split)
                 && deferred
                 && local
                 && set.active > 1
-                && lights
-                    .extra
-                    .environment
-                    .as_ref()
-                    .is_some_and(|sky| sky.cosine_mix == 0.),
+                && concentrated_sky,
             area_only: specialize
                 && lights.profiles.is_empty()
                 && (lights.base.active == 0 || (self.split && count_lamps == lights.base.active)),
@@ -851,7 +858,7 @@ impl GpuReferenceTracer {
             let mut b = NativeShaderBatch::new(context);
             let emitters = b.import_texture(&set.data)?;
             let sky = if let Some(env) = &lights.extra.environment {
-                b.import_texture(&env.table)?
+                b.import_texture(env.distribution(features.stratified_sky)?)?
             } else {
                 emitters
             };

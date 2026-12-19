@@ -155,13 +155,13 @@ impl GpuLights {
         cfg[0][3] = self.base.active;
         cfg[1][0] = (ranges.len() / 2) as u32;
         if let Some(sky) = env {
-            cfg[1][2..].copy_from_slice(&sky.extent[..2]);
+            cfg[1][2] = sky.mean.to_bits();
             cfg[1][1] = (self.source.len() + self.extra.meshes.len() + 1) as u32;
         }
         if ranges.is_empty() {
             ranges.push([0; 4]);
         }
-        let mut inputs = vec!["emitters", "raw_data", "sky"];
+        let mut inputs = vec!["emitters", "raw_data"];
         inputs.extend(super::INPUTS);
         if scene.descriptors().masks != 0 {
             inputs.push("opacity_maps");
@@ -181,11 +181,6 @@ impl GpuLights {
             b.import_texture(&self.base.data)?,
             b.buffer(bytemuck::cast_slice(&ranges).to_vec())?,
         ];
-        args.push(if let Some(e) = env {
-            b.import_texture(&e.table)?
-        } else {
-            args[1]
-        });
         args.extend(scene.bind(&mut b)?);
         args.push(b.overwrite_texture(&output)?);
         b.record(&kernel, &args)?;

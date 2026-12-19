@@ -7,8 +7,28 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     // The single-sample net has log2(1) index bits.
     opt.y=0u;
 #endif
-    TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
-#if TI_PROGRESSIVE && (TI_LOCAL_SINGLE || TI_LOCAL_RAYGEN)
+    uint frame=settings.region.w;
+#if TI_STRATIFIED_SKY
+    // Share the Owen scramble inside a 2x2 quad only for continuous
+    // primary directions. Camera, light choice and all suffixes keep
+    // independent per-pixel keys. Use different axes for light and BSDF.
+    bool light=domain==settings.layout_info.y;
+    if(bounce==0u && (light || domain==TI_BITCAST(settings.gates.y))){
+        // Sobol index shifts 9 and 14 span four quadrants per frame and
+        // all 16 cells of a 4x4 net over four aligned frames. Duplicate
+        // the rank bits at 16 and 24 to separate temporal subsequences
+        // without changing the leading two bits of either coordinate.
+        const uint x=0x01010009u,y=0x0202000eu;
+        // The marginal CDF uses the second Sobol coordinate. Alternate its
+        // leading bit along BOTH axes, so adjacent rows or columns cannot
+        // select the same latitude half together.
+        frame^=(p.x&1u)*(light?y:x);
+        frame^=(p.y&1u)*(light?(x^y):y);
+        p>>=1u;
+    }
+#endif
+    TiAddress address=ti_address(opt.x,p,frame,opt.y,domain,bounce,0u,opt.z);
+#if (TI_PROGRESSIVE && (TI_LOCAL_SINGLE || TI_LOCAL_RAYGEN)) || (TI_STRATIFIED_SKY && !TI_PROGRESSIVE)
     // At 1 SPP the frame occupies the whole index. Camera already
     // uses Owen-Sobol and the stratified path selects it for every
     // other domain. Keep the per-pixel and per-bounce scramble.

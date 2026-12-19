@@ -52,6 +52,8 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 
 `PathSampling::Stratified` 对相机、选灯、散射分量和方向等用途分别扰动二维 Sobol 序列。固定种子、像素、帧号和路径配置时，从 128 增加到 144 SPP 会沿用前 128 个样本的取样值。每次渲染仍从头计算。单张图的误差可能因少数高亮路径而波动。
 
+在 Hybrid Deferred 的 Local 路径上，使用分层采样和分离光照信号的降噪器时，如果 HDRI 的能量集中在很小的区域，环境光采样会把更多样本分给这些高亮区域。首个交点的光源方向和散射方向分别在 2 × 2 像素内分层。环境光的纬度采样沿横纵两个方向交错，减少相机移动时沿像素列聚集的阴影误差。选灯仍使用完整的环境光功率，采样数和反弹次数不变。
+
 路径传输选择 `PathSampling::Adaptive` 时，可在 `GpuTransport` 或 `pbr::RaySettings` 设置 `adaptive_target_error`。默认值 0.01 约束预计保留样本的 `log2(1 + Y)` 标准误差，Y 是线性亮度。0 禁用提前停止。1、2 SPP 固定使用完整分层预算，3 SPP 起只在历史可靠时减少路径。诊断纹理 `allocation_history()` 的第四分量记录实际配额，未启用分配时返回 `None`。历史预测可能遗漏罕见高光。
 
 在 DX12 或 Vulkan 上先提交主可见性、材质和光源，再调用 `GpuReferenceTracer::new(&primary)` 与 `render(scene, &primary, &lights, settings)`。等待末次提交后读取 `output()` 的浮点线性 RGB。Alpha 为有效样本比例，低于 1 时不能用作参考。每次调用从零开始，支持最多 32 次次级命中。

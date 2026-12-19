@@ -263,7 +263,7 @@ impl GpuPathSampler {
         let launch = [scratch(&mut b, 24)?, scratch(&mut b, 24)?];
         let data = b.import_texture(&set.data)?;
         let sky = if let Some(env) = &lights.extra.environment {
-            b.import_texture(&env.table)?
+            b.import_texture(env.distribution(false)?)?
         } else {
             data
         };

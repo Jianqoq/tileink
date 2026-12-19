@@ -176,7 +176,7 @@ impl GpuLightSampler {
             b.import_texture(lights.hierarchy()?)?,
         ];
         args.push(if let Some(env) = environment {
-            b.import_texture(&env.table)?
+            b.import_texture(env.distribution(false)?)?
         } else {
             args[2]
         });

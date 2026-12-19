@@ -80,6 +80,7 @@ pub(super) struct Features {
     pub masks: MaskSampling,
     pub area_only: bool,
     pub cdf_tree: bool,
+    pub stratified_sky: bool,
     pub lights: LightSelection,
     pub roulette: bool,
     pub replay: bool,
@@ -353,6 +354,7 @@ pub(super) fn kernel(
         masks,
         area_only,
         cdf_tree,
+        stratified_sky,
         lights,
         roulette,
         replay,
@@ -541,6 +543,9 @@ pub(super) fn kernel(
     if lights == LightSelection::Pair {
         specialization.push_str("#define TI_LIGHT_PAIR 1\n");
     }
+    if stratified_sky && pass == Pass::Integrate {
+        specialization.push_str("#define TI_STRATIFIED_SKY 1\n");
+    }
     if cdf_tree {
         specialization.push_str("#define TI_CDF_TREE 1\n");
     }
@@ -713,6 +718,7 @@ mod tests {
             masks: MaskSampling::General,
             area_only: false,
             cdf_tree: false,
+            stratified_sky: false,
             lights: LightSelection::Tree,
             roulette: false,
             replay: false,
@@ -1307,7 +1313,7 @@ mod tests {
             rgb[3 * w + 195] = [4096.; 3];
             let env =
                 super::super::GpuEnvironment::from_latlong(&d, [w as u32, h as u32], &rgb).unwrap();
-            let data = d.read_f32(&env.table).unwrap();
+            let data = d.read_f32(env.distribution(false).unwrap()).unwrap();
             let [_, _, rows, cols] = env.extent.map(|v| v as usize);
             assert_eq!(cols, 128);
             let stride = w + 1 + cols / 4;
@@ -1347,7 +1353,7 @@ mod tests {
             let mut rgb = [[exposure; 3]; 256];
             rgb[0] = [256. * exposure; 3];
             let env = super::super::GpuEnvironment::from_latlong(&d, [256, 1], &rgb).unwrap();
-            let table = d.read_f32(&env.table).unwrap();
+            let table = d.read_f32(env.distribution(false).unwrap()).unwrap();
             assert_eq!(&table[0][..3], &rgb[0]);
             assert_eq!(&table[1][..3], &rgb[1]);
             let [total, _, marginal, peak] = table[256];
@@ -1355,6 +1361,125 @@ mod tests {
             let expected = 0.75 * 256. / 511. + 0.25 * 65536. / (65536. + 255.);
             assert!((share - expected).abs() < 1e-5, "peak probability {share}");
             assert!((marginal * peak / (2. * 511. * exposure) - 1.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn mis_sky_reweights_in_place_and_restores_standalone_draws() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        for exposure in [0.125, 128.] {
+            // Integrate a bright polar cap and a smaller equatorial peak.
+            let mut rgb = [[exposure; 3]; 128 * 4];
+            rgb[7] = [1024. * exposure; 3];
+            rgb[129] = [64. * exposure; 3];
+            let sky = super::super::GpuEnvironment::from_latlong(&d, [128, 4], &rgb).unwrap();
+            let rotated = sky.rotated([0., 1., 0., 0.]).unwrap();
+            let original = sky.distribution(false).unwrap();
+            let before = d.read_f32(original).unwrap();
+            let active = rotated.distribution(true).unwrap();
+            assert!(std::ptr::eq(active, rotated.distribution(true).unwrap()));
+            assert!(std::rc::Rc::ptr_eq(&original.state, &active.state));
+            let table = d.read_f32(active).unwrap();
+            let c = std::f32::consts::FRAC_1_SQRT_2;
+            let mean = 1. + ((1. - c) * 1023. + c * 63.) / 256.;
+            assert!((sky.mean / exposure - mean).abs() < 1e-5);
+            let cap = (1. - c) * (1024. - 2. * mean);
+            let expected = cap / (cap + c * (64. - 2. * mean));
+            let mass = table[128][2] / table[4 * 129 - 1][2];
+            assert!((mass - expected).abs() < 1e-5, "polar probability {mass}");
+            assert!(mass > before[128][2] / before[4 * 129 - 1][2]);
+            for (i, row) in table.chunks_exact(129).enumerate() {
+                for (x, pixel) in row[..128].iter().enumerate() {
+                    assert_eq!(pixel[..3], rgb[i * 128 + x]);
+                }
+            }
+            // Black CDF rows still have full radiance for uniform and BSDF draws.
+            assert_eq!(table[3 * 129 - 1][0], 0.);
+            assert_eq!(
+                d.read_f32(sky.distribution(false).unwrap()).unwrap(),
+                before
+            );
+            assert_eq!(
+                d.read_f32(rotated.distribution(true).unwrap()).unwrap(),
+                table
+            );
+        }
+    }
+
+    #[test]
+    fn stratified_sky_covers_spatial_and_temporal_quadrants() {
+        use super::super::super::{Domain, SamplingDevice, restir::program};
+        let Some(ctx) = context() else { return };
+        let d = SamplingDevice::new(&ctx);
+        let extent = [16, 16];
+        let header = resident::routed_prelude(
+            ROUTES,
+            concat!(
+                "\n#define TI_INTEGRATE 1\n#define TI_STRATIFIED_SKY 1\n#define TI_PROGRESSIVE 1\n#define TI_FILM_SINGLE 1\n",
+                "// TI_SCENE_FUNCTIONS\n",
+                include_str!("../../../../shaders/sampling/scene/path_sample.hlsli")
+            ),
+        );
+        let kernel = program::kernel(
+            extent,
+            &[],
+            &header,
+            "",
+            "if(all(p<settings.region.xy)){
+               uint2 pixel=p;
+               float2 light=ti_path_sample(pixel,settings.layout_info.y,0u,0u);
+               float2 bsdf=ti_path_sample(pixel,TI_BITCAST(settings.gates.y),0u,0u);
+               TI_STORE(p,float4(light,bsdf));
+            } }",
+        )
+        .unwrap();
+        let image = resident::texture(&d, extent).unwrap();
+        let mut cfg = resident::params(extent);
+        cfg[1] = [42, 0, ROUTES.packed(), 0];
+        cfg[3][1] = Domain::ScatterDirection as u32;
+        cfg[4][1] = Domain::LightSurface as u32;
+        cfg[5] = [0, 6, 1, 1];
+        let frames: Vec<_> = (0..4)
+            .map(|frame| {
+                cfg[0][3] = frame;
+                resident::step(&d, &kernel, &cfg, &[], &image)
+                    .unwrap()
+                    .wait()
+                    .unwrap();
+                d.read_f32(&image).unwrap()
+            })
+            .collect();
+        for y in (0..16).step_by(2) {
+            for x in (0..16).step_by(2) {
+                // A 2D net alone can still stack the brightest half of
+                // the environment vertically and bend a reconstructed edge.
+                for frame in &frames {
+                    let lower = |x: usize, y: usize| frame[16 * y + x][1] < 0.5;
+                    assert_ne!(lower(x, y), lower(x + 1, y));
+                    assert_ne!(lower(x, y), lower(x, y + 1));
+                    assert_eq!(lower(x, y), lower(x + 1, y + 1));
+                }
+                for domain in [0, 2] {
+                    let mut cells = 0u32;
+                    let mut temporal = [0u32; 4];
+                    for frame in &frames {
+                        let mut spatial = 0u32;
+                        for (rank, mask) in temporal.iter_mut().enumerate() {
+                            let point = frame[16 * (y + rank / 2) + x + rank % 2];
+                            let a = (4. * point[domain]) as u32;
+                            let b = (4. * point[domain + 1]) as u32;
+                            let quadrant = 1 << ((a >> 1) + 2 * (b >> 1));
+                            *mask |= quadrant;
+                            spatial |= quadrant;
+                            cells |= 1 << (a + 4 * b);
+                        }
+                        assert_eq!(spatial, 0xf);
+                    }
+                    assert_eq!(temporal, [0xf; 4]);
+                    assert_eq!(cells, 0xffff);
+                }
+            }
         }
     }
 

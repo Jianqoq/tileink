@@ -9,7 +9,7 @@ for(uint y=0u;y<settings.region.y;y++){
 }
 // At an exact CDF boundary the original binary search chooses the next
 // non-empty interval. Include that interval at both ends of each bucket.
-// Leave the final row's scale intact for the emitter power estimate.
+// Keep the last row's radiance scale intact for CDF diagnostics.
 uint last=settings.region.y-1u;
 uint bins=settings.options.x;
 uint lower=0u;
