@@ -300,6 +300,10 @@ let job = pass.run(view, PrimaryCamera {
 
 CPU 持有场景拓扑、资源分配、命令录制、阈值和策略。变形网格可以在同一场景中使用 GPU 姿势流和矩阵纹理。先提交变形，再调用 `gpu_transforms`。此时每个网格另有一个 32 位姿势更新标记，实例共享同一网格的标记。采样和可见性不要求逐帧读回。分区表常驻 GPU，`partitions_touched_upper_bound` 对多槽稀疏写入给出上界。
 
+### 光追网格与簇
+
+默认的 `pbr::RayGeometry::Tileink` 使用普通三角形 BLAS。选择 `RtxMegaGeometry` 会在同一份选定的几何上构建 NVIDIA CLAS 和簇 BLAS。树叶裁剪、透光、光照、射线预算和顶层策略独立于这个选择。用 `device.supports_rtx_mega_geometry()` 查询设备支持。原生接口、手工分簇、Blender 设置与风动森林实测见 [RTX Mega Geometry](rtx-mega-geometry.md)。
+
 ### 顶层加速结构选择
 
 每个查询缓存默认使用普通 TLAS。游戏可以在加载关卡时检查设备能力，明确选择 PTLAS。只要调用方没有更改模式，实例数量、运动比例和帧时间都不会改变选择。实例更新、容量不足或达到更新次数上限时，仍可更新或重建同类型的结构。开发者显式更改模式需要完整构建，建议放在加载阶段。

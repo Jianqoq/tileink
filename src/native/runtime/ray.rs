@@ -2,6 +2,8 @@
 //! only the native allocation, never the owning adapter or its queue.
 use super::adapter::Adapter;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(in crate::native) mod cluster;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(in crate::native) mod opacity;
 pub(in crate::native) mod partition;
 use std::{cell::Cell, rc::Rc};
@@ -47,14 +49,20 @@ impl PoseInput {
     }
 }
 /// Shared indexed raster buffers. The first 12 bytes of either vertex layout
-/// are object-space position. No triangle expansion or host readback.
+/// are object-space position. CLAS gathers indexed positions on the GPU.
 #[derive(Clone)]
 pub(in crate::native) struct MeshInput {
     pub geometry: Rc<super::graphics::Geometry>,
     pub stride: u32,
     pub vertices: u32,
     pub indices: u32,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub primitive_id: super::graphics::PrimitiveId,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub cluster_width: u32,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub ray_partition: Option<Rc<cluster::Partition>>,
+    pub clustered: bool,
     pub previous: Option<usize>,
     pub cached: Option<Rc<Bottom>>,
     pub pose: Option<PoseInput>,

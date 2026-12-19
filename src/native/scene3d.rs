@@ -8,6 +8,15 @@ pub use glam::{Mat4, Vec3};
 use std::rc::Rc;
 
 mod aa;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod ray_clusters;
+#[derive(Clone, Copy)]
+enum ClusterSource<'a> {
+    Original,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Spatial,
+    Labels(&'a [u32]),
+}
 pub mod curves;
 mod resolution;
 pub mod sampling;
@@ -56,6 +65,10 @@ pub struct Mesh {
     usable_faces: usize,
     uv_pattern: u32,
     primitive_id: graphics::PrimitiveId,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    cluster_width: u32,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    ray_partition: Option<Rc<super::runtime::ray::cluster::Partition>>,
 }
 fn triangle_numbers(indices: &[u32]) -> graphics::PrimitiveId {
     use graphics::PrimitiveId;
@@ -159,15 +172,64 @@ impl Mesh {
         vertices: &[Vertex],
         indices: &[u32],
     ) -> Result<Self, NativeError> {
-        Self::upload(context, vertices, indices, None)
+        Self::upload(context, vertices, indices, None, ClusterSource::Original)
     }
+
+    /// Upload an immutable mesh with one user-defined cluster label per triangle.
+    /// Equal labels within the mesh form a cluster, even for nonadjacent faces.
+    /// Rasterization and both ray modes keep the original triangle numbers.
+    /// Only RTX Mega Geometry uses these groups to build acceleration structures.
+    /// # Errors
+    /// Rejects invalid geometry, missing labels, clusters above 256 triangles
+    /// or 256 distinct vertex indices, and allocation failures.
+    pub fn with_ray_clusters(
+        context: &NativeContext,
+        vertices: &[Vertex],
+        indices: &[u32],
+        attributes: Option<&[pbr::Attributes]>,
+        cluster_ids: &[u32],
+    ) -> Result<Self, NativeError> {
+        Self::upload(
+            context,
+            vertices,
+            indices,
+            attributes,
+            ClusterSource::Labels(cluster_ids),
+        )
+    }
+
     fn upload(
         context: &NativeContext,
         vertices: &[Vertex],
         indices: &[u32],
         attributes: Option<&[pbr::Attributes]>,
+        groups: ClusterSource<'_>,
     ) -> Result<Self, NativeError> {
         Self::validate(vertices, indices)?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let custom = {
+            use super::runtime::ray::cluster::{Partition, TRIANGLES};
+            match groups {
+                ClusterSource::Labels(ids) => Some(Partition::create(indices, ids)),
+                ClusterSource::Spatial if indices.len() > TRIANGLES as usize * 3 => Some(
+                    Partition::create(indices, &ray_clusters::spatial(vertices, indices)?),
+                ),
+                _ => None,
+            }
+            .transpose()
+            .map_err(NativeError::Recording)?
+        };
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let stored = custom
+            .as_ref()
+            .map_or(indices, |(_, buffer)| buffer.as_slice());
+        #[cfg(feature = "metal")]
+        let stored = {
+            if let ClusterSource::Labels(_) = groups {
+                return Err(invalid("RTX Mega Geometry requires DX12 or Vulkan"));
+            }
+            indices
+        };
         let packed;
         let bytes = if let Some(extra) = attributes {
             packed = pbr::pack_vertices(vertices, extra)?;
@@ -177,7 +239,7 @@ impl Mesh {
         };
         let geometry = context
             .adapter
-            .upload_geometry(bytes, bytemuck::cast_slice(indices))
+            .upload_geometry(bytes, bytemuck::cast_slice(stored))
             .map_err(NativeError::Recording)?;
         Ok(Self {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -188,6 +250,14 @@ impl Mesh {
             bounds: visibility::Bounds::from_indexed(vertices, indices),
             vertices: vertices.len(),
             usable_faces: Self::usable_faces(vertices, indices),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            cluster_width: if custom.is_none() {
+                ray_clusters::choose(vertices, indices)
+            } else {
+                super::runtime::ray::cluster::TRIANGLES
+            },
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            ray_partition: custom.map(|(layout, _)| layout),
             primitive_id: if attributes.is_none() {
                 triangle_numbers(indices)
             } else {

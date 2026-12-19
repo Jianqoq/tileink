@@ -55,6 +55,7 @@ macro_rules! options {
 }
 options! {
     Mode{Off,Hybrid,Path}
+    GeometryMode{Tileink,RtxMegaGeometry}
     Pattern{Independent,Stratified,Adaptive,BlueNoise}
     Reuse{Off,Direct,Indirect,Path,Enhanced}
     Cache{Native,Sharc,Nrc}
@@ -65,6 +66,7 @@ options! {
 #[serde(default)]
 pub struct Options {
     pub mode: Mode,
+    pub geometry: GeometryMode,
     pub deferred_direct: bool,
     /// Compensated secondary path termination in Deferred Hybrid.
     pub path_roulette: bool,
@@ -99,6 +101,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
+            geometry: GeometryMode::Tileink,
             deferred_direct: false,
             path_roulette: false,
             indirect_denoise: [0.; 3],
@@ -157,6 +160,10 @@ impl Options {
     }
     pub fn settings(self) -> Option<RaySettings> {
         Some(RaySettings {
+            geometry: match self.geometry {
+                GeometryMode::Tileink => RayGeometry::Tileink,
+                GeometryMode::RtxMegaGeometry => RayGeometry::RtxMegaGeometry,
+            },
             mode: match self.mode {
                 Mode::Off => return None,
                 Mode::Path => TransportMode::Path,
@@ -228,6 +235,18 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ray_geometry_defaults_and_round_trips() {
+        let mut options: Options = serde_json::from_str(r#"{"mode":"Hybrid"}"#).unwrap();
+        assert_eq!(options.settings().unwrap().geometry, RayGeometry::Tileink);
+        options.geometry = GeometryMode::RtxMegaGeometry;
+        let restored: Options =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(
+            restored.settings().unwrap().geometry,
+            RayGeometry::RtxMegaGeometry
+        );
+    }
     #[test]
     fn realtime_rr_keeps_temporal_history_in_both_camera_modes() {
         for mode in [Mode::Hybrid, Mode::Path] {

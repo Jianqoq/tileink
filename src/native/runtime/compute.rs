@@ -187,7 +187,11 @@ impl ComputeBatch {
         id
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(in crate::native) fn build_scene(&mut self, id: ResourceId, input: Option<ResourceId>) {
+    pub(in crate::native) fn build_scene(
+        &mut self,
+        id: ResourceId,
+        input: [Option<ResourceId>; 2],
+    ) {
         self.commands.push(Command::BuildScene(id, input));
     }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {

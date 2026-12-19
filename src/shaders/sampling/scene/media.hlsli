@@ -152,7 +152,7 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
         q.TraceRayInline(scene_as,RAY_FLAG_NONE,255u,ray);
         while(q.Proceed()){
             if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-            uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
+            uint2 id=uint2(q.CandidateInstanceID(),TI_CANDIDATE_TRIANGLE(q));
             uint row=objects.Load(88+80*id.x);
             if(row>=TI_ROWS(0).y||read_image(0,int2(8,row)).w<=0)continue;
             float2 uv=q.CandidateTriangleBarycentrics();
@@ -175,7 +175,7 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
         uint obj=q.CommittedInstanceID();
         uint row=objects.Load(88+80*obj);
         float3 a,e,f;
-        ti_triangle_edges(obj,q.CommittedPrimitiveIndex(),a,e,f);
+        ti_triangle_edges(obj,TI_COMMITTED_TRIANGLE(q),a,e,f);
         float eta=max(1.0f,read_image(0,int2(3,row)).z);
         bool entering=dot(cross(e,f),view)<0;
         TiInterface t=ti_boundary(pending,obj,entering,eta,true);

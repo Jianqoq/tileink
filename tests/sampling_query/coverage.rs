@@ -5,6 +5,10 @@ use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[test]
 fn posed_cutout_rechecks_transparency_on_atlas_or_cutoff_change() -> Result<()> {
+    posed_cutout(RayGeometry::Tileink)
+}
+
+pub(super) fn posed_cutout(geometry: RayGeometry) -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -13,7 +17,12 @@ fn posed_cutout_rechecks_transparency_on_atlas_or_cutoff_change() -> Result<()> 
         v.uv = [v.position[0] / 8. + 0.5, v.position[1] / 8. + 0.5];
         v
     });
-    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let mesh = if geometry == RayGeometry::RtxMegaGeometry {
+        // The second UV triangle is first in CLAS order.
+        Mesh::with_ray_clusters(&ctx, &base, QUAD, None, &[9, 2])?
+    } else {
+        Mesh::new(&ctx, &base, QUAD)?
+    };
     let (pose, upload) = Stream::from_vertices(&ctx, &base)?;
     upload.wait()?;
     let chain = LodChain::new(&mesh).with_stream(&pose, None)?;
@@ -41,6 +50,10 @@ fn posed_cutout_rechecks_transparency_on_atlas_or_cutoff_change() -> Result<()> 
         ],
     )?;
     let mut cache = QueryCache::new(&d);
+    if geometry == RayGeometry::RtxMegaGeometry && !super::clusters::supported(&d, &mut cache) {
+        return Ok(());
+    }
+    cache.set_ray_geometry(geometry)?;
     let mut q = GpuQueries::new(&d, [2, 1])?;
     let mut material = pbr::Material::default();
     material.maps[0] = Some(pbr::Map {

@@ -1,4 +1,13 @@
 #define TI_HARDWARE 1
+// A CLAS reports its local primitive. The geometry index carries the
+// original triangle base, also for alpha candidates and medium boundaries.
+#if TI_CLUSTERED_BLAS
+#define TI_CANDIDATE_TRIANGLE(q) ((q).CandidateGeometryIndex() + (q).CandidatePrimitiveIndex())
+#define TI_COMMITTED_TRIANGLE(q) ((q).CommittedGeometryIndex() + (q).CommittedPrimitiveIndex())
+#else
+#define TI_CANDIDATE_TRIANGLE(q) (q).CandidatePrimitiveIndex()
+#define TI_COMMITTED_TRIANGLE(q) (q).CommittedPrimitiveIndex()
+#endif
 // The private RAW layout omits velocity. Keep all hit fields at full precision.
 #if TI_SURFACE_HITS
 #define TI_POSITION_PLANE 2u
@@ -306,7 +315,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
 #if !TI_TRIANGLE_QUERY
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
 #endif
-        uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
+        uint2 id=uint2(q.CandidateInstanceID(),TI_CANDIDATE_TRIANGLE(q));
         float2 uv=q.CandidateTriangleBarycentrics();
         // A new camera segment has no departure triangle. Keep all
         // endpoint and folded-edge checks on continuation rays.
@@ -322,7 +331,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     if(any_blocker)return true;
 #endif
     h.obj=q.CommittedInstanceID();
-    h.prim=q.CommittedPrimitiveIndex();
+    h.prim=TI_COMMITTED_TRIANGLE(q);
     h.t=q.CommittedRayT();
 #if !defined(TI_PREFIX) || TI_PREFIX!=4
     h.position=o+d*h.t;
@@ -360,7 +369,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
         if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
 #endif
         {
-            uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
+            uint2 id=uint2(q.CandidateInstanceID(),TI_CANDIDATE_TRIANGLE(q));
             float t=q.CandidateTriangleRayT();
             if(t<=lo||t>=hi)continue;
             float2 uv=q.CandidateTriangleBarycentrics();

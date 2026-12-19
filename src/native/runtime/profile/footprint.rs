@@ -104,7 +104,7 @@ impl Footprint {
             Command::BuildScene(id, input) => {
                 let mut result = Self::new("build_scene");
                 result.bind(batch, *id, true, true);
-                if let Some(source) = input {
+                for source in input.iter().flatten() {
                     result.bind(batch, *source, true, false);
                 }
                 result

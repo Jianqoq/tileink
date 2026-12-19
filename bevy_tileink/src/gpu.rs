@@ -28,6 +28,10 @@ struct Geometry {
     // streamed cut lazily without changing other viewports' draw paths.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     diagnostic: std::cell::OnceCell<Mesh>,
+    // Prepared only on the first clustered ray draw. Reuse the resident
+    // vertex stream, including color-set overrides and deformed poses.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    clustered: std::cell::OnceCell<Mesh>,
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
     simplified: Vec<(Mesh, f32)>,
@@ -86,6 +90,8 @@ impl Geometry {
         Ok(Self {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             diagnostic: Default::default(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            clustered: Default::default(),
             full,
             simplified,
             error_axis: if authored {
@@ -110,8 +116,24 @@ impl Geometry {
             self.diagnostic.get().expect("stream prepared"),
         ))
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn ray_chain(&self, primitive: &Primitive) -> Result<LodChain<'_>> {
+        if primitive.indices.len() <= 3 * 64 {
+            return self.chain();
+        }
+        if self.clustered.get().is_none() {
+            let mesh = self
+                .full
+                .spatial_ray_variant(&primitive.vertices, &primitive.indices)?;
+            let _ = self.clustered.set(mesh);
+        }
+        self.chain_for(self.clustered.get().expect("spatial ray mesh prepared"))
+    }
     fn chain(&self) -> Result<LodChain<'_>> {
-        let mut chain = LodChain::new(&self.full).with_error_axis(self.error_axis);
+        self.chain_for(&self.full)
+    }
+    fn chain_for<'a>(&'a self, full: &'a Mesh) -> Result<LodChain<'a>> {
+        let mut chain = LodChain::new(full).with_error_axis(self.error_axis);
         for (mesh, error) in &self.simplified {
             chain.push(mesh, *error)?;
         }
@@ -428,6 +450,8 @@ impl Gpu {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 let mut chain = if cfg.debug.geometry() {
                     source.meshes[j].inspect_geometry(&self.ctx, &source.model.primitives[j])?
+                } else if rays.is_some_and(|r| r.geometry == pbr::RayGeometry::RtxMegaGeometry) {
+                    source.meshes[j].ray_chain(&source.model.primitives[j])?
                 } else {
                     source.meshes[j].chain()?
                 };

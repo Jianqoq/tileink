@@ -1,16 +1,13 @@
 //! NVIDIA's shipping D3D12 PTLAS interface. Only the system driver is
 //! loaded, once per process. Capabilities are queried per logical device.
+use super::nvapi::{self, lookup, version};
 use super::*;
 use crate::native::runtime::ray::partition::Groups;
-use libloading::os::windows::Library;
 use std::{ffi::c_void, sync::OnceLock};
 type Ptr = *mut c_void;
-type Caps = unsafe extern "C" fn(Ptr, u32, *mut u32, usize) -> i32;
 type Sizes = unsafe extern "C" fn(Ptr, *const Prebuild) -> i32;
 type Run = unsafe extern "C" fn(Ptr, *const Params) -> i32;
 struct Api {
-    _module: Library,
-    caps: Caps,
     sizes: Sizes,
     run: Run,
 }
@@ -34,32 +31,15 @@ struct Desc {
     count: u64,
     ops: u64,
 }
-const fn version<T>() -> u32 {
-    (1 << 16) | size_of::<T>() as u32
-}
 fn api() -> Option<&'static Api> {
     static DRIVER: OnceLock<Option<Api>> = OnceLock::new();
     DRIVER
         .get_or_init(|| {
-            // SAFETY: LOAD_LIBRARY_SEARCH_SYSTEM32 excludes the application and current
-            // directories. Entry points and signatures correspond to nvapi_interface.h
-            // and the V1 PTLAS structures in nvapi.h. The library outlives all calls.
+            // SAFETY: nvapi_interface.h IDs and V1 PTLAS signatures in nvapi.h.
             unsafe {
-                let module = Library::load_with_flags("nvapi64.dll", 0x800).ok()?;
-                let query = *module
-                    .get::<unsafe extern "C" fn(u32) -> Ptr>(b"nvapi_QueryInterface\0")
-                    .ok()?;
-                let lookup = |id| std::ptr::NonNull::new(query(id)).map(std::ptr::NonNull::as_ptr);
-                let init =
-                    std::mem::transmute::<Ptr, unsafe extern "C" fn() -> i32>(lookup(0x0150_e828)?);
-                let caps = std::mem::transmute::<Ptr, Caps>(lookup(0x85a6_c2a0)?);
-                let sizes = std::mem::transmute::<Ptr, Sizes>(lookup(0xcdfd_c5f2)?);
-                let run = std::mem::transmute::<Ptr, Run>(lookup(0x7cfc_6fc3)?);
-                (init() == 0).then_some(Api {
-                    _module: module,
-                    caps,
-                    sizes,
-                    run,
+                Some(Api {
+                    sizes: std::mem::transmute::<Ptr, Sizes>(lookup(0xcdfd_c5f2)?),
+                    run: std::mem::transmute::<Ptr, Run>(lookup(0x7cfc_6fc3)?),
                 })
             }
         })
@@ -67,11 +47,7 @@ fn api() -> Option<&'static Api> {
 }
 impl Dx12 {
     pub(in crate::native::runtime) fn partition_limit(&self) -> u32 {
-        let Some(api) = api() else { return 0 };
-        let mut caps = 0;
-        // SAFETY: capability type 4 is a single 32-bit PTLAS flags word.
-        let status = unsafe { (api.caps)(self.gpu.device.as_raw(), 4, &raw mut caps, 4) };
-        if status == 0 && caps & 1 != 0 {
+        if api().is_some() && nvapi::supports(self.gpu.device.as_raw(), 4) {
             1 << 24
         } else {
             0

@@ -158,6 +158,7 @@ fn wave_bindings_skip_material_and_mesh_slots() {
         masks: 1,
         pages: 13,
         opacity: true,
+        clustered: false,
     };
     let mut names = vec!["opacity_maps", "path_maps"];
     names.extend([
@@ -262,6 +263,9 @@ pub(super) fn configured_kernel<'a>(
         .split_once("// TI_SCENE_FUNCTIONS")
         .unwrap_or((prelude, ""));
     let mut dx = header.to_owned();
+    if descriptors.clustered {
+        dx.push_str("\n#define TI_CLUSTERED_BLAS 1\n");
+    }
     dx.push('\n');
     let mut metal = format!(
         "#include <metal_stdlib>\nusing namespace metal;\n{prelude}\nkernel void restir_step(\n"

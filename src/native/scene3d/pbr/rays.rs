@@ -29,6 +29,8 @@ pub enum DirectLighting {
 )]
 pub struct RaySettings {
     pub mode: TransportMode,
+    /// Native ray acceleration structures. Both modes keep the scene’s selected triangle detail.
+    pub geometry: RayGeometry,
     /// Opt into G-buffer lighting with ray-traced shadows for Hybrid.
     /// Incompatible features retain the integrated estimator.
     pub direct_lighting: DirectLighting,
@@ -69,6 +71,7 @@ impl Default for RaySettings {
     fn default() -> Self {
         Self {
             mode: TransportMode::Path,
+            geometry: RayGeometry::Tileink,
             direct_lighting: DirectLighting::Integrated,
             indirect_denoise: [0.; 3],
             path_roulette: false,
@@ -173,6 +176,8 @@ impl Viewport {
         plugins: &[Box<dyn RayPlugin>],
     ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
+        let mut queries = QueryCache::new(&device);
+        queries.set_ray_geometry(settings.geometry)?;
         let plan = RayPlan::resolve(settings, plugins)?;
         // Keep the public four-plane contract for plugins and temporal
         // consumers. Only the private RAW viewport may omit motion.
@@ -222,7 +227,7 @@ impl Viewport {
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
-            queries: QueryCache::new(&device),
+            queries,
             receivers: ViewBuffer::default(),
             mesh_lights: Vec::new(),
             lights,
@@ -393,6 +398,7 @@ impl Viewport {
         let pixels = u64::from(self.size[0]) * u64::from(self.size[1]);
         let stats = SceneStats {
             triangles: query.triangle_count(),
+            ray_clusters: query.ray_clusters(),
             surface_bytes: pixels
                 * (16
                     * (screen_planes

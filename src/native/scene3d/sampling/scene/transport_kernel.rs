@@ -742,6 +742,7 @@ mod tests {
         let size = [1919, 1079];
         let layout = Layout {
             meshes: 4,
+            clustered: false,
             masks: 1,
             pages: 1,
             opacity: true,
@@ -862,6 +863,7 @@ mod tests {
     fn local_record_tracks_reconstructible_fields_and_auxiliary_budget() {
         let mut layout = Layout {
             meshes: 4,
+            clustered: false,
             masks: 0,
             pages: 0,
             opacity: false,
@@ -1073,6 +1075,7 @@ mod tests {
         for (masks, pages) in [(0, 0), (1, 1), (1, 3), (3, 1)] {
             let layout = Layout {
                 meshes: 4,
+                clustered: false,
                 masks,
                 pages,
                 opacity: masks != 0,

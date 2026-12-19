@@ -64,6 +64,8 @@ pub struct SceneStats {
     /// Selected triangles before multiplying by pass count. On a GPU-driven
     /// frame this is the submitted upper bound, prior to GPU rejection and LOD.
     pub triangles: u64,
+    /// Unique native ray-tracing clusters, excluding repeated instances.
+    pub ray_clusters: u64,
     pub surface_bytes: u64,
 }
 

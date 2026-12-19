@@ -51,6 +51,81 @@ impl QueryView {
         }
         Ok(())
     }
+    pub(super) fn prepare_cluster_vertices(
+        &self,
+        b: &mut NativeShaderBatch,
+        map: Res,
+    ) -> Result<Option<Res>> {
+        let Some((plan, allocation)) = self.map.native.cluster_positions() else {
+            return Ok(None);
+        };
+        let positions = Buffer {
+            adapter: self.map.adapter.clone(),
+            state: Rc::new(State {
+                allocation,
+                size: plan.vertex_bytes,
+                initialized: Cell::new(false),
+            }),
+        };
+        let dst = Res(b
+            .batch
+            .overwrite_buffer(&positions)
+            .map_err(NativeError::Recording)?);
+        let meshes = self.descriptors().meshes;
+        for job in &plan.slots {
+            let Some(offset) = job.position_offset else {
+                continue;
+            };
+            let input = &self.inputs[job.index];
+            let count = job.clas.data[6];
+            let info = [
+                job.index as u32 * 3,
+                count,
+                input.vertex_stride(),
+                offset,
+                if input.ray_partition.is_some() {
+                    input.indices
+                } else {
+                    0
+                },
+            ];
+            let groups = count.div_ceil(64);
+            let mut kinds = vec![R::Acceleration, R::Buffer, R::Buffer];
+            let mut slots = vec![
+                (30, "mesh_buffers", B::GeometryTable(meshes)),
+                (0, "info", B::ReadBuffer),
+                (1, "positions", B::ReadWriteBuffer),
+            ];
+            let mut args = vec![map, b.buffer(bytemuck::bytes_of(&info).to_vec())?, dst];
+            let mut source = format!("#define TI_MESH_SLOTS {meshes}\n");
+            if let Some(pose) = &input.pose {
+                if cfg!(feature = "vulkan") {
+                    source.push_str("#define TI_POSE_TEXTURE 1\n");
+                    kinds.push(R::Texture(crate::ShaderTextureFormat::Rgba32Float));
+                    slots.push((2, "pose_atlas", B::Texture));
+                    args.push(b.import_texture(&pose.texture(&b.context))?);
+                } else {
+                    source.push_str("#define TI_POSE_BUFFER 1\n");
+                }
+            }
+            source.push_str(include_str!(
+                "../../../../shaders/sampling/scene/cluster_vertices.hlsl"
+            ));
+            let pipeline = program(
+                ShaderSources {
+                    hlsl: Some(source),
+                    metal: None,
+                },
+                "cluster_vertices",
+                [groups.min(65535) * 8, groups.div_ceil(65535) * 8],
+                &kinds,
+                slots,
+            )
+            .map_err(|e| invalid(&e.to_string()))?;
+            b.record(&pipeline, &args)?;
+        }
+        Ok(Some(dst))
+    }
     pub(super) fn prepare(&self, b: &mut NativeShaderBatch, objects: Res) -> Result<Option<Res>> {
         #[cfg(feature = "vulkan")]
         self.prepare_poses(b)?;

@@ -175,6 +175,12 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 
 Rendering and queries share indexed geometry. Submit any skin or morph update before preparing the view. Use `view.instance_id(hit)` to resolve a hit, since slots can change. A zero mask excludes an instance. `Scene3D::tracked_queries` follows a per-cache journal for rigid geometry with default flags. The callback API evaluates each instance. `RayLod` can impose distance, error and page limits. Disk pages load in the background while a complete coarser level remains available. For exact topology, poll `mesh.prefetch_exact()?` before use. A cold exact request can wait for disk reads.
 
+### Choose ray geometry
+
+`pbr::RaySettings::geometry` defaults to `RayGeometry::Tileink`. Select `RayGeometry::RtxMegaGeometry` to build triangle clusters and cluster BLAS using NVAPI on DX12 or `VK_NV_cluster_acceleration_structure` on Vulkan. Check `SamplingDevice::supports_rtx_mega_geometry()` first. Unsupported requests return an error. For standalone queries use `cache.set_ray_geometry(...)?`. Inspect `view.ray_geometry()` and `view.ray_clusters()` to see the active representation and unique cluster count.
+
+Use `Mesh::with_spatial_ray_clusters(ctx, vertices, indices, attributes)?` to group triangles spatially at upload. For authored groups, pass one `u32` per original triangle to `Mesh::with_ray_clusters(ctx, vertices, indices, attributes, ids)?`. Equal labels may span disjoint ranges. Each cluster can have up to 256 triangles and 256 distinct vertex indices. Ordinary uploads use contiguous ranges. Both backends retain original hit IDs. Grouping alone preserves detail and keeps offscreen geometry available to reflections, shadows and indirect lighting.
+
 For positions and normals evaluated outside Tileink, use `deform::Stream::from_evaluated_vertices` to create a 32-byte pose per vertex. Call `update_vertices` in bind order while topology stays fixed. Snapshots return zero tangents. For GPU skinning or morph targets, allocate a 48-byte pose with `Deformer::stream` or `Stream::from_vertices` so the deformer can write tangents.
 
 Each query cache defaults to `TlasMode::Standard`. To require PTLAS, set `cache.policy.tlas.mode = TlasMode::Partitioned` during loading. Check `device.supports_partitioned_queries()` first. Unsupported devices and excess partition counts return an error. The default group size is 256. Use `view.tlas_mode()`, `view.stats().partitions_touched_upper_bound` and `view.acceleration_bytes().total()` to inspect the layout, update scope and memory.

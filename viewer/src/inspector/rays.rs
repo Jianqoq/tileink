@@ -60,6 +60,16 @@ impl Panel {
         if r.mode == Mode::Off {
             return Ok(());
         }
+        self.group("Ray geometry")?;
+        self.ray_choices(
+            game,
+            r.geometry,
+            &[
+                ("Tileink", GeometryMode::Tileink),
+                ("RTX Mega Geometry", GeometryMode::RtxMegaGeometry),
+            ],
+            |q, mode| q.geometry = mode,
+        )?;
         self.group(if r.local_paths && r.bounces < 2 {
             "Path schedule (Megakernel below 2 bounces)"
         } else {

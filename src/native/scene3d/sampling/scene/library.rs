@@ -15,7 +15,7 @@ struct Item {
     access: u64,
 }
 pub(in crate::native::scene3d::sampling) struct Library {
-    items: HashMap<*const Geometry, Item>,
+    items: HashMap<(*const Geometry, bool), Item>,
     budget: u64,
     time: u64,
 }
@@ -29,8 +29,8 @@ impl Default for Library {
     }
 }
 impl Library {
-    pub(super) fn get(&mut self, g: &Rc<Geometry>) -> Option<Rc<Bottom>> {
-        let item = self.items.get_mut(&Rc::as_ptr(g))?;
+    pub(super) fn get(&mut self, g: &Rc<Geometry>, clustered: bool) -> Option<Rc<Bottom>> {
+        let item = self.items.get_mut(&(Rc::as_ptr(g), clustered))?;
         self.time = self.time.wrapping_add(1);
         item.access = self.time;
         item.ready.get().then(|| Rc::clone(&item.bottom))
@@ -70,7 +70,7 @@ impl Library {
             }
             self.time = self.time.wrapping_add(1);
             self.items.insert(
-                Rc::as_ptr(&input.geometry),
+                (Rc::as_ptr(&input.geometry), input.clustered),
                 Item {
                     geometry: Rc::downgrade(&input.geometry),
                     bottom: Rc::clone(bottom),

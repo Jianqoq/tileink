@@ -1,4 +1,6 @@
 #![cfg(any(feature = "dx12", feature = "vulkan"))]
+#[path = "sampling_query/clusters.rs"]
+mod clusters;
 #[path = "sampling_query/coverage.rs"]
 mod coverage;
 #[path = "sampling_query/deferred.rs"]

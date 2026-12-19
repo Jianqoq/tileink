@@ -4,7 +4,7 @@ import math
 import time
 
 import bpy
-from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty
+from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.app.handlers import persistent
 
 from .scene import SceneCache, columns
@@ -24,6 +24,29 @@ def update_settings(settings, _context):
 class Settings(bpy.types.PropertyGroup):
     backend: EnumProperty(update=update_settings, name="Backend", items=[("dx12", "DX12", ""), ("vulkan", "Vulkan", "")])
     mode: EnumProperty(update=update_settings, name="Transport", items=choices("Hybrid", "Path"))
+    ray_geometry: EnumProperty(
+        name="Ray geometry", update=update_settings, default="Tileink",
+        items=[
+            ("Tileink", "Tileink (Nanite-style)", "Keep Tileink geometry selection and standard triangle BLAS"),
+            ("RtxMegaGeometry", "RTX Mega Geometry", "Require native NVIDIA ray-tracing clusters at the same mesh detail"),
+        ],
+    )
+    cluster_source: EnumProperty(
+        name="Cluster source", update=update_settings, default="Mesh",
+        items=[
+            ("Mesh", "Face IDs or automatic", "Use the named integer face attribute where present"),
+            ("Auto", "Automatic", "Group consecutive triangles using mesh bounds"),
+            ("Fixed", "Fixed size", "Group consecutive triangles within each material"),
+        ],
+    )
+    cluster_attribute: StringProperty(
+        name="Face ID attribute", update=update_settings, default="tileink_cluster",
+        description="Faces with the same nonnegative integer form one cluster per material",
+    )
+    cluster_size: IntProperty(
+        name="Triangles per cluster", update=update_settings, default=64, min=1, max=64,
+        description="Maximum number of consecutive triangles per cluster",
+    )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
     bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
     filter: EnumProperty(
@@ -54,9 +77,17 @@ class RenderPanel(bpy.types.Panel):
         return context.engine == "TILEINK"
 
     def draw(self, context):
-        for key in ("backend", "mode", "samples", "bounces", "filter", "cache"):
-            self.layout.prop(context.scene.tileink, key)
         settings = context.scene.tileink
+        for key in ("backend", "mode", "ray_geometry"):
+            self.layout.prop(settings, key)
+        if settings.ray_geometry == "RtxMegaGeometry":
+            self.layout.prop(settings, "cluster_source")
+            if settings.cluster_source == "Mesh":
+                self.layout.prop(settings, "cluster_attribute")
+            elif settings.cluster_source == "Fixed":
+                self.layout.prop(settings, "cluster_size")
+        for key in ("samples", "bounces", "filter", "cache"):
+            self.layout.prop(settings, key)
         if settings.cache == "Nrc":
             self.layout.prop(settings, "nrc_training_percent")
 

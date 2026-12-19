@@ -30,6 +30,7 @@ pub(in crate::native) struct Enabled {
     pub ray_queries: bool,
     pub opacity_micromaps: bool,
     pub partition_limit: u32,
+    pub clusters: Option<crate::native::runtime::ray::cluster::Limits>,
     pub ngx: bool,
     pub radiance_cache: bool,
     pub multi_draw: bool,
@@ -176,6 +177,18 @@ pub(in crate::native) unsafe fn create(
                 table_extensions.push(ash::ext::descriptor_indexing::NAME.as_ptr());
             }
             table_extensions.extend(super::ray::EXTENSIONS.iter().map(|e| e.as_ptr()));
+        }
+        let (mut cluster, clusters) = super::ray::cluster::Feature::negotiate(
+            instance,
+            physical,
+            ray_queries
+                && extensions.iter().any(|e| {
+                    e.extension_name_as_c_str().ok() == Some(super::ray::cluster::NAME)
+                        && e.spec_version >= 4
+                }),
+        );
+        if clusters.is_some() {
+            table_extensions.push(super::ray::cluster::NAME.as_ptr());
         }
         let (mut partition, partition_limit) = super::ray::partition::Capability::negotiate(
             instance,
@@ -375,6 +388,10 @@ pub(in crate::native) unsafe fn create(
         if ray_queries {
             device_info = device_info.push_next(&mut structure).push_next(&mut query);
         }
+        if clusters.is_some() {
+            cluster.next = device_info.p_next.cast_mut();
+            device_info.p_next = (&raw mut cluster).cast();
+        }
         if partition_limit > 0 {
             partition.next = device_info.p_next.cast_mut();
             device_info.p_next = (&raw const partition).cast();
@@ -390,6 +407,7 @@ pub(in crate::native) unsafe fn create(
                 ray_queries,
                 opacity_micromaps,
                 partition_limit,
+                clusters,
                 radiance_cache,
                 ngx,
                 fsr,

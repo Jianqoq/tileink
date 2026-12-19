@@ -119,6 +119,7 @@ impl Frame {
                             }
                         }
                         frame.mesh_copies.push(std::rc::Rc::new(copies));
+                        map.native.stage_cluster_poses(&frame.list);
                     }
                     frame.rays.push(std::rc::Rc::clone(&map.native));
                 }
@@ -187,9 +188,10 @@ impl Frame {
                         let Resource::Acceleration(map) = &batch.resources()[id.index()] else {
                             return Err("invalid build".into());
                         };
-                        if let Some(i) = input {
+                        for (slot, i) in input.iter().enumerate() {
+                            let Some(i) = i else { continue };
                             let i = i.index();
-                            let next = if map.partition.is_some() {
+                            let next = if slot == 0 && map.partition.is_some() {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                                     | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
                             } else {

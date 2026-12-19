@@ -4,6 +4,14 @@ use crate::native::runtime::ray::{Build, partition::Groups};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RayGeometry {
+    /// Tileink's existing mesh/virtual page selection and triangle BLAS.
+    #[default]
+    Tileink,
+    /// Require native NVIDIA triangle CLAS and cluster BLAS. No silent fallback.
+    RtxMegaGeometry,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TlasMode {
     #[default]
     /// Always use a conventional hardware TLAS.
@@ -40,6 +48,11 @@ impl TlasPolicy {
     }
 }
 impl SamplingDevice {
+    /// Whether this logical device can build and trace native NVIDIA clusters.
+    #[must_use]
+    pub fn supports_rtx_mega_geometry(&self) -> bool {
+        self.supports_ray_queries() && self.context.adapter.mega_geometry()
+    }
     #[must_use]
     pub fn supports_partitioned_queries(&self) -> bool {
         self.supports_ray_queries() && self.context.adapter.partition_limit() != 0
@@ -61,6 +74,27 @@ impl AccelerationBytes {
     }
 }
 impl QueryView {
+    /// Number of unique triangle clusters referenced by this view. Instances share them.
+    #[must_use]
+    pub fn ray_clusters(&self) -> u64 {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if self.inputs[0].clustered {
+            return self
+                .inputs
+                .iter()
+                .map(|m| u64::from(m.cluster_count()))
+                .sum();
+        }
+        0
+    }
+    #[must_use]
+    pub fn ray_geometry(&self) -> RayGeometry {
+        if self.inputs[0].clustered {
+            RayGeometry::RtxMegaGeometry
+        } else {
+            RayGeometry::Tileink
+        }
+    }
     #[must_use]
     pub const fn tlas_mode(&self) -> TlasMode {
         if self.map.partition.is_some() {

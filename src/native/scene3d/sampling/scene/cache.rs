@@ -70,6 +70,7 @@ pub struct QueryCache {
     policies: Vec<QueryFlags>,
     pub(super) cursor: Option<(std::rc::Weak<()>, u64)>,
     pub(super) edits: Vec<(usize, InstanceKey)>,
+    geometry: super::RayGeometry,
     pub policy: super::BuildPolicy,
     /// Binary visibility threshold for BLEND materials. MASK uses the asset cutoff.
     pub blend_cutoff: f32,
@@ -125,12 +126,33 @@ impl QueryCache {
             policies: vec![],
             cursor: None,
             edits: vec![],
+            geometry: super::RayGeometry::Tileink,
             policy: super::BuildPolicy::default(),
             lod: None,
             blend_cutoff: 0.5,
         }
     }
 
+    /// Select the native BLAS representation independently of LOD and TLAS policy.
+    /// A successful change invalidates the existing query view and motion cursor.
+    /// # Errors
+    /// An unavailable RTX Mega Geometry request leaves the current view untouched.
+    pub fn set_ray_geometry(&mut self, geometry: super::RayGeometry) -> Result<()> {
+        if self.geometry == geometry {
+            return Ok(());
+        }
+        if geometry == super::RayGeometry::RtxMegaGeometry
+            && !self.device.supports_rtx_mega_geometry()
+        {
+            return Err(invalid(
+                "RTX Mega Geometry unavailable on this device. Select Tileink geometry or enable NVIDIA cluster acceleration structures.",
+            ));
+        }
+        self.view = None;
+        self.cursor = None;
+        self.geometry = geometry;
+        Ok(())
+    }
     fn prepare<'a>(
         &mut self,
         entries: impl Iterator<Item = Entry<'a>> + Clone,
@@ -306,6 +328,7 @@ impl QueryCache {
                 active,
                 self.policy,
                 opacity,
+                self.geometry,
             )?);
         }
         let v = self

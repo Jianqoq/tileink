@@ -36,6 +36,10 @@ fn distance_policy_keeps_offscreen_geometry_and_selects_a_ray_lod() -> Result<()
 
 #[test]
 fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
+    disk_pages(RayGeometry::Tileink)
+}
+
+pub(super) fn disk_pages(geometry: RayGeometry) -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -79,6 +83,10 @@ fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
         max_transparent_layers: 1,
     };
     let mut cache = QueryCache::new(&d);
+    if geometry == RayGeometry::RtxMegaGeometry && !super::clusters::supported(&d, &mut cache) {
+        return Ok(());
+    }
+    cache.set_ray_geometry(geometry)?;
     cache.lod = Some(RayLod {
         page_budget: 0,
         ..Default::default()
@@ -96,6 +104,11 @@ fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
     )?;
     let mut q = GpuQueries::new(&d, [3, 1])?;
     let view = scene.queries(&mut cache, flag)?;
+    assert_eq!(view.ray_geometry(), geometry);
+    assert_eq!(
+        view.ray_clusters() > 0,
+        geometry == RayGeometry::RtxMegaGeometry
+    );
     assert!(view.triangle_count() < indices.len() as u64 / 3);
     q.run(view, &rays, 255)?.wait()?;
     for hit in &d.read_f32(q.texture())?[..3] {
@@ -108,7 +121,7 @@ fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
     );
     // A cold request must submit a complete root cut immediately, then
     // promote it after all finer pages for this depth have arrived.
-    cache.lod.as_mut().unwrap().page_budget = 64 << 20;
+    cache.lod.as_mut().ok_or("missing ray LOD")?.page_budget = 64 << 20;
     let cold = scene.queries(&mut cache, flag)?;
     assert!(cold.triangle_count() < indices.len() as u64 / 3);
     let start = std::time::Instant::now();
@@ -134,6 +147,7 @@ fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
         ..scene
     };
     let mut other = QueryCache::new(&d);
+    other.set_ray_geometry(geometry)?;
     other.lod = Some(RayLod {
         page_budget: 64 << 20,
         error_per_meter: 0.0001,
@@ -151,6 +165,7 @@ fn disk_pages_supply_a_complete_coarse_ray_surface() -> Result<()> {
         scene.queries(&mut cache, flag)?.triangle_count(),
         indices.len() as u64 / 3
     );
+    ctx.check_validation()?;
     Ok(())
 }
 

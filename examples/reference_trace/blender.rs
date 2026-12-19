@@ -28,6 +28,7 @@ struct Instance {
     geometry: u64,
     // V2 poses may share one immutable triangle index list.
     topology: Option<u64>,
+    clusters: Option<u64>,
     // Stable across evaluated poses only while bind corner order and UVs match.
     pose: Option<u64>,
     model: [f32; 16],
@@ -127,6 +128,7 @@ struct RenderRequest {
     bounces: u32,
     filter: Filter,
     mode: Mode,
+    ray_geometry: Option<String>,
     cache: Cache,
     nrc_training_percent: Option<f32>,
     #[serde(default)]
@@ -135,6 +137,8 @@ struct RenderRequest {
 }
 struct Asset {
     topology: Option<u64>,
+    clusters: Option<u64>,
+    spatial: bool,
     mesh: Mesh,
     bind: u64,
     current: u64,
@@ -207,6 +211,15 @@ impl Instance {
     }
 }
 
+fn read_words(path: &Path) -> Result<Vec<u32>> {
+    let bytes = fs::read(path)?;
+    let (words, tail) = bytes.as_chunks::<4>();
+    if words.is_empty() || !tail.is_empty() {
+        return Err("invalid Blender mesh data length".into());
+    }
+    Ok(words.iter().copied().map(u32::from_le_bytes).collect())
+}
+
 struct Session {
     renderer: Renderer3D,
     meshes: HashMap<u64, Asset>,
@@ -232,12 +245,20 @@ impl Session {
         // A live mesh keeps its topology across filter changes. Stable
         // correspondence is supplied by the exporter, even in RAW mode.
         let mut live = HashMap::new();
+        let spatial = f.ray_geometry.as_deref() == Some("RtxMegaGeometry");
         for o in &f.objects {
             let pose = !f.single_frame && o.pose.is_some();
             if o.topology.is_some() && f.version != 2 {
                 return Err("indexed geometry requires Blender bridge v2".into());
             }
-            let input = (o.geometry, pose, o.topology);
+            if o.clusters.is_some()
+                && (f.version != 2 || f.ray_geometry.as_deref() != Some("RtxMegaGeometry"))
+            {
+                return Err(
+                    "cluster labels require Blender bridge v2 and RTX Mega Geometry".into(),
+                );
+            }
+            let input = (o.geometry, pose, o.topology, o.clusters);
             if live
                 .insert(o.asset(), input)
                 .is_some_and(|old| old != input)
@@ -246,12 +267,16 @@ impl Session {
             }
         }
         self.meshes.retain(|key, asset| {
-            live.get(key).is_some_and(|&(id, pose, topology)| {
-                asset.topology == topology && (pose || asset.bind == id)
-            })
+            live.get(key)
+                .is_some_and(|&(id, pose, topology, clusters)| {
+                    asset.spatial == spatial
+                        && asset.topology == topology
+                        && asset.clusters == clusters
+                        && (pose || asset.bind == id)
+                })
         });
         let mut uploaded = 0;
-        for (key, (id, pose, topology)) in live {
+        for (key, (id, pose, topology, clusters)) in live {
             if self
                 .meshes
                 .get(&key)
@@ -270,18 +295,22 @@ impl Session {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(Asset {
                     topology,
-                    mesh: if let Some(layout) = topology {
-                        let bytes = fs::read(dir.join(format!("{layout}.idx")))?;
-                        if bytes.is_empty() || !bytes.len().is_multiple_of(12) {
-                            return Err("incomplete triangle index list".into());
+                    clusters,
+                    spatial,
+                    mesh: if topology.is_some() || spatial {
+                        let indices = if let Some(layout) = topology {
+                            read_words(&dir.join(format!("{layout}.idx")))?
+                        } else {
+                            (0..u32::try_from(vertices.len())?).collect()
+                        };
+                        if let Some(token) = clusters {
+                            let labels = read_words(&dir.join(format!("{token}.cls")))?;
+                            Mesh::with_ray_clusters(ctx, &vertices, &indices, None, &labels)?
+                        } else if spatial {
+                            Mesh::with_spatial_ray_clusters(ctx, &vertices, &indices, None)?
+                        } else {
+                            Mesh::new(ctx, &vertices, &indices)?
                         }
-                        let indices: Vec<_> = bytes
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|&word| u32::from_le_bytes(word))
-                            .collect();
-                        Mesh::new(ctx, &vertices, &indices)?
                     } else {
                         create_mesh(ctx, &vertices)?
                     },
@@ -370,6 +399,11 @@ impl Session {
         {
             return Err("invalid protocol, image extent or empty scene".into());
         }
+        let geometry = match f.ray_geometry.as_deref() {
+            Some("Tileink") | None => pbr::RayGeometry::Tileink,
+            Some("RtxMegaGeometry") => pbr::RayGeometry::RtxMegaGeometry,
+            Some(_) => return Err("unknown Tileink ray geometry mode".into()),
+        };
         let cache = match f.cache {
             Cache::Off => RadianceCache::Native,
             Cache::Nrc => RadianceCache::Nrc { extent: 2. },
@@ -459,6 +493,7 @@ impl Session {
             .map(|(l, e)| Light::new(l.into(), e))
             .collect();
         let settings = pbr::RaySettings {
+            geometry,
             samples: f.samples,
             single_frame: f.single_frame,
             bounces: f.bounces,
@@ -524,6 +559,9 @@ impl Session {
         let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
         let mut reply = serde_json::json!({"uploaded":uploaded,"material_rows":materials.len(),"plugins":plan.passes,
             "history_index":self.renderer.ray_history_index(),
+            "ray_geometry": if result.stats.ray_clusters>0 {"RtxMegaGeometry"} else {"Tileink"},
+            "ray_clusters":result.stats.ray_clusters,"triangles":result.stats.triangles,
+            "schedule":self.renderer.ray_schedule().map(|s|format!("{s:?}")),
             "nrc_training_percent":training.map(|(percent, _)| percent),
             "nrc_training_size":training.map(|(_, size)| size),
             "nrc_effective_percent":training.map(|(_, [x, y])| 100. * f64::from(x * y) / f64::from(w * h)),

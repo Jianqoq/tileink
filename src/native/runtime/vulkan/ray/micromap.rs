@@ -12,6 +12,7 @@ pub(super) struct Mask {
     bake: vk::MicromapUsageEXT,
     data: u64,
     scratch: u64,
+    cluster_addresses: [u64; 2],
     table: u64,
     pub(super) desc: vk::AccelerationStructureTrianglesOpacityMicromapEXT<'static>,
 }
@@ -24,8 +25,13 @@ impl Drop for Mask {
     }
 }
 impl Mask {
-    pub(super) fn new(v: &Vulkan, cutout: &Cutout, count: u32) -> Result<Rc<Self>> {
-        let (data, indices) = cutout.bake(count);
+    pub(super) fn new(
+        v: &Vulkan,
+        cutout: &Cutout,
+        count: u32,
+        order: Option<&[u8]>,
+    ) -> Result<Rc<Self>> {
+        let (data, indices) = cutout.bake_ordered(count, order);
         let maps = (data.len() / MAP_BYTES) as u32;
         let format = vk::OpacityMicromapFormatEXT::TYPE_4_STATE.as_raw() as u32;
         // VkMicromapTriangleEXT packs the subdivision and format as two u16s.
@@ -127,6 +133,7 @@ impl Mask {
         Ok(Rc::new(Self {
             api,
             handle,
+            cluster_addresses: [addr(&dst), base + idx as u64],
             buffers: [inputs, dst, tmp],
             _uses: uses,
             bake,
@@ -135,6 +142,9 @@ impl Mask {
             table: base + arr as u64,
             desc,
         }))
+    }
+    pub(super) const fn addresses(&self) -> [u64; 2] {
+        self.cluster_addresses
     }
     pub(super) fn bytes(&self) -> u64 {
         self.buffers.iter().map(|b| b.capacities[0]).sum()

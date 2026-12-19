@@ -59,14 +59,21 @@ fn array_inputs<T>(input: &ID3D12Resource, count: u32, use_inputs: impl FnOnce(I
     })
 }
 impl Mask {
+    pub(super) fn addresses(&self) -> [u64; 2] {
+        [
+            address(&self.array),
+            address(&self.input) + u64::from(self.count) * (MAP_BYTES as u64 + 8),
+        ]
+    }
     pub(super) fn new(
         device: &ID3D12Device,
         cutout: &Cutout,
         triangles: u32,
+        order: Option<&[u8]>,
         prebuild: impl FnOnce(&Inputs) -> [u64; 2],
         scratch: &mut u64,
     ) -> Result<Rc<Self>> {
-        let (mut raw, indices) = cutout.bake(triangles);
+        let (mut raw, indices) = cutout.bake_ordered(triangles, order);
         let count = (raw.len() / MAP_BYTES) as u32;
         for i in 0..count {
             raw.extend_from_slice(bytemuck::bytes_of(&[
@@ -122,7 +129,7 @@ pub(super) fn with_geometry<T>(
     };
     let linkage = Linkage {
         indices: Stream {
-            StartAddress: address(&m.input) + u64::from(m.count) * (MAP_BYTES as u64 + 8),
+            StartAddress: m.addresses()[1],
             StrideInBytes: 2,
         },
         format: DXGI_FORMAT_R16_UINT,

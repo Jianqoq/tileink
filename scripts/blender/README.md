@@ -18,6 +18,24 @@ From extension 0.1.3 onward, choose **RR** for the runtime default or **RR (F)**
 
 For fine gaps, rails or bevels in stills and animations, choose **Hybrid**, **Radiance cache → Off** and more than one sample. The first sample uses the shared hit from raster visibility when available, or from the primary ray query. Additional samples test visibility at different positions inside the pixel. This costs extra primary intersections at the same sample count. One sample cannot capture partial coverage within a frame. RR receives combined HDR for pixels with scattered light. Directly visible emission and sky retain measured coverage when no scattering contributes. REBLUR and RELAX can leave grain from other surfaces on narrow edges. In this mode, animation and viewport RR use the same pixel footprint as stills. At 1 SPP, RR uses temporal projection jitter. See [Hybrid coverage and denoising](../../docs/native/hybrid-coverage.md).
 
+### Ray geometry
+
+From 0.1.5, **Render Properties → Tileink → Ray geometry** defaults to **Tileink** (triangle BLAS). **RTX Mega Geometry** uses NVAPI on DX12 and `VK_NV_cluster_acceleration_structure` on Vulkan. Select it only on compatible devices. The worker rejects unsupported requests. The setting changes ray acceleration and preserves the complete Blender mesh, camera resolution, sampling budget and shading. It does not turn on distance simplification. See the [forest comparison](../../docs/native/rtx-mega-geometry.md).
+
+**Cluster source** offers three choices.
+
+- **Face IDs or automatic** reads the named integer attribute on the Face domain, by default `tileink_cluster`. You can author it in Geometry Nodes with Store Named Attribute. Each triangle inherits the evaluated polygon’s nonnegative ID. Groups are local to one evaluated mesh and material slot. An absent attribute selects spatial grouping. Invalid attributes or oversized groups raise an error.
+- **Automatic** ignores labels and uses the mesh’s bind positions. It retains the resulting partition across topology-preserving deformations.
+- **Fixed size** groups consecutive triangles in batches of 1–64. The last batch can be smaller.
+
+An authored cluster supports up to 256 triangles and 256 distinct exported vertex indices. UV, normal and per-triangle corner splits can increase that vertex count. Each object record may reference an immutable `.cls` file by numeric asset ID, with one little-endian u32 per triangle in the exported material slot. Requests that omit `ray_geometry` retain Tileink behavior.
+
+With the two worker paths set, run the focused Blender check on a compatible machine.
+
+```powershell
+blender --background --factory-startup --python-exit-code 1 --python scripts/blender/test_ray_clusters.py
+```
+
 ### Optional DX12 runtime for foliage
 
 With an extracted Microsoft.Direct3D.D3D12 1.620 package, you can build a separate local zip for DXR 1.2 opacity micromaps. For example, if the package is present in the NRD build tree, run

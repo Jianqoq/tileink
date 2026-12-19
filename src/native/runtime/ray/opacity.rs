@@ -140,7 +140,15 @@ impl Cutout {
 
     /// The input pattern repeats every four primitives. Only bake each
     /// distinct UV triangle once, irrespective of mesh or instance count.
+    #[cfg(test)]
     pub(in crate::native) fn bake(&self, count: u32) -> (Vec<u8>, Vec<u16>) {
+        self.bake_ordered(count, None)
+    }
+    pub(in crate::native) fn bake_ordered(
+        &self,
+        count: u32,
+        order: Option<&[u8]>,
+    ) -> (Vec<u8>, Vec<u16>) {
         let mut maps = Vec::new();
         let mut codes = Vec::new();
         let mut cycle = [0u16; 4];
@@ -154,10 +162,11 @@ impl Cutout {
                 codes.len() - 1
             }) as u16;
         }
-        (
-            maps,
-            cycle.into_iter().cycle().take(count as usize).collect(),
-        )
+        let indices = match order {
+            None => cycle.into_iter().cycle().take(count as usize).collect(),
+            Some(faces) => faces.iter().map(|&i| cycle[i as usize]).collect(),
+        };
+        (maps, indices)
     }
 }
 

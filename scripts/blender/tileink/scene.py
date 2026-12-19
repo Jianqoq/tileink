@@ -113,10 +113,37 @@ def indexed_corners(corners, loops, uv, smooth):
     return gather, indices.astype("<u4", copy=False)
 
 
-def triangles(obj, scene, mode, cache):
-    mesh = obj.to_mesh()
+def cluster_source(settings):
+    if settings.ray_geometry == "RtxMegaGeometry":
+        if settings.cluster_source == "Fixed":
+            return ("Fixed", settings.cluster_size)
+        if settings.cluster_source == "Mesh":
+            return ("Mesh", settings.cluster_attribute)
+    return ("Auto", None)
+
+
+def face_clusters(mesh, name):
+    attribute = mesh.attributes.get(name)
+    if attribute is None:
+        return None
+    if attribute.domain != "FACE" or attribute.data_type != "INT":
+        raise ValueError(f"{mesh.name}: {name} must be an integer face attribute")
+    values = np.empty(len(mesh.polygons), dtype="i")
+    attribute.data.foreach_get("value", values)
+    if (values < 0).any():
+        raise ValueError(f"{mesh.name}: {name} has negative cluster IDs")
+    polygons = np.empty(len(mesh.loop_triangles), dtype="i")
+    mesh.loop_triangles.foreach_get("polygon_index", polygons)
+    return values[polygons].astype("<u4", copy=False)
+
+
+def triangles(obj, graph, mode, cache, groups):
+    scene = graph.scene_eval
+    source, option = groups
+    mesh = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph) if source == "Mesh" else obj.to_mesh()
     try:
         mesh.calc_loop_triangles()
+        labels = face_clusters(mesh, option) if source == "Mesh" else None
         tri = np.empty((len(mesh.loop_triangles), 3), "i")
         mesh.loop_triangles.foreach_get("loops", tri.ravel())
         slots = np.empty(len(tri), "i")
@@ -141,13 +168,20 @@ def triangles(obj, scene, mode, cache):
             bind = (source, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain)
         for slot in np.unique(slots):
             slot = int(slot)
+            selected = slots == slot
+            clusters = None
+            if labels is not None:
+                clusters = cache.cluster_file(labels[selected])
+            elif source == "Fixed":
+                clusters = cache.cluster_file(np.arange(np.count_nonzero(selected), dtype="<u4") // option)
             if bind is None:
-                stream = vertices[tri[slots == slot].ravel()]
-                yield slot, stream, bind, None, len(stream)
+                stream = vertices[tri[selected].ravel()]
+                yield slot, stream, None, None, len(stream), clusters
                 continue
-            key = (bind, slot)
+            binding = (bind, clusters)
+            key = (binding, slot)
             if key not in cache.layouts:
-                corners = tri[slots == slot].ravel()
+                corners = tri[selected].ravel()
                 gather, indices = indexed_corners(corners, loops, uv, mesh.normals_domain == "POINT")
                 layout = None
                 if len(gather) < len(corners):
@@ -157,7 +191,7 @@ def triangles(obj, scene, mode, cache):
                     gather = corners
                 cache.layouts[key] = (layout, gather, len(corners))
             layout, gather, count = cache.layouts[key]
-            yield slot, vertices[gather], bind, layout, count
+            yield slot, vertices[gather], binding, layout, count, clusters
     finally:
         obj.to_mesh_clear()
 
@@ -195,6 +229,7 @@ class SceneCache:
         self.identities = {}
         self.bindings = {}
         self.layouts = {}
+        self.clusters = {}
         self.static_assets = {}
         self.shading = None
         self.textures = {}
@@ -205,6 +240,15 @@ class SceneCache:
     def allocate(self):
         self.counter += 1
         return self.counter
+
+    def cluster_file(self, ids):
+        ids = np.ascontiguousarray(ids, dtype="<u4")
+        key = hashlib.blake2b(ids, digest_size=32).digest()
+        if key not in self.clusters:
+            token = self.allocate()
+            ids.tofile(self.root / f"{token}.cls")
+            self.clusters[key] = token
+        return self.clusters[key]
 
     def invalidate(self, graph):
         dirty = set()
@@ -309,6 +353,7 @@ class SceneCache:
     def export(self, graph, camera, size):
         scene = graph.scene_eval
         settings = scene.tileink
+        groups = cluster_source(settings)
         objects, lights, images = [], [], []
         active = set()
         self.warnings.clear()
@@ -332,11 +377,11 @@ class SceneCache:
             # Re-evaluating subdivision can vary unused UVs in the final
             # bits. A newly textured slot must request its complete data.
             mapped = tuple(uses_uv(slot.material) for slot in obj.material_slots) if mode == "RENDER" else ()
-            key = (owner, obj.data.original.session_uid, obj.data.session_uid, mapped)
+            key = (owner, obj.data.original.session_uid, obj.data.session_uid, mapped, groups)
             active.add(key)
             if key not in self.geometry:
                 parts = []
-                for slot, stream, bind, layout, count in triangles(obj, scene, mode, self):
+                for slot, stream, bind, layout, count, clusters in triangles(obj, graph, mode, self, groups):
                     # A fresh render depsgraph can mark every static object
                     # dirty. Reuse only byte-identical exported attributes.
                     asset = None
@@ -344,16 +389,16 @@ class SceneCache:
                         attributes = stream
                         if mode == "RENDER" and not (slot < len(mapped) and mapped[slot]):
                             attributes = np.ascontiguousarray(stream[:, :6])
-                        content = (owner, slot, hashlib.blake2b(attributes, digest_size=32).digest())
+                        content = (owner, slot, clusters, hashlib.blake2b(attributes, digest_size=32).digest())
                         asset = self.static_assets.get(content)
                     if asset is None:
                         asset = self.allocate()
                         stream.tofile(self.root / f"{asset}.bin")
                         if bind is None:
                             self.static_assets[content] = asset
-                    parts.append((slot, asset, count, bind, layout))
+                    parts.append((slot, asset, count, bind, layout, clusters))
                 self.geometry[key] = parts
-            for slot, token, count, bind, layout in self.geometry[key]:
+            for slot, token, count, bind, layout, clusters in self.geometry[key]:
                 # Keep motion identity independent of the evaluated mesh.
                 identity = (owner, slot, tuple(instance.persistent_id),
                             instance.parent.original.session_uid if instance.parent else 0)
@@ -376,7 +421,7 @@ class SceneCache:
                 mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
                 properties, options = self.material(obj, mat, images)
                 surfaces[identity] = (properties, options)
-                objects.append(dict(id=identities[identity], geometry=token, pose=pose, topology=layout,
+                objects.append(dict(id=identities[identity], geometry=token, pose=pose, topology=layout, clusters=clusters,
                                     material=dict(properties, count=count), model=columns(matrix),
                                     **options))
         if not objects:
@@ -386,12 +431,17 @@ class SceneCache:
         self.bindings = bindings
         self.identities = identities
         self.geometry = {key: value for key, value in self.geometry.items() if key in active}
-        used = {(bind, slot) for parts in self.geometry.values() for slot, _, _, bind, _ in parts}
+        used = {(bind, slot) for parts in self.geometry.values() for slot, _, _, bind, _, _ in parts}
         for key in self.layouts.keys() - used:
             layout, _, _ = self.layouts.pop(key)
             if layout is not None:
                 (self.root / f"{layout}.idx").unlink(missing_ok=True)
-        live = {token for parts in self.geometry.values() for _, token, _, _, _ in parts}
+        active_labels = {o["clusters"] for o in objects}
+        for key, token in list(self.clusters.items()):
+            if token not in active_labels:
+                (self.root / f"{token}.cls").unlink(missing_ok=True)
+                del self.clusters[key]
+        live = {token for parts in self.geometry.values() for _, token, *_ in parts}
         self.static_assets = {k: v for k, v in self.static_assets.items() if v in live}
         for path in self.root.glob("*.bin"):
             if path.stem.isdecimal() and int(path.stem) not in live:
@@ -410,7 +460,8 @@ class SceneCache:
         self.shading = shading
         result = dict(version=2, size=size, objects=objects, lights=lights, images=images,
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
-                      mode=settings.mode, cache=settings.cache, filter=settings.filter,
+                      mode=settings.mode, ray_geometry=settings.ray_geometry,
+                      cache=settings.cache, filter=settings.filter,
                       **camera, **world)
         if settings.cache == "Nrc":
             result["nrc_training_percent"] = settings.nrc_training_percent

@@ -38,6 +38,7 @@ pub(super) struct Layout {
     pub pages: u32,
     // Constant cutouts and vertex alpha have no texture descriptors.
     pub opacity: bool,
+    pub clustered: bool,
 }
 impl Layout {
     fn append_inputs(self, inputs: &mut Vec<&'static str>, material: bool) {
@@ -57,6 +58,7 @@ impl Layout {
             && self.masks == next.masks
             && self.pages == next.pages
             && self.opacity == next.opacity
+            && self.clustered == next.clustered
     }
 }
 mod animate;
@@ -73,7 +75,7 @@ mod membership;
 mod top;
 mod tracked;
 pub use lod::RayLod;
-pub use top::{AccelerationBytes, TlasMode, TlasPolicy};
+pub use top::{AccelerationBytes, RayGeometry, TlasMode, TlasPolicy};
 mod update;
 pub use update::{BuildPolicy, SceneStats, Update};
 mod diagnostic;
@@ -212,12 +214,13 @@ impl QueryView {
     pub(in crate::native::scene3d) const fn has_coverage(&self) -> bool {
         !self.opacity.rows.is_empty()
     }
-    pub(super) const fn descriptors(&self) -> Layout {
+    pub(super) fn descriptors(&self) -> Layout {
         Layout {
             meshes: (3 * self.map.meshes as u32).next_power_of_two(),
             masks: self.opacity.images.len() as u32,
             pages: 0,
             opacity: self.has_coverage(),
+            clustered: self.inputs[0].clustered,
         }
     }
     pub(super) fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {
@@ -252,7 +255,9 @@ impl QueryView {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         if !self.map.built.get() {
             let input = self.prepare(b, NativeShaderResource(table))?;
-            b.batch.build_scene(map.0, input.map(|v| v.0));
+            let vertices = self.prepare_cluster_vertices(b, map)?;
+            b.batch
+                .build_scene(map.0, [input.map(|v| v.0), vertices.map(|v| v.0)]);
         }
         let mut out = vec![map, map, NativeShaderResource(table)];
         if !masks.is_empty() {

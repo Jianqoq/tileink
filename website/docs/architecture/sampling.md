@@ -177,6 +177,12 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 
 绘制和查询共享索引网格。先提交骨骼或形态变形，再准备查询视图。用 `view.instance_id(hit)` 还原场景 ID，槽位可能变化。遮罩为零会排除实例。`Scene3D::tracked_queries` 可按改动日志更新默认策略下的刚体。带回调的接口会逐一检查实例。`RayLod` 可限制距离、误差和页预算，磁盘缺页时在后台读入，期间继续用完整粗层。需要精确拓扑时先轮询 `mesh.prefetch_exact()?`，直接请求未预取的原网格可能等待磁盘。
 
+### 选择光追几何
+
+`pbr::RaySettings::geometry` 默认使用 `RayGeometry::Tileink`。选择 `RayGeometry::RtxMegaGeometry` 后，DX12 经 NVAPI、Vulkan 经 `VK_NV_cluster_acceleration_structure` 构建三角形簇和簇 BLAS。先用 `SamplingDevice::supports_rtx_mega_geometry()` 查询当前逻辑设备。未支持时会返回错误。独立查询使用 `cache.set_ray_geometry(...)?`，实际模式和唯一簇数分别由 `view.ray_geometry()` 和 `view.ray_clusters()` 给出。
+
+加载新资产时用 `Mesh::with_spatial_ray_clusters(ctx, vertices, indices, attributes)?` 预先做空间分组。已有分组时用 `Mesh::with_ray_clusters(ctx, vertices, indices, attributes, ids)?`，每个原始三角形对应一个 `u32`。相同编号的面可不连续，每簇最多 256 个三角形和 256 个不同的顶点索引。给普通网格打开簇光追时沿用连续三角形范围。两种后端都保留原始命中编号。分簇本身不改变精度，不会主动删减反射、阴影或间接光需要的屏幕外几何。
+
 外部程序已经算好顶点位置和法线时，可用 `deform::Stream::from_evaluated_vertices` 创建每顶点 32 字节的姿态流。固定拓扑下按原顶点顺序调用 `update_vertices`。快照返回零切线。需要让 GPU 蒙皮或形态变形写入切线时，使用 `Deformer::stream` 或 `Stream::from_vertices` 创建每顶点 48 字节的完整姿态流。
 
 每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构，默认 `TlasMode::Standard`。需要 PTLAS 时显式指定 `TlasMode::Partitioned`，分组容量 `group_size` 默认为 256。可用 `device.supports_partitioned_queries()` 检查能力，设备不支持或分区数超限会返回错误。通过 `view.tlas_mode()`、`view.stats().partitions_touched_upper_bound` 和 `view.acceleration_bytes().total()` 检查模式、更新范围及显存。

@@ -194,6 +194,8 @@ impl Mesh {
             extended: true,
             vertices: v.len(),
             usable_faces: Self::usable_faces(v, i),
+            cluster_width: crate::native::scene3d::ray_clusters::choose(v, i),
+            ray_partition: None,
             uv_pattern: 0,
             primitive_id: crate::native::runtime::graphics::PrimitiveId::Hardware,
         })

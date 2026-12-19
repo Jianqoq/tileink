@@ -6,6 +6,7 @@ use super::{
 };
 use crate::native::runtime::ray::{Bottom, Build};
 use std::cell::RefCell;
+pub(super) mod cluster;
 mod compact;
 mod micromap;
 pub(super) mod partition;
@@ -65,6 +66,10 @@ pub(in crate::native) struct Level {
 }
 impl Drop for Level {
     fn drop(&mut self) {
+        // Cluster BLAS are addressed directly and have no KHR object.
+        if self.handle == vk::AccelerationStructureKHR::null() {
+            return;
+        }
         // SAFETY: all frames referring to this level have retired. Destroy the
         // handle before the backing allocation, while the parent device lives.
         unsafe {
@@ -84,6 +89,7 @@ pub(crate) struct Storage {
     compact: RefCell<Vec<(usize, Rc<Bottom>)>>,
     pub(super) meshes: Vec<Rc<super::graphics::Geometry>>,
     build_meshes: Vec<usize>,
+    clusters: Option<Rc<cluster::Ops>>,
     work: workspace::Workspace,
     pub(in crate::native) metadata: Vec<[u32; 4]>,
     refit: super::super::ray::Refits,
@@ -186,6 +192,10 @@ impl Vulkan {
             })
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
+        let cluster_plan = cluster::plan(self, data, prior)?;
+        if let Some(p) = &cluster_plan {
+            max_scratch = p.scratch;
+        }
         let mut compact = Vec::new();
         let mut poses = Vec::new();
         let mut bottom = Vec::with_capacity(data.meshes.len());
@@ -221,8 +231,18 @@ impl Vulkan {
             if let Some((old, slot)) = previous {
                 if m.refresh {
                     let l = &old.bottom[slot].handle;
-                    let [_, work] = prebuild(l.kind, &l.geometry, l.count, l.dynamic);
-                    max_scratch = max_scratch.max(work);
+                    if m.clustered {
+                        let job = cluster_plan
+                            .as_ref()
+                            .and_then(|p| p.slot(i))
+                            .ok_or("missing cluster rebuild")?;
+                        if job.bytes > old.bottom[slot].bytes {
+                            return Err("cluster rebuild exceeds allocation".into());
+                        }
+                    } else {
+                        let [_, work] = prebuild(l.kind, &l.geometry, l.count, l.dynamic);
+                        max_scratch = max_scratch.max(work);
+                    }
                     build_meshes.push(i);
                 }
                 if let Some(n) = m.compact {
@@ -259,8 +279,31 @@ impl Vulkan {
                 .as_ref()
                 .and_then(|p| p.cutout.as_ref())
                 .filter(|_| self.enabled.opacity_micromaps)
-                .map(|cutout| micromap::Mask::new(self, cutout, count))
+                .map(|cutout| micromap::Mask::new(self, cutout, count, m.cluster_uv_order()))
                 .transpose()?;
+            if m.clustered {
+                let job = cluster_plan
+                    .as_ref()
+                    .and_then(|p| p.slot(i))
+                    .ok_or("missing cluster build")?;
+                let arena = Rc::new(allocate(
+                    job.bytes,
+                    U::ACCELERATION_STRUCTURE_STORAGE_KHR | U::STORAGE_BUFFER,
+                    M::DEVICE_LOCAL,
+                )?);
+                let dst = Level {
+                    api: api.clone(),
+                    handle: vk::AccelerationStructureKHR::null(),
+                    arena,
+                    kind: Kind::BOTTOM_LEVEL,
+                    dynamic: poses[i].is_some(),
+                    geometry: Geometry::default(),
+                    count,
+                    micromap,
+                };
+                bottom.push(Bottom::new(dst, job.bytes));
+                continue;
+            }
             let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
                 .vertex_data(vk::DeviceOrHostAddressConstKHR {
@@ -296,7 +339,13 @@ impl Vulkan {
             dst.micromap = micromap;
             bottom.push(Bottom::new(dst, bytes));
         }
+        let clusters = cluster_plan
+            .map(|p| cluster::Ops::new(self, data, p, prior, &bottom, &poses, address))
+            .transpose()?;
         let blas_address = |mesh: usize| {
+            if data.meshes[mesh].clustered {
+                return address(&bottom[mesh].handle.arena);
+            }
             let desc = vk::AccelerationStructureDeviceAddressInfoKHR::default()
                 .acceleration_structure(bottom[mesh].handle.handle);
             // SAFETY: the frame owns all bottom level structures.
@@ -309,7 +358,13 @@ impl Vulkan {
             .collect::<Vec<_>>();
         let metadata = data.metadata(|i| addresses[i]);
         let previous = data.reusable_top();
-        let alignment = u64::from(properties.min_acceleration_structure_scratch_offset_alignment);
+        let mut alignment =
+            u64::from(properties.min_acceleration_structure_scratch_offset_alignment);
+        if clusters.is_some()
+            && let Some(limits) = self.enabled.clusters
+        {
+            alignment = alignment.max(limits.scratch_alignment);
+        }
         let count = data.count as u32;
         let standard = data.standard_sizes(|| {
             let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default();
@@ -366,10 +421,11 @@ impl Vulkan {
             &build_meshes
                 .iter()
                 .copied()
-                .filter(|&i| poses[i].is_none())
+                .filter(|&i| poses[i].is_none() && !data.meshes[i].clustered)
                 .collect::<Vec<_>>(),
         )?;
         Ok(Storage {
+            clusters,
             poses,
             report: RefCell::new(report),
             compact: RefCell::new(compact),
@@ -439,7 +495,11 @@ impl Storage {
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         let [records, work] = self.work.sizes();
-        [self.destination().capacities[0], records, work]
+        [
+            self.destination().capacities[0],
+            records,
+            work + self.cluster_work(),
+        ]
     }
     pub(super) fn top(&self) -> Option<vk::AccelerationStructureKHR> {
         self.ordinary().map(|l| l.handle)
@@ -480,16 +540,23 @@ impl Storage {
         if let Some(t) = timers {
             t.bottom.mark_start(cmd)?;
         }
-        let bottom = self.build_meshes.iter().map(|&slot| {
-            let l = &self.bottom[slot].handle;
-            (
-                l,
-                self.poses[slot]
-                    .as_ref()
-                    .filter(|p| p.previous && self.refit.meshes)
-                    .map(|_| l),
-            )
-        });
+        if let Some(ops) = &self.clusters {
+            ops.record(device, cmd, self);
+        }
+        let bottom = self
+            .build_meshes
+            .iter()
+            .filter(|_| self.clusters.is_none())
+            .map(|&slot| {
+                let l = &self.bottom[slot].handle;
+                (
+                    l,
+                    self.poses[slot]
+                        .as_ref()
+                        .filter(|p| p.previous && self.refit.meshes)
+                        .map(|_| l),
+                )
+            });
         for (l, previous) in bottom.chain(
             self.ordinary()
                 .map(|t| (t.as_ref(), self.refit.top.then_some(t.as_ref()))),

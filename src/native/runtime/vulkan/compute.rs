@@ -425,7 +425,7 @@ impl Frame {
                 let index = match operation {
                     crate::native::runtime::compute::Command::Dispatch(index) => *index,
                     crate::native::runtime::compute::Command::BuildScene(id, input) => {
-                        debug_assert!(input.is_none_or(|r| r.index() < gpu.len()));
+                        debug_assert!(input.iter().flatten().all(|r| r.index() < gpu.len()));
                         let Resource::Acceleration(map) = &batch.resources()[id.index()] else {
                             return Err("invalid build".into());
                         };

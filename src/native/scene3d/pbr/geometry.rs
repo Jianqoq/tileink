@@ -59,6 +59,12 @@ impl Mesh {
         indices: &[u32],
         attributes: &[Attributes],
     ) -> Result<Self, NativeError> {
-        Self::upload(context, vertices, indices, Some(attributes))
+        Self::upload(
+            context,
+            vertices,
+            indices,
+            Some(attributes),
+            super::super::ClusterSource::Original,
+        )
     }
 }

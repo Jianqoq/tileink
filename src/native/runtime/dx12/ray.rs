@@ -3,8 +3,10 @@
 use super::{Dx12, Result, buffer};
 use crate::native::runtime::ray::{Bottom, Build};
 use std::{cell::RefCell, rc::Rc};
+mod cluster;
 mod compact;
 mod micromap;
+mod nvapi;
 mod partition;
 mod pose;
 mod workspace;
@@ -29,6 +31,7 @@ pub(crate) struct Storage {
     pub(super) meshes: Vec<std::rc::Rc<super::graphics::Geometry>>,
     pub(super) work: workspace::Workspace,
     ops: Option<partition::Ops>,
+    clusters: Option<Rc<cluster::Ops>>,
     pub(in crate::native) metadata: Vec<[u32; 4]>,
     refit: super::super::ray::Refits,
     pub(in crate::native) scratch_reused: bool,
@@ -101,6 +104,13 @@ impl Dx12 {
             ]
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
+        let cluster_plan = cluster::plan(&dxr, data, prior)?;
+        if let Some(plan) = &cluster_plan {
+            max_scratch = plan
+                .scratch
+                .checked_add(cluster::reserved(plan))
+                .ok_or("RTX scratch size overflow")?;
+        }
         let mut geometry = Vec::new();
         let mut compact = Vec::new();
         let mut poses = Vec::new();
@@ -127,6 +137,7 @@ impl Dx12 {
                     device,
                     cutout,
                     m.indices / 3,
+                    m.cluster_uv_order(),
                     prebuild,
                     &mut max_scratch,
                 )?);
@@ -147,6 +158,25 @@ impl Dx12 {
             }
             if let Some(cached) = &m.cached {
                 bottom.push(Rc::clone(cached));
+                continue;
+            }
+            if m.clustered {
+                let job = cluster_plan
+                    .as_ref()
+                    .and_then(|p| p.slot(i))
+                    .ok_or("missing cluster build")?;
+                if let Some((old, slot)) = previous {
+                    if old.bottom[slot].bytes < job.bytes {
+                        return Err("cluster prebuild outgrew previous allocation".into());
+                    }
+                    bottom.push(Rc::clone(&old.bottom[slot]));
+                } else {
+                    let handle = allocate(
+                        job.bytes,
+                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                    )?;
+                    bottom.push(Bottom::new(handle, job.bytes));
+                }
                 continue;
             }
             let [(vb, _), (ib, _)] = m.geometry.buffers();
@@ -186,6 +216,9 @@ impl Dx12 {
             }
             geometry.push((i, g));
         }
+        let clusters = cluster_plan
+            .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &bottom))
+            .transpose()?;
         let count = data.count as u32;
         let metadata = data.metadata(|m| partition::address(&bottom[m].handle));
         let previous = data.reusable_top();
@@ -215,6 +248,7 @@ impl Dx12 {
                 .collect(),
         )?;
         Ok(Storage {
+            clusters,
             has_omm: poses.iter().flatten().any(|p| p.mask.is_some()),
             poses,
             report: RefCell::new(report),
@@ -274,7 +308,7 @@ impl Storage {
         // SAFETY: storage owns all queried resources.
         let size = |r: &ID3D12Resource| unsafe { r.GetDesc().Width };
         let [records, scratch] = self.work.sizes();
-        [size(&self.top), records, scratch]
+        [size(&self.top), records, scratch + self.cluster_work()]
     }
     pub(super) fn record(
         &self,
@@ -318,6 +352,21 @@ impl Storage {
         };
         if let Some(t) = timers {
             t.bottom.mark_start(list)?;
+        }
+        if let Some(ops) = &self.clusters {
+            for slot in &ops.plan.slots {
+                if let Some(p) = &self.poses[slot.index] {
+                    buffer::uav_barrier(list, &self.bottom[slot.index].handle);
+                    if let Some(m) = &p.mask
+                        && p.bake
+                    {
+                        m.record(build);
+                        buffer::uav_barrier(list, &self.work.scratch);
+                    }
+                }
+            }
+            ops.start(list, &self.work.scratch);
+            ops.record(&dxr, self)?;
         }
         for (slot, g) in &self.geometry {
             let dst = &self.bottom[*slot].handle;

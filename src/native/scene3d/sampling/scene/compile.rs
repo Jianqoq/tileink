@@ -19,7 +19,9 @@ pub(super) fn compile<'a>(
     active: usize,
     policy: super::BuildPolicy,
     opacity: Opacity,
+    geometry_mode: super::RayGeometry,
 ) -> Result<QueryView> {
+    let clustered = geometry_mode == super::RayGeometry::RtxMegaGeometry;
     let prior = reuse
         .into_iter()
         .flat_map(|v| v.inputs.iter().enumerate().map(|(i, g)| (g.identity(), i)))
@@ -109,11 +111,17 @@ pub(super) fn compile<'a>(
                 geometry: Rc::clone(&geometry),
                 vertices: mesh.vertices as u32,
                 indices: mesh.count,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 primitive_id: mesh.primitive_id,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                cluster_width: mesh.cluster_width,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                ray_partition: mesh.ray_partition.clone(),
+                clustered,
                 stride,
                 previous: prior.get(&key).copied(),
                 cached: if pose.is_none() {
-                    d.geometry.borrow_mut().get(&geometry)
+                    d.geometry.borrow_mut().get(&geometry, clustered)
                 } else {
                     None
                 },

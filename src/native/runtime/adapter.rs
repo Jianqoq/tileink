@@ -354,6 +354,16 @@ impl Adapter {
             Device::Metal(_) => false,
         }
     }
+    pub(in crate::native) fn mega_geometry(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.mega_geometry(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.enabled.clusters.is_some(),
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => false,
+        }
+    }
     pub(in crate::native) fn partition_limit(&self) -> u32 {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
