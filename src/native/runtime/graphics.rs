@@ -9,6 +9,14 @@ pub(crate) use super::metal::graphics::{Geometry, Pipeline, Surface};
 pub(crate) use super::vulkan::graphics::{Geometry, Pipeline, Surface};
 use std::rc::Rc;
 
+/// How a triangle list can export its primitive number as a flat varying.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum PrimitiveId {
+    Hardware,
+    Sequential,
+    Leading,
+}
+
 /// Keep the large block selection shader out of uncompressed scenes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Program {
@@ -19,6 +27,8 @@ pub(crate) enum Program {
     VisibilityExtended,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     Cutout,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    CutoutSequential,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     CutoutExtended,
     Surface,
@@ -54,6 +64,8 @@ impl Program {
             shader!("visibility_vertex_main")
         } else if matches!(self, Self::Cutout) {
             shader!("cutout_vertex_main")
+        } else if matches!(self, Self::CutoutSequential) {
+            shader!("cutout_seq_vertex_main")
         } else if matches!(self, Self::CutoutExtended) {
             shader!("cutout_ext_vertex_main")
         } else if matches!(self, Self::Basic) {
@@ -70,6 +82,7 @@ impl Program {
             Self::Basic => shader!("fragment_main"),
             Self::Visibility | Self::VisibilityExtended => shader!("visibility_fragment_main"),
             Self::Cutout | Self::CutoutExtended => shader!("cutout_fragment_main"),
+            Self::CutoutSequential => shader!("cutout_seq_fragment_main"),
             Self::Surface => shader!("surface_fragment_main"),
             Self::Blocks => shader!("blocks_fragment_main"),
             Self::Graph => shader!("graph_fragment_main"),
@@ -87,7 +100,7 @@ impl Program {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Self::Visibility | Self::VisibilityExtended => 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::Cutout | Self::CutoutExtended => 2,
+            Self::Cutout | Self::CutoutExtended | Self::CutoutSequential => 2,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Self::Resolve | Self::ResolveFixed => 6,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

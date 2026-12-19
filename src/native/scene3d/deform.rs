@@ -46,8 +46,12 @@ pub struct Stream {
     pub(super) count: usize,
     pub(super) bounds: std::rc::Rc<std::cell::Cell<Option<[glam::Vec3; 2]>>>,
 }
+// Rows always contain 256 vertices. GPU deformers write an additional
+// tangent texel, while external positions and normals need only two.
+const FULL_WIDTH: u32 = 3 * 256;
+const EVALUATED_WIDTH: u32 = 2 * 256;
 impl Stream {
-    fn allocate(ctx: &NativeContext, count: usize) -> Result<Self, NativeError> {
+    fn allocate(ctx: &NativeContext, count: usize, width: u32) -> Result<Self, NativeError> {
         if count == 0 || count > 256 * 16384 {
             return Err(invalid("invalid deformation vertex count"));
         }
@@ -55,7 +59,7 @@ impl Stream {
             bounds: std::rc::Rc::default(),
             count,
             image: ctx.create_texture_format(
-                [768, count.div_ceil(256) as u32],
+                [width, count.div_ceil(256) as u32],
                 1,
                 false,
                 F::Rgba32Float,
@@ -71,7 +75,27 @@ impl Stream {
         ctx: &NativeContext,
         vertices: &[Vertex],
     ) -> Result<(Self, NativeSubmission), NativeError> {
-        let stream = Self::allocate(ctx, vertices.len())?;
+        Self::upload(ctx, vertices, FULL_WIDTH)
+    }
+
+    /// Upload an externally evaluated mesh with positions and normals only.
+    /// Equivalent to [`Self::from_vertices`] for drawing, updates and snapshots.
+    /// This compact stream cannot be a GPU [`Deformer`] output.
+    /// # Errors
+    /// Rejects empty, oversized or malformed poses and device failures.
+    pub fn from_evaluated_vertices(
+        ctx: &NativeContext,
+        vertices: &[Vertex],
+    ) -> Result<(Self, NativeSubmission), NativeError> {
+        Self::upload(ctx, vertices, EVALUATED_WIDTH)
+    }
+
+    fn upload(
+        ctx: &NativeContext,
+        vertices: &[Vertex],
+        width: u32,
+    ) -> Result<(Self, NativeSubmission), NativeError> {
+        let stream = Self::allocate(ctx, vertices.len(), width)?;
         let upload = stream.update_vertices(vertices)?;
         Ok((stream, upload))
     }
@@ -88,7 +112,7 @@ impl Stream {
         }
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
-        let size = self.count.next_multiple_of(256) * 48;
+        let size = (self.image.size[0] * self.image.size[1] * 16) as usize;
         let mut bytes = Vec::with_capacity(size);
         for v in vertices {
             let position = Vec3::from(v.position);
@@ -101,8 +125,10 @@ impl Stream {
             bytes.extend_from_slice(bytemuck::bytes_of(&[
                 position.extend(1.).to_array(),
                 normal.extend(0.).to_array(),
-                [0.; 4],
             ]));
+            if self.image.size[0] == FULL_WIDTH {
+                bytes.extend_from_slice(&[0; 16]);
+            }
         }
         bytes.resize(size, 0);
         let batch = ComputeBatch::with_texture_upload(&self.image, bytes)
@@ -132,11 +158,13 @@ impl Stream {
         for ((v, a), row) in vertices
             .iter_mut()
             .zip(attributes)
-            .zip(data[0].as_chunks::<48>().0)
+            .zip(data[0].chunks_exact(self.image.size[0] as usize / 256 * 16))
         {
             v.position = bytemuck::pod_read_unaligned(&row[..12]);
             v.normal = bytemuck::pod_read_unaligned(&row[16..28]);
-            a.tangent = bytemuck::pod_read_unaligned(&row[32..48]);
+            a.tangent = row
+                .get(32..48)
+                .map_or([0.; 4], bytemuck::pod_read_unaligned);
         }
         Ok(())
     }
@@ -256,7 +284,7 @@ impl Deformer {
     /// # Errors
     /// Propagates native allocation failures.
     pub fn stream(&self) -> Result<Stream, NativeError> {
-        Stream::allocate(&self.atlas.context, self.count)
+        Stream::allocate(&self.atlas.context, self.count, FULL_WIDTH)
     }
     /// Submit an isolated pose. Use `evaluate_batch` to share submission and
     /// matrix composition across multiple outputs.

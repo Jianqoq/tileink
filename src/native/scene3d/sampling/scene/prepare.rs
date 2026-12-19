@@ -8,7 +8,52 @@ use crate::native::runtime::buffer::{Buffer, State};
 use crate::{ShaderBindingKind as B, ShaderResourceKind as R, ShaderSources};
 use std::{cell::Cell, rc::Rc};
 impl QueryView {
+    // Vulkan can populate the BLAS input in-place without a pair of
+    // image transitions per mesh. The build's existing memory barrier
+    // publishes these writes to both the builder and hit reconstruction.
+    #[cfg(feature = "vulkan")]
+    fn prepare_poses(&self, b: &mut NativeShaderBatch) -> Result<()> {
+        use crate::ShaderTextureFormat as F;
+        for (slot, allocation) in self.map.native.pose_updates() {
+            let pose = self.inputs[slot]
+                .pose
+                .as_ref()
+                .ok_or_else(|| invalid("missing BLAS pose"))?;
+            let [width, height] = pose.size;
+            let image = b.import_texture(&pose.texture(&b.context))?;
+            let vertices = Buffer {
+                adapter: self.map.adapter.clone(),
+                state: Rc::new(State {
+                    allocation,
+                    size: width * height * 16,
+                    initialized: Cell::new(false),
+                }),
+            };
+            let dst = Res(b
+                .batch
+                .overwrite_buffer(&vertices)
+                .map_err(NativeError::Recording)?);
+            let pipeline = program(
+                ShaderSources {
+                    hlsl: Some(include_str!("../../../../shaders/sampling/scene/pose.hlsl").into()),
+                    metal: None,
+                },
+                "scene_pose",
+                [width / 8, height * 8],
+                &[R::Texture(F::Rgba32Float), R::Buffer],
+                vec![
+                    (0, "pose_atlas", B::Texture),
+                    (1, "vertices", B::ReadWriteBuffer),
+                ],
+            )
+            .map_err(|e| invalid(&e.to_string()))?;
+            b.record(&pipeline, &[image, dst])?;
+        }
+        Ok(())
+    }
     pub(super) fn prepare(&self, b: &mut NativeShaderBatch, objects: Res) -> Result<Option<Res>> {
+        #[cfg(feature = "vulkan")]
+        self.prepare_poses(b)?;
         let records = &self.map.native.metadata;
         let stream = self.motion.as_ref();
         // An ordinary TLAS can consume the existing descriptors directly.

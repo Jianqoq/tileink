@@ -154,7 +154,8 @@ impl GpuLights {
         cfg[0][2] = count;
         cfg[0][3] = self.base.active;
         cfg[1][0] = (ranges.len() / 2) as u32;
-        if env.is_some() {
+        if let Some(sky) = env {
+            cfg[1][2..].copy_from_slice(&sky.extent[..2]);
             cfg[1][1] = (self.source.len() + self.extra.meshes.len() + 1) as u32;
         }
         if ranges.is_empty() {

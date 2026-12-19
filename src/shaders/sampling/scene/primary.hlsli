@@ -25,6 +25,7 @@ void ti_primary(uint2 p){
         found=ti_closest(a,v/len,0.0f,far_t,camera.y,hit);
 #endif
     }
+#if !TI_SURFACE_HITS
     float2 velocity=float2(1e8f,1e8f);
 #ifdef TI_PRIOR_POSE
     if(found)velocity=ti_motion(p,hit);
@@ -41,9 +42,12 @@ void ti_primary(uint2 p){
     if(found&&!moved&&prev.w>0.0f&&prev.z>=0.0f&&prev.z<=prev.w)
         velocity=(prev.xy/prev.w*float2(0.5f,-0.5f)+0.5f)*size-center;
 #endif
+#endif
     uint2 step_y=uint2(0,settings.region.y);
     TI_STORE(p,float4(hit.normal,hit.t));
     TI_STORE(p+step_y,float4(hit.obj,hit.prim,hit.uv));
+#if !TI_SURFACE_HITS
     TI_STORE(p+2u*step_y,velocity.xyxy);
-    TI_STORE(p+3u*step_y,float4(hit.position,found?1:0));
+#endif
+    TI_STORE(p+TI_POSITION_PLANE*step_y,float4(hit.position,found?1:0));
 }

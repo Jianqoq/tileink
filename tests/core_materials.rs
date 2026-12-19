@@ -904,6 +904,10 @@ fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
         shutter: 1.,
         ..Default::default()
     })?;
+    // The current and previous pose images may have different row pitches.
+    let (compact, upload) = deform::Stream::from_evaluated_vertices(&r.ctx, &Rig::vertices())?;
+    upload.wait()?;
+    let mixed = LodChain::new(&mesh).with_stream(&compact, Some(&prev))?;
     let mut frame = |geometry: &LodChain<'_>, z| {
         r.render(
             std::slice::from_ref(&mat),
@@ -920,6 +924,8 @@ fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
     let still = frame(&fixed, 0.)?;
     frame(&old, 0.)?;
     let pose = frame(&new, 0.)?;
+    frame(&old, 0.)?;
+    let evaluated = frame(&mixed, 0.)?;
     let error = |a: &[u32]| {
         a.iter()
             .zip(&rigid)
@@ -927,6 +933,7 @@ fn shutter_matches_rigid_and_morph_depth_motion() -> Result<()> {
             .sum::<u32>()
     };
     assert!(error(&still) > 1000);
+    assert!(error(&evaluated) * 10 < error(&still));
     assert!(
         error(&pose) * 10 < error(&still),
         "pose error {}, no motion {}",

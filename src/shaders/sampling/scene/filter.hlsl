@@ -70,10 +70,25 @@ void prepare(uint2 p:SV_DispatchThreadID){
     uint2 step_y=uint2(0,h);
     float4 position=visibility[p+3*step_y];
     float z=position.w>0?min(65504,abs(dot(vz,position))):65504;
-    float4 d=lobes[p],s=lobes[p+step_y],nr=lobes[p+2*step_y];
-    float4 specular=lobes[p+4*step_y];
+    float4 d=lobes[p],s,nr,specular;
+    float3 base;
+#if RR
+    // Negative selects distance-only guides. Zero is full split RGB,
+    // positive additionally supplies multisample coverage.
+    if(shift.z<0){
+        s=float4(0,0,0,d.y);
+        d.w=d.x;
+        nr=lobes[p+step_y];
+        base=lobes[p+2*step_y].rgb;
+        specular=lobes[p+3*step_y];
+    }else
+#endif
+    {
+        s=lobes[p+step_y];nr=lobes[p+2*step_y];
+        specular=lobes[p+4*step_y];
+        base=lobes[p+3*step_y].rgb;
+    }
     if(specular.w>0)s.w=specular.w;
-    float3 base=lobes[p+3*step_y].rgb;
     float4 layer=float4(0,0,0,1);
     if(shift.z>0)layer=lobes[p+6*step_y];
 #if !RR

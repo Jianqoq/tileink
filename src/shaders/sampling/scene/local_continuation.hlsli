@@ -23,9 +23,43 @@
 uint ti_local_tile(uint2 p){
     return p.x/TI_LOCAL_SIDE+(p.y/TI_LOCAL_SIDE)*((settings.region.x+TI_LOCAL_SIDE-1u)/TI_LOCAL_SIDE);
 }
-uint ti_local_address(uint tile,uint rank){
+#define TI_LOCAL_FILTER (TI_LOCAL_CONE && TI_FILM_SINGLE)
+#define TI_LOCAL_SHORT (TI_LOCAL_FIXED && !TI_LOCAL_FILTER)
+// Each 8x8 group reads one contiguous plane per field. The shortest
+// color record uses three uint4 planes and one uint2 plane. Filtered
+// records use six or seven uint4 planes. Keep in sync with local_stride.
+#if TI_LOCAL_CONE
+#define TI_LOCAL_STEP (64u*16u)
+#else
+#define TI_LOCAL_STEP 16u
+#endif
+// The short layout uses a slot index to address two different plane
+// widths. The other layouts use a byte offset throughout.
+uint ti_local_slot(uint tile,uint rank){
+#if TI_LOCAL_SHORT
+    return (tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE+rank;
+#elif TI_LOCAL_FILTER
+    uint first=(tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE+(rank&~63u);
+    return first*TI_RAW(3).w+(rank&63u)*16u;
+#elif TI_LOCAL_CONE
+    uint first=(tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE+(rank&~63u);
+    return first*64u+(rank&63u)*16u;
+#else
     return ((tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE+rank)*TI_RAW(3).w;
+#endif
 }
+uint ti_local_header(uint slot){
+#if TI_LOCAL_SHORT
+    return (slot&~63u)*56u+(slot&63u)*16u;
+#else
+    return slot;
+#endif
+}
+#if TI_LOCAL_SHORT
+uint ti_local_tail(uint slot){
+    return (slot&~63u)*56u+3u*TI_LOCAL_STEP+(slot&63u)*8u;
+}
+#endif
 #if TI_LOCAL_RESUME
 bool ti_local_pop(inout uint2 p,uint lane,out uint address){
     address=0;
@@ -35,12 +69,12 @@ bool ti_local_pop(inout uint2 p,uint lane,out uint address){
     uint2 group=(p%TI_LOCAL_SIDE)/8u;
     uint rank=(group.y*(TI_LOCAL_SIDE/8u)+group.x)*64u+lane;
     if(rank>=local_counts.Load(tile*4))return false;
-    address=ti_local_address(tile,rank);
-    uint id=path_state.Load(address);
+    address=ti_local_slot(tile,rank);
+    uint id=path_state.Load(ti_local_header(address));
     p=uint2(id%settings.region.x,id/settings.region.x);
     return true;
 }
-void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out float3 radiance,
+void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out float3 radiance,
     out float2 cone,out bool atom,out bool refracted,out float3 receiver,out float3 receiver_n,
     out float prev_pdf,out TiFootprint frame,out float3 origin,inout TiMedia media,
     inout TiSignals g,inout float3 primary,inout float3 fraction,inout bool reused
@@ -48,20 +82,52 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
     ,out float reserved,out bool prior_connectable
 #endif
 ){
+    uint a0=ti_local_header(slot);
     uint4 hd=path_state.Load4(a0);
     hit.obj=hd.y; hit.prim=hd.z;
+#if TI_LOCAL_CONE
+    atom=false;
+    refracted=false;
+#else
     atom=(hd.w&1u)!=0;
     refracted=(hd.w&2u)!=0;
-#if TI_STANDARD && TI_NO_MAPS
-    float4 a=asfloat(path_state.Load4(a0+16));
-    float4 b=asfloat(path_state.Load4(a0+32));
-    float4 c=asfloat(path_state.Load4(a0+48));
-    hit.uv=a.xy;hit.t=a.z;
+#endif
+#if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE
+#if TI_LOCAL_SHORT
+    float4 a=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
+    float4 b=asfloat(path_state.Load4(a0+2u*TI_LOCAL_STEP));
+    float2 tail=asfloat(path_state.Load2(ti_local_tail(slot)));
+    hit.uv=a.xy;
+    hit.t=0;
+    cone=0;
+    view=float3(asfloat(hd.w),a.zw);
+    beta=b.xyz;
+    radiance=float3(b.w,tail);
+#else
+    float4 a=asfloat(path_state.Load4(a0+1u*TI_LOCAL_STEP));
+    float4 b=asfloat(path_state.Load4(a0+2u*TI_LOCAL_STEP));
+    float4 c=asfloat(path_state.Load4(a0+3u*TI_LOCAL_STEP));
+    hit.uv=a.xy;
+#if TI_LOCAL_CONE
+    hit.t=0;
+    cone=float2(asfloat(hd.w),a.z);
+#else
+    hit.t=a.z;
+    cone=0;
+#endif
     view=float3(a.w,b.xy);
     beta=float3(b.zw,c.x);radiance=c.yzw;
-    cone=0;
+#endif
+#if TI_RESOLVE_AT_MATERIAL
+    hit.position=hit.normal=0;
+#else
     ti_resolve_geometry(hit,-view,true);
-    a0+=64;
+#endif
+    a0+=4u*TI_LOCAL_STEP;
+#if TI_ROUGH_BASE && !TI_LOCAL_CONE
+    cone=asfloat(path_state.Load2(a0));
+    a0+=16;
+#endif
 #else
     float4 ha=asfloat(path_state.Load4(a0+16));
     float4 hb=asfloat(path_state.Load4(a0+32));
@@ -76,13 +142,13 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
     origin=receiver=receiver_n=0;
     prev_pdf=1;
     frame=(TiFootprint)0;
-#if !TI_SKY_ONLY || !TI_AREA_ONLY
+#if !TI_LOCAL_CONE && (!TI_SKY_ONLY || !TI_AREA_ONLY)
     float4 inc=asfloat(path_state.Load4(a0));
     receiver=inc.xyz;prev_pdf=inc.w;
     receiver_n=asfloat(path_state.Load3(a0+16));
     a0+=32;
 #endif
-#if !TI_STANDARD || !TI_NO_MAPS
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE
     frame.dx=asfloat(path_state.Load3(a0));
     frame.dy=asfloat(path_state.Load3(a0+12));
     frame.vx=asfloat(path_state.Load3(a0+24));
@@ -92,7 +158,20 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
 #if TI_REPLAY
     reused=(hd.w&64u)!=0;
 #endif
-#if TI_FILM_SINGLE
+#if TI_LOCAL_FILTER
+    // The palette has no emission and an unlit primary never queues.
+    float4 matte=asfloat(path_state.Load4(a0));
+    float4 front=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
+    g.diffuse=matte.xyz;g.distance=matte.w;
+    g.emission=0;
+    primary=front.xyz;
+#if TI_LOCAL_FIXED
+    fraction=float3(cone,front.w);
+    cone=0;
+#else
+    fraction=float3(asfloat(path_state.Load2(a0+2u*TI_LOCAL_STEP)),front.w);
+#endif
+#elif TI_FILM_SINGLE
     float4 matte=asfloat(path_state.Load4(a0));
     g.diffuse=matte.xyz;g.distance=matte.w;
     g.emission=asfloat(path_state.Load3(a0+16));
@@ -152,6 +231,18 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #endif
 ){
     uint pixelId=p.x+p.y*settings.region.x;
+#if TI_LOCAL_CONE && !TI_LOCAL_SHORT
+    // No medium, specular transmission or delta lobes. Distance has
+    // already advanced the cone and no area light intersects this segment.
+#if TI_LOCAL_FILTER && TI_LOCAL_FIXED
+    // Level-zero textures never consume a ray footprint. Store both
+    // components without rounding in its otherwise unused slots.
+    cone=fraction.xy;
+#endif
+    uint flags=asuint(cone.x);
+    float segment=cone.y;
+#elif !TI_LOCAL_SHORT
+    float segment=hit.t;
     uint flags=(media.depth<<2)|uint(atom);
     flags|=uint(refracted)<<1;
     // Bits 2..5 hold the depth of the eight-entry medium stack.
@@ -161,17 +252,29 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #if TI_SPATIAL
     flags|=uint(g.transmitted)<<7;
 #endif
+#endif
     uint tile=ti_local_tile(p);
     uint n=WaveActiveCountBits(true);
     uint baseSlot=0;
     if(WaveIsFirstLane())local_counts.InterlockedAdd(tile*4,n,baseSlot);
-    uint at=ti_local_address(tile,WaveReadLaneFirst(baseSlot)+WavePrefixCountBits(true));
+    uint slot=ti_local_slot(tile,WaveReadLaneFirst(baseSlot)+WavePrefixCountBits(true));
+    uint at=ti_local_header(slot);
+#if TI_LOCAL_SHORT
+    path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,asuint(view.x)));
+    path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(hit.uv,view.yz)));
+    path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(beta,radiance.x)));
+    path_state.Store2(ti_local_tail(slot),asuint(radiance.yz));
+#else
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,flags));
-#if TI_STANDARD && TI_NO_MAPS
-    path_state.Store4(at+16,asuint(float4(hit.uv,hit.t,view.x)));
-    path_state.Store4(at+32,asuint(float4(view.yz,beta.xy)));
-    path_state.Store4(at+48,asuint(float4(beta.z,radiance)));
-    at+=64;
+#if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE
+    path_state.Store4(at+1u*TI_LOCAL_STEP,asuint(float4(hit.uv,segment,view.x)));
+    path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(view.yz,beta.xy)));
+    path_state.Store4(at+3u*TI_LOCAL_STEP,asuint(float4(beta.z,radiance)));
+    at+=4u*TI_LOCAL_STEP;
+#if TI_ROUGH_BASE && !TI_LOCAL_CONE
+    path_state.Store2(at,asuint(cone));
+    at+=16;
+#endif
 #else
     path_state.Store4(at+16,asuint(float4(hit.position,hit.t)));
     path_state.Store4(at+32,asuint(float4(hit.normal,hit.uv.x)));
@@ -180,19 +283,26 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store4(at+80,asuint(float4(radiance,cone.y)));
     at+=96;
 #endif
-#if !TI_SKY_ONLY || !TI_AREA_ONLY
+#endif
+#if !TI_LOCAL_CONE && (!TI_SKY_ONLY || !TI_AREA_ONLY)
     path_state.Store4(at,asuint(float4(receiver,prev_pdf)));
     path_state.Store3(at+16,asuint(receiver_n));
     at+=32;
 #endif
-#if !TI_STANDARD || !TI_NO_MAPS
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE
     path_state.Store3(at,asuint(frame.dx));
     path_state.Store3(at+12,asuint(frame.dy));
     path_state.Store3(at+24,asuint(frame.vx));
     path_state.Store3(at+36,asuint(frame.vy));
     at+=48;
 #endif
-#if TI_FILM_SINGLE
+#if TI_LOCAL_FILTER
+    path_state.Store4(at,asuint(float4(g.diffuse,g.distance)));
+    path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(primary,fraction.z)));
+#if !TI_LOCAL_FIXED
+    path_state.Store2(at+2u*TI_LOCAL_STEP,asuint(fraction.xy));
+#endif
+#elif TI_FILM_SINGLE
     // Sample zero publishes the immutable guides before compacting.
     // Only the in-progress radiance split crosses the queue boundary.
     path_state.Store4(at,asuint(float4(g.diffuse,g.distance)));

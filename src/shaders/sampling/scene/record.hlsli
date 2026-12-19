@@ -19,6 +19,13 @@ void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
                     bool partitioned, uint partition, uint record) {
     uint slot=meta.x & 0xffffff, mask=meta.x >> 24;
     uint flags=(meta.y >> 31) << 3;
+    // Inline DXR queries do not dispatch a hit group. Keep the instance ID
+    // intact and carry the cutout UV bits in the hit group contribution.
+#ifdef __spirv__
+    const uint corners=0u;
+#else
+    uint corners=meta.y&0xffffffu;
+#endif
     uint addr=partitioned ? 32+104*record : slot*64;
     store_record_row(addr, a);
     store_record_row(addr+16, b);
@@ -26,10 +33,10 @@ void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
     if(partitioned) {
         store_record_row(addr+48, 0);
         store_pair(addr+64, 0);
-        store_record_row(addr+72, uint4(slot,mask,0,flags));
+        store_record_row(addr+72, uint4(slot,mask,corners,flags));
         store_record_row(addr+88, uint4(slot,partition,meta.zw));
     } else {
-        store_record_row(addr+48, uint4(meta.x,flags<<24,meta.zw));
+        store_record_row(addr+48, uint4(meta.x,(flags<<24)|corners,meta.zw));
     }
 }
 void write_spare(uint4 meta, bool partitioned, uint partition, uint record) {

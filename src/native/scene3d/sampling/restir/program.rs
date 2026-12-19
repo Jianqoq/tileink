@@ -108,10 +108,10 @@ pub(in crate::native::scene3d::sampling) fn indexed_kernel(
     body: &str,
     descriptors: super::super::scene::Layout,
 ) -> Result<ShaderPipeline, NativeError> {
-    configured_kernel(size, inputs, prelude, groups, body, descriptors, false)
+    configured_kernel(size, inputs, prelude, groups, body, descriptors, 96)
 }
 
-// Declare the quaternion and its extra uniform row together. Other sky
+// Declare the rotation and sky table layout together. Other sky
 // consumers (e.g. the light tree build) don't sample directions.
 pub(in crate::native::scene3d::sampling) fn lighting_kernel(
     size: [u32; 2],
@@ -122,7 +122,7 @@ pub(in crate::native::scene3d::sampling) fn lighting_kernel(
     descriptors: super::super::scene::Layout,
 ) -> Result<ShaderPipeline, NativeError> {
     let prelude = format!("#define TI_HAS_SKY_ROTATION 1\n{prelude}");
-    configured_kernel(size, inputs, &prelude, groups, body, descriptors, true)
+    configured_kernel(size, inputs, &prelude, groups, body, descriptors, 128)
 }
 
 // Arrays occupy contiguous registers on DX12. Vulkan also requires
@@ -149,15 +149,15 @@ pub(super) fn configured_kernel(
     groups: &str,
     body: &str,
     descriptors: super::super::scene::Layout,
-    extended: bool,
+    settings_bytes: u32,
 ) -> Result<ShaderPipeline, NativeError> {
-    // TiConfig may end with geometry anchors or a sky rotation.
+    // TiConfig can also carry geometry anchors or two sky parameter rows.
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
             "combined opacity and material pages exceed the texture range",
         ));
     }
-    let mut slots = vec![(0, "settings", B::Uniform(if extended { 112 } else { 96 }))];
+    let mut slots = vec![(0, "settings", B::Uniform(settings_bytes))];
     let mut kinds = vec![R::Buffer];
     let mut free = free_registers(descriptors.masks, descriptors.pages);
     // DX12 texture arrays consume consecutive t-registers but no

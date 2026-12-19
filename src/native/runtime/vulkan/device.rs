@@ -27,6 +27,7 @@ pub(in crate::native) struct Enabled {
     pub shader_objects: bool,
     pub statistics: bool,
     pub ray_queries: bool,
+    pub opacity_micromaps: bool,
     pub partition_limit: u32,
     pub ngx: bool,
     pub radiance_cache: bool,
@@ -183,7 +184,39 @@ pub(in crate::native) unsafe fn create(
         if partition_limit > 0 {
             table_extensions.push(super::ray::partition::NAME.as_ptr());
         }
-        let mut sync = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(ngx);
+        // EXT permits inline ray queries with the existing SPIR-V. Imported
+        // devices retain their original feature set and use shader coverage.
+        let mut micro = vk::PhysicalDeviceOpacityMicromapFeaturesEXT::default();
+        let opacity_micromaps = if ray_queries
+            && has(ash::ext::opacity_micromap::NAME)
+            && has(ash::khr::synchronization2::NAME)
+        {
+            let mut sync = vk::PhysicalDeviceSynchronization2Features::default();
+            let mut limits = vk::PhysicalDeviceOpacityMicromapPropertiesEXT::default();
+            instance.get_physical_device_properties2(
+                physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut limits),
+            );
+            instance.get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default()
+                    .push_next(&mut micro)
+                    .push_next(&mut sync),
+            );
+            micro.micromap != 0
+                && sync.synchronization2 != 0
+                && limits.max_opacity4_state_subdivision_level
+                    >= crate::native::runtime::ray::opacity::LEVEL
+        } else {
+            false
+        };
+        if opacity_micromaps {
+            micro = vk::PhysicalDeviceOpacityMicromapFeaturesEXT::default().micromap(true);
+            table_extensions.push(ash::ext::opacity_micromap::NAME.as_ptr());
+            table_extensions.push(ash::khr::synchronization2::NAME.as_ptr());
+        }
+        let mut sync = vk::PhysicalDeviceSynchronization2Features::default()
+            .synchronization2(ngx || opacity_micromaps);
         let mut address = vk::PhysicalDeviceBufferDeviceAddressFeatures::default()
             .buffer_device_address(ngx || ray_queries);
         if ngx {
@@ -310,7 +343,10 @@ pub(in crate::native) unsafe fn create(
         if texture_tables || ngx || ray_queries {
             device_info = device_info.push_next(&mut indexing);
         }
-        if ngx {
+        if opacity_micromaps {
+            device_info = device_info.push_next(&mut micro);
+        }
+        if ngx || opacity_micromaps {
             device_info = device_info.push_next(&mut sync);
         }
         if ngx || ray_queries {
@@ -331,6 +367,7 @@ pub(in crate::native) unsafe fn create(
                 shader_objects,
                 statistics: core.pipeline_statistics_query != 0,
                 ray_queries,
+                opacity_micromaps,
                 partition_limit,
                 radiance_cache,
                 ngx,

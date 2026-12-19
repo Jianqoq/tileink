@@ -151,12 +151,19 @@ uint branch=0;
 #endif
     );
 #if TI_FILM_SINGLE && !TI_LOCAL_RESUME
+#if TI_DISTANCE_GUIDES
+    // The first hit owns these values even if Local resumes in a later dispatch.
+    feedback_out[p+step_y]=float4(g.normal,g.roughness);
+    feedback_out[p+2u*step_y]=float4(g.albedo,0);
+    feedback_out[p+3u*step_y]=float4(g.f0,g.specular_distance);
+#else
     if(first==0u){
         feedback_out[p+2u*step_y]=float4(g.normal,g.roughness);
         feedback_out[p+3u*step_y]=float4(g.albedo,g.motion.x);
         feedback_out[p+4u*step_y]=float4(g.f0,g.specular_distance);
         feedback_out[p+5u*step_y]=float4(g.emission,g.motion.y);
     }
+#endif
 #endif
 #if TI_LOCAL
     if(pending)return;
@@ -264,8 +271,12 @@ if(first+count==limit){
 #if TI_COVERAGE
 feedback_out[p+6u*step_y]=layer;
 #endif
+#if TI_DISTANCE_GUIDES
+feedback_out[p]=float4(diffuse.w,gloss.w,0,0);
+#else
 feedback_out[p]=diffuse;
 feedback_out[p+step_y]=gloss;
+#endif
 #if TI_CACHE
 if(first+count==limit)training.rgb/=max(1,training.w);
 feedback_out[p+6u*step_y]=training;

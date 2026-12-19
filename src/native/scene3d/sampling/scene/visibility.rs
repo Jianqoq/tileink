@@ -49,13 +49,30 @@ pub(super) fn matrices(vp: Mat4, previous: Option<Mat4>) -> Result<[[[f32; 4]; 4
     ])
 }
 
+/// Chosen once for a viewport. Public visibility buffers always include motion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native::scene3d) enum PrimaryLayout {
+    Camera,
+    Surface,
+    Full,
+}
+impl PrimaryLayout {
+    const fn planes(self) -> u32 {
+        match self {
+            Self::Camera => 0,
+            Self::Surface => 3,
+            Self::Full => 4,
+        }
+    }
+}
+
 pub struct GpuVisibility {
     device: SamplingDevice,
     size: [u32; 2],
     kernel: QueryKernel,
     moving: QueryKernel,
     hits: NativeTexture,
-    pub(super) camera_only: bool,
+    pub(super) layout: PrimaryLayout,
     // A temporal consumer must reference the exact predecessor of this frame.
     pub(super) stream: Rc<()>,
     pub(super) serial: u64,
@@ -123,12 +140,12 @@ impl GpuVisibility {
     /// # Errors
     /// Unsupported ray query device, empty or oversized grid.
     pub fn new(d: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
-        Self::for_view(d, size, false)
+        Self::for_view(d, size, PrimaryLayout::Full)
     }
     pub(in crate::native::scene3d) fn for_view(
         d: &SamplingDevice,
         size: [u32; 2],
-        camera_only: bool,
+        layout: PrimaryLayout,
     ) -> Result<Self> {
         let [w, h] = size;
         let limit = d.context.capabilities().max_texture_dimension;
@@ -144,10 +161,17 @@ impl GpuVisibility {
             surface: None,
             device: d.clone(),
             size,
-            kernel: QueryKernel::new(QueryKind::Primary),
+            kernel: QueryKernel::new(QueryKind::Primary(layout)),
             moving: QueryKernel::new(QueryKind::Moving),
-            camera_only,
-            hits: texture(d, if camera_only { [1, 1] } else { [w, h * 4] })?,
+            layout,
+            hits: texture(
+                d,
+                if layout == PrimaryLayout::Camera {
+                    [1, 1]
+                } else {
+                    [w, h * layout.planes()]
+                },
+            )?,
             stream: Rc::new(()),
             serial: 0,
             spare: None,
@@ -406,7 +430,7 @@ impl GpuVisibility {
         camera: PrimaryCamera,
         raster: Option<(&NativeTexture, u32)>,
     ) -> Result<(Recorded, NativeTexture, bool)> {
-        if self.camera_only {
+        if self.layout == PrimaryLayout::Camera {
             return Err(invalid("camera-only visibility cannot record a hit atlas"));
         }
         let last = self.previous(scene, camera);
@@ -427,7 +451,7 @@ impl GpuVisibility {
             .and_then(|history| history.prior(scene, last.is_some()));
         // Only the camera-only fallback needs the changed-mesh bitmap. The
         // motion pass reconstructs positions from the prior pose itself.
-        let changes = if prior.is_none() && revision != 0 {
+        let changes = if self.layout == PrimaryLayout::Full && prior.is_none() && revision != 0 {
             scene.pose_changes()
         } else {
             &[]
@@ -473,7 +497,7 @@ impl GpuVisibility {
                 .as_ref()
                 .is_none_or(|t| Rc::strong_count(&t.state) > 1)
             {
-                self.spare = Some(texture(&self.device, [self.size[0], self.size[1] * 4])?);
+                self.spare = Some(texture(&self.device, self.hits.size)?);
             }
             self.spare
                 .as_ref()
@@ -603,12 +627,13 @@ impl ViewBuffer {
         jobs: &mut Vec<NativeSubmission>,
         start: std::time::Instant,
     ) -> Result<u64> {
-        if hits.camera_only {
+        if hits.layout == PrimaryLayout::Camera {
             // Raw Path traces jittered primaries itself.
             matrices(camera.view_projection, None)?;
             hits.publish(scene, camera, false);
             return Ok(0);
         }
+        let bytes = 16 * u64::from(hits.layout.planes());
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         if hybrid {
             // Reuse the resolved buffer only if no downstream pass needs a
@@ -623,7 +648,7 @@ impl ViewBuffer {
                     .is_some_and(|(old, _)| old.view_projection == camera.view_projection)
             {
                 hits.publish(scene, camera, false);
-                return Ok(64 + 12);
+                return Ok(bytes + 12);
             }
             if let Some(bits) =
                 super::Raster::prepare(&mut self.raster, &hits.device.context, scene, hits.size)?
@@ -648,7 +673,7 @@ impl ViewBuffer {
                     hits.submit_primary(scene, camera, Some((raster.ids(), bits)))?
                         .measured("G-buffer resolve", resolve, 0),
                 );
-                return Ok(64 + 12);
+                return Ok(bytes + 12);
             }
         }
         // A view may have just switched from opaque raster visibility
@@ -663,6 +688,6 @@ impl ViewBuffer {
             hits.run(scene, camera)?
                 .measured("Primary visibility", start, 0),
         );
-        Ok(64)
+        Ok(bytes)
     }
 }

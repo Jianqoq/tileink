@@ -1,9 +1,10 @@
-//! DXR 1.1 inline queries. Build all mesh BLAS and the instance TLAS in
+//! DXR 1.1 inline queries with optional DXR 1.2 opacity micromaps. Build all mesh BLAS and the instance TLAS in
 //! queue order with explicit UAV barriers before reuse of the scratch range.
 use super::{Dx12, Result, buffer};
 use crate::native::runtime::ray::{Bottom, Build};
 use std::{cell::RefCell, rc::Rc};
 mod compact;
+mod micromap;
 mod partition;
 mod pose;
 mod workspace;
@@ -19,6 +20,7 @@ use windows::{
 type Inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS;
 type Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
 pub(crate) struct Storage {
+    pub(in crate::native::runtime) has_omm: bool,
     pub(super) poses: Vec<Option<Pose>>,
     pub(super) top: ID3D12Resource,
     pub(in crate::native) bottom: Vec<Rc<Bottom>>,
@@ -63,30 +65,16 @@ fn tlas(addr: u64, n: u32) -> Inputs {
     }
 }
 impl Dx12 {
-    pub(in crate::native::runtime) fn ray_queries(&self) -> bool {
-        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-        let mut shader = D3D12_FEATURE_DATA_SHADER_MODEL {
-            HighestShaderModel: D3D_SHADER_MODEL_6_5,
-        };
-        let d = &self.gpu.device;
-        // SAFETY: the feature tags match both output buffers.
-        unsafe {
-            d.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS5,
-                (&raw mut options).cast(),
-                size_of_val(&options) as u32,
-            )
-            .is_ok()
-                && options.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0
-                && d.CheckFeatureSupport(
-                    D3D12_FEATURE_SHADER_MODEL,
-                    (&raw mut shader).cast(),
-                    size_of_val(&shader) as u32,
-                )
-                .is_ok()
-                && shader.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_5.0
-                && d.cast::<ID3D12Device5>().is_ok()
+    pub(in crate::native::runtime) const fn opacity_micromaps(&self) -> bool {
+        // Tier 1.2 alone does not guarantee the pre-SM 6.9 pipeline flag.
+        // In particular, the Windows 616 runtime reports 1.2 but rejects it.
+        if !matches!(self.gpu.sdk,620..=699 | 722..=799) {
+            return false;
         }
+        self.gpu.ray_tier >= 12
+    }
+    pub(in crate::native::runtime) const fn ray_queries(&self) -> bool {
+        self.gpu.ray_tier >= D3D12_RAYTRACING_TIER_1_1.0
     }
     pub(in crate::native::runtime) fn acceleration(&self, data: &Build) -> Result<Storage> {
         let device = &self.gpu.device;
@@ -119,7 +107,7 @@ impl Dx12 {
         let mut bottom = Vec::with_capacity(data.meshes.len());
         for (i, m) in data.meshes.iter().enumerate() {
             let previous = prior.zip(m.previous);
-            let pose = m
+            let mut pose = m
                 .pose
                 .as_ref()
                 .map(|input| {
@@ -131,6 +119,19 @@ impl Dx12 {
                     )
                 })
                 .transpose()?;
+            if previous.is_none()
+                && let Some(p) = &mut pose
+                && let Some(cutout) = m.pose.as_ref().and_then(|input| input.cutout.as_ref())
+            {
+                p.mask = Some(micromap::Mask::new(
+                    device,
+                    cutout,
+                    m.indices / 3,
+                    prebuild,
+                    &mut max_scratch,
+                )?);
+                p.bake = true;
+            }
             poses.push(pose);
             if let Some((old, slot)) = previous
                 && !m.refresh
@@ -149,9 +150,8 @@ impl Dx12 {
                 continue;
             }
             let [(vb, _), (ib, _)] = m.geometry.buffers();
-            let (vb, stride) = poses[i]
-                .as_ref()
-                .map_or((vb, m.stride), |p| (&p.vertices, 48));
+            let stride = m.vertex_stride();
+            let vb = poses[i].as_ref().map_or(vb, |p| &p.vertices);
             // SAFETY: the same immutable streams are retained for both AS and shader reads.
             let (base, index) = unsafe { (vb.GetGPUVirtualAddress(), ib.GetGPUVirtualAddress()) };
             let g = Geometry {
@@ -173,7 +173,9 @@ impl Dx12 {
                     },
                 },
             };
-            let [size, scratch] = prebuild(&blas(&g, poses[i].is_some()));
+            let mask = poses[i].as_ref().and_then(|p| p.mask.as_deref());
+            let [size, scratch] =
+                micromap::with_geometry(&g, mask, |g| prebuild(&blas(g, poses[i].is_some())));
             max_scratch = max_scratch.max(scratch);
             if let Some((old, slot)) = previous {
                 bottom.push(Rc::clone(&old.bottom[slot]));
@@ -213,6 +215,7 @@ impl Dx12 {
                 .collect(),
         )?;
         Ok(Storage {
+            has_omm: poses.iter().flatten().any(|p| p.mask.is_some()),
             poses,
             report: RefCell::new(report),
             compact: RefCell::new(compact),
@@ -264,7 +267,7 @@ impl Storage {
                 .poses
                 .iter()
                 .flatten()
-                .map(|p| u64::from(p.bytes))
+                .map(|p| u64::from(p.bytes) + p.mask.as_ref().map_or(0, |m| m.bytes))
                 .sum::<u64>()
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
@@ -323,13 +326,22 @@ impl Storage {
                 p.record(list);
                 buffer::uav_barrier(list, dst);
             }
-            build(
-                blas(g, posed.is_some()),
-                dst,
-                posed
-                    .filter(|p| p.previous && self.refit.meshes)
-                    .map(|_| dst),
-            );
+            let mask = posed.and_then(|p| p.mask.as_deref());
+            if let Some(m) = mask
+                && posed.is_some_and(|p| p.bake)
+            {
+                m.record(build);
+                buffer::uav_barrier(list, &self.work.scratch);
+            }
+            micromap::with_geometry(g, mask, |g| {
+                build(
+                    blas(g, posed.is_some()),
+                    dst,
+                    posed
+                        .filter(|p| p.previous && self.refit.meshes)
+                        .map(|_| dst),
+                );
+            });
             buffer::uav_barrier(list, &self.work.scratch);
         }
         if let Some(t) = timers {

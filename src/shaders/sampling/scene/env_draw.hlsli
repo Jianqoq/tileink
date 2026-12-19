@@ -6,9 +6,7 @@ float3 ti_sky_rotate(float3 v,float3 axis){
 // uniformly in the texel. The small uniform sphere component retains
 // support even if adding a dim texel did not advance a float CDF.
 void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
-    uint w,h;
-    sky.GetDimensions(w,h);
-    w--;
+    uint w=settings.sky_extent.x,h=settings.sky_extent.y;
     const float pi=3.141592654f,uniform_part=0.015625f;
     float total=TI_LOAD(sky,uint2(w,h-1u)).z;
     bool uniform_draw=u.x<uniform_part||total<=0.0f;
@@ -18,6 +16,12 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
         y=min(h-1u,uint(acos(1.0f-2.0f*u.y)*float(h)/pi));
     }else{
         uint hi=h;
+        if(settings.sky_extent.z!=0u){
+            uint b=min(min(h-2u,settings.sky_extent.z-1u),uint(u.y*float(settings.sky_extent.z)));
+            uint span=TI_BITCAST(TI_LOAD(sky,uint2(w,b)).w);
+            y=span&16383u;
+            hi=1u+((span>>14u)&16383u);
+        }
         while(y+1u<hi){
             uint mid=(hi+y)/2u;
             if(TI_LOAD(sky,uint2(w,mid-1u)).z<=row_sample)y=mid;
@@ -26,11 +30,18 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
     }
     float4 row=TI_LOAD(sky,uint2(w,y));
     float prev_y=y>0u?TI_LOAD(sky,uint2(w,y-1u)).z:0.0f;
-    float col_sample=(u.x-uniform_part)/(1.0f-uniform_part)*row.x;
+    float column=(u.x-uniform_part)/(1.0f-uniform_part);
+    float col_sample=column*row.x;
     float longitude=total>0.0f?u.x/uniform_part:u.x;
     if(uniform_draw)x=min(w-1u,uint(longitude*float(w)));
     else{
         uint hi=w;
+        if(settings.sky_extent.w!=0u){
+            uint b=min(settings.sky_extent.w-1u,uint(column*float(settings.sky_extent.w)));
+            uint span=TI_BITCAST(TI_LOAD(sky,uint2(w+1u+b/4u,y))[b%4u]);
+            x=span&16383u;
+            hi=1u+((span>>14u)&16383u);
+        }
         while(x+1u<hi){
             uint mid=(hi+x)/2u;
             if(TI_LOAD(sky,uint2(mid-1u,y)).w<=col_sample)x=mid;

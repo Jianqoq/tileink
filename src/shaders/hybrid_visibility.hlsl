@@ -46,10 +46,17 @@ Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint vertex : SV_VertexID
     // Share the 16 KiB instance window with the pixel stage instead of
     // exporting fourteen extra scalars on every foliage vertex.
     o.base=batch.first+id;
+#ifdef TI_SEQUENTIAL
+    // Flat attributes come from the first vertex of each triangle list
+    // primitive. Its index is either the ordinal or three times that.
+    uint primitive=(uint(draw.z.z)&16u)!=0u?vertex:vertex/3u;
+    o.base|=primitive<<7u;
+#endif
     // The four UV sets use two bits. The pose supplies position only,
     // leaving UVs and vertex opacity in the original indexed geometry.
     uint set_id=uint(draw.z.z)&3u;
-    if(draw.z.z>=4.0f)v.position=posed.Load(int3(3u*(vertex%256u),vertex/256u,0)).xyz;
+    uint pose=uint(draw.z.z)&12u;
+    if(pose!=0u)v.position=posed.Load(int3((pose==8u?2u:3u)*(vertex%256u),vertex/256u,0)).xyz;
 #ifdef TI_EXTENDED
     float2 uv=set_id==0u?v.uv:set_id==1u?v.uv1:set_id==2u?v.uv23.xy:v.uv23.zw;
     o.attr=float3(uv,v.color.a);
@@ -62,12 +69,20 @@ Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint vertex : SV_VertexID
     o.position=mul(transpose(float4x4(draw.a,draw.b,draw.c,draw.d)),float4(v.position,1));
     return o;
 }
+#ifdef TI_SEQUENTIAL
+float4 fragment_main(Varying v) : SV_Target {
+    uint prim=v.base>>7u;
+    v.base&=127u;
+#else
 float4 fragment_main(Varying v, uint prim : SV_PrimitiveID) : SV_Target {
+#endif
 #ifdef TI_CUTOUT
     InstanceData draw=instances[v.base];
     if(draw.data.z>0){
         float alpha=draw.data.y*v.attr.z;
-        if(draw.data.w<0){
+        if(draw.data.w==-2.0f){
+            alpha*=ti_packed_alpha(uint4(draw.x),v.attr.xy);
+        }else if(draw.data.w<0){
             alpha*=ti_repeat_alpha(uint4(draw.x),v.attr.xy);
         }else if(draw.x.z!=0){
             uint b=uint(draw.data.w);

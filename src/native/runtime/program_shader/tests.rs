@@ -135,6 +135,8 @@ fn preload(entry: &str) -> super::super::compute::Pass {
         metal: None,
     });
     super::super::compute::Pass {
+        #[cfg(feature = "dx12")]
+        omm_key: None,
         #[cfg(feature = "vulkan")]
         partition_key: None,
         initialization: None,

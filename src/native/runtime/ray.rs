@@ -1,25 +1,47 @@
 //! A logical device owns the native address space. Submitted frames retain
 //! only the native allocation, never the owning adapter or its queue.
 use super::adapter::Adapter;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(in crate::native) mod opacity;
 pub(in crate::native) mod partition;
 use std::{cell::Cell, rc::Rc};
 pub(in crate::native) struct Placement {
     pub index: usize,
     pub mesh: usize,
     pub mask: u8,
-    pub non_opaque: bool,
+    /// None is opaque. Zero is a valid masked placement with no inline UV data.
+    pub opacity_corners: Option<u32>,
 }
-/// Each deformed vertex occupies three float4 texels: position, normal,
-/// tangent. The same posed stream is consumed by the raster vertex stage.
+/// Each row holds 256 positions and normals, optionally with tangents.
+/// Raster, BLAS construction and ray hits share the same vertex layout.
 #[derive(Clone)]
 pub(in crate::native) struct PoseInput {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub cutout: Option<opacity::Cutout>,
     pub image: Rc<super::texture::State>,
     /// Follows pose updates even when the geometry slot survives a refit.
     pub bounds: Rc<Cell<Option<[glam::Vec3; 2]>>>,
     pub version: u64,
-    pub rows: u32,
+    pub size: [u32; 2],
 }
 impl PoseInput {
+    pub(in crate::native) fn texture(
+        &self,
+        context: &crate::NativeContext,
+    ) -> crate::NativeTexture {
+        crate::NativeTexture {
+            state: Rc::clone(&self.image),
+            context: context.clone(),
+            size: self.size,
+            format: crate::ShaderTextureFormat::Rgba32Float,
+            layers: 1,
+            array: false,
+        }
+    }
+
+    pub const fn stride(&self) -> u32 {
+        self.size[0] / 256 * 16
+    }
     pub fn changed(&self) -> bool {
         self.version != self.image.content_version.get()
     }
@@ -32,6 +54,7 @@ pub(in crate::native) struct MeshInput {
     pub stride: u32,
     pub vertices: u32,
     pub indices: u32,
+    pub primitive_id: super::graphics::PrimitiveId,
     pub previous: Option<usize>,
     pub cached: Option<Rc<Bottom>>,
     pub pose: Option<PoseInput>,
@@ -40,9 +63,15 @@ pub(in crate::native) struct MeshInput {
     pub compact: Option<u64>,
 }
 impl MeshInput {
+    pub fn vertex_stride(&self) -> u32 {
+        self.pose.as_ref().map_or(self.stride, PoseInput::stride)
+    }
+    // Negative selects the pose buffer. The low byte always retains the
+    // bind stride for UVs and colors. Bit 8 marks a 48-byte tangent pose.
     pub fn layout(&self) -> f32 {
-        if self.pose.is_some() {
-            -(self.stride as f32)
+        if let Some(pose) = &self.pose {
+            debug_assert!(self.stride < 256);
+            -((self.stride | (u32::from(pose.stride() == 48) << 8)) as f32)
         } else {
             self.stride as f32
         }
@@ -190,7 +219,7 @@ impl Build {
 
                 [
                     p.index as u32 | (u32::from(p.mask) << 24),
-                    u32::from(p.non_opaque) << 31,
+                    p.opacity_corners.map_or(0, |uv| (1 << 31) | uv),
                     va as u32,
                     (va >> 32) as u32,
                 ]

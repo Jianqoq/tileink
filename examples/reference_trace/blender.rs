@@ -3,7 +3,7 @@
 //! identifiers cross the boundary. Native resources survive viewport updates.
 use super::{
     Camera, Deserialize, LodChain, Mat4, Mesh, Msaa, Panorama, Result, SamplingDevice, Surface,
-    create_mesh, decode_vertices, fs, pbr,
+    create_mesh, decode_vertex_stream, decode_vertices, fs, pbr,
 };
 use std::{
     collections::HashMap,
@@ -26,6 +26,8 @@ use tileink::{
 struct Instance {
     id: u64,
     geometry: u64,
+    // V2 poses may share one immutable triangle index list.
+    topology: Option<u64>,
     // Stable across evaluated poses only while bind corner order and UVs match.
     pose: Option<u64>,
     model: [f32; 16],
@@ -132,6 +134,7 @@ struct RenderRequest {
     reset: bool,
 }
 struct Asset {
+    topology: Option<u64>,
     mesh: Mesh,
     bind: u64,
     current: u64,
@@ -139,6 +142,66 @@ struct Asset {
 }
 
 impl Instance {
+    // Only shading inputs participate. In particular, None and Some(0)
+    // for thin_diffuse differ in sidedness.
+    #[expect(
+        clippy::unneeded_field_pattern,
+        reason = "New Surface fields must be considered for palette identity."
+    )]
+    fn material_key(&self) -> impl std::hash::Hash + Eq + use<> {
+        let Surface {
+            name: _,
+            count: _,
+            color,
+            rough,
+            metal,
+            spec,
+            glass,
+            ior,
+            texture,
+            coat,
+            coat_roughness,
+            sheen,
+            sheen_roughness,
+            anisotropy,
+            attenuation,
+            distance,
+            emission,
+        } = self.material;
+        (
+            color.map(f32::to_bits),
+            sheen.map(f32::to_bits),
+            emission.map(f32::to_bits),
+            [
+                rough,
+                metal,
+                spec,
+                coat,
+                coat_roughness,
+                sheen_roughness,
+                anisotropy,
+            ]
+            .map(f32::to_bits),
+            [ior, distance, self.thin_diffuse, self.alpha_cutoff].map(|v| v.map(f32::to_bits)),
+            attenuation.map(|v| v.map(f32::to_bits)),
+            glass,
+            texture,
+            self.alpha_blend,
+        )
+    }
+
+    fn appearance(&self) -> pbr::Material {
+        let mut m = self.material.material();
+        m.diffuse_transmission = self.thin_diffuse.unwrap_or(0.);
+        m.cutoff = self.alpha_cutoff;
+        m.blend = self.alpha_blend;
+        m.double_sided = self.material.emission != [0.; 3]
+            || self.thin_diffuse.is_some()
+            || m.cutoff.is_some()
+            || m.blend;
+        m
+    }
+
     fn asset(&self) -> u64 {
         self.pose.unwrap_or(self.geometry)
     }
@@ -150,6 +213,7 @@ struct Session {
     atlas: Option<(Vec<Image>, pbr::Atlas)>,
     sky: Option<(Image, GpuEnvironment)>,
     target: Option<NativeTexture>,
+    material_rows: Vec<(u64, usize)>,
     filter: Filter,
 }
 impl Session {
@@ -160,29 +224,34 @@ impl Session {
             atlas: None,
             sky: None,
             target: None,
+            material_rows: Vec::new(),
             filter: Filter::Off,
         }
     }
     fn assets(&mut self, ctx: &NativeContext, dir: &Path, f: &RenderRequest) -> Result<usize> {
-        // RAW and standalone stills keep the static mesh path (including
-        // raster visibility). Temporal passes need a pose from frame zero.
-        let temporal = !f.single_frame && f.filter != Filter::Off;
+        // A live mesh keeps its topology across filter changes. Stable
+        // correspondence is supplied by the exporter, even in RAW mode.
         let mut live = HashMap::new();
         for o in &f.objects {
-            let pose = temporal && o.pose.is_some();
+            let pose = !f.single_frame && o.pose.is_some();
+            if o.topology.is_some() && f.version != 2 {
+                return Err("indexed geometry requires Blender bridge v2".into());
+            }
+            let input = (o.geometry, pose, o.topology);
             if live
-                .insert(o.asset(), (o.geometry, pose))
-                .is_some_and(|old| old != (o.geometry, pose))
+                .insert(o.asset(), input)
+                .is_some_and(|old| old != input)
             {
                 return Err("conflicting pose instances".into());
             }
         }
         self.meshes.retain(|key, asset| {
-            live.get(key)
-                .is_some_and(|&(id, pose)| pose || asset.bind == id)
+            live.get(key).is_some_and(|&(id, pose, topology)| {
+                asset.topology == topology && (pose || asset.bind == id)
+            })
         });
         let mut uploaded = 0;
-        for (key, (id, pose)) in live {
+        for (key, (id, pose, topology)) in live {
             if self
                 .meshes
                 .get(&key)
@@ -190,11 +259,32 @@ impl Session {
             {
                 continue;
             }
-            let vertices = decode_vertices(&fs::read(dir.join(format!("{id}.bin")))?)?;
+            let bytes = fs::read(dir.join(format!("{id}.bin")))?;
+            let vertices = if topology.is_some() {
+                decode_vertex_stream(&bytes)?
+            } else {
+                decode_vertices(&bytes)?
+            };
+            drop(bytes);
             let asset = match self.meshes.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(Asset {
-                    mesh: create_mesh(ctx, &vertices)?,
+                    topology,
+                    mesh: if let Some(layout) = topology {
+                        let bytes = fs::read(dir.join(format!("{layout}.idx")))?;
+                        if bytes.is_empty() || !bytes.len().is_multiple_of(12) {
+                            return Err("incomplete triangle index list".into());
+                        }
+                        let indices: Vec<_> = bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|&word| u32::from_le_bytes(word))
+                            .collect();
+                        Mesh::new(ctx, &vertices, &indices)?
+                    } else {
+                        create_mesh(ctx, &vertices)?
+                    },
                     bind: id,
                     current: id,
                     stream: None,
@@ -206,10 +296,14 @@ impl Session {
                 if let Some(stream) = &asset.stream {
                     drop(stream.update_vertices(&vertices)?);
                 } else {
-                    let (stream, upload) = Stream::from_vertices(ctx, &vertices)?;
+                    let (stream, upload) = Stream::from_evaluated_vertices(ctx, &vertices)?;
                     drop(upload);
                     asset.stream = Some(stream);
                 }
+            } else {
+                // A still can return to the original bind geometry after
+                // a different pose. Never label the old stream as current.
+                asset.stream = None;
             }
             asset.current = id;
             uploaded += 1;
@@ -267,7 +361,13 @@ impl Session {
         profile: bool,
     ) -> Result<serde_json::Value> {
         let [w, h] = f.size;
-        if f.version != 1 || w == 0 || h == 0 || w > 16384 || h > 16384 || f.objects.is_empty() {
+        if !matches!(f.version, 1 | 2)
+            || w == 0
+            || h == 0
+            || w > 16384
+            || h > 16384
+            || f.objects.is_empty()
+        {
             return Err("invalid protocol, image extent or empty scene".into());
         }
         let cache = match f.cache {
@@ -303,40 +403,42 @@ impl Session {
             )?;
             self.filter = f.filter;
         }
-        if f.reset && !f.single_frame {
-            self.renderer.reset_history();
-        }
+        let mut palette = HashMap::new();
+        let mut rows = Vec::with_capacity(f.objects.len());
         let mut materials = Vec::new();
-        let mut chains = Vec::new();
+        let mut chains = Vec::with_capacity(f.objects.len());
         for obj in &f.objects {
             if obj.material.texture.is_some_and(|i| i >= f.images.len()) {
                 return Err("missing image".into());
             }
-            let mut m = obj.material.material();
-            m.diffuse_transmission = obj.thin_diffuse.unwrap_or(0.);
-            m.cutoff = obj.alpha_cutoff;
-            m.blend = obj.alpha_blend;
-            m.double_sided = obj.material.emission != [0.; 3]
-                || obj.thin_diffuse.is_some()
-                || m.cutoff.is_some()
-                || m.blend;
-            materials.push(m);
+            let row = *palette.entry(obj.material_key()).or_insert_with(|| {
+                let index = materials.len();
+                materials.push(obj.appearance());
+                index
+            });
+            rows.push((obj.id, row));
             let asset = &self.meshes[&obj.asset()];
             let mut chain = LodChain::new(&asset.mesh);
             if !f.single_frame
-                && f.filter != Filter::Off
+                && obj.pose.is_some()
                 && let Some(stream) = &asset.stream
             {
                 chain = chain.with_stream(stream, None)?;
             }
             chains.push(chain);
         }
+        // Reassigning an instance from A to B can leave the packed
+        // palette [A, B] byte-identical. Invalidate history in that case too.
+        if !f.single_frame && (f.reset || self.material_rows != rows) {
+            self.renderer.reset_history();
+        }
+        self.material_rows = rows;
         let instances: Vec<_> = f
             .objects
             .iter()
             .zip(&chains)
-            .enumerate()
-            .map(|(material, (o, geometry))| pbr::Instance {
+            .zip(&self.material_rows)
+            .map(|((o, geometry), &(_, material))| pbr::Instance {
                 geometry,
                 material,
                 model: Mat4::from_cols_array(&o.model),
@@ -420,7 +522,7 @@ impl Session {
         }
         fs::write(dir.join("linear.rgba"), bytemuck::cast_slice(&linear))?;
         let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
-        let mut reply = serde_json::json!({"uploaded":uploaded,"plugins":plan.passes,
+        let mut reply = serde_json::json!({"uploaded":uploaded,"material_rows":materials.len(),"plugins":plan.passes,
             "history_index":self.renderer.ray_history_index(),
             "nrc_training_percent":training.map(|(percent, _)| percent),
             "nrc_training_size":training.map(|(_, size)| size),

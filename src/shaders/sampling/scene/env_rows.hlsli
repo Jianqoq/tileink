@@ -14,4 +14,19 @@ for(uint x=0u;x<width;x++){
     TI_STORE(uint2(x,p.y),float4(rgb,sum));
 }
 TI_STORE(uint2(width,p.y),float4(sum,band,sum*band,0));
+// Scan monotonically, so all the guide intervals together cost at most
+// one extra pass over the CDF. The CDF and RGB values are never modified.
+uint bins=settings.options.y;
+uint lower=0u;
+for(uint b=0u;b<bins/4u;b++){
+    float4 pack;
+    [unroll]for(uint k=0u;k<4u;k++){
+        float edge=(float(b*4u+k+1u)/float(bins))*sum;
+        uint upper=lower;
+        while(upper+1u<width && dst[uint2(upper,p.y)].w<=edge)upper++;
+        pack[k]=TI_FLOAT(0x40000000u|lower|(upper<<14u));
+        lower=upper;
+    }
+    TI_STORE(uint2(width+1u+b,p.y),pack);
+}
 }

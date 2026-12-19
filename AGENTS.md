@@ -7,9 +7,10 @@ Deliver the requested behavior against the project's contracts. Choose the imple
 ## Acceptance criteria
 
 - Cover a bug with a regression test that detects the original symptom. Cover a feature's semantics and edge cases. Never special-case fixtures.
-- Run affected tests in release mode, one test thread at a time. For Rust use `cargo test --release <filter> -- --test-threads=1` and expand to relevant suites and backends. Run `cargo fmt` and `cargo clippy --release` for Rust changes. Check the final diff.
-- For rendering changes, run the full SVG corpus and examples. On Windows use `scripts/ps1/run_svg_tests.ps1` and `scripts/ps1/run_examples.ps1`. The examples script builds them. Exercise affected examples and inspect their output. Investigate image differences against intended behavior, including possible inaccuracies in resvg references. Provide before/after evidence for unresolved visual judgments.
-- For performance work, compare the affected application workload before and after under matching conditions. Report timings, memory and quality as relevant. Investigate regressions and remove temporary instrumentation.
+- Run only tests that exercise behavior affected by the current change. Never run unrelated regression tests. Select the smallest set of cases, examples and backends that covers the changed behavior and its concrete risks. A shared dependency alone does not justify a full suite. Expand only for a demonstrated impact or an explicit user request.
+- Run affected tests in release mode, one test thread at a time. For Rust use `cargo test --release <filter> -- --test-threads=1`. Run `cargo fmt` and `cargo clippy --release` for Rust changes. Check the final diff.
+- For rendering changes, inspect the affected output. Skip 2D and SVG checks for 3D-only work and skip 3D checks for 2D-only work. Do not run the full SVG corpus or build all examples by default. Investigate relevant image differences and provide before/after evidence for unresolved visual judgments.
+- For performance work, start with the smallest representative before/after comparison under matching conditions. Expand the benchmark matrix only when required to resolve a decision, investigate a regression or meet an explicit request. Report timings, memory and quality as relevant. Remove temporary instrumentation.
 - Update affected documentation, including the website when public behavior changes. For documentation or tooling alone, validate the changed artifacts directly.
 
 ## Local tools

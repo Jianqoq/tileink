@@ -55,7 +55,7 @@ pub(super) fn padding(keys: &[InstanceKey], capacity: usize) -> impl Iterator<It
 }
 pub(super) const fn spare(index: usize, mesh: usize) -> Placement {
     Placement {
-        non_opaque: false,
+        opacity_corners: None,
         index,
         mesh,
         mask: 0,
@@ -155,12 +155,12 @@ impl Growth {
     }
 }
 impl InstanceKey {
-    pub(super) const fn placement(self, index: usize) -> Placement {
+    pub(super) fn placement(self, index: usize) -> Placement {
         Placement {
             index,
             mesh: self.slot,
             mask: self.policy.mask,
-            non_opaque: self.alpha != 0,
+            opacity_corners: self.opacity_corners(),
         }
     }
 }

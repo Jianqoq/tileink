@@ -16,7 +16,7 @@ pub struct NativeShaderResource(pub(crate) ResourceId);
 /// filters instead resolve Input/Output/Config automatically. Both use exactly
 /// the same `ShaderPipeline` descriptors, validator and pass executor.
 pub struct NativeShaderBatch {
-    context: NativeContext,
+    pub(super) context: NativeContext,
     pub(crate) batch: ComputeBatch,
 }
 impl NativeShaderBatch {

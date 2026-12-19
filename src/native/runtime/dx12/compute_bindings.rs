@@ -288,6 +288,7 @@ fn required_states_merges_repeated_texture_table_images() {
     images[1] = second;
     let table = batch.texture_table(&images).unwrap();
     let pass = super::super::compute::Pass {
+        omm_key: None,
         dispatch_args: None,
         initialization: None,
         native_source: None,

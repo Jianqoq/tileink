@@ -7,6 +7,38 @@ float3 perturb_normal(float3 n,float4 t,float3 tex,float scale){
     float3 dir=(2*tex-1)*float3(scale,scale,1);
     return unit_or(n*dir.z+t.xyz*dir.x+cross(n,t.xyz)*(dir.y*t.w),n);
 }
+#if TI_LINEAR_REPEAT
+// One resident page, UV0 and level zero for both minification and magnification.
+// Decode each neighbor before interpolation, including across atlas rows.
+float4 ti_base_texel(uint2 addr){
+    float4 c=path_maps[0].Load(int3(addr,0));
+#if TI_LINEAR_PAGE
+    return c;
+#else
+    return float4(decode_srgb(c.rgb),c.a);
+#endif
+}
+float4 ti_base_level(uint row,float2 uv){
+    uint4 rect=uint4(read_image(0,int2(16,row)));
+    if(rect.z==0u)return 1;
+    float2 pos=uv*float2(rect.zw);
+    int2 q=int2(floor(pos-0.5f));
+    // Wrap the first tap exactly for arbitrary image sizes. Its neighbor
+    // is either the next texel or the first texel across the seam.
+    uint2 a=uint2(wrap_coord(q.x,int(rect.z),1u),wrap_coord(q.y,int(rect.w),1u));
+    uint2 b=(a+1u)*uint2(a+1u<rect.zw);
+    uint4 at=rect.x+uint4(a.x,b.x,a.x,b.x)+uint4(a.y,a.y,b.y,b.y)*rect.z;
+    uint w,h;
+    path_maps[0].GetDimensions(w,h);
+    uint4 x=at&(w-1u),y=(at>>firstbitlow(w))+rect.y;
+    float2 t=pos-0.5f-float2(q);
+    float4 c0=ti_base_texel(uint2(x.x,y.x));
+    float4 c1=ti_base_texel(uint2(x.y,y.y));
+    float4 c2=ti_base_texel(uint2(x.z,y.z));
+    float4 c3=ti_base_texel(uint2(x.w,y.w));
+    return lerp(lerp(c0,c1,t.x),lerp(c2,c3,t.x),t.y);
+}
+#endif
 void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
 #ifdef TI_PATH_SURFACE
                  float4 attributes[9],
@@ -40,6 +72,8 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
         // The atlas has no referenced images. Keep graph evaluation,
         // vertex colors and all constant factors, with identity texels.
         tex[j]=1;
+#elif TI_LINEAR_REPEAT
+        tex[j]=j==0?ti_base_level(row,v.uv01.xy):1;
 #elif TI_BASE_MAP_ONLY
         // Only the base map is bound. Keep all scalar lobes, including
         // diffuse transmission, and sample the same mip and footprint.

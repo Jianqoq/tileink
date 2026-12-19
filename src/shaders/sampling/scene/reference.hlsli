@@ -2,6 +2,14 @@
 // before traversal without extending a full nested-medium stack's lifetime.
 #define TI_DEFER_VISIBILITY (TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
+// A single binary cutout makes visibility zero or one, including thin
+// sheets. In the Vulkan single-sample resume loop most light connections
+// are blocked. Test them before evaluating the direct BSDF and MIS.
+#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
+#if !defined(__spirv__) || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
+#define TI_VISIBILITY_FIRST 1
+#endif
+#endif
 
 // The camera matrix includes the raster sample's projection displacement.
 float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
@@ -18,7 +26,7 @@ bool ti_receiver(uint2 p,out TiHit hit,out bool valid){
     hit=(TiHit)0;
     valid=true;
     uint2 row=uint2(0,settings.region.y);
-    float4 pos=TI_LOAD(primary_hits,p+3u*row);
+    float4 pos=TI_LOAD(primary_hits,p+TI_POSITION_PLANE*row);
     if(pos.w<=0)return false;
     float4 normal=TI_LOAD(primary_hits,p),face_id=TI_LOAD(primary_hits,p+row);
     // Validate engine-provided raster indices before using them to
@@ -57,7 +65,7 @@ float2 ti_film_offset(uint2 p,uint domain,uint index){
 // Allow a shared, coplanar surface to span a tessellation boundary.
 bool ti_same_surface(uint2 p,TiHit hit){
     uint2 row=uint2(0,settings.region.y);
-    float4 pos=TI_LOAD(primary_hits,p+3u*row);
+    float4 pos=TI_LOAD(primary_hits,p+TI_POSITION_PLANE*row);
     if(pos.w<=0)return false;
     float4 ids=TI_LOAD(primary_hits,p+row);
     if(uint(ids.x)!=hit.obj)return false;
@@ -159,9 +167,8 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_COVERAGE
         else signals.other_surface=!ti_same_surface(p,hit);
 #endif
-#if !TI_STANDARD || !TI_NO_MAPS
-        // Without images or a material graph there is no footprint consumer.
-        // Break the loop-carried dependency explicitly for DXIL.
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT
+        // Unmapped and fixed level-zero materials never use the footprint.
         frame=ti_camera_frame(hit.position,view,hit.normal);
         cone=ti_camera_cone(hit.position);
 #endif
@@ -197,7 +204,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_VCM
         emission_weight=ti_camera_share(reserved,bounce>0?bounce-1u:0u);
 #endif
-#if !TI_AREA_ONLY
+        // Terminal visibility proves the analytic panel list is empty.
+        // Specialize the loop only with the fixed level-zero sampler.
+#if !TI_AREA_ONLY && !(TI_TERMINAL_VISIBILITY && TI_LINEAR_REPEAT)
         if(bounce>0)radiance+=emission_weight*beta*ti_panels(receiver,receiver_n,-view,min(distance,free_path),prev_pdf,atom,v);
 #endif
         beta*=ti_beer(v,min(distance,free_path),false);
@@ -207,7 +216,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
         uint2 face=uint2(hit.obj,hit.prim);
         TiScatter x=(TiScatter)0;
-        float3 dn[2];
+#if TI_DECODED_AXIS
+        float3 receiver_axis=0;
+#endif
+        float3 dn[2],departure=0;
         TiLobes l=(TiLobes)0;
         float eta=1;
         float2 pair_u=ti_path_sample(p,domains.y,bounce,index);
@@ -233,7 +245,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
             radiance+=emission_weight*beta*le;
             float4 m[16],uv;
-            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv)){valid=false;break;}
+            // Keep the raster receiver's position, including edge fallbacks.
+            // All later hits in the fused variant need a triangle anchor.
+            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_LOCAL_RESUME||bounce>0u)){valid=false;break;}
+#if !TI_ROUGH_BASE
+            departure=0;
+#endif
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
             if(bounce==0u)signals.emission=beta*(registered?le:m[2].rgb*m[2].w);
             if((uint(m[1].w)&2u)!=0u){
@@ -241,7 +258,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 if(bounce==0u)signals.emission+=beta*m[0].rgb;
                 break;
             }
+#if !TI_TERMINAL_VISIBILITY
             if(bounce>settings.features.y)break;
+#endif
 #if TI_SURFACE_ONLY
             m[8].w=0;
 #endif
@@ -315,6 +334,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             float local_weight=reused&&bounce>=mode.z&&bounce<=mode.w?1-bank_weight:1;
 #if TI_DEFERRED
             bool transmit=l.glass>0||m[10].w>0;
+#if TI_DECODED_AXIS
+            // The resumed hit gets its normal in ti_path_material. Use that
+            // same normal for the light draw and complementary sky MIS.
+            receiver_axis=(TI_RAW(17).x!=0u && transmit)?0:hit.normal;
+#endif
             bool exact=false;
 #if TI_PUNCTUAL
             if(bounce==0u && media.depth==0u && m[8].w<=0){
@@ -371,7 +395,20 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_DEFER_VISIBILITY
             float3 nee=0;
 #endif
+#if TI_VISIBILITY_FIRST
+            bool lit=c.weight>0;
+            if(lit){
+                // Match the geometric side and shading cosine in ti_response.
+                // Only the diffuse back lobe can light the opposite side.
+                float3 lightdir=c.ray.direction;
+                float cos_light=dot(lightdir,l.n);
+                lit=dot(lightdir,hit.normal)>0.0f?cos_light>0.0f:(cos_light<0.0f&&m[10].w>0.0f);
+                if(lit)lit=ti_light_visibility(hit.position,face,c.ray,departure)>0.0f;
+            }
+            if(lit){
+#else
             if(c.weight>0){
+#endif
                 float3 d=c.ray.direction;
                 TiVolume outgoing=v;
                 if(dot(d,hit.normal)<0 && boundary.op!=0u){
@@ -392,10 +429,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 nee=contribution;
 #else
 #if TI_DEFERRED
+#if TI_VISIBILITY_FIRST
+                float visibility=any(contribution>0)?1.0f:0.0f;
+#else
                 // Resolve angular response, material, IES and attenuation
                 // before issuing a shadow ray. Never prune by brightness.
                 float visibility=0;
-                if(any(contribution>0))visibility=ti_light_visibility(hit.position,face,c.ray);
+                if(any(contribution>0))visibility=ti_light_visibility(hit.position,face,c.ray,departure);
+#endif
                 contribution*=visibility;
                 matte*=visibility;
 #endif
@@ -418,7 +459,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             x=ti_guided_sample(proposal,alternate,l,hit.normal,view,pair_u,choices);
             if(bounce==0u)signals.proposal=x.dir;
 #else
+#if !defined(__spirv__) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT && TI_ROUGH_BASE
+            x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
+#else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
+#endif
 #endif
 #if TI_DEFER_VISIBILITY
             // Evaluate both responses before tracing visibility so the
@@ -432,7 +477,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             // so crossing a transmitted boundary below cannot change it.
             origin=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,bounce>0u && media.depth>0u);
 #endif
-            if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray);
+            if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
             radiance+=nee;
             if(x.pdf<=0)break;
 #else
@@ -521,21 +566,45 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if !TI_SURFACE_ONLY
         if(!volume && media.depth>0u)enclosing=media.ids[media.depth-1u];
 #endif
-        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target);
-#if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && TI_NO_MAPS
-        // No ray footprint consumes the next surface before the split.
+#if TI_TERMINAL_VISIBILITY
+        // Continue to apply closest-ray alpha cutoffs and self-hit rejection.
+        // A miss still needs the original sky and MIS evaluation next iteration.
+        bool terminal=bounce==settings.features.y;
+        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure,terminal);
+        if(found && terminal){
+            signals.segments=float(bounce+2u);
+            break;
+        }
+#else
+        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure);
+#endif
+#if !TI_RESOLVE_AT_MATERIAL
+#if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && (TI_NO_MAPS || TI_ROUGH_BASE)
+        // The cone advances from hit distance. No differential needs the next normal before the split.
         if(found && (bounce!=TI_LOCAL_SPLIT || keep_inline))ti_resolve_geometry(target,x.dir,true);
 #else
         if(found)ti_resolve_geometry(target,x.dir,true);
 #endif
-#if !TI_STANDARD || !TI_NO_MAPS
+#endif
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT
         if(found){
             cone=ti_advance_cone(cone,target.t,x.spread,eta);
+#if TI_ROUGH_BASE
+            // Only delta events propagate differentials. A rough
+            // reflection or diffuse transmission retains the ray cone.
+            frame=(TiFootprint)0;
+#else
             if(volume)frame=(TiFootprint)0;
             else frame=ti_scattered_frame(frame,view,l,dn,x,target);
+#endif
         }
 #endif
-        receiver=hit.position;receiver_n=ti_proposal_axis(hit,volume);
+        receiver=hit.position;
+#if TI_DECODED_AXIS
+        receiver_n=receiver_axis;
+#else
+        receiver_n=ti_proposal_axis(hit,volume);
+#endif
         hit=target;
         view=-x.dir;
         prev_pdf=x.pdf;

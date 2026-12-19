@@ -14,9 +14,19 @@ In Blender Preferences choose **Install from Disk**, select `target/blender/tile
 
 The worker requires a supported hardware ray query device and Tileink's normal shader compiler setup. If discovery fails set `TILEINK_NATIVE_DXC_PATH` to the DXC executable before starting Blender. For a source checkout you can override the two worker paths with `TILEINK_BLENDER_DX12` and `TILEINK_BLENDER_VULKAN`. Use absolute paths to trusted executables.
 
-From extension 0.1.3 onward, choose **RR** for the runtime default or **RR (F)** to request preset F. Switching the preset starts a new history. This is an SDK hint. The worker reports the request in `rr_preset_hint`. Rebuild the optional RR bridge (ABI 4) together with the extension. Older bridges cannot receive separate motion textures. The extension zip excludes SDK binaries.
+From extension 0.1.3 onward, choose **RR** for the runtime default or **RR (F)** to request preset F. Switching the preset starts a new history. This is an SDK hint. The worker reports the request in `rr_preset_hint`. Rebuild the optional RR bridge (ABI 4) together with the extension. Older bridges cannot receive separate motion textures. The default extension zip excludes SDK binaries.
 
 For fine gaps, rails or bevels in stills and animations, choose **Hybrid**, **Radiance cache → Off** and more than one sample. The first sample uses the shared hit from raster visibility when available, or from the primary ray query. Additional samples test visibility at different positions inside the pixel. This costs extra primary intersections at the same sample count. One sample cannot capture partial coverage within a frame. RR receives combined HDR for pixels with scattered light. Directly visible emission and sky retain measured coverage when no scattering contributes. REBLUR and RELAX can leave grain from other surfaces on narrow edges. In this mode, animation and viewport RR use the same pixel footprint as stills. At 1 SPP, RR uses temporal projection jitter. See [Hybrid coverage and denoising](../../docs/native/hybrid-coverage.md).
+
+### Optional DX12 runtime for foliage
+
+With an extracted Microsoft.Direct3D.D3D12 1.620 package, you can build a separate local zip for DXR 1.2 opacity micromaps. For example, if the package is present in the NRD build tree, run
+
+```powershell
+./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe" -AgilitySdk "target/nrd-build/_deps/agilitysdk-src"
+```
+
+Install `target/blender-620/tileink-windows-x64.zip` from disk. This version packages Microsoft's signed x64 `D3D12Core.dll` and exports the SDK selection from the DX12 executable at startup. The renderer and NGX share the same runtime. The standard package and any system-wide settings stay unchanged. A worker path override takes precedence over the bundled worker.
 
 ### Optional NVIDIA filters
 
@@ -44,7 +54,11 @@ REBLUR and RELAX use NVIDIA NRD. RR uses DLSS Ray Reconstruction at native resol
 
 Blender runs the add-on, modifiers and simulations. Tileink reads their evaluated results through `depsgraph.object_instances`. Collection copies share a geometry stream per evaluated source and material slot. Geometry Nodes can produce both an empty host and separate instance meshes. Distinguish these by evaluated data identity, keeping the motion ID tied to the object, parent, slot and persistent instance path. For a deforming source, a fresh evaluated data ID triggers a new position and normal upload. The bridge checks the bind source, point and corner order, triangle loops, material slots, active UVs and a point-domain integer `id` attribute when present. A compatible update retains the native mesh and pose stream. The GPU uses the current triangle and barycentric coordinates to reproject the previous pose through the previous object and camera transforms. Topology or correspondence changes start new history. Without persistent point IDs, a generator must preserve point semantics under identical connectivity. Arbitrary remeshing cannot provide that guarantee.
 
-The standalone still and RAW paths use the latest evaluated mesh directly. For native Hybrid with the radiance cache off, both RAW and RR test several positions per pixel at higher SPP. RR receives current-to-previous surface and reflected motion in separate textures. A rejected mirror path can no longer erase the motion of a thin foreground object.
+The v2 worker protocol stores an indexed pose as a vertex stream and a shared triangle list. The exporter preserves triangle order, each leading corner and all UV seams. It shares other corners by point only when normals are point attributes and UVs agree within the material slot. Otherwise it reuses only identical Blender loops. A change to the normal domain also invalidates the layout. The worker still accepts v1 triangle streams. Update the extension and workers together when using custom executable paths.
+
+Each request groups instances with identical shading inputs into one material row. Names, vertex counts and transforms can differ. Texture slots, glass, thin sheets, alpha thresholds and blending participate in the comparison. The worker reports the resulting count in `material_rows`. An instance changing to another existing row restarts history even if the material table itself stays unchanged.
+
+Standalone stills use the latest evaluated mesh directly. Live RAW rendering and denoised rendering share deforming vertex streams. Switching filters resets the filter history and preserves the current pose. For native Hybrid with the radiance cache off, both RAW and RR test several positions per pixel at higher SPP. RR receives current-to-previous surface and reflected motion in separate textures. A rejected mirror path can no longer erase the motion of a thin foreground object.
 
 For textured foliage the following two inputs have separate roles.
 
@@ -52,6 +66,8 @@ For textured foliage the following two inputs have separate roles.
 * Where Blender exposes Principled Thin Wall, a constant enabled flag maps Subsurface Weight to Tileink's thin diffuse transmission. The weight can come from a number, a Value node, an object scalar attribute or a small tree of Subtract nodes. This redistributes diffuse energy between sides of the surface. It does not model full subsurface transport or prescribe the resulting pixel brightness.
 
 Hybrid can use raster visibility and Deferred direct lighting with both cutouts and direct Alpha links. The visibility pass discards holes before writing depth and primitive IDs. It follows the same closest-hit rule as Path, including base, vertex and texture alpha. Round selects a hard 0.5 cutoff. Direct Alpha links use the renderer's blend cutoff (default 0.5) for closest hits and continuous transmittance on shadow rays. Neither mode composites a stack of partially transparent camera surfaces. Thin Wall controls backlighting independently. Reflections, refraction, shadows and indirect light still trace rays. In 0.1.4, RR, REBLUR and RELAX reuse the resolved G-buffer and Deferred lighting even for cutouts with a fixed-topology pose. Local supports more than four samples with a filter or a cache. With filtering and no cache, sample zero uses the raster hit and each subsequent sample retains its own visibility test. NRC and SHaRC can each run with Deferred and any one of the filters. They share the same primary hit across samples and train on a separate indirect diffuse signal. GPU-authored instance transforms still need ray queries. Other eligibility checks, including support for primitive IDs and compatible mesh layouts, still apply.
+
+Fixed-topology Blender poses upload two RGBA32F texels per vertex for position and normal. The raster and ray passes share this layout. The bind mesh supplies UVs and indices, and motion history retains the previous positions.
 
 For diagnostics, launch Blender with `TILEINK_BLENDER_PROFILE=1`. The worker includes `timing` in each reply on timestamp-capable devices. `render_ms` covers the native render call through completion of its submissions, excluding stream transfer, asset upload and output readback. `gpu_ms` sums submission timestamps. `used_bytes` samples the backend's memory report after rendering, before readback. Leave the variable unset for normal rendering.
 

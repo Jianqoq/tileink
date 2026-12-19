@@ -35,6 +35,8 @@ pub(super) fn compile<'a>(
         refit: false,
     };
     let mut slots = HashMap::new();
+    let mut has_pose = false;
+    let mut tangent_pose = false;
     let mut keys = Vec::with_capacity(active);
     let mut seen = HashSet::with_capacity(active);
     let mut data = Vec::with_capacity(1 + 5 * active);
@@ -57,10 +59,12 @@ pub(super) fn compile<'a>(
             return Err(invalid("degenerate query triangles"));
         }
         let pose = chain.stream.map(|s| PoseInput {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            cutout: None,
             image: Rc::clone(&s.image.state),
             bounds: Rc::clone(&s.bounds),
             version: s.image.state.content_version.get(),
-            rows: s.image.size[1],
+            size: s.image.size,
         });
         if pose.as_ref().is_some_and(|p| !p.image.initialized.get()) {
             return Err(invalid("query pose has not been evaluated"));
@@ -97,10 +101,15 @@ pub(super) fn compile<'a>(
         );
         let slot = *slots.entry(key).or_insert_with(|| {
             let i = build.meshes.len();
+            if let Some(input) = &pose {
+                has_pose = true;
+                tangent_pose |= input.stride() != 32;
+            }
             build.meshes.push(MeshInput {
                 geometry: Rc::clone(&geometry),
                 vertices: mesh.vertices as u32,
                 indices: mesh.count,
+                primitive_id: mesh.primitive_id,
                 stride,
                 previous: prior.get(&key).copied(),
                 cached: if pose.is_none() {
@@ -123,6 +132,7 @@ pub(super) fn compile<'a>(
         keys.push(InstanceKey {
             material,
             alpha,
+            uv_pattern: mesh.uv_pattern,
             limit: endpoints,
             id,
             slot,
@@ -140,14 +150,11 @@ pub(super) fn compile<'a>(
             a,
             b,
             c,
-            [
-                0.,
-                f32::from_bits(alpha),
-                f32::from_bits(material as u32),
-                0.,
-            ],
+            keys[index].metadata(0),
         ]);
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    configure_cutouts(&mut build, &keys, &opacity, reuse);
     data[0] = [active as f32, endpoints as f32, 0., 0.];
     let (objects, patches, refits, revision) =
         super::slots::prepare(d, reuse, &keys, &mut build, data, policy, &opacity)?;
@@ -173,17 +180,22 @@ pub(super) fn compile<'a>(
         .collect();
     let mut references = vec![0; build.meshes.len()];
     let mut endpoint_meshes = vec![false; build.meshes.len()];
+    let mut irregular_masks = 0;
     for key in &keys {
+        irregular_masks += usize::from(key.irregular_mask(d.context.backend()));
         references[key.slot] += 1;
         endpoint_meshes[key.slot] |= key.policy.endpoints;
     }
     let linear = order.iter().copied().eq(0..active);
     Ok(QueryView {
         // Geometry slots keep their vertex layout through refits and pose changes.
+        compact_poses: has_pose && !tangent_pose,
         extended: build
             .meshes
             .iter()
             .any(|m| m.stride as usize > size_of::<Vertex>()),
+        irregular_masks,
+        material_count: usize::MAX,
         motion: None,
         turnover: if build.refit {
             reuse
@@ -215,4 +227,49 @@ pub(super) fn compile<'a>(
         endpoint_slots,
         meshes: build.meshes.into_iter().map(|m| m.geometry).collect(),
     })
+}
+
+// Micromaps are part of the BLAS, so all placements must agree. Only
+// posed geometry has private BLAS storage independent of the static cache.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn configure_cutouts(
+    build: &mut Build,
+    keys: &[InstanceKey],
+    opacity: &Opacity,
+    reuse: Option<&QueryView>,
+) {
+    use crate::native::runtime::ray::opacity::Cutout;
+    if let Some(tiles) = opacity.transparent_tiles() {
+        let mut patterns = vec![u32::MAX; build.meshes.len()];
+        for key in keys {
+            let p = &mut patterns[key.slot];
+            if key.alpha == 0 || (*p != u32::MAX && *p != key.uv_pattern) {
+                *p = 0;
+            } else {
+                *p = key.uv_pattern;
+            }
+        }
+        for (mesh, pattern) in build.meshes.iter_mut().zip(patterns) {
+            if let Some(pose) = &mut mesh.pose
+                && pattern != 0
+                && pattern != u32::MAX
+            {
+                pose.cutout = Some(Cutout {
+                    tiles: Rc::clone(&tiles),
+                    pattern,
+                });
+            }
+        }
+    }
+    // The same vertex stream may be rebound with different opacity. A
+    // refit cannot replace the visibility mask embedded in the old BLAS.
+    for mesh in &mut build.meshes {
+        if let Some(pose) = &mesh.pose
+            && let Some(old) = mesh.previous.and_then(|i| reuse?.inputs[i].pose.as_ref())
+            && old.cutout != pose.cutout
+        {
+            mesh.previous = None;
+            mesh.refresh = true;
+        }
+    }
 }

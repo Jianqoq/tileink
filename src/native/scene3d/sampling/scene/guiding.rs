@@ -1,4 +1,4 @@
-//! Ping-pong directional samples. History is camera-local, not a radiance
+//! Directional samples and adaptive history. History is camera-local, not a radiance
 //! replacement. A stale proposal would increase variance, so discard it on
 //! camera cuts, discontinuous scene revisions, light edits and skipped frames.
 use super::super::resident;
@@ -6,8 +6,8 @@ use super::{GpuVisibility, Result, light::LightSet};
 use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline};
 use std::rc::{Rc, Weak};
 
-pub(super) struct Field {
-    pub samples: [NativeTexture; 2],
+pub(super) struct Field<const N: usize = 2> {
+    pub samples: [NativeTexture; N],
     pub hits: NativeTexture,
     stream: Weak<()>,
     lights: Weak<LightSet>,
@@ -16,7 +16,7 @@ pub(super) struct Field {
 /// A direction bin owns one spatial key. A collision replaces a proposal,
 /// never radiance. Store history separately from transient atomic winners.
 pub(super) struct World {
-    pub frames: Field,
+    pub frames: Field<1>,
     // Coarse, fine, and one writable half-map. The untouched bank
     // remains resident. No sampling pass aliases a map being trained.
     tables: [NativeTexture; 3],
@@ -37,7 +37,7 @@ impl World {
         let bank_size = [w, h.div_ceil(2)];
         let table = || resident::texture(d, [w, 2 * bank_size[1]]);
         Ok(Self {
-            frames: Field::new(primary)?,
+            frames: Field::from_samples(primary, [resident::texture(d, size)?]),
             tables: [table()?, table()?, table()?],
             bank: 0,
             both_valid: false,
@@ -69,7 +69,7 @@ impl World {
         hits: Res,
     ) -> Result<[Res; 3]> {
         let bank = self.update_bank(valid);
-        let samples = &self.frames.samples;
+        let [directions] = &self.frames.samples;
         let untouched = if valid {
             b.import_texture(&self.tables[1 - bank])?
         } else {
@@ -84,15 +84,19 @@ impl World {
         };
         if !first {
             return Ok(ordered(
-                b.import_texture(&samples[1])?,
+                b.import_texture(directions)?,
                 b.import_texture(&self.tables[2])?,
             ));
         }
-        let prev = if valid {
-            b.import_texture(&samples[0])?
+        // Election and reduction finish reading the old directions before
+        // transport writes sample zero. Reuse the same allocation; bind
+        // the table being rebuilt as the election kernel's scratch output.
+        let next = if valid {
+            b.import_texture(directions)?
         } else {
-            sky
+            b.overwrite_texture(directions)?
         };
+        let prev = if valid { next } else { sky };
         let surfaces = if valid {
             b.import_texture(&self.frames.hits)?
         } else {
@@ -114,9 +118,8 @@ impl World {
             sky
         };
         let map = b.overwrite_texture(&self.tables[2])?;
-        let next = b.overwrite_texture(&samples[1])?;
         b.record(&self.reset, &[slots])?;
-        b.record(&self.elect, &[params, prev, surfaces, slots, next])?;
+        b.record(&self.elect, &[params, prev, surfaces, slots, map])?;
         b.record(&self.resolve, &[params, slots, prev, surfaces, old, map])?;
         Ok(ordered(next, map))
     }
@@ -130,9 +133,6 @@ impl World {
         let valid = self.frames.valid(primary, lights);
         let bank = self.update_bank(valid);
         self.both_valid = valid;
-        // Guiding reads and writes directions in the same dispatch. The
-        // adaptive allocator instead finishes reading before transport.
-        self.frames.samples.swap(0, 1);
         self.frames.publish(Some(primary), lights);
         self.tables.swap(bank, 2);
         self.bank = 1 - bank;
@@ -142,13 +142,18 @@ impl Field {
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         let (device, size) = primary.extent();
         let make = || super::super::resident::texture(device, size);
-        Ok(Self {
-            samples: [make()?, make()?],
+        Ok(Self::from_samples(primary, [make()?, make()?]))
+    }
+}
+impl<const N: usize> Field<N> {
+    fn from_samples(primary: &GpuVisibility, samples: [NativeTexture; N]) -> Self {
+        Self {
+            samples,
             hits: primary.hits().clone(),
             stream: Weak::new(),
             lights: Weak::new(),
             serial: 0,
-        })
+        }
     }
     pub fn valid(&self, primary: &GpuVisibility, lights: &Rc<LightSet>) -> bool {
         self.stream.ptr_eq(&Rc::downgrade(&primary.stream))

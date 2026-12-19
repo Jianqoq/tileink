@@ -74,6 +74,7 @@ impl Scene3D<'_> {
                         policy: QueryFlags::default(),
                         limit: 0,
                         alpha: 0,
+                        uv_pattern: item.geometry.original.uv_pattern,
                     });
                 } else {
                     complete = false;

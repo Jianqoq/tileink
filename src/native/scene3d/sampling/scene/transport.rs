@@ -116,6 +116,9 @@ pub struct TransportSignals<'a> {
     /// contribution and the signed guide coverage. Its magnitude is the
     /// fraction on the guide. Negative indicates only directly visible
     /// emission or sky, with no scattered radiance in any sample.
+    /// A single filter opting out of split RGB may instead receive four
+    /// planes for 1 SPP Local: diffuse/specular distance in xy, normal and
+    /// roughness, albedo, and F0 with the dominant specular distance.
     pub split: Option<&'a NativeTexture>,
     /// Reflection xy and refraction zw in pixels, then surface and target
     /// identities. Magnitudes >= 1e5 reject history at a cut or disocclusion.
@@ -320,6 +323,7 @@ impl GpuTransport {
                 .ok_or_else(|| invalid("missing light sampler"))?;
             sampler.reuse = LightReuse::Restir(params);
             sampler.selection = settings.selection;
+            sampler.usage = super::light_reuse::BankUse::Replay;
             let sequence = Sampler::new(
                 settings.rays.seed ^ 0xb302_ad9b,
                 Sequences::uniform(Sequence::Pcg),
@@ -476,6 +480,9 @@ impl GpuTransport {
         self.core.deferred_direct = enabled;
         self.core.indirect_denoise = denoise;
         self.core.path_roulette = enabled && roulette;
+    }
+    pub(in crate::native::scene3d) const fn set_distance_guides(&mut self, enabled: bool) {
+        self.core.distance_guides = enabled;
     }
     pub(in crate::native::scene3d) const fn set_hybrid_film(&mut self, shift: Option<[f32; 2]>) {
         self.core.hybrid_film = shift;

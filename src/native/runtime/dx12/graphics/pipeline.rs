@@ -25,7 +25,10 @@ fn root_signature(device: &ID3D12Device, program: Program) -> Result<ID3D12RootS
             Anonymous: D3D12_ROOT_PARAMETER_0 {
                 Descriptor: D3D12_ROOT_DESCRIPTOR::default(),
             },
-            ShaderVisibility: if matches!(program, Program::Cutout | Program::CutoutExtended) {
+            ShaderVisibility: if matches!(
+                program,
+                Program::Cutout | Program::CutoutExtended | Program::CutoutSequential
+            ) {
                 D3D12_SHADER_VISIBILITY_ALL
             } else {
                 D3D12_SHADER_VISIBILITY_VERTEX

@@ -80,6 +80,8 @@ impl Page {
         // BC1 RGB has opaque black where BC1 RGBA has transparent black.
         let opaque = if format == BlockFormat::Bc1Rgb { 8 } else { 0 };
         Ok(Image {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            alpha_bounds: None,
             base: [16384 + slot as u32 + opaque, start as u32, w, h],
             mips: [bw, bh, page.pitch, levels.len() as u32 - 1],
         })

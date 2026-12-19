@@ -1,5 +1,5 @@
 //! GPU latitude/longitude distribution. Store conditional column CDFs
-//! next to linear RGB and a marginal row CDF in the final column.
+//! next to linear RGB, then a marginal column and optional search intervals.
 use super::super::resident;
 use super::{GpuLights, Result, SamplingDevice, invalid};
 use crate::{NativeContext, NativeShaderBatch, NativeTexture};
@@ -13,6 +13,34 @@ pub struct GpuEnvironment {
     pub(super) active: bool,
     pub(super) cosine_mix: f32,
     rotation: Quat,
+    pub(super) extent: [u32; 4],
+}
+
+// Two inclusive 14-bit endpoints fit in the mantissa and low exponent
+// bits of a finite float. Power-of-two buckets keep the CDF edges exact.
+// The marginal index reuses the last channel except for the power row.
+// Each extra RGBA column holds four conditional search intervals per row.
+fn sky_extent(w: u32, h: u32, limit: u32) -> [u32; 4] {
+    let rows = if (4..=16384).contains(&h) {
+        1 << h.ilog2()
+    } else {
+        0
+    };
+    let columns = if (256..=16384).contains(&w) && w + 33 <= limit {
+        128
+    } else {
+        0
+    };
+    [w, h, rows, columns]
+}
+
+#[test]
+fn sky_search_layout_respects_device_limits() {
+    assert_eq!(sky_extent(1, 1, 16384), [1, 1, 0, 0]);
+    assert_eq!(sky_extent(257, 7, 289), [257, 7, 4, 0]);
+    assert_eq!(sky_extent(257, 7, 290), [257, 7, 4, 128]);
+    assert_eq!(sky_extent(16383, 16384, 16384), [16383, 16384, 16384, 0]);
+    assert_eq!(sky_extent(32767, 32768, 32768), [32767, 32768, 0, 0]);
 }
 
 // Normalized effective solid angle, E[Y]^2 / E[Y^2]. The BSDF already
@@ -96,7 +124,8 @@ impl GpuEnvironment {
             north = south;
         }
         let input = device.upload([w, h], &values)?;
-        let table = resident::texture(device, [w + 1, h])?;
+        let extent = sky_extent(w, h, limit);
+        let table = resident::texture(device, [w + 1 + extent[3] / 4, h])?;
         let rows = resident::build(
             [1, h],
             &["radiance"],
@@ -115,6 +144,8 @@ impl GpuEnvironment {
         let mut cfg = resident::params([w, h]);
         let scale = peak.max(f32::MIN_POSITIVE);
         cfg[2][0] = scale.to_bits();
+        cfg[1][0] = extent[2];
+        cfg[1][1] = extent[3];
         // For concentrated skies the BSDF rarely finds a narrow emitter.
         // Put 1/4 of the importance draws on Y^2. Normalize both proposals
         // to the same integrated power: the light selector also reads it.
@@ -132,6 +163,7 @@ impl GpuEnvironment {
         Ok(Self {
             device: device.clone(),
             table,
+            extent,
             active: peak > 0.,
             cosine_mix,
             rotation: Quat::IDENTITY,
@@ -180,11 +212,12 @@ impl GpuLights {
         self.set_environment(sky)
     }
 
-    pub(super) fn lighting_params(&self, size: [u32; 2]) -> [[u32; 4]; 7] {
-        let mut cfg = [[0; 4]; 7];
+    pub(super) fn lighting_params(&self, size: [u32; 2]) -> [[u32; 4]; 8] {
+        let mut cfg = [[0; 4]; 8];
         cfg[..6].copy_from_slice(&resident::params(size));
         if let Some(env) = &self.extra.environment {
             cfg[6] = env.rotation.to_array().map(f32::to_bits);
+            cfg[7] = env.extent;
         }
         cfg
     }

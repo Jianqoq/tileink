@@ -13,7 +13,8 @@ void capture(uint2 p){
             uint mid=(lo+hi)>>1;
             if(TI_RAW(10u+mid).y<=i)lo=mid+1;else hi=mid;
         }
-        uint addr=48*(i-TI_RAW(10u+lo).x);
+        uint4 range=TI_RAW(10u+lo);
+        uint addr=range.z*(i-range.x);
         dst[p]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(3*lo+2)].Load3(addr)),1);
     }
 }

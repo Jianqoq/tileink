@@ -36,6 +36,8 @@ pub(in crate::native::runtime) fn preload(
         ShaderKernelCode::Compiled(artifact) => (*artifact, None),
     };
     batch.preloads.push(crate::native::runtime::compute::Pass {
+        #[cfg(feature = "dx12")]
+        omm_key: None,
         #[cfg(feature = "vulkan")]
         partition_key: (partitioned
             && native_source

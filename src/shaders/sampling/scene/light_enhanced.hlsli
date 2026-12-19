@@ -39,7 +39,7 @@ TiSample ti_read_light(TiReceiver r,uint2 q){
     x.variance=info.w;
     x.local_count=uint(data.w)>>16u;
 #if !TI_COMPACT
-    float4 replay=TI_LOAD(donors,q+4u*row);
+    float4 replay=TI_LOAD(donors,q+TI_REPLAY_ROW*row);
     x.choice=replay.xy;
     x.correction=replay.z;
     if(any(q!=r.pixel) || TI_STAGE==1){
@@ -62,9 +62,11 @@ void ti_publish_light(TiReceiver r,TiSample x,bool last){
     float2 key=ti_path_record(x.walk).xy+65536.0f*float2(x.walk.segments,x.local_count);
     TI_STORE(p+row,float4(ti_pack_normal(r.surface.xyz),r.surface.w,key));
     TI_STORE(p+2u*row,float4(float2(r.face),x.count,x.variance));
+#if TI_PUBLIC_BANK
     TI_STORE(p+3u*row,float4(x.rgb,x.tr));
+#endif
 #if !TI_COMPACT
-    TI_STORE(p+4u*row,float4(x.choice,x.correction,0));
+    TI_STORE(p+TI_REPLAY_ROW*row,float4(x.choice,x.correction,0));
 #endif
     if(!last)return;
     float4 ray=0,source=0,proposal=0,end=0,path=0;
@@ -157,7 +159,7 @@ TiSample ti_combine(TiReceiver r,TiSample a,TiSample b,uint draw,bool output_rgb
     x.variance=a.variance;
 
     if(output_rgb){
-        if(ti_feature(16u)){
+        if(TI_PUBLIC_BANK && ti_feature(16u)){
             float3 lhs=0,rhs=0;
             if(local>0.0f)lhs=ti_weighted_rgb(a);
             if(other>0.0f)rhs=ti_weighted_rgb(b);

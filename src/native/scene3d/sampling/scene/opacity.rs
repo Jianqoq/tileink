@@ -9,6 +9,11 @@ pub(super) struct Opacity {
     pub rows: Vec<[f32; 4]>,
     pub images: Vec<NativeTexture>,
     indices: Vec<u32>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    alpha_bounds: Option<Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
+    // Derived from the immutable source image and rectangle. A changed
+    // opacity table gets a fresh cache, pose updates keep the same one.
+    taps: std::cell::OnceCell<NativeTexture>,
 }
 impl PartialEq for Opacity {
     fn eq(&self, other: &Self) -> bool {
@@ -36,16 +41,52 @@ impl Opacity {
     }
 
     fn regular_repeat(row: &[[f32; 4]; 5]) -> bool {
-        let [x, _, w, h] = row[1];
         // Material::encode packs U + 3*V + 9*nearest + 18*minification.
         // Coverage always uses mip zero. Repeat on both axes gives 1 + 3.
         row[0][2] == 1.
-            && x < 16384.
-            && (w as u32).is_power_of_two()
-            && (h as u32).is_power_of_two()
-            && row[2] == [0., 0., 1., 0.]
-            && row[3][..3] == [1., 1., 0.]
+            && (row[1][2] as u32).is_power_of_two()
+            && (row[1][3] as u32).is_power_of_two()
+            && super::material::repeat_uv(row[1], row[2], row[3])
             && (row[3][3] as u32) % 18 == 4
+    }
+
+    /// One five-vector record for the entire scene. Unmasked instances
+    /// still have offset zero. A blend record requires fractional shadows.
+    pub fn single_cutout(&self) -> bool {
+        self.rows.len() == 5 && self.rows[0][3] == 0.
+    }
+
+    /// Resolve the common mask only on a structural build, never on a pose refit.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn transparent_tiles(&self) -> Option<crate::native::runtime::ray::opacity::Tiles> {
+        self.alpha_bounds.as_ref()?.transparent_tiles(
+            self.rows
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .map(|r| [r[0][0], r[0][1]]),
+        )
+    }
+
+    pub fn taps(&self) -> Option<&NativeTexture> {
+        self.taps.get()
+    }
+
+    /// Build only for a single shared repeating mask. Each destination
+    /// pixel stores the exact four level-zero neighbours, including seams.
+    pub fn prepare_taps(&self) -> Result<Option<&NativeTexture>> {
+        if let Some(t) = self.taps() {
+            return Ok(Some(t));
+        }
+        let Some(rect) = self.rows.get(1) else {
+            return Ok(None);
+        };
+        if !self.repeat_bilinear() || self.rows.as_chunks::<5>().0.iter().any(|r| r[1] != *rect) {
+            return Ok(None);
+        }
+        let image = super::alpha_pack::build(&self.images[0], rect.map(|x| x as u32))?;
+        let _ = self.taps.set(image);
+        Ok(self.taps())
     }
 
     pub fn index(&self, i: usize) -> u32 {
@@ -89,8 +130,35 @@ impl Opacity {
             ]);
             out.rows.extend(rows);
         }
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Some(index) = out.indices.iter().position(|&i| i != 0)
+            && out.repeat_bilinear()
+            && out
+                .rows
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .all(|row| row[0][1] > 0. && row[0][3] == 0. && row[1] == out.rows[1])
+        {
+            out.alpha_bounds = scene.atlas.alpha_bounds(index, &scene.materials[index]);
+        }
         Ok(out)
     }
+}
+
+#[test]
+fn shared_cutout_requires_one_binary_record() {
+    let mut opacity = Opacity::default();
+    assert!(!opacity.single_cutout());
+    opacity.rows.resize(5, [0.; 4]);
+    opacity.rows[0] = [0.8, 0.5, 1., 0.];
+    assert!(opacity.single_cutout());
+    opacity.rows[0][3] = 1.;
+    assert!(!opacity.single_cutout());
+    opacity.rows[0][3] = 0.;
+    opacity.rows.extend_from_within(..);
+    opacity.rows[5][1] = 0.3;
+    assert!(!opacity.single_cutout());
 }
 
 #[test]

@@ -74,7 +74,7 @@ impl History {
                     .checked_add(m.vertices)
                     .ok_or_else(|| invalid("pose history too large"))?;
             }
-            raw.extend_from_slice(bytemuck::bytes_of(&[offset, end, 0, 0]));
+            raw.extend_from_slice(bytemuck::bytes_of(&[offset, end, m.vertex_stride(), 0]));
         }
         let first = if !self.keep_pose && prior && scene.placements_held() {
             start

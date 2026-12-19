@@ -2,11 +2,19 @@
 
 参见[四个 Blender 场景的动态光照、玻璃接触和 Cycles 对照](dynamic-lighting.md)，其中包含原生 1080p、1440p 和 4K 的逐帧数据。
 
+[风动森林的 Local 路径队列、遮罩和自相交判断](hybrid-local-rough.md)记录了原生 1080p、1 SPP、6 次反弹下的内存、帧耗时和线性图像复核结果。
+
 ## 接入
 
 在支持硬件射线查询的 DX12 或 Vulkan 设备上，把场景、同设备的 RGBA8 输出、视口尺寸、相机、`pbr::RaySettings` 和解析光源传给 `pbr::Scene::render_rays`。每个视口持有一个 `Renderer3D`。返回的 `SceneFrame` 记录 GPU 提交。提交完成后，可以通过 `Renderer3D::ray_output()` 读取显示映射之前的线性 HDR。零尺寸、失败和切换渲染路径会使旧输出失效。
 
-- Hybrid 先用光栅深度选出像素中心的实例与三角形，解析出主命中后供后续阶段共用。固定机位、场景未变且没有时序消费者时，继续使用已解析的 G-buffer。无时序依赖的 Path 直接采样相机射线。见[实测、回退条件与验收记录](hybrid-gbuffer.md)。
+每次调用 `render_rays`，CPU 会按行比对提交的材质表和纹理标识。表内容相同就复用已有材质特征。首次绑定或内容变化时，CPU 重新检查全部材质，包括只可能经反射或折射命中的表面。任一 `transmission` 非零都会禁止省略镜面透射。叶片的 `diffuse_transmission` 单独处理。
+
+外部程序已经算好顶点位置和法线时，可用 `deform::Stream::from_evaluated_vertices` 创建每顶点 32 字节的姿态流。固定拓扑下按原顶点顺序调用 `update_vertices`。快照返回零切线。需要让 GPU 蒙皮或形态变形写入切线时，使用 `Deformer::stream` 或 `Stream::from_vertices` 创建每顶点 48 字节的完整姿态流。
+
+标准 TLAS 已构建且实例数量不变时，只更新顶点姿态的实例会复用原生描述符。变形仍会更新加速结构包围盒和历史标记。受影响的实例继续计入重建阈值，`SceneStats::instance_writes` 仅统计实际写入的描述符。详见[风动森林验证](hybrid-local-rough.md#第三十五轮变形网格的加速结构与描述符)。
+
+- Hybrid 先用光栅深度选出像素中心的实例与三角形，解析出主命中后供后续阶段共用。固定机位、场景未变且没有时序消费者时，继续使用已解析的 G-buffer。无需运动矢量、插件或间接光过滤的 RAW Hybrid 视口使用[三层主命中缓冲](hybrid-local-rough.md#第十四轮省去-raw-hybrid-未读取的运动矢量)，公开可见性接口仍输出四层。无时序依赖的 Path 直接采样相机射线。见[实测、回退条件与验收记录](hybrid-gbuffer.md)。
 - Bevy 实体挂载 `RayLight` 后，系统按可见性和世界变换提取方向光、点光、聚光或矩形光。常量自发光网格参与选灯，贴图自发光仍在命中时求值。
 - Studio 的 Ray tracing 页分别设置 Scene 和 Game。项目保存到 `sampling.transport`，默认关闭。旧版 `sampling.rays` 预算不会开启新视口。Vulkan 必须在创建设备时请求射线查询能力。
 - 视口选择分层、独立或自适应采样。ReSTIR 可选 DI、GI、PT 或 Enhanced。使用 NRC 或 SHaRC 时关闭储备池，防止两个估计器同时替代同一段路径。缓存依赖本地 SDK 桥和兼容设备，建议先用 Native 作基线。
@@ -42,6 +50,10 @@ Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference�
 
 Local 根据整个场景决定保存哪些路径状态。标准无贴图材质只需保存已命中的实例、三角形、重心坐标和距离，恢复时直接重建几何，无需重复追踪。纯环境光下已命中的路径可省去上一个接收点的信息。多层标准玻璃保留有序的实例栈，从材质表恢复折射率。需要贴图足迹、材质图或介质自由程时仍保存对应的完整状态。
 
+在使用单个方向光与环境光、规则二值裁剪和固定级别基础色的 Hybrid Deferred Local 单样本路径中，若关闭轮盘且不需要额外信号，整帧队列可能一次完成首段和续追两次调度。DX12 还需要使用线性基础色缓存。超过 9 行时，整帧分配受 128 MiB 和设备单缓冲上限共同约束，超出则继续分带复用。整帧方案每条记录 56 字节，原生 1080p 队列约 110.74 MiB。见[调度与显存实测](hybrid-local-rough.md#减少-local-队列的分批调度)。
+
+开启 RR 或 NRD 时，满足条件的 1 SPP 视图也能使用紧凑队列。固定纹理层级的过滤路径每条 96 字节，需要保留纹理足迹时为 112 字节。RR 单滤镜可以只输出命中距离和材质引导数据，同时保留完整的 HDR、表面运动和反射运动。见[风动森林对照](hybrid-filtered-local.md)。
+
 在 `reference_trace live`、`bench` 或离线参考模式中设置 `TRACE_SCHEDULE=local`，控制台打印实际调度。默认值为 `mega`。参见[功能与性能验证](local-coverage.md)、[最初的对照实验](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
 
 Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 1 SPP 光照会自动使用独立计算着色器。Mega 和 Local 的调度选择不变。适用条件、启动成本及固定输入的硬件计数见 [Vulkan 连续慢帧验证](vulkan-registers.md)。
@@ -69,7 +81,7 @@ renderer.set_ray_environment(Some(map.rotated(orientation.to_array())?))?;
 | `schedule` | Megakernel | Wavefront 每跳压缩存活路径并间接调度。Sorted 仅把第一次延伸的命中按材质分组，批量查可见性，后续反弹留在同一次着色器调用中。两者都需要路径状态显存。 |
 | `joint_mis` | 开启 | 独立采样把光源选中概率和选中后的方向密度相乘。连接和散射命中使用同一概率。储备池重放保持条件权重。 |
 | `secondary_motion` | 自动 | 原生 RR 使用次级运动。REBLUR 和 RELAX 默认使用首命中运动，可以显式覆盖。 |
-| `path_guiding` | 关闭 | 从上一帧首命中方向增量训练粗、细两层世界空间表。前两个顶点中满足条件的漫反射表面可查询至多两个方向峰，显式连接与散射使用相同的混合密度。与 ReSTIR 同开时只引导独立路径，1 SPP 时没有额外路径。 |
+| `path_guiding` | 关闭 | 从上一帧首命中方向增量训练粗、细两层世界空间表。前两个顶点中满足条件的漫反射表面可查询至多两个方向峰，显式连接与散射使用相同的混合密度。视口要求 `reuse = Off`。底层 `GpuTransport` 同开复用时只引导额外的独立路径。详见 [ReSTIR 与引导实验](restir-pg.md)。 |
 | `caustics` / `caustic_branches` | 关闭 / 2 | 首次漫反射后遇到低粗糙度金属或透射材质，复用前缀并平均 2 或 4 条后续路径。没有覆盖全部焦散路径。 |
 | `nrc_training_percent` | `2.0` | 仅 NRC 使用。手动指定训练候选像素占比，范围为 (0, 100]。修改后重建缓存及视口历史。底层可调用 `GpuTransport::set_nrc_training_percent(2.)`。测试程序读取 `TRACE_NRC_TRAINING_PERCENT=2`。需要 ABI 2 缓存桥。详见[森林实测](hybrid-nrc.md)。 |
 | `cache_interval` | 1 | NRC 和 SHaRC 在前九次训练后每 1 到 8 帧更新。预测仍按原分辨率查询，跳帧期间使用实际训练帧的矩阵。几何变化触发提前更新。 |

@@ -72,11 +72,13 @@ Varying vertex_main(Vertex v, uint id : SV_InstanceID, uint index:SV_VertexID) {
 #endif
     float3 offset=float3(0,0,0);
     if(abs(draw.data.z)>1.5f){
-        uint2 at = uint2(3u*(index%256u),index/256u);
+        uint pitch=dimensions(posed).x/256u;
+        uint2 at = uint2(pitch*(index%256u),index/256u);
         v.position=READ(posed,at).xyz;
         v.normal=READ(posed,at+uint2(1,0)).xyz;
-        v.tangent=READ(posed,at+uint2(2,0));
-        if(draw.data.y==7.0f)offset=READ(before_pose,at).xyz-v.position;
+        v.tangent=float4(0,0,0,0);
+        if(pitch==3u)v.tangent=READ(posed,at+uint2(2,0));
+        if(draw.data.y==7.0f)offset=READ(before_pose,uint2((dimensions(before_pose).x/256u)*(index%256u),at.y)).xyz-v.position;
         draw.data.z*=0.5f;
     }
     o.delta=mul(transpose(float4x4(draw.a,draw.b,draw.c,draw.d)),float4(offset,0));

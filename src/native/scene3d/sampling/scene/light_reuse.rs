@@ -100,11 +100,16 @@ impl RestirLights {
         budget: [u32; 4],
     ) -> Result<Vec<u8>> {
         let o = self.options().unwrap_or_default();
-        let scatter = match o.prefix {
+        let mut scatter = match o.prefix {
             PrefixProposal::Material(m) => m,
             _ => super::Scatter::Lambert,
         }
         .encode()?;
+        if o.needs_materials() {
+            // The receiver can be embedded in a different closed shell.
+            // Surface prefixes do not use the uniform lobe parameters.
+            scatter[0][0] = u32::from(primary.palette()?.has_solids);
+        }
         let rows = [
             [
                 o.footprint_scale,
@@ -137,8 +142,17 @@ impl RestirLights {
     }
 }
 
+/// Public draws expose the RGB statistic. Transport stores only replay data.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum BankUse {
+    #[default]
+    Public,
+    Replay,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Domain {
+    pub usage: BankUse,
     strategy: LightStrategy,
     temporal: bool,
     enhanced: Option<(EnhancedLights, u32)>,
@@ -161,11 +175,8 @@ pub(super) struct Bank {
 impl Bank {
     fn shape(domain: Domain) -> (u32, bool) {
         let planes = domain.enhanced.map_or(3, |(o, _)| {
-            if o.enhancements.contains(Enhancements::FORCE_NEE) {
-                4
-            } else {
-                5
-            }
+            3 + u32::from(domain.usage == BankUse::Public)
+                + u32::from(!o.enhancements.contains(Enhancements::FORCE_NEE))
         });
         (
             planes,
@@ -216,8 +227,9 @@ impl Bank {
     }
 }
 impl RestirLights {
-    pub(super) fn domain(self) -> Domain {
+    pub(super) fn domain(self, usage: BankUse) -> Domain {
         Domain {
+            usage,
             strategy: self.strategy,
             temporal: self.history_limit > 0,
             enhanced: self.options().map(|o| (o, self.neighbors)),
@@ -253,5 +265,32 @@ impl RestirLights {
             return Err(invalid("invalid history limit or neighborhood"));
         }
         self.budget.encode(bounds.0, bounds.1, remaining)
+    }
+}
+
+#[test]
+fn transport_omits_only_the_diagnostic_plane() {
+    for (strategy, public, replay) in [
+        (LightStrategy::Direct, 3, 3),
+        (LightStrategy::Indirect, 4, 3),
+        (LightStrategy::Path { max_bounces: 6 }, 4, 3),
+        (
+            LightStrategy::Enhanced(EnhancedLights {
+                enhancements: Enhancements::ALL.without(Enhancements::FORCE_NEE),
+                ..Default::default()
+            }),
+            5,
+            4,
+        ),
+    ] {
+        let settings = RestirLights {
+            strategy,
+            ..Default::default()
+        };
+        let external = settings.domain(BankUse::Public);
+        let internal = settings.domain(BankUse::Replay);
+        assert_eq!(Bank::shape(external), (public, true));
+        assert_eq!(Bank::shape(internal), (replay, true));
+        assert!(external != internal);
     }
 }

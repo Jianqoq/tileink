@@ -183,7 +183,11 @@ impl QueryView {
         }
         let revision = self.revision.wrapping_add(1);
         let mut patches: Vec<(usize, Vec<u8>)> = Vec::new();
-        let mut instances = Vec::with_capacity(edits.len());
+        // A changed pose updates BLAS bounds in place. Standard TLAS records
+        // retain the same transform, mask, corner code and device address.
+        // Partitioned updates still need a WRITE_INSTANCE for changed bounds.
+        let retain = !resize && self.map.partition.is_none() && self.map.built.get();
+        let mut instances = Vec::new();
         if resize {
             let header = [
                 n as f32,
@@ -195,7 +199,12 @@ impl QueryView {
         }
         for &(index, key) in edits {
             let [a, b, c, _] = key.model.transpose().to_cols_array_2d();
-            instances.push(key.placement(index));
+            if !retain || self.keys[index] != key {
+                if instances.is_empty() {
+                    instances.reserve(edits.len());
+                }
+                instances.push(key.placement(index));
+            }
             let offset = 16 + index * 80;
             let input = &self.inputs[key.slot];
             let row = [
@@ -208,19 +217,16 @@ impl QueryView {
                 a,
                 b,
                 c,
-                [
-                    f32::from_bits(revision),
-                    f32::from_bits(key.alpha),
-                    f32::from_bits(key.material as u32),
-                    0.,
-                ],
+                key.metadata(revision),
             ];
             append(&mut patches, offset, &row);
         }
         for index in n..self.keys.len() {
             instances.push(super::slots::spare(index, self.keys[0].slot));
         }
-        let refit = policy.permits(self.refits, self.turnover, instances.len(), self.keys.len());
+        // Count every affected bound, even when no descriptor was rewritten.
+        let affected = edits.len() + self.keys.len().saturating_sub(n);
+        let refit = policy.permits(self.refits, self.turnover, affected, self.keys.len());
         let meshes = self.next_inputs();
         let mut build = Build {
             resident: false,
@@ -269,7 +275,7 @@ impl QueryView {
             m.refresh = false;
         }
         self.turnover = if refit {
-            self.turnover.saturating_add(build.instances.len())
+            self.turnover.saturating_add(affected)
         } else {
             0
         };

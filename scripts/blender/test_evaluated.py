@@ -8,6 +8,25 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tileink
+from tileink.scene import indexed_corners
+
+
+def test_indexed_corners():
+    corners = np.arange(6, dtype="i")
+    points = np.array([0, 1, 2, 0, 2, 3], dtype="i")
+    uv = np.zeros((6, 2), dtype="f")
+    gather, indices = indexed_corners(corners, points, uv, True)
+    assert len(gather) == 5  # Both triangles start at point zero.
+    assert indices[::3].tolist() == [0, 1]
+    assert np.array_equal(points[gather][indices], points)
+    # A UV seam or split normals prevent sharing point 2 across loops.
+    for smooth in (False, True):
+        uv[4, 0] = float(smooth)
+        gather, indices = indexed_corners(corners, points, uv, smooth)
+        assert np.array_equal(gather[indices], corners)
+    # Separate points stay separate even if they coincide in the bind pose.
+    gather, indices = indexed_corners(corners, corners, uv, True)
+    assert np.array_equal(gather[indices], corners)
 
 
 def export(cache):
@@ -65,6 +84,11 @@ def test_geometry(cache):
     assert moved["model"] != box["model"] and moved["geometry"] == box["geometry"]
     assert deformed["geometry"] != grid["geometry"]
     assert grid["pose"] is not None and grid["pose"] == deformed["pose"]
+    assert grid["topology"] is not None and grid["topology"] == deformed["topology"]
+    indices = np.fromfile(cache.root / f"{grid['topology']}.idx", dtype="<u4")
+    assert len(indices) == grid["material"]["count"]
+    assert np.array_equal(indices[::3], np.arange(len(indices) // 3))
+    assert indices.max() < len(initial) // 32 < len(indices)
     assert (cache.root / f"{deformed['geometry']}.bin").read_bytes() != initial
     assert len(list(cache.root.glob("*.bin"))) == 2
     for obj in (cloth, body):
@@ -94,11 +118,14 @@ def test_correspondence(cache):
         pose = first["pose"]
         assert pose is not None and second["objects"][0]["pose"] == pose
         assert not second["reset"]
+        assert first["topology"] is not None
+        assert first["topology"] == second["objects"][0]["topology"]
         # Identical counts and connectivity, different point correspondence.
         ids.data[0].value, ids.data[1].value = 1, 0
         mesh.update()
         permuted = export(cache)
         assert permuted["reset"] and permuted["objects"][0]["pose"] != pose
+        assert not (cache.root / f"{first['topology']}.idx").exists()
         mesh.uv_layers.active.data[0].uv.x += .125
         mesh.update()
         changed = export(cache)
@@ -182,6 +209,7 @@ def test_sheet(api, sheet, blend):
 
 tileink.register()
 try:
+    test_indexed_corners()
     bpy.context.scene.render.engine = "TILEINK"
     with tempfile.TemporaryDirectory() as folder:
         test_geometry(tileink.SceneCache(Path(folder)))

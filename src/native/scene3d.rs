@@ -54,7 +54,26 @@ pub struct Mesh {
     extended: bool,
     vertices: usize,
     usable_faces: usize,
+    uv_pattern: u32,
+    primitive_id: graphics::PrimitiveId,
 }
+fn triangle_numbers(indices: &[u32]) -> graphics::PrimitiveId {
+    use graphics::PrimitiveId;
+    if indices.iter().copied().eq(0..indices.len() as u32) {
+        PrimitiveId::Sequential
+    } else if indices
+        .iter()
+        .step_by(3)
+        .copied()
+        .eq(0..(indices.len() / 3) as u32)
+    {
+        // Only the first corner contributes a flat varying in a triangle list.
+        PrimitiveId::Leading
+    } else {
+        PrimitiveId::Hardware
+    }
+}
+
 fn invalid(reason: &str) -> NativeError {
     NativeError::Recording(reason.into())
 }
@@ -92,6 +111,26 @@ impl Mesh {
                 (b - a).cross(c - a).try_normalize().is_some()
             })
             .count()
+    }
+    // UV0 on cutout cards often cycles through the same corners of a unit square.
+    // Four triangles fit in 24 bits. The high marker distinguishes a valid all-zero
+    // pattern from an unsupported mesh. Check the complete index stream once.
+    fn uv_pattern(vertices: &[Vertex], indices: &[u32]) -> u32 {
+        let mut pattern = 1 << 24;
+        for (i, &index) in indices.iter().enumerate() {
+            let [u, v] = vertices[index as usize].uv;
+            if !matches!(u, 0. | 1.) || !matches!(v, 0. | 1.) {
+                return 0;
+            }
+            let bits = u as u32 | ((v as u32) << 1);
+            let shift = 2 * (i % 12);
+            if i < 12 {
+                pattern |= bits << shift;
+            } else if (pattern >> shift) & 3 != bits {
+                return 0;
+            }
+        }
+        pattern
     }
     fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), NativeError> {
         if indices.is_empty()
@@ -149,9 +188,46 @@ impl Mesh {
             bounds: visibility::Bounds::from_indexed(vertices, indices),
             vertices: vertices.len(),
             usable_faces: Self::usable_faces(vertices, indices),
+            primitive_id: if attributes.is_none() {
+                triangle_numbers(indices)
+            } else {
+                graphics::PrimitiveId::Hardware
+            },
+            uv_pattern: if attributes.is_none() {
+                Self::uv_pattern(vertices, indices)
+            } else {
+                0
+            },
             extended: attributes.is_some(),
         })
     }
+}
+
+#[test]
+fn cutout_uv_pattern_requires_exact_periodic_indexed_corners() {
+    let mut vertices = [[0., 1.], [1., 0.], [1., 1.], [0., 0.]].map(|uv| Vertex {
+        position: [0.; 3],
+        normal: [0., 1., 0.],
+        uv,
+    });
+    let mut indices = [0, 1, 2, 0, 2, 3, 3, 1, 2, 1, 0, 3].repeat(3);
+    let pattern = Mesh::uv_pattern(&vertices, &indices);
+    assert_ne!(pattern, 0);
+    for (prim, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
+        let corners = pattern >> (6 * (prim & 3));
+        for (i, &vertex) in tri.iter().enumerate() {
+            let bits = corners >> (2 * i);
+            assert_eq!(
+                [(bits & 1) as f32, ((bits >> 1) & 1) as f32],
+                vertices[vertex as usize].uv
+            );
+        }
+    }
+    assert_ne!(Mesh::uv_pattern(&vertices, &[3, 3, 3]), 0);
+    *indices.last_mut().unwrap() = 0;
+    assert_eq!(Mesh::uv_pattern(&vertices, &indices), 0);
+    vertices[2].uv[1] = 1.0_f32.next_down();
+    assert_eq!(Mesh::uv_pattern(&vertices, &indices[..3]), 0);
 }
 
 /// The first forward pass uses bilinear clamped texture sampling and depth-writing

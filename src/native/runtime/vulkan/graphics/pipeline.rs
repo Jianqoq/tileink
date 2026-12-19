@@ -108,7 +108,7 @@ pub(super) fn create(
         Program::Basic => (32, &attributes[..3]),
         Program::Visibility => (32, &attributes[..1]),
         Program::VisibilityExtended => (88, &attributes[..1]),
-        Program::Cutout => (32, &cutout[..2]),
+        Program::Cutout | Program::CutoutSequential => (32, &cutout[..2]),
         Program::CutoutExtended => (88, &cutout[..]),
         _ => (88, &attributes[..]),
     };

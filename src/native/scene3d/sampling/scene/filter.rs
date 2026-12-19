@@ -80,39 +80,53 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
     lobes[12..16].fill([0., 0., 0., 1e8]);
     lobes[20..24].fill([0., 0., 0., 1e8]);
     let hits = device.upload([4, 4], &hits)?;
-    let lobes = device.upload([4, 6], &lobes)?;
+
     let color = device.upload(size, &[[1.; 4]; 4])?;
     let mut paths = [[1e8, 1e8, 0., 0.]; 4];
     paths[1] = [-1.25, 0.625, 1e8, 1e8];
     let optics = device.upload(size, &paths)?;
     let kernel = pipeline(RayFilter::RayReconstruction(RayModel::F), size, false)?;
-    let mut b = NativeShaderBatch::new(&ctx);
-    let params = [[0.0f32, 0., 1., 0.], [0.25, -0.125, 0., 1.]];
-    let mut args = vec![
-        b.buffer(bytemuck::bytes_of(&params).to_vec())?,
-        b.import_texture(&hits)?,
-        b.import_texture(&lobes)?,
-        b.import_texture(&color)?,
-    ];
-    for &format in &sdk::RR_FORMATS[..9] {
-        args.push(b.overwrite_texture(&ctx.create_texture_format(size, 1, false, format)?)?);
+    // The distance-only producer omits RGB lighting, not either motion
+    // vector. The third pixel falls back to the measured glossy distance.
+    for i in 0..4 {
+        lobes[i][3] = 2.;
+        lobes[i + 4][3] = 3.;
     }
-    args.push(b.import_texture(&optics)?);
-    b.record(&kernel, &args)?;
-    for slot in [4, 12] {
-        b.batch
-            .readback(args[slot].0)
-            .map_err(NativeError::Recording)?;
+    let mut reduced = [[0.; 4]; 16];
+    reduced[..4].fill([2., 3., 0., 0.]);
+    reduced[4..].copy_from_slice(&lobes[8..20]);
+    for (height, mode, values) in [(6, 0., &lobes[..]), (4, -1., &reduced[..])] {
+        let lobes = device.upload([4, height], values)?;
+        let mut b = NativeShaderBatch::new(&ctx);
+        let params = [[0.0f32, 0., 1., 0.], [0.25, -0.125, mode, 1.]];
+        let mut args = vec![
+            b.buffer(bytemuck::bytes_of(&params).to_vec())?,
+            b.import_texture(&hits)?,
+            b.import_texture(&lobes)?,
+            b.import_texture(&color)?,
+        ];
+        for &format in &sdk::RR_FORMATS[..9] {
+            args.push(b.overwrite_texture(&ctx.create_texture_format(size, 1, false, format)?)?);
+        }
+        args.push(b.import_texture(&optics)?);
+        b.record(&kernel, &args)?;
+        for slot in [4, 12, 9, 11] {
+            b.batch
+                .readback(args[slot].0)
+                .map_err(NativeError::Recording)?;
+        }
+        let data = b.submit()?.readback()?;
+        // Half-float pairs after jitter removal and conversion to normalized UV.
+        // Every primary is (+.125,+.125). Reflections are respectively
+        // rejected, valid (-.25,+.5), untraced and missed.
+        assert_eq!(data[0], bytemuck::bytes_of(&[0x3000u16; 8]));
+        assert_eq!(
+            data[1],
+            bytemuck::bytes_of(&[0x4000u16, 0x4000, 0xb400, 0x3800, 0, 0, 0x4000, 0x4000])
+        );
+        assert_eq!(data[2], bytemuck::bytes_of(&[5.0f32, 5., 3., 65504.]));
+        assert_eq!(data[3], bytemuck::bytes_of(&[2.0f32; 4]));
     }
-    let data = b.submit()?.readback()?;
-    // Half-float pairs after jitter removal and conversion to normalized UV.
-    // Every primary is (+.125,+.125). Reflections are respectively
-    // rejected, valid (-.25,+.5), untraced and missed.
-    assert_eq!(data[0], bytemuck::bytes_of(&[0x3000u16; 8]));
-    assert_eq!(
-        data[1],
-        bytemuck::bytes_of(&[0x4000u16, 0x4000, 0xb400, 0x3800, 0, 0, 0x4000, 0x4000])
-    );
     ctx.check_validation()?;
     Ok(())
 }
@@ -282,7 +296,11 @@ impl RayPass for FilterPass {
         let shift = [
             x,
             y,
-            f32::from(transport.has_coverage()),
+            if split.size().1 == size[1] * 4 {
+                -1.
+            } else {
+                f32::from(transport.has_coverage())
+            },
             f32::from(secondary.is_some()),
         ];
         let params =

@@ -11,6 +11,47 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tileink
 
 
+def check_palette(worker, request, sdk):
+    # Two slots stay in the palette. Only the visible cube changes its binding.
+    cube, water = sorted(request["objects"], key=lambda o: o["material"]["count"])
+    offscreen = list(cube["model"])
+    offscreen[12] += 100.
+    a = dict(cube["material"], color=[.9, .1, .1], glass=False)
+    b = dict(a, color=[.1, .1, .9])
+    visible = dict(cube, material=a)
+    objects = [dict(cube, id=max(cube["id"], water["id"]) + 1, model=offscreen, material=a),
+               dict(water, material=dict(b, count=water["material"]["count"])), visible]
+
+    def render(rows, history):
+        worker.start(dict(request, objects=objects, filter="RR_F" if sdk else "Off", reset=False))
+        pixels, info = worker.receive()
+        assert info["material_rows"] == rows and info["uploaded"] == 0, info
+        assert not sdk or info["history_index"] == history, info
+        return pixels
+
+    red = render(2, 0)
+    render(2, 1)
+    visible["material"] = b
+    blue = render(2, 0)
+    assert not np.array_equal(red, blue)
+    render(2, 1)
+    visible["material"] = dict(b, glass=True)
+    glass = render(3, 0)
+    assert not np.array_equal(blue, glass)
+    visible["material"] = b
+    restored = render(2, 0)
+    if sdk:
+        # Even repeated RR resets with no edits can give different pixels.
+        def distance(reference):
+            return np.abs(restored - reference).mean()
+        assert distance(blue) < min(distance(red), distance(glass))
+    else:
+        assert np.array_equal(blue, restored)
+    # A zero-weight thin sheet still requires two-sided shading.
+    visible["thin_diffuse"] = 0.
+    render(3, 0)
+
+
 def exercise(api, sdk):
     scene = bpy.context.scene
     scene.tileink.backend = api
@@ -69,9 +110,14 @@ def exercise(api, sdk):
         assert not after["reset"] and not np.array_equal(a, b)
         assert {o["pose"] for o in before["objects"]} == {o["pose"] for o in after["objects"]}
         assert len(list(worker.root.glob("*.bin"))) == 2
+        # A still uses the latest geometry as a new static mesh. Returning
+        # to the live view uploads that pose once, independent of denoising.
+        frame(1, single_frame=True)
+        frame(1)
+        frame(0)
         if sdk:
             for method in ("Reblur", "Relax", "RR_F", "RR"):
-                frame(int(method == "Reblur"), method, history=0)
+                frame(0, method, history=0)
                 frame(0, method, history=1)
                 # Changing the sample count rebuilds the viewport once.
                 frame(0, method, 4, history=0)
@@ -86,9 +132,9 @@ def exercise(api, sdk):
                 ocean.time += .2
                 changed, _ = frame(1, "RR", history=index)
                 assert not changed["reset"]
-            # Rebuilding the bind mesh on return to RAW must use the last pose.
-            frame(1)
-            frame(1, "RR", history=0)
+            # Filter changes reset history but reuse the exact same pose.
+            frame(0)
+            frame(0, "RR", history=0)
             ocean.viewport_resolution += 1
             changed, _ = frame(1, "RR", history=0)
             assert changed["reset"]
@@ -105,7 +151,7 @@ def exercise(api, sdk):
             for percent in (2., 2.5):
                 settings.nrc_training_percent = percent
                 for index in range(2):
-                    request, _ = frame(int(percent == 2. and index == 0), "RR", history=index)
+                    request, _ = frame(0, "RR", history=index)
                     assert request["nrc_training_percent"] == percent
             settings.nrc_training_percent = 2.
             for mode in ("Nrc", "Sharc"):
@@ -136,7 +182,10 @@ def exercise(api, sdk):
             raise AssertionError("bad protocol accepted")
         # The child discards the entire failed session, then resumes caching.
         frame(2)
-        frame(0)
+        request, _ = frame(0)
+        check_palette(worker, request, False)
+        if sdk:
+            check_palette(worker, request, True)
     finally:
         bpy.app.handlers.depsgraph_update_post.remove(invalidate)
         worker.close()

@@ -75,6 +75,7 @@ struct TiWalkState{
     float3 view;
 #if TI_PREFIX==4
     float2 bary;
+    float distance;
     float2 cone;
     TiMedia media;
     TiFootprint footprint;
@@ -91,7 +92,7 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
     hit.position=w.position;
     hit.normal=w.normal;
     hit.uv=state.bary;
-    hit.t=0;
+    hit.t=state.distance;
     float4 m[16],uv;
     float3 dn[2];
 #if TI_ATLAS==4
@@ -99,11 +100,12 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
     if(bounce==1u && TI_LOAD(surface_inputs,pixel+uint2(2,3)*size).w>0){
         [unroll]for(uint j=0;j<16;j++)m[j]=TI_LOAD(surface_inputs,pixel+uint2(j%4,j/4)*size);
         float4 attr[9];
-        ti_attributes(float4(float(hit.obj),float(hit.prim),hit.uv),hit.normal,0,state.view,state.cone.x,state.footprint,dn,attr);
+        float3 unused;
+        ti_attributes(hit,false,state.view,state.cone.x,state.footprint,dn,unused,attr);
     }else
 #endif
     if(!ti_path_material(hit,state.view,state.cone.x,state.footprint,dn,m,uv))return false;
-    if(bounce==1u && m[8].w>0 && !ti_interior(state.media,hit.position,state.view,w.face))return false;
+    if(bounce==1u && TI_RAW(4u).x!=0u && !ti_interior(state.media,hit.position,state.view,w.face))return false;
     TiInterface boundary=ti_boundary(state.media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
     TiLobes lobes=ti_material_lobes(m,w.normal,state.view,boundary);
 #else
@@ -126,12 +128,15 @@ bool ti_light_step(inout TiLightWalk w,float2 u,uint key,uint2 pixel,uint bounce
     TiHit h;
     float3 start=w.position;
 #if TI_PREFIX==4
-    start=ti_depart(hit,pick.through!=0u,m[8].w>0);
+    // A reflection embedded in a solid must leave from the same side
+    // during candidate selection and final replay.
+    start=ti_scatter_origin(hit,pick.through!=0u,m[8].w>0,state.view,bounce>1u && state.media.depth>0u);
 #endif
     if(!ti_closest_from(start,dir,0.0f,3.402823466e+38f,255u,w.face,h))return false;
 #if TI_PREFIX==4
     if(pick.through!=0u && !ti_cross(state.media,boundary,w.face.x))return false;
     state.bary=h.uv;
+    state.distance=h.t;
     state.footprint=ti_scattered_frame(state.footprint,state.view,lobes,dn,pick,h);
     state.cone=ti_advance_cone(state.cone,h.t,pick.spread,pick.through!=0u && lobes.thin==0u?lobes.eta:1.0f);
 #endif

@@ -45,22 +45,48 @@ fn live_view_tracks_material_and_light_edits_and_rejects_stale_output() -> Resul
         };
         config.mode = mode;
         let lights = [Light::lux([0., 0., -1.], [scale * std::f32::consts::PI; 3])];
-        scene
-            .render_rays(
-                &mut renderer,
-                &target,
-                [17, 13],
-                View::default(),
-                config,
-                &lights,
-            )?
-            .wait()?;
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            [17, 13],
+            View::default(),
+            config,
+            &lights,
+        )?;
+        let surface_bytes = frame.stats.surface_bytes;
+        frame.wait()?;
         let image = d.read_f32(renderer.ray_output().unwrap())?;
         assert!(
             (image[110][0] - red * scale).abs() < 0.001,
             "{:?}",
             image[110]
         );
+        if mode == TransportMode::Hybrid {
+            // One visible diffuse plane. A secondary ray can only miss.
+            // GI must keep the analytic direct result without allocating
+            // a full material atlas for the reservoir walk.
+            let guided = scene.render_rays(
+                &mut renderer,
+                &target,
+                [17, 13],
+                View::default(),
+                pbr::RaySettings {
+                    reuse: TransportReuse::Indirect,
+                    bounces: 1,
+                    ..config
+                },
+                &lights,
+            )?;
+            let bytes = guided.stats.surface_bytes;
+            guided.wait()?;
+            assert!(bytes <= surface_bytes, "{bytes} > {surface_bytes}");
+            let replay = d.read_f32(renderer.ray_output().unwrap())?;
+            assert!(
+                (replay[110][0] - red * scale).abs() < 0.001,
+                "{:?}",
+                replay[110]
+            );
+        }
         assert!(
             scene
                 .render_rays(
@@ -1177,6 +1203,10 @@ fn hybrid_raster_tracks_depth_slot_changes_and_queued_frames() -> Result<()> {
         let first = draw(&mut renderer, 0.4, false, false, view, config)?;
         let first_names = names(&first);
         let raster = first_names.contains(&"Raster visibility");
+        // Three full-precision hit planes and one radiance plane.
+        // Raster visibility also retains its ID target and depth surface.
+        let bytes = 17 * 13 * (4 * 16 + if raster { 12 } else { 0 });
+        assert_eq!(first.stats.surface_bytes, bytes);
         if cfg!(feature = "dx12") {
             assert!(raster);
         }
@@ -1192,6 +1222,7 @@ fn hybrid_raster_tracks_depth_slot_changes_and_queued_frames() -> Result<()> {
             );
         }
         let same = draw(&mut renderer, 0.4, false, false, view, config)?;
+        assert_eq!(same.stats.surface_bytes, bytes);
         if raster {
             assert_eq!(names(&same), ["Ray transport", "Ray display"]);
         }

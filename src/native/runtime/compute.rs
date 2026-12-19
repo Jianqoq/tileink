@@ -36,6 +36,8 @@ mod resource;
 pub(crate) mod uniforms;
 pub use resource::{Resource, SamplerFilter, Texture};
 pub struct Pass {
+    #[cfg(feature = "dx12")]
+    pub omm_key: Option<String>,
     #[cfg(feature = "vulkan")]
     pub partition_key: Option<String>,
     pub initialization: Option<ResourceId>,
@@ -68,6 +70,10 @@ impl Pass {
         artifact
     }
     pub(crate) fn key(&self) -> &str {
+        #[cfg(feature = "dx12")]
+        if let Some(key) = &self.omm_key {
+            return key;
+        }
         #[cfg(feature = "vulkan")]
         if let Some(key) = &self.partition_key {
             return key;
@@ -411,10 +417,26 @@ impl ComputeBatch {
             return Ok(());
         }
         self.commands.push(Command::Dispatch(self.passes.len()));
-        #[cfg(feature="vulkan")]
-let partition_key=ordered.iter().any(|(binding,id)|binding.kind==BindingKind::Acceleration && matches!(&self.resources[id.index],Resource::Acceleration(m) if m.partition.is_some()))
-.then(||format!("ptlas/{}",native_source.as_ref().map_or(shader.entry,|s|s.key.as_str())));
+        #[cfg(any(feature = "vulkan", feature = "dx12"))]
+        let accel_variant = |prefix: &str, enabled: fn(&super::ray::Acceleration) -> bool| {
+            let uses_variant = ordered.iter().any(|(binding, id)| {
+                binding.kind == BindingKind::Acceleration
+                    && matches!(&self.resources[id.index], Resource::Acceleration(m) if enabled(m))
+            });
+            uses_variant.then(|| {
+                let key = native_source
+                    .as_ref()
+                    .map_or(shader.entry, |s| s.key.as_str());
+                format!("{prefix}/{key}")
+            })
+        };
+        #[cfg(feature = "vulkan")]
+        let partition_key = accel_variant("ptlas", |m| m.partition.is_some());
+        #[cfg(feature = "dx12")]
+        let omm_key = accel_variant("omm", |m| m.native.has_omm);
         self.passes.push(Pass {
+            #[cfg(feature = "dx12")]
+            omm_key,
             #[cfg(feature = "vulkan")]
             partition_key,
             initialization: None,

@@ -45,7 +45,7 @@ uint2 ti_cluster(uint2 p,uint lane){
     uint2 step_y=uint2(0,settings.region.y);
     float4 pos=0,n=0;
     if(all(p<settings.region.xy)){
-        pos=TI_LOAD(primary_hits,p+3u*step_y);
+        pos=TI_LOAD(primary_hits,p+TI_POSITION_PLANE*step_y);
         n=TI_LOAD(primary_hits,p);
     }
     bool hit=pos.w>0 && all(isfinite(n)) && all(isfinite(pos)) && n.w>=0;
@@ -99,7 +99,12 @@ uint2 ti_cluster(uint2 p,uint lane){
 float3 ti_punctual(uint2 mask,TiHit hit,float3 view,TiLobes l,float4 m[16],bool transmit,out float3 diffuse){
     float3 sum=0;
     diffuse=0;
+#if TI_SINGLE_SUN
+    // No loop-carried material or shadow state for a one-bit mask.
+    if(any(mask)){
+#else
     [loop]while(any(mask)){
+#endif
         uint word=mask.x==0?1u:0u;
         uint key=32u*word+firstbitlow(mask[word]);
         mask[word]&=mask[word]-1u;
@@ -107,7 +112,13 @@ float3 ti_punctual(uint2 mask,TiHit hit,float3 view,TiLobes l,float4 m[16],bool 
         TiConnection c=(TiConnection)0;
         c.ray=ti_light_ray(key,kind,hit.position,0);
         float3 d=c.ray.direction;
-        if(c.ray.distance_to_light<=0 || c.ray.cone<=0 || (!transmit && dot(hit.normal,d)<=0))continue;
+        if(c.ray.distance_to_light<=0 || c.ray.cone<=0 || (!transmit && dot(hit.normal,d)<=0)){
+#if TI_SINGLE_SUN
+            return 0;
+#else
+            continue;
+#endif
+        }
         c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
         c.weight=1;
         float3 matte;

@@ -154,7 +154,10 @@ fn compile(
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
             .descriptor_count(1)
             .stage_flags(
-                if matches!(program, Program::Cutout | Program::CutoutExtended) {
+                if matches!(
+                    program,
+                    Program::Cutout | Program::CutoutExtended | Program::CutoutSequential
+                ) {
                     vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT
                 } else {
                     vk::ShaderStageFlags::VERTEX

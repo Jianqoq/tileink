@@ -335,6 +335,15 @@ impl Adapter {
             Device::Vulkan(d) => d.enabled.primitive_id,
         }
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn opacity_micromaps(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => d.opacity_micromaps(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.enabled.opacity_micromaps,
+        }
+    }
     pub(in crate::native) fn ray_queries(&self) -> bool {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]

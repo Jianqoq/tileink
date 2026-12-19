@@ -89,7 +89,31 @@ def uses_uv(mat):
     return bool(tex and tex.type == "TEX_IMAGE" and tex.image)
 
 
-def triangles(obj, scene, mode):
+def indexed_corners(corners, loops, uv, smooth):
+    """Keep one leading vertex per face and share the other two when safe."""
+    # Split normals are loop attributes. With point normals, sharing across
+    # loops is safe only if UV bits agree, including at seams.
+    owners = corners
+    if smooth:
+        points = loops[corners]
+        representative = np.empty(int(points.max()) + 1, dtype="i")
+        representative[points] = corners
+        if np.array_equal(uv[corners].view("u4"), uv[representative[points]].view("u4")):
+            owners = points
+    first = corners[::3]
+    lookup = np.full(int(owners.max()) + 1, -1, dtype="i")
+    ordinal = np.arange(len(first), dtype="i")
+    lookup[owners[::3]] = ordinal
+    missing = np.flatnonzero(lookup[owners] < 0)
+    extra, pos = np.unique(owners[missing], return_index=True)
+    lookup[extra] = len(first) + np.arange(len(extra), dtype="i")
+    indices = lookup[owners]
+    indices[::3] = ordinal
+    gather = np.concatenate((first, corners[missing[pos]]))
+    return gather, indices.astype("<u4", copy=False)
+
+
+def triangles(obj, scene, mode, cache):
     mesh = obj.to_mesh()
     try:
         mesh.calc_loop_triangles()
@@ -114,9 +138,26 @@ def triangles(obj, scene, mode):
                 or any(m.type in {"OCEAN", "CLOTH", "MESH_SEQUENCE_CACHE", "SOFT_BODY"}
                        for m in obj.modifiers)):
             source = getattr(obj.original.data, "session_uid", None)
-            bind = (source, correspondence(mesh, tri, slots, loops, uv))
+            bind = (source, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain)
         for slot in np.unique(slots):
-            yield int(slot), vertices[tri[slots == slot].ravel()], bind
+            slot = int(slot)
+            if bind is None:
+                stream = vertices[tri[slots == slot].ravel()]
+                yield slot, stream, bind, None, len(stream)
+                continue
+            key = (bind, slot)
+            if key not in cache.layouts:
+                corners = tri[slots == slot].ravel()
+                gather, indices = indexed_corners(corners, loops, uv, mesh.normals_domain == "POINT")
+                layout = None
+                if len(gather) < len(corners):
+                    layout = cache.allocate()
+                    indices.tofile(cache.root / f"{layout}.idx")
+                else:
+                    gather = corners
+                cache.layouts[key] = (layout, gather, len(corners))
+            layout, gather, count = cache.layouts[key]
+            yield slot, vertices[gather], bind, layout, count
     finally:
         obj.to_mesh_clear()
 
@@ -153,6 +194,7 @@ class SceneCache:
         self.geometry = {}
         self.identities = {}
         self.bindings = {}
+        self.layouts = {}
         self.static_assets = {}
         self.shading = None
         self.textures = {}
@@ -294,7 +336,7 @@ class SceneCache:
             active.add(key)
             if key not in self.geometry:
                 parts = []
-                for slot, stream, bind in triangles(obj, scene, mode):
+                for slot, stream, bind, layout, count in triangles(obj, scene, mode, self):
                     # A fresh render depsgraph can mark every static object
                     # dirty. Reuse only byte-identical exported attributes.
                     asset = None
@@ -309,9 +351,9 @@ class SceneCache:
                         stream.tofile(self.root / f"{asset}.bin")
                         if bind is None:
                             self.static_assets[content] = asset
-                    parts.append((slot, asset, len(stream), bind))
+                    parts.append((slot, asset, count, bind, layout))
                 self.geometry[key] = parts
-            for slot, token, count, bind in self.geometry[key]:
+            for slot, token, count, bind, layout in self.geometry[key]:
                 # Keep motion identity independent of the evaluated mesh.
                 identity = (owner, slot, tuple(instance.persistent_id),
                             instance.parent.original.session_uid if instance.parent else 0)
@@ -334,7 +376,7 @@ class SceneCache:
                 mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
                 properties, options = self.material(obj, mat, images)
                 surfaces[identity] = (properties, options)
-                objects.append(dict(id=identities[identity], geometry=token, pose=pose,
+                objects.append(dict(id=identities[identity], geometry=token, pose=pose, topology=layout,
                                     material=dict(properties, count=count), model=columns(matrix),
                                     **options))
         if not objects:
@@ -344,7 +386,12 @@ class SceneCache:
         self.bindings = bindings
         self.identities = identities
         self.geometry = {key: value for key, value in self.geometry.items() if key in active}
-        live = {token for parts in self.geometry.values() for _, token, _, _ in parts}
+        used = {(bind, slot) for parts in self.geometry.values() for slot, _, _, bind, _ in parts}
+        for key in self.layouts.keys() - used:
+            layout, _, _ = self.layouts.pop(key)
+            if layout is not None:
+                (self.root / f"{layout}.idx").unlink(missing_ok=True)
+        live = {token for parts in self.geometry.values() for _, token, _, _, _ in parts}
         self.static_assets = {k: v for k, v in self.static_assets.items() if v in live}
         for path in self.root.glob("*.bin"):
             if path.stem.isdecimal() and int(path.stem) not in live:
@@ -361,7 +408,7 @@ class SceneCache:
         if self.shading != shading:
             self.reset = True
         self.shading = shading
-        result = dict(version=1, size=size, objects=objects, lights=lights, images=images,
+        result = dict(version=2, size=size, objects=objects, lights=lights, images=images,
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
                       mode=settings.mode, cache=settings.cache, filter=settings.filter,
                       **camera, **world)

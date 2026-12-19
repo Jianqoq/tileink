@@ -4,6 +4,8 @@ Tileink has two extension boundaries. Blender owns the scene, dependency graph, 
 
 ## Native API
 
+For a single filter, `RayPlugin::needs_split_radiance()` defaults to `true`. Keep the default if the filter reads diffuse or specular RGB. The built-in RR filter opts out. At 1 SPP, eligible Deferred Local views with secondary motion can supply a four-plane atlas. Its rows store the two hit distances in xy, world normal and roughness, diffuse albedo, and F0 with the dominant specular distance. Combined HDR, primary motion and reflected motion remain independent inputs. The frame still reports `split_signals`. NRD, chains with additional consumers, multisample coverage and cache training keep their existing layouts. See [the forest measurements](hybrid-filtered-local.md).
+
 For multisample Hybrid, see [primary visibility and denoising](hybrid-coverage.md) for the guide layout, memory cost and remaining limitations. The 1 SPP measurements below do not measure multisample performance.
 
 The source-level [Rust API](../../src/native/scene3d/pbr/plugins.rs) accepts trusted, linked implementations. It has no dynamic Rust ABI. For a built-in filter, use either the existing `RaySettings.filter` or register a filter in a chain, never both.

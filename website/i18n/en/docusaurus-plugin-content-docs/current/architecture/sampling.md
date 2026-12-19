@@ -8,6 +8,8 @@ title: Independent sampling
 
 ## GPU light transport
 
+The live viewport accepts `RaySettings::path_guiding` with `reuse = Off`. Set `TRACE_GUIDING=on` in `reference_trace live` to try it. Guiding uses world-space directions from the previous frame and leaves radiance caching under separate control. Fixed-budget ReSTIR reads the scene material table directly. A full screen material atlas is generated only when requested by a plugin.
+
 Create one `scene::GpuTransport` per view after setting up primary visibility. Hybrid consumes primary hits and traces secondary rays. Path traces the camera rays. Reference starts from a fresh jittered film. Use `render_raster` to supply a matching external visibility atlas in Hybrid mode.
 
 The live `pbr::Scene::render_rays` viewport rasterizes pixel-center instance and primitive IDs for Hybrid. Its resolved hits feed the downstream passes. An unchanged camera, scene and history generation can reuse those hits when motion is unnecessary. Cutouts and blended coverage use the same closest-hit threshold, base color texture, vertex alpha and material alpha as the ray tracer before writing depth. Shadow segments accumulate continuous transmittance through blended layers. RR, REBLUR and RELAX reuse the resolved hits and lighting guides. Fixed-topology deformation shares the current pose with the acceleration structure. Offscreen instances still cast shadows and appear in reflections. Mixed vertex layouts, GPU-authored instance transforms, missing primitive IDs or IDs that exceed the packing limit use ray queries. Solid medium boundaries use precise per-pixel queries. Path skips the separate center pass when it has no temporal dependencies.
@@ -139,6 +141,10 @@ The default Enhanced strategy shortens history for duplicated samples. This can 
 
 Use `device.supports_ray_queries()` to check for DXR 1.1 or Vulkan inline queries with non-uniform storage buffer indexing. Request `PresentationOptions::ray_queries` on Vulkan presentation devices. Use the existing `Scene3D` or `pbr::Scene` as `scene`. Set `target_id` to a scene ID or material instance `motion_id`. Supply finite camera matrices with clip depth from 0 to 1.
 
+For deforming meshes that share a repeating alpha mask with a positive cutoff, Tileink can use opacity micromaps to discard fully transparent regions. The original shader still evaluates leaf edges and uncertain regions. Vertex position updates reuse the maps. A change to the transparent regions triggers a rebuild. Continuous blending keeps its original evaluation.
+
+Vulkan requires the opacity micromap extension enabled at device creation. DX12 requires DXR 1.2 and a runtime that supports the pipeline flag for existing shaders. The host selects its runtime at startup. Pass an extracted Microsoft Agility SDK 1.620 package to the Blender build script with `-AgilitySdk` to export the SDK version and path from the DX12 worker and deploy `Tileink.D3D12.620/D3D12Core.dll` alongside it. Imported devices retain the host runtime. Unsupported devices keep the original per-hit tests.
+
 ```rust
 use tileink::scene3d::sampling::{
     SamplingDevice,
@@ -164,6 +170,8 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 ```
 
 Rendering and queries share indexed geometry. Submit any skin or morph update before preparing the view. Use `view.instance_id(hit)` to resolve a hit, since slots can change. A zero mask excludes an instance. `Scene3D::tracked_queries` follows a per-cache journal for rigid geometry with default flags. The callback API evaluates each instance. `RayLod` can impose distance, error and page limits. Disk pages load in the background while a complete coarser level remains available. For exact topology, poll `mesh.prefetch_exact()?` before use. A cold exact request can wait for disk reads.
+
+For positions and normals evaluated outside Tileink, use `deform::Stream::from_evaluated_vertices` to create a 32-byte pose per vertex. Call `update_vertices` in bind order while topology stays fixed. Snapshots return zero tangents. For GPU skinning or morph targets, allocate a 48-byte pose with `Deformer::stream` or `Stream::from_vertices` so the deformer can write tangents.
 
 Each query cache defaults to `TlasMode::Standard`. To require PTLAS, set `cache.policy.tlas.mode = TlasMode::Partitioned` during loading. Check `device.supports_partitioned_queries()` first. Unsupported devices and excess partition counts return an error. The default group size is 256. Use `view.tlas_mode()`, `view.stats().partitions_touched_upper_bound` and `view.acceleration_bytes().total()` to inspect the layout, update scope and memory.
 

@@ -277,6 +277,67 @@ fn compacted_mesh_survives_scene_changes_and_library_eviction() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+fn vulkan_pose_writes_blas_rows_only_for_changed_meshes() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((mut ctx, _)) = device()? else {
+        return Ok(());
+    };
+    if !ctx.capabilities().gpu_timestamps {
+        return Ok(());
+    }
+    ctx.set_pass_profiling(true)?;
+    let d = SamplingDevice::new(&ctx);
+    let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
+    let mut query = GpuQueries::new(&d, [1, 1])?;
+    let tex = ctx.create_texture(1, 1)?;
+    for compact in [true, false] {
+        // The quad straddles two 256-vertex rows, including a partial last row.
+        let mut data = vec![vertices()[0]; 254];
+        data.extend(vertices());
+        let mesh = Mesh::new(
+            &ctx,
+            &data,
+            &QUAD.iter().map(|i| i + 254).collect::<Vec<_>>(),
+        )?;
+        let (stream, _upload) = if compact {
+            Stream::from_evaluated_vertices(&ctx, &data)?
+        } else {
+            Stream::from_vertices(&ctx, &data)?
+        };
+        let chain = LodChain::new(&mesh).with_stream(&stream, None)?;
+        let mut scene = layers(&ctx, &chain, &tex, &[1., 6.])?;
+        let mut cache = QueryCache::new(&d);
+        for (z, offset, writes) in [(1., 0., 1), (2., 0., 0), (2., 1., 1)] {
+            scene.set(0, layer(&chain, &tex, z))?;
+            let _update = if offset > 0. {
+                for v in &mut data {
+                    v.position[2] = offset;
+                }
+                Some(stream.update_vertices(&data)?)
+            } else {
+                None
+            };
+            let view = scene.queries(&mut cache, flag)?;
+            let profile = query
+                .run(view, &rays, 255)?
+                .wait_with_gpu_profile()?
+                .expect("query profile");
+            assert_eq!(
+                profile
+                    .passes
+                    .iter()
+                    .filter(|p| p.name == "scene_pose")
+                    .count(),
+                writes
+            );
+            assert_eq!(d.read_f32(query.texture())?[0][2], z + offset);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result<()> {
     use tileink::scene3d::{
@@ -332,6 +393,11 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         assert_eq!(view.stats().mesh_refits, usize::from(i != 0 && i != 3));
         if i == 2 {
             assert!(view.stats().instance_writes >= 2);
+        } else if i != 0 {
+            // Deformation keeps the same BLAS address, even on the age
+            // rebuild at i == 3. Only the shader row needs a fresh stamp.
+            assert_eq!(view.stats().instance_writes, 0);
+            assert_eq!(view.stats().upload_bytes, 80);
         }
         let _submit = q.run(view, &rays, 255)?;
         assert_eq!(d.read_f32(q.texture())?[0], [1., 1., 1. + 2. * k, 1.]);

@@ -4,6 +4,7 @@ use super::super::{
     Sequence, Sequences, resident,
     restir::{Enhancements, program::lighting_kernel},
 };
+use super::light_reuse::BankUse;
 use super::{Layout, LightReuse, LightSelection, PrefixProposal, QUERY, Result};
 use crate::ShaderPipeline;
 
@@ -21,6 +22,7 @@ enum Passes {
 }
 #[derive(PartialEq, Eq)]
 struct Key {
+    usage: BankUse,
     routes: u32,
     grid: bool,
     passes: Passes,
@@ -30,7 +32,10 @@ struct Key {
     atlas: u32,
 }
 #[derive(Default)]
-pub(super) struct Programs(Option<(Layout, Key, Vec<ShaderPipeline>)>);
+pub(super) struct Programs {
+    pub usage: BankUse,
+    cached: Option<(Layout, Key, Vec<ShaderPipeline>)>,
+}
 
 impl Programs {
     pub fn prepare(
@@ -59,7 +64,10 @@ impl Programs {
             PrefixProposal::Surface | PrefixProposal::Hemisphere => 2,
         });
         let segments = options.map_or(1, |o| o.max_bounces + 1);
+        let public = u32::from(self.usage == BankUse::Public);
+        let replay_row = if self.usage == BankUse::Public { 4 } else { 3 };
         let mask = Key {
+            usage: self.usage,
             routes: routes.algorithm_mask(),
             grid: grid != 0,
             passes: if options.is_some() {
@@ -79,7 +87,7 @@ impl Programs {
             atlas,
         };
         if !self
-            .0
+            .cached
             .as_ref()
             .is_some_and(|(l, m, _)| l.supports(layout) && *m == mask)
         {
@@ -122,7 +130,6 @@ impl Programs {
                 let extension = if enhanced {
                     concat!(
                         include_str!("../../../../shaders/sampling/scene/light_neighbor.hlsli"),
-                        include_str!("../../../../shaders/sampling/scene/light_bank.hlsli"),
                         include_str!("../../../../shaders/sampling/scene/light_enhanced.hlsli")
                     )
                 } else {
@@ -137,7 +144,7 @@ impl Programs {
                 let header = resident::routed_prelude(
                     routes,
                     &format!(
-                        "#define TI_STAGE {stage}\n#define TI_EXTRA {extra}\n#define TI_LIGHT_GRID {grid}\n#define TI_REUSE_STAGE {stage}\n#define TI_LIGHT_STRATEGY {strategy}\n#define TI_LIGHT_SEGMENTS {segments}\n#define TI_PREFIX {prefix}\n#define TI_ATLAS {atlas}\n#define TI_COMPACT {packed}\n#define TI_DYNAMIC {dynamic}\n{QUERY}\n{surface}\n{address}\n{}\n{}\n{}\n{}\n{extension}",
+                        "#define TI_PUBLIC_BANK {public}\n#define TI_REPLAY_ROW {replay_row}u\n#define TI_STAGE {stage}\n#define TI_EXTRA {extra}\n#define TI_LIGHT_GRID {grid}\n#define TI_REUSE_STAGE {stage}\n#define TI_LIGHT_STRATEGY {strategy}\n#define TI_LIGHT_SEGMENTS {segments}\n#define TI_PREFIX {prefix}\n#define TI_ATLAS {atlas}\n#define TI_COMPACT {packed}\n#define TI_DYNAMIC {dynamic}\n{QUERY}\n{surface}\n{address}\n{}\n{}\n{}\n{}\n{extension}",
                         concat!(
                             include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
                             include_str!("../../../../shaders/sampling/scene/light_segment.hlsli")
@@ -154,6 +161,7 @@ impl Programs {
                                 include_str!(
                                     "../../../../shaders/sampling/scene/light_scatter.hlsli"
                                 ),
+                                include_str!("../../../../shaders/sampling/scene/light_bank.hlsli"),
                                 include_str!("../../../../shaders/sampling/scene/light_walk.hlsli"),
                                 include_str!("../../../../shaders/sampling/scene/light_di.hlsli")
                             )
@@ -169,9 +177,9 @@ impl Programs {
                 };
                 programs.push(lighting_kernel(size, &inputs, &header, "", body, layout)?);
             }
-            self.0 = Some((layout, mask, programs));
+            self.cached = Some((layout, mask, programs));
         }
-        self.0
+        self.cached
             .as_ref()
             .map(|(_, _, programs)| programs.as_slice())
             .ok_or_else(|| super::invalid("missing light programs"))

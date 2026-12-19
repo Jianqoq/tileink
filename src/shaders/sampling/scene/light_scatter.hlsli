@@ -11,7 +11,10 @@ float ti_atom(TiLobes l,float3 view,bool coat,bool through){
     float top=l.coat_alpha==0?l.coat:0;
     return mass*(aligned?base+top:(coat?top:base));
 }
-TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices){
+// rough_only is a compile-time choice in the Local camera integrator.
+// It excludes only tail, coat, glass, sheen and mirror events. The back
+// diffuse lobe keeps the same interval and the same hemisphere tests.
+TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only=false){
     TiScatter x=(TiScatter)0;
     float3 v=ti_local(l,view);
     if(v.z<=0)return x;
@@ -19,7 +22,7 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices)
     sincos(6.28318530718f*u.y,s,c);
     float2 disk=sqrt(u.x)*float2(c,s);
     float tail=l.tail.x;
-    if(choices.x<tail){
+    if(!rough_only && choices.x<tail){
         x.through=uint(choices.y>=l.tail.y);
         x.dir=normalize(l.t*disk.x+l.b*disk.y+l.n*((x.through!=0u?-1:1)*sqrt(saturate(1-u.x))));
         if(dot(x.dir,g)*(x.through==0u?1:-1)<=0)return (TiScatter)0;
@@ -27,9 +30,9 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices)
         x.pdf=ti_bsdf_pdf(l,view,x.dir,g);
         return x;
     }
-    float choice=(choices.x-tail)/(1-tail);
-    bool top=choice<l.coat;
-    bool glass=!top && choice<l.coat+l.glass;
+    float choice=rough_only?choices.x:(choices.x-tail)/(1-tail);
+    bool top=!rough_only && choice<l.coat;
+    bool glass=!rough_only && !top && choice<l.coat+l.glass;
     if(top){
         float3 n=l.coat_n,t=ti_axis(n),b=cross(n,t);
         float3 vc=float3(dot(view,t),dot(view,b),dot(view,n));
@@ -41,21 +44,21 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices)
         if(dot(x.dir,n)<=0)return (TiScatter)0;
     }else{
         float3 d;
-        float threshold=l.coat+l.glass;
+        float threshold=rough_only?0:l.coat+l.glass;
         bool diffuse=!glass && choice<threshold+l.diffuse+l.back;
         if(diffuse){
             x.through=uint(choice>=threshold+l.diffuse);
             d=float3(disk,(x.through==0u?1:-1)*sqrt(saturate(1-u.x)));
             x.spread=1;
         }else{
-            bool sheen=!glass && choice<threshold+l.diffuse+l.back+l.sheen;
+            bool sheen=!rough_only && !glass && choice<threshold+l.diffuse+l.back+l.sheen;
             float3 h=float3(0,0,1);
             if(sheen){
                 float q=pow(u.x,1.0f/(2+l.exponent));
                 h=float3(q*float2(c,s),sqrt(saturate(1-q*q)));
                 if(dot(v,h)<=0)return x;
                 x.spread=1;
-            }else if(l.alpha.y>0){
+            }else if(rough_only || l.alpha.y>0){
                 h=ti_visible_normal(v,l.alpha,disk);
                 x.spread=max(l.alpha.x,l.alpha.y);
             }else x.delta=1u;

@@ -8,6 +8,8 @@ use super::{
 mod paging;
 #[derive(Clone)]
 pub(super) struct Image {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) alpha_bounds: Option<std::rc::Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
     pub(super) base: [u32; 4],
     pub(super) mips: [u32; 4],
 }
@@ -321,6 +323,18 @@ impl Atlas {
                 }
             }
             rects.push(Image {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                alpha_bounds: if ctx.adapter.opacity_micromaps() {
+                    // Partial-alpha tiles helped DXR, but regressed Vulkan in
+                    // paired and interleaved forest runs. Keep its zero-only map.
+                    crate::native::runtime::ray::opacity::alpha_bounds(
+                        [w, h],
+                        base,
+                        ctx.backend() == crate::NativeBackend::Dx12,
+                    )
+                } else {
+                    None
+                },
                 base: [x, y, w, h],
                 mips,
             });
@@ -382,6 +396,17 @@ impl Atlas {
         Ok(row)
     }
 
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::scene3d) fn alpha_bounds(
+        &self,
+        index: usize,
+        m: &super::Material,
+    ) -> Option<std::rc::Rc<crate::native::runtime::ray::opacity::AlphaBounds>> {
+        self.at(self.slot(index))
+            .lookup(m.maps[0]?.image)?
+            .alpha_bounds
+            .clone()
+    }
     /// Reuse the same UV encoding and resident texture as raster alpha tests.
     pub(in crate::native::scene3d) fn opacity(
         &self,

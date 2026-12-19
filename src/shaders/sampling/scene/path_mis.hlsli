@@ -16,9 +16,7 @@ uint2 ti_sky_pixel(float3 d,uint w,uint h){
     return uint2(x,y);
 }
 float ti_sky_density(float3 d){
-    uint w,h;
-    sky.GetDimensions(w,h);
-    w--;
+    uint w=settings.sky_extent.x,h=settings.sky_extent.y;
     const float pi=3.141592654f;
     uint2 ij=ti_sky_pixel(d,w,h);
     uint x=ij.x,y=ij.y;

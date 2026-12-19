@@ -34,7 +34,33 @@ pub(super) struct InstanceKey {
     pub(super) policy: QueryFlags,
     pub(super) limit: u32,
     pub(super) alpha: u32,
+    pub(super) uv_pattern: u32,
     pub(super) material: usize,
+}
+
+impl InstanceKey {
+    pub(super) fn opacity_corners(&self) -> Option<u32> {
+        (self.alpha != 0).then_some(self.uv_pattern & 0x00ff_ffff)
+    }
+
+    pub(super) fn irregular_mask(&self, backend: crate::NativeBackend) -> bool {
+        // DXR has 24 bits for four UV triangles. Zero means no cutout in
+        // the inline shader, so a valid all-zero pattern needs the UV buffer.
+        if backend == crate::NativeBackend::Dx12 {
+            self.opacity_corners() == Some(0)
+        } else {
+            self.alpha != 0 && self.uv_pattern == 0
+        }
+    }
+
+    pub(super) const fn metadata(&self, revision: u32) -> [f32; 4] {
+        [
+            f32::from_bits(revision),
+            f32::from_bits(self.alpha),
+            f32::from_bits(self.material as u32),
+            f32::from_bits(self.uv_pattern),
+        ]
+    }
 }
 
 /// Derived acceleration data and a reusable scratch array for the policy callback.
@@ -193,15 +219,19 @@ impl QueryCache {
                     }
                     && mesh.holds_exact(&v.meshes[key.slot])
                 {
+                    let moved = model != key.model;
                     if key.policy != policy
                         || key.material != material
-                        || model != key.model
+                        || moved
                         || v.inputs[key.slot]
                             .pose
                             .as_ref()
                             .is_some_and(PoseInput::changed)
                     {
-                        super::update::validate(model)?;
+                        // The retained transform was validated at insertion.
+                        if moved {
+                            super::update::validate(model)?;
+                        }
                         self.edits.push((
                             index,
                             InstanceKey {
@@ -228,6 +258,7 @@ impl QueryCache {
                         policy,
                         limit: 0,
                         alpha: opacity.index(material),
+                        uv_pattern: mesh.uv_pattern,
                     });
                 } else {
                     stable = false;
@@ -281,6 +312,7 @@ impl QueryCache {
             .view
             .as_mut()
             .ok_or_else(|| invalid("missing query view"))?;
+        v.material_count = material_count;
         v.stats.checked_instances = self.policies.len();
         Ok(v)
     }

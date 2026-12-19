@@ -2,6 +2,7 @@ mod buffer_cache;
 mod context;
 mod creation;
 mod debug;
+mod features;
 pub(super) mod graphics;
 pub(super) mod ray;
 mod retirement;
@@ -31,6 +32,8 @@ use windows::{
 // aggregate, so adding a fence/resource cannot silently omit it from quarantine.
 #[derive(Clone)]
 struct GpuOwners {
+    sdk: u32,
+    ray_tier: i32,
     compute_queue: std::cell::OnceCell<Option<AsyncCompute>>,
     compute_commands: Vec<command_cache::Commands>,
     memory_adapter: Option<IDXGIAdapter3>,
@@ -114,14 +117,9 @@ impl Dx12 {
             ..Default::default()
         };
         // SAFETY: feature tag, pointer, lifetime and structure size agree.
-        unsafe {
-            self.gpu.device.CheckFeatureSupport(
-                D3D12_FEATURE_FORMAT_SUPPORT,
-                (&raw mut info).cast(),
-                size_of::<D3D12_FEATURE_DATA_FORMAT_SUPPORT>() as u32,
-            )
-        }
-        .is_ok()
+        let supported =
+            unsafe { features::check(&self.gpu.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut info) };
+        supported
             && info
                 .Support1
                 .contains(D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_LOAD)

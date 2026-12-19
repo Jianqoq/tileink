@@ -7,6 +7,7 @@ use super::{
 use crate::native::runtime::ray::{Bottom, Build};
 use std::cell::RefCell;
 mod compact;
+mod micromap;
 pub(super) mod partition;
 mod pose;
 mod workspace;
@@ -60,6 +61,7 @@ pub(in crate::native) struct Level {
     dynamic: bool,
     geometry: Geometry,
     count: u32,
+    micromap: Option<Rc<micromap::Mask>>,
 }
 impl Drop for Level {
     fn drop(&mut self) {
@@ -180,6 +182,7 @@ impl Vulkan {
                 dynamic,
                 geometry,
                 count,
+                micromap: None,
             })
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
@@ -199,18 +202,19 @@ impl Vulkan {
                 .as_ref()
                 .map(|p| {
                     let prev = previous.and_then(|(s, j)| s.poses[j].as_ref());
-                    let bytes = u64::from(p.rows) * 768 * 16;
+                    let bytes = u64::from(p.size[1]) * u64::from(p.size[0]) * 16;
                     let vertices = match prev {
                         Some(old) => Rc::clone(&old.vertices),
                         None => Rc::new(allocate(
                             bytes,
-                            U::TRANSFER_DST
-                                | U::STORAGE_BUFFER
-                                | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+                            U::STORAGE_BUFFER | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
                             M::DEVICE_LOCAL,
                         )?),
                     };
-                    Ok::<_, Box<dyn std::error::Error>>(Pose::new(p, vertices, prev.is_some()))
+                    Ok::<_, Box<dyn std::error::Error>>(Pose {
+                        vertices,
+                        previous: prev.is_some(),
+                    })
                 })
                 .transpose()?;
             poses.push(pose);
@@ -248,10 +252,16 @@ impl Vulkan {
             if u64::from(count) > properties.max_primitive_count {
                 return Err("native ray triangle count exceeds device limit".into());
             }
-            let (vb, stride) = poses[i]
+            let stride = m.vertex_stride();
+            let vb = poses[i].as_ref().map_or(vb, |p| &*p.vertices);
+            let micromap = m
+                .pose
                 .as_ref()
-                .map_or((vb, m.stride), |p| (&*p.vertices, 48));
-            let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+                .and_then(|p| p.cutout.as_ref())
+                .filter(|_| self.enabled.opacity_micromaps)
+                .map(|cutout| micromap::Mask::new(self, cutout, count))
+                .transpose()?;
+            let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
                 .vertex_data(vk::DeviceOrHostAddressConstKHR {
                     device_address: address(vb),
@@ -262,6 +272,11 @@ impl Vulkan {
                 .index_data(vk::DeviceOrHostAddressConstKHR {
                     device_address: address(ib) + offset,
                 });
+            // The level retains the same allocation as long as the cached
+            // triangle description may be reused for a pose refit.
+            if let Some(map) = &micromap {
+                triangles.p_next = (&raw const map.desc).cast();
+            }
             let geometry = Geometry::default()
                 .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
                 .flags(
@@ -277,7 +292,8 @@ impl Vulkan {
                 U::ACCELERATION_STRUCTURE_STORAGE_KHR,
                 M::DEVICE_LOCAL,
             )?;
-            let dst = level(Kind::BOTTOM_LEVEL, geometry, count, Rc::new(arena), dynamic)?;
+            let mut dst = level(Kind::BOTTOM_LEVEL, geometry, count, Rc::new(arena), dynamic)?;
+            dst.micromap = micromap;
             bottom.push(Bottom::new(dst, bytes));
         }
         let blas_address = |mesh: usize| {
@@ -414,6 +430,12 @@ impl Storage {
                 .flatten()
                 .map(|p| p.vertices.capacities[0])
                 .sum::<u64>()
+            + self
+                .bottom
+                .iter()
+                .filter_map(|b| b.handle.micromap.as_ref())
+                .map(|m| m.bytes())
+                .sum::<u64>()
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
         let [records, work] = self.work.sizes();
@@ -431,11 +453,6 @@ impl Storage {
         use vk::{AccessFlags as Access, PipelineStageFlags as Stage};
         // Readers of the previous TLAS, the last scratch write and any
         // staged descriptor changes must all precede the next build.
-        for &i in &self.build_meshes {
-            if let Some(p) = &self.poses[i] {
-                p.record(cmd);
-            }
-        }
         let build = Stage::ACCELERATION_STRUCTURE_BUILD_KHR;
         let ready = vk::MemoryBarrier::default()
             .src_access_mask(Access::MEMORY_WRITE | Access::MEMORY_READ)
@@ -481,6 +498,11 @@ impl Storage {
             {
                 t.bottom.mark_end(cmd)?;
                 t.top.mark_start(cmd)?;
+            }
+            if previous.is_none()
+                && let Some(map) = &l.micromap
+            {
+                map.record(device, cmd);
             }
             let mut job = info(l.kind, l.dynamic, &l.geometry)
                 .dst_acceleration_structure(l.handle)

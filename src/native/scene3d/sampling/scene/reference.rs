@@ -54,6 +54,7 @@ pub struct GpuReferenceTracer {
     kernel: Option<(Layout, Features, ShaderPipeline)>,
     pub(super) split: bool,
     pub(super) optical: bool,
+    pub(super) distance_guides: bool,
     pub(super) guiding: bool,
     allocator: Option<ShaderPipeline>,
     pub(super) adaptive: Option<super::allocation::History>,
@@ -73,7 +74,7 @@ pub(super) const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
 use super::transport_kernel::{
-    Features, LOCAL_SIDE, LightSelection, Pass, Signals, kernel, local_grid,
+    Features, LOCAL_SIDE, LightSelection, MaskSampling, Pass, Signals, kernel, local_grid,
 };
 
 impl GpuReferenceTracer {
@@ -107,6 +108,7 @@ impl GpuReferenceTracer {
             field: None,
             guiding: false,
             optical: false,
+            distance_guides: false,
             joint_mis: true,
             caustics: 1,
             guides: None,
@@ -253,7 +255,7 @@ impl GpuReferenceTracer {
         layout.pages = palette.pages_count();
         let cache = input.history.is_some();
         let film = self.hybrid_film;
-        let planes = if cache || film.is_some() { 7 } else { 6 };
+
         // Local produces each pixel exactly once per sample, either inline
         // or in its continuation. No invocation reads another pixel's sums.
         let film_single = (film.is_some() && self.optical || self.deferred_direct && self.split)
@@ -262,6 +264,15 @@ impl GpuReferenceTracer {
             && local
             && self.caustics == 1
             && sampling != super::PathSampling::Adaptive;
+        let filtered_local = self.split && film_single && film.is_none() && options.samples == 1;
+        let distances = self.distance_guides && filtered_local && self.optical;
+        let planes = if distances {
+            4
+        } else if cache || film.is_some() {
+            7
+        } else {
+            6
+        };
         let guide_count = if film_single { 1 } else { 2 };
         if self.split
             && self
@@ -388,14 +399,56 @@ impl GpuReferenceTracer {
             && !self.path_roulette
             && options.max_bounces >= 3
             && (context.backend() == crate::NativeBackend::Dx12 || (standalone && single_solid));
+        let rough_base = local
+            && palette.standard
+            && palette.rough_base
+            && !palette.has_solids
+            && input.bank.is_none();
+        // After the last scatter the only possible radiance is a sky miss.
+        // A separately bound, incomplete palette must still report bad rows.
+        // At 1 SPP the guides and first indirect distance are already known
+        // by the time a filtered Local path reaches its terminal segment.
+        let terminal_visibility = rough_base
+            && deferred
+            && (!self.split || filtered_local)
+            && !spatial
+            && palette.dark_emission
+            && scene.material_count <= palette.solid_rows.len()
+            && set.mesh_ranges.is_empty()
+            && count_lamps == lights.base.active;
+        // A single directional lamp plus the sky has at most one bit in
+        // the exact-light mask. Keep both the indexed emitter lookup and
+        // the stochastic two-sided proposal for translucent receivers.
+        let distant = deferred
+            && (self.split || terminal_visibility)
+            && set.mesh_ranges.is_empty()
+            && lights.profiles.is_empty()
+            && count_lamps > 0
+            && lights.source.iter().all(|l| {
+                l.emission == [0.; 3] || matches!(l.kind, super::LightKind::Directional { .. })
+            });
+        let single_sun = terminal_visibility
+            && !scene.extended
+            && distant
+            && count_lamps == 1
+            && set.active == 2
+            && lights.extra.environment.is_some();
+        let linear_repeat = terminal_visibility && palette.linear_repeat;
         let mut features = Features {
+            surface_hits: primary.layout == super::PrimaryLayout::Surface,
             film: film.is_some(),
             // Each dispatch covers exactly one sample, with no adaptive tail
             // or caustic branches. Both Local kernels use the same index.
             film_single,
             standalone,
             dense_local,
-            // Keep the one-path kernel and blue-noise sequence intact.
+            fixed_level_queue: false,
+            // single_sun excludes extended binds. A uniform stride helps
+            // DXIL here but regressed the measured SPIR-V lighting kernels.
+            uniform_pose_stride: single_sun
+                && local
+                && scene.compact_poses
+                && context.backend() == crate::NativeBackend::Dx12,
             // Producer, resume and replay must agree on the permutation.
             progressive: options.samples > 1
                 && matches!(
@@ -408,7 +461,7 @@ impl GpuReferenceTracer {
             // Thin diffuse sheets can require two-sided light sampling even
             // when no surface in the palette supports glossy transmission.
             diffuse_only_transmission: deferred
-                && self.split
+                && (self.split || single_sun)
                 && palette.standard
                 && palette.base_map_only
                 && !palette.has_glass
@@ -420,14 +473,8 @@ impl GpuReferenceTracer {
                 && !self.split
                 && self.caustics == 1,
             deferred,
-            distant: deferred
-                && self.split
-                && set.mesh_ranges.is_empty()
-                && lights.profiles.is_empty()
-                && count_lamps > 0
-                && lights.source.iter().all(|l| {
-                    l.emission == [0.; 3] || matches!(l.kind, super::LightKind::Directional { .. })
-                }),
+            distant: distant && (self.split || single_sun),
+            single_sun,
             punctual: exact,
             clustered: exact && count_lamps > 8,
             spatial,
@@ -444,6 +491,8 @@ impl GpuReferenceTracer {
                 Signals::Training
             } else if self.split && film.is_some() {
                 Signals::Coverage
+            } else if distances {
+                Signals::Distances
             } else if self.split {
                 Signals::Split
             } else {
@@ -453,11 +502,32 @@ impl GpuReferenceTracer {
             single_solid,
             standard: specialize && palette.standard,
             base_map_only: layout.pages > 0 && palette.base_map_only,
-            repeat_bilinear: !scene.extended && scene.opacity.repeat_bilinear(),
+            linear_repeat,
+            linear_page: false,
+            rough_base,
+            white_specular: false,
+            terminal_visibility,
+            masks: if scene.extended || !scene.opacity.repeat_bilinear() {
+                MaskSampling::General
+            } else if local && scene.irregular_masks == 0 {
+                if scene.opacity.taps().is_none() {
+                    MaskSampling::CornerRepeat
+                } else if linear_repeat && scene.opacity.single_cutout() {
+                    MaskSampling::SingleCutout
+                } else {
+                    MaskSampling::PackedCorners
+                }
+            } else {
+                MaskSampling::Repeat
+            },
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
-            lights: if deferred && self.split && set.active == 2 && set.mesh_ranges.is_empty() {
+            lights: if deferred
+                && (self.split || single_sun)
+                && set.active == 2
+                && set.mesh_ranges.is_empty()
+            {
                 LightSelection::Pair
             } else if !specialize || set.active > 1 {
                 LightSelection::Tree
@@ -484,7 +554,29 @@ impl GpuReferenceTracer {
             replay: input.bank.is_some(),
         };
         if local {
-            features.local_rows = features.local_band_rows(
+            // A single stratified draw uses the zero index of the same
+            // Owen net at every bounce. Limit this permutation to the
+            // measured sun/sky cutout path without replay or guidance.
+            if features.local_single
+                && features.local_cone()
+                && features.masks == MaskSampling::SingleCutout
+                && sampling == super::PathSampling::Stratified
+            {
+                features.progressive = true;
+            }
+            // A known white tint lets DXIL compute dielectric energy as a
+            // scalar. SPIR-V regressed with this specialization.
+            features.white_specular = context.backend() == crate::NativeBackend::Dx12
+                && features.local_cone()
+                && features.masks == MaskSampling::SingleCutout
+                && palette.white_specular;
+            features.linear_page = context.backend() == crate::NativeBackend::Dx12
+                && features.local_cone()
+                && features.linear_repeat
+                && features.masks == MaskSampling::SingleCutout
+                && palette.prepare_linear_page(scene)?;
+            features.plan_local_queue(
+                context.backend(),
                 layout,
                 local_grid(size),
                 context.adapter.limits().storage_buffer_bytes,
@@ -766,14 +858,26 @@ impl GpuReferenceTracer {
                 sky,
                 b.buffer(bytemuck::cast_slice(&raw).to_vec())?,
             ];
-            let mut geometry = scene.bind(&mut b)?;
-            palette.append(&mut b, &mut geometry)?;
+            let mut geometry = if features.masks.packed() {
+                let taps = scene
+                    .opacity
+                    .taps()
+                    .ok_or_else(|| invalid("missing packed opacity"))?;
+                scene.bind_masks(&mut b, std::slice::from_ref(taps))?
+            } else {
+                scene.bind(&mut b)?
+            };
+            if features.linear_page {
+                palette.append_linear(&mut b, &mut geometry)?;
+            } else {
+                palette.append(&mut b, &mut geometry)?;
+            }
             let mask = if blue {
                 Some(b.import_texture(device.blue_noise()?)?)
             } else {
                 None
             };
-            let hits = if primary.camera_only {
+            let hits = if primary.layout == super::PrimaryLayout::Camera {
                 // No shader variant in this mode reads primary_hits.
                 // Bind an initialized SRV without allocating another atlas.
                 if input.settings.mode != super::TransportMode::Path

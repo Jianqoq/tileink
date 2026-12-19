@@ -268,14 +268,66 @@ fn motion_shares_the_primary_dispatch_and_preserves_misses() -> Result<()> {
 }
 
 #[test]
+fn evaluated_stream_preserves_rows_and_cannot_overwrite_gpu_tangents() -> Result<()> {
+    use tileink::scene3d::{
+        deform::{Deformer, Pose, Stream},
+        pbr::Attributes,
+    };
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let mut verts = vec![vertices()[0]; 257];
+    for (i, v) in verts.iter_mut().enumerate() {
+        v.position[0] = i as f32;
+        v.normal = [0., 1., i as f32];
+    }
+    let mut attrs = vec![
+        Attributes {
+            tangent: [1., 0., 0., 1.],
+            ..Default::default()
+        };
+        verts.len()
+    ];
+    let (driver, bind) = Deformer::upload(&ctx, &verts, &attrs, &[], &[])?;
+    bind.wait()?;
+    let (compact, upload) = Stream::from_evaluated_vertices(&ctx, &verts)?;
+    upload.wait()?;
+    assert!(driver.evaluate(&Pose::default(), &compact).is_err());
+    let mut output = vec![vertices()[1]; verts.len()];
+    compact.snapshot(&mut output, &mut attrs)?;
+    for ((v, expected), a) in output.iter().zip(&verts).zip(&attrs) {
+        assert_eq!(v.position, expected.position);
+        assert_eq!(v.normal, expected.normal);
+        assert_eq!(a.tangent, [0.; 4]);
+    }
+    let (full, upload) = Stream::from_vertices(&ctx, &verts)?;
+    upload.wait()?;
+    driver.evaluate(&Pose::default(), &full)?.wait()?;
+    full.snapshot(&mut output, &mut attrs)?;
+    assert_eq!(attrs[256].tangent, [1., 0., 0., 1.]);
+    Ok(())
+}
+
+#[test]
 fn evaluated_stream_reprojects_nonrigid_vertices_with_prior_transform() -> Result<()> {
+    for compact in [false, true] {
+        reproject_evaluated_stream(compact)?;
+    }
+    Ok(())
+}
+
+fn reproject_evaluated_stream(compact: bool) -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
     let base = vertices();
     let mesh = Mesh::new(&ctx, &base, QUAD)?;
-    let (pose, upload) = Stream::from_vertices(&ctx, &base)?;
+    let (pose, upload) = if compact {
+        Stream::from_evaluated_vertices(&ctx, &base)?
+    } else {
+        Stream::from_vertices(&ctx, &base)?
+    };
     upload.wait()?;
     let chain = LodChain::new(&mesh).with_stream(&pose, None)?;
     let tex = ctx.create_texture(1, 1)?;
@@ -304,6 +356,9 @@ fn evaluated_stream_reprojects_nonrigid_vertices_with_prior_transform() -> Resul
         item.model.w_axis.x = x;
         source.set(0, item)?;
         let query = source.queries(&mut cache, |_| QueryFlags::default())?;
+        if shear != 0. {
+            assert_eq!(query.stats().instance_writes, usize::from(prior.1 != x));
+        }
         visibility
             .run(
                 query,

@@ -112,7 +112,11 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     l.exponent=rcp(max(0.01f,m[6].w*m[6].w));
 #endif
     float body=1-l.coat-l.sheen;
+#if !TI_ROUGH_BASE
+    // Rough base palettes exclude specular transmission. Keep the
+    // zero-initialized weight explicit even under strict FP rules.
     l.glass=body*(1-metal)*saturate(m[8].z);
+#endif
     float opaque=body*(1-metal)*(1-saturate(m[8].z));
     float spec=saturate(m[4].a*max(m[4].r,max(m[4].g,m[4].b)));
     l.base=body*metal+opaque*clamp(f*spec,0.02f,0.98f);

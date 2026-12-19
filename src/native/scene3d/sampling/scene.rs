@@ -28,6 +28,7 @@ pub use light_reuse::{EnhancedLights, LightReuse, RestirLights};
 mod light_draw;
 mod light_program;
 pub use light_draw::{GpuLightSampler, LightDraw};
+mod alpha_pack;
 mod cache;
 mod opacity;
 #[derive(Clone, Copy, Default)]
@@ -91,8 +92,8 @@ mod raster;
 pub(super) mod visibility;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 use raster::Raster;
-pub(in crate::native::scene3d) use visibility::ViewBuffer;
 pub use visibility::{GpuVisibility, PrimaryCamera};
+pub(in crate::native::scene3d) use visibility::{PrimaryLayout, ViewBuffer};
 mod paths;
 mod photons;
 mod radiance;
@@ -150,6 +151,12 @@ pub struct QueryView {
     meshes: Vec<Rc<graphics::Geometry>>,
     keys: Vec<cache::InstanceKey>,
     extended: bool,
+    // At least one posed mesh and no pose has a tangent texel.
+    compact_poses: bool,
+    // Masked instances whose UVs require an indexed vertex fetch.
+    irregular_masks: usize,
+    // Upper bound validated when binding instance IDs to material rows.
+    material_count: usize,
     linear: bool,
     order: Vec<usize>,
     ids: std::collections::HashSet<u64>,
@@ -214,6 +221,14 @@ impl QueryView {
         }
     }
     pub(super) fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {
+        self.bind_masks(b, &self.opacity.images)
+    }
+
+    fn bind_masks(
+        &self,
+        b: &mut NativeShaderBatch,
+        masks: &[crate::NativeTexture],
+    ) -> Result<Vec<NativeShaderResource>> {
         if self.inputs.iter().any(|m| {
             m.pose
                 .as_ref()
@@ -240,10 +255,8 @@ impl QueryView {
             b.batch.build_scene(map.0, input.map(|v| v.0));
         }
         let mut out = vec![map, map, NativeShaderResource(table)];
-        if !self.opacity.images.is_empty() {
-            let imported = self
-                .opacity
-                .images
+        if !masks.is_empty() {
+            let imported = masks
                 .iter()
                 .map(|t| b.import_texture(t))
                 .collect::<Result<Vec<_>>>()?;
@@ -263,7 +276,7 @@ impl SamplingDevice {
 enum QueryKind {
     Direct,
     Queued,
-    Primary,
+    Primary(PrimaryLayout),
     Moving,
 }
 /// Cache each program by descriptor capacity. Keeping motion and static
@@ -291,7 +304,7 @@ impl QueryKernel {
         }) {
             let n = scene.descriptors();
             let (input, extra, body) =
-                if matches!(self.kind, QueryKind::Primary | QueryKind::Moving) {
+                if matches!(self.kind, QueryKind::Primary(_) | QueryKind::Moving) {
                     (
                         "raw_data",
                         include_str!("../../../shaders/sampling/scene/primary.hlsli"),
@@ -315,8 +328,13 @@ impl QueryKernel {
             } else {
                 ""
             };
+            let layout = if matches!(self.kind, QueryKind::Primary(PrimaryLayout::Surface)) {
+                "#define TI_SURFACE_HITS 1\n"
+            } else {
+                ""
+            };
             let header =
-                super::resident::prelude(&format!("{QUERY}\n{motion}\n{resolve}\n{extra}"));
+                super::resident::prelude(&format!("{layout}{QUERY}\n{motion}\n{resolve}\n{extra}"));
             let mut inputs = vec![input];
             let queued_body;
             let body = if matches!(self.kind, QueryKind::Queued) {

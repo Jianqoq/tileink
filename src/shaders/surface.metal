@@ -30,11 +30,13 @@ vertex Varying vertex_main(uint i [[vertex_id]], device const Vertex* vertices [
     Vertex v=vertices[i];
     float3 offset=float3(0);
     if(abs(draw.info.z)>1.5f){
-        uint2 at=uint2(3u*(i%256u),i/256u);
+        uint pitch=dimensions(posed).x/256u;
+        uint2 at=uint2(pitch*(i%256u),i/256u);
         v.position=posed.read(at).xyz;
         v.normal=posed.read(at+uint2(1,0)).xyz;
-        v.tangent=posed.read(at+uint2(2,0));
-        if(draw.info.y==7.0f) offset=before_pose.read(at).xyz-float3(v.position);
+        v.tangent=float4(0,0,0,0);
+        if(pitch==3u)v.tangent=posed.read(at+uint2(2,0));
+        if(draw.info.y==7.0f) offset=before_pose.read(uint2((dimensions(before_pose).x/256u)*(i%256u),at.y)).xyz-float3(v.position);
         draw.info.z*=0.5f;
     }
     float3 t=v.tangent.x*cross(draw.y.xyz,draw.z.xyz)+v.tangent.y*cross(draw.z.xyz,draw.x.xyz)+v.tangent.z*cross(draw.x.xyz,draw.y.xyz);

@@ -1,5 +1,4 @@
-//! The deformer uses a 768-wide RGBA32F texture. Its row pitch is exactly
-//! 256 vertices of three float4s, already aligned for the GPU copy.
+//! Each row contains 256 vertices, aligned for either RGBA32F pose layout.
 use super::*;
 use crate::native::runtime::{
     ray::PoseInput,
@@ -8,7 +7,10 @@ use crate::native::runtime::{
 pub(in crate::native::runtime::dx12) struct Pose {
     pub(in crate::native::runtime::dx12) vertices: ID3D12Resource,
     pub(in crate::native::runtime::dx12) bytes: u32,
+    width: u32,
     pub(super) previous: bool,
+    pub(super) mask: Option<Rc<micromap::Mask>>,
+    pub(super) bake: bool,
     image: Rc<Dx12Allocation>,
 }
 impl Pose {
@@ -18,7 +20,8 @@ impl Pose {
         old: Option<&Self>,
         refresh: bool,
     ) -> Result<Self> {
-        let bytes = input.rows * 768 * 16;
+        let [width, height] = input.size;
+        let bytes = width * height * 16;
         let vertices = match old {
             Some(p) => p.vertices.clone(),
             None => buffer::create(
@@ -34,8 +37,11 @@ impl Pose {
         Ok(Self {
             image: std::rc::Rc::clone(image),
             bytes,
+            width,
             vertices,
             previous: old.is_some() && refresh,
+            mask: old.and_then(|p| p.mask.clone()),
+            bake: false,
         })
     }
     pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) {
@@ -52,10 +58,10 @@ impl Pose {
             Offset: 0,
             Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                 Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32A32_FLOAT,
-                Width: 768,
-                Height: self.bytes / (768 * 16),
+                Width: self.width,
+                Height: self.bytes / (self.width * 16),
                 Depth: 1,
-                RowPitch: 768 * 16,
+                RowPitch: self.width * 16,
             },
         };
         // SAFETY: layout exactly matches Stream allocation and the target

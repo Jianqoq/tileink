@@ -118,11 +118,18 @@ impl Dx12 {
             } else {
                 None
             });
-            let cache_identity = compute_pipeline::identity(adapter, identity)?;
+            // A DXIL blob compiled by the same driver under two D3D12 runtimes
+            // can still produce incompatible cached pipeline states.
+            let sdk = device
+                .cast::<ID3D12DeviceConfiguration>()
+                .map_or(0, |c| c.GetDesc().SDKVersion);
+            let cache_identity = compute_pipeline::identity(adapter, identity, sdk)?;
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
             let event = CreateEventW(None, false, false, None)?;
             Ok(Self {
                 gpu: GpuOwners {
+                    sdk,
+                    ray_tier: features::ray_tier(&device),
                     memory_adapter: adapter.cast().ok(),
                     frequency: queue.GetTimestampFrequency().unwrap_or_default(),
                     timers: super::timing::Pool::default(),

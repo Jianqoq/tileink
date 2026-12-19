@@ -31,6 +31,12 @@ pub trait RayPlugin {
     fn needs_screen_materials(&self) -> bool {
         true
     }
+    /// Whether the filter consumes diffuse and specular RGB separately.
+    /// A filter that only uses combined radiance, hit distances and
+    /// surface guides may opt out. Other plugins keep the full layout.
+    fn needs_split_radiance(&self) -> bool {
+        true
+    }
     /// # Errors
     /// Report unsupported hardware or allocation failures before recording.
     fn create(
@@ -77,6 +83,9 @@ pub trait RayPass {
 impl RayPlugin for RayFilter {
     fn needs_screen_materials(&self) -> bool {
         false
+    }
+    fn needs_split_radiance(&self) -> bool {
+        !matches!(self, Self::RayReconstruction(_))
     }
     fn name(&self) -> &'static str {
         "Ray filter"
@@ -370,6 +379,10 @@ mod tests {
             RayFilter::Reblur,
             RayFilter::RayReconstruction(RayModel::Default),
         ] {
+            assert_eq!(
+                f.needs_split_radiance(),
+                !matches!(f, RayFilter::RayReconstruction(_))
+            );
             let registered: Vec<Box<dyn RayPlugin>> = vec![Box::new(f)];
             let s = RaySettings {
                 filter: Some(f),

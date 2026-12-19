@@ -3,7 +3,11 @@
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::light_selection::GridCache;
 use super::{GpuLights, GpuVisibility, LightSelection, QueryView, Result, SamplingDevice, invalid};
-use super::{LightReuse, light_program::Programs, light_reuse::Bank};
+use super::{
+    LightReuse,
+    light_program::Programs,
+    light_reuse::{Bank, BankUse},
+};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture};
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +27,7 @@ pub struct GpuLightSampler {
     /// Optional RGBA32F secondary motion, XY in previous-minus-current pixels.
     /// Enhanced only. Without it, search locally around the reprojected pixel.
     pub alternate_motion: Option<NativeTexture>,
+    pub(super) usage: BankUse,
     bank: Option<Bank>,
     device: SamplingDevice,
     size: [u32; 2],
@@ -42,6 +47,7 @@ impl GpuLightSampler {
             selection: LightSelection::default(),
             reuse: LightReuse::Independent,
             bank: None,
+            usage: BankUse::Public,
             device: device.clone(),
             size,
             kernel: Programs::default(),
@@ -92,12 +98,9 @@ impl GpuLightSampler {
         }
         let palette = if enhanced.is_some_and(super::EnhancedLights::needs_materials) {
             let palette = primary.palette()?;
-            atlas = palette
-                .image()
-                .ok_or_else(|| invalid("missing screen materials"))?
-                .size()
-                .0
-                / size[0];
+            // A full atlas can supply the first material. Core attributes
+            // support adaptive budgets; otherwise shade from the palette.
+            atlas = palette.image().map_or(0, |t| t.size().0 / size[0]);
             Some(palette)
         } else {
             None
@@ -110,6 +113,7 @@ impl GpuLightSampler {
             .with(Domain::LightSurface, s.sequence(Domain::LightSurface));
         let mut layout = scene.descriptors();
         layout.pages = palette.map_or(0, super::material::Evaluation::pages_count);
+        self.kernel.usage = self.usage;
         let programs =
             self.kernel
                 .prepare(self.size, layout, routes, self.selection, self.reuse, atlas)?;
@@ -139,7 +143,7 @@ impl GpuLightSampler {
         let mut replacement = None;
         let mut planes = 3;
         let bank = if let LightReuse::Restir(settings) = self.reuse {
-            let domain = settings.domain();
+            let domain = settings.domain(self.usage);
             if enhanced.is_some() {
                 planes = 5;
             }
@@ -266,7 +270,7 @@ impl GpuLightSampler {
             self.bank = replacement;
         }
         if let (Some(bank), LightReuse::Restir(settings)) = (&mut self.bank, self.reuse) {
-            bank.domain = settings.domain();
+            bank.domain = settings.domain(self.usage);
             bank.publish(primary, &resolved, s.frame);
         }
         self.ready = true;

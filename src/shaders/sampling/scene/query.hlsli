@@ -1,4 +1,10 @@
 #define TI_HARDWARE 1
+// The private RAW layout omits velocity. Keep all hit fields at full precision.
+#if TI_SURFACE_HITS
+#define TI_POSITION_PLANE 2u
+#else
+#define TI_POSITION_PLANE 3u
+#endif
 // Triangle metadata addresses use the same primitive order as BLAS builds.
 float4 ti_table(ByteAddressBuffer data,uint i){
     return asfloat(data.Load4(16u*i));
@@ -7,7 +13,11 @@ float3x4 ti_local_triangle(uint obj,uint prim,out float3 x,out float3 y,out floa
     uint i=1u+obj*5u;
     float4 layout_info=ti_table(objects,i);
     uint slot=uint(layout_info.x)*3u;
-    uint stride=layout_info.w<0?48u:uint(layout_info.w);
+#if TI_UNIFORM_POSE_STRIDE
+    const uint stride=32;
+#else
+    uint stride=layout_info.w<0?(layout_info.w<-255?48u:32u):uint(layout_info.w);
+#endif
     uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
     if(layout_info.w<0)slot+=2u;
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
@@ -43,28 +53,65 @@ float ti_alpha_map(uint tex,uint i,float2 uv){
 #endif
 
 // Original attributes stay resident even when positions come from the pose stream.
+#if !defined(__spirv__) && TI_SINGLE_CUTOUT && TI_LOCAL_CONE
+#define TI_INLINE_CORNERS 1
+#define TI_CANDIDATE_UV(q) ,q.CandidateInstanceContributionToHitGroupIndex()
+float ti_coverage(uint obj,uint prim,float2 bary,bool binary,uint corners){
+#else
+#define TI_CANDIDATE_UV(q)
 float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
+#endif
 #ifdef TI_OPAQUE_SCENE
     // No instance can reference a coverage record. Keep endpoint rejection
     // in the segment query, but remove the dependent material loads.
     return 1.0f;
 #else
+#if TI_INLINE_CORNERS
+    // All masked instances have a nonzero corner code in this variant.
+    if(corners==0u)return 1.0f;
+#else
     uint row=1u+obj*5u;
     uint offset=asuint(ti_table(objects,row+4u).y);
     if(offset==0u)return 1.0f;
+#endif
+#if TI_SINGLE_CUTOUT
+    // All nonzero offsets refer to the same row. Fetch its parameters
+    // independently of the candidate instance, keeping the cutoff dynamic.
+    uint i=asuint(ti_table(objects,0u).z)+1u;
+#else
     uint i=asuint(ti_table(objects,0u).z)+offset;
+#endif
     float4 m=ti_table(objects,i);
+#if !TI_PATTERNED_UV
     float4 layout_info=ti_table(objects,row);
-    uint stride=uint(abs(layout_info.w));
+    uint stride=uint(abs(layout_info.w))&255u;
     uint slot=uint(layout_info.x)*3u;
     uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+#endif
     float3 weights=float3(1.0f-bary.x-bary.y,bary);
     float opacity=m.x;
 #if TI_REPEAT_BILINEAR
     float2 uv=0;
+#if TI_PATTERNED_UV
+    // Six corner bits per triangle, with the original barycentric operation order.
+#if TI_INLINE_CORNERS
+    uint pattern=corners>>(6u*(prim&3u));
+#else
+    uint pattern=asuint(ti_table(objects,row+4u).w)>>(6u*(prim&3u));
+#endif
+    [unroll]for(uint k=0;k<3;k++)
+        uv+=weights[k]*float2((pattern>>uint2(2u*k,2u*k+1u))&1u);
+#else
     [unroll]for(uint k=0;k<3;k++)
         uv+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(32u*ids[k]+24u));
+#endif
+#if TI_SINGLE_CUTOUT
+    uint width,height;
+    opacity_maps[0].GetDimensions(width,height);
+    opacity*=ti_repeat_alpha(uint4(0,0,width,height),uv);
+#else
     opacity*=ti_repeat_alpha(uint4(ti_table(objects,i+1u)),uv);
+#endif
 #else
     if(stride>32u){
         float alpha=0;
@@ -83,10 +130,21 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     }
 #endif
 #endif
+#if TI_SINGLE_CUTOUT
+    return opacity>=m.y ? 1.0f : 0.0f;
+#else
     return !binary && m.w>0.0f ? saturate(opacity) : (opacity>=m.y ? 1.0f : 0.0f);
+#endif
 #endif
 }
 
+#if TI_INLINE_CORNERS
+// Coverage outside ray traversal still gets the pattern from the object.
+float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
+    uint4 material=asuint(ti_table(objects,5u+obj*5u));
+    return ti_coverage(obj,prim,bary,binary,material.y==0u?0u:material.w);
+}
+#endif
 struct TiHit{
     float3 position;
     float3 normal;
@@ -106,12 +164,15 @@ bool ti_shared(uint slot,uint3 ids,float3 b,uint prim){
 // displacement is still within rounding error. Check the departure
 // plane, not ray length. Split normals and UVs can give a shared vertex
 // different indices. Preserve genuine returns across a folded edge.
+bool ti_off_plane(float3 n,float3 delta,float3 origin){
+    float3 error=max(1.0f,abs(origin))*9.53674316e-7f;
+    return abs(dot(n,delta))>dot(abs(n),error);
+}
 bool ti_split_edge(uint2 id,uint source,float3 delta,float3 origin){
     float3 a,b,c,x,y,z;
     float3x3 m=(float3x3)ti_local_triangle(id.x,source,x,y,z);
     float3 n=cross(mul(m,y-x),mul(m,z-x));
-    float3 error=max(1.0f,abs(origin))*9.53674316e-7f;
-    if(abs(dot(n,delta))>dot(abs(n),error))return false;
+    if(ti_off_plane(n,delta,origin))return false;
     ti_local_triangle(id.x,id.y,a,b,c);
     uint matching=uint(all(a==x)||all(a==y)||all(a==z))+
                 uint(all(b==x)||all(b==y)||all(b==z))+
@@ -124,7 +185,7 @@ bool ti_split_edge(uint2 id,uint source,float3 delta,float3 origin){
 // Test both endpoints against one candidate. A disconnected triangle must
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
-             uint2 to_id,float3 tail,float3 target){
+             uint2 to_id,float3 tail,float3 target,float3 departure=0){
     bool from=id.x==from_id.x, to=id.x==to_id.x;
     if(!from && !to)return false;
     if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
@@ -132,7 +193,11 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     // Do not run the index-only test below on the source. An actual
     // exit at a sharply folded edge can be closer than one ULP.
     if(from){
-        if(ti_split_edge(id,from_id.y,delta,origin))return true;
+        // Reuse the unnormalized world-space cross product from shading.
+        // Zero (unavailable) always falls through. Keep the exact shared
+        // position and fold tests for candidates near the source plane.
+        if(!ti_off_plane(departure,delta,origin) &&
+            ti_split_edge(id,from_id.y,delta,origin))return true;
         if(!to)return false;
         from=false;
     }
@@ -160,11 +225,10 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     return (from && all(abs(delta)<=max(start,tolerance)))||
            (to && all(abs(tail)<=max(end,tolerance)));
 }
-// Reconstruct from the committed triangle in exactly one place. A queued
-// hit may defer this until shading without re-tracing or storing a normal.
-void ti_resolve_geometry(inout TiHit h,float3 d,bool anchor){
-    float3 a,e,f;
-    ti_triangle_edges(h.obj,h.prim,a,e,f);
+// The sun/sky continuation has no medium, panel, mesh emitter or ray
+// differential that could consume geometry before material evaluation.
+#define TI_RESOLVE_AT_MATERIAL (TI_LOCAL_CONE && TI_SINGLE_CUTOUT)
+void ti_resolve_edges(inout TiHit h,float3 d,bool anchor,float3 a,float3 e,float3 f){
     // Re-anchor at the primitive. o + d*t can lie on the opposite side
     // after a long ray is rounded, especially at a tangent.
     if(anchor){
@@ -184,6 +248,11 @@ void ti_resolve_geometry(inout TiHit h,float3 d,bool anchor){
     float3 n=normalize(area);
     h.normal=dot(n,d)>0.0f?-n:n;
 }
+void ti_resolve_geometry(inout TiHit h,float3 d,bool anchor){
+    float3 a,e,f;
+    ti_triangle_edges(h.obj,h.prim,a,e,f);
+    ti_resolve_edges(h,d,anchor,a,e,f);
+}
 // An embedded reflector can meet the wall of the enclosing solid. If
 // rounding puts the launch point on the far side, an inward ray reports
 // that same wall as a second entrance. Only the current solid can have
@@ -195,7 +264,7 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
     float slope=dot(area,d);
     return slope<0 && -slope*t<=dot(abs(area),abs(o))*2.38418579e-7f;
 }
-bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h){
+bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h,float3 departure=0,bool any_blocker=false){
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
@@ -205,18 +274,19 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
 #else
     uint primary_flags=RAY_FLAG_NONE;
 #endif
-    q.TraceRayInline(scene_as,source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE,mask,ray);
+    uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
+    q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
     while(q.Proceed()){
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
         uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
         float2 uv=q.CandidateTriangleBarycentrics();
         // A new camera segment has no departure triangle. Keep all
         // endpoint and folded-edge checks on continuation rays.
-        if(source.x!=~0u && ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
+        if(source.x!=~0u && ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o,departure))continue;
         if(enclosing!=~0u && id.x==enclosing && id.x!=source.x){
             if(ti_inward_contact(id,o,d,q.CandidateTriangleRayT()))continue;
         }
-        if(ti_coverage(id.x,id.y,uv,true)>0.0f)q.CommitNonOpaqueTriangleHit();
+        if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
     h.obj=q.CommittedInstanceID();
@@ -243,7 +313,7 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
-float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask){
+float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,float3 departure=0){
     if(!(dot(v,v)>0.0f))return 0.0f;
     RayDesc ray;
     ray.Origin=a;ray.Direction=v;
@@ -259,9 +329,13 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
             float t=q.CandidateTriangleRayT();
             if(t<=lo||t>=hi)continue;
             float2 uv=q.CandidateTriangleBarycentrics();
-            if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v))continue;
+            if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
+#if TI_SINGLE_CUTOUT
+            if(ti_coverage(id.x,id.y,uv,false TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
+#else
             tr*=1.0f-ti_coverage(id.x,id.y,uv,false);
             if(tr==0.0f)q.CommitNonOpaqueTriangleHit();
+#endif
         }
     }
     return q.CommittedStatus()==COMMITTED_NOTHING ? tr : 0.0f;

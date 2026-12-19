@@ -10,6 +10,7 @@ use crate::ShaderPipeline;
 pub(super) enum Signals {
     Color,
     Split,
+    Distances,
     Coverage,
     Training,
 }
@@ -23,15 +24,31 @@ pub(super) enum LightSelection {
     SkyOnly,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MaskSampling {
+    General,
+    Repeat,
+    CornerRepeat,
+    PackedCorners,
+    SingleCutout,
+}
+impl MaskSampling {
+    pub(super) const fn packed(self) -> bool {
+        matches!(self, Self::PackedCorners | Self::SingleCutout)
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent HLSL compilation switches."
 )]
 pub(super) struct Features {
+    pub surface_hits: bool,
     pub film: bool,
     pub film_single: bool,
     pub standalone: bool,
     pub dense_local: bool,
+    pub fixed_level_queue: bool,
+    pub uniform_pose_stride: bool,
     pub progressive: bool,
     pub opaque: bool,
     pub diffuse_only_transmission: bool,
@@ -45,7 +62,12 @@ pub(super) struct Features {
     pub single_solid: bool,
     pub standard: bool,
     pub base_map_only: bool,
-    pub repeat_bilinear: bool,
+    pub linear_repeat: bool,
+    pub linear_page: bool,
+    pub rough_base: bool,
+    pub white_specular: bool,
+    pub terminal_visibility: bool,
+    pub masks: MaskSampling,
     pub area_only: bool,
     pub cdf_tree: bool,
     pub lights: LightSelection,
@@ -55,6 +77,7 @@ pub(super) struct Features {
     pub sorted: bool,
     pub deferred: bool,
     pub distant: bool,
+    pub single_sun: bool,
     pub local_rows: u32,
     pub local_single: bool,
     pub clustered: bool,
@@ -80,6 +103,57 @@ pub(super) fn local_grid(size: [u32; 2]) -> [u32; 2] {
 impl Features {
     fn local_receiver(self) -> bool {
         self.lights != LightSelection::SkyOnly || !self.area_only
+    }
+
+    // Only hits enter the queue. With just the sun and sky there is no
+    // emissive surface or panel to reweight against the previous sample.
+    // A single filtered sample needs only the unfinished radiance split.
+    // Coverage, replay and training still use the general record.
+    pub(super) const fn local_cone(self) -> bool {
+        self.single_sun
+            && matches!(
+                (self.signals, self.film_single),
+                (Signals::Color, false) | (Signals::Split | Signals::Distances, true)
+            )
+            && !self.guided
+            && !self.spatial
+            && !self.vcm
+            && !self.replay
+    }
+
+    // A full queue needs just one producer/consumer pair. Count padded
+    // tiles as full, even on partial edges. Never depend on path survival.
+    pub(super) fn plan_local_queue(
+        &mut self,
+        backend: crate::NativeBackend,
+        layout: Layout,
+        grid: [u32; 2],
+        max_bytes: u32,
+    ) -> Result<()> {
+        // The level-zero sampler never uses a ray cone. Both passes must
+        // use the same record layout, including when the viewport changes.
+        let fixed =
+            self.local_cone() && self.linear_repeat && self.masks == MaskSampling::SingleCutout;
+        let vulkan = backend == crate::NativeBackend::Vulkan;
+        // A single color pass can consume the whole viewport. The larger
+        // RR record benefits from two balanced bands on DX12 only. Keep
+        // the same scratch cap, including padding in the last group.
+        let full = self.local_single && (vulkan || self.linear_page);
+        let half = backend == crate::NativeBackend::Dx12 && self.signals == Signals::Distances;
+        if fixed && !self.roulette && (full || half) {
+            self.fixed_level_queue = true;
+            let [cols, rows] = grid;
+            let capacity =
+                max_bytes.min(128 << 20) / self.local_stride(layout) / LOCAL_SIDE.pow(2) / cols;
+            let band = if full { rows } else { rows.div_ceil(2) };
+            if band > 9 && band <= capacity {
+                self.local_rows = band;
+                return Ok(());
+            }
+        }
+        self.fixed_level_queue = fixed && (vulkan || self.film_single);
+        self.local_rows = self.local_band_rows(layout, grid, max_bytes)?;
+        Ok(())
     }
 
     // A short record can cover more rows without growing the old working
@@ -111,6 +185,15 @@ impl Features {
 
     // Keep in sync with local_continuation.hlsli. No half precision conversion.
     pub(super) fn local_stride(self, layout: Layout) -> u32 {
+        if self.local_cone() {
+            debug_assert!(self.rough_base && !self.volume);
+            if self.film_single {
+                // Six float4 planes. A varying footprint needs one more
+                // plane because it cannot lend its two slots to the split.
+                return if self.fixed_level_queue { 96 } else { 112 };
+            }
+            return if self.fixed_level_queue { 56 } else { 64 };
+        }
         let medium = if self.volume {
             // Standard materials still need IOR history but never free flight.
             let stack = if self.single_solid {
@@ -124,10 +207,14 @@ impl Features {
         } else {
             0
         };
-        // Mapped and graph materials also need the resolved hit, cone
-        // and footprint before suspending the continuation.
+        // Rough base textures only need the cone after scattering.
+        // A general mapped hit also carries position, normal and differentials.
         64 + medium
-            + 80 * u32::from(layout.pages > 0 || !self.standard)
+            + if self.rough_base {
+                16
+            } else {
+                80 * u32::from(layout.pages > 0 || !self.standard)
+            }
             + 32 * u32::from(self.local_receiver())
             + if self.film_single {
                 64
@@ -153,6 +240,8 @@ pub(super) fn kernel(
         Features {
             standalone: false,
             dense_local: false,
+            fixed_level_queue: false,
+            uniform_pose_stride: false,
             opaque: false,
             adaptive: allocate,
             compact: allocate && features.compact,
@@ -172,10 +261,13 @@ pub(super) fn kernel(
         features
     };
     let Features {
+        surface_hits,
         film,
         film_single,
         standalone,
         dense_local,
+        fixed_level_queue,
+        uniform_pose_stride,
         progressive,
         opaque,
         diffuse_only_transmission,
@@ -189,7 +281,12 @@ pub(super) fn kernel(
         single_solid,
         standard,
         base_map_only,
-        repeat_bilinear,
+        linear_repeat,
+        linear_page,
+        rough_base,
+        white_specular,
+        terminal_visibility,
+        masks,
         area_only,
         cdf_tree,
         lights,
@@ -199,6 +296,7 @@ pub(super) fn kernel(
         sorted,
         deferred,
         distant,
+        single_sun,
         local_rows,
         local_single,
         clustered,
@@ -273,7 +371,19 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
-    if repeat_bilinear {
+    if surface_hits {
+        specialization.push_str("#define TI_SURFACE_HITS 1\n");
+    }
+    if masks == MaskSampling::SingleCutout {
+        specialization.push_str("#define TI_SINGLE_CUTOUT 1\n");
+    }
+    if masks.packed() {
+        specialization.push_str("#define TI_PACKED_TAPS 1\n");
+    }
+    if masks == MaskSampling::CornerRepeat || masks.packed() {
+        specialization.push_str("#define TI_PATTERNED_UV 1\n");
+    }
+    if masks != MaskSampling::General {
         specialization.push_str("#define TI_REPEAT_BILINEAR 1\n");
     }
     if standard {
@@ -282,8 +392,29 @@ pub(super) fn kernel(
     if standard || base_map_only {
         specialization.push_str("#define FIXED_MATERIAL 1\n");
     }
+    if local && features.local_cone() {
+        specialization.push_str("#define TI_LOCAL_CONE 1\n");
+        if fixed_level_queue {
+            specialization.push_str("#define TI_LOCAL_FIXED 1\n");
+        }
+    }
+    if terminal_visibility {
+        specialization.push_str("#define TI_TERMINAL_VISIBILITY 1\n");
+    }
+    if rough_base {
+        specialization.push_str("#define TI_ROUGH_BASE 1\n");
+    }
+    if white_specular && local {
+        specialization.push_str("#define TI_WHITE_SPECULAR 1\n");
+    }
     if base_map_only {
         specialization.push_str("#define TI_BASE_MAP_ONLY 1\n");
+    }
+    if linear_page {
+        specialization.push_str("#define TI_LINEAR_PAGE 1\n");
+    }
+    if linear_repeat {
+        specialization.push_str("#define TI_LINEAR_REPEAT 1\n");
     }
     if standalone {
         specialization.push_str("#define TI_STANDALONE 1\n");
@@ -300,6 +431,9 @@ pub(super) fn kernel(
     if film_single && local {
         specialization.push_str("#define TI_FILM_SINGLE 1\n#define feedback_out film_signals\n");
     }
+    if signals == Signals::Distances {
+        specialization.push_str("#define TI_DISTANCE_GUIDES 1\n");
+    }
     if signals == Signals::Coverage {
         specialization.push_str("#define TI_COVERAGE 1\n");
     }
@@ -308,6 +442,12 @@ pub(super) fn kernel(
     }
     if diffuse_only_transmission {
         specialization.push_str("#define TI_NO_GLASS 1\n");
+    }
+    if uniform_pose_stride {
+        specialization.push_str("#define TI_UNIFORM_POSE_STRIDE 1\n");
+    }
+    if single_sun {
+        specialization.push_str("#define TI_SINGLE_SUN 1\n#define TI_BASIC_VERTEX 1\n");
     }
     if distant {
         specialization.push_str("#define TI_DISTANT 1\n");
@@ -447,6 +587,7 @@ mod tests {
 
     fn training_features() -> Features {
         Features {
+            surface_hits: false,
             film: false,
             film_single: false,
             adaptive: true,
@@ -459,13 +600,21 @@ mod tests {
             single_solid: false,
             standalone: false,
             dense_local: false,
+            fixed_level_queue: false,
+            uniform_pose_stride: false,
             progressive: true,
             opaque: false,
             diffuse_only_transmission: false,
             distant: false,
+            single_sun: false,
             standard: false,
             base_map_only: false,
-            repeat_bilinear: false,
+            linear_repeat: false,
+            linear_page: false,
+            rough_base: false,
+            white_specular: false,
+            terminal_visibility: false,
+            masks: MaskSampling::General,
             area_only: false,
             cdf_tree: false,
             lights: LightSelection::Tree,
@@ -503,6 +652,123 @@ mod tests {
         };
         assert_eq!(f.local_stride(layout), 64);
         assert_eq!(f.local_band_rows(layout, [64, 36], u32::MAX).unwrap(), 12);
+        let mapped = Layout { pages: 1, ..layout };
+        assert_eq!(f.local_stride(mapped), 144);
+        f.rough_base = true;
+        assert_eq!(f.local_stride(mapped), 80);
+        let mut sun = Features {
+            lights: LightSelection::Pair,
+            area_only: false,
+            deferred: true,
+            distant: true,
+            terminal_visibility: true,
+            single_sun: true,
+            ..f
+        };
+        assert_eq!(sun.local_stride(mapped), 64);
+        let mut fixed = Features {
+            masks: MaskSampling::SingleCutout,
+            linear_repeat: true,
+            ..sun
+        };
+        let dx = crate::NativeBackend::Dx12;
+        let vk = crate::NativeBackend::Vulkan;
+        let grid = local_grid([1920, 1080]);
+        fixed.plan_local_queue(dx, mapped, grid, u32::MAX).unwrap();
+        assert!(!fixed.fixed_level_queue);
+        fixed.plan_local_queue(vk, mapped, grid, u32::MAX).unwrap();
+        assert_eq!(fixed.local_stride(mapped), 56);
+        let mut one = Features {
+            local_single: true,
+            roulette: false,
+            linear_page: true,
+            ..fixed
+        };
+        let full = grid[0] * grid[1] * LOCAL_SIDE.pow(2) * 56;
+        for api in [dx, vk] {
+            one.plan_local_queue(api, mapped, grid, full).unwrap();
+            assert_eq!((one.local_rows, one.local_stride(mapped)), (27, 56));
+            one.plan_local_queue(api, mapped, grid, full - 1).unwrap();
+            assert_eq!(one.local_rows, 9);
+            assert_eq!(one.fixed_level_queue, api == vk);
+            one.plan_local_queue(api, mapped, local_grid([1951, 1081]), u32::MAX)
+                .unwrap();
+            assert_eq!(one.local_rows, 28);
+            one.plan_local_queue(api, mapped, local_grid([2560, 1440]), u32::MAX)
+                .unwrap();
+            assert_eq!(one.local_rows, 9);
+            one.roulette = true;
+            one.plan_local_queue(api, mapped, grid, u32::MAX).unwrap();
+            assert_eq!(one.local_rows, 9);
+            one.roulette = false;
+        }
+        let mut filtered = Features {
+            signals: Signals::Split,
+            film_single: true,
+            local_single: false,
+            roulette: false,
+            ..fixed
+        };
+        for api in [dx, vk] {
+            filtered.signals = Signals::Split;
+            filtered
+                .plan_local_queue(api, mapped, grid, u32::MAX)
+                .unwrap();
+            assert_eq!(
+                (filtered.local_rows, filtered.local_stride(mapped)),
+                (9, 96)
+            );
+            filtered.signals = Signals::Distances;
+            let half = grid[0] * grid[1].div_ceil(2) * LOCAL_SIDE.pow(2) * 96;
+            filtered.plan_local_queue(api, mapped, grid, half).unwrap();
+            assert_eq!(filtered.local_rows, if api == dx { 14 } else { 9 });
+            assert_eq!(filtered.local_stride(mapped), 96);
+            filtered
+                .plan_local_queue(api, mapped, grid, half - 1)
+                .unwrap();
+            assert_eq!(filtered.local_rows, 9);
+            filtered
+                .plan_local_queue(api, mapped, local_grid([2560, 1440]), u32::MAX)
+                .unwrap();
+            assert_eq!(filtered.local_rows, 9);
+        }
+        for signals in [Signals::Coverage, Signals::Training] {
+            assert!(
+                !Features {
+                    signals,
+                    ..filtered
+                }
+                .local_cone()
+            );
+        }
+        assert!(
+            !Features {
+                replay: true,
+                ..filtered
+            }
+            .local_cone()
+        );
+        assert!(
+            !Features {
+                guided: true,
+                ..filtered
+            }
+            .local_cone()
+        );
+        filtered.linear_repeat = false;
+        filtered
+            .plan_local_queue(vk, mapped, grid, u32::MAX)
+            .unwrap();
+        assert_eq!(filtered.local_stride(mapped), 112);
+        fixed.linear_repeat = false;
+        fixed.plan_local_queue(vk, mapped, grid, u32::MAX).unwrap();
+        assert_eq!(fixed.local_stride(mapped), 64);
+        sun.film_single = true;
+        assert_eq!(sun.local_stride(mapped), 112 + 64);
+        sun.film_single = false;
+        sun.single_sun = false;
+        assert_eq!(sun.local_stride(mapped), 112);
+        f.rough_base = false;
         f.volume = true;
         f.single_solid = true;
         assert_eq!(f.local_stride(layout), 80);
@@ -756,6 +1022,51 @@ mod tests {
         for (origin, scale) in d.read_f32(&image).unwrap().iter().zip([1.0, -4.0]) {
             assert_eq!(origin[0], scale * (1. + f32::EPSILON));
             assert_eq!(&origin[1..3], &[0.25, 0.25]);
+        }
+    }
+
+    #[test]
+    fn sky_search_intervals_cover_exact_cdf_boundaries() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        // Include black rows, a sharp isolated peak, a flat tail and the
+        // power-of-two case where the last two buckets share one entry.
+        for h in [7, 8] {
+            let w = 257;
+            let mut rgb = vec![[0.; 3]; w * h];
+            rgb[w..w + 128].fill([1.; 3]);
+            rgb[3 * w + 195] = [4096.; 3];
+            let env =
+                super::super::GpuEnvironment::from_latlong(&d, [w as u32, h as u32], &rgb).unwrap();
+            let data = d.read_f32(&env.table).unwrap();
+            let [_, _, rows, cols] = env.extent.map(|v| v as usize);
+            assert_eq!(cols, 128);
+            let stride = w + 1 + cols / 4;
+            let check = |cdf: &[f32], bins: usize, bucket: usize, packed: f32| {
+                let lo = packed.to_bits() as usize & 16383;
+                let hi = (packed.to_bits() as usize >> 14) & 16383;
+                assert!(lo <= hi && hi < cdf.len());
+                // An upper_bound search must also skip repeated CDF entries.
+                for e in [bucket, bucket + 1] {
+                    let target = e as f32 / bins as f32 * cdf[cdf.len() - 1];
+                    let exact = cdf.partition_point(|&v| v <= target).min(cdf.len() - 1);
+                    assert!(
+                        (lo..=hi).contains(&exact),
+                        "{bucket}: {exact} outside {lo}..={hi}"
+                    );
+                }
+            };
+            let marginal: Vec<_> = data.chunks_exact(stride).map(|r| r[w][2]).collect();
+            for b in 0..rows {
+                check(&marginal, rows, b, data[b.min(h - 2) * stride + w][3]);
+            }
+            for row in data.chunks_exact(stride) {
+                let cdf: Vec<_> = row[..w].iter().map(|v| v[3]).collect();
+                for b in 0..cols {
+                    check(&cdf, cols, b, row[w + 1 + b / 4][b % 4]);
+                }
+            }
+            assert_eq!(data[h * stride - 1 - cols / 4][3], 4096.);
         }
     }
 

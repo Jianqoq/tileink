@@ -72,6 +72,7 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
         if !ctx.shares_device(&d.atlas.context)
             || !ctx.shares_device(&s.image.context)
             || s.count != d.count
+            || s.image.size[0] != super::FULL_WIDTH
             || !ids.insert(std::ptr::from_ref(*s))
             || p.joints.len() > 65536
             || (!p.joints.is_empty() && p.joints.len() < d.required)

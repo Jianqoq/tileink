@@ -174,11 +174,18 @@ impl Viewport {
     ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
         let plan = RayPlan::resolve(settings, plugins)?;
-        let mut hits = GpuVisibility::for_view(
-            &device,
-            size,
-            settings.mode == TransportMode::Path && plan.motion == RayMotion::None,
-        )?;
+        // Keep the public four-plane contract for plugins and temporal
+        // consumers. Only the private RAW viewport may omit motion.
+        let layout = match (settings.mode, plan.motion) {
+            (TransportMode::Path, RayMotion::None) => PrimaryLayout::Camera,
+            (TransportMode::Hybrid, RayMotion::None)
+                if plan.passes == 0 && settings.indirect_denoise == [0.; 3] =>
+            {
+                PrimaryLayout::Surface
+            }
+            _ => PrimaryLayout::Full,
+        };
+        let mut hits = GpuVisibility::for_view(&device, size, layout)?;
         match plan.motion {
             RayMotion::Secondary => hits.enable_secondary_motion(),
             RayMotion::Primary => hits.enable_motion(),
@@ -197,6 +204,15 @@ impl Viewport {
         transport.adaptive_target_error = settings.adaptive_target_error;
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = plan.split_signals;
+        // Do not change the public atlas for a chain with other consumers.
+        if plan.passes == 1 && plan.split_signals {
+            let filter = settings
+                .filter
+                .as_ref()
+                .map(|f| f as &dyn RayPlugin)
+                .or_else(|| plugins.first().map(AsRef::as_ref));
+            transport.set_distance_guides(filter.is_some_and(|f| !f.needs_split_radiance()));
+        }
         transport.cache_interval = settings.cache_interval;
         transport.set_nrc_training_percent(settings.nrc_training_percent);
         transport.set_cache(plan.cache);
@@ -210,8 +226,10 @@ impl Viewport {
             plugins: Chain::new(ctx, size, settings.filter, plugins)?,
             plan,
             active_direct: DirectLighting::Integrated,
-            screen_materials: settings.reuse != TransportReuse::Off
-                || (plan.split_signals && plugins.iter().any(|p| p.needs_screen_materials())),
+            // Fixed-budget reservoirs decode the hit from the scene palette.
+            // Only an explicit plugin request needs the full screen atlas.
+            screen_materials: plan.split_signals
+                && plugins.iter().any(|p| p.needs_screen_materials()),
             display: output::pipeline(size)?,
             size,
             settings,

@@ -31,6 +31,7 @@ impl Raster {
     ) -> Result<Option<u32>> {
         let stride = scene.inputs[0].stride;
         let mut triangles = 0;
+        let mut vertex_ids = true;
         // A raster pass must see the same topology and coverage as the AS.
         // GPU-authored instance transforms have no matching CPU draw list.
         // Posed vertices, however, share a stream with the BLAS builder.
@@ -38,6 +39,7 @@ impl Raster {
             || scene.motion.is_some()
             || scene.inputs.iter().any(|input| {
                 triangles = triangles.max(input.indices / 3);
+                vertex_ids &= input.primitive_id != graphics::PrimitiveId::Hardware;
                 input.stride != stride
             })
         {
@@ -52,6 +54,9 @@ impl Raster {
         let program = match (stride == 88, plain) {
             (false, true) => graphics::Program::Visibility,
             (true, true) => graphics::Program::VisibilityExtended,
+            // Every draw must be able to export the primitive number.
+            // Seven bits select the draw in the 128-entry instance window.
+            (false, false) if vertex_ids && bits <= 25 => graphics::Program::CutoutSequential,
             (false, false) => graphics::Program::Cutout,
             (true, false) => graphics::Program::CutoutExtended,
         };
@@ -97,6 +102,7 @@ impl Raster {
         let placeholder = batch
             .import_texture(&self.placeholder)
             .map_err(NativeError::Recording)?;
+        let taps = scene.opacity.prepare_taps()?;
         let regular = scene.opacity.repeat_bilinear();
         let mut draws = Vec::with_capacity(scene.keys.len());
         for (slot, key) in scene.keys.iter().enumerate() {
@@ -146,31 +152,30 @@ impl Raster {
                     constants[7][2] = cutoff;
                     if page > 0. {
                         texture = batch
-                            .import_texture(&scene.opacity.images[page as usize - 1])
+                            .import_texture(
+                                taps.unwrap_or(&scene.opacity.images[page as usize - 1]),
+                            )
                             .map_err(NativeError::Recording)?;
                         constants[4..7].copy_from_slice(&rows[1..4]);
                         // The 128-byte instance ABI leaves one scalar for
                         // compressed block footprint and page pitch. A negative
                         // value selects the shared power-of-two repeat sampler.
                         if regular {
-                            constants[7][3] = -1.;
+                            constants[7][3] = if taps.is_some() { -2. } else { -1. };
                         } else if rows[1][0] >= 16384. {
                             let [w, h, pitch, _] = rows[4];
                             constants[7][3] = w + 16. * h + 256. * pitch;
                         }
                     }
                 }
+                if mesh.primitive_id == graphics::PrimitiveId::Leading {
+                    // Low bits select the UV set and pose layout.
+                    constants[6][2] += 16.;
+                }
                 stream = Some(if let Some(pose) = &mesh.pose {
-                    constants[6][2] += 4.;
+                    constants[6][2] += if pose.stride() == 32 { 8. } else { 4. };
                     batch
-                        .import_texture(&NativeTexture {
-                            state: Rc::clone(&pose.image),
-                            context: self.ids.context.clone(),
-                            size: [768, pose.rows],
-                            format: crate::ShaderTextureFormat::Rgba32Float,
-                            layers: 1,
-                            array: false,
-                        })
+                        .import_texture(&pose.texture(&self.ids.context))
                         .map_err(NativeError::Recording)?
                 } else {
                     placeholder

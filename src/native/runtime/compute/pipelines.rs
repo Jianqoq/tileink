@@ -23,6 +23,8 @@ pub(in crate::native::runtime) fn retain_pipeline<'a, P: Clone>(
 pub(in crate::native::runtime) struct Prepared<'a> {
     #[cfg(feature = "vulkan")]
     pub(in crate::native::runtime) shader_object: bool,
+    #[cfg(feature = "dx12")]
+    pub(in crate::native::runtime) omm: bool,
     pub(in crate::native::runtime) key: &'a str,
     #[cfg(feature = "vulkan")]
     pub(in crate::native::runtime) partitioned: bool,
@@ -68,6 +70,7 @@ impl ComputeBatch {
         const LIMIT: usize = 128;
         let dynamic = |key: &str| {
             key.strip_prefix("ptlas/")
+                .or_else(|| key.strip_prefix("omm/"))
                 .unwrap_or(key)
                 .starts_with("program:")
                 && !reserved.contains(key)
@@ -147,6 +150,8 @@ impl ComputeBatch {
                 };
                 Ok(Prepared {
                     key: pass.key(),
+                    #[cfg(feature = "dx12")]
+                    omm: pass.omm_key.is_some(),
                     #[cfg(feature = "vulkan")]
                     shader_object: pass.native_source.as_ref().is_some_and(|s| s.shader_object),
                     template,

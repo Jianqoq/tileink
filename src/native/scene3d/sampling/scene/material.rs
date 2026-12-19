@@ -5,6 +5,7 @@ use crate::native::runtime::buffer::Buffer;
 use crate::{
     NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline, scene3d::pbr,
 };
+mod linear;
 /// Full retains all 16 tiles. Core evaluates only base, metal/rough,
 /// perturbed normal and identity. A positive red channel requests work.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -22,13 +23,36 @@ pub(super) struct Evaluation {
     table: Buffer,
     data: Vec<u8>,
     images: Vec<NativeTexture>,
+    linear: std::cell::OnceCell<Option<linear::Page>>,
     pub has_solids: bool,
     pub has_transmission: bool,
     pub has_glass: bool,
     pub standard: bool,
     pub base_map_only: bool,
+    pub linear_repeat: bool,
+    /// No texture or material graph can turn the base into a delta.
+    /// Only meaningful for standard, surface-only palettes.
+    pub rough_base: bool,
+    /// No graph or texture changes the white dielectric tint. Strength
+    /// remains per material, as do base color and metalness.
+    pub white_specular: bool,
+    /// All constant emission factors are black. Only usable without
+    /// emission maps, unlit shading or programmable materials.
+    pub dark_emission: bool,
     pub solid_rows: Vec<bool>,
 }
+fn bind(b: &mut NativeShaderBatch, table: &Buffer, data: &[u8]) -> Result<Res> {
+    let init = if table.state.initialized.get() {
+        vec![]
+    } else {
+        vec![(0, data)]
+    };
+    Ok(Res(b
+        .batch
+        .import_buffer(table, &init)
+        .map_err(NativeError::Recording)?))
+}
+
 // Path transport fetches its own per-hit attributes. Only consumers of
 // screen-space material signals need this pass and the preceding surfaces.
 struct MaterialPass {
@@ -36,6 +60,68 @@ struct MaterialPass {
     image: NativeTexture,
     kernel: ShaderPipeline,
 }
+// The base color and alpha paths share the same encoded atlas layout.
+// The page pitch and each image's wrap period are independent.
+pub(super) fn repeat_uv(rect: [f32; 4], tr: [f32; 4], cfg: [f32; 4]) -> bool {
+    rect[0] < 16384. && tr == [0., 0., 1., 0.] && cfg[..3] == [1., 1., 0.]
+}
+
+fn linear_base(row: &[[f32; 4]]) -> bool {
+    // An absent map contributes white. Otherwise require atlas slot 1,
+    // repeat in both axes (1 + 3), linear magnification and linear minification.
+    row[16][2] == 0.
+        || (repeat_uv(row[16], row[17], row[18])
+            && row[18][3] == 256. + 4. + 18. * f32::from(pbr::Minification::Linear as u8))
+}
+
+#[test]
+fn fixed_base_rejects_mips_transforms_and_other_pages() {
+    let mut row = [[0.; 4]; 19];
+    assert!(linear_base(&row));
+    row[16] = [3., 7., 250., 127.];
+    row[17] = [0., 0., 1., 0.];
+    row[18] = [1., 1., 0., 278.];
+    assert!(linear_base(&row));
+    for (i, j, value) in [
+        (16, 0, 16384.), // block compression
+        (17, 0, 1.),
+        (18, 0, 2.),
+        (18, 2, 1.),   // UV1
+        (18, 3, 277.), // clamp
+        (18, 3, 287.), // nearest magnification
+        (18, 3, 260.), // nearest minification
+        (18, 3, 350.), // mip filtering
+        (18, 3, 534.), // different atlas
+    ] {
+        let mut edited = row;
+        edited[i][j] = value;
+        assert!(!linear_base(&edited));
+    }
+}
+
+fn rough_reflector(m: &pbr::Material) -> bool {
+    m.workflow == pbr::Workflow::MetallicRoughness
+        && m.roughness >= f32::MIN_POSITIVE
+        && m.transmission == 0.
+}
+
+#[test]
+fn rough_reflector_allows_diffuse_transmission_but_not_specular_events() {
+    let mut m = pbr::Material {
+        diffuse_transmission: 0.6,
+        ..Default::default()
+    };
+    assert!(rough_reflector(&m));
+    m.roughness = 0.;
+    assert!(!rough_reflector(&m));
+    m.roughness = 0.5;
+    m.transmission = 1.;
+    assert!(!rough_reflector(&m));
+    m.transmission = 0.;
+    m.workflow = pbr::Workflow::SpecularGlossiness;
+    assert!(!rough_reflector(&m));
+}
+
 impl Evaluation {
     /// Match the actual encoded palette and texture identities. An atlas can
     /// retain its first page across an edit to a different streamed segment.
@@ -87,8 +173,12 @@ impl Evaluation {
         }
         let mut images = Vec::new();
         let mut data = vec![0; 16];
+        let mut linear_repeat = true;
+        let mut white_specular = true;
         for (i, m) in materials.iter().enumerate() {
             let row = atlas.query_material(i, m, &mut images)?;
+            linear_repeat &= linear_base(&row);
+            white_specular &= m.specular_color == [1.; 3];
             data[0..4].copy_from_slice(&(row.len() as u32).to_ne_bytes());
             data.extend_from_slice(bytemuck::cast_slice(&row));
         }
@@ -153,8 +243,14 @@ impl Evaluation {
             && materials
                 .iter()
                 .all(|m| m.shader.is_none() && m.maps[1..].iter().all(Option::is_none));
+        let linear_repeat = base_map_only
+            && linear_repeat
+            && images.len() == 1
+            && images[0].size[0].is_power_of_two();
         Ok(Self {
             output,
+            linear_repeat,
+            linear: std::cell::OnceCell::new(),
             table,
             data,
             images,
@@ -172,6 +268,9 @@ impl Evaluation {
             }),
             has_solids: materials.iter().any(|m| m.thickness > 0.),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
+            rough_base: base_map_only && materials.iter().all(rough_reflector),
+            white_specular: base_map_only && white_specular,
+            dark_emission: materials.iter().all(|m| m.emissive == [0.; 3]),
             base_map_only,
             has_transmission: materials
                 .iter()
@@ -183,15 +282,7 @@ impl Evaluation {
         self.output.as_ref().map(|p| &p.image)
     }
     fn table(&self, b: &mut NativeShaderBatch) -> Result<Res> {
-        let init = if self.table.state.initialized.get() {
-            vec![]
-        } else {
-            vec![(0, self.data.as_slice())]
-        };
-        Ok(Res(b
-            .batch
-            .import_buffer(&self.table, &init)
-            .map_err(NativeError::Recording)?))
+        bind(b, &self.table, &self.data)
     }
     fn pages(&self, b: &mut NativeShaderBatch) -> Result<Res> {
         let pages = self

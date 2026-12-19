@@ -3,17 +3,15 @@ float3 safe_unit(float3 v,float3 fallback){
     return d>1e-20f && isfinite(d)?v*rsqrt(d):fallback;
 }
 // Shared by the primary reconstruction and the resident path queries.
-void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,
 #ifdef TI_PATH_SURFACE
-                   TiFootprint footprint,out float3 dn[2],
-#endif
-                   out float4 result[9]){
-    [unroll]for(uint k=0;k<9;k++)result[k]=0;
-#ifdef TI_PATH_SURFACE
+void ti_attributes(inout TiHit hit,bool rebuild,float3 view,float diameter,TiFootprint footprint,
+                   out float3 dn[2],out float3 departure,out float4 result[9]){
+    float4 id=float4(float(hit.obj),float(hit.prim),hit.uv);
     float3 vertex_n[3];
-    float3 axis_x=safe_unit(cross(g,view),normalize(cross(abs(view.z)<0.9?float3(0,0,1):float3(0,1,0),view)));
-    float3 axis_y=cross(view,axis_x);
+#else
+void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out float4 result[9]){
 #endif
+    [unroll]for(uint k=0;k<9;k++)result[k]=0;
     uint addr=16+80*uint(id.x);
     float4 info=asfloat(objects.Load4(addr));
     float3x3 m=float3x3(asfloat(objects.Load3(addr+16)),asfloat(objects.Load3(addr+32)),asfloat(objects.Load3(addr+48)));
@@ -22,26 +20,43 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,
 #ifdef TI_BASIC_VERTEX
     const uint stride=32;
 #else
-    uint stride=uint(abs(info.w));
+    uint stride=uint(abs(info.w))&255u;
 #endif
     uint3 tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
     uint stream=info.w<0?slot+2:slot;
+    // Negative layouts carry the bind stride and an optional tangent bit.
+#if TI_UNIFORM_POSE_STRIDE
+    const uint vertex_stride=32;
+#else
+    uint vertex_stride=info.w<0?(info.w<-255?48u:32u):stride;
+#endif
     float3 x[3],n=0;
     float4 tangent=0,uv[3],other[3],color[3];
     float3 w=float3(1-id.z-id.w,id.zw);
     [unroll] for(uint i=0;i<3;i++){
-        uint base=stride*tri[i],v=info.w<0?48*tri[i]:base;
+        uint base=stride*tri[i],v=vertex_stride*tri[i];
         x[i]=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v));
         float3 ni=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v+(info.w<0?16:12)));
         n+=w[i]*ni;
 #ifdef TI_PATH_SURFACE
         vertex_n[i]=ni;
 #endif
-        uv[i]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+24)),0,0);
+#if TI_SINGLE_CUTOUT
+        // Reuse coverage's indexed UV0 corners for base color. Unmasked
+        // meshes may have arbitrary UVs. An all-zero pattern still carries
+        // the validity bit above the 24 UV bits.
+        uint corners=objects.Load(addr+76u);
+        uint shift=6u*(uint(id.y)&3u)+2u*i;
+        if(corners==0u)
+#endif
+            uv[i]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+24)),0,0);
+#if TI_SINGLE_CUTOUT
+        else uv[i]=float4(float2((corners>>uint2(shift,shift+1u))&1u),0,0);
+#endif
         other[i]=0;
 #ifndef TI_BASIC_VERTEX
         if(stride>32){
-            tangent+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v+32));
+            if(vertex_stride!=32u)tangent+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v+32));
             color[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+48));
             uv[i].zw=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+64));
             other[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+72));
@@ -55,11 +70,26 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,
     precise float4 rgba=color[0]+id.z*(color[1]-color[0])+id.w*(color[2]-color[0]);
     result[2]=rgba;
     float3 e=mul(m,x[1]-x[0]),f=mul(m,x[2]-x[0]);
+#ifdef TI_PATH_SURFACE
+#if TI_RESOLVE_AT_MATERIAL
+    // Reuse these three positions, including the current pose, for both
+    // the anchored hit and the departure plane used by self-hit rejection.
+    float3x4 world=float3x4(float4(m[0],t.x),float4(m[1],t.y),float4(m[2],t.z));
+    if(rebuild)ti_resolve_edges(hit,-view,true,mul(world,float4(x[0],1)),e,f);
+#endif
+    float3 g=hit.normal;
+    float3 axis_x=safe_unit(cross(g,view),normalize(cross(abs(view.z)<0.9?float3(0,0,1):float3(0,1,0),view)));
+    float3 axis_y=cross(view,axis_x);
+#endif
     float orientation=determinant(m)<0?-1:1;
     float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
     float3 raw_n=mul(cofactor,n)*orientation;
     n=safe_unit(raw_n,g);
-    float facing=dot(cross(e,f),g)<0?-1:1;
+    float3 plane=cross(e,f);
+#ifdef TI_PATH_SURFACE
+    departure=plane;
+#endif
+    float facing=dot(plane,g)<0?-1:1;
     float flip=dot(n,g)<0?-1:1;
     n*=flip;
     result[0]=float4(n,facing);
@@ -78,7 +108,6 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,
         float3 offset=(j==0?axis_x:axis_y)*diameter;
         float3 projected=j==0?footprint.dx:footprint.dy;
         if(!any(projected!=0)||!all(isfinite(projected)))projected=ti_on_plane(offset,view,g);
-        float3 plane=cross(e,f);
         float2 b=float2(dot(cross(projected,f),plane),dot(cross(e,projected),plane))/max(dot(plane,plane),1e-30f);
         if(!all(isfinite(b)))b=0;
         float3 diff=(vertex_n[1]-vertex_n[0])*b.x+(vertex_n[2]-vertex_n[0])*b.y;

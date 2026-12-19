@@ -135,6 +135,13 @@ fn decode_vertices(part: &[u8]) -> Result<Vec<Vertex>> {
     if part.is_empty() || !part.len().is_multiple_of(96) {
         return Err("incomplete triangle list".into());
     }
+    decode_vertex_stream(part)
+}
+
+fn decode_vertex_stream(part: &[u8]) -> Result<Vec<Vertex>> {
+    if part.is_empty() || !part.len().is_multiple_of(32) {
+        return Err("incomplete vertex stream".into());
+    }
     let vertices: Vec<_> = part
         .as_chunks::<32>()
         .0

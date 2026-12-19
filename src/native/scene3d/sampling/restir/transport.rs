@@ -129,7 +129,7 @@ impl Operation {
                 "",
                 include_str!("../../../../shaders/sampling/restir/generate.hlsli"),
                 descriptors,
-                geometry_segments != 0,
+                if geometry_segments != 0 { 112 } else { 96 },
             )
         } else {
             let body = include_str!("../../../../shaders/sampling/restir/exchange.hlsli")
@@ -147,7 +147,7 @@ impl Operation {
                 groups,
                 &body,
                 descriptors,
-                geometry_segments != 0,
+                if geometry_segments != 0 { 112 } else { 96 },
             )
         }
     }

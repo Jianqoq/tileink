@@ -26,6 +26,8 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可通过 `render_raster` 提供外部图集。Path 追踪相机射线。复用选项有 Off、Direct、Indirect、Path、Enhanced。开启后使用一个像素中心样本。间接、路径和混合长度复用共享 Enhanced 的材质路径重放。用 `signals(&primary)` 查询匹配的中心样本和引导图。当前输出未降噪。
 
+实时视口可在 `reuse = Off` 时开启 `RaySettings::path_guiding`。运行 `reference_trace live` 时可设置 `TRACE_GUIDING=on`。引导使用上一帧的世界空间方向分布，不会自动打开辐射缓存。固定候选数的 ReSTIR 直接读取场景材质表，仅在插件要求时生成完整的屏幕材质图集。
+
 原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。Alpha 裁剪和混合覆盖会在写深度前按首命中阈值筛选，和光追使用相同的基础色贴图、顶点及材质透明度。混合覆盖的阴影仍按每层透明度衰减。RR、REBLUR 和 RELAX 复用主命中和光照阶段的引导数据。固定拓扑的变形网格与光追加速结构共用当前姿态，视锥外的实例仍会投射阴影并出现在反射中。混用顶点布局、由 GPU 生成实例变换、缺少图元编号或编号超出打包范围时，保留硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
 
 在 Studio 的 Hybrid 相机选择 Direct lighting → Deferred，或设置 `pbr::RaySettings::direct_lighting` 为 `pbr::DirectLighting::Deferred`，可将首表面直接光与散射合并。有效解析光源不超过 64 盏时，方向光、点光和聚光在局部最多 8 盏时逐灯计算，超过局部上限用光源树采样。面光、发光网格和环境继续采样。有多种光源的场景里，漫透射薄片用双面光源树选灯。其他表面逐灯计算后若只剩环境光，直接对环境采样。阴影用射线查询。融合路径无需直接光全屏图。
@@ -139,6 +141,10 @@ fn estimate(input: &Frame) -> Result<(), Box<dyn std::error::Error>> {
 
 用 `device.supports_ray_queries()` 检查 DXR 1.1 或 Vulkan 内联射线查询能力。Vulkan 还需要存储缓冲区数组的非统一索引，呈现设备需请求 `PresentationOptions::ray_queries`。示例中的 `scene` 就是绘制时使用的 `Scene3D` 或 `pbr::Scene`，`target_id` 是目标实例的场景 ID 或 `motion_id`。相机需使用有限远平面，裁剪深度为 0 到 1。
 
+对于共用同一张重复纹理、带正 Alpha 裁剪阈值的变形网格，Tileink 可以用透明度微映射提前排除完全透明的区域。叶缘和其他不确定的区域仍执行原始着色器测试。只改变顶点位置时可复用微映射，透明区域改变时重建。连续混合保持原有计算。
+
+Vulkan 需要在创建设备时启用透明度微映射扩展。DX12 需要 DXR 1.2 和支持现有着色器管线标志的运行库。宿主程序在启动时选择运行库。Blender 构建脚本的 `-AgilitySdk` 参数接收解包后的微软 Agility SDK 1.620 目录。脚本为 DX12 程序导出 SDK 版本和路径，并在其旁边部署 `Tileink.D3D12.620/D3D12Core.dll`。导入设备仍使用宿主运行库。不支持微映射时保留原有逐次命中测试。
+
 ```rust
 use tileink::scene3d::sampling::{
     SamplingDevice,
@@ -164,6 +170,8 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 ```
 
 绘制和查询共享索引网格。先提交骨骼或形态变形，再准备查询视图。用 `view.instance_id(hit)` 还原场景 ID，槽位可能变化。遮罩为零会排除实例。`Scene3D::tracked_queries` 可按改动日志更新默认策略下的刚体。带回调的接口会逐一检查实例。`RayLod` 可限制距离、误差和页预算，磁盘缺页时在后台读入，期间继续用完整粗层。需要精确拓扑时先轮询 `mesh.prefetch_exact()?`，直接请求未预取的原网格可能等待磁盘。
+
+外部程序已经算好顶点位置和法线时，可用 `deform::Stream::from_evaluated_vertices` 创建每顶点 32 字节的姿态流。固定拓扑下按原顶点顺序调用 `update_vertices`。快照返回零切线。需要让 GPU 蒙皮或形态变形写入切线时，使用 `Deformer::stream` 或 `Stream::from_vertices` 创建每顶点 48 字节的完整姿态流。
 
 每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构，默认 `TlasMode::Standard`。需要 PTLAS 时显式指定 `TlasMode::Partitioned`，分组容量 `group_size` 默认为 256。可用 `device.supports_partitioned_queries()` 检查能力，设备不支持或分区数超限会返回错误。通过 `view.tlas_mode()`、`view.stats().partitions_touched_upper_bound` 和 `view.acceleration_bytes().total()` 检查模式、更新范围及显存。
 

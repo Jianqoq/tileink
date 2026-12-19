@@ -282,13 +282,7 @@ impl Dx12 {
             };
             // SAFETY: The feature selects this exact query layout and size.
             let ok = unsafe {
-                device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
-                        (&raw mut query).cast(),
-                        size_of_val(&query) as u32,
-                    )
-                    .is_ok()
+                super::features::check(device, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &mut query)
             };
             ok && query.NumQualityLevels > 0
         })

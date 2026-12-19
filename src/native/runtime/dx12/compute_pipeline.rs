@@ -16,13 +16,13 @@ pub struct Pipeline {
     pub samplers: Option<u32>,
     pub grid: Option<u32>,
 }
-pub fn identity(adapter: &IDXGIAdapter1, luid: &str) -> Result<Vec<u8>> {
+pub fn identity(adapter: &IDXGIAdapter1, luid: &str, sdk: u32) -> Result<Vec<u8>> {
     // SAFETY: The retained adapter is live and all descriptor/driver output storage remains valid during these queries.
     unsafe {
         let d = adapter.GetDesc1()?;
         let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID)?;
         Ok(serde_json::to_vec(
-            &serde_json::json!({"api":"dx12","vendor":d.VendorId,"device":d.DeviceId,"revision":d.Revision,"subsystem":d.SubSysId,"luid":luid,"driver":driver}),
+            &serde_json::json!({"api":"dx12","sdk":sdk,"vendor":d.VendorId,"device":d.DeviceId,"revision":d.Revision,"subsystem":d.SubSysId,"luid":luid,"driver":driver}),
         )?)
     }
 }
@@ -37,7 +37,7 @@ pub fn prepare(
     // The debug layer attributes cache rejection by message range. Do not
     // interleave those ranges. Normal creation only shares the D3D12 device.
     super::super::compute::Prepared::install(&pending, pipelines, messages.queue.is_none(), |job| {
-        create(device, identity, messages, &job.artifact())
+        create(device, identity, messages, &job.artifact(), job.omm)
     })
 }
 fn create(
@@ -45,6 +45,7 @@ fn create(
     identity: &[u8],
     messages: &Validation,
     shader: &ShaderArtifact<'_>,
+    omm: bool,
 ) -> Result<Pipeline> {
     // SAFETY: Validated reflection bounds descriptor ranges and root slots; shader and descriptor arrays remain live until synchronous pipeline creation returns.
     unsafe {
@@ -137,6 +138,8 @@ fn create(
         let build = |data: &[u8]| {
             let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: ManuallyDrop::new(Some(signature.clone())),
+                // DXR 1.2 RAYQUERY_ALLOW_OPACITY_MICROMAPS_ON_PRE_SM69_SHADERS.
+                Flags: D3D12_PIPELINE_STATE_FLAGS(if omm { 0x80 } else { 0 }),
                 CS: D3D12_SHADER_BYTECODE {
                     pShaderBytecode: shader.bytes.as_ptr().cast(),
                     BytecodeLength: shader.bytes.len(),
@@ -155,7 +158,11 @@ fn create(
             ManuallyDrop::drop(&mut desc.pRootSignature);
             result
         };
-        let layout: &[u8] = if samplers.is_some() {
+        let layout: &[u8] = if omm && samplers.is_some() {
+            b"native-compute-sampler-table-v1-omm"
+        } else if omm {
+            b"native-compute-buffer-table-v1-omm"
+        } else if samplers.is_some() {
             b"native-compute-sampler-table-v1"
         } else {
             b"native-compute-buffer-table-v1"

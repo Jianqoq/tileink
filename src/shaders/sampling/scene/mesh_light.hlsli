@@ -9,10 +9,9 @@ if(key<settings.region.w){
     return;
 }
 if(settings.options.y!=0u && key+1u==settings.region.z){
-    uint w,h;
-    sky.GetDimensions(w,h);
-    float4 last=TI_LOAD(sky,uint2(w-1u,h-1u));
-    float mean=clamp(last.z/(2.0f*float(w-1u))*last.w,1e-12f,1e18f);
+    uint w=settings.options.z,h=settings.options.w;
+    float4 last=TI_LOAD(sky,uint2(w,h-1u));
+    float mean=clamp(last.z/(2.0f*float(w))*last.w,1e-12f,1e18f);
     TI_STORE(ti_emitter_at(key,0),float4(mean,mean,mean,6));
     TI_STORE(ti_emitter_at(key,1),float4(0,0,0,0));
     TI_STORE(ti_emitter_at(key,2),float4(0,0,0,0));

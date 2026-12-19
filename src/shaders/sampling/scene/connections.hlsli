@@ -2,11 +2,15 @@
 // an emitter for next-event estimation only. A BSDF ray sees every emitter,
 // even when the light tree drew another leaf. Joint MIS includes the
 // same BVH leaf probability in both weights, never in radiance itself.
+// The single-sun proof includes an empty IES table. Drop the ID fetch
+// and profile lookup together in the DXIL Local path. The equivalent
+// SPIR-V variant regressed lighting time in the paired measurement.
+#if !TI_AREA_ONLY && (defined(__spirv__) || !TI_SINGLE_SUN || !TI_LOCAL_CONE)
+#define TI_CONNECTION_PROFILE 1
+#endif
 float3 ti_environment(float3 direction){
     if(TI_RAW(0).x==0u)return 0;
-    uint w,h;
-    sky.GetDimensions(w,h);
-    return TI_LOAD(sky,ti_sky_pixel(direction,w-1u,h)).rgb;
+    return TI_LOAD(sky,ti_sky_pixel(direction,settings.sky_extent.x,settings.sky_extent.y)).rgb;
 }
 float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,float3 n,out bool registered){
     registered=false;
@@ -52,6 +56,11 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
     }
     return sum;
 }
+// Reuse the decoded thin-sheet flag for light selection and the
+// matching escape weight. A separate shadow queue has no material here.
+#if defined(__spirv__) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY
+#define TI_DECODED_AXIS 1
+#endif
 // The same proposal axis must be reconstructible in the shadow queue
 // without resampling textures. A transmitting palette can illuminate both
 // sides. Never discard rear-facing light clusters for such receivers.
@@ -108,7 +117,13 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(settings.region.z==0u)return c;
     float2 uv=ti_path_sample(p,settings.layout_info.y,depth,index);
     float weight;
+#if TI_DECODED_AXIS
+    // Only the base color can be textured. The decoded thin-sheet
+    // flag is exactly the transmission test in ti_proposal_axis.
+    float3 axis=(TI_RAW(17).x!=0u && transmit)?0:h.normal;
+#else
     float3 axis=ti_proposal_axis(h,volume);
+#endif
     uint key=0;
     weight=1;
 #if !TI_SINGLE_LIGHT
@@ -142,7 +157,7 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(!sky_remaining)
 #endif
         c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
-#if !TI_AREA_ONLY
+#if TI_CONNECTION_PROFILE
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
 #if !TI_CDF_TREE
@@ -170,7 +185,7 @@ float3 ti_incident(TiConnection c,float pdf,TiVolume v){
     float w=r.density>0?ti_power(r.density*c.mass,pdf)/r.density:
         (r.distance_to_light>3e38f?1:rcp(r.distance_to_light*r.distance_to_light));
     float factor=w*c.weight*r.cone;
-#if !TI_AREA_ONLY
+#if TI_CONNECTION_PROFILE
     factor*=ti_profile(c.id,-r.direction);
 #endif
     return r.emission*factor*ti_beer(v,r.distance_to_light,true);

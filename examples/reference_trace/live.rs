@@ -167,6 +167,7 @@ fn run_budget(
             .transpose()?
             .unwrap_or_default(),
         reuse: bench::reuse()?,
+        path_guiding: env::var("TRACE_GUIDING").as_deref() == Ok("on"),
         cache,
         nrc_training_percent: bench::nrc_training_percent(cache)?,
         filter: match env::var("TRACE_FX").as_deref() {

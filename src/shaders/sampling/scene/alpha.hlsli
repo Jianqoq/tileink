@@ -41,7 +41,21 @@ float ti_sample_alpha(uint tex,uint4 rect,float4 tr,float4 scale,uint4 blocks,fl
 #endif
 // Equivalent level-zero bilinear taps. Wrapping is exact for power-of-two
 // extents, including the negative neighbour across a repeating seam.
+#if TI_PACKED_TAPS || defined(TI_CUTOUT)
+// A single RGBA8 load returns the original UNORM samples. Keep full
+// precision weights and the same interpolation order as the four-load path.
+float ti_packed_alpha(uint4 rect,float2 uv){
+    float2 p=uv*rect.zw-0.5f;
+    uint2 q=uint2(int2(floor(p)))&(rect.zw-1u);
+    float4 a=TI_REPEAT_PAGE.Load(int3(q,0));
+    float2 t=frac(p);
+    return lerp(lerp(a.x,a.y,t.x),lerp(a.z,a.w,t.x),t.y);
+}
+#endif
 float ti_repeat_alpha(uint4 rect,float2 uv){
+#if TI_PACKED_TAPS
+    return ti_packed_alpha(rect,uv);
+#else
     float2 p=uv*rect.zw-0.5f;
     uint2 q=uint2(int2(floor(p)));
     uint2 a=q&(rect.zw-1u),b=(q+1u)&(rect.zw-1u);
@@ -53,6 +67,7 @@ float ti_repeat_alpha(uint4 rect,float2 uv){
     [unroll]for(uint k=0;k<4;k++)alpha[k]=TI_REPEAT_PAGE.Load(int3(x[k],y[k],0)).a;
     float2 t=frac(p);
     return lerp(lerp(alpha.x,alpha.y,t.x),lerp(alpha.z,alpha.w,t.x),t.y);
+#endif
 }
 #undef TI_REPEAT_PAGE
 #endif

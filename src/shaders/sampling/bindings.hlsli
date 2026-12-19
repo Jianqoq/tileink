@@ -23,6 +23,7 @@ struct TiConfig {
     uint4 features; // footprint, forced NEE, alternate motion, marginalized RGB
 #if TI_HAS_SKY_ROTATION
     float4 sky_rotation; // unit quaternion from panorama to scene space
+    uint4 sky_extent; // panorama width, height, marginal and conditional bucket counts
 #endif
 #if TI_GEOMETRY_POOL
     uint4 anchors; // first and last candidate slots, total primitives, rejection threshold

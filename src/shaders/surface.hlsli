@@ -2,6 +2,7 @@ float3 decode_srgb(float3 c) {
     float3 nonlinear = pow((c + 0.055f) / 1.055f, float3(2.4f,2.4f,2.4f));
     return BLEND(c / 12.92f, nonlinear, step(float3(0.04045f,0.04045f,0.04045f), c));
 }
+#ifndef TI_DECODE_ONLY
 float unpack_depth(float4 packed_z) {
     return dot(round(packed_z.rgb*255.0f),float3(1,256,65536)) / 16777215.0f;
 }
@@ -358,4 +359,5 @@ if(info.y>=3.0f)return float4(base.rgb*alpha,alpha);
 return float4(encode_color(base.rgb)*alpha,alpha);
 }
 
+#endif
 #endif

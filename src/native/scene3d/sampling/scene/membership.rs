@@ -30,9 +30,13 @@ impl QueryView {
         {
             return Ok(false);
         }
+        // Pose edits preserve the source geometry and opacity index. Only
+        // additions and removals can change the mask layout between builds.
+        let mut irregular_masks = self.irregular_masks;
         let mut refs = self.references.clone();
         changes.remove.sort_unstable();
         for &i in &changes.remove {
+            irregular_masks -= usize::from(self.keys[i].irregular_mask(d.context.backend()));
             refs[self.keys[i].slot] -= 1;
         }
         let mut added_ids = std::collections::HashSet::new();
@@ -41,6 +45,7 @@ impl QueryView {
                 return Err(invalid("duplicate query instance ID"));
             }
             super::update::validate(key.model)?;
+            irregular_masks += usize::from(key.irregular_mask(d.context.backend()));
             refs[key.slot] += 1;
         }
         if refs.contains(&0) {
@@ -115,6 +120,7 @@ impl QueryView {
             }
         }
         self.ids.extend(added_ids);
+        self.irregular_masks = irregular_masks;
         self.references = refs;
         if n != old {
             self.keys.truncate(n);

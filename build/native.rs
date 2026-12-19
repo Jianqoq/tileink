@@ -143,6 +143,10 @@ pub fn generate() -> io::Result<()> {
             ("visibility_", visibility),
             ("cutout_", format!("#define TI_CUTOUT 1\n{cutout}")),
             (
+                "cutout_seq_",
+                format!("#define TI_CUTOUT 1\n#define TI_SEQUENTIAL 1\n{cutout}"),
+            ),
+            (
                 "cutout_ext_",
                 format!("#define TI_CUTOUT 1\n#define TI_EXTENDED 1\n{cutout}"),
             ),
@@ -171,6 +175,7 @@ pub fn generate() -> io::Result<()> {
                             prefix,
                             "" | "visibility_"
                                 | "cutout_"
+                                | "cutout_seq_"
                                 | "cutout_ext_"
                                 | "surface_"
                                 | "resolve_"
