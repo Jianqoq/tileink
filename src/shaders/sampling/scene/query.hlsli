@@ -187,11 +187,23 @@ bool ti_split_edge(uint2 id,uint source,float3 delta,float3 origin){
     float3 dest=cross(mul(m,b-a),mul(m,c-a));
     return (dot(n,delta)>0)==(dot(dest,delta)>0);
 }
+// A zero departure plane means the caller did not already compute it.
+// Always check shared positions and folds when the plane cannot exclude contact.
+bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 departure){
+    return !ti_off_plane(departure,delta,origin) && ti_split_edge(id,source,delta,origin);
+}
 #endif
 // Test both endpoints against one candidate. A disconnected triangle must
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
+#if TI_LOCAL_RAYGEN && TI_DISTANT
+    // The fused sun/sky path has no mesh emitter at the far end. Never
+    // ignore another face just because it belongs to the same instance.
+    if(id.x!=from_id.x)return false;
+    if(id.y==from_id.y)return true;
+    return ti_source_edge(id,from_id.y,delta,origin,departure);
+#else
     bool from=id.x==from_id.x, to=id.x==to_id.x;
     if(!from && !to)return false;
     if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
@@ -199,11 +211,7 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     // Do not run the index-only test below on the source. An actual
     // exit at a sharply folded edge can be closer than one ULP.
     if(from){
-        // Reuse the unnormalized world-space cross product from shading.
-        // Zero (unavailable) always falls through. Keep the exact shared
-        // position and fold tests for candidates near the source plane.
-        if(!ti_off_plane(departure,delta,origin) &&
-            ti_split_edge(id,from_id.y,delta,origin))return true;
+        if(ti_source_edge(id,from_id.y,delta,origin,departure))return true;
         if(!to)return false;
         from=false;
     }
@@ -230,6 +238,7 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     float3 tolerance=8e-7f*abs(edge);
     return (from && all(abs(delta)<=max(start,tolerance)))||
            (to && all(abs(tail)<=max(end,tolerance)));
+#endif
 }
 // The sun/sky continuation has no medium, panel, mesh emitter or ray
 // differential that could consume geometry before material evaluation.
@@ -270,11 +279,22 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
     float slope=dot(area,d);
     return slope<0 && -slope*t<=dot(abs(area),abs(o))*2.38418579e-7f;
 }
+// Tileink builds triangle BLASes, including for posed cutouts. The flag
+// only skips procedural AABBs. Proceed still exposes every non-opaque
+// triangle for endpoint and coverage tests. Limit this specialization to
+// the measured DXR shared-guide kernels and Vulkan ray-generation stage.
+#if TI_SHARED_GUIDES && (!defined(__spirv__) || TI_LOCAL_RAYGEN)
+#define TI_TRIANGLE_QUERY 1
+#define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
+#else
+#define TI_TRIANGLE_QUERY 0
+#define TI_PRIMITIVE_FLAGS RAY_FLAG_NONE
+#endif
 bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h,float3 departure=0,bool any_blocker=false){
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
-    RayQuery<RAY_FLAG_NONE> q;
+    RayQuery<TI_PRIMITIVE_FLAGS> q;
 #ifdef TI_OPAQUE_SCENE
     uint primary_flags=RAY_FLAG_FORCE_OPAQUE;
 #else
@@ -283,7 +303,9 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
     q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
     while(q.Proceed()){
+#if !TI_TRIANGLE_QUERY
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+#endif
         uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
         float2 uv=q.CandidateTriangleBarycentrics();
         // A new camera segment has no departure triangle. Keep all
@@ -331,10 +353,13 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     // Candidate order is unspecified. Accumulate the product, committing
     // only at full occlusion. BLAS flags forbid duplicate primitive visits.
     float tr=1.0f;
-    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | TI_PRIMITIVE_FLAGS> q;
     q.TraceRayInline(scene_as,RAY_FLAG_NONE,mask,ray);
     while(q.Proceed()){
-        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){
+#if !TI_TRIANGLE_QUERY
+        if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
+#endif
+        {
             uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
             float t=q.CandidateTriangleRayT();
             if(t<=lo||t>=hi)continue;
@@ -350,3 +375,5 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     }
     return q.CommittedStatus()==COMMITTED_NOTHING ? tr : 0.0f;
 }
+#undef TI_PRIMITIVE_FLAGS
+#undef TI_TRIANGLE_QUERY

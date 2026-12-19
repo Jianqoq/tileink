@@ -2,6 +2,8 @@
 
 在风动森林短测中，Vulkan 把 Hybrid 光照合成一次光追调度后节省了 1.505 ms，帧末观测显存少了 27.3 MiB。DX12 保留 Local 计算队列。两端的正式版本均未保留 HitObject 和 SER。
 
+后续的[光线遍历和材质着色对照](hybrid-traversal.md)沿用这里的正式版本作为基线，同时复核了 RR 对柱面阴影边缘的影响。
+
 ## 交付版本
 
 基线为 `be42584c`。在 Windows、RTX 4090、NVIDIA 621.47、DX12 Agility SDK 1.620.1 上，重放 [Maple-Court 风动森林](hybrid-filtered-local.md) 的 20 帧 Blender 输入，316 个实例。原生 1920 × 1080，Hybrid Deferred，用户请求 Local，RR F，1 SPP，6 次反弹。保留叶片裁剪和漫透射、阴影、反射、间接光与两组运动矢量。关闭轮盘、缓存、引导、ReSTIR、超分和插帧。

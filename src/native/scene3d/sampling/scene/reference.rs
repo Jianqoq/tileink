@@ -528,27 +528,12 @@ impl GpuReferenceTracer {
                 && (lights.base.active == 0 || (self.split && count_lamps == lights.base.active)),
             replay: input.bank.is_some(),
         };
+        let local_cutout =
+            local && features.local_cone() && features.masks == MaskSampling::SingleCutout;
         if local {
-            // A single stratified draw uses the zero index of the same
-            // Owen net at every bounce. Limit this permutation to the
-            // measured sun/sky cutout path without replay or guidance.
-            if features.local_single
-                && features.local_cone()
-                && features.masks == MaskSampling::SingleCutout
-                && sampling == super::PathSampling::Stratified
-            {
-                features.progressive = true;
-            }
-            // A known white tint lets DXIL compute dielectric energy as a
-            // scalar. SPIR-V regressed with this specialization.
-            features.white_specular = context.backend() == crate::NativeBackend::Dx12
-                && features.local_cone()
-                && features.masks == MaskSampling::SingleCutout
-                && palette.white_specular;
             features.linear_page = context.backend() == crate::NativeBackend::Dx12
-                && features.local_cone()
+                && local_cutout
                 && features.linear_repeat
-                && features.masks == MaskSampling::SingleCutout
                 && palette.prepare_linear_page(scene)?;
             features.plan_local_queue(
                 context.backend(),
@@ -576,6 +561,16 @@ impl GpuReferenceTracer {
         } else {
             6
         };
+        // In these single-draw kernels every stratified domain uses
+        // index zero of the per-pixel, per-bounce scrambled Owen net.
+        features.progressive |= local_cutout
+            && (features.local_single || features.ray_generation)
+            && sampling == super::PathSampling::Stratified;
+        // Scalar dielectric energy benefits DXIL and the fused SPIR-V
+        // entry. Keep full RGB for tinted palettes and Vulkan compute.
+        features.white_specular = local_cutout
+            && palette.white_specular
+            && (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation);
         let guide_count = if film_single { 1 } else { 2 };
         if self.split
             && self

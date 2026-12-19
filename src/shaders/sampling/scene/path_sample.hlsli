@@ -8,7 +8,7 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     opt.y=0u;
 #endif
     TiAddress address=ti_address(opt.x,p,settings.region.w,opt.y,domain,bounce,0u,opt.z);
-#if TI_PROGRESSIVE && TI_LOCAL_SINGLE
+#if TI_PROGRESSIVE && (TI_LOCAL_SINGLE || TI_LOCAL_RAYGEN)
     // At 1 SPP the frame occupies the whole index. Camera already
     // uses Owen-Sobol and the stratified path selects it for every
     // other domain. Keep the per-pixel and per-bounce scramble.

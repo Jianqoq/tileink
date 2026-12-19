@@ -3,10 +3,10 @@
 #define TI_DEFER_VISIBILITY (TI_DISTANCE_SUFFIX || TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 // A single binary cutout makes visibility zero or one, including thin
-// sheets. In the Vulkan single-sample resume loop most light connections
-// are blocked. Test them before evaluating the direct BSDF and MIS.
+// sheets. In dense cutouts most light connections can be blocked. Test
+// visibility before evaluating the direct BSDF and MIS in these kernels.
 #if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
-#if !defined(__spirv__) || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
+#if !defined(__spirv__) || TI_LOCAL_RAYGEN || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
 #define TI_VISIBILITY_FIRST 1
 #endif
 #endif
@@ -480,7 +480,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             x=ti_guided_sample(proposal,alternate,l,hit.normal,view,pair_u,choices);
             if(TI_FIRST_HIT(bounce))signals.proposal=x.dir;
 #else
-#if !defined(__spirv__) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT && TI_ROUGH_BASE
+#if (!defined(__spirv__) || TI_LOCAL_RAYGEN) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT && TI_ROUGH_BASE
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);

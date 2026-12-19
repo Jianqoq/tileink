@@ -93,10 +93,20 @@ impl RayPass for Active {
 // Inspect the actual producer output before any vendor SDK. A custom
 // reconstruction filter still has access to the full material contract.
 #[derive(Clone, Default)]
-struct Probe(Rc<std::cell::RefCell<Option<NativeTexture>>>);
-struct ProbePass(Probe, Box<dyn RayPass>);
+struct Probe {
+    split: Rc<std::cell::RefCell<Option<NativeTexture>>>,
+    share_surface: bool,
+}
+struct ProbePass {
+    probe: Probe,
+    effect: Box<dyn RayPass>,
+    surface: Option<[NativeTexture; 3]>,
+}
 
 impl RayPlugin for Probe {
+    fn needs_split_radiance(&self) -> bool {
+        !self.share_surface
+    }
     fn name(&self) -> &'static str {
         "Probe"
     }
@@ -112,11 +122,24 @@ impl RayPlugin for Probe {
         size: [u32; 2],
     ) -> std::result::Result<Box<dyn RayPass>, NativeError> {
         let effect = Effect("copy", Rc::default()).create(ctx, size)?;
-        Ok(Box::new(ProbePass(self.clone(), effect)))
+        let surface = if self.share_surface {
+            let plane = || create_surface_target(ctx, size);
+            Some([plane()?, plane()?, plane()?])
+        } else {
+            None
+        };
+        Ok(Box::new(ProbePass {
+            probe: self.clone(),
+            effect,
+            surface,
+        }))
     }
 }
 
 impl RayPass for ProbePass {
+    fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
+        self.surface.as_ref().map(<[_; 3]>::each_ref)
+    }
     fn record(
         &mut self,
         b: &mut NativeShaderBatch,
@@ -126,9 +149,133 @@ impl RayPass for ProbePass {
             .transport
             .signals(frame.primary)
             .ok_or_else(|| NativeError::Recording("missing custom filter materials".into()))?;
-        self.0.0.replace(signals.split.cloned());
-        self.1.record(b, frame)
+        self.probe.split.replace(signals.split.cloned());
+        self.effect.record(b, frame)
     }
+}
+
+#[test]
+fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // Both sheets belong to one instance. A shadow ray may legitimately
+    // hit the other sheet, even when both share the same cutout material.
+    let pixels = [
+        255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 255,
+    ];
+    let (atlas, upload) =
+        pbr::Atlas::upload(&ctx, [([2, 2], &pixels[..]), ([1, 1], &pixels[..4])])?;
+    upload.wait()?;
+    let floor = vertices().map(|v| Vertex {
+        uv: [v.position[0] / 8. + 0.5, v.position[1] / 8. + 0.5],
+        ..v
+    });
+    let sheet = floor.map(|v| Vertex {
+        position: [3. + v.position[0] * 0.25, v.position[1], 1.],
+        uv: [v.uv[1], v.uv[0]],
+        ..v
+    });
+    let mesh = Mesh::new(
+        &ctx,
+        &[floor, sheet].concat(),
+        &[0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4],
+    )?;
+    let geometry = LodChain::new(&mesh);
+    let mut material = pbr::Material {
+        double_sided: true,
+        cutoff: Some(0.5),
+        metallic: 0.,
+        roughness: 0.75,
+        diffuse_transmission: 0.5,
+        ..Default::default()
+    };
+    material.maps[0] = Some(pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [tileink::scene3d::AddressMode::Repeat; 2],
+        nearest: false,
+        minification: pbr::Minification::Linear,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[material],
+        instances: &[pbr::Instance {
+            geometry: &geometry,
+            material: 0,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let size = [64, 32];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let sky = GpuEnvironment::from_latlong(&d, [1, 1], &[[0., 0., 0.01]])?;
+    let sun = Light::lux([-1., 0., -1.], [4., 0., 0.]);
+    let back = Light::lux([0., 0., 1.], [0., 4., 0.]);
+    let render = |share_surface: bool| -> Result<_> {
+        let probe = Probe {
+            share_surface,
+            ..Default::default()
+        };
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+        renderer.set_ray_environment(Some(sky.clone()))?;
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Hybrid,
+            direct_lighting: pbr::DirectLighting::Deferred,
+            schedule: PathSchedule::Local,
+            secondary_motion: Some(true),
+            samples: 1,
+            bounces: 6,
+            ..Default::default()
+        };
+        let mut frames = Vec::new();
+        // The second lamp invalidates the single-sun specialization.
+        for lights in [&[sun][..], &[sun, back][..], &[back][..]] {
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    settings,
+                    lights,
+                )?
+                .wait()?;
+            let guides = probe.split.take().unwrap();
+            assert_eq!(
+                guides.size().1 == size[1],
+                share_surface && lights.len() == 1
+            );
+            frames.push(d.read_f32(renderer.ray_output().unwrap())?);
+        }
+        Ok(frames)
+    };
+    let reference = render(false)?;
+    let shared = render(true)?;
+    for (i, (a, b)) in shared
+        .iter()
+        .flatten()
+        .zip(reference.iter().flatten())
+        .enumerate()
+    {
+        assert!(
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5),
+            "sample {i} {a:?} vs {b:?}"
+        );
+    }
+    let a = shared[0][10 * 64 + 46][0];
+    let b = shared[0][21 * 64 + 46][0];
+    assert!(a.max(b) > 0.05 && a.min(b) < 0.01, "shadow {a} {b}");
+    assert!(shared[2].iter().any(|v| v[1] > 0.1));
+    ctx.check_validation()?;
+    Ok(())
 }
 
 #[test]
@@ -190,7 +337,7 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
                     std::slice::from_ref(&sun),
                 )?
                 .wait()?;
-            let guides = d.read_f32(&probe.0.take().unwrap())?;
+            let guides = d.read_f32(&probe.split.take().unwrap())?;
             let direct: Vec<_> = guides[..1024].iter().map(|p| [p[0], p[2]]).collect();
             assert!(direct.iter().any(|p| p[0] > 0.));
             assert!(direct.iter().any(|p| p[1] > 0.));
@@ -290,7 +437,7 @@ fn deferred_caches_keep_direct_light_out_of_the_training_plane() -> Result<()> {
                 assert!(deferred);
             }
             frame.wait()?;
-            let guides = device.read_f32(&probe.0.take().unwrap())?;
+            let guides = device.read_f32(&probe.split.take().unwrap())?;
             let n = 64 * 36;
             assert_eq!(guides.len(), 7 * n);
             // A white Lambertian receiver under pi lux has unit direct response.
@@ -468,7 +615,7 @@ fn deferred_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()
                     pbr::DirectLighting::Deferred
                 );
             }
-            let guides = d.read_f32(&probe.0.take().unwrap())?;
+            let guides = d.read_f32(&probe.split.take().unwrap())?;
             let color = d.read_f32(renderer.ray_output().unwrap())?;
             let i = 8 * 33 + 16;
             // The probe's effect halves only red. Pure diffuse energy
