@@ -100,6 +100,7 @@ if(first!=0u && !tail)layer=TI_LOAD(prior_signals,p+6u*step_y);
 float4 training=0;
 if(first!=0u && !tail)training=TI_LOAD(prior_signals,p+6u*step_y);
 #endif
+// The distance-only layout has one sample and always starts at zero.
 if(first!=0u && !tail){
 #if TI_FILM_SINGLE
     diffuse=feedback_out[p];
@@ -151,7 +152,13 @@ uint branch=0;
 #endif
     );
 #if TI_FILM_SINGLE && !TI_LOCAL_RESUME
-#if TI_DISTANCE_GUIDES
+#if TI_SHARED_GUIDES
+    // Convert once at the SDK boundary, using the same typed stores as prepare.
+    float3 n=dot(g.normal,g.normal)>0?normalize(g.normal):float3(0,0,1);
+    surface_nr[p]=float4(n,g.roughness);
+    surface_base[p]=float4(g.albedo,0);
+    surface_f0[p]=float4(g.f0,0);
+#elif TI_DISTANCE_GUIDES
     // The first hit owns these values even if Local resumes in a later dispatch.
     feedback_out[p+step_y]=float4(g.normal,g.roughness);
     feedback_out[p+2u*step_y]=float4(g.albedo,0);

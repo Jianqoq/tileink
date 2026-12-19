@@ -3,7 +3,7 @@
 // a smooth clearcoat with a different normal has a distinct mirror atom.
 float ti_atom(TiLobes l,float3 view,bool coat,bool through){
     bool smooth=l.alpha.y==0;
-    float f=l.eta==1?0:ti_interface_f(l,dot(view,l.n));
+    float f=l.eta==1?0:ti_interface_f(l,ti_local_view(l,view).z);
     float mass=1-l.tail.x;
     if(through)return mass*l.glass*(1-f);
     bool aligned=all(l.coat_n==l.n);
@@ -16,7 +16,7 @@ float ti_atom(TiLobes l,float3 view,bool coat,bool through){
 // diffuse lobe keeps the same interval and the same hemisphere tests.
 TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only=false){
     TiScatter x=(TiScatter)0;
-    float3 v=ti_local(l,view);
+    float3 v=ti_local_view(l,view);
     if(v.z<=0)return x;
     float s,c;
     sincos(6.28318530718f*u.y,s,c);

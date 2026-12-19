@@ -84,8 +84,12 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
     let color = device.upload(size, &[[1.; 4]; 4])?;
     let mut paths = [[1e8, 1e8, 0., 0.]; 4];
     paths[1] = [-1.25, 0.625, 1e8, 1e8];
-    let optics = device.upload(size, &paths)?;
-    let kernel = pipeline(RayFilter::RayReconstruction(RayModel::F), size, false)?;
+    let mut motion = [[0.; 4]; 8];
+    motion[..4].copy_from_slice(&paths);
+    for (guide, specular) in motion[4..].iter_mut().zip(&lobes[16..20]) {
+        guide[3] = specular[3];
+    }
+    let optics = device.upload([4, 2], &motion)?;
     // The distance-only producer omits RGB lighting, not either motion
     // vector. The third pixel falls back to the measured glossy distance.
     for i in 0..4 {
@@ -95,7 +99,17 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
     let mut reduced = [[0.; 4]; 16];
     reduced[..4].fill([2., 3., 0., 0.]);
     reduced[4..].copy_from_slice(&lobes[8..20]);
-    for (height, mode, values) in [(6, 0., &lobes[..]), (4, -1., &reduced[..])] {
+    for (height, mode, values) in [
+        (6, 0., &lobes[..]),
+        (4, -1., &reduced[..]),
+        (1, 0., &reduced[..4]),
+    ] {
+        let stage = if height == 1 {
+            FilterStage::Shared
+        } else {
+            FilterStage::Prepare
+        };
+        let kernel = pipeline(RayFilter::RayReconstruction(RayModel::F), size, stage)?;
         let lobes = device.upload([4, height], values)?;
         let mut b = NativeShaderBatch::new(&ctx);
         let params = [[0.0f32, 0., 1., 0.], [0.25, -0.125, mode, 1.]];
@@ -105,12 +119,20 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
             b.import_texture(&lobes)?,
             b.import_texture(&color)?,
         ];
-        for &format in &sdk::RR_FORMATS[..9] {
+        for (i, &format) in sdk::RR_FORMATS[..9].iter().enumerate() {
+            if height == 1 && RR_SURFACE.contains(&i) {
+                continue;
+            }
             args.push(b.overwrite_texture(&ctx.create_texture_format(size, 1, false, format)?)?);
         }
         args.push(b.import_texture(&optics)?);
         b.record(&kernel, &args)?;
-        for slot in [4, 12, 9, 11] {
+        // The shared pipeline binds just the six remaining RR outputs.
+        for slot in if height == 1 {
+            [4, 9, 6, 8]
+        } else {
+            [4, 12, 9, 11]
+        } {
             b.batch
                 .readback(args[slot].0)
                 .map_err(NativeError::Recording)?;
@@ -140,9 +162,13 @@ pub struct GpuRayFilter {
     kernel: FilterPass,
     out: NativeTexture,
 }
+// Normal/roughness, albedo and F0 in the RR SDK's plane order.
+const RR_SURFACE: [usize; 3] = [1, 3, 4];
+
 pub(in crate::native::scene3d) struct FilterPass {
     session: Rc<sdk::Session>,
     prepare: ShaderPipeline,
+    shared_prepare: Option<ShaderPipeline>,
     compose: ShaderPipeline,
     planes: Vec<NativeTexture>,
     pending: Option<History>,
@@ -193,7 +219,7 @@ impl GpuRayFilter {
         Ok(job)
     }
 }
-use crate::scene3d::pbr::plugins::{RayFrame, RayPass};
+use crate::scene3d::pbr::plugins::{RayFrame, RayPass, create_surface_target};
 impl FilterPass {
     pub(in crate::native::scene3d) fn new(
         ctx: &crate::NativeContext,
@@ -209,6 +235,10 @@ impl FilterPass {
             .ok_or_else(|| invalid("ray reconstruction unavailable"))?;
         let planes = (0..session.image_count())
             .map(|i| {
+                if rr && RR_SURFACE.contains(&i) {
+                    debug_assert_eq!(sdk::RR_FORMATS[i], F::Rgba16Float);
+                    return create_surface_target(ctx, size);
+                }
                 ctx.create_texture_format(
                     size,
                     1,
@@ -225,8 +255,11 @@ impl FilterPass {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             session,
-            prepare: pipeline(method, size, false)?,
-            compose: pipeline(method, size, true)?,
+            prepare: pipeline(method, size, FilterStage::Prepare)?,
+            shared_prepare: rr
+                .then(|| pipeline(method, size, FilterStage::Shared))
+                .transpose()?,
+            compose: pipeline(method, size, FilterStage::Compose)?,
             planes,
             history: None,
             pending: None,
@@ -234,6 +267,10 @@ impl FilterPass {
     }
 }
 impl RayPass for FilterPass {
+    fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
+        (!self.session.nrd()).then(|| RR_SURFACE.map(|i| &self.planes[i]))
+    }
+
     fn scratch_bytes_per_pixel(&self) -> u32 {
         if self.session.nrd() {
             68
@@ -293,6 +330,10 @@ impl RayPass for FilterPass {
         };
 
         let [x, y] = jitter_correction(current.jitter, previous.jitter);
+        let direct = !self.session.nrd() && split.size().1 == size[1];
+        if direct && secondary.is_none() {
+            return Err(invalid("shared surface guides require optical distances"));
+        }
         let shift = [
             x,
             y,
@@ -314,17 +355,27 @@ impl RayPass for FilterPass {
         )?;
         let mut img = Vec::with_capacity(self.planes.len());
         for (i, plane) in self.planes.iter().enumerate() {
-            img.push(if self.session.nrd() && i >= 7 && history.is_some() {
-                b.import_texture(plane)?
-            } else {
-                b.overwrite_texture(plane)?
-            });
+            img.push(
+                if (direct && RR_SURFACE.contains(&i))
+                    || (self.session.nrd() && i >= 7 && history.is_some())
+                {
+                    b.import_texture(plane)?
+                } else {
+                    b.overwrite_texture(plane)?
+                },
+            );
         }
         let mut args = vec![params, vis, lobes, combined];
         if self.session.nrd() {
             args.extend_from_slice(&img[..6]);
         } else {
-            args.extend_from_slice(&img[..img.len() - 1]);
+            // Keep SDK plane order. The shared pipeline has no UAVs for the
+            // three textures already written by the first lighting dispatch.
+            for (i, &image) in img[..img.len() - 1].iter().enumerate() {
+                if !direct || !RR_SURFACE.contains(&i) {
+                    args.push(image);
+                }
+            }
             // A manually configured transport may omit the optical atlas.
             // shift.w prevents reads from the placeholder in that case.
             args.push(if let Some(secondary) = secondary {
@@ -333,7 +384,14 @@ impl RayPass for FilterPass {
                 lobes
             });
         }
-        b.record(&self.prepare, &args)?;
+        let prepare = if direct {
+            self.shared_prepare
+                .as_ref()
+                .ok_or_else(|| invalid("missing RR producer"))?
+        } else {
+            &self.prepare
+        };
+        b.record(prepare, &args)?;
         b.batch
             .reconstruct(sdk::Pass {
                 session: Rc::clone(&self.session),
@@ -360,7 +418,15 @@ impl RayPass for FilterPass {
         Ok(())
     }
 }
-fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<ShaderPipeline> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterStage {
+    Prepare,
+    Shared,
+    Compose,
+}
+fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPipeline> {
+    let compose = stage == FilterStage::Compose;
+    let shared = stage == FilterStage::Shared;
     let rr = matches!(method, RayFilter::RayReconstruction(_));
     let (entry, code, names, write) = if compose {
         let mut names = vec!["combined", "lobes", "tint", "filtered"];
@@ -398,13 +464,18 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<Shader
         )
     };
     let source = format!(
-        "#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        "#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        u8::from(shared),
         u8::from(rr),
         u8::from(method == RayFilter::Relax)
     );
     let mut resources = Vec::new();
     let mut bindings = Vec::new();
+    // Shader registers stay fixed. External resource indices stay dense.
     for (i, name) in names.iter().enumerate() {
+        if shared && i >= 4 && RR_SURFACE.contains(&(i - 4)) {
+            continue;
+        }
         let format =
             if (compose && (i < 2 || i == write)) || (!compose && (i < 4 || *name == "optics")) {
                 F::Rgba32Float
@@ -433,10 +504,15 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<Shader
             kind,
         });
         resources.push(ShaderResource::External {
-            index: i,
+            index: resources.len(),
             kind: usage,
         });
     }
+    let slots = bindings
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.slot, i))
+        .collect();
     let kernel = ShaderKernel::new(
         ShaderSources {
             hlsl: Some(source),
@@ -451,7 +527,7 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], compose: bool) -> Result<Shader
         resources,
         vec![ShaderPass {
             kernel,
-            bindings: (0..names.len()).map(|i| (i as u32, i)).collect(),
+            bindings: slots,
             dispatch: ShaderDispatch::Groups([w.div_ceil(8), h.div_ceil(8), 1]),
         }],
     )

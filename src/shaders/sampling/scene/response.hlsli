@@ -35,7 +35,7 @@ float ti_glass_multiple(TiLobes l,float d,float alpha){
 #endif
 float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom,out float3 matte){
     matte=0;
-    float3 v=ti_local(l,view),d=ti_local(l,dir);
+    float3 v=ti_local_view(l,view),d=ti_local(l,dir);
     float3 base=saturate(m[0].rgb);
     float metal=saturate(m[1].x),trans=saturate(m[8].z);
     float3 spec=saturate(m[4].rgb*m[4].w);

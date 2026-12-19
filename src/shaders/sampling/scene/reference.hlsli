@@ -1,6 +1,6 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
-#define TI_DEFER_VISIBILITY (TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
+#define TI_DEFER_VISIBILITY (TI_DISTANCE_SUFFIX || TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In the Vulkan single-sample resume loop most light connections
@@ -9,6 +9,13 @@
 #if !defined(__spirv__) || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
 #define TI_VISIBILITY_FIRST 1
 #endif
+#endif
+
+// The compact suffix never owns the primary guides or the first indirect distance.
+#if TI_DISTANCE_SUFFIX
+#define TI_FIRST_HIT(bounce) false
+#else
+#define TI_FIRST_HIT(bounce) ((bounce)==0u)
 #endif
 
 // The camera matrix includes the raster sample's projection displacement.
@@ -75,6 +82,13 @@ bool ti_same_surface(uint2 p,TiHit hit){
         abs(dot(hit.position-pos.xyz,plane.xyz))<=1e-5f*max(plane.w,1e-6f);
 }
 #endif
+
+// Both inline misses and misses at the Local queue cut use exactly the
+// same competing sky density and throughput multiplication order.
+float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n){
+    return beta*ti_environment(dir)*(atom?1:ti_power(pdf,
+        ti_source_mass(settings.region.z-1u,receiver,n)*ti_sky_mixture(dir,n,ti_sky_density(dir))));
+}
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
@@ -188,7 +202,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         signals.diffuse*=bank_weight;
     }
 #endif
+#if TI_PRIMARY_QUEUE && !TI_LOCAL_RESUME
+    do{
+        const uint bounce=0u;
+#else
     [loop]for(uint bounce=start;bounce<=settings.features.y+1u;bounce++){
+#endif
         signals.segments=float(bounce+1u);
 #if TI_SURFACE_ONLY
         TiVolume v=(TiVolume)0;
@@ -199,7 +218,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float free_path=3.402823466e38f;
         if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,bounce==1u?index&0x3fffffffu:index).x))/v.rate;
         bool volume=free_path<distance;
+#if !TI_DISTANCE_SUFFIX
         if(bounce==1u)signals.distance=min(65504.0f,min(free_path,distance));
+#endif
         float emission_weight=1;
 #if TI_VCM
         emission_weight=ti_camera_share(reserved,bounce>0?bounce-1u:0u);
@@ -211,7 +232,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
-            if(config.x!=0u)radiance+=beta*ti_environment(-view)*(atom?1:ti_power(prev_pdf,ti_source_mass(settings.region.z-1u,receiver,receiver_n)*ti_sky_mixture(-view,receiver_n,ti_sky_density(-view))));
+            if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n);
             break;
         }
         uint2 face=uint2(hit.obj,hit.prim);
@@ -252,10 +273,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             departure=0;
 #endif
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
-            if(bounce==0u)signals.emission=beta*(registered?le:m[2].rgb*m[2].w);
+            if(TI_FIRST_HIT(bounce))signals.emission=beta*(registered?le:m[2].rgb*m[2].w);
             if((uint(m[1].w)&2u)!=0u){
                 radiance+=beta*m[0].rgb;
-                if(bounce==0u)signals.emission+=beta*m[0].rgb;
+                if(TI_FIRST_HIT(bounce))signals.emission+=beta*m[0].rgb;
                 break;
             }
 #if !TI_TERMINAL_VISIBILITY
@@ -276,7 +297,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 signals.split=true;
 #endif
             float3 matte;
-            if(bounce==0u){
+            if(TI_FIRST_HIT(bounce)){
                 signals.normal=l.n;
                 signals.roughness=sqrt(sqrt(l.alpha.x*l.alpha.y));
                 signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
@@ -327,7 +348,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             if(eligible && bounce<settings.features.y){
                 float3 via_matte;
                 radiance+=beta*ti_vertex_estimate(hit,l,m,view,p,bounce,index,via_matte);
-                if(bounce==0u)signals.diffuse+=beta*via_matte;
+                if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*via_matte;
             }
 #endif
             TiConnection c=(TiConnection)0;
@@ -341,7 +362,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             bool exact=false;
 #if TI_PUNCTUAL
-            if(bounce==0u && media.depth==0u && m[8].w<=0){
+            if(TI_FIRST_HIT(bounce) && media.depth==0u && m[8].w<=0){
                 uint2 mask=TI_RAW(23).xy;
 #if TI_CLUSTERED
                 // Backfacing lights may illuminate a transmissive receiver.
@@ -442,10 +463,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
                 radiance+=contribution;
 #endif
-                if(bounce==0u)signals.diffuse+=beta*li*matte;
+                if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
             }
 #if TI_SPATIAL
-            if(bounce==0u){
+            if(TI_FIRST_HIT(bounce)){
                 primary=radiance;
                 signals.glass=l.glass;
             }
@@ -457,7 +478,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 choices.y=frac(ti_path_sample(p,domains.x,bounce,index&0x3fffffffu).y+0.25f*float(index>>30u));
 #if TI_GUIDING || TI_PHOTONS
             x=ti_guided_sample(proposal,alternate,l,hit.normal,view,pair_u,choices);
-            if(bounce==0u)signals.proposal=x.dir;
+            if(TI_FIRST_HIT(bounce))signals.proposal=x.dir;
 #else
 #if !defined(__spirv__) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT && TI_ROUGH_BASE
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
@@ -484,7 +505,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             if(x.pdf<=0)break;
             float3 f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
 #endif
-            if(bounce==0u){
+            if(TI_FIRST_HIT(bounce)){
 #if TI_SPATIAL
                 signals.transmitted=x.through!=0u;
 #endif
@@ -611,6 +632,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         atom=x.delta!=0u;
 #if TI_LOCAL && !TI_LOCAL_RESUME
         // Misses finish here, including free-flight events in a medium.
+#if TI_PRIMARY_QUEUE
+        signals.distance=found?min(65504.0f,hit.t):65504.0f;
+#endif
         if(bounce==TI_LOCAL_SPLIT && found && !keep_inline){
             ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
                 prev_pdf,frame,origin,media,
@@ -633,7 +657,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         return 0;
         }
 #endif
+#if TI_PRIMARY_QUEUE && !TI_LOCAL_RESUME
+        // At this cut every surviving hit was queued. Resolve the sky
+        // miss using the same MIS weight as the next loop iteration.
+        if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n);
+    }while(false);
+#else
     }
+#endif
 #if TI_SPATIAL
     // Unlit, volume-only and invalid primary events have no surface guide.
     if(any(signals.normal)){
@@ -644,6 +675,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         else signals.reflection=glossy;
         radiance=primary;
     }
+#endif
+#if TI_PRIMARY_QUEUE && TI_LOCAL_RESUME
+    ti_finish_guides(local_address,signals,primary,fraction);
 #endif
     signals.diffuse+=fraction*(radiance-primary);
     signals.training=float4(fraction*(radiance-primary),1);

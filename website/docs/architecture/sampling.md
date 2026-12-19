@@ -34,6 +34,8 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 Hybrid 在固定采样、支持光栅可见性时，可将 Deferred 与 RR、NRD、NRC 或 SHaRC 组合使用。Megakernel 支持 1–4 SPP，Local 配合降噪或缓存也支持更高采样数。混合光源下，分离光照分量的路径通过光源树抽取一个直接光样本，避免重复追踪太阳与天空的阴影。未启用缓存的多采样降噪会在第一个光栅命中之外测试各自的亚像素位置。NRC 和 SHaRC 二选一，训练使用独立的间接漫反射数据，多次采样仍共享首命中。
 
+在原生 1 SPP 的 Deferred Local 路径上，单个 RR 滤镜可以复用光照阶段写入的半精度法线与粗糙度、反照率和 F0。符合条件时，中间缓冲只保留两个全精度命中距离。材质着色、辐射累加和运动计算继续使用 FP32。插件默认使用原有布局。只消费命中距离的滤镜可用 `RayPass::surface_targets` 提供三个目标纹理，按当帧分量图集高度判断是否启用。
+
 每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，或设置 `path_roulette: true`，可在第一次间接光照后按路径权重随机终止。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。深度不足 2 或使用 Integrated 时忽略。
 
 在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。

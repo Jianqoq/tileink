@@ -56,7 +56,31 @@ pub struct RayFrame<'a> {
     pub output: NativeShaderResource,
 }
 
+/// Allocate a viewport-sized RGBA16F texture for a filter's surface guides.
+/// The contents are defined only on frames with a one-plane split atlas.
+///
+/// # Errors
+/// Returns an error if the size or format is unsupported or allocation fails.
+pub fn create_surface_target(
+    ctx: &NativeContext,
+    size: [u32; 2],
+) -> Result<NativeTexture, NativeError> {
+    ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba16Float)
+}
+
 pub trait RayPass {
+    /// Optional direct destinations for a single distance-only filter.
+    /// Return three distinct, viewport-sized RGBA16F textures in this order:
+    /// world normal + roughness, diffuse albedo, and F0. The latter two
+    /// use zero alpha. Allocate each with [`create_surface_target`] and retain
+    /// them for the lifetime of this pass.
+    ///
+    /// The targets are written only when the split atlas has one plane.
+    /// Otherwise, use the ordinary atlas. See `TransportSignals::split`.
+    fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
+        None
+    }
+
     /// Write every pixel of frame.output. The host owns submission and waits.
     /// # Errors
     /// A recording failure aborts the frame and resets all sessions.
@@ -235,6 +259,26 @@ impl Chain {
         Ok(Self(active))
     }
 
+    pub(super) fn surface_targets(&self) -> Result<Option<[NativeTexture; 3]>, NativeError> {
+        let [only] = self.0.as_slice() else {
+            return Ok(None);
+        };
+        let Some(planes) = only.pass.surface_targets() else {
+            return Ok(None);
+        };
+        for (i, t) in planes.iter().enumerate() {
+            if t.size != only.out.size
+                || t.format != ShaderTextureFormat::Rgba16Float
+                || t.array
+                || t.layers != 1
+                || !t.context.shares_device(&only.out.context)
+                || planes[..i].iter().any(|other| t.aliases(other))
+            {
+                return Err(invalid("invalid filter surface targets"));
+            }
+        }
+        Ok(Some(planes.map(Clone::clone)))
+    }
     pub(super) fn history_index(&self) -> Option<u32> {
         self.0.iter().find_map(|a| a.pass.history_index())
     }
@@ -359,6 +403,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn shared_filter_targets_must_be_distinct_and_match_the_view() -> Result<(), NativeError> {
+        struct Filter([NativeTexture; 3]);
+        impl RayPass for Filter {
+            fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
+                Some(self.0.each_ref())
+            }
+            fn record(
+                &mut self,
+                _: &mut NativeShaderBatch,
+                _: RayFrame<'_>,
+            ) -> Result<(), NativeError> {
+                unreachable!("target negotiation happens before recording")
+            }
+        }
+        let api = if cfg!(feature = "dx12") {
+            crate::NativeBackend::Dx12
+        } else {
+            crate::NativeBackend::Vulkan
+        };
+        let ctx = NativeContext::new(api, &crate::NativeContextOptions::default())?;
+        let size = [11, 7];
+        let out = ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba32Float)?;
+        let active = |planes| Active {
+            name: "filter",
+            pass: Box::new(Filter(planes)),
+            out: out.clone(),
+        };
+        let normal = create_surface_target(&ctx, size)?;
+        let base = create_surface_target(&ctx, size)?;
+        let f0 = create_surface_target(&ctx, size)?;
+        let targets = |last| [normal.clone(), base.clone(), last];
+        let mut chain = Chain(vec![active(targets(f0.clone()))]);
+        let handles = chain.surface_targets()?.unwrap();
+        assert!(
+            handles[0].aliases(&normal) && handles[1].aliases(&base) && handles[2].aliases(&f0)
+        );
+        chain.0.push(active(targets(f0)));
+        assert!(chain.surface_targets()?.is_none());
+        for invalid in [
+            normal.clone(),
+            out.clone(),
+            create_surface_target(&ctx, [7, 11])?,
+        ] {
+            assert!(
+                Chain(vec![active(targets(invalid))])
+                    .surface_targets()
+                    .is_err()
+            );
+        }
+        ctx.check_validation()
     }
 
     #[test]

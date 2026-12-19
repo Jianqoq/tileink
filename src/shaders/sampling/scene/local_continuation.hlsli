@@ -15,6 +15,12 @@
 #define TI_LOCAL_SPLIT 2u
 #endif
 #endif
+// DXIL benefits from a single primary event before compaction. The
+// SPIR-V producer keeps the first indirect event with the primary.
+#if TI_LOCAL_DISTANCES && !defined(__spirv__)
+#define TI_PRIMARY_QUEUE 1
+#define TI_LOCAL_SPLIT 0u
+#endif
 #ifndef TI_LOCAL_SPLIT
 #define TI_LOCAL_SPLIT 1u
 #endif
@@ -55,12 +61,27 @@ uint ti_local_header(uint slot){
     return slot;
 #endif
 }
-#if TI_LOCAL_SHORT
+#if TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
 uint ti_local_tail(uint slot){
+#if TI_PRIMARY_QUEUE
+    return slot+3u*TI_LOCAL_STEP;
+#else
     return (slot&~63u)*56u+3u*TI_LOCAL_STEP+(slot&63u)*8u;
+#endif
 }
 #endif
 #if TI_LOCAL_RESUME
+#if TI_PRIMARY_QUEUE
+void ti_finish_guides(uint slot,inout TiSignals g,out float3 primary,out float3 fraction){
+    float4 matte=asfloat(path_state.Load4(slot+4u*TI_LOCAL_STEP));
+    float4 front=asfloat(path_state.Load4(slot+5u*TI_LOCAL_STEP));
+    g.diffuse=matte.xyz;
+    g.distance=matte.w;
+    g.emission=0;
+    primary=front.xyz;
+    fraction=float3(asfloat(path_state.Load2(ti_local_tail(slot)+8)),front.w);
+}
+#endif
 bool ti_local_pop(inout uint2 p,uint lane,out uint address){
     address=0;
     // Padding groups on the final band can fall entirely outside the image.
@@ -93,7 +114,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     refracted=(hd.w&2u)!=0;
 #endif
 #if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE
-#if TI_LOCAL_SHORT
+#if TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
     float4 a=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
     float4 b=asfloat(path_state.Load4(a0+2u*TI_LOCAL_STEP));
     float2 tail=asfloat(path_state.Load2(ti_local_tail(slot)));
@@ -158,7 +179,10 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
 #if TI_REPLAY
     reused=(hd.w&64u)!=0;
 #endif
-#if TI_LOCAL_FILTER
+#if TI_PRIMARY_QUEUE
+    // The suffix only needs its radiance and throughput in the loop.
+    // Delay the ten immutable guide components until the path completes.
+#elif TI_LOCAL_FILTER
     // The palette has no emission and an unlit primary never queues.
     float4 matte=asfloat(path_state.Load4(a0));
     float4 front=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
@@ -231,7 +255,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #endif
 ){
     uint pixelId=p.x+p.y*settings.region.x;
-#if TI_LOCAL_CONE && !TI_LOCAL_SHORT
+#if TI_LOCAL_CONE && !TI_LOCAL_SHORT && !TI_PRIMARY_QUEUE
     // No medium, specular transmission or delta lobes. Distance has
     // already advanced the cone and no area light intersects this segment.
 #if TI_LOCAL_FILTER && TI_LOCAL_FIXED
@@ -241,7 +265,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #endif
     uint flags=asuint(cone.x);
     float segment=cone.y;
-#elif !TI_LOCAL_SHORT
+#elif !TI_LOCAL_SHORT && !TI_PRIMARY_QUEUE
     float segment=hit.t;
     uint flags=(media.depth<<2)|uint(atom);
     flags|=uint(refracted)<<1;
@@ -259,11 +283,17 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     if(WaveIsFirstLane())local_counts.InterlockedAdd(tile*4,n,baseSlot);
     uint slot=ti_local_slot(tile,WaveReadLaneFirst(baseSlot)+WavePrefixCountBits(true));
     uint at=ti_local_header(slot);
-#if TI_LOCAL_SHORT
+#if TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,asuint(view.x)));
     path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(hit.uv,view.yz)));
     path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(beta,radiance.x)));
+#if TI_PRIMARY_QUEUE
+    // The first two split weights share the plane with radiance.yz.
+    path_state.Store4(ti_local_tail(slot),asuint(float4(radiance.yz,fraction.xy)));
+    at+=4u*TI_LOCAL_STEP;
+#else
     path_state.Store2(ti_local_tail(slot),asuint(radiance.yz));
+#endif
 #else
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,flags));
 #if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE

@@ -140,6 +140,25 @@ fn wave_bindings_skip_material_and_mesh_slots() {
             .iter()
             .all(|&i| i < 30 && i != 15 && !(16..19).contains(&i))
     );
+
+    // An array interior can hold a UAV, never a fifteenth scalar SRV.
+    // Exhaustion must be reported before a binding aliases settings at 0.
+    let layout = super::super::scene::Layout {
+        meshes: 1,
+        masks: 1,
+        pages: 13,
+        opacity: true,
+    };
+    let mut names = vec!["opacity_maps", "path_maps"];
+    names.extend([
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
+    ]);
+    assert!(lighting_kernel([8, 8], &names, "", "", "", layout).is_ok());
+    names.push("overflow");
+    assert!(matches!(
+        lighting_kernel([8, 8], &names, "", "", "", layout),
+        Err(NativeError::Recording(e)) if e.to_string().contains("exceeds the binding range")
+    ));
 }
 
 pub(super) fn configured_kernel(
@@ -162,11 +181,12 @@ pub(super) fn configured_kernel(
     let mut free = free_registers(descriptors.masks, descriptors.pages);
     // DX12 texture arrays consume consecutive t-registers but no
     // u-registers. Vulkan binds an array at its first binding only. The
-    // interior slots can therefore host the two Local UAVs on both APIs.
+    // interior slots can host the Local queue and surface UAVs on both APIs.
     let mut array_uavs = (17..16 + descriptors.masks)
         .chain(17 + descriptors.masks..16 + descriptors.masks + descriptors.pages);
     let local = inputs.contains(&"local_counts");
-    let mut input = |name: &'static str| {
+    let exhausted = || invalid("scene shader exceeds the binding range");
+    for &name in inputs {
         let (kind, binding) = match name {
             "mesh_buffers" => (R::Acceleration, B::GeometryTable(descriptors.meshes)),
             "opacity_maps" => (
@@ -183,6 +203,9 @@ pub(super) fn configured_kernel(
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)
             }
+            "surface_nr" | "surface_base" | "surface_f0" => {
+                (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
+            }
             "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
@@ -196,22 +219,27 @@ pub(super) fn configured_kernel(
                 "path_maps" => 16 + descriptors.masks,
                 "path_table" => 15,
                 "mesh_buffers" => 30,
-                "path_state" | "local_counts" if local => {
-                    array_uavs.next().or_else(|| free.next()).unwrap_or(0)
+                "path_state" | "local_counts" | "surface_nr" | "surface_base" | "surface_f0"
+                    if local =>
+                {
+                    array_uavs
+                        .next()
+                        .or_else(|| free.next())
+                        .ok_or_else(exhausted)?
                 }
-                _ => free.next().unwrap_or(0),
+                _ => free.next().ok_or_else(exhausted)?,
             },
             name,
             binding,
         ));
         kinds.push(kind);
-    };
-    for name in inputs {
-        input(name);
     }
+    // A full table plus blue noise can consume the last scalar slot.
+    // The output is also a UAV, so it may use an array interior.
     let dst = free
         .next()
-        .ok_or_else(|| invalid("scene shader exceeds the binding range"))?;
+        .or_else(|| array_uavs.next())
+        .ok_or_else(exhausted)?;
     slots.push((dst, "dst", B::WriteTexture(FORMAT)));
     kinds.push(R::Texture(FORMAT));
     // Inline queries require globally declared resources before their helpers.
@@ -256,6 +284,12 @@ pub(super) fn configured_kernel(
                 "Texture2D<float4>",
                 "t",
                 "texture2d<float,access::read>",
+                "texture",
+            ),
+            B::WriteTexture(F::Rgba16Float) => (
+                "#ifdef __spirv__\n[[vk::image_format(\"rgba16f\")]]\n#endif\nRWTexture2D<float4>",
+                "u",
+                "texture2d<half,access::write>",
                 "texture",
             ),
             B::WriteTexture(_) | B::ReadWriteTexture(_) => (

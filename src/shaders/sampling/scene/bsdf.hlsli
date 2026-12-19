@@ -75,6 +75,22 @@ float3 ti_axis(float3 n){
 float3 ti_local(TiLobes l,float3 v){
     return float3(dot(v,l.t),dot(v,l.b),dot(v,l.n));
 }
+// Removing primary optical tracking changes contraction of the incident
+// cosine in the SPIR-V suffix. Preserve the original multiply-add order
+// across Fresnel, sampling and evaluation, including grazing directions.
+#if defined(__spirv__) && TI_DISTANCE_SUFFIX
+float ti_view_cosine(float3 v,float3 n){
+    precise float xy=mad(v.y,n.y,v.x*n.x);
+    precise float z=xy+v.z*n.z;
+    return z;
+}
+float3 ti_local_view(TiLobes l,float3 v){
+    return float3(dot(v,l.t),dot(v,l.b),ti_view_cosine(v,l.n));
+}
+#else
+#define ti_view_cosine(v,n) dot(n,v)
+#define ti_local_view ti_local
+#endif
 float ti_alpha(float r){return r>0?max(0.001f,r*r):0;}
 float ti_interface_f(TiLobes l,float cosine){
     float z;
@@ -102,7 +118,7 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     l.film.y/=boundary.from_ior;
     l.film.w*=boundary.from_ior;
     float metal=saturate(m[1].x);
-    float f=ti_interface_f(l,saturate(dot(l.n,view)));
+    float f=ti_interface_f(l,saturate(ti_view_cosine(view,l.n)));
 #if !TI_STANDARD
     // Strict floating point cannot fold a zero material factor multiplied
     // by a runtime Fresnel term. Leave absent lobes zero-initialized.
@@ -148,7 +164,7 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
 }
 // Density with respect to solid angle. Atoms are evaluated separately.
 float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
-    float3 v=ti_local(l,view),d=ti_local(l,dir);
+    float3 v=ti_local_view(l,view),d=ti_local(l,dir);
     if(v.z<=0 || dot(dir,g)==0)return 0;
     float result=0;
     if(dot(dir,g)>0){
@@ -186,7 +202,7 @@ float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
 // directions below the critical angle where the single event has zero PDF.
 float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
     float p=l.tail.x,z=dot(l.n,dir);
-    float both=dot(dir,g)*z>0 && dot(l.n,view)>0 ? abs(z)*0.31830988618f*(z>0?l.tail.y:1-l.tail.y):0;
+    float both=dot(dir,g)*z>0 && ti_view_cosine(view,l.n)>0 ? abs(z)*0.31830988618f*(z>0?l.tail.y:1-l.tail.y):0;
     return lerp(ti_single_pdf(l,view,dir,g),both,p);
 }
 #endif

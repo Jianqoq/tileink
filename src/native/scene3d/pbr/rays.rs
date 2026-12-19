@@ -204,6 +204,7 @@ impl Viewport {
         transport.adaptive_target_error = settings.adaptive_target_error;
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = plan.split_signals;
+        let chain = Chain::new(ctx, size, settings.filter, plugins)?;
         // Do not change the public atlas for a chain with other consumers.
         if plan.passes == 1 && plan.split_signals {
             let filter = settings
@@ -211,7 +212,9 @@ impl Viewport {
                 .as_ref()
                 .map(|f| f as &dyn RayPlugin)
                 .or_else(|| plugins.first().map(AsRef::as_ref));
-            transport.set_distance_guides(filter.is_some_and(|f| !f.needs_split_radiance()));
+            if filter.is_some_and(|f| !f.needs_split_radiance()) {
+                transport.set_distance_guides(chain.surface_targets()?);
+            }
         }
         transport.cache_interval = settings.cache_interval;
         transport.set_nrc_training_percent(settings.nrc_training_percent);
@@ -223,7 +226,7 @@ impl Viewport {
             receivers: ViewBuffer::default(),
             mesh_lights: Vec::new(),
             lights,
-            plugins: Chain::new(ctx, size, settings.filter, plugins)?,
+            plugins: chain,
             plan,
             active_direct: DirectLighting::Integrated,
             // Fixed-budget reservoirs decode the hit from the scene palette.

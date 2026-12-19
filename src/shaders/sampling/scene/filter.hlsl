@@ -18,7 +18,9 @@ Texture2D<float4> combined:register(t3);
 #define VELOCITY_IMAGE RWTexture2D<float2>
 #endif
 VELOCITY_IMAGE motion_out:register(u4);
+#if !SHARED_SURFACE
 HALF_IMAGE normal_out:register(u5);
+#endif
 SCALAR_IMAGE depth_out:register(u6);
 SCALAR_IMAGE spec_out:register(u9);
 HALF_IMAGE hdr_out:register(u10);
@@ -34,8 +36,10 @@ RWTexture2D<float4> normal_out:register(u5);
 HALF_IMAGE depth_out:register(u6);
 HALF_IMAGE spec_out:register(u9);
 #endif
+#if !SHARED_SURFACE
 HALF_IMAGE albedo_out:register(u7);
 HALF_IMAGE diffuse_out:register(u8);
+#endif
 float4 pack_signal(float4 value,float z,float rough){
     float3 c=clamp(value.rgb,0,65504);
 #if RELAX
@@ -70,7 +74,14 @@ void prepare(uint2 p:SV_DispatchThreadID){
     uint2 step_y=uint2(0,h);
     float4 position=visibility[p+3*step_y];
     float z=position.w>0?min(65504,abs(dot(vz,position))):65504;
-    float4 d=lobes[p],s,nr,specular;
+    float4 d=lobes[p],s,specular;
+#if SHARED_SURFACE
+    s=float4(0,0,0,d.y);
+    d.w=d.x;
+    // The producer stores the same dominant hit distance beside the IDs.
+    specular=float4(0,0,0,optics[p+step_y].w);
+#else
+    float4 nr;
     float3 base;
 #if RR
     // Negative selects distance-only guides. Zero is full split RGB,
@@ -88,9 +99,13 @@ void prepare(uint2 p:SV_DispatchThreadID){
         specular=lobes[p+4*step_y];
         base=lobes[p+3*step_y].rgb;
     }
+#endif
     if(specular.w>0)s.w=specular.w;
+#if !SHARED_SURFACE
+    float3 n=dot(nr.xyz,nr.xyz)>0?normalize(nr.xyz):float3(0,0,1);
     float4 layer=float4(0,0,0,1);
     if(shift.z>0)layer=lobes[p+6*step_y];
+#endif
 #if !RR
     layer.w=abs(layer.w);
     // A sky guide has no finite depth for a foreground fragment.
@@ -121,8 +136,8 @@ void prepare(uint2 p:SV_DispatchThreadID){
     motion_out[p]=float4(clamp((mv+shift.xy)/float2(w,h),-2,2),0,0);
     depth_out[p]=float4(z,0,0,0);
 #endif
-    float3 n=dot(nr.xyz,nr.xyz)>0?normalize(nr.xyz):float3(0,0,1);
 #if RR
+#if !SHARED_SURFACE
     normal_out[p]=float4(n,nr.w);
     // Directly visible sky and emission carry no scattered-light noise.
     // Do not erase subpixel emitters by reconstructing them from a single
@@ -130,6 +145,7 @@ void prepare(uint2 p:SV_DispatchThreadID){
     bool visible_only=layer.w<0 && layer.w>-1 && any(combined[p].rgb>0);
     albedo_out[p]=float4(base,visible_only?1:0);
     diffuse_out[p]=float4(specular.xyz,0);
+#endif
     spec_out[p]=s.w;
     // Resolve all visible surfaces before reconstruction. Off-surface
     // radiance is noisy, too, and must not be added after the SDK.

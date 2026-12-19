@@ -55,6 +55,7 @@ pub struct GpuReferenceTracer {
     pub(super) split: bool,
     pub(super) optical: bool,
     pub(super) distance_guides: bool,
+    pub(super) shared_guides: Option<[NativeTexture; 3]>,
     pub(super) guiding: bool,
     allocator: Option<ShaderPipeline>,
     pub(super) adaptive: Option<super::allocation::History>,
@@ -109,6 +110,7 @@ impl GpuReferenceTracer {
             guiding: false,
             optical: false,
             distance_guides: false,
+            shared_guides: None,
             joint_mis: true,
             caustics: 1,
             guides: None,
@@ -266,34 +268,6 @@ impl GpuReferenceTracer {
             && sampling != super::PathSampling::Adaptive;
         let filtered_local = self.split && film_single && film.is_none() && options.samples == 1;
         let distances = self.distance_guides && filtered_local && self.optical;
-        let planes = if distances {
-            4
-        } else if cache || film.is_some() {
-            7
-        } else {
-            6
-        };
-        let guide_count = if film_single { 1 } else { 2 };
-        if self.split
-            && self
-                .guides
-                .as_ref()
-                .is_none_or(|g| g.len() != guide_count || g[0].size().1 != size[1] * planes)
-        {
-            let extent = [
-                size[0],
-                size[1]
-                    .checked_mul(planes)
-                    .ok_or_else(|| invalid("guide extent"))?,
-            ];
-            self.guides = Some(
-                std::iter::repeat_with(|| resident::texture(device, extent))
-                    .take(guide_count)
-                    .collect::<Result<Vec<_>>>()?,
-            );
-        } else if !self.split {
-            self.guides = None;
-        }
         let sorted = self.schedule == super::PathSchedule::Sorted;
         if !matches!(self.caustics, 1 | 2 | 4) {
             return Err(invalid("caustic branches must be 1, 2 or 4"));
@@ -581,6 +555,42 @@ impl GpuReferenceTracer {
                 local_grid(size),
                 context.adapter.limits().storage_buffer_bytes,
             )?;
+        }
+        // The filter owns the three FP16 targets. Only hit distances need scratch.
+        let rr_surface = self
+            .shared_guides
+            .as_ref()
+            .filter(|_| features.distance_suffix());
+        let planes = if rr_surface.is_some() {
+            features.signals = Signals::SharedDistances;
+            1
+        } else if distances {
+            4
+        } else if cache || film.is_some() {
+            7
+        } else {
+            6
+        };
+        let guide_count = if film_single { 1 } else { 2 };
+        if self.split
+            && self
+                .guides
+                .as_ref()
+                .is_none_or(|g| g.len() != guide_count || g[0].size().1 != size[1] * planes)
+        {
+            let extent = [
+                size[0],
+                size[1]
+                    .checked_mul(planes)
+                    .ok_or_else(|| invalid("guide extent"))?,
+            ];
+            self.guides = Some(
+                std::iter::repeat_with(|| resident::texture(device, extent))
+                    .take(guide_count)
+                    .collect::<Result<Vec<_>>>()?,
+            );
+        } else if !self.split {
+            self.guides = None;
         }
         if self
             .kernel
@@ -931,6 +941,15 @@ impl GpuReferenceTracer {
                     };
                 }
             }
+            let surface = if let Some([normal, base, f0]) = rr_surface {
+                Some([
+                    b.overwrite_texture(normal)?,
+                    b.overwrite_texture(base)?,
+                    b.overwrite_texture(f0)?,
+                ])
+            } else {
+                None
+            };
             let optics = if let Some([prior, next]) = &self.secondary {
                 Some([
                     if let Some(t) = pose {
@@ -1083,9 +1102,14 @@ impl GpuReferenceTracer {
                 } else if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
+                let primary_start = args.len();
+                if let Some(inputs) = surface {
+                    args.extend(inputs);
+                }
                 if let Some(inputs) = optics {
                     args.extend(inputs);
                 }
+                let primary_end = args.len();
                 if let Some(inputs) = field {
                     args.extend(inputs);
                 }
@@ -1149,6 +1173,13 @@ impl GpuReferenceTracer {
                     args.extend_from_slice(&geometry);
                     args.push(images[slot]);
                     if let Some((resume, _)) = &self.local_resume {
+                        // Match the suffix shader's bindings. Only the producer reads the
+                        // prior poses and optical history or writes the next history.
+                        let mut suffix = features.distance_suffix().then(|| {
+                            let mut bindings = args.clone();
+                            bindings.drain(primary_start..primary_end);
+                            bindings
+                        });
                         let [cols, rows] = local_grid(size);
                         for row in (0..rows).step_by(features.local_rows as usize) {
                             // gates.zw address the current band and its first counter.
@@ -1159,7 +1190,12 @@ impl GpuReferenceTracer {
                                 args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                             }
                             b.record(step, &args)?;
-                            b.record(resume, &args)?;
+                            if let Some(bindings) = &mut suffix {
+                                bindings[0] = args[0];
+                                b.record(resume, bindings)?;
+                            } else {
+                                b.record(resume, &args)?;
+                            }
                         }
                     } else {
                         b.record(step, &args)?;

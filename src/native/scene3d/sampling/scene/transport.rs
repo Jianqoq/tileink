@@ -119,6 +119,9 @@ pub struct TransportSignals<'a> {
     /// A single filter opting out of split RGB may instead receive four
     /// planes for 1 SPP Local: diffuse/specular distance in xy, normal and
     /// roughness, albedo, and F0 with the dominant specular distance.
+    /// With optional `RayPass::surface_targets` the atlas can shrink to
+    /// just the first plane. Read the dominant hit distance from the
+    /// second plane of secondary (w) in this case.
     pub split: Option<&'a NativeTexture>,
     /// Reflection xy and refraction zw in pixels, then surface and target
     /// identities. Magnitudes >= 1e5 reject history at a cut or disocclusion.
@@ -481,8 +484,12 @@ impl GpuTransport {
         self.core.indirect_denoise = denoise;
         self.core.path_roulette = enabled && roulette;
     }
-    pub(in crate::native::scene3d) const fn set_distance_guides(&mut self, enabled: bool) {
-        self.core.distance_guides = enabled;
+    pub(in crate::native::scene3d) fn set_distance_guides(
+        &mut self,
+        targets: Option<[NativeTexture; 3]>,
+    ) {
+        self.core.shared_guides = targets;
+        self.core.distance_guides = true;
     }
     pub(in crate::native::scene3d) const fn set_hybrid_film(&mut self, shift: Option<[f32; 2]>) {
         self.core.hybrid_film = shift;

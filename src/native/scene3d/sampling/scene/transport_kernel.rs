@@ -11,8 +11,14 @@ pub(super) enum Signals {
     Color,
     Split,
     Distances,
+    SharedDistances,
     Coverage,
     Training,
+}
+impl Signals {
+    const fn distances(self) -> bool {
+        matches!(self, Self::Distances | Self::SharedDistances)
+    }
 }
 // Environment and a single finite emitter have equal selection mass,
 // but different sampling code. Include that distinction in the kernel key.
@@ -113,12 +119,27 @@ impl Features {
         self.single_sun
             && matches!(
                 (self.signals, self.film_single),
-                (Signals::Color, false) | (Signals::Split | Signals::Distances, true)
+                (Signals::Color, false)
+                    | (
+                        Signals::Split | Signals::Distances | Signals::SharedDistances,
+                        true
+                    )
             )
             && !self.guided
             && !self.spatial
             && !self.vcm
             && !self.replay
+    }
+
+    // The distance-only contract requires one sample and no split paths.
+    // Its producer owns the first surface and both optical history planes.
+    pub(super) const fn distance_suffix(self) -> bool {
+        self.fixed_level_queue
+            && self.optical
+            && !self.roulette
+            && self.signals.distances()
+            && self.local_cone()
+            && self.local_rows != 0
     }
 
     // A full queue needs just one producer/consumer pair. Count padded
@@ -139,7 +160,7 @@ impl Features {
         // RR record benefits from two balanced bands on DX12 only. Keep
         // the same scratch cap, including padding in the last group.
         let full = self.local_single && (vulkan || self.linear_page);
-        let half = backend == crate::NativeBackend::Dx12 && self.signals == Signals::Distances;
+        let half = backend == crate::NativeBackend::Dx12 && self.signals.distances();
         if fixed && !self.roulette && (full || half) {
             self.fixed_level_queue = true;
             let [cols, rows] = grid;
@@ -306,6 +327,8 @@ pub(super) fn kernel(
         photons,
     } = features;
     let local = local_rows != 0;
+    let distance_suffix = pass == Pass::LocalResume && features.distance_suffix();
+    let optical = optical && !distance_suffix;
     let split = signals != Signals::Color;
     let cache = signals == Signals::Training;
     let mut inputs = vec![
@@ -332,6 +355,9 @@ pub(super) fn kernel(
         inputs.push("film_signals");
     } else if split {
         inputs.extend(["prior_signals", "feedback_out"]);
+    }
+    if signals == Signals::SharedDistances && pass == Pass::Integrate {
+        inputs.extend(["surface_nr", "surface_base", "surface_f0"]);
     }
     if optical {
         inputs.extend(["prior_pose", "prior_secondary", "secondary_out"]);
@@ -431,7 +457,14 @@ pub(super) fn kernel(
     if film_single && local {
         specialization.push_str("#define TI_FILM_SINGLE 1\n#define feedback_out film_signals\n");
     }
-    if signals == Signals::Distances {
+    if features.distance_suffix() {
+        specialization
+            .push_str("#define TI_LOCAL_DISTANCES 1\n#define TI_DISTANCE_SUFFIX TI_LOCAL_RESUME\n");
+    }
+    if signals == Signals::SharedDistances {
+        specialization.push_str("#define TI_SHARED_GUIDES 1\n");
+    }
+    if signals.distances() {
         specialization.push_str("#define TI_DISTANCE_GUIDES 1\n");
     }
     if signals == Signals::Coverage {
@@ -731,6 +764,56 @@ mod tests {
                 .plan_local_queue(api, mapped, local_grid([2560, 1440]), u32::MAX)
                 .unwrap();
             assert_eq!(filtered.local_rows, 9);
+        }
+        let rr = Features {
+            optical: true,
+            photons: false,
+            adaptive: false,
+            ..filtered
+        };
+        for signals in [Signals::Distances, Signals::SharedDistances] {
+            let f = Features { signals, ..rr };
+            assert!(f.distance_suffix());
+            assert_eq!(f.local_stride(mapped), 96);
+            // Two arrays at the binding limit, including blue noise. The
+            // producer must fit the three additional UAVs. The suffix has
+            // neither these UAVs nor the optical history resources.
+            for pages in [1, 13] {
+                let table = Layout {
+                    pages,
+                    masks: 1,
+                    opacity: true,
+                    ..mapped
+                };
+                for pass in [Pass::Integrate, Pass::LocalResume] {
+                    kernel([1920, 1080], table, Features { blue: true, ..f }, pass).unwrap();
+                }
+            }
+            for ineligible in [
+                Features {
+                    roulette: true,
+                    ..f
+                },
+                Features {
+                    fixed_level_queue: false,
+                    ..f
+                },
+                Features {
+                    film_single: false,
+                    ..f
+                },
+                Features { replay: true, ..f },
+                Features {
+                    optical: false,
+                    ..f
+                },
+                Features { local_rows: 0, ..f },
+            ] {
+                assert!(!ineligible.distance_suffix());
+            }
+        }
+        for signals in [Signals::Split, Signals::Coverage, Signals::Training] {
+            assert!(!Features { signals, ..rr }.distance_suffix());
         }
         for signals in [Signals::Coverage, Signals::Training] {
             assert!(
