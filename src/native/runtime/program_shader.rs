@@ -22,11 +22,21 @@ pub(crate) fn config_layout() -> &'static [crate::native::shaders::UniformLayout
 }
 use std::rc::Rc;
 
+/// Execution belongs to the internal kernel, never to a shader name or a
+/// substring in application-supplied HLSL. Each kind has its own cache key.
+#[cfg(feature = "vulkan")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VulkanProgram {
+    #[default]
+    Compute,
+    ShaderObject,
+    RayGeneration,
+}
 #[derive(Debug)]
 pub(crate) struct NativeSource {
     pub(crate) key: String,
     #[cfg(feature = "vulkan")]
-    pub(crate) shader_object: bool,
+    pub(crate) vulkan: VulkanProgram,
     pub(crate) entry: Rc<str>,
     pub(crate) bindings: Vec<crate::native::shaders::Binding>,
     pub(crate) workgroup: [u32; 3],

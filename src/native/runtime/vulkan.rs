@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 pub struct Vulkan {
     executable: Option<ash::khr::pipeline_executable_properties::Device>,
-    objects: Option<std::sync::Arc<compute_pipeline::Objects>>,
+    programs: compute_pipeline::Programs,
     pub(super) warmup: super::warmup::Warmup<compute_pipeline::Pipeline>,
     graphics: GraphicsSupport,
     host_owner: Option<std::rc::Rc<dyn std::any::Any>>,
@@ -69,6 +69,9 @@ impl Vulkan {
             },
             minor: if self.enabled.ngx { 3 } else { 1 },
         }
+    }
+    pub(super) fn supports_local_ray_generation(&self, dims: [u32; 2]) -> bool {
+        self.programs.supports_rays(dims)
     }
     pub fn allocate_buffer(&self, size: usize) -> Result<super::buffer::Allocation> {
         Ok(super::buffer::Allocation::Vulkan(std::rc::Rc::new(
@@ -179,7 +182,7 @@ impl Vulkan {
             &self.device,
             &self.properties,
             self.executable.as_ref(),
-            self.objects.as_ref(),
+            &self.programs,
             &mut self.compute_pipelines,
             batch,
         )?;

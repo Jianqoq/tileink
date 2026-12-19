@@ -111,18 +111,28 @@ pub(in crate::native::scene3d::sampling) fn indexed_kernel(
     configured_kernel(size, inputs, prelude, groups, body, descriptors, 96)
 }
 
+pub(in crate::native::scene3d::sampling) enum Launch<'a> {
+    Compute(&'a str),
+    RayGeneration,
+}
+impl<'a> From<&'a str> for Launch<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Compute(value)
+    }
+}
+
 // Declare the rotation and sky table layout together. Other sky
 // consumers (e.g. the light tree build) don't sample directions.
-pub(in crate::native::scene3d::sampling) fn lighting_kernel(
+pub(in crate::native::scene3d::sampling) fn lighting_kernel<'a>(
     size: [u32; 2],
     inputs: &[&'static str],
     prelude: &str,
-    groups: &str,
+    launch: impl Into<Launch<'a>>,
     body: &str,
     descriptors: super::super::scene::Layout,
 ) -> Result<ShaderPipeline, NativeError> {
     let prelude = format!("#define TI_HAS_SKY_ROTATION 1\n{prelude}");
-    configured_kernel(size, inputs, &prelude, groups, body, descriptors, 128)
+    configured_kernel(size, inputs, &prelude, launch, body, descriptors, 128)
 }
 
 // Arrays occupy contiguous registers on DX12. Vulkan also requires
@@ -161,15 +171,20 @@ fn wave_bindings_skip_material_and_mesh_slots() {
     ));
 }
 
-pub(super) fn configured_kernel(
+pub(super) fn configured_kernel<'a>(
     size: [u32; 2],
     inputs: &[&'static str],
     prelude: &str,
-    groups: &str,
+    launch: impl Into<Launch<'a>>,
     body: &str,
     descriptors: super::super::scene::Layout,
     settings_bytes: u32,
 ) -> Result<ShaderPipeline, NativeError> {
+    let launch = launch.into();
+    let groups = match launch {
+        Launch::Compute(g) => g,
+        Launch::RayGeneration => "",
+    };
     // TiConfig can also carry geometry anchors or two sky parameter rows.
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
@@ -317,7 +332,16 @@ pub(super) fn configured_kernel(
             writeln!(dx, "groupshared {decl}").map_err(|_| invalid("shader declaration"))?;
         }
     }
-    dx.push_str("[numthreads(8,8,1)] void restir_step(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){\n");
+    dx.push_str(match launch {
+        Launch::Compute(_) => concat!(
+            "[numthreads(8,8,1)] void restir_step(",
+            "uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){\n",
+        ),
+        // One invocation owns a full pixel path, independent of wave order.
+        Launch::RayGeneration => {
+            "[shader(\"raygeneration\")] void restir_step(){\nuint2 p=DispatchRaysIndex().xy;\n"
+        }
+    });
     metal.push_str(
         "uint2 p [[thread_position_in_grid]],uint lane [[thread_index_in_threadgroup]]){\n",
     );

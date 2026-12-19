@@ -4,7 +4,11 @@
 // interface and the refracted virtual depth (a first-order approximation).
 float3 ti_prior_point(TiHit hit){
     if(TI_RAW(12).y==0)return hit.position;
+#if TI_LOCAL_RAYGEN
+    return ti_rg_position(ti_old_model(hit.obj),ti_object_local(hit,TI_RAW(12).z));
+#else
     return mul(ti_old_model(hit.obj),float4(ti_object_local(hit,TI_RAW(12).z),1));
+#endif
 }
 float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n,
                          float travel,bool through){
@@ -36,7 +40,11 @@ float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n
         anchor=prior_hit-2*n*dot(n,prior_hit-plane);
     }
     float4x4 vp=float4x4(asfloat(TI_RAW(13)),asfloat(TI_RAW(14)),asfloat(TI_RAW(15)),asfloat(TI_RAW(16)));
+#if TI_LOCAL_RAYGEN
+    float4 clip=ti_rg_project(vp,anchor);
+#else
     float4 clip=mul(vp,float4(anchor,1));
+#endif
     if(!(clip.w>0 && clip.z>=0 && clip.z<=clip.w))return 1e8f;
     float2 uv=(clip.xy/clip.w*float2(0.5f,-0.5f)+0.5f)*settings.region.xy;
     if(any(uv<0)||any(uv>=settings.region.xy))return 1e8f;
@@ -56,7 +64,14 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
     distance=65504;
     identity=0;
     float eta=l.thin!=0u?1:l.eta;
+#if TI_LOCAL_RAYGEN
+    // The optical reflection guide rounds both x and z products before
+    // accumulating y. A different order can reject a valid previous hit.
+    precise float xz=view.x*l.n.x+view.z*l.n.z;
+    float3 d=through?refract(-view,l.n,eta):mad(2.0f*mad(view.y,l.n.y,xz),l.n,-view);
+#else
     float3 d=through?refract(-view,l.n,eta):reflect(-view,l.n);
+#endif
     if((through?-1:1)*dot(d,hit.normal)<=0)return 1e8f;
     TiHit start=hit,guide;
     float optical=0,travel=0,ratio=1;

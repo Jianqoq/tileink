@@ -62,5 +62,9 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
     dir=ti_sky_rotate(float3(radial*cos(angle),clamp(cosine,-1.0f,1.0f),radial*sin(angle)),settings.sky_rotation.xyz);
     rgb=texel.xyz;
     float importance=row.x>0.0f&&total>0.0f?(dy/total)*(dx/row.x)/solid_angle:0.0f;
+#if TI_LOCAL_RAYGEN
+    pdf=total>0.0f?mad(uniform_part,0.25f/pi-importance,importance):0.25f/pi;
+#else
     pdf=total>0.0f?lerp(importance,0.25f/pi,uniform_part):0.25f/pi;
+#endif
 }

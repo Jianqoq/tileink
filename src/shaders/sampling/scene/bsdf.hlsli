@@ -6,7 +6,12 @@ struct TiScatter {
 };
 float3 ti_visible_normal(float3 v,float2 alpha,float2 disk){
     float3 vh=normalize(float3(v.xy*alpha,v.z));
+#if TI_LOCAL_RAYGEN
+    float d2=dot(vh.xy,vh.xy);
+    float3 b=d2>1e-12f?float3(-vh.y,vh.x,0)*rsqrt(d2):float3(1,0,0);
+#else
     float3 b=dot(vh.xy,vh.xy)>1e-12f?normalize(float3(-vh.y,vh.x,0)):float3(1,0,0);
+#endif
     float y=lerp(sqrt(saturate(1.0f-disk.x*disk.x)),disk.y,0.5f+0.5f*vh.z);
     float z=sqrt(saturate(1.0f-disk.x*disk.x-y*y));
     float3 h=disk.x*b+y*cross(vh,b)+z*vh;
@@ -18,7 +23,11 @@ float ti_vndf_pdf(float3 v,float3 h,float2 alpha){
     float3 q=float3(h.xy/alpha,h.z);
     float k=dot(q,q);
     float3 av=float3(v.xy*alpha,v.z);
+#if TI_LOCAL_RAYGEN
+    return 1.0f/(6.28318530718f*alpha.x*alpha.y*k*k*(v.z+sqrt(dot(av,av))));
+#else
     return 1.0f/(6.28318530718f*alpha.x*alpha.y*k*k*(v.z+length(av)));
+#endif
 }
 float ti_glass_fresnel(float cosine,float eta,out float transmitted){
     float s2=eta*eta*saturate(1.0f-cosine*cosine);
@@ -70,15 +79,21 @@ struct TiLobes {
     uint thin;
 };
 float3 ti_axis(float3 n){
+#if TI_LOCAL_RAYGEN
+    float3 w=cross(abs(n.z)<0.999f?float3(0,0,1):float3(1,0,0),n);
+    precise float d=dot(w.xy,w.xy)+w.z*w.z;
+    return w*rsqrt(d);
+#else
     return normalize(cross(abs(n.z)<0.999f?float3(0,0,1):float3(1,0,0),n));
+#endif
 }
 float3 ti_local(TiLobes l,float3 v){
     return float3(dot(v,l.t),dot(v,l.b),dot(v,l.n));
 }
-// Removing primary optical tracking changes contraction of the incident
-// cosine in the SPIR-V suffix. Preserve the original multiply-add order
-// across Fresnel, sampling and evaluation, including grazing directions.
-#if defined(__spirv__) && TI_DISTANCE_SUFFIX
+// The SPIR-V suffix and ray-generation stage can contract the incident
+// cosine differently. Preserve the original multiply-add order across
+// Fresnel, sampling and evaluation, including grazing directions.
+#if defined(__spirv__) && (TI_DISTANCE_SUFFIX || TI_LOCAL_RAYGEN)
 float ti_view_cosine(float3 v,float3 n){
     precise float xy=mad(v.y,n.y,v.x*n.x);
     precise float z=xy+v.z*n.z;

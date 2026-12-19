@@ -18,16 +18,31 @@ struct Reflection {
 }
 
 pub fn validate(bytes: &[u8], entry: &str, abi: &Interface) -> io::Result<()> {
-    validate_inner(bytes, entry, abi, false)
+    validate_inner(bytes, entry, abi, false, false)
 }
 #[allow(
     dead_code,
     reason = "Shared compiler helpers expose different entry points in standalone tests and backend builds."
 )] // Also reused by the runtime application-shader compiler.
 pub fn validate_user(bytes: &[u8], entry: &str, abi: &Interface) -> io::Result<()> {
-    validate_inner(bytes, entry, abi, true)
+    validate_inner(bytes, entry, abi, true, false)
 }
-fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) -> io::Result<()> {
+// A Vulkan 1.2 ray-query library uses SPIR-V 1.5 StorageBuffer + Block.
+// It has a launch grid rather than a LocalSize execution mode.
+#[allow(
+    dead_code,
+    reason = "Only the Vulkan runtime compiles ray generation libraries"
+)]
+pub fn validate_ray_generation(bytes: &[u8], entry: &str, abi: &Interface) -> io::Result<()> {
+    validate_inner(bytes, entry, abi, true, true)
+}
+fn validate_inner(
+    bytes: &[u8],
+    entry: &str,
+    abi: &Interface,
+    optional: bool,
+    raygen: bool,
+) -> io::Result<()> {
     if optional {
         super::abi::validate_user(abi)?;
     } else {
@@ -61,9 +76,16 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             (6, [id, member, name @ ..]) => {
                 r.member_names.insert((*id, *member), string(name)?);
             }
-            (15, [5, id, name @ ..]) => {
+            (15, [model, id, name @ ..]) => {
+                require(
+                    *model == if raygen { 5313 } else { 5 },
+                    "SPIR-V execution model",
+                )?;
                 r.entries.push((*id, string(name)?));
             }
+            // OpTraceRayKHR and OpExecuteCallableKHR require additional
+            // records. The inline-only layout has no such tables.
+            (4445 | 4446, _) if raygen => return Err(invalid("unexpected ray shader invocation")),
             (16, [id, 17, group @ ..]) => {
                 r.groups.insert(*id, group.to_vec());
             }
@@ -92,12 +114,19 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
     }
     require(
         r.entries.len() == 1 && r.entries[0].1 == entry,
-        "SPIR-V compute entry",
+        "SPIR-V entry",
     )?;
-    require(
-        r.groups.get(&r.entries[0].0).map(Vec::as_slice) == Some(abi.workgroup.as_slice()),
-        "SPIR-V workgroup",
-    )?;
+    if raygen {
+        require(
+            r.groups.is_empty() && abi.workgroup == [8, 8, 1],
+            "SPIR-V ray generation grid",
+        )?;
+    } else {
+        require(
+            r.groups.get(&r.entries[0].0).map(Vec::as_slice) == Some(abi.workgroup.as_slice()),
+            "SPIR-V workgroup",
+        )?;
+    }
     let expected: Vec<_> = abi
         .resources_for(entry)?
         .into_iter()
@@ -258,9 +287,14 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             )?;
             continue;
         }
+        let storage = if raygen && resource.kind != Kind::Uniform {
+            12
+        } else {
+            2
+        };
         require(
-            *op == 32 && args.len() == 2 && args[0] == 2,
-            "SPIR-V uniform storage pointer",
+            *op == 32 && args.len() == 2 && args[0] == storage,
+            "SPIR-V buffer storage pointer",
         )?;
         let structure = descriptor_type(args[1])?;
         let (op, members) = r
@@ -313,7 +347,8 @@ fn validate_inner(bytes: &[u8], entry: &str, abi: &Interface, optional: bool) ->
             require(
                 members.len() == 1
                     && r.offsets.get(&(structure, 0)) == Some(&0)
-                    && r.decorations.contains_key(&(structure, 3)),
+                    && r.decorations
+                        .contains_key(&(structure, if raygen { 2 } else { 3 })),
                 "SPIR-V byte buffer block",
             )?;
             // DXC uses the same BufferBlock/uint-array layout for ByteAddressBuffer

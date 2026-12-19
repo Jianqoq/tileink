@@ -69,13 +69,21 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     // A rounded sum of three weights can drop 1 to the preceding half.
     precise float4 rgba=color[0]+id.z*(color[1]-color[0])+id.w*(color[2]-color[0]);
     result[2]=rgba;
+#if TI_LOCAL_RAYGEN
+    float3 e=ti_rg_mul(m,x[1]-x[0]),f=ti_rg_mul(m,x[2]-x[0]);
+#else
     float3 e=mul(m,x[1]-x[0]),f=mul(m,x[2]-x[0]);
+#endif
 #ifdef TI_PATH_SURFACE
 #if TI_RESOLVE_AT_MATERIAL
     // Reuse these three positions, including the current pose, for both
     // the anchored hit and the departure plane used by self-hit rejection.
+#if TI_LOCAL_RAYGEN
+    if(rebuild)ti_resolve_edges(hit,-view,true,ti_rg_mul(m,x[0])+t,e,f);
+#else
     float3x4 world=float3x4(float4(m[0],t.x),float4(m[1],t.y),float4(m[2],t.z));
     if(rebuild)ti_resolve_edges(hit,-view,true,mul(world,float4(x[0],1)),e,f);
+#endif
 #endif
     float3 g=hit.normal;
     float3 axis_x=safe_unit(cross(g,view),normalize(cross(abs(view.z)<0.9?float3(0,0,1):float3(0,1,0),view)));
@@ -83,7 +91,11 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #endif
     float orientation=determinant(m)<0?-1:1;
     float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
+#if TI_LOCAL_RAYGEN
+    float3 raw_n=ti_rg_mul(cofactor,n)*orientation;
+#else
     float3 raw_n=mul(cofactor,n)*orientation;
+#endif
     n=safe_unit(raw_n,g);
     float3 plane=cross(e,f);
 #ifdef TI_PATH_SURFACE

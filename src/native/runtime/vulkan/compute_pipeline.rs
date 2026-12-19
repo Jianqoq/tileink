@@ -3,15 +3,42 @@ use super::super::{Result, pipeline_cache};
 pub(super) mod cache;
 mod executable;
 mod object;
-use super::super::program_shader::dxc;
+mod raygen;
+use super::super::program_shader::{VulkanProgram, dxc};
 use crate::native::shaders::BindingKind;
 use ash::khr::pipeline_executable_properties::Device as Probe;
 use ash::vk;
-pub(super) use object::Objects;
+use object::Objects;
 use std::{collections::BTreeMap, ffi::CString, sync::Arc};
 // The cache and all frames that actually bind this state share the
 // allocation. Vulkan does not retain objects when recording a command.
 pub type Pipeline = Arc<Handles>;
+
+#[derive(Clone)]
+pub(super) struct Programs {
+    objects: Option<Arc<Objects>>,
+    rays: Option<Arc<raygen::Support>>,
+}
+impl Programs {
+    pub(super) fn new(
+        enabled: super::device::Enabled,
+        instance: &ash::Instance,
+        physical: vk::PhysicalDevice,
+        device: &ash::Device,
+    ) -> Self {
+        Self {
+            objects: enabled
+                .shader_objects
+                .then(|| Arc::new(Objects::new(instance, physical, device))),
+            rays: enabled
+                .ray_generation
+                .then(|| Arc::new(raygen::Support::new(instance, physical, device))),
+        }
+    }
+    pub(super) fn supports_rays(&self, dims: [u32; 2]) -> bool {
+        self.rays.as_ref().is_some_and(|r| r.supports(dims))
+    }
+}
 #[allow(
     clippy::struct_field_names,
     reason = "The wrapper owns a native API handle named after its Vulkan or DX12 object kind"
@@ -28,8 +55,23 @@ pub struct Handles {
 enum Program {
     Pipeline(vk::Pipeline),
     Shader(object::Shader),
+    RayGeneration(Box<raygen::Kernel>),
 }
 impl Handles {
+    pub(super) fn ray_generation(&self) -> Option<&raygen::Kernel> {
+        if let Program::RayGeneration(kernel) = &self.program {
+            Some(kernel)
+        } else {
+            None
+        }
+    }
+    pub(super) fn bind_point(&self) -> vk::PipelineBindPoint {
+        if self.ray_generation().is_some() {
+            vk::PipelineBindPoint::RAY_TRACING_KHR
+        } else {
+            vk::PipelineBindPoint::COMPUTE
+        }
+    }
     pub(super) fn bind(&self, command: vk::CommandBuffer) {
         // SAFETY: Frame retains this state through completion. The device
         // and compatible layout belong to the recording compute queue.
@@ -40,6 +82,10 @@ impl Handles {
                         .cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, *p);
                 }
                 Program::Shader(shader) => shader.bind(command),
+                Program::RayGeneration(kernel) => {
+                    self.device
+                        .cmd_bind_pipeline(command, self.bind_point(), kernel.pipeline);
+                }
             }
         }
     }
@@ -62,7 +108,7 @@ pub fn prepare(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
     probe: Option<&Probe>,
-    objects: Option<&Arc<Objects>>,
+    programs: &Programs,
     pipelines: &mut BTreeMap<String, Pipeline>,
     batch: &super::super::compute::ComputeBatch,
 ) -> Result<()> {
@@ -84,7 +130,7 @@ pub fn prepare(
     })?;
     // Each worker owns its layouts, shader module and pipeline cache.
     super::super::compute::Prepared::install(&pending, pipelines, true, |job| {
-        create(device, properties, probe, objects, job)
+        create(device, properties, probe, programs, job)
     })
 }
 
@@ -92,7 +138,7 @@ fn create(
     device: &ash::Device,
     properties: &vk::PhysicalDeviceProperties,
     probe: Option<&Probe>,
-    objects: Option<&Arc<Objects>>,
+    programs: &Programs,
     prepared: &super::super::compute::Prepared<'_>,
 ) -> Result<Pipeline> {
     let partitioned = prepared.partitioned;
@@ -101,6 +147,24 @@ fn create(
         .bindings
         .iter()
         .any(|b| b.kind == BindingKind::Acceleration);
+    let rays = if prepared.vulkan == VulkanProgram::RayGeneration {
+        if !ray || partitioned || artifact.workgroup != [8, 8, 1] {
+            return Err("ray generation requires the direct Local layout".into());
+        }
+        Some(
+            programs
+                .rays
+                .as_ref()
+                .ok_or("ray generation unavailable on this device")?,
+        )
+    } else {
+        None
+    };
+    let stage_flags = if rays.is_some() {
+        vk::ShaderStageFlags::RAYGEN_KHR
+    } else {
+        vk::ShaderStageFlags::COMPUTE
+    };
     super::limits::descriptors(artifact.bindings, &properties.limits)?;
     super::limits::workgroup(
         artifact.workgroup,
@@ -128,7 +192,7 @@ fn create(
                         descriptor(b.kind)
                     })
                     .descriptor_count(b.count)
-                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                    .stage_flags(stage_flags)
             })
             .collect();
         result.bindings = device.create_descriptor_set_layout(
@@ -147,8 +211,8 @@ fn create(
             .iter()
             .map(|&b| u32::from_le_bytes(b))
             .collect();
-        if prepared.shader_object
-            && let Some(api) = objects
+        if prepared.vulkan == VulkanProgram::ShaderObject
+            && let Some(api) = &programs.objects
         {
             // The extension requires word-aligned SPIR-V even though its
             // Rust interface accepts a byte slice. No VkPipeline is recorded
@@ -165,9 +229,15 @@ fn create(
         let shader = device
             .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)?;
         let stage = vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::COMPUTE)
+            .stage(stage_flags)
             .module(shader)
             .name(&name);
+        if let Some(api) = rays {
+            let kernel = api.load(device, properties, artifact.cache_key, result.layout, stage);
+            device.destroy_shader_module(shader, None);
+            result.program = Program::RayGeneration(kernel?);
+            return Ok(Arc::new(result));
+        }
         let cached = cache::create(
             device,
             properties,
@@ -205,8 +275,12 @@ impl Drop for Handles {
     fn drop(&mut self) {
         // SAFETY: This owner exclusively owns the pipeline and layouts; pending frames retain it until completion.
         unsafe {
-            if let Program::Pipeline(p) = self.program {
-                self.device.destroy_pipeline(p, None);
+            match &self.program {
+                Program::Pipeline(p) => self.device.destroy_pipeline(*p, None),
+                Program::RayGeneration(kernel) => {
+                    self.device.destroy_pipeline(kernel.pipeline, None);
+                }
+                Program::Shader(_) => {}
             }
             self.device.destroy_pipeline_layout(self.layout, None);
             self.device
@@ -226,7 +300,7 @@ impl Modules {
         device: &ash::Device,
         properties: &vk::PhysicalDeviceProperties,
         probe: Option<&Probe>,
-        objects: Option<&Arc<Objects>>,
+        programs: &Programs,
         out: &mut BTreeMap<String, Pipeline>,
         batch: &super::super::compute::ComputeBatch,
     ) -> Result<()> {
@@ -240,7 +314,7 @@ impl Modules {
                     .any(|b| b.kind == BindingKind::Acceleration)
             })
         else {
-            return prepare(device, properties, probe, objects, out, batch);
+            return prepare(device, properties, probe, programs, out, batch);
         };
         let slot = Arc::clone(
             self.0
@@ -259,7 +333,7 @@ impl Modules {
             .map_err(String::clone)?;
         let pending = batch.prepare_pipelines(out, "spirv", |_| Some(Arc::clone(code)))?;
         super::super::compute::Prepared::install(&pending, out, false, |job| {
-            create(device, properties, probe, objects, job)
+            create(device, properties, probe, programs, job)
         })
     }
 }

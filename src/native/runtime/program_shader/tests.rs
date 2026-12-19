@@ -19,15 +19,27 @@ fn shader_objects_and_pipelines_have_distinct_native_cache_entries() {
     };
     let regular = make();
     let mut standalone = make();
-    let ShaderKernelCode::Source { shader_object, .. } = &mut standalone.kernel.code else {
+    let ShaderKernelCode::Source { vulkan, .. } = &mut standalone.kernel.code else {
         unreachable!()
     };
-    *shader_object = true;
+    *vulkan = super::VulkanProgram::ShaderObject;
     let a = pipeline::source(&regular.kernel);
     let b = pipeline::source(&standalone.kernel);
-    assert!(!a.shader_object && b.shader_object);
+    assert_eq!(a.vulkan, super::VulkanProgram::Compute);
+    assert_eq!(b.vulkan, super::VulkanProgram::ShaderObject);
     assert_eq!(a.text(false).unwrap(), b.text(false).unwrap());
     assert_ne!(a.key, b.key);
+    let mut rays = make();
+    let ShaderKernelCode::Source { vulkan, .. } = &mut rays.kernel.code else {
+        unreachable!()
+    };
+    *vulkan = super::VulkanProgram::RayGeneration;
+    let c = pipeline::source(&rays.kernel);
+    assert_eq!(a.text(false).unwrap(), c.text(false).unwrap());
+    assert_ne!(c.key, a.key);
+    assert_ne!(c.key, b.key);
+    // A compute ABI with no scene acceleration binding cannot be relabelled.
+    assert!(dxc::flags(&c, "spirv").is_err());
 }
 #[test]
 fn pipeline_cache_population_does_not_change_execution_plan_fingerprint() {
@@ -124,7 +136,7 @@ fn preload(entry: &str) -> super::super::compute::Pass {
     let source = Rc::new(NativeSource {
         key: format!("program:{entry}"),
         #[cfg(feature = "vulkan")]
-        shader_object: false,
+        vulkan: Default::default(),
         entry: entry.into(),
         bindings: vec![],
         workgroup: [8, 8, 1],

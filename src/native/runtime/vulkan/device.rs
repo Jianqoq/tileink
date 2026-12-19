@@ -25,6 +25,7 @@ fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family()
 pub(in crate::native) struct Enabled {
     pub executable_stats: bool,
     pub shader_objects: bool,
+    pub ray_generation: bool,
     pub statistics: bool,
     pub ray_queries: bool,
     pub opacity_micromaps: bool,
@@ -310,10 +311,29 @@ pub(in crate::native) unsafe fn create(
         if shader_objects {
             table_extensions.push(ash::ext::shader_object::NAME.as_ptr());
         }
+        // Only the fused opacity-mapped RR integrator selects this stage.
+        // It uses inline ray queries, never invocation reorder or TraceRay.
+        let mut rays = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default();
+        let ray_generation =
+            shader_objects && opacity_micromaps && has(ash::khr::ray_tracing_pipeline::NAME) && {
+                instance.get_physical_device_features2(
+                    physical,
+                    &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut rays),
+                );
+                rays.ray_tracing_pipeline != 0
+            };
+        if ray_generation {
+            table_extensions.push(ash::khr::ray_tracing_pipeline::NAME.as_ptr());
+        }
         let mut device_info = vk::DeviceCreateInfo::default()
             .enabled_features(&core)
             .queue_create_infos(&queues)
             .enabled_extension_names(&table_extensions);
+        if ray_generation {
+            rays = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default()
+                .ray_tracing_pipeline(true);
+            device_info = device_info.push_next(&mut rays);
+        }
         if shader_objects {
             objects.p_next = std::ptr::null_mut();
             rendering.p_next = std::ptr::null_mut();
@@ -365,6 +385,7 @@ pub(in crate::native) unsafe fn create(
             Enabled {
                 executable_stats,
                 shader_objects,
+                ray_generation,
                 statistics: core.pipeline_statistics_query != 0,
                 ray_queries,
                 opacity_micromaps,

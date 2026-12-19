@@ -103,6 +103,16 @@ impl Frame {
     ) -> Result<Self> {
         super::limits::resources(batch, &properties.limits)?;
         let limits = &properties.limits;
+        // Include ray generation on both sides of dependencies, including
+        // reuse across frames, AS updates, transfers and indirect consumers.
+        let mut shaders = vk::PipelineStageFlags::COMPUTE_SHADER;
+        if batch.passes().iter().any(|p| {
+            p.native_source.as_ref().is_some_and(|s| {
+                s.vulkan == super::super::program_shader::VulkanProgram::RayGeneration
+            })
+        }) {
+            shaders |= vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR;
+        }
         let synchronization = match &batch.synchronization {
             Some((id, crate::native::interop::Synchronization::Vulkan(sync))) => Some((*id, sync)),
             None => None,
@@ -291,7 +301,7 @@ impl Frame {
                 device,
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::TRANSFER | shaders,
                 vk::AccessFlags::MEMORY_WRITE | vk::AccessFlags::MEMORY_READ,
                 vk::AccessFlags::TRANSFER_WRITE
                     | vk::AccessFlags::TRANSFER_READ
@@ -391,7 +401,7 @@ impl Frame {
                 device,
                 command,
                 vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
+                shaders,
                 vk::AccessFlags::TRANSFER_WRITE,
                 vk::AccessFlags::SHADER_READ
                     | vk::AccessFlags::SHADER_WRITE
@@ -422,6 +432,7 @@ impl Frame {
                         map.native.record(
                             device,
                             command,
+                            shaders,
                             sample.and_then(|s| s.build.as_deref()),
                         )?;
                         if let Some(s) = sample {
@@ -484,7 +495,7 @@ impl Frame {
                     if let Some(s) = sample {
                         s.before_barriers(command, 1)?;
                     }
-                    let mut source = vk::PipelineStageFlags::COMPUTE_SHADER;
+                    let mut source = shaders;
                     let mut target = source;
                     let mut reads = vk::AccessFlags::SHADER_READ
                         | vk::AccessFlags::SHADER_WRITE
@@ -522,7 +533,7 @@ impl Frame {
                 pipeline.bind(command);
                 device.cmd_bind_descriptor_sets(
                     command,
-                    vk::PipelineBindPoint::COMPUTE,
+                    pipeline.bind_point(),
                     pipeline.layout,
                     0,
                     &[set],
@@ -531,7 +542,12 @@ impl Frame {
                 if let Some(s) = sample {
                     s.begin(command)?;
                 }
-                if let Some((id, offset)) = pass.dispatch_args {
+                if let Some(trace) = pipeline.ray_generation() {
+                    if pass.dispatch_args.is_some() {
+                        return Err("indirect ray launches are not supported".into());
+                    }
+                    trace.dispatch(command, pass.grid)?;
+                } else if let Some((id, offset)) = pass.dispatch_args {
                     device.cmd_dispatch_indirect(command, gpu[id.index()].buffer(), offset);
                 } else {
                     device.cmd_dispatch(command, pass.grid[0], pass.grid[1], pass.grid[2]);
@@ -581,7 +597,7 @@ impl Frame {
                 barrier(
                     device,
                     command,
-                    vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::TRANSFER | shaders,
                     vk::PipelineStageFlags::TRANSFER,
                     vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::SHADER_WRITE,
                     vk::AccessFlags::TRANSFER_READ,
@@ -640,7 +656,7 @@ impl Frame {
                     barrier(
                         device,
                         command,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        shaders,
                         vk::PipelineStageFlags::TRANSFER,
                         vk::AccessFlags::SHADER_READ,
                         vk::AccessFlags::TRANSFER_WRITE,
@@ -650,7 +666,7 @@ impl Frame {
                         device,
                         command,
                         vk::PipelineStageFlags::TRANSFER,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        shaders,
                         vk::AccessFlags::TRANSFER_WRITE,
                         vk::AccessFlags::SHADER_READ,
                     );

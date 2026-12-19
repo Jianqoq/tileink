@@ -448,6 +448,7 @@ impl Storage {
         &self,
         device: &ash::Device,
         cmd: vk::CommandBuffer,
+        shaders: vk::PipelineStageFlags,
         timers: Option<&super::super::profile::BuildTimers>,
     ) -> Result<()> {
         use vk::{AccessFlags as Access, PipelineStageFlags as Stage};
@@ -468,7 +469,7 @@ impl Storage {
             device.cmd_pipeline_barrier(
                 cmd,
                 Stage::ALL_COMMANDS,
-                build | Stage::COMPUTE_SHADER | Stage::DRAW_INDIRECT,
+                build | shaders | Stage::DRAW_INDIRECT,
                 vk::DependencyFlags::empty(),
                 &[ready],
                 &[],
@@ -530,7 +531,7 @@ impl Storage {
                 device.cmd_pipeline_barrier(
                     cmd,
                     Stage::ACCELERATION_STRUCTURE_BUILD_KHR,
-                    Stage::ACCELERATION_STRUCTURE_BUILD_KHR | Stage::COMPUTE_SHADER,
+                    Stage::ACCELERATION_STRUCTURE_BUILD_KHR | shaders,
                     vk::DependencyFlags::empty(),
                     &[fence],
                     &[],

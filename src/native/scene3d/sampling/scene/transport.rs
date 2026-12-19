@@ -157,7 +157,9 @@ pub enum PathSchedule {
     Megakernel,
     /// Pack surviving paths within 40x40 regions in all transport modes.
     /// Trades auxiliary GPU memory for denser continuation waves. Depths
-    /// below two have no eligible suffix and use the megakernel.
+    /// below two have no eligible suffix and use the megakernel. Compatible
+    /// Vulkan RR cutout paths can also run as one inline ray-generation
+    /// dispatch, reported as `Megakernel` by `active_schedule`.
     Local,
     /// Compact surviving paths and launch the next bounce indirectly.
     Wavefront,

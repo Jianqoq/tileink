@@ -63,7 +63,7 @@ pub(crate) enum ShaderKernelCode {
     Source {
         sources: Rc<ShaderSources>,
         #[cfg(all(tileink_native_runtime, feature = "vulkan"))]
-        shader_object: bool,
+        vulkan: crate::native::runtime::program_shader::VulkanProgram,
         #[cfg(tileink_native_runtime)]
         native: Rc<std::cell::OnceCell<Rc<crate::native::runtime::program_shader::NativeSource>>>,
     },
@@ -129,7 +129,7 @@ impl ShaderKernel {
             code: ShaderKernelCode::Source {
                 sources,
                 #[cfg(all(tileink_native_runtime, feature = "vulkan"))]
-                shader_object: false,
+                vulkan: crate::native::runtime::program_shader::VulkanProgram::Compute,
                 #[cfg(tileink_native_runtime)]
                 native: Rc::new(std::cell::OnceCell::new()),
             },

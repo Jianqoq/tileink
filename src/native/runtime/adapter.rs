@@ -488,6 +488,10 @@ impl Adapter {
         Ok(Self::new_queue(device))
     }
     #[cfg(feature = "vulkan")]
+    pub(in crate::native) fn supports_local_ray_generation(&self, dims: [u32; 2]) -> bool {
+        matches!(&*self.0.device.borrow(), Device::Vulkan(device) if device.supports_local_ray_generation(dims))
+    }
+    #[cfg(feature = "vulkan")]
     pub(in crate::native) fn supports_shader_objects(&self) -> bool {
         matches!(&*self.0.device.borrow(), Device::Vulkan(device) if device.enabled.shader_objects)
     }

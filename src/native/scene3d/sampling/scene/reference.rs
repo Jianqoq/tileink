@@ -133,7 +133,7 @@ impl GpuReferenceTracer {
         use super::PathSchedule;
         self.published?;
         let f = self.kernel.as_ref()?.1;
-        Some(if f.local_rows != 0 {
+        Some(if f.uses_local_queue() {
             PathSchedule::Local
         } else if f.sorted {
             PathSchedule::Sorted
@@ -415,6 +415,7 @@ impl GpuReferenceTracer {
             // or caustic branches. Both Local kernels use the same index.
             film_single,
             standalone,
+            ray_generation: false,
             dense_local,
             fixed_level_queue: false,
             // single_sun excludes extended binds. A uniform stride helps
@@ -563,6 +564,10 @@ impl GpuReferenceTracer {
             .filter(|_| features.distance_suffix());
         let planes = if rr_surface.is_some() {
             features.signals = Signals::SharedDistances;
+            #[cfg(feature = "vulkan")]
+            if let Some(grid) = features.inline_ray_grid(size, scene.map.partition.is_some()) {
+                features.ray_generation = context.adapter.supports_local_ray_generation(grid);
+            }
             1
         } else if distances {
             4
@@ -614,7 +619,7 @@ impl GpuReferenceTracer {
             self.shadows = sorted
                 .then(|| kernel(size, layout, features, Pass::Shadow))
                 .transpose()?;
-            self.local_resume = if local {
+            self.local_resume = if features.uses_local_queue() {
                 let bytes = (local_grid(size)[0] * features.local_rows)
                     .checked_mul(LOCAL_SIDE.pow(2))
                     .and_then(|n| n.checked_mul(features.local_stride(layout)))

@@ -58,10 +58,10 @@ fn manifest_is_deduplicated_and_rechecks_source_identity() -> Result<()> {
 fn shader_object_survives_manifest_round_trip() -> Result<()> {
     use crate::shared::shader::ShaderKernelCode;
     let mut kernel = draw_kernel()?;
-    let ShaderKernelCode::Source { shader_object, .. } = &mut kernel.code else {
+    let ShaderKernelCode::Source { vulkan, .. } = &mut kernel.code else {
         unreachable!()
     };
-    *shader_object = true;
+    *vulkan = program_shader::VulkanProgram::ShaderObject;
     let mut batch = ComputeBatch::new();
     pipeline::preload(&mut batch, &kernel, false);
     let mut capture = Capture::default();
@@ -73,8 +73,52 @@ fn shader_object_survives_manifest_round_trip() -> Result<()> {
         replay.preloads[0]
             .native_source
             .as_ref()
-            .is_some_and(|s| s.shader_object)
+            .is_some_and(|s| s.vulkan == program_shader::VulkanProgram::ShaderObject)
     );
+    Ok(())
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn ray_generation_warmup_requires_a_matching_device_and_layout() -> Result<()> {
+    use crate::shared::shader::ShaderKernelCode;
+    let mut kernel = ShaderKernel::new(
+        ShaderSources {
+            metal: None,
+            hlsl: Some("// test".into()),
+        },
+        "launch",
+        [8, 8, 1],
+        vec![
+            ShaderBinding {
+                name: "scene".into(),
+                slot: 0,
+                kind: Kind::Acceleration,
+            },
+            ShaderBinding {
+                name: "output".into(),
+                slot: 1,
+                kind: Kind::ReadWriteBuffer,
+            },
+        ],
+    )?;
+    let ShaderKernelCode::Source { vulkan, .. } = &mut kernel.code else {
+        unreachable!()
+    };
+    *vulkan = program_shader::VulkanProgram::RayGeneration;
+    let mut batch = ComputeBatch::new();
+    pipeline::preload(&mut batch, &kernel, false);
+    let mut capture = Capture::default();
+    capture.observe(&batch);
+    let mut plan = Manifest::read(&capture.encode("Vulkan")?, "Vulkan")?;
+    plan.check_ray_generation(true)?;
+    assert!(plan.check_ray_generation(false).is_err());
+    let replay = Manifest::batch(plan.kernels.clone())?;
+    assert_eq!(batch.preloads[0].key(), replay.preloads[0].key());
+    let entry = plan.kernels.values_mut().next().unwrap();
+    entry.shader_object = true;
+    assert!(plan.check_ray_generation(true).is_err());
+    assert!(Manifest::batch(plan.kernels).is_err());
     Ok(())
 }
 

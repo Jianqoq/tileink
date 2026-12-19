@@ -277,11 +277,7 @@ impl Vulkan {
                         | vk::FormatFeatureFlags::TRANSFER_SRC,
                 );
             let mut this = Self {
-                objects: enabled.shader_objects.then(|| {
-                    std::sync::Arc::new(compute_pipeline::Objects::new(
-                        &instance, physical, &device,
-                    ))
-                }),
+                programs: compute_pipeline::Programs::new(enabled, &instance, physical, &device),
                 executable: enabled.executable_stats.then(|| {
                     ash::khr::pipeline_executable_properties::Device::new(&instance, &device)
                 }),
@@ -366,7 +362,8 @@ impl Vulkan {
         let device = self.device.clone();
         let properties = self.properties;
         let executable = self.executable.clone();
-        let objects = self.objects.clone();
+        plan.check_ray_generation(self.enabled.ray_generation)?;
+        let programs = self.programs.clone();
         let modules = compute_pipeline::Modules::default();
         self.warmup
             .start(plan, &self.compute_pipelines, move |batch, out| {
@@ -374,7 +371,7 @@ impl Vulkan {
                     &device,
                     &properties,
                     executable.as_ref(),
-                    objects.as_ref(),
+                    &programs,
                     out,
                     batch,
                 )

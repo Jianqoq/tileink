@@ -1,6 +1,8 @@
 //! Capture immutable application kernels, never dispatches or GPU resources.
 //! Only owned descriptors cross the thread boundary. The worker reconstructs
 //! the usual validated preload plan and calls the normal driver cache path.
+#[cfg(feature = "vulkan")]
+use super::program_shader;
 use super::{
     Result,
     compute::ComputeBatch,
@@ -42,7 +44,9 @@ impl Capture {
             .map(|(key, src)| {
                 let entry = Kernel {
                     #[cfg(feature = "vulkan")]
-                    shader_object: src.shader_object,
+                    shader_object: src.vulkan == program_shader::VulkanProgram::ShaderObject,
+                    #[cfg(feature = "vulkan")]
+                    ray_generation: src.vulkan == program_shader::VulkanProgram::RayGeneration,
                     entry: src.entry.to_string(),
                     workgroup: src.workgroup,
                     sources: ShaderSources {
@@ -66,11 +70,13 @@ impl Capture {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Kernel {
-    // Existing manifests describe ordinary pipelines. Only standalone
-    // shaders need the extra field to reproduce the native cache key.
+    // The original flag stays readable. Absence of both selects compute.
     #[cfg(feature = "vulkan")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shader_object: bool,
+    #[cfg(feature = "vulkan")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ray_generation: bool,
     sources: ShaderSources,
     entry: String,
     workgroup: [u32; 3],
@@ -113,6 +119,27 @@ impl Manifest {
         Ok(())
     }
 
+    // An old shader-object manifest can use compute pipeline objects. A
+    // ray-generation library needs a different entry point and binding table.
+    #[cfg(feature = "vulkan")]
+    pub(super) fn check_ray_generation(&self, supported: bool) -> Result<()> {
+        for (key, k) in &self.kernels {
+            if k.ray_generation
+                && (!supported
+                    || k.shader_object
+                    || key.starts_with("ptlas/")
+                    || k.workgroup != [8, 8, 1]
+                    || !k
+                        .bindings
+                        .iter()
+                        .any(|b| b.kind == crate::ShaderBindingKind::Acceleration))
+            {
+                return Err("incompatible ray-generation pipeline manifest".into());
+            }
+        }
+        Ok(())
+    }
+
     fn batch(kernels: impl IntoIterator<Item = (String, Kernel)>) -> Result<ComputeBatch> {
         let mut batch = ComputeBatch::new();
         for (key, k) in kernels {
@@ -120,10 +147,15 @@ impl Manifest {
             #[cfg(feature = "vulkan")]
             let mut kernel = kernel;
             #[cfg(feature = "vulkan")]
-            if let crate::shared::shader::ShaderKernelCode::Source { shader_object, .. } =
-                &mut kernel.code
+            if let crate::shared::shader::ShaderKernelCode::Source { vulkan, .. } = &mut kernel.code
             {
-                *shader_object = k.shader_object;
+                use program_shader::VulkanProgram;
+                *vulkan = match (k.shader_object, k.ray_generation) {
+                    (false, false) => VulkanProgram::Compute,
+                    (true, false) => VulkanProgram::ShaderObject,
+                    (false, true) => VulkanProgram::RayGeneration,
+                    (true, true) => return Err("ambiguous Vulkan kernel type".into()),
+                };
             }
             pipeline::preload(&mut batch, &kernel, key.starts_with("ptlas/"));
             if batch.preloads.last().is_none_or(|p| p.key() != key) {

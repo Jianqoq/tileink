@@ -36,7 +36,11 @@ float4 ti_base_level(uint row,float2 uv){
     float4 c1=ti_base_texel(uint2(x.y,y.y));
     float4 c2=ti_base_texel(uint2(x.z,y.z));
     float4 c3=ti_base_texel(uint2(x.w,y.w));
+#if TI_LOCAL_RAYGEN
+    return ti_rg_lerp(ti_rg_lerp(c0,c1,t.x),ti_rg_lerp(c2,c3,t.x),t.y);
+#else
     return lerp(lerp(c0,c1,t.x),lerp(c2,c3,t.x),t.y);
+#endif
 }
 #endif
 void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,

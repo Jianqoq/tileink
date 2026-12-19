@@ -15,23 +15,27 @@ pub(crate) fn source(kernel: &ShaderKernel) -> Rc<NativeSource> {
     std::rc::Rc::clone(native.get_or_init(|| make_source(kernel)))
 }
 fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
-    let ShaderKernelCode::Source { sources, .. } = &kernel.code else {
+    let ShaderKernelCode::Source {
+        sources,
+        #[cfg(feature = "vulkan")]
+        vulkan,
+        ..
+    } = &kernel.code
+    else {
         unreachable!("precompiled kernels do not compile application source")
     };
     let mut hash = Sha256::new();
     hash.update(b"tileink-native-pipeline-v1");
     #[cfg(feature = "vulkan")]
-    let shader_object = matches!(
-        kernel.code,
-        ShaderKernelCode::Source {
-            shader_object: true,
-            ..
+    let vulkan = {
+        use super::super::VulkanProgram;
+        match vulkan {
+            VulkanProgram::Compute => (),
+            VulkanProgram::ShaderObject => hash.update(b"vulkan-shader-object"),
+            VulkanProgram::RayGeneration => hash.update(b"vulkan-ray-generation"),
         }
-    );
-    #[cfg(feature = "vulkan")]
-    if shader_object {
-        hash.update(b"vulkan-shader-object");
-    }
+        *vulkan
+    };
     for s in [
         Some(kernel.entry.as_ref()),
         sources.metal.as_deref(),
@@ -88,7 +92,7 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
     Rc::new(NativeSource {
         key: format!("program:{}", hex::encode(&hash.finalize())),
         #[cfg(feature = "vulkan")]
-        shader_object,
+        vulkan,
         entry: std::rc::Rc::clone(&kernel.entry),
         bindings,
         workgroup: kernel.workgroup,

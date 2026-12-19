@@ -3,7 +3,12 @@
 // the specular safety floor) out of the physical layer weights.
 float ti_smith_exit(float3 d,float2 alpha){
     float z=abs(d.z);
+#if TI_LOCAL_RAYGEN
+    float3 v=float3(d.xy*alpha,z);
+    return 2*z/max(1e-12f,z+sqrt(dot(v,v)));
+#else
     return 2*z/max(1e-12f,z+length(float3(d.xy*alpha,z)));
+#endif
 }
 float ti_reflection_kernel(float3 v,float3 d,float2 alpha,bool atom){
     if(v.z<=0||d.z<=0)return 0;
@@ -15,8 +20,13 @@ float3 ti_albedo(float mu,float alpha){
     uint2 ij=min(uint2(xy),31u);
     float2 f=xy-ij;
     uint k=TI_RAW(1).y+ij.x+33u*ij.y;
+#if TI_LOCAL_RAYGEN
+    return ti_rg_lerp(ti_rg_lerp(asfloat(TI_RAW(k).xyz),asfloat(TI_RAW(k+1u).xyz),f.x),
+                ti_rg_lerp(asfloat(TI_RAW(k+33u).xyz),asfloat(TI_RAW(k+34u).xyz),f.x),f.y);
+#else
     return lerp(lerp(asfloat(TI_RAW(k).xyz),asfloat(TI_RAW(k+1u).xyz),f.x),
                 lerp(asfloat(TI_RAW(k+33u).xyz),asfloat(TI_RAW(k+34u).xyz),f.x),f.y);
+#endif
 }
 // Kulla-Conty missing-energy lobe, cosine included. The product of
 // directional losses makes the correction reciprocal. No highlight clamp.

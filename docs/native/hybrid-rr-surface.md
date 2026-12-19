@@ -57,10 +57,10 @@
 | DX12 | 9,509,342 | 8,780,486 | 17,519,436 | 16,426,486 |
 | Vulkan | 9,509,477 | 8,780,515 | 18,052,594 | 16,984,001 |
 
-### 下一项对照
+### 后续 SER 实验
 
-本机 Vulkan 的 `VK_EXT_ray_tracing_invocation_reorder` 特性可用，重排提示为 `REORDER_EXT`。DX12 使用扩展包的 Agility SDK 620，实测 DXR 1.2、SM 6.9 和 `ShaderExecutionReorderingActuallyReorders = 1`。交付的 Local 计算着色器尚未使用 SER。
+本机 Vulkan 支持 `VK_EXT_ray_tracing_invocation_reorder`，重排提示为 `REORDER_EXT`。DX12 使用扩展包的 Agility SDK 620，实测 DXR 1.2、SM 6.9 和 `ShaderExecutionReorderingActuallyReorders = 1`。
 
-优先参考 [NVIDIA RTXPT 1.9 的混合查询实现](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/Design.md)，只将间接散射的命中转成 HitObject，按材质重排后着色，阴影仍用内联查询。两端需要光追管线与各自的能力检查，见 [DirectX SER](https://devblogs.microsoft.com/directx/ser/) 和 [Khronos Vulkan 示例](https://docs.vulkan.org/samples/latest/samples/extensions/ray_tracing_invocation_reorder/README.html)。对照时同一实现分别开启和关闭重排，再与 Local 对比，从整帧耗时中分辨管线切换和重排本身的代价。
+[风动森林的单次光追调度与 SER](hybrid-ser.md) 对比了分段续追和整段光照合并两种实现。合并后，两端开启 SER 仍会增加帧时。Vulkan 保留单次调度和内联查询，DX12 继续使用原 Local。实验参考 [NVIDIA RTXPT 的混合查询实现](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/Design.md)、[DirectX SER](https://devblogs.microsoft.com/directx/ser/) 和 [Khronos Vulkan 示例](https://docs.vulkan.org/samples/latest/samples/extensions/ray_tracing_invocation_reorder/README.html)。
 
 [光线重排研究](https://arxiv.org/abs/2506.11273)在追踪阶段报告了 1.3 至 2 倍的吞吐提升，同时指出排序开销可能抵消收益。论文的光线排序和命中后的 SER 作用阶段不同。两者的局部加速比都不能直接当作 Tileink 的整帧收益。

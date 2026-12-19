@@ -40,9 +40,15 @@ void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
 void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f){
     float3 x,y,z;
     float3x4 world=ti_local_triangle(obj,prim,x,y,z);
+#if TI_LOCAL_RAYGEN
+    a=ti_rg_position(world,x);
+    e=ti_rg_mul((float3x3)world,y-x);
+    f=ti_rg_mul((float3x3)world,z-x);
+#else
     a=mul(world,float4(x,1));
     e=mul((float3x3)world,y-x);
     f=mul((float3x3)world,z-x);
+#endif
 }
 
 #ifdef TI_MASKS
@@ -289,6 +295,10 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
+#if TI_LOCAL_RAYGEN
+    // The terminal visibility query only consumes the hit bit.
+    if(any_blocker)return true;
+#endif
     h.obj=q.CommittedInstanceID();
     h.prim=q.CommittedPrimitiveIndex();
     h.t=q.CommittedRayT();

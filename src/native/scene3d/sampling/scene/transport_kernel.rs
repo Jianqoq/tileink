@@ -1,5 +1,8 @@
 //! Compile-time transport features and the corresponding shader bindings.
-use super::super::{resident, restir::program::lighting_kernel};
+use super::super::{
+    resident,
+    restir::program::{Launch, lighting_kernel},
+};
 use super::reference::ROUTES;
 use super::{Layout, Result};
 use crate::ShaderPipeline;
@@ -52,6 +55,7 @@ pub(super) struct Features {
     pub film: bool,
     pub film_single: bool,
     pub standalone: bool,
+    pub ray_generation: bool,
     pub dense_local: bool,
     pub fixed_level_queue: bool,
     pub uniform_pose_stride: bool,
@@ -140,6 +144,43 @@ impl Features {
             && self.signals.distances()
             && self.local_cone()
             && self.local_rows != 0
+    }
+
+    fn local_size(self, size: [u32; 2]) -> [u32; 2] {
+        [
+            local_grid(size)[0] * LOCAL_SIDE,
+            self.local_rows * LOCAL_SIDE,
+        ]
+    }
+
+    // Inline Vulkan integration keeps all Local specializations, including
+    // direct lighting and the RR guides, without exporting any path state.
+    pub(super) const fn uses_local_queue(self) -> bool {
+        self.local_rows != 0 && !self.ray_generation
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2], partitioned: bool) -> Option<[u32; 2]> {
+        if self.distance_suffix()
+            && self.signals == Signals::SharedDistances
+            && self.deferred
+            && !self.clustered
+            && !self.compact
+            && !self.wave
+            && !self.volume
+            && self.rough_base
+            && self.base_map_only
+            && self.diffuse_only_transmission
+            && self.masks == MaskSampling::SingleCutout
+            && !partitioned
+        {
+            Some([
+                w.checked_next_multiple_of(8)?,
+                h.checked_next_multiple_of(8)?,
+            ])
+        } else {
+            None
+        }
     }
 
     // A full queue needs just one producer/consumer pair. Count padded
@@ -260,6 +301,7 @@ pub(super) fn kernel(
     let features = if shadow || emit || allocate {
         Features {
             standalone: false,
+            ray_generation: false,
             dense_local: false,
             fixed_level_queue: false,
             uniform_pose_stride: false,
@@ -286,6 +328,7 @@ pub(super) fn kernel(
         film,
         film_single,
         standalone,
+        ray_generation,
         dense_local,
         fixed_level_queue,
         uniform_pose_stride,
@@ -328,6 +371,11 @@ pub(super) fn kernel(
     } = features;
     let local = local_rows != 0;
     let distance_suffix = pass == Pass::LocalResume && features.distance_suffix();
+    let raygen = ray_generation && pass == Pass::Integrate;
+    let queued = features.uses_local_queue();
+    if pass == Pass::LocalResume && !queued {
+        return Err(super::invalid("Local resume requires a continuation queue"));
+    }
     let optical = optical && !distance_suffix;
     let split = signals != Signals::Color;
     let cache = signals == Signals::Training;
@@ -386,7 +434,7 @@ pub(super) fn kernel(
     if wave {
         inputs.extend(["worklist", "next_queue", "launch", "path_state"]);
     }
-    if local {
+    if queued {
         inputs.extend(["path_state", "local_counts"]);
     }
     if spatial {
@@ -457,6 +505,11 @@ pub(super) fn kernel(
     if film_single && local {
         specialization.push_str("#define TI_FILM_SINGLE 1\n#define feedback_out film_signals\n");
     }
+    if raygen {
+        specialization.push_str(include_str!(
+            "../../../../shaders/sampling/scene/local_raygen.hlsli"
+        ));
+    }
     if features.distance_suffix() {
         specialization
             .push_str("#define TI_LOCAL_DISTANCES 1\n#define TI_DISTANCE_SUFFIX TI_LOCAL_RESUME\n");
@@ -496,7 +549,7 @@ pub(super) fn kernel(
         &format!(
             "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             specialization,
-            u32::from(local),
+            u32::from(queued),
             u32::from(local_single),
             u32::from(pass == Pass::LocalResume),
             LOCAL_SIDE,
@@ -566,8 +619,8 @@ pub(super) fn kernel(
         ),
     );
     let pipeline = lighting_kernel(
-        if local {
-            [local_grid(size)[0] * LOCAL_SIDE, local_rows * LOCAL_SIDE]
+        if queued {
+            features.local_size(size)
         } else if allocate {
             [size[0].div_ceil(2), size[1]]
         } else {
@@ -575,7 +628,11 @@ pub(super) fn kernel(
         },
         &inputs,
         &header,
-        "",
+        if raygen {
+            Launch::RayGeneration
+        } else {
+            Launch::Compute("")
+        },
         if allocate {
             "p.x*=2u; if(all(p<settings.region.xy)){ti_allocate(p);} }"
         } else if emit {
@@ -588,13 +645,18 @@ pub(super) fn kernel(
         layout,
     )?;
     #[cfg(feature = "vulkan")]
-    if standalone {
+    if standalone || raygen {
         let mut pipeline = pipeline;
         for step in std::rc::Rc::make_mut(&mut pipeline.passes) {
-            if let crate::shared::shader::ShaderKernelCode::Source { shader_object, .. } =
+            if let crate::shared::shader::ShaderKernelCode::Source { vulkan, .. } =
                 &mut step.kernel.code
             {
-                *shader_object = true;
+                use crate::native::runtime::program_shader::VulkanProgram;
+                *vulkan = if raygen {
+                    VulkanProgram::RayGeneration
+                } else {
+                    VulkanProgram::ShaderObject
+                };
             }
         }
         return Ok(pipeline);
@@ -632,6 +694,7 @@ mod tests {
             volume: true,
             single_solid: false,
             standalone: false,
+            ray_generation: false,
             dense_local: false,
             fixed_level_queue: false,
             uniform_pose_stride: false,
@@ -664,6 +727,129 @@ mod tests {
             photons: true,
             vcm: false,
         }
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn local_ray_generation_fuses_the_shared_guides_without_a_queue() {
+        use crate::native::runtime::program_shader::{VulkanProgram, dxc, pipeline};
+        let size = [1919, 1079];
+        let layout = Layout {
+            meshes: 4,
+            masks: 1,
+            pages: 1,
+            opacity: true,
+        };
+        let mut f = Features {
+            signals: Signals::SharedDistances,
+            film: true,
+            film_single: true,
+            adaptive: false,
+            guided: false,
+            volume: false,
+            photons: false,
+            standard: true,
+            base_map_only: true,
+            progressive: false,
+            rough_base: true,
+            linear_repeat: true,
+            masks: MaskSampling::SingleCutout,
+            lights: LightSelection::Pair,
+            single_sun: true,
+            distant: true,
+            deferred: true,
+            terminal_visibility: true,
+            diffuse_only_transmission: true,
+            ..training_features()
+        };
+        f.plan_local_queue(NativeBackend::Vulkan, layout, local_grid(size), u32::MAX)
+            .unwrap();
+        let grid = f.inline_ray_grid(size, false).unwrap();
+        assert_eq!(grid, [1920, 1080]);
+        assert_eq!(f.inline_ray_grid([1921, 1081], false), Some([1928, 1088]));
+        assert_eq!(f.inline_ray_grid([u32::MAX, 1081], false), None);
+        assert!(f.uses_local_queue());
+        assert!(f.inline_ray_grid(size, true).is_none());
+        for other in [
+            Features {
+                signals: Signals::Distances,
+                ..f
+            },
+            Features {
+                signals: Signals::Split,
+                ..f
+            },
+            Features {
+                roulette: true,
+                ..f
+            },
+            Features { volume: true, ..f },
+            Features {
+                clustered: true,
+                ..f
+            },
+            Features { compact: true, ..f },
+            Features {
+                deferred: false,
+                ..f
+            },
+            Features {
+                diffuse_only_transmission: false,
+                ..f
+            },
+            Features {
+                masks: MaskSampling::General,
+                ..f
+            },
+            Features {
+                fixed_level_queue: false,
+                ..f
+            },
+            Features {
+                single_sun: false,
+                ..f
+            },
+        ] {
+            assert!(other.inline_ray_grid(size, false).is_none());
+        }
+        let source = |pass, features| {
+            let program = kernel(size, layout, features, pass).unwrap();
+            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+            pipeline::prewarm(&mut batch, &program, false);
+            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                &program.passes[0].kernel.code
+            else {
+                unreachable!()
+            };
+            std::rc::Rc::clone(native.get().unwrap())
+        };
+        let resume = source(Pass::LocalResume, f);
+        let producer = source(Pass::Integrate, f);
+        assert_eq!(resume.vulkan, VulkanProgram::Compute);
+        f.ray_generation = true;
+        assert!(!f.uses_local_queue());
+        assert!(kernel(size, layout, f, Pass::LocalResume).is_err());
+        let rays = source(Pass::Integrate, f);
+        assert_eq!(rays.vulkan, VulkanProgram::RayGeneration);
+        assert_ne!(producer.key, rays.key);
+        assert_eq!(producer.workgroup, rays.workgroup);
+        let names = |s: &crate::native::runtime::program_shader::NativeSource| {
+            s.interface_bindings
+                .iter()
+                .map(|b| (b.name.clone(), b.kind))
+                .collect::<Vec<_>>()
+        };
+        let mut expected = names(&producer);
+        let before = expected.len();
+        expected.retain(|(name, _)| !matches!(name.as_str(), "path_state" | "local_counts"));
+        assert_eq!(expected.len() + 2, before);
+        assert_eq!(names(&rays), expected);
+        let text = rays.text(false).unwrap();
+        assert!(text.contains("DispatchRaysIndex().xy"));
+        assert!(!text.contains("MaybeReorderThread"));
+        // Compile the generated entry and reflect the buffer ABI. No GPU
+        // or RT pipeline support is needed to test this contract.
+        dxc::compile_batch(&[&rays], "spirv").unwrap();
     }
 
     #[test]
