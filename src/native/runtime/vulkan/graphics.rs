@@ -4,7 +4,7 @@ mod attachment;
 mod descriptors;
 use super::super::graphics::resident::{Copies, Pending};
 mod pipeline;
-use super::super::graphics::{PBR_SLOTS, Pass, WINDOW, WINDOW_BYTES};
+use super::super::graphics::{PBR_SLOTS, Pass, Program, WINDOW, WINDOW_BYTES};
 use super::{Result, Vulkan, compute_memory::Arena, compute_texture::Image, upload::Upload};
 use ash::vk;
 use attachment::Attachment;
@@ -97,6 +97,7 @@ struct Storage {
 }
 
 pub(crate) struct Surface {
+    pub(crate) slots: u32,
     samples: vk::SampleCountFlags,
     device: ash::Device,
     extent: vk::Extent2D,
@@ -127,7 +128,7 @@ fn compile(
         COLOR
     };
     let program = key.program;
-    let pbr = program.slots() > 1;
+    let pbr = program.is_surface();
     let samples = vk::SampleCountFlags::from_raw(key.samples);
 
     let mut s = Pipeline {
@@ -152,7 +153,13 @@ fn compile(
             .binding(if pbr { PBR_SLOTS } else { 7 })
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
             .descriptor_count(1)
-            .stage_flags(vk::ShaderStageFlags::VERTEX),
+            .stage_flags(
+                if matches!(program, Program::Cutout | Program::CutoutExtended) {
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT
+                } else {
+                    vk::ShaderStageFlags::VERTEX
+                },
+            ),
     );
     // SAFETY: The viewport owns the attachments and all partial handles.
     // Layout and constant size correspond to the two embedded shader stages.
@@ -314,6 +321,7 @@ impl Vulkan {
             )?
         };
         Ok(Surface {
+            slots: key.program.slots(),
             samples,
             device: device.clone(),
             extent: vk::Extent2D { width, height },

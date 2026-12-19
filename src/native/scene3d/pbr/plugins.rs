@@ -26,6 +26,11 @@ pub enum RayStage {
 pub trait RayPlugin {
     fn name(&self) -> &'static str;
     fn stage(&self) -> RayStage;
+    /// A filter may opt out of the separate screen material and attribute
+    /// atlases when it gets all its guides from the lighting pass.
+    fn needs_screen_materials(&self) -> bool {
+        true
+    }
     /// # Errors
     /// Report unsupported hardware or allocation failures before recording.
     fn create(
@@ -70,6 +75,9 @@ pub trait RayPass {
 }
 
 impl RayPlugin for RayFilter {
+    fn needs_screen_materials(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "Ray filter"
     }
@@ -143,7 +151,7 @@ impl RayPlan {
         } else {
             RayMotion::None
         };
-        let direct = if filter.is_none() && s.supports_deferred_direct() {
+        let direct = if s.supports_deferred_filter(filter.is_some()) {
             s.direct_lighting
         } else {
             DirectLighting::Integrated
@@ -277,6 +285,74 @@ mod tests {
     use super::*;
     use crate::scene3d::sampling::scene::RayModel;
     #[test]
+    fn deferred_caches_use_the_receiver_without_aliasing_coverage() {
+        use crate::scene3d::sampling::scene::PathSchedule;
+        for cache in [RadianceCache::Sharc, RadianceCache::Nrc { extent: 2. }] {
+            let base = RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting: DirectLighting::Deferred,
+                cache,
+                schedule: PathSchedule::Local,
+                ..Default::default()
+            };
+            for filter in [
+                None,
+                Some(RayFilter::Reblur),
+                Some(RayFilter::Relax),
+                Some(RayFilter::RayReconstruction(RayModel::Default)),
+            ] {
+                for samples in [1, 4, 40] {
+                    let s = RaySettings {
+                        filter,
+                        samples,
+                        ..base
+                    };
+                    let plan = RayPlan::resolve(s, &[]).unwrap();
+                    assert_eq!(plan.direct, DirectLighting::Deferred);
+                    assert_eq!(plan.cache, base.cache);
+                    assert!(!plan.subpixel_visibility);
+                    assert_ne!(plan.motion, RayMotion::None);
+                    assert_eq!(
+                        RayPlan::resolve(
+                            RaySettings {
+                                schedule: PathSchedule::Megakernel,
+                                ..s
+                            },
+                            &[]
+                        )
+                        .unwrap()
+                        .direct,
+                        if samples <= 4 {
+                            DirectLighting::Deferred
+                        } else {
+                            DirectLighting::Integrated
+                        }
+                    );
+                }
+            }
+            for settings in [
+                RaySettings {
+                    mode: TransportMode::Path,
+                    ..base
+                },
+                RaySettings {
+                    indirect_denoise: [1.; 3],
+                    ..base
+                },
+                RaySettings {
+                    direct_lighting: DirectLighting::Integrated,
+                    ..base
+                },
+            ] {
+                assert_eq!(
+                    RayPlan::resolve(settings, &[]).unwrap().direct,
+                    DirectLighting::Integrated
+                );
+            }
+        }
+    }
+
+    #[test]
     fn filters_negotiate_guides_before_allocation() {
         let raw = RaySettings {
             mode: TransportMode::Hybrid,
@@ -302,7 +378,44 @@ mod tests {
             let plan = RayPlan::resolve(s, &[]).unwrap();
             assert_eq!(plan, RayPlan::resolve(raw, &registered).unwrap());
             assert!(RayPlan::resolve(s, &registered).is_err());
-            assert_eq!(plan.direct, DirectLighting::Integrated);
+            assert_eq!(plan.direct, DirectLighting::Deferred);
+            let film = RaySettings {
+                samples: 40,
+                schedule: crate::scene3d::sampling::scene::PathSchedule::Local,
+                ..s
+            };
+            assert!(film.supports_deferred_direct());
+            assert_eq!(
+                RayPlan::resolve(film, &[]).unwrap().direct,
+                DirectLighting::Deferred
+            );
+            for fallback in [
+                RaySettings {
+                    mode: TransportMode::Path,
+                    ..film
+                },
+                RaySettings {
+                    indirect_denoise: [1.; 3],
+                    ..film
+                },
+                RaySettings {
+                    sampling: PathSampling::Adaptive,
+                    ..film
+                },
+                RaySettings {
+                    caustics: true,
+                    ..film
+                },
+                RaySettings {
+                    path_guiding: true,
+                    ..film
+                },
+            ] {
+                assert_eq!(
+                    RayPlan::resolve(fallback, &[]).unwrap().direct,
+                    DirectLighting::Integrated
+                );
+            }
             assert!(plan.split_signals);
             assert_eq!(plan.jitter, matches!(f, RayFilter::RayReconstruction(_)));
             let multi = RaySettings { samples: 4, ..s };

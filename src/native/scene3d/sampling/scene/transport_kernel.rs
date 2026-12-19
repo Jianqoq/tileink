@@ -18,6 +18,7 @@ pub(super) enum Signals {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LightSelection {
     Tree,
+    Pair,
     AtMostOne,
     SkyOnly,
 }
@@ -33,6 +34,7 @@ pub(super) struct Features {
     pub dense_local: bool,
     pub progressive: bool,
     pub opaque: bool,
+    pub diffuse_only_transmission: bool,
     pub adaptive: bool,
     pub compact: bool,
     pub blue: bool,
@@ -52,6 +54,7 @@ pub(super) struct Features {
     pub wave: bool,
     pub sorted: bool,
     pub deferred: bool,
+    pub distant: bool,
     pub local_rows: u32,
     pub local_single: bool,
     pub clustered: bool,
@@ -175,6 +178,7 @@ pub(super) fn kernel(
         dense_local,
         progressive,
         opaque,
+        diffuse_only_transmission,
         adaptive,
         compact,
         blue,
@@ -194,6 +198,7 @@ pub(super) fn kernel(
         wave,
         sorted,
         deferred,
+        distant,
         local_rows,
         local_single,
         clustered,
@@ -301,6 +306,15 @@ pub(super) fn kernel(
     if opaque {
         specialization.push_str("#define TI_NO_TRANSMISSION 1\n");
     }
+    if diffuse_only_transmission {
+        specialization.push_str("#define TI_NO_GLASS 1\n");
+    }
+    if distant {
+        specialization.push_str("#define TI_DISTANT 1\n");
+    }
+    if lights == LightSelection::Pair {
+        specialization.push_str("#define TI_LIGHT_PAIR 1\n");
+    }
     if cdf_tree {
         specialization.push_str("#define TI_CDF_TREE 1\n");
     }
@@ -316,7 +330,10 @@ pub(super) fn kernel(
             u32::from(roulette),
             u32::from(single_solid),
             u32::from(area_only),
-            u32::from(lights != LightSelection::Tree),
+            u32::from(matches!(
+                lights,
+                LightSelection::AtMostOne | LightSelection::SkyOnly
+            )),
             u32::from(lights == LightSelection::SkyOnly),
             u32::from(deferred),
             u32::from(clustered),
@@ -444,6 +461,8 @@ mod tests {
             dense_local: false,
             progressive: true,
             opaque: false,
+            diffuse_only_transmission: false,
+            distant: false,
             standard: false,
             base_map_only: false,
             repeat_bilinear: false,

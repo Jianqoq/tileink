@@ -256,10 +256,9 @@ impl GpuReferenceTracer {
         let planes = if cache || film.is_some() { 7 } else { 6 };
         // Local produces each pixel exactly once per sample, either inline
         // or in its continuation. No invocation reads another pixel's sums.
-        let film_single = film.is_some()
+        let film_single = (film.is_some() && self.optical || self.deferred_direct && self.split)
             && !cache
             && !self.guiding
-            && self.optical
             && local
             && self.caustics == 1
             && sampling != super::PathSampling::Adaptive;
@@ -324,11 +323,13 @@ impl GpuReferenceTracer {
             && (wave
                 || compact
                 || adaptive
-                || self.split
+                || (cache && (!self.split || film.is_some()))
+                || (self.split && self.indirect_denoise != [0.; 3])
                 || input.bank.is_some()
                 || self.guiding
                 || photons
-                || options.samples > 4
+                || (options.samples > 4
+                    && !(self.split && self.schedule == super::PathSchedule::Local))
                 || self.caustics != 1)
         {
             return Err(invalid("incompatible fused Hybrid configuration"));
@@ -348,6 +349,9 @@ impl GpuReferenceTracer {
             }
         }
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
+        // A mixed light set would trace both a punctual shadow and a sky
+        // shadow for every film sample. Preserve one NEE draw per path.
+        let exact = count_lamps != 0 && !(self.split && count_lamps < set.active);
         // Both Local passes use the same scene proofs as Deferred. They
         // determine which fields can be reconstructed from the committed
         // triangle and the immutable material table at the queue boundary.
@@ -401,6 +405,14 @@ impl GpuReferenceTracer {
             // Thin sheets can transmit without owning a volume. Check
             // the entire palette, including secondary-only surfaces.
             opaque: (standalone || dense_local) && !palette.has_transmission && !palette.has_solids,
+            // Thin diffuse sheets can require two-sided light sampling even
+            // when no surface in the palette supports glossy transmission.
+            diffuse_only_transmission: deferred
+                && self.split
+                && palette.standard
+                && palette.base_map_only
+                && !palette.has_glass
+                && !palette.has_solids,
             local_rows: 0,
             local_single: local
                 && options.samples == 1
@@ -408,8 +420,16 @@ impl GpuReferenceTracer {
                 && !self.split
                 && self.caustics == 1,
             deferred,
-            punctual: count_lamps != 0,
-            clustered: count_lamps > 8,
+            distant: deferred
+                && self.split
+                && set.mesh_ranges.is_empty()
+                && lights.profiles.is_empty()
+                && count_lamps > 0
+                && lights.source.iter().all(|l| {
+                    l.emission == [0.; 3] || matches!(l.kind, super::LightKind::Directional { .. })
+                }),
+            punctual: exact,
+            clustered: exact && count_lamps > 8,
             spatial,
             adaptive,
             compact,
@@ -437,7 +457,9 @@ impl GpuReferenceTracer {
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
-            lights: if !specialize || set.active > 1 {
+            lights: if deferred && self.split && set.active == 2 && set.mesh_ranges.is_empty() {
+                LightSelection::Pair
+            } else if !specialize || set.active > 1 {
                 LightSelection::Tree
             } else if set.active == 1 && lights.extra.environment.is_some() {
                 LightSelection::SkyOnly
@@ -447,7 +469,7 @@ impl GpuReferenceTracer {
             // Mixed emitters dispatch by kind inside the light tree. A sky
             // with zero cosine weight can use the same draw as every other
             // leaf. Its power, rotation and CDF remain runtime inputs.
-            cdf_tree: single_path
+            cdf_tree: (single_path || self.split)
                 && deferred
                 && local
                 && set.active > 1
@@ -456,7 +478,9 @@ impl GpuReferenceTracer {
                     .environment
                     .as_ref()
                     .is_some_and(|sky| sky.cosine_mix == 0.),
-            area_only: specialize && lights.base.active == 0 && lights.profiles.is_empty(),
+            area_only: specialize
+                && lights.profiles.is_empty()
+                && (lights.base.active == 0 || (self.split && count_lamps == lights.base.active)),
             replay: input.bank.is_some(),
         };
         if local {
@@ -731,7 +755,7 @@ impl GpuReferenceTracer {
             };
             // Keep the shared binding layout, but don't allocate and dispatch
             // a hierarchy builder when both MIS directions use unit mass.
-            let tree = if features.lights == LightSelection::Tree {
+            let tree = if matches!(features.lights, LightSelection::Tree | LightSelection::Pair) {
                 b.import_texture(set.hierarchy()?)?
             } else {
                 emitters

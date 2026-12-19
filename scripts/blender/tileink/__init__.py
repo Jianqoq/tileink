@@ -4,7 +4,7 @@ import math
 import time
 
 import bpy
-from bpy.props import EnumProperty, IntProperty, PointerProperty
+from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty
 from bpy.app.handlers import persistent
 
 from .scene import SceneCache, columns
@@ -15,19 +15,31 @@ def choices(*names):
     return [(n, n, "") for n in names]
 
 
+def update_settings(settings, _context):
+    # Custom RNA edits alone do not refresh the evaluated scene. Keep
+    # animated settings on the depsgraph and invalidate only the scene ID.
+    settings.id_data.update_tag()
+
+
 class Settings(bpy.types.PropertyGroup):
-    backend: EnumProperty(name="Backend", items=[("dx12", "DX12", ""), ("vulkan", "Vulkan", "")])
-    mode: EnumProperty(name="Transport", items=choices("Hybrid", "Path"))
-    samples: IntProperty(name="Samples", default=1, min=1, max=4096)
-    bounces: IntProperty(name="Bounces", default=6, min=0, max=32)
+    backend: EnumProperty(update=update_settings, name="Backend", items=[("dx12", "DX12", ""), ("vulkan", "Vulkan", "")])
+    mode: EnumProperty(update=update_settings, name="Transport", items=choices("Hybrid", "Path"))
+    samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
+    bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
     filter: EnumProperty(
-        name="Ray filter",
+        name="Ray filter", update=update_settings,
         items=choices("Off", "Reblur", "Relax") + [
             ("RR", "RR", "Use the default Ray Reconstruction model"),
             ("RR_F", "RR (F)", "Request Ray Reconstruction preset F"),
         ],
     )
-    cache: EnumProperty(name="Radiance cache", items=choices("Off", "Nrc", "Sharc"))
+    cache: EnumProperty(update=update_settings, name="Radiance cache", items=choices("Off", "Nrc", "Sharc"))
+
+    nrc_training_percent: FloatProperty(
+        name="NRC training pixels", subtype="PERCENTAGE",
+        description="Percentage of output pixels selected as training candidates per update",
+        default=2.0, min=0.0001, max=100.0, precision=4, update=update_settings,
+    )
 
 
 class RenderPanel(bpy.types.Panel):
@@ -44,6 +56,9 @@ class RenderPanel(bpy.types.Panel):
     def draw(self, context):
         for key in ("backend", "mode", "samples", "bounces", "filter", "cache"):
             self.layout.prop(context.scene.tileink, key)
+        settings = context.scene.tileink
+        if settings.cache == "Nrc":
+            self.layout.prop(settings, "nrc_training_percent")
 
 
 def camera_for(scene, graph, size):

@@ -53,12 +53,18 @@ struct Session final:Cache{
     Backend gpu;
     Nrc* ctx=nullptr;
     unsigned width=0,height=0,trainWidth=0,trainHeight=0;
-    void init(const Device& device,uint32_t w,uint32_t h,bool neural,float extent){
+    void init(const Device& device,uint32_t w,uint32_t h,bool neural,float extent,uint32_t tw,uint32_t th){
         width=w;height=h;
-        // Rotate a stratified subset at full HD and above. The SDK's
-        // query and resolve dimensions always cover the full viewport.
-        const unsigned stride=w*h>524288u?2u:1u;
-        trainWidth=(w+stride-1)/stride;trainHeight=(h+stride-1)/stride;
+        if(neural){
+            if(!tw||!th||tw>w||th>h)throw std::invalid_argument("invalid NRC training dimensions");
+            trainWidth=tw;
+            trainHeight=th;
+        }else{
+            // SHaRC has a separate, phase-rotated grid update policy.
+            const unsigned stride=w*h>524288u?2u:1u;
+            trainWidth=(w+stride-1)/stride;
+            trainHeight=(h+stride-1)/stride;
+        }
         gpu.create(device,neural);
         if(!neural)return;
         gpu.start(ctx);
@@ -95,6 +101,8 @@ struct Session final:Cache{
         NrcConstants constants{};
         static_assert(sizeof(constants)==96);
         ensure(ctx->PopulateShaderConstants(constants));
+        if(constants.trainingDimensions.x!=trainWidth || constants.trainingDimensions.y!=trainHeight)
+            throw std::runtime_error("NRC training dimensions changed");
         // Only the indirect diffuse field is supplied to the SDK. The
         // stream already contains complete paths, so query at vertex zero.
         constants.enableTerminationHeuristic=0;
@@ -110,16 +118,16 @@ struct Session final:Cache{
     void end() override{if(ctx)ensure(ctx->EndFrame(gpu.queue));}
 };
 }
-TK_API uint32_t tileink_cache_version(){return 1;}
-TK_API void* tileink_cache_create(const Device* device,uint32_t w,uint32_t h,uint32_t neural,float extent) noexcept{
+TK_API uint32_t tileink_cache_version(){return 2;}
+TK_API void* tileink_cache_create(const Device* device,uint32_t w,uint32_t h,uint32_t neural,float extent,uint32_t tw,uint32_t th) noexcept{
     try{
         if(device->instance){
             auto ctx=std::make_unique<Session<VkCache>>();
-            ctx->init(*device,w,h,neural!=0,extent);
+            ctx->init(*device,w,h,neural!=0,extent,tw,th);
             return ctx.release();
         }
         auto ctx=std::make_unique<Session<DxCache>>();
-        ctx->init(*device,w,h,neural!=0,extent);
+        ctx->init(*device,w,h,neural!=0,extent,tw,th);
         return ctx.release();
     }catch(const std::exception& e){std::fprintf(stderr,"Cache: %s\n",e.what());return nullptr;}
 }

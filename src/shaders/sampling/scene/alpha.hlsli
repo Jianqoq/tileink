@@ -32,3 +32,27 @@ float ti_sample_alpha(uint tex,uint4 rect,float4 tr,float4 scale,uint4 blocks,fl
     return lerp(lerp(ti_alpha_texel(tex,rect,blocks,q,mode),ti_alpha_texel(tex,rect,blocks,q+int2(1,0),mode),t.x),
                 lerp(ti_alpha_texel(tex,rect,blocks,q+int2(0,1),mode),ti_alpha_texel(tex,rect,blocks,q+1,mode),t.x),t.y);
 }
+
+#if TI_REPEAT_BILINEAR || defined(TI_CUTOUT)
+#ifdef TI_CUTOUT
+#define TI_REPEAT_PAGE alpha_page
+#else
+#define TI_REPEAT_PAGE opacity_maps[0]
+#endif
+// Equivalent level-zero bilinear taps. Wrapping is exact for power-of-two
+// extents, including the negative neighbour across a repeating seam.
+float ti_repeat_alpha(uint4 rect,float2 uv){
+    float2 p=uv*rect.zw-0.5f;
+    uint2 q=uint2(int2(floor(p)));
+    uint2 a=q&(rect.zw-1u),b=(q+1u)&(rect.zw-1u);
+    uint4 at=rect.x+uint4(a.x,b.x,a.x,b.x)+uint4(a.y,a.y,b.y,b.y)*rect.z;
+    uint w,h;
+    TI_REPEAT_PAGE.GetDimensions(w,h);
+    uint4 x=at&(w-1u),y=(at>>firstbitlow(w))+rect.y;
+    float4 alpha;
+    [unroll]for(uint k=0;k<4;k++)alpha[k]=TI_REPEAT_PAGE.Load(int3(x[k],y[k],0)).a;
+    float2 t=frac(p);
+    return lerp(lerp(alpha.x,alpha.y,t.x),lerp(alpha.z,alpha.w,t.x),t.y);
+}
+#undef TI_REPEAT_PAGE
+#endif

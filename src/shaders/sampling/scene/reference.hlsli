@@ -336,10 +336,16 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     && (m[10].w<=0 || TI_RAW(23).z==settings.region.z);
                 if(exact){
 #if TI_HYBRID_FILM
-                    radiance+=ti_punctual(mask,hit,view,l,m,transmit);
+                    {
+                        float scale=1;
 #else
-                    if(index==0u)radiance+=float(settings.features.z)*ti_punctual(mask,hit,view,l,m,transmit);
+                    if(index==0u){
+                        float scale=float(settings.features.z);
 #endif
+                        float3 direct_diffuse;
+                        radiance+=scale*ti_punctual(mask,hit,view,l,m,transmit,direct_diffuse);
+                        signals.diffuse+=scale*direct_diffuse;
+                    }
                     if(TI_RAW(23).z==settings.region.z)local_weight=0;
                 }
             }
@@ -388,7 +394,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_DEFERRED
                 // Resolve angular response, material, IES and attenuation
                 // before issuing a shadow ray. Never prune by brightness.
-                if(any(contribution>0))contribution*=ti_light_visibility(hit.position,face,c.ray);
+                float visibility=0;
+                if(any(contribution>0))visibility=ti_light_visibility(hit.position,face,c.ray);
+                contribution*=visibility;
+                matte*=visibility;
 #endif
                 radiance+=contribution;
 #endif

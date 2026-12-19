@@ -16,6 +16,16 @@ pub(super) struct Scene<'a> {
     pub backend: &'static str,
     pub initial: Option<u64>,
 }
+pub(super) fn nrc_training_percent(cache: RadianceCache) -> Result<f32> {
+    if matches!(cache, RadianceCache::Nrc { .. }) {
+        match env::var("TRACE_NRC_TRAINING_PERCENT") {
+            Ok(value) => return Ok(value.parse()?),
+            Err(env::VarError::NotPresent) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(RadianceCache::DEFAULT_NRC_TRAINING_PERCENT)
+}
 pub(super) fn schedule() -> Result<PathSchedule> {
     Ok(match env::var("TRACE_SCHEDULE").as_deref() {
         Ok("local") => PathSchedule::Local,
@@ -157,6 +167,7 @@ impl Scene<'_> {
         } else {
             1
         };
+        pt.set_nrc_training_percent(nrc_training_percent(cache)?);
         pt.set_cache(cache);
         if pt.secondary_motion && matches!(fx.as_str(), "rr" | "reblur" | "relax") {
             self.hits.enable_secondary_motion();

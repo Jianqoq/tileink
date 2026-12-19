@@ -126,6 +126,7 @@ struct RenderRequest {
     filter: Filter,
     mode: Mode,
     cache: Cache,
+    nrc_training_percent: Option<f32>,
     #[serde(default)]
     single_frame: bool,
     reset: bool,
@@ -269,6 +270,19 @@ impl Session {
         if f.version != 1 || w == 0 || h == 0 || w > 16384 || h > 16384 || f.objects.is_empty() {
             return Err("invalid protocol, image extent or empty scene".into());
         }
+        let cache = match f.cache {
+            Cache::Off => RadianceCache::Native,
+            Cache::Nrc => RadianceCache::Nrc { extent: 2. },
+            Cache::Sharc => RadianceCache::Sharc,
+        };
+        let training = if matches!(cache, RadianceCache::Nrc { .. }) {
+            let percent = f
+                .nrc_training_percent
+                .ok_or("missing NRC training percentage")?;
+            Some((percent, RadianceCache::nrc_training_grid(percent, f.size)?))
+        } else {
+            None
+        };
         let uploaded = self.assets(ctx, dir, &f)?;
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
             self.target = Some(ctx.create_texture(w, h)?);
@@ -351,11 +365,11 @@ impl Session {
                 Mode::Hybrid => TransportMode::Hybrid,
                 Mode::Path => TransportMode::Path,
             },
-            cache: match f.cache {
-                Cache::Off => RadianceCache::Native,
-                Cache::Nrc => RadianceCache::Nrc { extent: 2. },
-                Cache::Sharc => RadianceCache::Sharc,
-            },
+            cache,
+            nrc_training_percent: training.map_or(
+                RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
+                |(percent, _)| percent,
+            ),
             direct_lighting: pbr::DirectLighting::Deferred,
             schedule: PathSchedule::Local,
             ..Default::default()
@@ -377,12 +391,17 @@ impl Session {
         )?;
         let timing = if let Some(start) = start {
             let mut gpu_ms = 0.;
+            let mut stages = std::collections::BTreeMap::<_, f64>::new();
             for job in result.submissions {
-                gpu_ms += super::bench::elapsed(job)?;
+                let name = job.pass_info().map_or("Other", |pass| pass.0);
+                let elapsed = super::bench::elapsed(job)?;
+                gpu_ms += elapsed;
+                *stages.entry(name).or_default() += elapsed;
             }
             Some(serde_json::json!({
                 "render_ms": start.elapsed().as_secs_f64() * 1000.,
                 "gpu_ms": gpu_ms,
+                "stages_ms": stages,
                 "used_bytes": ctx.memory_usage().map(|m| m.used_bytes)
             }))
         } else {
@@ -403,6 +422,9 @@ impl Session {
         let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
         let mut reply = serde_json::json!({"uploaded":uploaded,"plugins":plan.passes,
             "history_index":self.renderer.ray_history_index(),
+            "nrc_training_percent":training.map(|(percent, _)| percent),
+            "nrc_training_size":training.map(|(_, size)| size),
+            "nrc_effective_percent":training.map(|(_, [x, y])| 100. * f64::from(x * y) / f64::from(w * h)),
             "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
         reply["rr_preset_hint"] = match self.filter {
             Filter::RR => "Default".into(),

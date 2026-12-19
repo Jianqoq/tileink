@@ -69,6 +69,7 @@ struct Stream {
     bytes: u32,
 }
 pub(crate) struct Surface {
+    pub(crate) slots: u32,
     extended: bool,
     format: DXGI_FORMAT,
     multisampled: bool,
@@ -330,6 +331,7 @@ impl Dx12 {
             device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
         }
         Ok(Surface {
+            slots: key.program.slots(),
             extended: matches!(
                 key.program,
                 super::super::graphics::Program::VisibilityExtended
@@ -437,7 +439,7 @@ pub(super) fn record(
                 let texture = resource.index();
                 transition(
                     texture,
-                    if slot >= 4 || slot == 0 {
+                    if slot >= 4 || slot == 0 || pass.surface_inputs.is_none() {
                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
                             | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                     } else {

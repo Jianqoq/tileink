@@ -248,12 +248,8 @@ impl RayPass for FilterPass {
             output,
             ..
         } = input;
-        let signals = transport
-            .signals(primary)
-            .ok_or_else(|| invalid("stale primary guides"))?;
-        let split = signals
-            .split
-            .ok_or_else(|| invalid("split path signals required"))?;
+        let split = transport.matching_split(primary)?;
+        let secondary = transport.optical_motion();
         let (_, size) = primary.extent();
         if size != self.session.size
             || [camera.view, camera.projection]
@@ -287,13 +283,17 @@ impl RayPass for FilterPass {
             x,
             y,
             f32::from(transport.has_coverage()),
-            f32::from(signals.secondary.is_some()),
+            f32::from(secondary.is_some()),
         ];
         let params =
             b.buffer(bytemuck::bytes_of(&[camera.view.row(2).to_array(), shift]).to_vec())?;
-        let vis = b.import_texture(signals.visibility)?;
+        let vis = b.import_texture(primary.hits())?;
         let lobes = b.import_texture(split)?;
-        let combined = b.import_texture(signals.radiance)?;
+        let combined = b.import_texture(
+            transport
+                .output()
+                .ok_or_else(|| invalid("missing radiance"))?,
+        )?;
         let mut img = Vec::with_capacity(self.planes.len());
         for (i, plane) in self.planes.iter().enumerate() {
             img.push(if self.session.nrd() && i >= 7 && history.is_some() {
@@ -309,7 +309,7 @@ impl RayPass for FilterPass {
             args.extend_from_slice(&img[..img.len() - 1]);
             // A manually configured transport may omit the optical atlas.
             // shift.w prevents reads from the placeholder in that case.
-            args.push(if let Some(secondary) = signals.secondary {
+            args.push(if let Some(secondary) = secondary {
                 b.import_texture(secondary)?
             } else {
                 lobes

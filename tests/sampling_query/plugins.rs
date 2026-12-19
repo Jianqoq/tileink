@@ -90,6 +90,404 @@ impl RayPass for Active {
     }
 }
 
+// Inspect the actual producer output before any vendor SDK. A custom
+// reconstruction filter still has access to the full material contract.
+#[derive(Clone, Default)]
+struct Probe(Rc<std::cell::RefCell<Option<NativeTexture>>>);
+struct ProbePass(Probe, Box<dyn RayPass>);
+
+impl RayPlugin for Probe {
+    fn name(&self) -> &'static str {
+        "Probe"
+    }
+    fn stage(&self) -> RayStage {
+        RayStage::Filter {
+            secondary_motion: false,
+            jitter: false,
+        }
+    }
+    fn create(
+        &self,
+        ctx: &NativeContext,
+        size: [u32; 2],
+    ) -> std::result::Result<Box<dyn RayPass>, NativeError> {
+        let effect = Effect("copy", Rc::default()).create(ctx, size)?;
+        Ok(Box::new(ProbePass(self.clone(), effect)))
+    }
+}
+
+impl RayPass for ProbePass {
+    fn record(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        frame: RayFrame<'_>,
+    ) -> std::result::Result<(), NativeError> {
+        let signals = frame
+            .transport
+            .signals(frame.primary)
+            .ok_or_else(|| NativeError::Recording("missing custom filter materials".into()))?;
+        self.0.0.replace(signals.split.cloned());
+        self.1.record(b, frame)
+    }
+}
+
+#[test]
+fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            color: [1.; 4],
+            metallic: 0.,
+            specular: 0.,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let sky = GpuEnvironment::from_latlong(&d, [1, 1], &[[0., 0., 1.]])?;
+    let sun = Light::lux([0., 0., -1.], [std::f32::consts::PI, 0., 0.]);
+    let size = [32, 32];
+    let target = ctx.create_texture(size[0], size[1])?;
+    for samples in [1, 40] {
+        let mut reference = None;
+        for direct_lighting in [
+            pbr::DirectLighting::Integrated,
+            pbr::DirectLighting::Deferred,
+        ] {
+            let probe = Probe::default();
+            let mut renderer = Renderer3D::new(&ctx);
+            renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+            renderer.set_ray_environment(Some(sky.clone()))?;
+            let settings = pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting,
+                schedule: PathSchedule::Local,
+                samples,
+                bounces: 0,
+                ..Default::default()
+            };
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    settings,
+                    std::slice::from_ref(&sun),
+                )?
+                .wait()?;
+            let guides = d.read_f32(&probe.0.take().unwrap())?;
+            let direct: Vec<_> = guides[..1024].iter().map(|p| [p[0], p[2]]).collect();
+            assert!(direct.iter().any(|p| p[0] > 0.));
+            assert!(direct.iter().any(|p| p[1] > 0.));
+            // The terminal BSDF ray can reach the blue sky even at zero
+            // bounces. A red sample can therefore contain blue as well.
+            // On this unoccluded receiver, summing the sun separately would
+            // put red in every lit pixel, including all sky-only draws.
+            if samples == 1 {
+                assert!(
+                    direct.iter().any(|p| p[0] == 0. && p[1] > 0.),
+                    "{direct_lighting:?} added the sun to every sampled sky path"
+                );
+            }
+            if let Some(expected) = reference.replace(direct.clone()) {
+                for (a, b) in expected.iter().flatten().zip(direct.iter().flatten()) {
+                    assert!((a - b).abs() < 1e-4, "direct sample changed {a} -> {b}");
+                }
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn deferred_caches_keep_direct_light_out_of_the_training_plane() -> Result<()> {
+    if std::env::var_os("TILEINK_CACHE").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            color: [1.; 4],
+            metallic: 0.,
+            specular: 0.,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let size = [64, 36];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let probe = Probe::default();
+    let mut renderer = Renderer3D::new(&ctx);
+    renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+    let sun = Light::lux([0., 0., -1.], [std::f32::consts::PI; 3]);
+    for cache in [RadianceCache::Sharc, RadianceCache::Nrc { extent: 2. }] {
+        for (schedule, samples) in [
+            (PathSchedule::Megakernel, 4),
+            (PathSchedule::Local, 1),
+            (PathSchedule::Local, 40),
+        ] {
+            let settings = pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                schedule,
+                samples,
+                bounces: 2,
+                cache,
+                direct_lighting: pbr::DirectLighting::Deferred,
+                environment: [0.; 3],
+                ..Default::default()
+            };
+            let frame = scene.render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                settings,
+                std::slice::from_ref(&sun),
+            )?;
+            let count = |stage| {
+                frame
+                    .submissions
+                    .iter()
+                    .filter(|j| j.pass_info().unwrap().0 == stage)
+                    .count()
+            };
+            assert_eq!(count("Radiance cache"), 1);
+            let deferred = renderer.ray_plan().unwrap().direct == pbr::DirectLighting::Deferred;
+            assert_eq!(count("Raster visibility") == 1, deferred);
+            assert_eq!(count("Hybrid lighting") > 0, deferred);
+            if cfg!(feature = "dx12") {
+                assert!(deferred);
+            }
+            frame.wait()?;
+            let guides = device.read_f32(&probe.0.take().unwrap())?;
+            let n = 64 * 36;
+            assert_eq!(guides.len(), 7 * n);
+            // A white Lambertian receiver under pi lux has unit direct response.
+            // No environment or other surface can contribute indirect irradiance.
+            for c in &guides[18 * 64 + 32][..3] {
+                assert!(
+                    (c - 1.).abs() < 1e-4,
+                    "{schedule:?} {samples} SPP, diffuse {c}"
+                );
+            }
+            let training = guides[6 * n + 18 * 64 + 32];
+            assert!(
+                training[3] > 0. && training[..3].iter().all(|c| c.abs() < 1e-6),
+                "{training:?}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn posed_primary_draws_follow_refits_and_clear_an_empty_view() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let base = vertices();
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let (pose, upload) = Stream::from_vertices(&ctx, &base)?;
+    upload.wait()?;
+    let chain = LodChain::new(&mesh).with_stream(&pose, None)?;
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            emissive: [0., 1., 0.],
+            emissive_strength: 1.,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 17)?;
+    for offset in [0., 12., 0.] {
+        pose.update_vertices(&base.map(|mut v| {
+            v.position[0] += offset;
+            v
+        }))?
+        .wait()?;
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            [17, 17],
+            View::default(),
+            pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting: pbr::DirectLighting::Deferred,
+                environment: [0.; 3],
+                ..Default::default()
+            },
+            &[],
+        )?;
+        let visible = offset == 0.;
+        let raster = frame
+            .submissions
+            .iter()
+            .filter_map(tileink::NativeSubmission::pass_info)
+            .find(|pass| pass.0 == "Raster visibility");
+        if cfg!(feature = "dx12") || raster.is_some() {
+            assert_eq!(raster.unwrap().3, usize::from(visible));
+        }
+        frame.wait()?;
+        let image = d.read_f32(renderer.ray_output().unwrap())?;
+        assert_eq!(image[8 * 17 + 8][1] > 0.9, visible);
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn deferred_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let base = vertices();
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let (pose, upload) = Stream::from_vertices(&ctx, &base)?;
+    upload.wait()?;
+    let fixed = LodChain::new(&mesh);
+    let moving = LodChain::new(&mesh).with_stream(&pose, None)?;
+    let probe = Probe::default();
+    let mut renderer = Renderer3D::new(&ctx);
+    renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+    let size = [33, 17];
+    let target = ctx.create_texture(size[0], size[1])?;
+    // A slanted sun reaches the center through x=1 at z=1. The
+    // foreground quad can block it without blocking the camera.
+    let sun = Light::lux([-1., 0., -1.], [std::f32::consts::PI; 3]);
+    let instances = [0, 1].map(|i| pbr::Instance {
+        geometry: if i == 0 { &fixed } else { &moving },
+        motion_id: i as u64 + 1,
+        model: Mat4::IDENTITY,
+        material: i,
+    });
+    for (x, alpha, lit) in [
+        (8., 1., true),
+        (1., 1., false),
+        (1., 0., true),
+        (0., 1., false),
+    ] {
+        let posed = base.map(|mut v| {
+            v.position[0] = x + 0.08 * v.position[0];
+            v.position[2] = 1.;
+            v
+        });
+        pose.update_vertices(&posed)?.wait()?;
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[
+                pbr::Material {
+                    color: [1.; 4],
+                    metallic: 0.,
+                    specular: 0.,
+                    ..Default::default()
+                },
+                pbr::Material {
+                    cutoff: Some(0.5),
+                    color: [0., 0., 0., alpha],
+                    metallic: 0.,
+                    specular: 0.,
+                    ..Default::default()
+                },
+            ],
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        for samples in [1, 40] {
+            let settings = pbr::RaySettings {
+                mode: TransportMode::Hybrid,
+                direct_lighting: pbr::DirectLighting::Deferred,
+                schedule: PathSchedule::Local,
+                samples,
+                environment: [0.; 3],
+                bounces: 2,
+                ..Default::default()
+            };
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    settings,
+                    std::slice::from_ref(&sun),
+                )?
+                .wait()?;
+            if cfg!(feature = "dx12") {
+                assert_eq!(
+                    renderer.ray_plan().unwrap().direct,
+                    pbr::DirectLighting::Deferred
+                );
+            }
+            let guides = d.read_f32(&probe.0.take().unwrap())?;
+            let color = d.read_f32(renderer.ray_output().unwrap())?;
+            let i = 8 * 33 + 16;
+            // The probe's effect halves only red. Pure diffuse energy
+            // must appear in the diffuse guide and nowhere in gloss.
+            assert_eq!(color[i][3], 1.);
+            assert_eq!(
+                guides[i][1] > 0.1,
+                lit,
+                "{x} {alpha} {samples} {:?}",
+                guides[i]
+            );
+            assert!((guides[i][1] - color[i][1]).abs() < 1e-5);
+            assert!(guides[i + 33 * 17][1] < 1e-5);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn ordered_hdr_plugins_and_disabled_path_have_distinct_gpu_work() -> Result<()> {
     let Some((ctx, d)) = device()? else {

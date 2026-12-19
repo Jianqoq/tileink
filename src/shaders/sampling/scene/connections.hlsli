@@ -10,7 +10,7 @@ float3 ti_environment(float3 direction){
 }
 float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,float3 n,out bool registered){
     registered=false;
-#if TI_SKY_ONLY
+#if TI_SKY_ONLY || TI_DISTANT
     // No mesh is registered in the emitter list. The caller still adds
     // local material emission for every unregistered hit.
     return 0;

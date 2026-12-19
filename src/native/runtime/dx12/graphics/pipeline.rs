@@ -25,7 +25,11 @@ fn root_signature(device: &ID3D12Device, program: Program) -> Result<ID3D12RootS
             Anonymous: D3D12_ROOT_PARAMETER_0 {
                 Descriptor: D3D12_ROOT_DESCRIPTOR::default(),
             },
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+            ShaderVisibility: if matches!(program, Program::Cutout | Program::CutoutExtended) {
+                D3D12_SHADER_VISIBILITY_ALL
+            } else {
+                D3D12_SHADER_VISIBILITY_VERTEX
+            },
         },
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -71,7 +75,7 @@ pub(super) fn create(
 ) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
     let (vs, ps, hash) = key.stages();
     let (program, blend, samples) = (key.program, key.blend, key.samples);
-    let pbr = program.slots() > 1;
+    let pbr = program.is_surface();
     let root = root_signature(device, program)?;
     let attribute = |name: &'static std::ffi::CStr, offset, format| D3D12_INPUT_ELEMENT_DESC {
         SemanticName: PCSTR(name.as_ptr().cast()),

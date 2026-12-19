@@ -11,7 +11,7 @@ pub(super) struct Raster {
     surface: Rc<graphics::Surface>,
     program: graphics::Program,
     ids: NativeTexture,
-    // The common indexed draw ABI reserves one texture slot.
+    // Unused texture slots still need valid descriptors.
     placeholder: NativeTexture,
 }
 
@@ -32,12 +32,13 @@ impl Raster {
         let stride = scene.inputs[0].stride;
         let mut triangles = 0;
         // A raster pass must see the same topology and coverage as the AS.
-        // Mixed layouts and GPU-deformed geometry need other vertex streams.
+        // GPU-authored instance transforms have no matching CPU draw list.
+        // Posed vertices, however, share a stream with the BLAS builder.
         if !ctx.adapter.raster_primitive_id()
             || scene.motion.is_some()
             || scene.inputs.iter().any(|input| {
                 triangles = triangles.max(input.indices / 3);
-                input.stride != stride || input.pose.is_some()
+                input.stride != stride
             })
         {
             *cache = None;
@@ -47,7 +48,8 @@ impl Raster {
             *cache = None;
             return Ok(None);
         };
-        let program = match (stride == 88, scene.opacity.rows.is_empty()) {
+        let plain = scene.opacity.rows.is_empty() && scene.inputs.iter().all(|m| m.pose.is_none());
+        let program = match (stride == 88, plain) {
             (false, true) => graphics::Program::Visibility,
             (true, true) => graphics::Program::VisibilityExtended,
             (false, false) => graphics::Program::Cutout,
@@ -86,7 +88,8 @@ impl Raster {
         vp: Mat4,
         bits: u32,
         solid_rows: &[bool],
-    ) -> Result<NativeSubmission> {
+    ) -> Result<(NativeSubmission, usize)> {
+        use super::super::super::visibility::Bounds;
         let mut batch = ComputeBatch::new();
         let target = batch
             .import_texture_inner(&self.ids, false)
@@ -94,12 +97,23 @@ impl Raster {
         let placeholder = batch
             .import_texture(&self.placeholder)
             .map_err(NativeError::Recording)?;
+        let regular = scene.opacity.repeat_bilinear();
         let mut draws = Vec::with_capacity(scene.keys.len());
         for (slot, key) in scene.keys.iter().enumerate() {
             let mesh = &scene.inputs[key.slot];
             let clip = vp * key.model;
             if !clip.is_finite() {
                 return Err(invalid("invalid raster transform"));
+            }
+            // The posed bounds follow the current stream, not the bind mesh.
+            // Only omit primary draws. Offscreen geometry stays in the TLAS.
+            if mesh
+                .pose
+                .as_ref()
+                .and_then(|p| p.bounds.get())
+                .is_some_and(|b| Bounds::from_extents(b).outside(clip))
+            {
+                continue;
             }
             let mut constants = [[0.; 4]; 8];
             constants[..4].copy_from_slice(&clip.to_cols_array_2d());
@@ -109,7 +123,11 @@ impl Raster {
                 .get(key.material)
                 .ok_or_else(|| invalid("missing raster material"))?;
             let mut texture = placeholder;
-            if scene.opacity.rows.is_empty() {
+            let mut stream = None;
+            if matches!(
+                self.program,
+                graphics::Program::Visibility | graphics::Program::VisibilityExtended
+            ) {
                 constants[7] = [(slot + 1) as f32, bits as f32, f32::from(solid), 0.];
             } else {
                 let base = if solid {
@@ -132,25 +150,44 @@ impl Raster {
                             .map_err(NativeError::Recording)?;
                         constants[4..7].copy_from_slice(&rows[1..4]);
                         // The 128-byte instance ABI leaves one scalar for
-                        // compressed block footprint and page pitch.
-                        if rows[1][0] >= 16384. {
+                        // compressed block footprint and page pitch. A negative
+                        // value selects the shared power-of-two repeat sampler.
+                        if regular {
+                            constants[7][3] = -1.;
+                        } else if rows[1][0] >= 16384. {
                             let [w, h, pitch, _] = rows[4];
                             constants[7][3] = w + 16. * h + 256. * pitch;
                         }
                     }
                 }
+                stream = Some(if let Some(pose) = &mesh.pose {
+                    constants[6][2] += 4.;
+                    batch
+                        .import_texture(&NativeTexture {
+                            state: Rc::clone(&pose.image),
+                            context: self.ids.context.clone(),
+                            size: [768, pose.rows],
+                            format: crate::ShaderTextureFormat::Rgba32Float,
+                            layers: 1,
+                            array: false,
+                        })
+                        .map_err(NativeError::Recording)?
+                } else {
+                    placeholder
+                });
             }
             draws.push(graphics::Draw {
                 geometry: Rc::clone(&mesh.geometry),
                 count: mesh.indices,
                 texture,
-                stream: None,
+                stream,
                 prior: None,
                 meshlets: None,
                 candidates: None,
                 constants,
             });
         }
+        let count = draws.len();
         batch.graphics = Some(Rc::new(graphics::Pass {
             surface: Rc::clone(&self.surface),
             surface_inputs: None,
@@ -159,7 +196,7 @@ impl Raster {
             draws,
             target,
         }));
-        self.ids.context.submit_compute(&batch)
+        Ok((self.ids.context.submit_compute(&batch)?, count))
     }
 
     pub(super) const fn ids(&self) -> &NativeTexture {

@@ -46,7 +46,7 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 
 Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 1 SPP 光照会自动使用独立计算着色器。Mega 和 Local 的调度选择不变。适用条件、启动成本及固定输入的硬件计数见 [Vulkan 连续慢帧验证](vulkan-registers.md)。
 
-`supports_deferred_direct()` 判断配置是否兼容。需要固定预算 1 到 4 SPP 的 Megakernel 或 Local、Raw、无路径引导、无焦散分支、无 ReSTIR 和无辐射缓存。真正启用自适应分配或不支持光栅可见性时用 Integrated，分量选项也随之停用。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。
+`supports_deferred_direct()` 判断配置是否兼容。固定预算的 Hybrid 支持 Megakernel 或 Local 的 1 到 4 SPP。使用 RR、NRD 或辐射缓存时，Local 也支持更高采样数。可同时选一个降噪器和一个缓存。缓存训练只读取间接漫反射，多样本共用首命中。需要独立亚像素覆盖时关闭缓存。分量空间降噪仅支持无缓存的 Raw、1 到 4 SPP。启用实际自适应分配、路径引导、焦散分支、ReSTIR 或不支持光栅可见性时用 Integrated。用 `SceneFrame` 中的 `Hybrid lighting` 确认实际运行的路径。详见[滤镜对照](hybrid-filtered.md)与[缓存对照](hybrid-nrc.md)。
 
 ## HDR 环境
 
@@ -71,6 +71,7 @@ renderer.set_ray_environment(Some(map.rotated(orientation.to_array())?))?;
 | `secondary_motion` | 自动 | 原生 RR 使用次级运动。REBLUR 和 RELAX 默认使用首命中运动，可以显式覆盖。 |
 | `path_guiding` | 关闭 | 从上一帧首命中方向增量训练粗、细两层世界空间表。前两个顶点中满足条件的漫反射表面可查询至多两个方向峰，显式连接与散射使用相同的混合密度。与 ReSTIR 同开时只引导独立路径，1 SPP 时没有额外路径。 |
 | `caustics` / `caustic_branches` | 关闭 / 2 | 首次漫反射后遇到低粗糙度金属或透射材质，复用前缀并平均 2 或 4 条后续路径。没有覆盖全部焦散路径。 |
+| `nrc_training_percent` | `2.0` | 仅 NRC 使用。手动指定训练候选像素占比，范围为 (0, 100]。修改后重建缓存及视口历史。底层可调用 `GpuTransport::set_nrc_training_percent(2.)`。测试程序读取 `TRACE_NRC_TRAINING_PERCENT=2`。需要 ABI 2 缓存桥。详见[森林实测](hybrid-nrc.md)。 |
 | `cache_interval` | 1 | NRC 和 SHaRC 在前九次训练后每 1 到 8 帧更新。预测仍按原分辨率查询，跳帧期间使用实际训练帧的矩阵。几何变化触发提前更新。 |
 
 ### 自适应采样的目标误差

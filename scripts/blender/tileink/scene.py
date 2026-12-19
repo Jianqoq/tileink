@@ -365,5 +365,7 @@ class SceneCache:
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
                       mode=settings.mode, cache=settings.cache, filter=settings.filter,
                       **camera, **world)
+        if settings.cache == "Nrc":
+            result["nrc_training_percent"] = settings.nrc_training_percent
         self.reset = False
         return result

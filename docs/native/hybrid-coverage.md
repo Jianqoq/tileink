@@ -8,7 +8,7 @@ A narrow object can lie between every pixel center. Replaying more lighting path
 - Set `RaySettings::single_frame` for independent images such as Blender F12. The renderer resets history and samples within one image. In continuous rendering the native multi-sample Hybrid path integrates the same footprint, with history retained. A jittered single hit would assign the coverage of a whole pixel to one surface. Applying that hit’s offset to a resolved pixel would misregister its radiance. The multi-sample RR guide is at the unshifted pixel center and NGX receives zero jitter.
 - For unfiltered 2 and 4 SPP, the raster projection places the first sample on the pattern. The shader compensates that shift for the other rays. For example, the 4 SPP locations in eighths of a pixel are (3,1), (7,3), (1,5), (5,7). Other sample counts and filtered rendering retain the selected path sampler for subsequent positions. At 1 SPP RR keeps its projection jitter.
 - Reservoir reuse belongs to the first receiver. Caustic suffixes share their primary sample. Deferred lighting evaluates each distinct receiver. A newly visible surface cannot inherit the center cluster's normal or depth exclusions.
-- At 1 SPP there is one visibility sample per frame. No additional temporal AA pass is enabled. NRC and SHARC training, low-level externally supplied G-buffers and the Path integrator retain their previous sampling rules.
+- At 1 SPP there is one visibility sample per frame. No additional temporal AA pass is enabled. NRC and SHaRC can use Deferred with raster visibility. They retain a separate training plane and share one primary hit across samples. Low-level externally supplied G-buffers and the Path integrator retain their previous sampling rules.
 
 ## Filter boundary
 
@@ -22,7 +22,7 @@ The coverage magnitude is the guide fraction. A negative sign records that every
 
 **NRD** uses diffuse and specular radiance accumulated on the guide surface and normalized by its sample weight. Let `B` be the other surfaces' contribution and `a` the guide fraction. Composition returns `a * filtered + B` when the guide has spatial support. A mixed pixel with no usable depth or no matching neighbor on one of the two axes keeps the raw color. This avoids drawing a neighboring wall over a one-pixel bevel. It also preserves sampling noise. This remaining limitation affects REBLUR and RELAX.
 
-With Local, optical guides, fixed sample counts, one caustic branch and no path guiding or cache, exactly one invocation completes each pixel per sample. These dispatches accumulate into one seven-plane RGBA32F atlas. Sample zero writes the immutable guides before suspension. Only 64 bytes of signal state cross the continuation queue instead of 112. Other split schedules alternate two atlases. Compact adaptive tails store 16 extra bytes per queued pair. Unfiltered output has no coverage atlas.
+With Local, fixed sample counts, one caustic branch and no path guiding or cache, exactly one invocation completes each pixel per sample. [Filtered Deferred](hybrid-filtered.md) uses one RGBA32F atlas with six planes at 1 SPP or seven with subpixel coverage. Integrated with subpixel coverage and optical guides can also use a single atlas. Sample zero writes the immutable guides before suspension. Only 64 bytes of signal state cross the continuation queue instead of 112. Other split schedules alternate two atlases. Compact adaptive tails store 16 extra bytes per queued pair. Unfiltered output has no coverage atlas.
 
 ## Reproduction
 

@@ -58,6 +58,7 @@ pub(super) fn compile<'a>(
         }
         let pose = chain.stream.map(|s| PoseInput {
             image: Rc::clone(&s.image.state),
+            bounds: Rc::clone(&s.bounds),
             version: s.image.state.content_version.get(),
             rows: s.image.size[1],
         });

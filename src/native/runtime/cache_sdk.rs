@@ -2,7 +2,7 @@
 //! end-of-submit hook because NRC queues work after the graphics submission.
 use super::{Device, Result};
 use std::{ffi::c_void, ptr::NonNull};
-type Create = unsafe extern "C" fn(&Device, u32, u32, u32, f32) -> *mut c_void;
+type Create = unsafe extern "C" fn(&Device, u32, u32, u32, f32, u32, u32) -> *mut c_void;
 type Record = unsafe extern "C" fn(*mut c_void, usize, *const u64, u32, *const f32) -> bool;
 type End = unsafe extern "C" fn(*mut c_void) -> bool;
 type Destroy = unsafe extern "C" fn(*mut c_void);
@@ -26,7 +26,7 @@ fn load() -> Option<Api> {
         let version = lib
             .get::<unsafe extern "C" fn() -> u32>(b"tileink_cache_version")
             .ok()?;
-        if version() != 1 {
+        if version() != 2 {
             return None;
         }
         Some(Api {
@@ -49,6 +49,7 @@ impl Cache {
         size: [u32; 2],
         neural: bool,
         extent: f32,
+        training: [u32; 2],
     ) -> Option<Self> {
         #[cfg(feature = "vulkan")]
         if !ctx.adapter.cache_extensions() {
@@ -59,12 +60,26 @@ impl Cache {
         let device = ctx.adapter.reconstruction_device()?;
         // SAFETY: opaque handle borrows the same device as all bound textures.
         let handle = NonNull::new(unsafe {
-            (api.create)(&device, size[0], size[1], u32::from(neural), extent)
+            (api.create)(
+                &device,
+                size[0],
+                size[1],
+                u32::from(neural),
+                extent,
+                training[0],
+                training[1],
+            )
         })?;
         Some(Self { api, handle })
     }
     #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
-    pub(super) fn new(_: &crate::NativeContext, _: [u32; 2], _: bool, _: f32) -> Option<Self> {
+    pub(super) fn new(
+        _: &crate::NativeContext,
+        _: [u32; 2],
+        _: bool,
+        _: f32,
+        _: [u32; 2],
+    ) -> Option<Self> {
         None
     }
     pub(super) fn record(

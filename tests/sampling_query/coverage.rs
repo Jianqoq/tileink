@@ -279,10 +279,7 @@ fn hybrid_resolves_subpixel_visibility_before_lighting() -> Result<()> {
 }
 
 #[test]
-fn masked_reconstruction_keeps_ray_query_guides_after_an_opaque_frame() -> Result<()> {
-    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
-        return Ok(());
-    }
+fn masked_reconstruction_reuses_raster_guides_after_an_opaque_frame() -> Result<()> {
     let Some((ctx, _)) = device()? else {
         return Ok(());
     };
@@ -293,50 +290,67 @@ fn masked_reconstruction_keeps_ray_query_guides_after_an_opaque_frame() -> Resul
     let mut renderer = Renderer3D::new(&ctx);
     let size = [321, 181];
     let target = ctx.create_texture(size[0], size[1])?;
-    for cutoff in [None, Some(0.5), None] {
-        let scene = pbr::Scene {
-            atlas: &atlas,
-            materials: &[pbr::Material {
-                cutoff,
-                ..Default::default()
-            }],
-            instances: &[pbr::Instance {
-                geometry: &chain,
-                model: Mat4::IDENTITY,
-                motion_id: 1,
-                material: 0,
-            }],
-            msaa: Msaa::Off,
-            max_error_pixels: 0.,
-            max_transparent_layers: 1,
-        };
-        let frame = scene.render_rays(
-            &mut renderer,
-            &target,
-            size,
-            View::default(),
-            pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting: pbr::DirectLighting::Deferred,
-                filter: Some(RayFilter::RayReconstruction(RayModel::Default)),
-                single_frame: true,
-                ..Default::default()
-            },
-            &[],
-        )?;
-        let has = |name| {
-            frame
-                .submissions
-                .iter()
-                .any(|j| j.pass_info().unwrap().0 == name)
-        };
-        if cutoff.is_some() {
-            assert!(has("Primary visibility"));
-            assert!(!has("Raster visibility"));
-        } else if cfg!(feature = "dx12") {
-            assert!(has("Raster visibility"));
+    for (sdk, filter) in [
+        (
+            "TILEINK_DLSS_RR",
+            RayFilter::RayReconstruction(RayModel::Default),
+        ),
+        ("TILEINK_NRD", RayFilter::Reblur),
+        ("TILEINK_NRD", RayFilter::Relax),
+    ] {
+        if std::env::var_os(sdk).is_none() {
+            continue;
         }
-        frame.wait()?;
+        for cutoff in [None, Some(0.5), None] {
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &[pbr::Material {
+                    cutoff,
+                    ..Default::default()
+                }],
+                instances: &[pbr::Instance {
+                    geometry: &chain,
+                    model: Mat4::IDENTITY,
+                    motion_id: 1,
+                    material: 0,
+                }],
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let frame = scene.render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                pbr::RaySettings {
+                    mode: TransportMode::Hybrid,
+                    direct_lighting: pbr::DirectLighting::Deferred,
+                    filter: Some(filter),
+                    schedule: PathSchedule::Local,
+                    single_frame: true,
+                    ..Default::default()
+                },
+                &[],
+            )?;
+            let has = |name| {
+                frame
+                    .submissions
+                    .iter()
+                    .any(|j| j.pass_info().unwrap().0 == name)
+            };
+            if cfg!(feature = "dx12") || has("Raster visibility") {
+                assert!(!has("Primary visibility"));
+                assert!(has("Raster visibility") && has("G-buffer resolve"));
+                assert!(has("Hybrid lighting"));
+                assert_eq!(
+                    renderer.ray_plan().unwrap().direct,
+                    pbr::DirectLighting::Deferred
+                );
+            }
+            assert!(has("Ray filter"));
+            frame.wait()?;
+        }
     }
     ctx.check_validation()?;
     Ok(())

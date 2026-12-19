@@ -9,6 +9,11 @@ pub(super) struct Bounds {
     max: Vec3,
 }
 impl Bounds {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) const fn from_extents([min, max]: [Vec3; 2]) -> Self {
+        Self { min, max }
+    }
+
     pub(super) const fn extents(self) -> [[f32; 3]; 2] {
         [self.min.to_array(), self.max.to_array()]
     }

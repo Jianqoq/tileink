@@ -29,7 +29,7 @@ pub enum DirectLighting {
 )]
 pub struct RaySettings {
     pub mode: TransportMode,
-    /// Opt into G-buffer lighting with ray-traced shadows for raw Hybrid.
+    /// Opt into G-buffer lighting with ray-traced shadows for Hybrid.
     /// Incompatible features retain the integrated estimator.
     pub direct_lighting: DirectLighting,
     /// Independent edge-aware strengths for diffuse GI, reflection and
@@ -50,6 +50,8 @@ pub struct RaySettings {
     pub adaptive_target_error: f32,
     pub reuse: TransportReuse,
     pub cache: RadianceCache,
+    /// NRC training budget as a percentage of output pixels, in (0, 100].
+    pub nrc_training_percent: f32,
     pub cache_interval: u32,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
@@ -78,6 +80,7 @@ impl Default for RaySettings {
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             reuse: TransportReuse::Off,
             cache: RadianceCache::Native,
+            nrc_training_percent: RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
             cache_interval: 1,
             filter: None,
             caustics: false,
@@ -95,12 +98,19 @@ impl RaySettings {
     /// The actual scene must also support raster visibility.
     #[must_use]
     pub fn supports_deferred_direct(self) -> bool {
+        self.supports_deferred_filter(self.filter.is_some())
+    }
+
+    pub(super) fn supports_deferred_filter(self, filtered: bool) -> bool {
+        // Both caches consume the measured diffuse suffix. They use the
+        // same split signals as filters plus a separate training plane.
+        let split = filtered || self.cache != RadianceCache::Native;
         self.mode == TransportMode::Hybrid
-            // Bound work per full-screen dispatch just like the dense integrator.
-            && (1..=4).contains(&self.samples)
+            // Local reconstruction runs bounded one-sample dispatches.
+            && ((1..=4).contains(&self.samples)
+                || (split && self.schedule == PathSchedule::Local && self.samples > 4))
             && matches!(self.schedule, PathSchedule::Megakernel | PathSchedule::Local)
-            && self.filter.is_none()
-            && self.cache == RadianceCache::Native
+            && (!split || self.indirect_denoise == [0.; 3])
             && self.reuse == TransportReuse::Off
             && !self.path_guiding
             && !self.caustics
@@ -148,6 +158,7 @@ pub(in crate::native::scene3d) struct Viewport {
     plugins: Chain,
     plan: RayPlan,
     active_direct: DirectLighting,
+    screen_materials: bool,
     display: crate::ShaderPipeline,
     index: u32,
     generation: u64,
@@ -187,6 +198,7 @@ impl Viewport {
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = plan.split_signals;
         transport.cache_interval = settings.cache_interval;
+        transport.set_nrc_training_percent(settings.nrc_training_percent);
         transport.set_cache(plan.cache);
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
@@ -198,6 +210,8 @@ impl Viewport {
             plugins: Chain::new(ctx, size, settings.filter, plugins)?,
             plan,
             active_direct: DirectLighting::Integrated,
+            screen_materials: settings.reuse != TransportReuse::Off
+                || (plan.split_signals && plugins.iter().any(|p| p.needs_screen_materials())),
             display: output::pipeline(size)?,
             size,
             settings,
@@ -215,11 +229,8 @@ impl Viewport {
         self.transport.set_cache(self.settings.cache);
         self.plugins.reset();
     }
-    fn needs_screen(&self) -> bool {
-        self.plan.split_signals || self.settings.reuse != TransportReuse::Off
-    }
     fn sync(&mut self, scene: &Scene<'_>, sources: &[Light]) -> Result<()> {
-        let changed = self.hits.sync_palette(scene, self.needs_screen())?;
+        let changed = self.hits.sync_palette(scene, self.screen_materials)?;
         let relit = self.lights.update(sources)?;
         let mesh = &mut self.mesh_lights;
         mesh.clear();
@@ -281,7 +292,7 @@ impl Viewport {
             generation: self.generation,
         };
         let start = Instant::now();
-        let screen_planes = if self.needs_screen() { 13 } else { 0 };
+        let screen_planes = if self.screen_materials { 13 } else { 0 };
         let query = scene.queries(&mut self.queries, |_| QueryFlags::default())?;
         let mut receiver_bytes = 0;
         let submissions = record_passes(|jobs| {
@@ -294,11 +305,7 @@ impl Viewport {
                 &mut self.hits,
                 query,
                 primary,
-                // Reconstruction consumes a matched set of per-hit guides.
-                // Retain ray-query coverage for masked filters. A different
-                // edge winner can change several reconstructed pixels.
-                config.mode == TransportMode::Hybrid
-                    && !(self.plan.split_signals && query.has_coverage()),
+                config.mode == TransportMode::Hybrid,
                 jobs,
                 start,
             )?;
@@ -334,19 +341,19 @@ impl Viewport {
             if let Some(j) = self.transport.take_sampling_submission() {
                 jobs.push(j.measured("Light sampling", start, 0));
             }
+            let lighting = if deferred {
+                "Hybrid lighting"
+            } else {
+                "Ray transport"
+            };
             for j in self.transport.drain_chunks() {
-                jobs.push(j.measured("Ray transport", start, 0));
+                jobs.push(j.measured(lighting, start, 0));
             }
             if let Some(j) = self.transport.take_transport_submission() {
-                jobs.push(j.measured("Ray transport", start, 0));
+                jobs.push(j.measured(lighting, start, 0));
                 jobs.push(job?.measured("Radiance cache", start, 0));
             } else {
-                let name = if deferred {
-                    "Hybrid lighting"
-                } else {
-                    "Ray transport"
-                };
-                jobs.push(job?.measured(name, start, 0));
+                jobs.push(job?.measured(lighting, start, 0));
             }
             let color = self
                 .plugins
@@ -490,6 +497,13 @@ impl Scene<'_> {
             return Err(invalid("invalid ray destination"));
         }
         settings.validate()?;
+        // An inactive NRC preference must not invalidate RR/NRD or SHaRC history.
+        let mut settings = settings;
+        if matches!(settings.cache, RadianceCache::Nrc { .. }) {
+            RadianceCache::nrc_training_grid(settings.nrc_training_percent, size)?;
+        } else {
+            settings.nrc_training_percent = RadianceCache::DEFAULT_NRC_TRAINING_PERCENT;
+        }
         if renderer.rays.as_ref().is_none_or(|v| {
             v.size != size
                 || v.settings

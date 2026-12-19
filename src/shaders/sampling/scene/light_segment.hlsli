@@ -18,12 +18,16 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv){
         r.cone=1.0f;
         return r;
     }
-    if(kind==0u){
+#if !TI_DISTANT
+    if(kind==0u)
+#endif
+    {
         r.direction=-a.xyz;
         r.distance_to_light=3.402823466e38f;
         r.cone=1.0f;
         return r;
     }
+#if !TI_DISTANT
     float4 b=TI_LOAD(emitters,ti_emitter_at(key,2));
     float3 delta=a.xyz-position;
     float3 area_vector=0;
@@ -56,6 +60,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv){
         if(!(r.density>0.0f && isfinite(r.density)))r.distance_to_light=0.0f;
     }
     return r;
+#endif
 }
 float ti_light_visibility(float3 position, uint2 face, TiEmitterRay r){
     uint mask=settings.layout_info.z;

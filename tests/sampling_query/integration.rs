@@ -755,6 +755,20 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
     );
     assert!(tracer.signals(&hits).is_none());
     if std::env::var_os("TILEINK_CACHE").is_some() {
+        // Changing only the training grid must retire the old session. An
+        // invalid grid must fail even when the previous visibility is usable.
+        tracer.set_cache(RadianceCache::Nrc { extent: 2. });
+        for percent in [25., 25., 101., 0., 100., 0.1] {
+            hits.run(view, PrimaryCamera::default())?.wait()?;
+            tracer.set_nrc_training_percent(percent);
+            let result = tracer.render(view, &hits, &lights, TransportSettings::default());
+            if percent <= 0. || percent > 100. {
+                assert!(result.is_err());
+                assert!(tracer.signals(&hits).is_none());
+            } else {
+                result?.wait()?;
+            }
+        }
         // The cache pass owns three images. Its last target must be captured
         // as a write without assuming the four-resource upscaling layout.
         tracer.set_cache(RadianceCache::Sharc);

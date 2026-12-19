@@ -201,9 +201,10 @@ impl Session {
         size: [u32; 2],
         neural: bool,
         extent: f32,
+        training: [u32; 2],
     ) -> Option<Rc<Self>> {
         Some(Rc::new(Self {
-            engine: Engine::Cache(cache_sdk::Cache::new(ctx, size, neural, extent)?),
+            engine: Engine::Cache(cache_sdk::Cache::new(ctx, size, neural, extent, training)?),
             size,
             output: size,
         }))

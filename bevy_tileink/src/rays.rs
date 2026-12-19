@@ -84,6 +84,7 @@ pub struct Options {
     pub adaptive_target_error: f32,
     pub reuse: Reuse,
     pub cache: Cache,
+    pub nrc_training_percent: f32,
     pub cache_interval: u32,
     pub extent: f32,
     pub denoise: Denoise,
@@ -113,6 +114,7 @@ impl Default for Options {
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             reuse: Reuse::Off,
             cache: Cache::Native,
+            nrc_training_percent: RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
             cache_interval: 1,
             extent: 10.,
             denoise: Denoise::Off,
@@ -136,6 +138,8 @@ impl Options {
             && self.adaptive_target_error >= 0.
             && matches!(self.caustic_branches, 2 | 4)
             && (1..=8).contains(&self.cache_interval)
+            && (self.cache != Cache::Nrc
+                || (self.nrc_training_percent > 0. && self.nrc_training_percent <= 100.))
             && self.bounces <= 32
             && self.key.is_finite()
             && self.key >= 0.
@@ -198,6 +202,7 @@ impl Options {
                 Reuse::Enhanced => TransportReuse::Enhanced,
             },
             cache_interval: self.cache_interval,
+            nrc_training_percent: self.nrc_training_percent,
             cache: match self.cache {
                 Cache::Native => RadianceCache::Native,
                 Cache::Nrc => RadianceCache::Nrc {
@@ -249,6 +254,16 @@ mod tests {
             GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR
         );
         v.mode = Mode::Path;
+        assert_eq!(
+            v.nrc_training_percent,
+            RadianceCache::DEFAULT_NRC_TRAINING_PERCENT
+        );
+        v.cache = Cache::Nrc;
+        v.nrc_training_percent = 2.5;
+        assert_eq!(v.settings().unwrap().nrc_training_percent, 2.5);
+        v.nrc_training_percent = 0.;
+        assert!(!v.valid());
+        v.cache = Cache::Native;
         v.adaptive_target_error = f32::NAN;
         assert!(!v.valid());
         v.adaptive_target_error = -0.01;

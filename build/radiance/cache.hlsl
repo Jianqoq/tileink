@@ -87,17 +87,25 @@ void main(uint2 p:SV_DispatchThreadID){
     uint w,h;prediction.GetDimensions(w,h);
     uint2 record=p;
 #if UPDATE
-    if(w*h>524288u){
 #if NEURAL
-        uint phase=cfg.constants.pad0;
+    uint2 dim=cfg.constants.trainingDimensions;
+    if(any(p>=dim))return;
+    uint state=(p.x+p.y*dim.x+cfg.constants.pad0*754877u)*747796405u+2891336453u;
+    uint word=((state>>((state>>28u)+4u))^state)*277803737u;
+    uint seed=(word>>22u)^word;
+    // Partition the viewport into disjoint, nonempty pixel ranges.
+    // Keep the SDK record address on the training grid even for odd sizes.
+    uint2 lo=p*uint2(w,h)/dim;
+    uint2 hi=(p+1u)*uint2(w,h)/dim;
+    p=lo+((uint2(seed&65535u,seed>>16u)*(hi-lo))>>16u);
 #else
+    if(w*h>524288u){
         uint phase=frame;
-#endif
-        // Padded dispatch lanes must not write duplicate records on odd sizes.
         if(any(p>=(uint2(w,h)+1u)/2u))return;
         phase+=p.x+2*p.y;
         p=min(2*p+uint2(phase&1,(phase>>1)&1),uint2(w,h)-1);
     }
+#endif
 #endif
     if(p.x>=w||p.y>=h)return;
     uint2 step_y=uint2(0,h);

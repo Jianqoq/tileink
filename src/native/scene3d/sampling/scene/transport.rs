@@ -165,6 +165,7 @@ pub enum PathSchedule {
 pub struct GpuTransport {
     pub schedule: PathSchedule,
     cache: super::RadianceCache,
+    nrc_training_percent: f32,
     cache_history: Option<super::radiance::History>,
     transport_job: Option<NativeSubmission>,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
@@ -221,6 +222,7 @@ impl GpuTransport {
         Ok(Self {
             schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
+            nrc_training_percent: super::RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
             cache_history: None,
             transport_job: None,
             caustic_splitting: false,
@@ -277,8 +279,12 @@ impl GpuTransport {
                 .as_ref()
                 .is_some_and(|h| h.valid(primary, &set))
             {
-                self.cache_history =
-                    Some(super::radiance::History::new(primary, &set, self.cache)?);
+                self.cache_history = Some(super::radiance::History::new(
+                    primary,
+                    &set,
+                    self.cache,
+                    self.nrc_training_percent,
+                )?);
             }
         } else {
             self.cache_history = None;
@@ -446,6 +452,16 @@ impl GpuTransport {
         self.core.output()?;
         Some(&self.core.adaptive.as_ref()?.moments.samples[0])
     }
+    /// Set the percentage of pixels used for NRC training. An unchanged value preserves learning.
+    /// Use a value in (0, 100]. `SHaRC` has its own update policy.
+    pub fn set_nrc_training_percent(&mut self, percent: f32) {
+        if self.nrc_training_percent.to_bits() != percent.to_bits() {
+            self.nrc_training_percent = percent;
+            if matches!(self.cache, super::RadianceCache::Nrc { .. }) {
+                self.cache_history = None;
+            }
+        }
+    }
     /// Invalidate learned data on a material edit, scene cut or policy change.
     pub fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
@@ -487,16 +503,33 @@ impl GpuTransport {
     /// valid guides. External G-buffers have no matching generation here.
     #[must_use]
     pub fn signals<'a>(&'a self, primary: &'a GpuVisibility) -> Option<TransportSignals<'a>> {
-        let (stream, serial) = self.guides.as_ref()?;
-        if !stream.ptr_eq(&std::rc::Rc::downgrade(&primary.stream)) || *serial != primary.serial {
+        if !self.matches_primary(primary) {
             return None;
         }
         Some(TransportSignals {
             split: self.core.guides(),
-            secondary: self.core.secondary.as_ref().map(|x| &x[0]),
+            secondary: self.optical_motion(),
             radiance: self.output()?,
             visibility: primary.hits(),
             materials: primary.current_materials()?,
         })
+    }
+    fn matches_primary(&self, primary: &GpuVisibility) -> bool {
+        self.guides.as_ref().is_some_and(|(stream, serial)| {
+            stream.ptr_eq(&std::rc::Rc::downgrade(&primary.stream)) && *serial == primary.serial
+        })
+    }
+    /// The lighting kernel has already decoded the primary material for
+    /// these guides. The SDKs never consume the optional material atlas.
+    pub(super) fn matching_split(&self, primary: &GpuVisibility) -> Result<&NativeTexture> {
+        if !self.matches_primary(primary) {
+            return Err(invalid("stale primary guides"));
+        }
+        self.core
+            .guides()
+            .ok_or_else(|| invalid("split path signals required"))
+    }
+    pub(super) fn optical_motion(&self) -> Option<&NativeTexture> {
+        self.core.secondary.as_ref().map(|x| &x[0])
     }
 }

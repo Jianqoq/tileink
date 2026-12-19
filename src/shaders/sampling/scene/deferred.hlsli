@@ -96,8 +96,9 @@ uint2 ti_cluster(uint2 p,uint lane){
 #if TI_PUNCTUAL
 // Shade the existing first-hit material. A blocked or black connection
 // cannot spawn a second shadow query in the stochastic emitter estimator.
-float3 ti_punctual(uint2 mask,TiHit hit,float3 view,TiLobes l,float4 m[16],bool transmit){
+float3 ti_punctual(uint2 mask,TiHit hit,float3 view,TiLobes l,float4 m[16],bool transmit,out float3 diffuse){
     float3 sum=0;
+    diffuse=0;
     [loop]while(any(mask)){
         uint word=mask.x==0?1u:0u;
         uint key=32u*word+firstbitlow(mask[word]);
@@ -110,8 +111,13 @@ float3 ti_punctual(uint2 mask,TiHit hit,float3 view,TiLobes l,float4 m[16],bool 
         c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
         c.weight=1;
         float3 matte;
-        float3 lit=ti_incident(c,0,(TiVolume)0)*ti_response(m,l,hit.normal,view,d,false,matte);
-        if(any(lit>0))sum+=lit*ti_light_visibility(hit.position,uint2(hit.obj,hit.prim),c.ray);
+        float3 li=ti_incident(c,0,(TiVolume)0);
+        float3 lit=li*ti_response(m,l,hit.normal,view,d,false,matte);
+        if(any(lit>0)){
+            float visibility=ti_light_visibility(hit.position,uint2(hit.obj,hit.prim),c.ray);
+            sum+=lit*visibility;
+            diffuse+=li*matte*visibility;
+        }
     }
     return sum;
 }

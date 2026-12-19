@@ -85,7 +85,9 @@ impl Program {
         match self {
             Self::Basic => 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::Visibility | Self::VisibilityExtended | Self::Cutout | Self::CutoutExtended => 1,
+            Self::Visibility | Self::VisibilityExtended => 1,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Self::Cutout | Self::CutoutExtended => 2,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Self::Resolve | Self::ResolveFixed => 6,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -93,6 +95,20 @@ impl Program {
             Self::Surface | Self::Graph => 6,
             Self::Blocks | Self::GraphBlocks => PBR_SLOTS,
         }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub const fn is_surface(self) -> bool {
+        matches!(
+            self,
+            Self::Surface
+                | Self::Blocks
+                | Self::Graph
+                | Self::GraphBlocks
+                | Self::Resolve
+                | Self::ResolveBlocks
+                | Self::ResolveFixed
+                | Self::ResolveFixedBlocks
+        )
     }
 }
 /// Data attachments store independent channels (including metallic in A).
@@ -246,6 +262,13 @@ impl Pass {
     }
     pub(crate) fn textures(&self, run: &TextureRun<'_>) -> impl Iterator<Item = ResourceId> {
         std::iter::once(run.texture)
+            // A visibility draw can sample the current pose alongside its
+            // alpha page. Material passes bind the two pose slots below.
+            .chain(
+                run.draws[0]
+                    .stream
+                    .filter(|_| self.surface_inputs.is_none()),
+            )
             .chain(self.surface_inputs.iter().flat_map(|l| l.inputs))
             .chain(
                 self.surface_inputs
@@ -268,13 +291,9 @@ impl Pass {
             )
     }
 
-    pub(crate) const fn slots(&self) -> u32 {
-        match &self.surface_inputs {
-            None => Program::Basic,
-            Some(SurfaceInputs { pages: Some(_), .. }) => Program::Blocks,
-            Some(_) => Program::Surface,
-        }
-        .slots()
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) fn slots(&self) -> u32 {
+        self.surface.slots
     }
 
     // Keep submission order (including equal-depth ties) while binding the

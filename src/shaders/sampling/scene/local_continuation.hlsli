@@ -96,7 +96,9 @@ void ti_local_load(uint a0,out TiHit hit,out float3 view,out float3 beta,out flo
     float4 matte=asfloat(path_state.Load4(a0));
     g.diffuse=matte.xyz;g.distance=matte.w;
     g.emission=asfloat(path_state.Load3(a0+16));
+#if TI_COVERAGE
     g.other_surface=path_state.Load(a0+28)!=0;
+#endif
     primary=asfloat(path_state.Load3(a0+32));
     fraction=asfloat(path_state.Load3(a0+48));
     a0+=64;
@@ -194,7 +196,11 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     // Sample zero publishes the immutable guides before compacting.
     // Only the in-progress radiance split crosses the queue boundary.
     path_state.Store4(at,asuint(float4(g.diffuse,g.distance)));
+#if TI_COVERAGE
     path_state.Store4(at+16,uint4(asuint(g.emission),uint(g.other_surface)));
+#else
+    path_state.Store3(at+16,asuint(g.emission));
+#endif
     path_state.Store3(at+32,asuint(primary));
     path_state.Store3(at+48,asuint(fraction));
     at+=64;

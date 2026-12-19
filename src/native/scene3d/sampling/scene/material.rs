@@ -24,6 +24,7 @@ pub(super) struct Evaluation {
     images: Vec<NativeTexture>,
     pub has_solids: bool,
     pub has_transmission: bool,
+    pub has_glass: bool,
     pub standard: bool,
     pub base_map_only: bool,
     pub solid_rows: Vec<bool>,
@@ -170,6 +171,7 @@ impl Evaluation {
                     && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
             }),
             has_solids: materials.iter().any(|m| m.thickness > 0.),
+            has_glass: materials.iter().any(|m| m.transmission != 0.),
             base_map_only,
             has_transmission: materials
                 .iter()

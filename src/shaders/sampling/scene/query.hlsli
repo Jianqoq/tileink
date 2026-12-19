@@ -36,24 +36,6 @@ void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f
 }
 
 #ifdef TI_MASKS
-#if TI_REPEAT_BILINEAR
-// Equivalent level-zero bilinear taps. Wrapping is exact for power-of-two
-// extents, including the negative neighbour across a repeating seam.
-float ti_repeat_alpha(uint i,float2 uv){
-    uint4 rect=uint4(ti_table(objects,i+1u));
-    float2 p=uv*rect.zw-0.5f;
-    uint2 q=uint2(int2(floor(p)));
-    uint2 a=q&(rect.zw-1u),b=(q+1u)&(rect.zw-1u);
-    uint4 at=rect.x+uint4(a.x,b.x,a.x,b.x)+uint4(a.y,a.y,b.y,b.y)*rect.z;
-    uint w,h;
-    opacity_maps[0].GetDimensions(w,h);
-    uint4 x=at&(w-1u),y=(at>>firstbitlow(w))+rect.y;
-    float4 alpha;
-    [unroll]for(uint k=0;k<4;k++)alpha[k]=opacity_maps[0].Load(int3(x[k],y[k],0)).a;
-    float2 t=frac(p);
-    return lerp(lerp(alpha.x,alpha.y,t.x),lerp(alpha.z,alpha.w,t.x),t.y);
-}
-#endif
 float ti_alpha_map(uint tex,uint i,float2 uv){
     return ti_sample_alpha(tex,uint4(ti_table(objects,i+1u)),ti_table(objects,i+2u),
                            ti_table(objects,i+3u),uint4(ti_table(objects,i+4u)),uv);
@@ -82,7 +64,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     float2 uv=0;
     [unroll]for(uint k=0;k<3;k++)
         uv+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(32u*ids[k]+24u));
-    opacity*=ti_repeat_alpha(i,uv);
+    opacity*=ti_repeat_alpha(uint4(ti_table(objects,i+1u)),uv);
 #else
     if(stride>32u){
         float alpha=0;
@@ -228,7 +210,9 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
         uint2 id=uint2(q.CandidateInstanceID(),q.CandidatePrimitiveIndex());
         float2 uv=q.CandidateTriangleBarycentrics();
-        if(ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
+        // A new camera segment has no departure triangle. Keep all
+        // endpoint and folded-edge checks on continuation rays.
+        if(source.x!=~0u && ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o))continue;
         if(enclosing!=~0u && id.x==enclosing && id.x!=source.x){
             if(ti_inward_contact(id,o,d,q.CandidateTriangleRayT()))continue;
         }

@@ -14,6 +14,8 @@ pub(in crate::native) struct Placement {
 #[derive(Clone)]
 pub(in crate::native) struct PoseInput {
     pub image: Rc<super::texture::State>,
+    /// Follows pose updates even when the geometry slot survives a refit.
+    pub bounds: Rc<Cell<Option<[glam::Vec3; 2]>>>,
     pub version: u64,
     pub rows: u32,
 }

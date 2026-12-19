@@ -632,20 +632,17 @@ impl ViewBuffer {
                     .raster
                     .as_ref()
                     .ok_or_else(|| invalid("missing raster surface"))?;
-                jobs.push(
-                    raster
-                        .draw(
-                            scene,
-                            camera.view_projection,
-                            bits,
-                            &hits
-                                .material
-                                .as_ref()
-                                .ok_or_else(|| invalid("missing raster palette"))?
-                                .solid_rows,
-                        )?
-                        .measured("Raster visibility", start, scene.keys.len()),
-                );
+                let (visibility, draws) = raster.draw(
+                    scene,
+                    camera.view_projection,
+                    bits,
+                    &hits
+                        .material
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing raster palette"))?
+                        .solid_rows,
+                )?;
+                jobs.push(visibility.measured("Raster visibility", start, draws));
                 let resolve = std::time::Instant::now();
                 jobs.push(
                     hits.submit_primary(scene, camera, Some((raster.ids(), bits)))?

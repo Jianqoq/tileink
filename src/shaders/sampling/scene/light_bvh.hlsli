@@ -1,9 +1,10 @@
 // Bound the receiver cosine over the cluster sphere. Inside a cluster
 // the squared radius keeps a centroid at the receiver from dominating.
 float ti_node_score(uint node,float3 pos,float3 n){
-    float4 lower=TI_LOAD(light_tree,ti_node_at(node,0));
     float4 upper=TI_LOAD(light_tree,ti_node_at(node,1));
     float score=upper.w;
+#if !TI_DISTANT
+    float4 lower=TI_LOAD(light_tree,ti_node_at(node,0));
     if(lower.w>0.0f){
         float3 delta=0.5f*lower.xyz+0.5f*upper.xyz-pos;
         float3 extent=0.5f*upper.xyz-0.5f*lower.xyz;
@@ -21,7 +22,9 @@ float ti_node_score(uint node,float3 pos,float3 n){
             }
         }
         score+=lower.w*factor/(12.56637061f*max(max(d*d,radius*radius),1e-10f));
-    }else if(node>=settings.layout_info.w && score>0.0f){
+    }else
+#endif
+    if(node>=settings.layout_info.w && score>0.0f){
         uint key=uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
         if(any(n!=0) && TI_LOAD(emitters,ti_emitter_at(key,0)).w==0.0f)score*=saturate(dot(n,-TI_LOAD(emitters,ti_emitter_at(key,1)).xyz));
     }
@@ -33,10 +36,17 @@ float ti_node_score(uint node,float3 pos,float3 n){
 // to evaluate the full mixture PDF for either choice.
 uint ti_walk_bvh(float3 pos,float3 n,float2 u,uint known,out float weight){
     const float defense=0.05f;
+#if TI_LIGHT_PAIR
+    const uint count=2;
+#else
     uint count=settings.region.z;
+#endif
     uint ordinal=min(uint(u.y*float(count)),count-1u);
     if(known!=~0u)ordinal=known;
     uint node=1u,first=0u,width=settings.layout_info.w;
+#if TI_LIGHT_PAIR
+    width=2u;
+#endif
     float mass=1.0f,xi=u.y;
     while(width>1u){
         width>>=1u;

@@ -44,7 +44,7 @@ pub struct Deformer {
 pub struct Stream {
     pub(super) image: NativeTexture,
     pub(super) count: usize,
-    pub(super) bounds: std::cell::Cell<Option<[glam::Vec3; 2]>>,
+    pub(super) bounds: std::rc::Rc<std::cell::Cell<Option<[glam::Vec3; 2]>>>,
 }
 impl Stream {
     fn allocate(ctx: &NativeContext, count: usize) -> Result<Self, NativeError> {
@@ -52,7 +52,7 @@ impl Stream {
             return Err(invalid("invalid deformation vertex count"));
         }
         Ok(Self {
-            bounds: std::cell::Cell::default(),
+            bounds: std::rc::Rc::default(),
             count,
             image: ctx.create_texture_format(
                 [768, count.div_ceil(256) as u32],
