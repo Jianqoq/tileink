@@ -10,31 +10,30 @@ title: 独立采样
 
 RR 可独立跟踪光滑电介质上的反射运动。1 SPP 时，在共享 G-buffer、单方向光和集中 HDR 环境的特定 Deferred Local 配置下，粗糙透光薄片的直射日光按像素覆盖单独合成。更高采样数继续使用逐样本覆盖。第三方滤镜只有显式启用 `RayPlugin::separates_sunlight()` 才会接收到这种光学数据。
 
-`scene::GpuTransport` 共用混合、实时路径与参考积分。先运行主可见性，再按视口创建实例。下例用一个储备池分配零到三次反弹的直接连接。
+`scene::GpuTransport` 共用混合、实时路径与参考积分。每个视口保留一份实例。下例使用已经提交的主命中，最多追踪三次次级命中。
 
 ```rust
 use tileink::scene3d::sampling::scene::{
-    GpuTransport, TransportMode, TransportReuse, TransportSettings,
+    GpuTransport, TransportMode, TransportSettings,
 };
 let mut transport = GpuTransport::new(&primary)?;
 let mut settings = TransportSettings {
     mode: TransportMode::Hybrid,
-    reuse: TransportReuse::Enhanced,
     ..Default::default()
 };
 settings.rays.max_bounces = 3;
 transport.render(scene, &primary, &lights, settings)?.wait()?;
 ```
 
-跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可通过 `render_raster` 提供外部图集。Path 追踪相机射线。复用选项有 Off、Direct、Indirect、Path、Enhanced。开启后使用一个像素中心样本。间接、路径和混合长度复用共享 Enhanced 的材质路径重放。用 `signals(&primary)` 查询匹配的中心样本和引导图。当前输出未降噪。
+跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可用 `render_raster` 提供匹配的外部图集。Path 从相机发射射线，在首命中生成所需引导数据。`signals(&primary)` 提供匹配的信号，输出辐射度保留原始采样结果。
 
-实时视口可在 `reuse = Off` 时开启 `RaySettings::path_guiding`。运行 `reference_trace live` 时可设置 `TRACE_GUIDING=on`。引导使用上一帧的世界空间方向分布，不会自动打开辐射缓存。固定候选数的 ReSTIR 直接读取场景材质表，仅在插件要求时生成完整的屏幕材质图集。
+原生视口可开启 `RaySettings::path_guiding`。运行 `reference_trace live` 时可设置 `TRACE_GUIDING=on`。引导使用上一帧的世界空间方向分布，与当帧辐射缓存分开选择。
 
 原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。Alpha 裁剪和混合覆盖会在写深度前按首命中阈值筛选，和光追使用相同的基础色贴图、顶点及材质透明度。混合覆盖的阴影仍按每层透明度衰减。RR、REBLUR 和 RELAX 复用主命中和光照阶段的引导数据。固定拓扑的变形网格与光追加速结构共用当前姿态，视锥外的实例仍会投射阴影并出现在反射中。混用顶点布局、由 GPU 生成实例变换、缺少图元编号或编号超出打包范围时，保留硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
 
 在 Studio 的 Hybrid 相机选择 Direct lighting → Deferred，或设置 `pbr::RaySettings::direct_lighting` 为 `pbr::DirectLighting::Deferred`，可将首表面直接光与散射合并。有效解析光源不超过 64 盏时，方向光、点光和聚光在局部最多 8 盏时逐灯计算，超过局部上限用光源树采样。面光、发光网格和环境继续采样。有多种光源的场景里，漫透射薄片用双面光源树选灯。其他表面逐灯计算后若只剩环境光，直接对环境采样。阴影用射线查询。融合路径无需直接光全屏图。
 
-Hybrid 在固定采样、支持光栅可见性时，可将 Deferred 与 RR、NRD、NRC 或 SHaRC 组合使用。Megakernel 支持 1–4 SPP，Local 配合降噪或缓存也支持更高采样数。混合光源下，分离光照分量的路径通过光源树抽取一个直接光样本，避免重复追踪太阳与天空的阴影。未启用缓存的多采样降噪会在第一个光栅命中之外测试各自的亚像素位置。NRC 和 SHaRC 二选一，训练使用独立的间接漫反射数据，多次采样仍共享首命中。
+固定预算且支持光栅可见性时，Hybrid 可将 Deferred 与 RR 或 NRD 组合使用。Megakernel 支持 1–4 SPP，Local 配合降噪支持更高采样数。首样本复用光栅命中，其他样本分别测试亚像素位置。混合光源下，分离光照分量的路径通过光源树抽取一个直接光样本。
 
 单个内置 RR、REBLUR 或 RELAX 滤镜可以直接接收光照阶段写入的 SDK 输入。适用条件见下文的 Deferred Local 单样本路径。材质着色、辐射累加和运动计算保持 FP32。滤镜仍会执行重建和合成。自定义插件默认使用完整引导数据。只消费命中距离的滤镜仍可通过 `RayPass::surface_targets` 提供三个半精度纹理，按当帧分量图集高度判断是否启用。
 
@@ -42,7 +41,7 @@ Hybrid 在固定采样、支持光栅可见性时，可将 Deferred 与 RR、NRD
 
 在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。
 
-Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、储备池、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
+Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
 
 单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的一类场景。优化要求 Hybrid Deferred、1 SPP、关闭轮盘、标准粗糙材质、无镜面透射和体介质。叶片仍可双面漫透射。增加光源、更换材质或改变输出要求时会重新判断。
 
@@ -54,7 +53,7 @@ DX12 保留分段调度。符合条件的 RAW 路径将区域内像素位置和�
 
 Local 根据整个场景决定保存哪些路径状态。标准无贴图材质只需保存已命中的实例、三角形、重心坐标和距离，恢复时直接重建几何，无需重复追踪。纯环境光下已命中的路径可省去上一个接收点的信息。多层标准玻璃保留有序的实例栈，从材质表恢复折射率。需要贴图足迹、材质图或介质自由程时仍保存对应的完整状态。
 
-`indirect_denoise` 按 GI、反射、折射分别设置空间降噪强度（0 到 1），默认全部关闭。三个分量共用相机完整采样预算。仅适用于固定 1 到 4 SPP、Raw、Megakernel 或 Local 的 Deferred Hybrid。同时请求空间降噪与辐射缓存时使用 Integrated。实际自适应分配、时域复用、路径引导、焦散分支或不支持光栅可见性的场景沿用 Integrated。若同时请求非零空间降噪强度和 SDK 降噪，使用 Integrated 和 SDK 降噪。
+`indirect_denoise` 按 GI、反射、折射分别设置空间降噪强度（0 到 1），默认全部关闭。三个分量共用相机完整采样预算。仅适用于固定 1 到 4 SPP、Raw、Megakernel 或 Local 的 Deferred Hybrid。实际自适应分配、路径引导、焦散分支或不支持光栅可见性的场景沿用 Integrated。若同时请求非零空间降噪强度和 SDK 降噪，使用 Integrated 和 SDK 降噪。
 
 点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
 
@@ -114,42 +113,11 @@ CPU 可用 `budget::History`，GPU 可使用 `GpuBudget` 的两个实例交替�
 
 低样本数下，历史可能从未命中稀有亮点。自适应分配对此没有误差保证。建议以固定模式作对照。
 
-## ReSTIR 路径复用
+## ORCA 当帧间接光缓存
 
-每个视口独立持有 `Restir` 或 `GpuRestir`。策略使用相同的帧、表面和候选接口，选择时先确定要估计的积分。
+`RadianceCache::Native` 为默认值，对应界面里的 Off。试用 `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` 时，设置 `GpuTransport::set_cache` 或 `pbr::RaySettings::cache`。按比例手动指定种子像素数，`voxel_size` 为世界空间最小单元的边长。所有像素独立追踪相机射线，符合条件的漫反射次级命中可以复用本帧种子的间接光。未命中时继续追踪。共享可能改变局部间接光，参考图请使用 Off。
 
-| 策略 | 适用范围 |
-| --- | --- |
-| `Direct` | 同一端点测度的直接贡献 |
-| `Indirect` | 次级顶点重连，按立体角变化校正 |
-| `Path` | 随机重放与几何重连 |
-| `Enhanced` | 直接与间接路径同池，互选邻居、双向足迹、双运动矢量及重复分数 |
-
-```rust
-use tileink::scene3d::sampling::restir::{Frame, Restir, Settings, Strategy};
-
-fn estimate(input: &Frame) -> Result<(), Box<dyn std::error::Error>> {
-    let mut settings = Settings::new(Strategy::Enhanced);
-    settings.duplication = None;
-    let mut view = Restir::new(settings)?;
-    let estimates = view.run(input)?;
-    println!("{:?}", estimates[0].rgb);
-    Ok(())
-}
-```
-
-连续帧要复用同一个视图实例，切换相机或重新分配候选标识时更新 `generation`。候选密度应包含选中路径类别的概率，随机终止也要计入次数。增强版的 RGB 已按各候选的贡献合成。不要再乘一次样本权重或叠加独立的直接光估计。
-
-小型可枚举候选表可用 `GpuRestir` 与 CPU 逐像素核对。大候选域用 CPU 的 `Restir::run_with` 或 GPU 的 `GpuSparse`，按需计算 32 位 key 对应的路径。接入方提供生成、重放和求值函数，处理实际场景求交、可见性和概率。
-
-### GPU 常驻模式
-
-- 在 `resident` 中用 `GpuDistribution` 从纹理权重构建 CDF、二维网格、别名表或等质量切片。别名表最多 1024 项，切片最多 16 层。`GpuTiles` 用整表有效标记拒绝概率丢失的候选池。
-- `GpuController` 接收已完成的时间，再把目标直接传给 `GpuBudget::controlled`。分配图可以交给 `GpuSparse`。
-- 纹理按高度堆叠单位法线与深度、表面标识、两组运动向量和自定义数据。动态场景交替使用两张纹理，直到下一帧提交前保留前一张。路径候选只保存当前代表，开启时间历史时每像素三个池共 192 字节，重复评分另占 16 字节。
-- `compact_replay` 可在每个 8×8 组内按深度压缩未完成的任务。短路径上同步成本可能超过收益，默认逐线程重放。`settings.enhancements = Enhancements::ALL.without(Enhancements::FOOTPRINTS)` 可单独停用足迹判定。其他开关包括 `PAIRS`、`FORCE_NEE`、`ALTERNATE` 和 `MARGINALIZE`。
-
-默认增强策略根据样本复制情况缩短历史，有偏差风险。设为 `None` 可关闭此项并固定历史上限。更多原理见 [ReSTIR PT Enhanced 论文](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/)。
+启用缓存需要 Path、Local、分层采样、1 SPP 和至少两次反弹，关闭轮盘、引导、焦散分裂与光子功能。种子比例大于 0 且不超过 100%。100% 直接走无缓存路径。时间降噪的历史独立维护。
 
 ## GPU 场景查询
 
@@ -162,24 +130,18 @@ Vulkan 需要在创建设备时启用透明度微映射扩展。DX12 需要 DXR 
 ```rust
 use tileink::scene3d::sampling::{
     SamplingDevice,
-    restir::{Settings, Strategy},
-    scene::{CameraFrame, GpuSceneSampler, QueryCache, QueryFlags},
+    scene::{GpuVisibility, PrimaryCamera, QueryCache, QueryFlags},
 };
 
 let device = SamplingDevice::new(&context);
 let mut cache = QueryCache::new(&device);
-let settings = Settings { compact_replay: true, ..Settings::new(Strategy::Enhanced) };
-let mut sampler = GpuSceneSampler::new(&device, [640, 360], settings, 3)?;
-for (i, view_projection) in cameras.into_iter().enumerate() {
-    let view = scene.queries(&mut cache, |id| QueryFlags {
-        endpoints: id == target_id,
-        ..QueryFlags::default()
-    })?;
-    let _job = sampler.run(view, CameraFrame {
-        view_projection, number: i as u32, generation: 0,
-        draws: 4, candidates: 1, allocation: None,
-    })?;
-    let reservoirs = sampler.texture();
+let mut primary = GpuVisibility::new(&device, [640, 360])?;
+primary.enable_motion();
+for view_projection in cameras {
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let camera = PrimaryCamera { view_projection, ..Default::default() };
+    let _job = primary.run(view, camera)?;
+    let hits = primary.hits();
 }
 ```
 
@@ -223,44 +185,30 @@ Hybrid 与 Path 可通过 `pbr::RaySettings::tlas` 传入 `TlasPolicy`，与 `ge
 
 完成首次提交后，固定拓扑实例可用 `cache.gpu_transforms(&rows)?` 接收三层 RGBA32F 仿射行，按命中槽顺序排列。变形角色应先提交骨骼与形态更新。GPU 检测变化并生成原生描述符，PTLAS 更新只提交变换或姿势改变的记录。普通 TLAS 在容量匹配时复用顶层存储，队列屏障保证之前的查询先完成读取。超出容量或切换布局需要重建。PTLAS 的 Morton 分组也在 GPU 上执行，分区内次序可能变化。稀疏更新统计给出触及分区数的上界。CPU 仍负责拓扑、资源分配和调度。
 
-配置阶段可以用 `set_packed_surfaces(true)?` 选择四平面压缩属性，或用 `request_materials` 选择四平面 `MaterialOutput::Core` 和按像素需求掩码。对大范围 UV 或精度敏感数据保留全精度。把可见性对象传给 `GpuSceneSampler::with_visibility` 后，每帧只调用采样器，`visibility()` 返回共用结果。可选 `detail_budget(Some(min))?` 使用粗糙度和法线偏差分配采样次数，不能同时指定外部预算。
+配置阶段可以用 `set_packed_surfaces(true)?` 选择四平面压缩属性，或用 `request_materials` 选择四平面 `MaterialOutput::Core` 和按像素需求掩码。对大范围 UV 或精度敏感数据保留全精度。
 
 固定拓扑可用 `edit_transforms` 按槽提交稀疏变换。`run_queued` 在不透明或仅常量裁切场景直接查询。使用透明度贴图时，GPU 抽取 64 个位置。有效射线少于 16 条且覆盖至少三个有符号主轴时，压缩射线并按区间和方向分组。其他情况按屏幕坐标追踪。两条路径都会检查完整输入。建议与直接查询对比成本。
 
-内置场景采样器的单段和多段路径每个蓄水池都用三层。第二层输出估计可见性和年龄，第三层缓存选中的端点编号和重放签名。多段路径在新接收点重放前缀并复查遮挡。自定义回调用四层。
-
-首次采样前可调用 `sampler.prewarm_transforms(TransformStream::Local)`，把下一帧的变换管线编译移至首帧。按实际提交方式选择 `Local`、`LocalDirty`、`World` 或 `WorldDirty`。
-
-每帧一次提交覆盖主射线、接收点、候选、重放、遮挡和时空复用。可将分配纹理传给 `allocation`。结果第二个平面存放可见率估计和历史年龄，`read()` 仅供调试。改变相机机位时可复用历史，切镜时递增 `generation`。
-
-内置估计器把标有 `endpoints` 的实例三角形作为连接目标，按均匀方向重放中间线段，双面求交，材质场景支持 MASK 裁切。BLEND 的最近命中阈值默认为 0.5，终点按覆盖率加权，连接线段和 `GpuQueries::transmittance` 逐层累乘 1 − α。直接、间接、路径、增强四种配置分别使用一段、两段、固定段数和混合段数。独立查询可用 `GpuQueries`。自定义采样可用 `GpuSparse::new_scene` 和 `run_scene`。这些接口只计算几何采样，不给场景添加光照或降噪。
-
 ### 在已有命中上抽取一盏灯
 
-DX12 和 Vulkan 使用同一套接口。先建立光源列表，再为每个视口分别选择抽样方式和是否复用。灯、网格和相机须使用相同的场景原点。下面假设已有采样设备 `device`、查询视图 `view` 和连续帧号 `frame`。
+DX12 和 Vulkan 使用同一套接口。先建立光源列表，再为每个视口选择抽样方式。灯、网格和相机须使用相同的场景原点。下例假设已有采样设备 `device`、查询视图 `view` 和连续帧号 `frame`。
 
 ```rust
 use tileink::scene3d::sampling::{
     Domain, Sampler, Sequence, Sequences,
-    scene::{CandidateBudget, LightStrategy},
-    scene::{LightReuse, GpuLights, GpuLightSampler, GpuVisibility, Light, LightDraw,
-            LightKind, LightClipmap, LightSelection, PrimaryCamera, RestirLights},
+    scene::{GpuLights, GpuLightSampler, GpuVisibility, Light, LightDraw,
+            LightKind, LightClipmap, LightSelection, PrimaryCamera},
 };
 
 let lamp = Light::new(
     LightKind::Point { position: [0., 2., 0.] },
     [5., 3., 1.],
 );
-let mut lights = GpuLights::new(&device, &[lamp])?;
+let lights = GpuLights::new(&device, &[lamp])?;
 let mut primary = GpuVisibility::new(&device, [1280, 720])?;
 primary.enable_motion();
 let mut draws = GpuLightSampler::new(&primary)?;
 draws.selection = LightSelection::ReGirClipmap(LightClipmap::default());
-draws.reuse = LightReuse::Restir(RestirLights {
-    strategy: LightStrategy::Direct,
-    budget: CandidateBudget::Fixed(4),
-    history_limit: 32, neighbors: 4,
-});
 let routes = Sequences::default()
     .with(Domain::LightChoice, Sequence::OwenSobol)
     .with(Domain::LightSurface, Sequence::Stbn);
@@ -282,9 +230,7 @@ let candidates = draws.output();
 
 ReGIR 每格保留 `slots` 个样本，每个样本从 `candidates` 次抽取中重采样而来。格内允许重复选中同一盏灯。两种网格均在覆盖范围外回退到光源树。多层网格支持 1 到 12 层，`refresh_period` 表示轮换所有槽位需要的帧数，不能超过槽位数。新进入的格子或灯表发生变化时立即刷新。纹理宽度是 X 格数乘槽位数，高度是 Y 格数乘 Z 格数乘层数，均需在设备限制内。
 
-每种选灯方式都能搭配 `LightReuse::Independent` 或 `LightReuse::Restir`。独立抽样是默认行为。复用模式从 `index` 开始取 1 到 64 个初始候选，不能超出每帧采样块。把 `history_limit` 设为 0 可关闭时间复用，最大为 65535。把 `neighbors` 设为 0 可关闭空间复用，最大为 8。两项都关闭时仍对当前像素的多个候选做一次重采样。
-
-重采样的目标值估计几何贡献。空间复用后会重新检查当前遮挡。时间历史保存在 `draws.reservoirs()`，增强模式保留空间复用后的结果，其他模式保留空间复用前的结果。相机切换、跳帧、更新灯表和更换视口会使历史失效。场景变化后要重新提交主可见性，单独修改解析灯只需 `lights.update(&list)?`。
+要从同一次主命中抽取多组光源，可创建 `GpuLightBatch`。`LightRequest` 的选灯方式、索引和掩码全部相同的请求共用结果。
 
 ### 自发光网格和天空
 
@@ -307,7 +253,7 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 
 网格灯支持每个实例一种发光颜色，直接读取场景中已变形的三角形。天空采用经纬图，顶端朝 +Y，经度从 +X 向 +Z 增加。传入空网格列表或 `set_environment(None)` 可分别移除。解析灯、网格三角形与天空共用最多 1,048,576 个有效叶子。查询视图变化时，包含网格灯的组合表会重新生成。每盏解析灯的 `importance` 调整选中倾向，不改写发光颜色。
 
-### 输出与复用边界
+### 选灯输出和权重
 
 `draws.output()` 是一张 RGBA32F 纹理，包含与视口同尺寸、上下叠放的三个公共平面。
 
@@ -317,137 +263,22 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 | 1 | 线性发光 RGB | 从 1 开始的灯号。依次是解析灯、网格实例、天空，0 表示空样本 |
 | 2 | 选灯校正权重 W、条件立体角密度、聚光锥衰减 | 整条路径的透过率。掩码为 0 时跳过遮挡查询 |
 
-独立 BVH 抽样时 W 是选中概率的倒数。ReGIR 和 ReSTIR 提供经过重采样的校正权重。后续估计要乘以 W，矩形、网格三角形和天空还要除以条件立体角密度。其他灯的密度字段为 0。空样本和被遮挡的样本都要计入抽取次数。
+独立 BVH 抽样时 W 是选中概率的倒数。ReGIR 提供经过重采样的校正权重。后续估计要乘以 W，矩形、网格三角形和天空还要除以条件立体角密度。其他灯的密度字段为 0。空样本和被遮挡的样本都要计入抽取次数。
 
-### 路径空间和候选预算
-
-真实灯表只接受 `LightStrategy::Direct` 与 `LightStrategy::Enhanced(EnhancedLights { .. })`。前者从首个表面直接选灯。后者在 GPU 上抽取包含首尾的 `min_bounces..=max_bounces`，范围为 0 到 7。0 次反弹直接连灯，1 次反弹经过一个中间表面。最后的连灯段不占反弹次数。切换路径域时丢弃旧历史。低层几何测试仍可单独验证间接重连与固定路径重放。
-
-| `CandidateBudget` | 分配方式 |
-| --- | --- |
-| `Fixed(n)` | 在允许的长度上均匀抽取 n 次 |
-| `Split { direct, indirect }` | 直接和间接各用指定数量，间接部分均匀抽取正反弹次数 |
-| `Combined { direct, enhanced }` | 一部分只抽直接光，另一部分在含 0 的完整范围抽样。共用一个蓄水池，按混合概率校正重叠 |
-| `Adaptive { min, max }` | GPU 读取上一帧候选目标的相对方差、运动长度及可用的材质特征。切镜或遮挡变化导致历史失效时用上限。混合域至少保留两次抽样 |
-
-每个有效分区必须有正预算。每像素最多 64 个候选，预留的最大数量加起始索引不能超过每帧采样块。自适应使用上帧方差提前分配，本帧不按抽样结果中途停止。它是启发式分配，不保证最小方差。
-
-令 L 为允许的长度数。对长度 k，混合概率 q(k) 为各策略选择该长度的概率按候选数加权后的均值。例如直接提案 2 个、统一提案 2 个，允许 0、1、2 次反弹时，三项概率分别为 2/3、1/6、1/6。入池前将 W 乘以 `1 / (L × q(k))`，跨像素和跨帧保留抽中的长度。后续只除以一次输出的规范长度概率 `1/L`。不要再除以 q，也不要把两个覆盖同一域的独立结果直接相加。
-
-`PrefixProposal::Reconnect` 在最后一个中间点按面积重连，立体角密度为距离平方除以活动实例数、实例三角形数、三角形面积和投影余弦绝对值的乘积。更早的中间点与 `Hemisphere` 使用均匀半球。方向重放沿用种子，在当前几何上重新求交。方向射线按二值覆盖率处理透明几何，重连使用线段透过率。掩码为零跳过遮挡查询，仍需找到实际表面。
-
-`Material(Scatter)` 为各次反弹指定同一提案。可选 Lambert 余弦半球、各向同性 GGX 可见法线、理想镜面、介电反射和折射，以及基础层和清漆层的混合。粗糙度取 0 到 1，eta 是入射介质与出射介质的折射率之比。多层提案对同方向连续概率密度求和，对重合的镜面事件单独合并概率质量。落到表面下方的无效反射计为空样本，不能一直重抽到成功。
-
-`PrefixProposal::Surface` 在每个散射顶点使用实际命中的实例、图元和重心坐标。先调用 `request_materials` 或 `set_materials`，然后提交主可见性。Enhanced 可以直接读取完整的首个命中材质。使用 Core、按需遮罩未覆盖当前像素或命中次级表面时，从常驻网格和材质表重新求值。缺少材质行会使该前缀失效。仅采直接光的固定预算无需绑定材质。
-
-Enhanced 追加两层输出。第 3 层是末端表面坐标与总段数。第 4 层 XY 保存种子的低、高 16 位，Y 的第 16 位起为离散事件掩码，最低位对应第一次反弹。Z 是前缀每一步的密度或离散概率质量之积，W 是规范长度概率。求路径和时还要除以这两项。前缀中断输出全零，仍计入样本数。
-
-### 逐次反弹的 GPU 采样
-
-`GpuPathSampler` 沿用主可见性、加速结构和光源表，在每个命中点生成一对候选，供后续阶段使用。这里只生成样本及其概率，不累计辐亮度，不做降噪。
-
-```rust
-let mut paths = GpuPathSampler::new(&primary)?;
-let budget = PathBudget {
-    max_bounces: 5,
-    roulette: Some(Roulette { start: 2, survival: 0.8 }),
-    exterior_ior: 1.0,
-};
-let job = paths.run(scene, &primary, &lights, draw, budget)?;
-```
-
-`max_bounces` 表示允许到达的次级顶点数，范围为 0–7。值为 0 时仍会在相机命中点生成局部提案。轮盘赌在指定深度生成独立随机数，只有继续路径才把存活概率乘入前缀密度。若已经使用联合前缀密度，不要再除一次存活概率。光源选择、光面位置、散射选择、散射方向和终止各自使用 `Sampler` 对应的维度和序列。
-
-相机按像素的横纵跨度分别初始化位置与方向微分。镜面反射和折射继续传播微分，使用顶点法线的变化近似曲率。粗糙事件及退化方向改用射线锥估计足迹。四组 UV 共享主表面的 mip 和各向异性过滤。法线贴图没有独立微分。透明裁切与材质贴图合计最多绑定 14 页。
-
-粗糙反射和折射使用各向异性 GGX 可见法线，透射使用折射半向量的雅可比。镜面事件的概率质量和立体角密度分开保存。材质提案还包含漫反射、漫透射、独立法线的清漆、Charlie 绒面及三波长薄膜干涉。各层混合比例用于分配样本。只有几何法线允许的方向才能继续，拒绝后保留空样本。
-
-厚度大于零表示闭合介质。首次命中体边界时沿视线反向查询，恢复相机所在的嵌套或相交介质，最多检查 128 个交点。按实例身份保留最多 8 层，后进入的介质优先。离开被覆盖的介质不改变当前折射率。仅透射改变成员。闭合壳体需保持绕序一致，每个体单独实例化。零厚度薄片的透射保持原方向。体吸收和散射尚未建模。
-
-同一顶点的光源和 BSDF 提案共享一次光源 BVH 选取。给定发光体编号，两种方法都对同一方向求值。令 a、b 为选灯概率乘以各自的条件方向密度，光源权重为 `a² / (a² + b²)`。BSDF 提案在自己的样本上交换两项。理想事件只与相同概率测度比较。ReSTIR 的归一化权重不能充当 PDF，不能把两条入口覆盖同一域的结果直接相加。
-
-用 `GpuLightBatch::partitioned` 组合需要相加的不同深度。它检查可见性掩码一致，并要求每个深度恰好有一个策略负责。用 `ContributionPlan::owner` 查询所属请求。重叠提案应在同一 Combined 预算中求混合概率。普通批次仍可单独对照相同深度的不同策略。
-
-主机按深度上限录制命令。GPU 将仍然活动的路径按下一命中点的透射类别从队列两端写入，生成间接调度参数。像素独占路径状态，调度顺序不改变随机地址。`run_with_vertices` 的回调在录制时插入每个深度的 GPU 消费者。读取时检查深度，已经终止的像素保留先前记录。普通 `output()` 仅保留最后一次访问到的顶点。每像素的结果图集占 192 字节，路径状态占 192 字节，两个索引队列合计占 8 字节，另需少量计数器和调度参数。
-
-| 3×4 RGBA32F 图块，行优先 | 通道 |
-| --- | --- |
-| 0 | 命中坐标 XYZ、终止原因。相机未命中时记录全零 |
-| 1 | 散射方向 XYZ、局部 PDF 或离散质量 |
-| 2 | 着色法线 XYZ、顶点深度 |
-| 3 | UV0、射线锥直径和扩散率 |
-| 4 | 入射与出射 IOR、入射栈深、透射标记 |
-| 5 | 到达当前点的 log₂ 联合前缀密度、累计存活概率、本段存活概率、离散事件位掩码 |
-| 6 | 连灯方向 XYZ、距离 |
-| 7 | 光源样本的联合光源 PDF、联合 BSDF PDF、MIS 权重、公开光源 ID |
-| 8 | 散射样本的联合 BSDF PDF、联合光源 PDF、MIS 权重、到选定光源的距离，未相交为零 |
-| 9 | 两条连接的透过率、选灯概率、光源种类 |
-| 10 | 线性基础色 RGB、感知粗糙度 |
-| 11 | 实例槽、图元、材质行、反向局部 PDF 或离散质量 |
-
-终止码依次为 0 相机未命中、1 达到上限、2 无效散射、3 轮盘赌终止、4 离开场景、5 材质缺失、6 介质边界不合法。第 0 块的 W 为 0 且第 1 块有有效提案时，表示当前波次仍会继续。
-
-### 共享和存储
-
-`GpuLightBatch::new(&primary, &requests)` 合并选灯器、复用参数、采样索引和遮挡掩码均相同的请求。使用同一个采样序列与帧号调用 `run`，按原请求序号读取 `output`。重复项共享纹理与一次历史推进。不同请求仍独立维护历史，批处理不合并任意估计量。共用灯表的采样器复用最近一次匹配网格、种子和帧号的 ReGIR 结果。更换灯表或网格会失效。多个交替网格会重新调度。
-
-`storage_bytes()` 统计输出与历史的逻辑字节数，不含共享网格、场景、属性图、驱动对齐和在途资源。1920 × 1080 时，Direct 带时间历史约 284.8 MiB。默认 Enhanced 将法线压为两个 12 位八面体坐标，种子、长度、计数与面编号保持整数精度。开启固定选灯后不必保留重选随机数，双历史和输出从 474.6 降至 411.3 MiB。关闭时间和空间复用后只分配一份 Enhanced 记录，约 284.8 MiB。
-
-### 使用真实光源的 Enhanced
-
-```rust
-use tileink::scene3d::sampling::{
-    restir::Enhancements,
-    scene::EnhancedLights,
-};
-
-draws.reuse = LightReuse::Restir(RestirLights {
-    strategy: LightStrategy::Enhanced(EnhancedLights {
-        min_bounces: 0, max_bounces: 3,
-        enhancements: Enhancements::ALL,
-        duplication: Some(0.1),
-        ..Default::default()
-    }),
-    budget: CandidateBudget::Combined { direct: 1, enhanced: 3 },
-    history_limit: 32,
-    neighbors: 2,
-});
-```
-
-`neighbors` 指 0 到 8 轮空间复用。默认在半径 4 像素内配对。可用 `Enhancements::ALL.without(Enhancements::PAIRS)` 禁用互选邻居。其余开关同样可单独关闭。
-
-| 选项 | 启用时 | 关闭时 |
-| --- | --- | --- |
-| `FOOTPRINTS` | 正反向足迹控制路径共享，阈值为主射线足迹的 `footprint_scale` 倍 | 使用最短连接距离 `min_distance` |
-| `FORCE_NEE` | 保留选中的真实灯与发射点坐标 | 按原随机数在接收点重新选择并校正权重 |
-| `ALTERNATE` | 主重投影失败后尝试备用位移 | 仅使用主运动矢量 |
-| `MARGINALIZE` | 保留最后一轮复用的加权 RGB 和 | 只保留代表样本的加权 RGB |
-
-可将视口大小的 RGBA32F 纹理赋给 `draws.alternate_motion`，XY 为上一帧坐标减当前坐标，单位为像素。没有独立的备用位移时，只在有效重投影附近搜索同一图元。切镜和灯表改变会清除历史。
-
-`duplication` 控制重复样本对历史上限的影响。默认在 17×17 邻域内按起源种子计数，重复越多，允许复用的历史越短。此自适应处理可能引入偏差。设为 `None` 可固定上限。`defensive` 是留给本地样本的最低份额。
-
-`draws.reservoirs()` 的第 4 个平面保存加权可见发光 RGB 与代表样本的透过率。关闭 `FORCE_NEE` 才会增加第 5 个平面用于重放选灯。RGB 是用于验证的采样统计，不能再乘 W。
-
-### 增量更新和时间预算
+### 增量更新
 
 - 首次提交后可用 `cache.gpu_dirty_transforms(&rows, &slots)?`。保留完整的三层变换图，第二张 RGBA32F 纹理的 X 列出全部变化的零基实例槽。负值填充，重复索引只处理一次。布局重建、版本回绕或姿势变化时仍可能读取全表。拓扑变化时重新提交场景。
 - `GpuDistribution` 的 Grid 在完整 `update` 后可调用 `update_rows(&weights, &changed)?`。标记图为 1×高度，X 非零表示重算该行。只重扫变动行的水平前缀，再对全部行重算概率与有效性。
-- `sampler.adaptive_budget(Some((1, 0.4)))?` 使用最少一次采样和 0.4 ms 软目标。上限来自 `CameraFrame::draws`。GPU 根据上次提交的时间戳、重投影后的方差、历史置信度和运动调节次数，切镜和无效历史回到上限。`sampler.allocation()` 提供次数、均值、方差和缩放。关闭时传 `None`。需要 GPU 时间戳，与 `detail_budget` 和外部分配纹理互斥。
 
 ## 独立验证
 
-报告的 ReSTIR 表使用四个可精确求和的 RGB 候选，比较单次抽样和五种复用配置。静止和移动各录 16 帧，运动残差按重投影对齐。独立测试不包含真实场景的求交或光照计算。
-
 运行 `cargo run --release --example sampling_lab -- target/sampling-dx 120`。Vulkan 使用 `cargo run --release --no-default-features --features vulkan --example sampling_lab -- target/sampling-vk 120`。然后用 `python scripts/sampling_report.py target/sampling-dx target/sampling-vk target/sampling-lab.html` 生成本地报告。采样测试中的吞吐量不代表游戏帧率。
 
-Windows 可执行 `./scripts/run_sampling_regression.ps1 -Output target/sample-base`。再指定独立的 `-Output target/sample-new -Baseline target/sample-base` 检查两个后端的误差、GPU 中位与 P95 耗时、吞吐和逻辑显存回退。HTML 另有十组稀疏路径对照，逐项测量每个开关。独立 FP64 公式、有限域穷举和大样本统计测试只验证所覆盖的分布。
+Windows 可以用 `./scripts/run_sampling_regression.ps1 -Output target/sample-base` 记录基线，换一个输出目录并传入 `-Baseline target/sample-base` 比较误差、GPU 耗时和内存。
 
 ## 大世界与长时间回放
 
 用 `SceneOrigin::near(camera_position, 256.0)?` 选择邻近的世界原点，按场景单位选择网格间隔。初始物体和相机矩阵用 FP64 输入，分别调用 `origin.model` 和 `origin.view_projection`。GPU 动画流可用 `SceneOrigin::world_rows` 生成三行仿射数据和一行平移残差，将它们按槽位分成四个垂直排列的 RGBA32F 平面，交给 `cache.gpu_world_transforms(&rows, origin, dirty)?`。换格后全部槽位重新求值，历史失效。着色器命中位置都相对该原点。世界坐标流为每个活跃实例保留 24 字节的最近有效绝对平移。
-
-默认逐像素反馈。用 `sampler.adaptive_budget_at(Some((1, 0.4)), FeedbackRate::Quad)?` 可以改成每个 2×2 小块共享次数。重投影每帧轮换代表像素，方差跟踪整块均值，每条射线的随机数和可见性仍独立计算。`allocation()` 返回宽高分别除以二并向上取整的预算纹理。细小遮挡变化可能较迟反馈。
 
 在支持硬件射线查询的 Windows 设备上运行 `python scripts/query_regression.py target/query-base`，然后用 `python scripts/query_regression.py target/query-next --baseline target/query-base/summary.json` 比较。每项默认测 1003 帧，记录 FPS、GPU 中位、P95、P99、最大耗时和堆用量，保留每帧计时。按同一台设备、同一驱动和电源配置比较。吞吐量不包含光照积分、降噪和呈现。加上 `--max-frame-ms` 可检查单帧上限，包括飞行场景的预热帧。`--max-first-gap-ms` 单独限制飞行场景第 0 帧和第 1 帧完成时间的间隔，包含 CPU 准备。报告分别列出运动与重建位置误差。
 

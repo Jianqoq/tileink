@@ -3,7 +3,7 @@
 use super::{DirectLighting, RaySettings, Renderer3D, invalid};
 use crate::scene3d::sampling::scene::{
     FilterCamera, FilterPass, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
-    TransportMode, TransportReuse,
+    TransportMode,
 };
 use crate::{
     NativeContext, NativeError, NativeShaderBatch, NativeShaderResource, NativeSubmission,
@@ -185,8 +185,6 @@ impl RayPlan {
             filter = Some(role);
         }
         let temporal = filter.is_some()
-            || s.reuse != TransportReuse::Off
-            || s.cache != RadianceCache::Native
             || s.path_guiding
             || (s.sampling == PathSampling::Adaptive
                 && s.samples >= 3
@@ -210,8 +208,7 @@ impl RayPlan {
         } else {
             DirectLighting::Integrated
         };
-        let subpixel_visibility =
-            s.mode == TransportMode::Hybrid && s.samples > 1 && s.cache == RadianceCache::Native;
+        let subpixel_visibility = s.mode == TransportMode::Hybrid && s.samples > 1;
         // A resolved pixel integrates the unshifted footprint. Advertising
         // the first sample's jitter would move that entire integral twice.
         let jitter =
@@ -366,73 +363,6 @@ impl Chain {
 mod tests {
     use super::*;
     use crate::scene3d::sampling::scene::RayModel;
-    #[test]
-    fn deferred_caches_use_the_receiver_without_aliasing_coverage() {
-        use crate::scene3d::sampling::scene::PathSchedule;
-        for cache in [RadianceCache::Sharc, RadianceCache::Nrc { extent: 2. }] {
-            let base = RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting: DirectLighting::Deferred,
-                cache,
-                schedule: PathSchedule::Local,
-                ..Default::default()
-            };
-            for filter in [
-                None,
-                Some(RayFilter::Reblur),
-                Some(RayFilter::Relax),
-                Some(RayFilter::RayReconstruction(RayModel::Default)),
-            ] {
-                for samples in [1, 4, 40] {
-                    let s = RaySettings {
-                        filter,
-                        samples,
-                        ..base
-                    };
-                    let plan = RayPlan::resolve(s, &[]).unwrap();
-                    assert_eq!(plan.direct, DirectLighting::Deferred);
-                    assert_eq!(plan.cache, base.cache);
-                    assert!(!plan.subpixel_visibility);
-                    assert_ne!(plan.motion, RayMotion::None);
-                    assert_eq!(
-                        RayPlan::resolve(
-                            RaySettings {
-                                schedule: PathSchedule::Megakernel,
-                                ..s
-                            },
-                            &[]
-                        )
-                        .unwrap()
-                        .direct,
-                        if samples <= 4 {
-                            DirectLighting::Deferred
-                        } else {
-                            DirectLighting::Integrated
-                        }
-                    );
-                }
-            }
-            for settings in [
-                RaySettings {
-                    mode: TransportMode::Path,
-                    ..base
-                },
-                RaySettings {
-                    indirect_denoise: [1.; 3],
-                    ..base
-                },
-                RaySettings {
-                    direct_lighting: DirectLighting::Integrated,
-                    ..base
-                },
-            ] {
-                assert_eq!(
-                    RayPlan::resolve(settings, &[]).unwrap().direct,
-                    DirectLighting::Integrated
-                );
-            }
-        }
-    }
 
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]

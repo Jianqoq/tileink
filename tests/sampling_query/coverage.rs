@@ -1011,6 +1011,15 @@ fn masked_reconstruction_reuses_raster_guides_after_an_opaque_frame() -> Result<
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[test]
 fn local_filter_rebinds_raster_ids_and_atlas_across_lighting_changes() -> Result<()> {
+    check_local_filter_sources(TransportMode::Hybrid)
+}
+
+#[test]
+fn local_path_filter_rebinds_camera_and_atlas_across_lighting_changes() -> Result<()> {
+    check_local_filter_sources(TransportMode::Path)
+}
+
+fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
     let Some((ctx, device)) = device()? else {
         return Ok(());
     };
@@ -1056,7 +1065,7 @@ fn local_filter_rebinds_raster_ids_and_atlas_across_lighting_changes() -> Result
                     size,
                     View::default(),
                     pbr::RaySettings {
-                        mode: TransportMode::Hybrid,
+                        mode,
                         direct_lighting: pbr::DirectLighting::Deferred,
                         filter: Some(filter),
                         schedule: PathSchedule::Local,
@@ -1068,12 +1077,21 @@ fn local_filter_rebinds_raster_ids_and_atlas_across_lighting_changes() -> Result
                     frame
                         .submissions
                         .iter()
-                        .any(|j| j.pass_info().unwrap().0 == name)
+                        .any(|j| j.pass_info().is_some_and(|pass| pass.0 == name))
                 };
                 let inline = count == 1
                     && (cfg!(feature = "dx12")
                         || renderer.ray_schedule() == Some(PathSchedule::Megakernel));
-                if has("Raster visibility") {
+                if mode == TransportMode::Path {
+                    assert!(has("Ray transport"));
+                    assert!(!has("Raster visibility") && !has("G-buffer resolve"));
+                    assert!(!has("Hybrid lighting"));
+                    assert_eq!(
+                        has("Primary visibility"),
+                        !inline,
+                        "{filter:?} {count} {pose}"
+                    );
+                } else if has("Raster visibility") {
                     assert_eq!(
                         has("G-buffer resolve"),
                         !inline,
@@ -1085,7 +1103,11 @@ fn local_filter_rebinds_raster_ids_and_atlas_across_lighting_changes() -> Result
                 assert!(has("Ray filter"));
                 frame.wait()?;
                 assert_eq!(renderer.ray_history_index(), Some(pose));
-                let pixels = device.read_f32(renderer.ray_output().unwrap())?;
+                let pixels = device.read_f32(
+                    renderer
+                        .ray_output()
+                        .ok_or("missing published Local color")?,
+                )?;
                 assert!(pixels.iter().flatten().all(|v| v.is_finite()));
                 assert!(pixels.iter().any(|p| p[0] > 0.2));
             }

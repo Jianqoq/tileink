@@ -463,10 +463,7 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
 }
 
 #[test]
-fn deferred_caches_keep_direct_light_out_of_the_training_plane() -> Result<()> {
-    if std::env::var_os("TILEINK_CACHE").is_none() {
-        return Ok(());
-    }
+fn frame_cache_preserves_direct_light_and_native_guides() -> Result<()> {
     let Some((ctx, device)) = device()? else {
         return Ok(());
     };
@@ -498,61 +495,50 @@ fn deferred_caches_keep_direct_light_out_of_the_training_plane() -> Result<()> {
     let mut renderer = Renderer3D::new(&ctx);
     renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
     let sun = Light::lux([0., 0., -1.], [std::f32::consts::PI; 3]);
-    for cache in [RadianceCache::Sharc, RadianceCache::Nrc { extent: 2. }] {
-        for (schedule, samples) in [
-            (PathSchedule::Megakernel, 4),
-            (PathSchedule::Local, 1),
-            (PathSchedule::Local, 40),
-        ] {
-            let settings = pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                schedule,
-                samples,
-                bounces: 2,
-                cache,
-                direct_lighting: pbr::DirectLighting::Deferred,
-                environment: [0.; 3],
-                ..Default::default()
-            };
-            let frame = scene.render_rays(
-                &mut renderer,
-                &target,
-                size,
-                View::default(),
-                settings,
-                std::slice::from_ref(&sun),
-            )?;
-            let count = |stage| {
-                frame
-                    .submissions
-                    .iter()
-                    .filter(|j| j.pass_info().unwrap().0 == stage)
-                    .count()
-            };
-            assert_eq!(count("Radiance cache"), 1);
-            let deferred = renderer.ray_plan().unwrap().direct == pbr::DirectLighting::Deferred;
-            assert_eq!(count("Raster visibility") == 1, deferred);
-            assert_eq!(count("Hybrid lighting") > 0, deferred);
-            if cfg!(feature = "dx12") {
-                assert!(deferred);
-            }
-            frame.wait()?;
-            let guides = device.read_f32(&probe.split.take().unwrap())?;
-            let n = 64 * 36;
-            assert_eq!(guides.len(), 7 * n);
-            // A white Lambertian receiver under pi lux has unit direct response.
-            // No environment or other surface can contribute indirect irradiance.
-            for c in &guides[18 * 64 + 32][..3] {
-                assert!(
-                    (c - 1.).abs() < 1e-4,
-                    "{schedule:?} {samples} SPP, diffuse {c}"
-                );
-            }
-            let training = guides[6 * n + 18 * 64 + 32];
-            assert!(
-                training[3] > 0. && training[..3].iter().all(|c| c.abs() < 1e-6),
-                "{training:?}"
-            );
+    for cache in [
+        RadianceCache::Native,
+        RadianceCache::Orca {
+            seed_percent: 6.25,
+            voxel_size: 0.125,
+        },
+    ] {
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Path,
+            schedule: PathSchedule::Local,
+            samples: 1,
+            bounces: 2,
+            cache,
+            direct_lighting: pbr::DirectLighting::Integrated,
+            environment: [0.; 3],
+            ..Default::default()
+        };
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            size,
+            View::default(),
+            settings,
+            std::slice::from_ref(&sun),
+        )?;
+        let count = |stage| {
+            frame
+                .submissions
+                .iter()
+                .filter(|j| j.pass_info().unwrap().0 == stage)
+                .count()
+        };
+        assert_eq!(count("Raster visibility"), 0);
+        assert_eq!(count("Ray filter"), 0);
+        assert_eq!(count("Ray transport"), 1);
+        assert_eq!(renderer.ray_plan().unwrap().cache, cache);
+        frame.wait()?;
+        let guides = device.read_f32(&probe.split.take().unwrap())?;
+        let n = 64 * 36;
+        assert_eq!(guides.len(), 6 * n);
+        // A white Lambertian receiver under pi lux has unit direct response.
+        // No environment or other surface can contribute indirect irradiance.
+        for c in &guides[18 * 64 + 32][..3] {
+            assert!((c - 1.).abs() < 1e-4, "{cache:?}, diffuse {c}");
         }
     }
     ctx.check_validation()?;

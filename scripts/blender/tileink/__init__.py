@@ -78,12 +78,23 @@ class Settings(bpy.types.PropertyGroup):
             ("RR_F", "RR (F)", "Request Ray Reconstruction preset F"),
         ],
     )
-    cache: EnumProperty(update=update_settings, name="Radiance cache", items=choices("Off", "Nrc", "Sharc"))
-
-    nrc_training_percent: FloatProperty(
-        name="NRC training pixels", subtype="PERCENTAGE",
-        description="Percentage of output pixels selected as training candidates per update",
-        default=2.0, min=0.0001, max=100.0, precision=4, update=update_settings,
+    cache: EnumProperty(
+        update=update_settings, name="Radiance cache", default="Off",
+        # Preserve serialized identifiers. Retired numeric values must never activate reuse.
+        items=[
+            ("Off", "Off", "Trace independent paths", 0),
+            ("Orca", "ORCA (experimental)", "Share diffuse path tails within one frame. Requires Path, 1 SPP and at least two bounces", 3),
+        ],
+    )
+    orca_seed_percent: FloatProperty(
+        name="ORCA seed pixels", subtype="PERCENTAGE",
+        description="Percentage of pixels used to seed this frame. Misses trace full paths. 100% bypasses reuse",
+        default=6.25, min=0.0001, max=100.0, precision=4, update=update_settings,
+    )
+    orca_voxel_size: FloatProperty(
+        name="ORCA cell size", subtype="DISTANCE",
+        description="Smallest world-space cell edge. Larger cells increase sharing and may blur indirect light",
+        default=0.0625, min=0.000001, soft_max=1.0, precision=6, update=update_settings,
     )
 
 
@@ -115,8 +126,14 @@ class RenderPanel(bpy.types.Panel):
             self.layout.prop(settings, "lod_cache_mib")
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
-        if settings.cache == "Nrc":
-            self.layout.prop(settings, "nrc_training_percent")
+        if settings.cache == "Orca":
+            self.layout.prop(settings, "orca_seed_percent")
+            if settings.orca_seed_percent < 100.0:
+                self.layout.prop(settings, "orca_voxel_size")
+                if settings.mode != "Path" or settings.samples != 1 or settings.bounces < 2:
+                    self.layout.label(text="Requires Path, 1 SPP, 2+ bounces", icon="ERROR")
+            else:
+                self.layout.label(text="Full paths, cache bypassed")
 
 
 def camera_for(scene, graph, size):

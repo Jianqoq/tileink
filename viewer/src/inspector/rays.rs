@@ -205,59 +205,35 @@ impl Panel {
                 |q, v| q.adaptive_target_error = v,
             )?;
         }
-        let depth = match r.reuse {
-            Reuse::Path => [1., 7.],
-            Reuse::Enhanced => [0., 7.],
-            Reuse::Indirect => [1., 32.],
-            _ => [0., 32.],
-        };
+        let depth = [0., 32.];
         self.slider("Bounces", r.bounces as f32, depth, move |s, v| {
             options(s, game).bounces = v.round() as u32
         })?;
-        self.group("ReSTIR")?;
-        self.ray_choices(
-            game,
-            r.reuse,
-            &[
-                ("Off", Reuse::Off),
-                ("DI", Reuse::Direct),
-                ("GI", Reuse::Indirect),
-                ("PT", Reuse::Path),
-                ("Enhanced", Reuse::Enhanced),
-            ],
-            |q, v| {
-                q.reuse = v;
-                if v != Reuse::Off {
-                    q.cache = Cache::Native
-                }
-                if matches!(v, Reuse::Indirect | Reuse::Path) {
-                    q.bounces = q.bounces.max(1)
-                }
-                if matches!(v, Reuse::Path | Reuse::Enhanced) {
-                    q.bounces = q.bounces.min(7)
-                }
-            },
-        )?;
         self.group("Indirect cache")?;
         self.ray_choices(
             game,
             r.cache,
-            &[
-                ("Native", Cache::Native),
-                ("SHaRC", Cache::Sharc),
-                ("NRC", Cache::Nrc),
-            ],
-            |q, v| {
-                q.cache = v;
-                if v != Cache::Native {
-                    q.reuse = Reuse::Off
-                }
-            },
+            &[("Off", Cache::Native), ("ORCA", Cache::Orca)],
+            |q, v| q.cache = v,
         )?;
-        if r.cache == Cache::Nrc {
-            self.slider("Half extent", r.extent, [0.1, 200.], move |s, v| {
-                options(s, game).extent = v
-            })?;
+        if r.cache == Cache::Orca {
+            self.slider(
+                "Seed pixels (%)",
+                r.orca_seed_percent,
+                [0.01, 100.],
+                move |s, v| {
+                    options(s, game).orca_seed_percent = v;
+                },
+            )?;
+            if r.orca_seed_percent < 100. {
+                if !r.settings().is_some_and(|v| v.supports_orca()) {
+                    self.group("Requires Local Path, 1 stratified SPP, 2+ bounces")?;
+                    self.group("Disable guiding, roulette and caustic split")?;
+                }
+                self.slider("Cell size", r.orca_voxel_size, [0.001, 1.], move |s, v| {
+                    options(s, game).orca_voxel_size = v;
+                })?;
+            }
         }
         self.ray_choices(
             game,

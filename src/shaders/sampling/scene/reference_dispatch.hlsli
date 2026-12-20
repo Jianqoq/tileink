@@ -1,4 +1,6 @@
-#if TI_LOCAL
+#if TI_FRAME_CACHE
+if(!ti_frame_pixel(p))return;
+#elif TI_LOCAL
 p.y+=asuint(settings.gates.z);
 #endif
 #if TI_CLUSTERED && TI_LOCAL_RESUME
@@ -69,7 +71,7 @@ uint limit=settings.features.z+(settings.features.w==2u?min(settings.features.z/
 #if TI_COVERAGE
 uint stride=64u;
 #else
-uint stride=16u*(1u+2u*TI_SIGNALS+TI_CACHE);
+uint stride=16u*(1u+2u*TI_SIGNALS);
 #endif
 uint offset=16+4*settings.region.x*settings.region.y+
     stride*ti_tail_slot(p,settings.region.x);
@@ -105,10 +107,6 @@ if(first!=0u)layer=feedback_out[p+6u*step_y];
 if(first!=0u && !tail)layer=TI_LOAD(prior_signals,p+6u*step_y);
 #endif
 #endif
-#if TI_CACHE
-float4 training=0;
-if(first!=0u && !tail)training=TI_LOAD(prior_signals,p+6u*step_y);
-#endif
 // The distance-only layout has one sample and always starts at zero.
 #if !TI_FILTER_OUTPUT
 if(first!=0u && !tail){
@@ -133,9 +131,6 @@ if(tail){
     gloss=asfloat(next_queue.Load4(offset+32));
 #if TI_COVERAGE
     layer=asfloat(next_queue.Load4(offset+48));
-#endif
-#if TI_CACHE
-    training=asfloat(next_queue.Load4(offset+48));
 #endif
 #endif
 }else
@@ -247,9 +242,6 @@ uint branch=0;
 #if TI_COVERAGE
         if(visible_only)layer.w=-layer.w;
 #endif
-#if TI_CACHE
-        training+=weight*g.training;
-#endif
     }
 #if !TI_FILM_SINGLE
     if(first==0u && branch==0u
@@ -278,9 +270,6 @@ if(!tail && first+count==limit && budget>limit){
     next_queue.Store4(offset+32,asuint(gloss));
 #if TI_COVERAGE
     next_queue.Store4(offset+48,asuint(layer));
-#endif
-#if TI_CACHE
-    next_queue.Store4(offset+48,asuint(training));
 #endif
 #endif
     return;
@@ -326,10 +315,6 @@ feedback_out[p]=float4(diffuse.w,gloss.w,0,0);
 #else
 feedback_out[p]=diffuse;
 feedback_out[p+step_y]=gloss;
-#endif
-#if TI_CACHE
-if(first+count==limit)training.rgb/=max(1,training.w);
-feedback_out[p+6u*step_y]=training;
 #endif
 #endif
 #if TI_SPATIAL

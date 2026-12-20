@@ -4,19 +4,19 @@
 
 ## 模式与资源
 
-| TransportMode | 主可见性 | 后续路径 | 复用 |
+| TransportMode | 主可见性 | 后续路径 | 当帧间接光缓存 |
 | --- | --- | --- | --- |
-| Hybrid | 消费像素中心的主命中 | GPU 射线查询 | 内置主可见性可选复用 |
-| Path | 积分器查询相机射线 | GPU 射线查询 | 可选复用，开启后相机样本与储备池对齐 |
+| Hybrid | 消费主可见性，额外亚像素样本独立求交 | GPU 射线查询 | 关闭 |
+| Path | 积分器查询相机射线 | GPU 射线查询 | 可选 ORCA |
 | Reference | 独立抖动，每次从帧 0 开始 | GPU 射线查询 | 禁用 |
 
-先提交场景、材质和 `GpuVisibility::run`。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层模式为每个像素、帧、反弹和采样用途独立扰动二维 Sobol 序列。保持其余参数不变时，增加固定样本数会保留先前的取样。自适应模式共用这套生成器，实际配额和额外分支仍由分配器决定。见[收敛验证](sampling-convergence.md)。默认 Megakernel 每批至多 16 次积分调度，每次至多 4 个样本，单批可直接写一张 RGBA32F 图，需要跨调度累积时再分配第二张图交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
+独立调用时先提交场景、材质和 `GpuVisibility::run`，确保可见性与当前场景匹配。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层模式为每个像素、帧、反弹和采样用途独立扰动二维 Sobol 序列。保持其余参数不变时，增加固定样本数会保留先前的取样。自适应模式共用这套生成器，实际配额和额外分支仍由分配器决定。见[收敛验证](sampling-convergence.md)。默认 Megakernel 每批至多 16 次积分调度，每次至多 4 个样本，单批可直接写一张 RGBA32F 图，需要跨调度累积时再分配第二张图交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
 
 三个模式均可选 [Local 调度](local-coverage.md)。在 `GpuTransport` 或 `GpuReferenceTracer` 设置 `schedule = PathSchedule::Local`，通过 `active_schedule()` 检查输出。反弹上限低于 2 时使用 Megakernel。Local 在每个条带上依次发射首段和后续路径，每次处理一个样本。一般每次提交至多 16 个样本。使用稀疏追加队列的自适应分配会把分配和追加留在同一提交内，最多 32 个名义样本。焦散分支不重复入队，顶点合并保留原先每四个样本一组的光子图种子。
 
-独立调用 `GpuVisibility::run` 使用硬件射线查询。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。该入口不消费另一套可见性生成的储备池。
+独立调用 `GpuVisibility::run` 使用硬件射线查询。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。
 
-[原生视口 Hybrid](hybrid-gbuffer.md) 在 `Scene::render_rays` 内用索引绘制生成紧凑可见性，再解析到同一个 `GpuVisibility`，可以直接供储备池和光传输使用。它与独立 PBR 视口各自持有附件。
+[原生视口 Hybrid](hybrid-gbuffer.md) 在 `Scene::render_rays` 内用索引绘制生成紧凑可见性，再解析到同一个 `GpuVisibility`，可以直接供选灯和光传输使用。它与独立 PBR 视口各自持有附件。
 
 `signals` 仅返回同一可见性流、同一序号的像素中心辐亮度、命中图集和材质图集。抖动、外部图集、重新提交相机和替换材质会使其不可用。打开 `split_signals` 可取得漫反射和高光辐亮度、各自的亮度加权命中距离、法线与粗糙度、漫反射率、F0 和自发光。`GpuRayFilter` 读取同一帧的分量与运动图集，分别接入 REBLUR、RELAX 或 DLSS RR。
 
@@ -34,19 +34,9 @@
 
 [介质栈](../../src/shaders/sampling/scene/media.hlsli) 支持八层闭合实体，以实例区分共享材质。最后进入者生效，离开埋藏的实体时只更新成员关系。相机反向检查最多 128 次交点。每个体应独立实例化，绕序一致。玻璃和液体分别设置折射率、厚度标记、衰减颜色和参考距离。根据实际世界距离执行 [Beer–Lambert 吸收](../../src/shaders/sampling/scene/medium_transport.hlsli)，体散射采用均匀介质、指数自由程与各向同性相函数。散射色为碰撞后的存活权重，散射距离为平均自由程。无穷距离关闭对应效果。当前不支持空间变化密度、各向异性相函数或光谱色散。
 
-## 复用与路径归属
+## 路径和间接光缓存
 
-`TransportReuse` 每帧选择一项。独立路径可用 1 至 65536 样本和 0 至 32 次次级命中。每像素只有第一个样本使用储备池，后续样本独立追踪。储备池使用像素中心和单位外部折射率，复用的前缀最长 7 次反弹。每个视口独立持有历史。
-
-| 选项 | 由储备池估计的直接连接深度 |
-| --- | --- |
-| Off | 无 |
-| Direct | 0 |
-| Indirect | 1 |
-| Path | 1 到指定上限 |
-| Enhanced | 0 到指定上限 |
-
-Direct 使用 DI 储备池。Indirect 只重放一次中继，优先选择漫反射贡献。Path 对正长度路径同时考虑漫反射、高光和透射的提案权重。Enhanced 允许零长度和正长度混合。这些入口共享随机数重放、可见性和储备池基础设施，GI 和 PT 没有实现所有论文中的流形重连与路径变换。[重放](../../src/shaders/sampling/scene/replay_connection.hlsli) 根据当前相机和随机键重新求交，逐跳计算响应除以 BSDF 概率，再乘代表样本权重并除以长度概率。主路径跳过已归属的直连，保留互补的 BSDF 命中。体碰撞后改为独立直连，储备池表面路径按无碰撞透射率计权。独立的 [ContributionPlan](../../src/native/scene3d/sampling/scene/light_batch.rs) 仍可用于检查多个采样请求的深度归属。
+默认使用 `RadianceCache::Native`，按指定的路径深度和样本预算求积。选择 `RadianceCache::Orca` 时，先在指定比例的像素上完整追踪，再为合适的漫反射次级命中查询当帧网格。没有匹配时继续追踪。直接光、首命中属性和降噪器的时间历史独立于网格。配置限制、近似误差和测量方法见[全路径追踪实测](path-forest.md)。
 
 ## 复现与数值验收
 
@@ -78,4 +68,4 @@ python scripts/reference/run.py --blender "F:\Blender\blender.exe" --scene glass
 | machine 机械 | 124,020 | 0.006870 / 0.006869 | +0.282% |
 | glass 玻璃 | 128,828 | 0.011274 / 0.011275 | +0.076% |
 
-[解析测试](../../tests/sampling_query/integration.rs) 检查镜面漏掉天空、斜射高光、匹配折射率、彩色吸收、自由程、HDR、IES 与直连重复计数。[路径测试](../../tests/sampling_query/transport.rs) 检查白炉、镜面二次命中、储备池归属、上帧引导数据失效及多灯收敛。用 `python scripts/reference/test_compare.py` 检查报告与异常输入。
+[解析测试](../../tests/sampling_query/integration.rs) 检查镜面漏掉天空、斜射高光、匹配折射率、彩色吸收、自由程、HDR、IES 与直连重复计数。[路径测试](../../tests/sampling_query/transport.rs) 检查白炉、镜面二次命中、上帧引导数据失效及多灯收敛。用 `python scripts/reference/test_compare.py` 检查报告与异常输入。

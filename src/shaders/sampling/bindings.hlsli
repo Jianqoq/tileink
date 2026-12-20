@@ -15,39 +15,17 @@
 #endif
 
 struct TiConfig {
-    uint4 region; // extent, key count, frame
-    uint4 options; // seed, strategy, round, history limit
-    float4 rules; // roughness, distance, minimum footprint, defense
-    float4 gates; // relative depth, cosine, exponent, radius
-    uint4 layout_info; // atlas columns
-    uint4 features; // footprint, forced NEE, alternate motion, marginalized RGB
+    uint4 region;
+    uint4 options;
+    float4 rules;
+    float4 gates;
+    uint4 layout_info;
+    uint4 features;
 #if TI_HAS_SKY_ROTATION
     float4 sky_rotation; // unit quaternion from panorama to scene space
     uint4 sky_extent; // panorama width, height, marginal and conditional bucket counts
 #endif
-#if TI_GEOMETRY_POOL
-    uint4 anchors; // first and last candidate slots, total primitives, rejection threshold
-#endif
 };
 float ti_luma(float3 rgb){
     return rgb.x*0.2126f+rgb.y*0.7152f+rgb.z*0.0722f;
-}
-
-// Shared by the feedback controller and reservoir reuse.
-uint2 ti_plane(TiConfig c,uint2 p,uint n){
-    uint columns=c.layout_info.x;
-    return p+c.region.xy*uint2(n%columns,n/columns);
-}
-bool ti_gate(TiConfig c,TI_IMAGE a,TI_IMAGE b,uint2 p,int2 q){
-    if(any(q<int2(0,0))||any(q>=int2(c.region.xy)))return false;
-    // Sparse receiver planes are stacked vertically, independently of
-    // the candidate bank dimensions. Dense atlases can have many columns.
-#if TI_SPARSE
-    uint2 offset=uint2(0,c.region.y);
-#else
-    uint2 offset=ti_plane(c,uint2(0,0),1u);
-#endif
-    float2 x=TI_LOAD(a,p+offset).xy;
-    float2 y=TI_LOAD(b,uint2(q)+offset).xy;
-    return all(x==y)&&ti_compatible(TI_LOAD(a,p),TI_LOAD(b,q),uint2(0,0),c.gates.xy);
 }

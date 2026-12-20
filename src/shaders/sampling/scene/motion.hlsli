@@ -1,6 +1,6 @@
 // The current hit and barycentrics are still in registers. Do not read
 // back the output atlas or replace velocity in a second image-wide pass.
-#if !TI_INTEGRATE || TI_OPTICAL || (TI_INLINE_PRIMARY && TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
+#if !TI_INTEGRATE || TI_OPTICAL || (TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
 #define TI_PRIOR_POSE 1
 float4 prior(uint i){
     return prior_pose.Load(int3(i&4095u,i>>12u,0));
@@ -26,7 +26,7 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
 float3x4 ti_old_model(uint obj){
     return float3x4(prior(3*obj),prior(3*obj+1),prior(3*obj+2));
 }
-#if !TI_INTEGRATE || (TI_INLINE_PRIMARY && TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
+#if !TI_INTEGRATE || (TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
 float2 ti_motion(uint2 p,TiHit hit){
 #if TI_INTEGRATE
     uint table=TI_RAW(12).z;

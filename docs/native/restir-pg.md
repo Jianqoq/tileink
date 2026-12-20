@@ -1,6 +1,8 @@
 # ReSTIR 与路径引导
 
-本轮保留独立路径引导，减少其方向缓冲和 ReSTIR 的内部显存。ReSTIR-PG 的同画质耗时没有改善，代码和测试单独放在[实验补丁](experiments/restir-pg.patch)。正式视口继续要求 `path_guiding` 和 `reuse` 分开启用。`reference_trace live` 可用 `TRACE_GUIDING=on` 选择独立引导。
+> 此页归档旧版本的实测数据。相关实验和命令以提交 `fab50725` 为准。当前的光源采样和缓存接口见[独立采样系统](sampling.md)及[全路径追踪](path-forest.md)。
+
+本轮实验中，独立路径引导得以保留，ReSTIR-PG 未改善同画质耗时。实验补丁保存在上述提交的 Git 历史中。
 
 ## 视口审查
 
@@ -23,7 +25,7 @@
 
 Tileink 重放随机种子，初始候选、跨帧和邻域重放、最终积分共用接收帧的模型。直接在积分时累积定点统计，省去逐反弹的全屏记录。哈希冲突由首个写入者占用，冲突可能令不同运行的训练结果略有差异。网格容量、正则化、硬件调度和 GI、Enhanced 扩展均为本项目实现。论文主要评测的是 ReSTIR PT。早期屏幕空间双峰原型的数据已排除。
 
-在本轮源代码上可用 `git apply --check docs/native/experiments/restir-pg.patch` 检查补丁。应用后设置 `TRACE_REUSE=pt` 与 `TRACE_GUIDING=on` 即可试用。另有 `gi` 和 `enhanced`。补丁包括分布归一化、镜面概率质量、冷启动、历史生效、切镜及平均能量回归测试。
+
 
 ## 数据与判定
 

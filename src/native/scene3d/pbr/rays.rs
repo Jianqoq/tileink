@@ -52,11 +52,7 @@ pub struct RaySettings {
     pub sampling: PathSampling,
     /// Predicted standard error in log2(1 + luminance). Zero disables early stopping.
     pub adaptive_target_error: f32,
-    pub reuse: TransportReuse,
     pub cache: RadianceCache,
-    /// NRC training budget as a percentage of output pixels, in (0, 100].
-    pub nrc_training_percent: f32,
-    pub cache_interval: u32,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
     pub caustic_branches: u32,
@@ -84,10 +80,7 @@ impl Default for RaySettings {
             schedule: PathSchedule::default(),
             sampling: PathSampling::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
-            reuse: TransportReuse::Off,
             cache: RadianceCache::Native,
-            nrc_training_percent: RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
-            cache_interval: 1,
             filter: None,
             caustics: false,
             caustic_branches: 2,
@@ -100,6 +93,20 @@ impl Default for RaySettings {
     }
 }
 impl RaySettings {
+    /// Whether an active frame-local cache can share diffuse suffixes.
+    /// Full coverage bypasses the cache before checking these conditions.
+    #[must_use]
+    pub fn supports_orca(self) -> bool {
+        self.mode == TransportMode::Path
+            && self.schedule == PathSchedule::Local
+            && self.samples == 1
+            && self.bounces >= 2
+            && self.sampling == PathSampling::Stratified
+            && !self.caustics
+            && !self.path_guiding
+            && !self.path_roulette
+    }
+
     /// Whether this configuration can shade a raster receiver separately.
     /// The actual scene must also support raster visibility.
     #[must_use]
@@ -108,16 +115,12 @@ impl RaySettings {
     }
 
     pub(super) fn supports_deferred_filter(self, filtered: bool) -> bool {
-        // Both caches consume the measured diffuse suffix. They use the
-        // same split signals as filters plus a separate training plane.
-        let split = filtered || self.cache != RadianceCache::Native;
         self.mode == TransportMode::Hybrid
             // Local reconstruction runs bounded one-sample dispatches.
             && ((1..=4).contains(&self.samples)
-                || (split && self.schedule == PathSchedule::Local && self.samples > 4))
+                || (filtered && self.schedule == PathSchedule::Local && self.samples > 4))
             && matches!(self.schedule, PathSchedule::Megakernel | PathSchedule::Local)
-            && (!split || self.indirect_denoise == [0.; 3])
-            && self.reuse == TransportReuse::Off
+            && (!filtered || self.indirect_denoise == [0.; 3])
             && !self.path_guiding
             && !self.caustics
             && !(self.sampling == PathSampling::Adaptive
@@ -125,16 +128,43 @@ impl RaySettings {
                 && self.adaptive_target_error > 0.)
     }
 
-    // Only a single owner can consume raster IDs instead of the public
-    // hit atlas. Clustered lighting reads neighbouring receivers.
+    // Only a single owner can replace the public hit atlas. Clustered
+    // lighting and custom plugins may read neighbouring receivers.
     fn primary_source(
         self,
         plan: RayPlan,
         lights: usize,
         filter: Option<RayFilter>,
     ) -> PrimarySource {
+        let filter_owner = plan.passes == 1
+            && !self.path_roulette
+            && matches!(
+                (filter, plan.motion),
+                (Some(RayFilter::RayReconstruction(_)), RayMotion::Secondary)
+                    | (
+                        Some(RayFilter::Reblur | RayFilter::Relax),
+                        RayMotion::Primary
+                    )
+            );
+        let raw = filter.is_none() && plan.passes == 0 && plan.motion == RayMotion::None;
         if self.mode != TransportMode::Hybrid {
-            return PrimarySource::Rays;
+            // Only the private viewport can let a single Local invocation own
+            // the camera sample. External passes can read neighbouring
+            // pixels, so they retain their ordinary visibility.
+            return if self.mode == TransportMode::Path
+                && (raw || filter_owner)
+                && self.schedule == PathSchedule::Local
+                && self.samples == 1
+                && self.bounces >= 2
+                && self.sampling == PathSampling::Stratified
+                && !self.path_roulette
+                && !self.path_guiding
+                && !self.caustics
+            {
+                PrimarySource::InlinePath
+            } else {
+                PrimarySource::Rays
+            };
         }
         if plan.direct != DirectLighting::Deferred
             || self.samples != 1
@@ -145,15 +175,12 @@ impl RaySettings {
         {
             return PrimarySource::Raster;
         }
-        match (filter, plan.motion) {
-            (None, RayMotion::None) if plan.passes == 0 => PrimarySource::Inline,
-            (Some(RayFilter::RayReconstruction(_)), RayMotion::Secondary)
-            | (Some(RayFilter::Reblur | RayFilter::Relax), RayMotion::Primary)
-                if self.cache == RadianceCache::Native && !self.path_roulette =>
-            {
-                PrimarySource::Filter
-            }
-            _ => PrimarySource::Raster,
+        if raw {
+            PrimarySource::Inline
+        } else if filter_owner {
+            PrimarySource::Filter
+        } else {
+            PrimarySource::Raster
         }
     }
 
@@ -166,7 +193,6 @@ impl RaySettings {
             || !self.adaptive_target_error.is_finite()
             || self.adaptive_target_error < 0.
             || self.bounces > 32
-            || !(1..=8).contains(&self.cache_interval)
             || !matches!(self.caustic_branches, 2 | 4)
             || !(-20.0..=20.0).contains(&self.exposure)
             || self.environment.iter().any(|v| !v.is_finite() || *v < 0.)
@@ -174,11 +200,10 @@ impl RaySettings {
         {
             return Err(invalid("invalid live ray settings"));
         }
-        if self.path_guiding && self.reuse != TransportReuse::Off {
-            return Err(invalid("path guiding cannot be replayed by reservoirs"));
-        }
-        if self.cache != RadianceCache::Native && self.reuse != TransportReuse::Off {
-            return Err(invalid("cache and reservoir cannot own the same path"));
+        if matches!(self.cache, RadianceCache::Orca { .. }) && !self.supports_orca() {
+            return Err(invalid(
+                "frame cache requires independent Local Path, 1 stratified sample and at least two bounces",
+            ));
         }
 
         Ok(())
@@ -258,8 +283,6 @@ impl Viewport {
                     .set_distance_guides(chain.surface_targets()?, filter.separates_sunlight());
             }
         }
-        transport.cache_interval = settings.cache_interval;
-        transport.set_nrc_training_percent(settings.nrc_training_percent);
         transport.set_cache(plan.cache);
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
@@ -271,7 +294,6 @@ impl Viewport {
             plugins: chain,
             plan,
             active_direct: DirectLighting::Integrated,
-            // Fixed-budget reservoirs decode the hit from the scene palette.
             // Only an explicit plugin request needs the full screen atlas.
             screen_materials: plan.split_signals
                 && plugins.iter().any(|p| p.needs_screen_materials()),
@@ -289,7 +311,6 @@ impl Viewport {
         self.index = 0;
         self.generation = self.generation.wrapping_add(1);
         self.ready = false;
-        self.transport.set_cache(self.settings.cache);
         self.plugins.reset();
     }
     fn sync(&mut self, scene: &Scene<'_>, sources: &[Light]) -> Result<()> {
@@ -331,9 +352,8 @@ impl Viewport {
         self.sync(scene, sources)?;
         let vp = view.matrices(self.size)?;
         let config = self.settings;
-        // The first sample owns the G-buffer, motion and any history. Keep
-        // the cache training camera locked to its receiver. For small raw
-        // budgets start on the rotated grid used by the lighting shader.
+        // The first sample owns the G-buffer, motion and any history.
+        // Small raw budgets start on the rotated grid used by lighting.
         let film = self.plan.subpixel_visibility;
         let (matrix, jitter) = if self.plan.jitter {
             aa::jittered(vp, self.size, self.size, self.index)
@@ -369,12 +389,17 @@ impl Viewport {
                 .reconstruction()
                 .filter(|_| !self.screen_materials && self.plan.split_signals);
             let source = config.primary_source(self.plan, sources.len(), filter.map(|f| f.method));
-            let source = if source == PrimarySource::Filter
-                && !self.hits.inline_filter_allowed(query, &self.lights)?
-            {
-                PrimarySource::Raster
-            } else {
-                source
+            let source = match source {
+                PrimarySource::Filter | PrimarySource::InlinePath
+                    if !self.hits.inline_lighting_allowed(query, &self.lights)? =>
+                {
+                    if source == PrimarySource::Filter {
+                        PrimarySource::Raster
+                    } else {
+                        PrimarySource::Rays
+                    }
+                }
+                _ => source,
             };
             receiver_bytes =
                 self.receivers
@@ -399,19 +424,14 @@ impl Viewport {
                 TransportSettings {
                     mode: config.mode,
                     frame: self.index,
-                    reuse: config.reuse,
                     rays: ReferenceSettings {
                         samples: config.samples,
                         max_bounces: config.bounces,
                         ..Default::default()
                     },
-                    ..Default::default()
                 },
                 filter.map(|f| f.inputs(&self.hits, camera)),
             );
-            if let Some(j) = self.transport.take_sampling_submission() {
-                jobs.push(j.measured("Light sampling", start, 0));
-            }
             let lighting = if deferred {
                 "Hybrid lighting"
             } else {
@@ -420,12 +440,7 @@ impl Viewport {
             for j in self.transport.drain_chunks() {
                 jobs.push(j.measured(lighting, start, 0));
             }
-            if let Some(j) = self.transport.take_transport_submission() {
-                jobs.push(j.measured(lighting, start, 0));
-                jobs.push(job?.measured("Radiance cache", start, 0));
-            } else {
-                jobs.push(job?.measured(lighting, start, 0));
-            }
+            jobs.push(job?.measured(lighting, start, 0));
             let color = self
                 .plugins
                 .submit(&self.hits, &self.transport, camera, jobs)?;
@@ -445,10 +460,7 @@ impl Viewport {
             triangles: query.triangle_count(),
             ray_clusters: query.ray_clusters(),
             surface_bytes: self.transport.accumulation_bytes()
-                + pixels
-                    * (16 * (screen_planes + u64::from(config.cache != RadianceCache::Native))
-                        + self.plugins.bytes_per_pixel()
-                        + receiver_bytes),
+                + pixels * (16 * screen_planes + self.plugins.bytes_per_pixel() + receiver_bytes),
             ..Default::default()
         };
         Ok(SceneFrame { submissions, stats })
@@ -586,14 +598,11 @@ impl Scene<'_> {
         {
             return Err(invalid("invalid ray destination"));
         }
-        settings.validate()?;
-        // An inactive NRC preference must not invalidate RR/NRD or SHaRC history.
+        // Validate the effective mode. At full coverage the frame cache is
+        // inactive, so native settings and temporal history still apply.
         let mut settings = settings;
-        if matches!(settings.cache, RadianceCache::Nrc { .. }) {
-            RadianceCache::nrc_training_grid(settings.nrc_training_percent, size)?;
-        } else {
-            settings.nrc_training_percent = RadianceCache::DEFAULT_NRC_TRAINING_PERCENT;
-        }
+        settings.cache = settings.cache.for_view(size)?;
+        settings.validate()?;
         if renderer.rays.as_ref().is_none_or(|v| {
             v.size != size
                 || v.settings
@@ -624,4 +633,68 @@ impl Scene<'_> {
         }
         viewport.render(self, target, view, lights)
     }
+}
+
+#[test]
+fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
+    let base = RaySettings {
+        mode: TransportMode::Path,
+        schedule: PathSchedule::Local,
+        ..RaySettings::default()
+    };
+    let choose = |s: RaySettings| {
+        let plan = RayPlan::resolve(s, &[]).unwrap();
+        assert_eq!(plan.direct, DirectLighting::Integrated);
+        s.primary_source(plan, 1, s.filter)
+    };
+    let rr = RaySettings {
+        filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+        ..base
+    };
+    assert_eq!(choose(base), PrimarySource::InlinePath);
+    assert_eq!(choose(rr), PrimarySource::InlinePath);
+    for filter in [RayFilter::Reblur, RayFilter::Relax] {
+        assert_eq!(
+            choose(RaySettings {
+                filter: Some(filter),
+                ..base
+            }),
+            PrimarySource::InlinePath
+        );
+    }
+    for other in [
+        RaySettings {
+            schedule: PathSchedule::Megakernel,
+            ..base
+        },
+        RaySettings {
+            mode: TransportMode::Reference,
+            ..base
+        },
+        RaySettings { samples: 2, ..rr },
+        RaySettings { bounces: 1, ..base },
+        RaySettings {
+            path_guiding: true,
+            ..base
+        },
+        RaySettings {
+            caustics: true,
+            ..rr
+        },
+        RaySettings {
+            secondary_motion: Some(false),
+            ..rr
+        },
+        RaySettings {
+            filter: Some(RayFilter::Reblur),
+            secondary_motion: Some(true),
+            ..base
+        },
+    ] {
+        assert_eq!(choose(other), PrimarySource::Rays);
+    }
+    let mut plan = RayPlan::resolve(rr, &[]).unwrap();
+    assert_eq!(rr.primary_source(plan, 1, None), PrimarySource::Rays);
+    plan.passes += 1;
+    assert_eq!(rr.primary_source(plan, 1, rr.filter), PrimarySource::Rays);
 }

@@ -1,6 +1,5 @@
 """Run in Blender with --factory-startup --background --python-exit-code 1."""
 from pathlib import Path
-import os
 import sys
 import tempfile
 
@@ -79,14 +78,6 @@ def exercise(api, sdk):
         assert info["plugins"] == int(method != "Off")
         assert info["rr_preset_hint"] == {"RR": "Default", "RR_F": "F"}.get(method)
         assert info["subpixel"] == (samples > 1 and request["cache"] == "Off")
-        assert "nrc_training_size" not in request
-        assert info["nrc_training_percent"] == request.get("nrc_training_percent")
-        if request["cache"] == "Nrc":
-            expected_size = {2.: [45, 25], 2.5: [51, 28]}[request["nrc_training_percent"]]
-            assert info["nrc_training_size"] == expected_size
-            assert abs(info["nrc_effective_percent"] - 100 * np.prod(expected_size) / np.prod(size)) < 1e-6
-        else:
-            assert info["nrc_training_size"] is None and info["nrc_effective_percent"] is None
         integrated = request["cache"] == "Off" and method == "Off" and samples > 4
         expected = "Integrated" if integrated else "Deferred"
         assert info["direct"] == expected, info
@@ -142,37 +133,12 @@ def exercise(api, sdk):
             frame(1)
         settings = scene.tileink
         # Property-only edits must propagate without a frame or geometry change.
-        assert settings.nrc_training_percent == 2.
-        settings.nrc_training_percent = 2.5
-        assert bpy.context.evaluated_depsgraph_get().scene_eval.tileink.nrc_training_percent == 2.5
-        settings.nrc_training_percent = 2.
-        if sdk and os.environ.get("TILEINK_CACHE"):
-            settings.cache = "Nrc"
-            for percent in (2., 2.5):
-                settings.nrc_training_percent = percent
-                for index in range(2):
-                    request, _ = frame(0, "RR", history=index)
-                    assert request["nrc_training_percent"] == percent
-            settings.nrc_training_percent = 2.
-            for mode in ("Nrc", "Sharc"):
-                settings.cache = mode
-                for method in ("Reblur", "Relax", "RR"):
-                    frame(0, method, history=0)
-                    frame(0, method, history=1)
-                frame(0, "RR", 40, history=0)
-                frame(0)
-            settings.cache = "Off"
-            # The bind and last posed geometry are still identical.
-            frame(0)
-            for percent in (None, 0., -0.1, 100.1):
-                bad = dict(request, nrc_training_percent=percent)
-                worker.start(bad)
-                try:
-                    worker.receive()
-                except RuntimeError as e:
-                    assert "NRC training" in str(e), e
-                else:
-                    raise AssertionError(f"invalid NRC percentage accepted: {percent}")
+        assert settings.cache == "Off"
+        settings.orca_seed_percent = 3.
+        assert bpy.context.evaluated_depsgraph_get().scene_eval.tileink.orca_seed_percent == 3.
+        settings.orca_seed_percent = 6.25
+        # The bind and last posed geometry are still identical.
+        frame(0)
         worker.start(dict(after, version=0))
         try:
             worker.receive()

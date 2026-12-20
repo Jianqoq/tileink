@@ -464,9 +464,10 @@ class SceneCache:
                       mode=settings.mode, ray_geometry=settings.ray_geometry, tlas_mode=settings.tlas_mode,
                       lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
                       lod_cache_mib=settings.lod_cache_mib,
-                      cache=settings.cache, filter=settings.filter,
+                      cache=settings.cache or "Off", filter=settings.filter,
                       **camera, **world)
-        if settings.cache == "Nrc":
-            result["nrc_training_percent"] = settings.nrc_training_percent
+        if settings.cache == "Orca":
+            result["orca_seed_percent"] = settings.orca_seed_percent
+            result["orca_voxel_size"] = settings.orca_voxel_size
         self.reset = False
         return result

@@ -278,85 +278,6 @@ fn regir_slots_follow_cell_boundaries_and_preserve_directional_indices() -> Resu
 }
 
 #[test]
-fn light_di_tracks_counts_cuts_reprojection_and_calibrated_weights() -> Result<()> {
-    with_receivers(|d, scene, hits, mut samples, n| {
-        let first = at([0.; 3]);
-        let mut lights = GpuLights::new(
-            d,
-            &[
-                first,
-                Light {
-                    emission: [3.; 3],
-                    ..first
-                },
-            ],
-        )?;
-        let mut draw = draw()?;
-        samples.reuse = LightReuse::Restir(RestirLights::default());
-        assert!(samples.run(scene, hits, &lights, draw).is_err());
-        draw.index = 0;
-        samples.reuse = LightReuse::Restir(RestirLights {
-            history_limit: 6,
-            neighbors: 8,
-            budget: CandidateBudget::Fixed(4),
-            ..Default::default()
-        });
-        for (frame, generation, count) in [
-            (0, 0, 4.),
-            (1, 0, 8.),
-            (2, 0, 10.),
-            (3, 1, 4.),
-            (5, 1, 4.),
-            (6, 1, 4.),
-            (7, 1, 8.),
-        ] {
-            if frame == 3 {
-                samples.selection = LightSelection::ReGir(LightGrid {
-                    slots: 128,
-                    dimensions: [2; 3],
-                    cell_size: 1.,
-                    origin: [-1.; 3],
-                    candidates: 8,
-                });
-            }
-            if frame == 6 {
-                lights.update(&[first])?;
-            }
-            hits.run(
-                scene,
-                PrimaryCamera {
-                    generation,
-                    ..Default::default()
-                },
-            )?
-            .wait()?;
-            draw.sampler = draw.sampler.frame(frame);
-            samples.run(scene, hits, &lights, draw)?.wait()?;
-            let reservoir = d.read_f32(samples.reservoirs().unwrap())?;
-            assert_eq!(reservoir[2 * n + 57][2], count, "frame {frame}");
-            let image = d.read_f32(samples.output().unwrap())?;
-            let mut totals = [0.; 2];
-            for i in 0..n {
-                let id = image[n + i][3] as usize - 1;
-                totals[id] += image[2 * n + i][0];
-                assert_eq!(image[2 * n + i][3], 1.);
-            }
-            for (id, total) in totals.iter().enumerate() {
-                let expected = if id == 1 && frame >= 6 { 0. } else { 1. };
-                assert!(
-                    (total / n as f32 - expected).abs() < 0.13,
-                    "{frame}: {totals:?}"
-                );
-            }
-        }
-        samples.reuse = LightReuse::Independent;
-        samples.run(scene, hits, &lights, draw)?.wait()?;
-        assert!(samples.reservoirs().is_none());
-        Ok(())
-    })
-}
-
-#[test]
 fn regir_clipmap_reuses_world_cells_and_drops_obsolete_lamps() -> Result<()> {
     with_receivers(|d, scene, hits, mut samples, n| {
         let first = at([0.; 3]);
@@ -405,36 +326,6 @@ fn regir_clipmap_reuses_world_cells_and_drops_obsolete_lamps() -> Result<()> {
         }
         samples.selection = LightSelection::ReGirClipmap(LightClipmap { levels: 0, ..clip });
         assert!(samples.run(scene, hits, &lights, draw).is_err());
-        Ok(())
-    })
-}
-
-#[test]
-fn environment_rotation_restarts_reservoirs_only_when_orientation_changes() -> Result<()> {
-    with_receivers(|d, scene, hits, mut samples, n| {
-        let mut lights = GpuLights::new(d, &[at([0.; 3])])?;
-        let sky = GpuEnvironment::from_latlong(d, [2, 1], &[[0.5; 3], [1.; 3]])?;
-        let mut draw = draw()?;
-        draw.index = 0;
-        samples.reuse = LightReuse::Restir(RestirLights {
-            history_limit: 8,
-            neighbors: 0,
-            budget: CandidateBudget::Fixed(4),
-            ..Default::default()
-        });
-        for (frame, q, expected) in [
-            (0, [0., 0., 0., 1.], 4.),
-            (1, [0., 0., 0., -1.], 8.),
-            (2, [0., 1., 0., 0.], 4.),
-            (3, [0., 1., 0., 0.], 8.),
-        ] {
-            lights.set_environment(Some(sky.rotated(q)?))?;
-            hits.run(scene, PrimaryCamera::default())?.wait()?;
-            draw.sampler = draw.sampler.frame(frame);
-            samples.run(scene, hits, &lights, draw)?.wait()?;
-            let reservoir = d.read_f32(samples.reservoirs().unwrap())?;
-            assert_eq!(reservoir[2 * n + 57][2], expected, "frame {frame}");
-        }
         Ok(())
     })
 }

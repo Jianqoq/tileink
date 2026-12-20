@@ -1,8 +1,6 @@
 //! Narrow, versioned interface to the separately installed reconstruction SDKs.
 //! Only absolute, application-owned library paths are searched. No SDK symbols
 //! are linked into an ordinary Tileink executable.
-#[path = "cache_sdk.rs"]
-mod cache_sdk;
 #[path = "fsr.rs"]
 mod fsr;
 #[path = "ray_sdk.rs"]
@@ -188,7 +186,6 @@ enum Engine {
     Fsr(fsr::Upscaler),
     Native(Native),
     Filter(ray_sdk::Filter),
-    Cache(cache_sdk::Cache),
 }
 struct Native {
     api: &'static Api,
@@ -196,25 +193,6 @@ struct Native {
     _runtime: Rc<Runtime>,
 }
 impl Session {
-    pub(crate) fn cache(
-        ctx: &crate::NativeContext,
-        size: [u32; 2],
-        neural: bool,
-        extent: f32,
-        training: [u32; 2],
-    ) -> Option<Rc<Self>> {
-        Some(Rc::new(Self {
-            engine: Engine::Cache(cache_sdk::Cache::new(ctx, size, neural, extent, training)?),
-            size,
-            output: size,
-        }))
-    }
-    pub(crate) fn end(&self) -> Result<()> {
-        if let Engine::Cache(c) = &self.engine {
-            c.end()?;
-        }
-        Ok(())
-    }
     pub(crate) fn filter(
         ctx: &crate::NativeContext,
         size: [u32; 2],
@@ -234,7 +212,6 @@ impl Session {
         match &self.engine {
             Engine::Filter(f) if !f.nrd() => RR_FORMATS.len(),
             Engine::Filter(_) => 9,
-            Engine::Cache(_) => 3,
             _ => 4,
         }
     }
@@ -296,7 +273,6 @@ pub(crate) const RR_FORMATS: [crate::ShaderTextureFormat; 10] = {
 pub(crate) enum Parameters {
     Upscale(Frame),
     Filter(Box<ray_sdk::Frame>),
-    Cache { index: u32, origin: [f32; 3] },
 }
 pub(crate) struct Pass {
     pub session: Rc<Session>,
@@ -320,9 +296,6 @@ impl Pass {
                 return f.record(command, images, frame);
             }
             (Engine::Native(n), Parameters::Upscale(frame)) => (n, frame),
-            (Engine::Cache(c), Parameters::Cache { index, origin }) => {
-                return c.record(command, images, *index, *origin);
-            }
             (Engine::Filter(f), Parameters::Filter(frame)) => {
                 return f.record(frame, s.size, command, images);
             }

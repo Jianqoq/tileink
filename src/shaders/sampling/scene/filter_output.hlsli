@@ -1,4 +1,4 @@
-// One film sample, one built-in filter, no coverage or training consumer.
+// One film sample and one built-in filter, with no separate coverage output.
 // Primary attachments are complete before a possible Local suspension.
 // Radiance and hit distances belong to the lane that finishes the path.
 #if !TI_LOCAL_RESUME

@@ -32,7 +32,6 @@ pub(in crate::native) struct Enabled {
     pub partition_limit: u32,
     pub clusters: Option<crate::native::runtime::ray::cluster::Limits>,
     pub ngx: bool,
-    pub radiance_cache: bool,
     pub multi_draw: bool,
     pub primitive_id: bool,
     pub fsr: bool,
@@ -271,35 +270,6 @@ pub(in crate::native) unsafe fn create(
             }
             table_extensions.push(name.as_ptr());
         }
-        let mut layout = vk::PhysicalDeviceScalarBlockLayoutFeatures::default();
-        let mut uniform = vk::PhysicalDeviceUniformBufferStandardLayoutFeatures::default();
-        let mut storage = vk::PhysicalDevice16BitStorageFeatures::default();
-        let extensions = [
-            ash::ext::memory_budget::NAME,
-            ash::khr::buffer_device_address::NAME,
-        ];
-        let radiance_cache = if ngx
-            && fsr
-            && float16.shader_float16 != 0
-            && core.shader_int64 != 0
-            && extensions.iter().all(|e| has(e))
-        {
-            instance.get_physical_device_features2(
-                physical,
-                &mut vk::PhysicalDeviceFeatures2::default()
-                    .push_next(&mut layout)
-                    .push_next(&mut uniform)
-                    .push_next(&mut storage),
-            );
-            layout.scalar_block_layout != 0
-                && uniform.uniform_buffer_standard_layout != 0
-                && storage.storage_buffer16_bit_access != 0
-        } else {
-            false
-        };
-        if radiance_cache {
-            table_extensions.extend(extensions.map(std::ffi::CStr::as_ptr));
-        }
         // Some Windows NVIDIA compute pipelines change register allocations
         // mid-stream. Only opt in on owned, ray-capable devices. Imported
         // devices must never infer enabled extensions from physical support.
@@ -354,16 +324,6 @@ pub(in crate::native) unsafe fn create(
                 .push_next(&mut rendering)
                 .push_next(&mut objects);
         }
-        if radiance_cache {
-            storage =
-                vk::PhysicalDevice16BitStorageFeatures::default().storage_buffer16_bit_access(true);
-            layout.p_next = std::ptr::null_mut();
-            uniform.p_next = std::ptr::null_mut();
-            device_info = device_info
-                .push_next(&mut layout)
-                .push_next(&mut uniform)
-                .push_next(&mut storage);
-        }
         if fsr {
             device_info = device_info.push_next(&mut float16);
         }
@@ -408,7 +368,6 @@ pub(in crate::native) unsafe fn create(
                 opacity_micromaps,
                 partition_limit,
                 clusters,
-                radiance_cache,
                 ngx,
                 fsr,
                 multi_draw: core.multi_draw_indirect != 0,

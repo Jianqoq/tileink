@@ -58,8 +58,7 @@ options! {
     GeometryMode{Tileink,RtxMegaGeometry}
     TopLevel{Standard,Partitioned}
     Pattern{Independent,Stratified,Adaptive,BlueNoise}
-    Reuse{Off,Direct,Indirect,Path,Enhanced}
-    Cache{Native,Sharc,Nrc}
+    Cache{Native,Orca}
     Denoise{Off,Reblur,Relax,RR}
     Model{Default,D,E,F}
 }
@@ -90,11 +89,9 @@ pub struct Options {
     pub sampling: Pattern,
     /// Predicted standard error of log2(1 + luminance) after early stopping.
     pub adaptive_target_error: f32,
-    pub reuse: Reuse,
     pub cache: Cache,
-    pub nrc_training_percent: f32,
-    pub cache_interval: u32,
-    pub extent: f32,
+    pub orca_seed_percent: f32,
+    pub orca_voxel_size: f32,
     pub denoise: Denoise,
     pub model: Model,
     pub caustics: bool,
@@ -125,11 +122,9 @@ impl Default for Options {
             bounces: 4,
             sampling: Pattern::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
-            reuse: Reuse::Off,
             cache: Cache::Native,
-            nrc_training_percent: RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
-            cache_interval: 1,
-            extent: 10.,
+            orca_seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
+            orca_voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
             denoise: Denoise::Off,
             model: Model::Default,
             caustics: false,
@@ -152,23 +147,20 @@ impl Options {
             && self.adaptive_target_error.is_finite()
             && self.adaptive_target_error >= 0.
             && matches!(self.caustic_branches, 2 | 4)
-            && (1..=8).contains(&self.cache_interval)
-            && (self.cache != Cache::Nrc
-                || (self.nrc_training_percent > 0. && self.nrc_training_percent <= 100.))
             && self.bounces <= 32
             && self.key.is_finite()
             && self.key >= 0.
             && (-20.0..=20.0).contains(&self.exposure)
-            && self.extent.is_finite()
-            && self.extent > 0.
             && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
-            && ((self.cache == Cache::Native && !self.path_guiding) || self.reuse == Reuse::Off)
-            && match self.reuse {
-                Reuse::Indirect => self.bounces > 0,
-                Reuse::Path => (1..=7).contains(&self.bounces),
-                Reuse::Enhanced => self.bounces <= 7,
-                _ => true,
-            }
+            && (self.cache == Cache::Native
+                || (self.orca_seed_percent > 0.
+                    && self.orca_seed_percent <= 100.
+                    && self.orca_voxel_size > 0.
+                    && self.orca_voxel_size.is_normal()
+                    && self.orca_voxel_size.recip().is_normal()
+                    && (self.orca_seed_percent == 100.
+                        || self.mode == Mode::Off
+                        || self.settings().is_some_and(|v| v.supports_orca()))))
     }
     pub fn settings(self) -> Option<RaySettings> {
         Some(RaySettings {
@@ -220,21 +212,12 @@ impl Options {
                 Pattern::Adaptive => PathSampling::Adaptive,
                 Pattern::BlueNoise => PathSampling::BlueNoise,
             },
-            reuse: match self.reuse {
-                Reuse::Off => TransportReuse::Off,
-                Reuse::Direct => TransportReuse::Direct,
-                Reuse::Indirect => TransportReuse::Indirect,
-                Reuse::Path => TransportReuse::Path,
-                Reuse::Enhanced => TransportReuse::Enhanced,
-            },
-            cache_interval: self.cache_interval,
-            nrc_training_percent: self.nrc_training_percent,
             cache: match self.cache {
                 Cache::Native => RadianceCache::Native,
-                Cache::Nrc => RadianceCache::Nrc {
-                    extent: self.extent,
+                Cache::Orca => RadianceCache::Orca {
+                    seed_percent: self.orca_seed_percent,
+                    voxel_size: self.orca_voxel_size,
                 },
-                Cache::Sharc => RadianceCache::Sharc,
             },
             filter: match self.denoise {
                 Denoise::Off => None,
@@ -314,14 +297,36 @@ mod tests {
         );
         v.mode = Mode::Path;
         assert_eq!(
-            v.nrc_training_percent,
-            RadianceCache::DEFAULT_NRC_TRAINING_PERCENT
+            v.orca_seed_percent,
+            RadianceCache::DEFAULT_ORCA_SEED_PERCENT
         );
-        v.cache = Cache::Nrc;
-        v.nrc_training_percent = 2.5;
-        assert_eq!(v.settings().unwrap().nrc_training_percent, 2.5);
-        v.nrc_training_percent = 0.;
+        v.cache = Cache::Orca;
         assert!(!v.valid());
+        v.local_paths = true;
+        v.orca_seed_percent = 3.;
+        assert!(v.valid());
+        assert_eq!(
+            v.settings().unwrap().cache,
+            RadianceCache::Orca {
+                seed_percent: 3.,
+                voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Options>(&serde_json::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+        v.orca_seed_percent = 0.;
+        assert!(!v.valid());
+        v.orca_seed_percent = 3.;
+        v.orca_voxel_size = f32::INFINITY;
+        assert!(!v.valid());
+        v.orca_voxel_size = 0.125;
+        v.path_guiding = true;
+        assert!(!v.valid());
+        v.orca_seed_percent = 100.;
+        assert!(v.valid());
+        v.path_guiding = false;
         v.cache = Cache::Native;
         v.adaptive_target_error = f32::NAN;
         assert!(!v.valid());
@@ -331,7 +336,6 @@ mod tests {
         assert_eq!(v.settings().unwrap().adaptive_target_error, 0.005);
         v.denoise = Denoise::RR;
         v.model = Model::F;
-        v.reuse = Reuse::Path;
         assert_eq!(
             v.settings().unwrap().filter,
             Some(RayFilter::RayReconstruction(RayModel::F))
@@ -341,15 +345,7 @@ mod tests {
             v
         );
         v.bounces = 0;
-        assert!(!v.valid());
-        v.bounces = 1;
         assert!(v.valid());
-        v.path_guiding = true;
-        assert!(!v.valid());
-        v.path_guiding = false;
-        v.cache = Cache::Sharc;
-        assert!(!v.valid());
-        v.reuse = Reuse::Off;
         v.samples = 0;
         assert!(!v.valid());
     }
@@ -395,9 +391,6 @@ mod tests {
         assert!(!v.valid());
         v.indirect_denoise[2] = 0.;
         v.samples = 5;
-        assert!(!v.settings().unwrap().supports_deferred_direct());
-        v.samples = 1;
-        v.reuse = Reuse::Direct;
         assert!(!v.settings().unwrap().supports_deferred_direct());
     }
 

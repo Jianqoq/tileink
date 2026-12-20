@@ -126,7 +126,7 @@ fn changing_mesh_set_reuses_existing_blas_and_preserves_host_ids() -> Result<()>
 }
 
 #[test]
-fn material_only_edits_keep_history_and_policy_changes_invalidate_it() -> Result<()> {
+fn material_only_edits_and_policy_changes_preserve_valid_queries() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -135,14 +135,14 @@ fn material_only_edits_keep_history_and_policy_changes_invalidate_it() -> Result
     let tex = ctx.create_texture(1, 1)?;
     let mut scene = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
     let mut cache = QueryCache::new(&d);
-    let mut sampler = GpuSceneSampler::new(&d, [8, 8], Settings::new(Strategy::Direct), 1)?;
+    let mut sampler = GpuVisibility::new(&d, [8, 8])?;
     let calls = std::cell::Cell::new(0usize);
     let policy = |id| {
         calls.set(calls.get() + 1);
         flag(id)
     };
     sampler
-        .run(scene.queries(&mut cache, policy)?, frame(0))?
+        .run(scene.queries(&mut cache, policy)?, PrimaryCamera::default())?
         .wait()?;
     scene.set(
         0,
@@ -160,33 +160,23 @@ fn material_only_edits_keep_history_and_policy_changes_invalidate_it() -> Result
             .is_err()
     );
     sampler
-        .run(scene.queries(&mut cache, policy)?, frame(1))?
+        .run(scene.queries(&mut cache, policy)?, PrimaryCamera::default())?
         .wait()?;
-    let image = sampler.texture().expect("completed sample");
-    assert_eq!(image.size(), (8, 3 * 8));
-    let packed = d.read_f32(image)?;
-    let estimates = sampler.read()?;
-    assert!(estimates.iter().any(|v| v.age > 0));
-    assert!(estimates.iter().any(|v| v.key.is_some_and(|id| id > 65535)));
-    for (i, sample) in estimates.iter().enumerate() {
-        let [hit, signature, obj, prim] = packed[128 + i];
-        assert_eq!(hit, 1.);
-        assert_eq!(obj, 1.);
-        assert!(prim == 0. || prim == 1.);
-        assert_eq!(sample.key.unwrap() >> 16, signature as u32 >> 1);
-        assert_eq!(&packed[64 + i][..3], &sample.rgb);
-    }
+    assert!(
+        d.read_f32(sampler.hits())?[3 * 64..]
+            .iter()
+            .any(|v| v[3] > 0.)
+    );
     let view = scene.queries(&mut cache, |id| QueryFlags {
         mask: 2,
         ..policy(id)
     })?;
-    sampler.run(view, frame(2))?.wait()?;
-    assert!(sampler.read()?.iter().all(|v| v.age == 0));
+    sampler.run(view, PrimaryCamera::default())?.wait()?;
     let view = scene.queries(&mut cache, |_| QueryFlags {
         mask: 2,
         endpoints: false,
     })?;
-    assert!(sampler.run(view, frame(3)).is_err());
+    sampler.run(view, PrimaryCamera::default())?.wait()?;
     assert_eq!(calls.get(), 6);
     Ok(())
 }
@@ -403,16 +393,14 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         assert_eq!(d.read_f32(q.texture())?[0], [1., 1., 1. + 2. * k, 1.]);
     }
     // A shared mesh can simultaneously own an endpoint and an occluder.
-    // Invalidate just the edge whose pose version changed. The next
-    // pose-only snapshot with unchanged inputs must accept history again.
     let mut shared = layers(&ctx, &rest, &tex, &[0.5])?;
     shared.set(1, layer(&chain, &tex, -2.))?;
     shared.set(2, layer(&chain, &tex, 3.))?;
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
+    let mut sampler = GpuVisibility::new(&d, [13, 9])?;
     sampler
-        .run(shared.queries(&mut cache, flag)?, frame(0))?
+        .run(shared.queries(&mut cache, flag)?, PrimaryCamera::default())?
         .wait()?;
-    for (i, changed) in [(1, false), (2, true), (3, false)] {
+    for changed in [false, true, false] {
         if changed {
             driver
                 .evaluate(
@@ -428,8 +416,7 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         }
         let snapshot = cache.gpu_poses()?;
         assert_eq!(snapshot.stats().upload_bytes, 4);
-        sampler.run(snapshot, frame(i))?.wait()?;
-        assert_eq!(sampler.read()?.iter().any(|s| s.age > 0), !changed);
+        sampler.run(snapshot, PrimaryCamera::default())?.wait()?;
     }
     if d.supports_partitioned_queries() {
         let dense = layers(&ctx, &chain, &tex, &[1., 2., 4.])?;
@@ -467,320 +454,6 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
 }
 
 #[test]
-fn resident_history_checks_endpoint_changes_on_gpu() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let scene = layers(&ctx, &chain, &tex, &[0.5, -2., 3.])?;
-    let mut cache = QueryCache::new(&d);
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
-    sampler.prewarm_transforms(TransformStream::LocalDirty);
-    sampler
-        .run(scene.queries(&mut cache, flag)?, frame(0))?
-        .wait()?;
-    assert!(sampler.read()?.iter().all(|s| s.age == 0));
-    for (i, (end, prop, keep)) in [
-        (-2., 3., true),
-        (-2., 4., true),
-        (-3., 4., false),
-        (-3., 4., true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rows = d.upload(
-            [3, 3],
-            &[
-                [1., 0., 0., 0.],
-                [1., 0., 0., 0.],
-                [1., 0., 0., 0.],
-                [0., 1., 0., 0.],
-                [0., 1., 0., 0.],
-                [0., 1., 0., 0.],
-                [0., 0., 1., 0.5],
-                [0., 0., 1., end],
-                [0., 0., 1., prop],
-            ],
-        )?;
-        sampler
-            .run(cache.gpu_transforms(&rows)?, frame(1 + i as u32))?
-            .wait()?;
-        let out = sampler.read()?;
-        assert!(out.iter().all(|v| (v.rgb[0] - 1.).abs() < 1e-5));
-        assert_eq!(out.iter().any(|v| v.age > 0), keep, "step {i}");
-    }
-    Ok(())
-}
-
-#[test]
-fn adaptive_cost_uses_device_timestamps_and_resets_on_camera_cuts() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    if !ctx.capabilities().gpu_timestamps {
-        return Ok(());
-    }
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let scene = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
-    let mut cache = QueryCache::new(&d);
-    let view = scene.queries(&mut cache, flag)?;
-    let mut sampler = GpuSceneSampler::new(&d, [32, 17], Settings::new(Strategy::Direct), 1)?;
-    for invalid in [(0, 1.), (1, 0.), (1, f32::NAN)] {
-        assert!(sampler.adaptive_budget(Some(invalid)).is_err());
-    }
-    for target in [1e-6, 10000.] {
-        sampler.adaptive_budget(Some((1, target)))?;
-        assert!(sampler.allocation().is_none());
-        for i in 0..11 {
-            sampler.adaptive_budget(Some((1, target)))?;
-            if i != 0 {
-                assert!(sampler.allocation().is_some());
-            }
-            sampler
-                .run(
-                    view,
-                    CameraFrame {
-                        generation: u32::from(i == 10),
-                        ..frame(i)
-                    },
-                )?
-                .wait()?;
-            let counts = d.read_f32(sampler.allocation().unwrap())?;
-            assert!(
-                counts
-                    .iter()
-                    .all(|s| (1.0..=4.0).contains(&s[0]) && s.iter().all(|v| v.is_finite()))
-            );
-            if i == 0 || i == 10 {
-                assert!(counts.iter().all(|s| s[0] == 4. && s[2] < 0.));
-            }
-            if i == 1 && target < 1. {
-                assert!(counts.iter().all(|s| s[3] == 0.8125));
-            }
-            if i == 9 {
-                let expected = if target < 1. { 0. } else { 1. };
-                assert!(counts.iter().all(|s| s[3] == expected), "{:?}", counts[0]);
-            }
-        }
-    }
-    sampler.adaptive_budget(None)?;
-    assert!(sampler.allocation().is_none());
-    Ok(())
-}
-
-#[test]
-fn folded_shared_edge_is_a_blocker_in_both_directions() -> Result<()> {
-    use tileink::scene3d::sampling::restir::{GpuSparse, Inputs};
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    for half_edge in [1., 131_072.] {
-        // A small barycentric weight on the tall vertex is still 10 cm above
-        // the shared edge. A true intersection must survive self-hit rejection.
-        let verts = [
-            [0., -half_edge, 0.],
-            [0., half_edge, 0.],
-            [1., 0., 0.],
-            [0., 0., 1e6],
-        ]
-        .map(|position| Vertex {
-            position,
-            ..vertices()[0]
-        });
-        let mesh = Mesh::new(&ctx, &verts, &[0, 1, 2, 0, 1, 3])?;
-        let chain = LodChain::new(&mesh);
-        let tex = ctx.create_texture(1, 1)?;
-        let src = layers(&ctx, &chain, &tex, &[0.])?;
-        let mut cache = QueryCache::new(&d);
-        let scene = src.queries(&mut cache, |_| flag(1))?;
-        let callbacks = "
-TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
-    return ti_discrete(entry);
-}
-TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u,float4 prior){
-    return (TiReplay)0;
-}
-TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
-    float3 a=float3(0.1,0,0), b=float3(-0.1,0,0.2);
-    uint2 face=uint2(0,0), none=uint2(~0u,~0u);
-    float x=ti_transmittance(a,b-a,0,1,face,none,255);
-    float y=ti_transmittance(b,a-b,0,1,none,face,255);
-    TiPath v=ti_path(float3(x,y,1),1.0f,1u,true,1u);
-    return ti_edge(v,c,0u,float4(1,1,1,1),float4(1,1,0.6f,0.6f),false,1.0f);
-}";
-        let mut gpu = GpuSparse::new_scene(&d, [1, 1], Settings::new(Strategy::Direct), callbacks)?;
-        let receivers = d.upload(
-            [1, 4],
-            &[[0., 0., 1., 1.], [1., 1., 0., 0.], [0.; 4], [1.; 4]],
-        )?;
-        gpu.run_scene(Inputs {
-            number: 0,
-            generation: 0,
-            receivers: &receivers,
-            proposals: scene,
-            draws: 1,
-            candidates: 1,
-            allocation: None,
-        })?
-        .wait()?;
-        let value = gpu.read()?[0].rgb;
-        assert_eq!(value, [0., 0., 1.], "half edge {half_edge}");
-    }
-    Ok(())
-}
-
-#[test]
-fn triangle_callback_exposes_three_translated_positions() -> Result<()> {
-    use tileink::scene3d::sampling::restir::{GpuSparse, Inputs};
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let src = layers(&ctx, &chain, &tex, &[2.])?;
-    let mut cache = QueryCache::new(&d);
-    let scene = src.queries(&mut cache, |_| flag(1))?;
-    // All three vertices lie at Z=2. Translation-free edges would produce (2,0,0).
-    let callbacks = "
-TiCandidate ti_propose(TiConfig c,TI_IMAGE image,uint2 p,float4 entry,uint draw){
-    return ti_discrete(entry);
-}
-TiReplay ti_trace(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint depth,float3 u,float4 prior){
-    return (TiReplay)0;
-}
-TiPath ti_evaluate(TiConfig c,TI_IMAGE image,uint2 p,uint key,uint prefix,float4 state){
-    float3 a,b,d;
-    ti_triangle(0,0,a,b,d);
-    TiPath v=ti_path(float3(a.z,b.z,d.z),1.0f,1u,true,1u);
-    return ti_edge(v,c,0u,float4(1,1,1,1),float4(1,1,0.6f,0.6f),false,1.0f);
-}";
-    let mut gpu = GpuSparse::new_scene(&d, [1, 1], Settings::new(Strategy::Direct), callbacks)?;
-    let receivers = d.upload(
-        [1, 4],
-        &[[0., 0., 1., 1.], [1., 1., 0., 0.], [0.; 4], [1.; 4]],
-    )?;
-    gpu.run_scene(Inputs {
-        number: 0,
-        generation: 0,
-        receivers: &receivers,
-        proposals: scene,
-        draws: 1,
-        candidates: 1,
-        allocation: None,
-    })?
-    .wait()?;
-    let value = gpu.read()?[0].rgb;
-    assert!(value.iter().all(|v| (*v - 2.).abs() < 1e-5), "{value:?}");
-    Ok(())
-}
-
-#[test]
-fn pixel_feedback_shares_the_candidate_dispatch() -> Result<()> {
-    let Some((mut ctx, _)) = device()? else {
-        return Ok(());
-    };
-    if !ctx.capabilities().gpu_timestamps {
-        return Ok(());
-    }
-    ctx.set_pass_profiling(true)?;
-    let d = SamplingDevice::new(&ctx);
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let source = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
-    let mut cache = QueryCache::new(&d);
-    let scene = source.queries(&mut cache, flag)?;
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
-    let mut reference = None;
-    for enabled in [false, true, false] {
-        sampler.adaptive_budget(enabled.then_some((1, 1e-6)))?;
-        let result = sampler
-            .run(scene, frame(0))?
-            .wait_with_gpu_profile()?
-            .unwrap();
-        let passes = result
-            .passes
-            .iter()
-            .filter(|p| p.grid == Some([2, 2, 1]))
-            .count();
-        assert_eq!(*reference.get_or_insert(passes), passes);
-        if enabled {
-            let first = d.read_f32(sampler.allocation().unwrap())?;
-            assert!(first.iter().all(|v| *v == [4., 0., -1., 1.]));
-            sampler.run(scene, frame(1))?.wait()?;
-            let next = d.read_f32(sampler.allocation().unwrap())?;
-            assert!(next.iter().all(|v| v[2] >= 0. && v[3] < 1.));
-        } else {
-            assert!(sampler.allocation().is_none());
-        }
-    }
-    // A generation-only sampler has a single reservoir. Its prior
-    // observation must be consumed before any generation lane writes it.
-    let mut settings = Settings::new(Strategy::Direct);
-    settings.history_limit = 0;
-    settings.spatial_passes = 0;
-    let mut single = GpuSceneSampler::new(&d, [13, 9], settings, 1)?;
-    single.adaptive_budget(Some((1, 1e-6)))?;
-    for i in 0..3 {
-        single.run(scene, frame(i))?.wait()?;
-    }
-    assert!(
-        d.read_f32(single.allocation().unwrap())?
-            .iter()
-            .all(|v| v[2] >= 0. && v[3] < 1.)
-    );
-    Ok(())
-}
-
-#[test]
-fn endpoint_edit_invalidates_budget_only_on_transition() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    if !ctx.capabilities().gpu_timestamps {
-        return Ok(());
-    }
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let src = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
-    let mut cache = QueryCache::new(&d);
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
-    sampler.adaptive_budget(Some((1, 1e-6)))?;
-    sampler
-        .run(src.queries(&mut cache, flag)?, frame(0))?
-        .wait()?;
-    let rows = d.upload(
-        [2, 3],
-        &[
-            [1., 0., 0., 0.],
-            [1., 0., 0., 0.],
-            [0., 1., 0., 0.],
-            [0., 1., 0., 0.],
-            [0., 0., 1., 0.5],
-            [0., 0., 1., -3.],
-        ],
-    )?;
-    let view = cache.gpu_transforms(&rows)?;
-    for i in 1..=3 {
-        sampler.run(view, frame(i))?.wait()?;
-        let a = d.read_f32(sampler.allocation().unwrap())?;
-        assert!(
-            a.iter().all(|s| (s[2] < 0.) == (i == 1)),
-            "frame {i}: {:?}",
-            a[0]
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn extreme_affine_normal_is_unit_length() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -799,165 +472,5 @@ fn extreme_affine_normal_is_unit_length() -> Result<()> {
     let out = d.read_f32(q.texture())?;
     assert_eq!(out[0][3], 1.);
     assert!((out[1][2] + 1.).abs() < 1e-5, "{out:?}");
-    Ok(())
-}
-
-#[test]
-fn moving_unoccluded_receivers_preserve_constant_visibility() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let src = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
-    let mut cache = QueryCache::new(&d);
-    let view = src.queries(&mut cache, flag)?;
-    let mut sampler = GpuSceneSampler::new(&d, [960, 540], Settings::new(Strategy::Direct), 1)?;
-    for number in 0..=1008 {
-        sampler
-            .run(
-                view,
-                CameraFrame {
-                    view_projection: Mat4::from_translation(Vec3::X * (number as f32 / 960.)),
-                    number,
-                    draws: 8,
-                    candidates: 1,
-                    generation: 0,
-                    allocation: None,
-                },
-            )?
-            .wait()?;
-        if number != 216 && number != 1008 && number % 48 != 0 {
-            continue;
-        }
-        let values = sampler.read()?;
-        let bad = values
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| (v.rgb[0] - 1.).abs() > 1e-5)
-            .collect::<Vec<_>>();
-        assert!(
-            bad.is_empty(),
-            "frame {number}: {} outliers, first {:?}",
-            bad.len(),
-            bad.first().map(|(i, v)| (i, v.rgb, v.age))
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn quad_feedback_rounds_up_and_preserves_subpixel_draws() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    if !ctx.capabilities().gpu_timestamps {
-        return Ok(());
-    }
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let src = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
-    let mut cache = QueryCache::new(&d);
-    let view = src.queries(&mut cache, flag)?;
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
-    sampler.adaptive_budget_at(Some((1, 1e-6)), FeedbackRate::Quad)?;
-    for i in 0..12 {
-        sampler
-            .run(
-                view,
-                CameraFrame {
-                    generation: u32::from(i >= 10),
-                    draws: 2,
-                    ..frame(i)
-                },
-            )?
-            .wait()?;
-        let tex = sampler.allocation().unwrap();
-        assert_eq!(tex.size(), (7, 5));
-        let values = d.read_f32(tex)?;
-        assert!(values.iter().all(|v| v[0] == 1. || v[0] == 2.));
-        if i == 0 || i == 10 {
-            assert!(values.iter().all(|v| v[0] == 2. && v[2] < 0.));
-        }
-        assert!(sampler.read()?.iter().all(|s| (s.rgb[0] - 1.).abs() < 1e-5));
-    }
-    sampler.adaptive_budget(Some((1, 1.)))?;
-    assert!(sampler.allocation().is_none());
-    Ok(())
-}
-
-#[test]
-fn quad_feedback_does_not_mistake_spatial_contrast_for_flicker() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    if !ctx.capabilities().gpu_timestamps {
-        return Ok(());
-    }
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let mut scene = Scene3D::new(&ctx);
-    scene.set(0, layer(&chain, &tex, 0.5))?;
-    let mut endpoint = layer(&chain, &tex, -2.);
-    endpoint.model *= Mat4::from_scale(Vec3::splat(0.01));
-    scene.set(1, endpoint)?;
-    let mut blocker = layer(&chain, &tex, -0.1);
-    blocker.model.w_axis.x = 4.;
-    scene.set(2, blocker)?;
-    let mut cache = QueryCache::new(&d);
-    let view = scene.queries(&mut cache, flag)?;
-    let mut sampler = GpuSceneSampler::new(&d, [2, 2], Settings::new(Strategy::Direct), 1)?;
-    sampler.adaptive_budget_at(Some((1, 1.)), FeedbackRate::Quad)?;
-    for number in 0..16 {
-        sampler.run(view, frame(number))?.wait()?;
-    }
-    let hits = sampler.read()?;
-    for (i, h) in hits.iter().enumerate() {
-        assert!(
-            (h.rgb[0] - if i % 2 == 0 { 1. } else { 0. }).abs() < 1e-5,
-            "{i} {:?}",
-            h.rgb
-        );
-    }
-    let feedback = d.read_f32(sampler.allocation().unwrap())?[0];
-    assert!(
-        (feedback[1] - 0.5).abs() < 1e-5 && (0.0..1e-5).contains(&feedback[2]),
-        "{feedback:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn fresh_geometry_restores_rgb_on_rejection_and_cut() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let scene = layers(&ctx, &chain, &tex, &[0.5, -2.])?;
-    let mut cache = QueryCache::new(&d);
-    let view = scene.queries(&mut cache, flag)?;
-    let mut settings = Settings::new(Strategy::Direct);
-    settings.spatial_passes = 0;
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], settings, 1)?;
-    for i in 0..4 {
-        let mut camera = frame(i);
-        camera.generation = u32::from(i >= 3);
-        if i == 1 {
-            camera.view_projection = Mat4::from_translation(Vec3::X * 8.);
-        }
-        sampler.run(view, camera)?.wait()?;
-        let expected = if i == 1 { 0. } else { 1. };
-        let records = sampler.read()?;
-        assert!(
-            records
-                .iter()
-                .all(|s| s.rgb.iter().all(|x| (x - expected).abs() < 1e-5))
-        );
-    }
     Ok(())
 }

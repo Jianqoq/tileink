@@ -5,30 +5,26 @@ import query_nsight as qc
 
 
 class Counters(unittest.TestCase):
-    def test_replay_identity_and_budget(self):
-        log = ("extent=2560x1440 mixed=true sparse=false pressure=false "
-               "estimates=0123456789abcdef selected=48 draws=3800000\n")
-        self.assertEqual(qc.replay(log, "1440p", "mixed")["selected"], 48)
-        fixed = "policy fixed=true transforms=false periodic=false\n" + log
+    def test_replay_identity_and_visibility(self):
+        log = ("extent=2560x1440 mixed=true sparse=false "
+               "visibility=0123456789abcdef\n")
+        self.assertEqual(qc.replay(log, "1440p", "mixed")["visibility"], "0123456789abcdef")
+        alternate = "policy transforms=true periodic=false\n" + log
         with self.assertRaises(ValueError):
-            qc.replay(fixed, "1440p", "mixed")
-        with self.assertRaises(ValueError):
-            qc.replay(fixed, "1440p", "mixed", fixed=True)
-        self.assertEqual(qc.replay(fixed.replace("3800000", "7372800"), "1440p",
-                                   "mixed", fixed=True)["draws"], 7372800)
+            qc.replay(alternate, "1440p", "mixed")
         for size, case in [("1080p", "mixed"), ("4k", "mixed"), ("1440p", "sparse")]:
             with self.assertRaises(ValueError):
                 qc.replay(log, size, case)
-        for bad in ["", log + log, log.replace("3800000", "1"), log.replace("48", "9999999"),
-                    log.replace("abcdef", "abcdeZ"), log.replace("pressure=false", "pressure=true")]:
+        for bad in ["", log + log, log.replace("visibility", "unknown"),
+                    log.replace("abcdef", "abcdeZ"), log.replace("sparse=false", "sparse=true")]:
             with self.assertRaises(ValueError):
                 qc.replay(bad, "1440p", "mixed")
 
-    def test_replay_does_not_confuse_visibility_with_estimator_identity(self):
-        row = dict(trees=1, actor=1, hash="1234", estimates="5678", draws=5, selected=1)
-        self.assertEqual(qc.mismatches(row, dict(row, estimates="90ab"), True), ["estimates"])
+    def test_replay_can_compare_full_visibility_bits(self):
+        row = dict(trees=1, actor=1, hash="1234", visibility="5678")
+        self.assertEqual(qc.mismatches(row, dict(row, visibility="90ab"), True), ["visibility"])
         self.assertEqual(qc.mismatches(row, dict(row, hash="abcd"), False), ["hash"])
-        self.assertFalse(qc.mismatches(row, dict(row, draws=6), False))
+        self.assertFalse(qc.mismatches(row, dict(row, visibility="90ab"), False))
 
     def setUp(self):
         self.db = sqlite3.connect(":memory:")

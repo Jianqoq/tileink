@@ -1,13 +1,13 @@
 //! Compile-time transport features and the corresponding shader bindings.
 use super::super::{
+    program::{Launch, lighting_kernel},
     resident,
-    restir::program::{Launch, lighting_kernel},
 };
 use super::reference::ROUTES;
 use super::{Layout, Result};
 use crate::ShaderPipeline;
 
-// Keep the medium stack and the replay walk out of programs that cannot
+// Keep the medium stack out of programs that cannot
 // use them. Palette edits and strategy changes participate in this key.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Signals {
@@ -16,7 +16,6 @@ pub(super) enum Signals {
     Distances,
     SharedDistances,
     Coverage,
-    Training,
 }
 impl Signals {
     const fn distances(self) -> bool {
@@ -68,6 +67,8 @@ impl MaskSampling {
 pub(super) struct Features {
     pub surface_hits: bool,
     pub raster_ids: bool,
+    pub inline_path: bool,
+    pub frame_cache: Option<super::radiance::SeedGrid>,
     pub tile_record: bool,
     pub filter: Option<super::RayFilter>,
     pub film: bool,
@@ -102,7 +103,6 @@ pub(super) struct Features {
     pub daylight: bool,
     pub lights: LightSelection,
     pub roulette: bool,
-    pub replay: bool,
     pub wave: bool,
     pub sorted: bool,
     pub deferred: bool,
@@ -119,6 +119,7 @@ pub(super) struct Features {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pass {
     Integrate,
+    FrameSeed,
     LocalResume,
     Allocate,
     Shadow,
@@ -138,7 +139,7 @@ impl Features {
     // Only hits enter the queue. With just the sun and sky there is no
     // emissive surface or panel to reweight against the previous sample.
     // A single filtered sample needs only the unfinished radiance split.
-    // Coverage, replay and training still use the general record.
+    // Coverage still uses the general record.
     pub(super) const fn local_cone(self) -> bool {
         self.single_sun
             && matches!(
@@ -152,7 +153,6 @@ impl Features {
             && !self.guided
             && !self.spatial
             && !self.vcm
-            && !self.replay
     }
 
     const fn fixed_local(self) -> bool {
@@ -191,7 +191,7 @@ impl Features {
     // The fused entry keeps the Local material and sampling specializations
     // but completes the entire path without exporting a continuation.
     pub(super) const fn uses_local_queue(self) -> bool {
-        self.local_rows != 0 && !self.ray_generation
+        self.local_rows != 0 && !self.ray_generation && self.frame_cache.is_none()
     }
 
     // Only the single-draw, fixed-LOD cutout kernels can use these schedules.
@@ -202,11 +202,16 @@ impl Features {
             Signals::Color => self.local_single && !self.optical,
             Signals::Split => self.terminal_visibility && !self.film && !self.optical,
             Signals::SharedDistances => self.optical,
-            Signals::Distances | Signals::Coverage | Signals::Training => false,
+            Signals::Distances | Signals::Coverage => false,
+        };
+        let source = if self.inline_path {
+            !self.deferred && !self.raster_ids && !self.punctual
+        } else {
+            self.deferred
         };
         output
+            && source
             && self.fixed_local()
-            && self.deferred
             && !self.clustered
             && !self.compact
             && !self.wave
@@ -220,7 +225,7 @@ impl Features {
     // The built-in encoders require a complete single sample, with a
     // single owner of the primary guides and no other atlas consumers.
     pub(super) fn accepts_filter(self, method: super::RayFilter) -> bool {
-        self.raster_ids
+        (self.raster_ids || self.inline_path)
             && self.single_cutout_path()
             && matches!(
                 (method, self.signals),
@@ -241,7 +246,7 @@ impl Features {
             assert!(LOCAL_SIDE <= 64);
         }
         backend == crate::NativeBackend::Dx12
-            && self.raster_ids
+            && (self.raster_ids || (self.inline_path && self.uses_local_queue()))
             && self.single_cutout_path()
             && self.signals == Signals::Color
             && objects <= 1 << 20
@@ -374,6 +379,10 @@ pub(super) fn kernel(
     features: Features,
     pass: Pass,
 ) -> Result<ShaderPipeline> {
+    let integrate = matches!(pass, Pass::Integrate | Pass::FrameSeed);
+    if pass == Pass::FrameSeed && features.frame_cache.is_none() {
+        return Err(super::invalid("seed dispatch requires frame cache"));
+    }
     let shadow = pass == Pass::Shadow;
     let allocate = pass == Pass::Allocate;
     let emit = pass == Pass::Emit;
@@ -396,7 +405,6 @@ pub(super) fn kernel(
             sorted: false,
             guided: false,
             optical: false,
-            replay: false,
             ..features
         }
     } else {
@@ -405,6 +413,8 @@ pub(super) fn kernel(
     let Features {
         surface_hits,
         raster_ids,
+        inline_path,
+        frame_cache,
         tile_record,
         filter,
         film,
@@ -439,7 +449,6 @@ pub(super) fn kernel(
         daylight,
         lights,
         roulette,
-        replay,
         wave,
         sorted,
         deferred,
@@ -455,14 +464,13 @@ pub(super) fn kernel(
     } = features;
     let local = local_rows != 0;
     let distance_suffix = pass == Pass::LocalResume && features.distance_suffix();
-    let raygen = ray_generation && pass == Pass::Integrate;
+    let raygen = ray_generation && integrate;
     let queued = features.uses_local_queue();
     if pass == Pass::LocalResume && !queued {
         return Err(super::invalid("Local resume requires a continuation queue"));
     }
     let optical = optical && !distance_suffix;
     let split = signals != Signals::Color;
-    let cache = signals == Signals::Training;
     let mut inputs = vec![
         "emitters",
         "light_tree",
@@ -475,9 +483,6 @@ pub(super) fn kernel(
             "primary_hits"
         },
     ];
-    if !local || !cache {
-        inputs.push("reservoir_samples");
-    }
     if blue {
         inputs.push("ti_mask");
     }
@@ -510,7 +515,7 @@ pub(super) fn kernel(
         } else if split {
             inputs.extend(["prior_signals", "feedback_out"]);
         }
-        if signals == Signals::SharedDistances && pass == Pass::Integrate {
+        if signals == Signals::SharedDistances && integrate {
             inputs.extend(["surface_nr", "surface_base", "surface_f0"]);
         }
         if optical {
@@ -532,9 +537,6 @@ pub(super) fn kernel(
             inputs.push("next_queue");
         }
     }
-    if cache {
-        inputs.extend(["cached_hits", "irradiance"]);
-    }
     if shadow {
         inputs.extend(["worklist", "path_state"]);
     }
@@ -544,6 +546,21 @@ pub(super) fn kernel(
     if queued {
         inputs.extend(["path_state", "local_counts"]);
     }
+    if frame_cache.is_some() {
+        if !local
+            || queued
+            || wave
+            || compact
+            || deferred
+            || guided
+            || photons
+            || spatial
+            || !integrate
+        {
+            return Err(super::invalid("incompatible frame cache consumer"));
+        }
+        inputs.push("path_state");
+    }
     if spatial {
         inputs.push("feedback_out");
     }
@@ -552,14 +569,43 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if let Some(grid) = frame_cache {
+        specialization.push_str("#define TI_FRAME_CACHE 1\n");
+        if pass == Pass::FrameSeed {
+            specialization.push_str("#define TI_FRAME_SEED 1\n");
+        } else {
+            specialization.push_str("#define TI_FRAME_SEED 0\n");
+        }
+        if let Some([x, y]) = grid.cell {
+            // A uniform partition needs no per-lane integer divisions
+            // beyond those the compiler can reduce to constant operations.
+            use std::fmt::Write as _;
+            writeln!(specialization, "#define TI_FRAME_CELL uint2({x}u,{y}u)")
+                .map_err(|_| super::invalid("frame cell specialization"))?;
+        }
+    }
     if surface_hits {
         specialization.push_str("#define TI_SURFACE_HITS 1\n");
+    }
+    if inline_path {
+        if deferred
+            || raster_ids
+            || punctual
+            || !features.local_cone()
+            || masks != MaskSampling::SingleCutout
+            || !linear_repeat
+            || !rough_base
+            || !diffuse_only_transmission
+            || (split && filter.is_none())
+        {
+            return Err(super::invalid("invalid Local camera consumer"));
+        }
+        specialization.push_str("#define TI_INLINE_PATH 1\n");
     }
     if raster_ids {
         if !deferred
             || clustered
             || spatial
-            || replay
             || (filter.is_none() && (split || !surface_hits || !local_single))
         {
             return Err(super::invalid("invalid inline raster consumer"));
@@ -687,10 +733,10 @@ pub(super) fn kernel(
     if lights == LightSelection::Pair {
         specialization.push_str("#define TI_LIGHT_PAIR 1\n");
     }
-    if stratified_sky && pass == Pass::Integrate {
+    if stratified_sky && integrate {
         specialization.push_str("#define TI_STRATIFIED_SKY 1\n");
     }
-    if daylight && pass == Pass::Integrate {
+    if daylight && integrate {
         specialization.push_str("#define TI_DAYLIGHT 1\n");
     }
     if cdf_tree {
@@ -699,7 +745,7 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_REPLAY {}\n#define TI_CACHE {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_DEFERRED {}\n#define TI_CLUSTERED {}\n#define TI_SPATIAL {}\n#define TI_PUNCTUAL {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_OPTICAL {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             specialization,
             u32::from(queued),
             u32::from(local_single),
@@ -731,8 +777,6 @@ pub(super) fn kernel(
             u32::from(wave),
             u32::from(layout.pages == 0),
             u32::from(!volume),
-            u32::from(replay),
-            u32::from(cache),
             u32::from(split),
             super::QUERY,
             super::material::PATH_SURFACE,
@@ -748,9 +792,6 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
-                "\n#if TI_REPLAY\n",
-                include_str!("../../../../shaders/sampling/scene/replay_connection.hlsli"),
-                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
                 "\n#if TI_FILTER_OUTPUT\n",
                 include_str!("../../../../shaders/sampling/scene/filter_encode.hlsli"),
@@ -771,6 +812,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/deferred.hlsli"),
                 "\n#if TI_INLINE_PRIMARY && !TI_LOCAL_RESUME\n",
                 include_str!("../../../../shaders/sampling/scene/raster.hlsli"),
+                "\n#endif\n",
+                "\n#if TI_FRAME_CACHE\n",
+                include_str!("../../../../shaders/sampling/scene/frame_cache.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
                 "\n#endif\n"
@@ -839,10 +883,12 @@ mod tests {
         Some(NativeContext::new(api, &NativeContextOptions::default()).unwrap())
     }
 
-    fn training_features() -> Features {
+    fn full_features() -> Features {
         Features {
             surface_hits: false,
             raster_ids: false,
+            inline_path: false,
+            frame_cache: None,
             tile_record: false,
             filter: None,
             film: false,
@@ -852,7 +898,7 @@ mod tests {
             blue: false,
             optical: true,
             guided: true,
-            signals: Signals::Training,
+            signals: Signals::Split,
             volume: true,
             single_solid: false,
             standalone: false,
@@ -879,7 +925,6 @@ mod tests {
             daylight: false,
             lights: LightSelection::Tree,
             roulette: false,
-            replay: false,
             wave: false,
             sorted: false,
             deferred: false,
@@ -924,7 +969,7 @@ mod tests {
             deferred: true,
             terminal_visibility: true,
             diffuse_only_transmission: true,
-            ..training_features()
+            ..full_features()
         };
         f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
             .unwrap();
@@ -973,6 +1018,64 @@ mod tests {
     }
 
     #[test]
+    fn local_path_pixel_and_instance_must_fit_the_short_record() {
+        let dx = NativeBackend::Dx12;
+        let (layout, mut f) = cutout_fixture(dx, Signals::Color, [1919, 1079]);
+        f.deferred = false;
+        f.inline_path = true;
+        f.punctual = false;
+        assert!(f.can_pack_tile(dx, 1 << 20));
+        assert!(!f.can_pack_tile(dx, (1 << 20) + 1));
+        assert!(!f.can_pack_tile(NativeBackend::Vulkan, 1));
+        f.tile_record = true;
+        assert_eq!(f.local_stride(layout), 52);
+        f.inline_path = false;
+        assert!(!f.can_pack_tile(dx, 1));
+    }
+
+    #[test]
+    fn local_path_filter_never_uses_a_raster_source_or_analytic_punctuals() {
+        use super::super::{RayFilter, RayModel};
+        for (signals, method) in [
+            (Signals::Split, RayFilter::Reblur),
+            (
+                Signals::SharedDistances,
+                RayFilter::RayReconstruction(RayModel::F),
+            ),
+        ] {
+            let (_, mut f) = cutout_fixture(NativeBackend::Dx12, signals, [321, 373]);
+            f.deferred = false;
+            assert!(!f.accepts_filter(method));
+            f.inline_path = true;
+            assert!(f.accepts_filter(method));
+            assert!(!f.can_split_daylight());
+            assert!(
+                !Features {
+                    raster_ids: true,
+                    ..f
+                }
+                .accepts_filter(method)
+            );
+            assert!(
+                !Features {
+                    punctual: true,
+                    ..f
+                }
+                .accepts_filter(method)
+            );
+            assert!(
+                !Features {
+                    deferred: true,
+                    ..f
+                }
+                .accepts_filter(method)
+            );
+            f.optical = !f.optical;
+            assert!(!f.accepts_filter(method));
+        }
+    }
+
+    #[test]
     fn single_cutout_path_requires_a_complete_one_sample_output() {
         let size = [1919, 1079];
         for api in [NativeBackend::Vulkan, NativeBackend::Dx12] {
@@ -1003,10 +1106,6 @@ mod tests {
             },
             Features {
                 signals: Signals::Coverage,
-                ..f
-            },
-            Features {
-                signals: Signals::Training,
                 ..f
             },
             Features {
@@ -1116,7 +1215,7 @@ mod tests {
             standard: true,
             area_only: true,
             lights: LightSelection::SkyOnly,
-            ..training_features()
+            ..full_features()
         };
         assert_eq!(f.local_stride(layout), 64);
         assert_eq!(f.local_band_rows(layout, [64, 36], u32::MAX).unwrap(), 12);
@@ -1237,7 +1336,6 @@ mod tests {
                     film_single: false,
                     ..f
                 },
-                Features { replay: true, ..f },
                 Features {
                     optical: false,
                     ..f
@@ -1247,21 +1345,12 @@ mod tests {
                 assert!(!ineligible.distance_suffix());
             }
         }
-        for signals in [Signals::Split, Signals::Coverage, Signals::Training] {
+        for signals in [Signals::Split, Signals::Coverage] {
             assert!(!Features { signals, ..rr }.distance_suffix());
-        }
-        for signals in [Signals::Coverage, Signals::Training] {
-            assert!(
-                !Features {
-                    signals,
-                    ..filtered
-                }
-                .local_cone()
-            );
         }
         assert!(
             !Features {
-                replay: true,
+                signals: Signals::Coverage,
                 ..filtered
             }
             .local_cone()
@@ -1307,12 +1396,12 @@ mod tests {
     }
 
     #[test]
-    fn local_training_fits_texture_tables_and_device_buffer_range() {
+    fn local_guides_fit_texture_tables_and_device_buffer_range() {
         // Two distinct arrays, the complete camera history and a photon
         // proposal all remain live while the local queue is in use.
         let size = [3840, 2160];
         let grid = local_grid(size);
-        let mut f = training_features();
+        let mut f = full_features();
         for (masks, pages) in [(0, 0), (1, 1), (1, 3), (3, 1)] {
             let layout = Layout {
                 meshes: 4,
@@ -1679,7 +1768,7 @@ mod tests {
 
     #[test]
     fn stratified_sky_covers_spatial_and_temporal_quadrants() {
-        use super::super::super::{Domain, SamplingDevice, restir::program};
+        use super::super::super::{Domain, SamplingDevice, program};
         let Some(ctx) = context() else { return };
         let d = SamplingDevice::new(&ctx);
         let extent = [16, 16];
@@ -1811,7 +1900,7 @@ mod tests {
     // column is one path. Uniform 1D histograms alone missed the coupling.
     #[test]
     fn stratified_domains_are_progressive_and_do_not_lock_hemispheres() {
-        use super::super::super::{Domain, SamplingDevice, restir::program};
+        use super::super::super::{Domain, SamplingDevice, program};
         let Some(ctx) = context() else { return };
         let d = SamplingDevice::new(&ctx);
         let extent = [256, 512];

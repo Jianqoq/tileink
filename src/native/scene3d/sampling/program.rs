@@ -1,88 +1,14 @@
 //! A single binding list generates native declarations and the reflection
 //! contract. Unused features do not introduce dummy textures.
-use super::super::super::invalid;
-use super::super::{Sequence, gpu, shader};
+use super::super::invalid;
+use super::gpu;
 use crate::{
     NativeError, ShaderBindingKind as B, ShaderPipeline, ShaderResourceKind as R, ShaderSources,
     ShaderTextureFormat as F,
 };
 use std::fmt::Write;
 
-pub(super) const RECORDS: &str = concat!(
-    include_str!("../../../../shaders/sampling/bindings.hlsli"),
-    include_str!("../../../../shaders/sampling/restir/connect.hlsli"),
-    include_str!("../../../../shaders/sampling/restir/records.hlsli")
-);
-pub(super) const RESAMPLE: &str = concat!(
-    include_str!("../../../../shaders/sampling/restir/resample.hlsli"),
-    include_str!("../../../../shaders/sampling/restir/neighbor.hlsli")
-);
 const FORMAT: F = F::Rgba32Float;
-pub(super) enum Stage {
-    Prepare,
-    Initial,
-    Temporal(bool),
-    Spatial(bool),
-    Duplication,
-}
-impl Stage {
-    pub fn build(self, size: [u32; 2]) -> Result<ShaderPipeline, NativeError> {
-        let mut inputs = Vec::new();
-        let mut input = |s| inputs.push(s);
-        let (stage, feature) = match self {
-            Self::Prepare => {
-                input("raw_data");
-                (0, false)
-            }
-            Self::Initial => {
-                input("raw_data");
-                input("atlas");
-                (1, false)
-            }
-            Self::Temporal(dup) => {
-                for name in ["raw_data", "atlas", "src", "old_atlas", "old_src"] {
-                    input(name);
-                }
-                if dup {
-                    input("dup_map");
-                }
-                (2, dup)
-            }
-            Self::Spatial(paired) => {
-                input("atlas");
-                input("src");
-                if paired {
-                    input("deltas");
-                }
-                (3, paired)
-            }
-            Self::Duplication => {
-                input("src");
-                (4, false)
-            }
-        };
-        let prelude = format!(
-            "#define TI_SPARSE 0\n#define TI_STAGE {stage}\n#define TI_EXTRA {}\n{}\n{}\n{}\n{}\n",
-            u8::from(feature),
-            Sequence::Pcg.shader_library(),
-            shader::HISTORY,
-            RECORDS,
-            RESAMPLE
-        );
-        let groups = if stage == 4 {
-            "float2 lineage[576];"
-        } else {
-            ""
-        };
-        kernel(
-            size,
-            &inputs,
-            &prelude,
-            groups,
-            include_str!("../../../../shaders/sampling/restir/dispatch.hlsli"),
-        )
-    }
-}
 
 pub(crate) fn kernel(
     size: [u32; 2],
@@ -97,21 +23,21 @@ pub(crate) fn kernel(
         prelude,
         groups,
         body,
-        super::super::scene::Layout::default(),
+        super::scene::Layout::default(),
     )
 }
-pub(in crate::native::scene3d::sampling) fn indexed_kernel(
+pub(super) fn indexed_kernel(
     size: [u32; 2],
     inputs: &[&'static str],
     prelude: &str,
     groups: &str,
     body: &str,
-    descriptors: super::super::scene::Layout,
+    descriptors: super::scene::Layout,
 ) -> Result<ShaderPipeline, NativeError> {
     configured_kernel(size, inputs, prelude, groups, body, descriptors, 96)
 }
 
-pub(in crate::native::scene3d::sampling) enum Launch<'a> {
+pub(super) enum Launch<'a> {
     Compute(&'a str),
     RayGeneration,
 }
@@ -123,13 +49,13 @@ impl<'a> From<&'a str> for Launch<'a> {
 
 // Declare the rotation and sky table layout together. Other sky
 // consumers (e.g. the light tree build) don't sample directions.
-pub(in crate::native::scene3d::sampling) fn lighting_kernel<'a>(
+pub(super) fn lighting_kernel<'a>(
     size: [u32; 2],
     inputs: &[&'static str],
     prelude: &str,
     launch: impl Into<Launch<'a>>,
     body: &str,
-    descriptors: super::super::scene::Layout,
+    descriptors: super::scene::Layout,
 ) -> Result<ShaderPipeline, NativeError> {
     let prelude = format!("#define TI_HAS_SKY_ROTATION 1\n{prelude}");
     configured_kernel(size, inputs, &prelude, launch, body, descriptors, 128)
@@ -153,7 +79,7 @@ fn wave_bindings_skip_material_and_mesh_slots() {
 
     // An array interior can hold a UAV, never a fifteenth scalar SRV.
     // Exhaustion must be reported before a binding aliases settings at 0.
-    let layout = super::super::scene::Layout {
+    let layout = super::scene::Layout {
         meshes: 1,
         masks: 1,
         pages: 13,
@@ -178,7 +104,7 @@ pub(super) fn configured_kernel<'a>(
     prelude: &str,
     launch: impl Into<Launch<'a>>,
     body: &str,
-    descriptors: super::super::scene::Layout,
+    descriptors: super::scene::Layout,
     settings_bytes: u32,
 ) -> Result<ShaderPipeline, NativeError> {
     let launch = launch.into();
@@ -186,7 +112,6 @@ pub(super) fn configured_kernel<'a>(
         Launch::Compute(g) => g,
         Launch::RayGeneration => "",
     };
-    // TiConfig can also carry geometry anchors or two sky parameter rows.
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
             "combined opacity and material pages exceed the texture range",
@@ -217,9 +142,7 @@ pub(super) fn configured_kernel<'a>(
             "next_queue" | "local_counts" | "path_state" | "launch" | "photon_grid"
             | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
-                (R::Buffer, B::ReadBuffer)
-            }
+            "path_table" | "raw_data" | "objects" | "worklist" => (R::Buffer, B::ReadBuffer),
             "rr_motion" | "rr_reflection" => {
                 (R::Texture(F::Rg16Float), B::WriteTexture(F::Rg16Float))
             }
@@ -238,7 +161,7 @@ pub(super) fn configured_kernel<'a>(
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
-            "deltas" | "ti_mask" | "raster_ids" => (R::Texture(F::Rgba8Unorm), B::Texture),
+            "ti_mask" | "raster_ids" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
         slots.push((
@@ -298,7 +221,7 @@ pub(super) fn configured_kernel<'a>(
     }
     dx.push('\n');
     let mut metal = format!(
-        "#include <metal_stdlib>\nusing namespace metal;\n{prelude}\nkernel void restir_step(\n"
+        "#include <metal_stdlib>\nusing namespace metal;\n{prelude}\nkernel void sampling_step(\n"
     );
     for (i, name, binding) in &slots {
         if let B::TextureTable(count) = binding {
@@ -386,12 +309,12 @@ pub(super) fn configured_kernel<'a>(
     }
     dx.push_str(match launch {
         Launch::Compute(_) => concat!(
-            "[numthreads(8,8,1)] void restir_step(",
+            "[numthreads(8,8,1)] void sampling_step(",
             "uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){\n",
         ),
         // One invocation owns a full pixel path, independent of wave order.
         Launch::RayGeneration => {
-            "[shader(\"raygeneration\")] void restir_step(){\nuint2 p=DispatchRaysIndex().xy;\n"
+            "[shader(\"raygeneration\")] void sampling_step(){\nuint2 p=DispatchRaysIndex().xy;\n"
         }
     });
     metal.push_str(
@@ -411,7 +334,7 @@ pub(super) fn configured_kernel<'a>(
             hlsl: Some(dx),
             metal: (!inputs.contains(&"scene_as")).then_some(metal),
         },
-        "restir_step",
+        "sampling_step",
         size,
         &kinds,
         slots,

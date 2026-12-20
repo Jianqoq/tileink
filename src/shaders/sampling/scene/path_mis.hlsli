@@ -1,5 +1,5 @@
 // Two draws conditional on the SAME sampled BVH leaf. ID probability is
-// common to both techniques. ReSTIR normalization is not a directional PDF.
+// common to both techniques.
 float ti_power(float a,float b){
     float scale=max(a,b);
     if(!(scale>0))return 0;

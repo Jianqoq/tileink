@@ -1,5 +1,7 @@
 //! Independent high-sample estimator. Reuse the sampling implementation,
-//! never a previous frame, a reservoir, a radiance cache or a denoiser.
+//! without temporal lighting caches or a denoiser in reference mode.
+mod frame_cache;
+
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline};
@@ -34,6 +36,8 @@ pub struct GpuReferenceTracer {
     pub schedule: super::PathSchedule,
     reset: Option<ShaderPipeline>,
     shadows: Option<ShaderPipeline>,
+    frame_grid: Option<frame_cache::Grid>,
+    frame_seed: Option<ShaderPipeline>,
     local_resume: Option<(
         ShaderPipeline,
         crate::native::runtime::compute::PrivateScratch,
@@ -91,6 +95,8 @@ impl GpuReferenceTracer {
             schedule: super::PathSchedule::default(),
             reset: None,
             shadows: None,
+            frame_grid: None,
+            frame_seed: None,
             local_resume: None,
             photons: None,
             photon_radius: 0.,
@@ -166,7 +172,8 @@ impl GpuReferenceTracer {
             .chain(self.guides.iter().flatten())
             .chain(self.secondary.iter().flatten())
             .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
-            .sum()
+            .sum::<u64>()
+            + self.frame_grid.as_ref().map_or(0, frame_cache::Grid::bytes)
     }
 
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
@@ -200,8 +207,7 @@ impl GpuReferenceTracer {
                     rays: options,
                     ..Default::default()
                 },
-                history: None,
-                bank: None,
+                frame_seeds: None,
                 raster: None,
                 filter: None,
             },
@@ -243,16 +249,7 @@ impl GpuReferenceTracer {
         // No second indirect hit can survive a shallower path. Otherwise
         // compaction is independent of the owner of primary visibility.
         let local = self.schedule == super::PathSchedule::Local && options.max_bounces >= 2;
-        // A full cache, optics, both guides and two texture tables can
-        // occupy all available registers. In that combination the same
-        // budget is consumed in ordered steps without a second queue.
-        let full_layout = local
-            && input.history.is_some()
-            && self.optical
-            && self.guiding
-            && self.photon_radius > 0.;
         let compact = sampling == super::PathSampling::Adaptive
-            && !full_layout
             && !wave
             && (4..=32).contains(&options.samples)
             && !self.vertex_merging;
@@ -279,13 +276,15 @@ impl GpuReferenceTracer {
         let palette = primary.palette()?;
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
-        let cache = input.history.is_some();
         let film = self.hybrid_film;
 
         // Local produces each pixel exactly once per sample, either inline
         // or in its continuation. No invocation reads another pixel's sums.
-        let film_single = (film.is_some() && self.optical || self.deferred_direct && self.split)
-            && !cache
+        // Both producer types can postpone visibility until the sampled
+        // light is known. Only Deferred can sum punctuals at a raster hit.
+        let inline_path = primary.inline_path;
+        let local_lighting = self.deferred_direct || inline_path;
+        let film_single = (film.is_some() && self.optical || local_lighting && self.split)
             && !self.guiding
             && local
             && self.caustics == 1
@@ -310,13 +309,7 @@ impl GpuReferenceTracer {
         if !self.photon_radius.is_finite() || self.photon_radius < 0. {
             return Err(invalid("photon radius must be finite and nonnegative"));
         }
-        if self.vertex_merging
-            && (wave
-                || input.bank.is_some()
-                || cache
-                || self.caustics != 1
-                || self.photon_radius <= 0.)
-        {
+        if self.vertex_merging && (wave || self.caustics != 1 || self.photon_radius <= 0.) {
             return Err(invalid(
                 "vertex merging needs a positive radius and independent, uncached Megakernel or Local paths",
             ));
@@ -332,9 +325,7 @@ impl GpuReferenceTracer {
             && (wave
                 || compact
                 || adaptive
-                || (cache && (!self.split || film.is_some()))
                 || (self.split && self.indirect_denoise != [0.; 3])
-                || input.bank.is_some()
                 || self.guiding
                 || photons
                 || (options.samples > 4
@@ -345,7 +336,7 @@ impl GpuReferenceTracer {
         }
         let spatial = deferred && self.indirect_denoise != [0.; 3];
         let mut lamps = [0u32; 2];
-        if deferred && lights.base.active <= 64 {
+        if local_lighting && lights.base.active <= 64 {
             for (i, lamp) in lights
                 .source
                 .iter()
@@ -360,7 +351,7 @@ impl GpuReferenceTracer {
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
         // A mixed light set would trace both a punctual shadow and a sky
         // shadow for every film sample. Preserve one NEE draw per path.
-        let exact = count_lamps != 0 && !(self.split && count_lamps < set.active);
+        let exact = deferred && count_lamps != 0 && !(self.split && count_lamps < set.active);
         // Both Local passes use the same scene proofs as Deferred. They
         // determine which fields can be reconstructed from the committed
         // triangle and the immutable material table at the queue boundary.
@@ -369,10 +360,8 @@ impl GpuReferenceTracer {
             && !spatial
             && !self.split
             && !wave
-            && !cache
             && !self.guiding
             && !photons
-            && input.bank.is_none()
             && palette.standard
             && layout.pages == 0;
         #[cfg(feature = "vulkan")]
@@ -397,17 +386,13 @@ impl GpuReferenceTracer {
             && !self.path_roulette
             && options.max_bounces >= 3
             && (context.backend() == crate::NativeBackend::Dx12 || (standalone && single_solid));
-        let rough_base = local
-            && palette.standard
-            && palette.rough_base
-            && !palette.has_solids
-            && input.bank.is_none();
+        let rough_base = local && palette.standard && palette.rough_base && !palette.has_solids;
         // After the last scatter the only possible radiance is a sky miss.
         // A separately bound, incomplete palette must still report bad rows.
         // At 1 SPP the guides and first indirect distance are already known
         // by the time a filtered Local path reaches its terminal segment.
         let terminal_visibility = rough_base
-            && deferred
+            && local_lighting
             && (!self.split || filtered_local)
             && !spatial
             && palette.dark_emission
@@ -417,7 +402,7 @@ impl GpuReferenceTracer {
         // A single directional lamp plus the sky has at most one bit in
         // the exact-light mask. Keep both the indexed emitter lookup and
         // the stochastic two-sided proposal for translucent receivers.
-        let distant = deferred
+        let distant = local_lighting
             && (self.split || terminal_visibility)
             && count_lamps > 0
             && lights.distant_only(&set);
@@ -436,6 +421,8 @@ impl GpuReferenceTracer {
         let mut features = Features {
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
             raster_ids: primary.raster_bits.is_some(),
+            inline_path,
+            frame_cache: input.frame_seeds.map(|s| s.grid(size)),
             tile_record: false,
             filter: None,
             film: film.is_some(),
@@ -452,7 +439,7 @@ impl GpuReferenceTracer {
                 && local
                 && scene.compact_poses
                 && context.backend() == crate::NativeBackend::Dx12,
-            // Producer, resume and replay must agree on the permutation.
+            // The producer and resume pass must agree on the permutation.
             progressive: options.samples > 1
                 && matches!(
                     sampling,
@@ -463,7 +450,7 @@ impl GpuReferenceTracer {
             opaque: (standalone || dense_local) && !palette.has_transmission && !palette.has_solids,
             // Thin diffuse sheets can require two-sided light sampling even
             // when no surface in the palette supports glossy transmission.
-            diffuse_only_transmission: deferred
+            diffuse_only_transmission: local_lighting
                 && (self.split || single_sun)
                 && palette.standard
                 && palette.base_map_only
@@ -490,9 +477,7 @@ impl GpuReferenceTracer {
             sorted,
             guided: self.guiding,
             optical: self.optical,
-            signals: if cache {
-                Signals::Training
-            } else if self.split && film.is_some() {
+            signals: if self.split && film.is_some() {
                 Signals::Coverage
             } else if distances {
                 Signals::Distances
@@ -514,7 +499,7 @@ impl GpuReferenceTracer {
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
-            lights: if deferred
+            lights: if local_lighting
                 && (self.split || single_sun)
                 && set.active == 2
                 && set.mesh_ranges.is_empty()
@@ -538,14 +523,13 @@ impl GpuReferenceTracer {
                 && sampling == super::PathSampling::Stratified,
             // A sky with zero cosine weight can use the same draw as any leaf.
             cdf_tree: (single_path || self.split)
-                && deferred
+                && local_lighting
                 && local
                 && set.active > 1
                 && concentrated_sky,
             area_only: specialize
                 && lights.profiles.is_empty()
                 && (lights.base.active == 0 || (self.split && count_lamps == lights.base.active)),
-            replay: input.bank.is_some(),
         };
         let local_cutout =
             local && features.local_cone() && features.masks == MaskSampling::SingleCutout;
@@ -577,7 +561,7 @@ impl GpuReferenceTracer {
             1
         } else if distances {
             4
-        } else if cache || film.is_some() {
+        } else if film.is_some() {
             7
         } else {
             6
@@ -603,6 +587,11 @@ impl GpuReferenceTracer {
             (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation)
                 && features.accepts_filter(f.method)
         });
+        if inline_path && self.split && filter.is_none() {
+            return Err(invalid(
+                "inline camera requires its matching reconstruction targets",
+            ));
+        }
         features.filter = filter.map(|f| f.method);
         // Direct RR and the single-dispatch NRD path need no separate
         // guide atlas. DX12 NRD only needs two FP32 distances until
@@ -639,6 +628,11 @@ impl GpuReferenceTracer {
             .is_none_or(|(l, f, _)| *f != features || !l.supports(layout))
         {
             let step = kernel(size, layout, features, Pass::Integrate)?;
+            let frame_seed = features
+                .frame_cache
+                .map(|grid| kernel(grid.extent, layout, features, Pass::FrameSeed))
+                .transpose()?;
+
             let emission = if photons {
                 Some(super::photons::Photons::new(
                     device,
@@ -671,6 +665,7 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
+            self.frame_seed = frame_seed;
             self.photons = emission;
             self.kernel = Some((layout, features, step));
         }
@@ -731,18 +726,15 @@ impl GpuReferenceTracer {
             raw[22][3] = raw.len() as u32;
             raw.push([x.to_bits(), y.to_bits(), 0, 0]);
         }
-        // Predictions are attached to their training camera. A one-frame
-        // motion vector cannot address a multi-frame cache.
-        if let Some(h) = input.history {
-            raw[17][2] = h.age;
-            for (i, row) in h.view.transpose().to_cols_array_2d().iter().enumerate() {
-                raw[18 + i] = row.map(f32::to_bits);
-            }
+        if let Some(seeds) = input.frame_seeds {
+            let grid =
+                frame_cache::Grid::prepare(&mut self.frame_grid, &scene.map.adapter, seeds.count)?;
+            raw[18] = [seeds.count, seeds.rows, grid.slots(), seeds.scale.to_bits()];
+        } else {
+            self.frame_grid = None;
         }
-        // A reservoir estimator has no single light-tree proposal density.
-        // Retain complementary conditional weights throughout replay.
         raw[17][3] = self.photon_radius.to_bits();
-        raw[17][0] = u32::from(self.joint_mis && input.bank.is_none());
+        raw[17][0] = u32::from(self.joint_mis);
         if let Some(sky) = &lights.extra.environment {
             raw[22][2] = sky.cosine_mix.to_bits();
         }
@@ -884,15 +876,6 @@ impl GpuReferenceTracer {
         lights.append_profiles(&mut raw);
         let mut cfg = lights.lighting_params(size);
         raw[4][0] = u32::from(input.settings.mode == super::TransportMode::Hybrid);
-        if let Some((_, lo, hi)) = input.bank {
-            raw[4][1] = if input.settings.reuse == super::TransportReuse::Direct {
-                1
-            } else {
-                2
-            };
-            raw[4][2] = lo;
-            raw[4][3] = hi;
-        }
         let frame = if input.settings.mode == super::TransportMode::Reference {
             0
         } else {
@@ -911,10 +894,6 @@ impl GpuReferenceTracer {
         };
         // Row 5.xy belongs to the IES directory, even when it is empty.
         raw[3][3] = stride;
-        raw[5][2] = input
-            .history
-            .filter(|h| h.age == 0 || !h.changed(primary))
-            .map_or(0, |h| h.frame);
         raw[5][3] = self.caustics - 1;
         cfg[3] = [
             Domain::ScatterChoice as u32,
@@ -981,13 +960,12 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
-            let hits = if primary.layout == super::PrimaryLayout::Camera {
+            let hits = if primary.layout == super::PrimaryLayout::Camera || inline_path {
                 // No shader variant in this mode reads primary_hits.
                 // Bind an initialized SRV without allocating another atlas.
                 if input.settings.mode != super::TransportMode::Path
-                    || self.split
+                    || (self.split && filter.is_none())
                     || self.guiding
-                    || input.bank.is_some()
                     || adaptive
                     || input.raster.is_some()
                 {
@@ -998,11 +976,6 @@ impl GpuReferenceTracer {
                 sky
             } else {
                 b.import_texture(input.raster.unwrap_or_else(|| primary.hits()))?
-            };
-            let bank = if let Some((texture, ..)) = input.bank {
-                b.import_texture(texture)?
-            } else {
-                sky
             };
             // Bound command memory while preserving the sample sum between
             // dispatches. The first pass does not depend on uninitialized data.
@@ -1016,15 +989,6 @@ impl GpuReferenceTracer {
             if first == 0 && self.images.len() > 1 {
                 images[1 - slot] = b.overwrite_texture(&self.images[1 - slot])?;
             }
-            let prediction = if let Some(h) = input.history {
-                if h.frame != 0 {
-                    Some([b.import_texture(&h.hits)?, b.import_texture(&h.prediction)?])
-                } else {
-                    Some([hits, sky])
-                }
-            } else {
-                None
-            };
             let mut aux = [sky; 2];
             if let Some(guides) = &self.guides {
                 for (j, guide) in guides.iter().enumerate() {
@@ -1108,7 +1072,7 @@ impl GpuReferenceTracer {
                     let next = b.overwrite_texture(plan)?;
                     let mut inputs = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
                     inputs.extend(shared);
-                    inputs.extend([sky, hits, bank]);
+                    inputs.extend([sky, hits]);
                     if reuse {
                         inputs.extend([moments, b.import_texture(&f.hits)?]);
                     } else {
@@ -1173,8 +1137,6 @@ impl GpuReferenceTracer {
                 args.extend(shared);
                 args.push(prev);
                 args.push(hits);
-                let bank_slot = args.len();
-                args.push(bank);
                 args.extend(mask);
                 let base = args.len();
                 if let Some(map) = &self.photons {
@@ -1191,11 +1153,6 @@ impl GpuReferenceTracer {
                     if let Some(inputs) = photon_inputs {
                         args.extend(inputs);
                     }
-                }
-                // Emission uses the common base layout. Only camera
-                // integration with a cache can drop its unused bank.
-                if local && cache {
-                    args.remove(bank_slot);
                 }
                 if film_single {
                     if guide_height != 0 {
@@ -1240,9 +1197,6 @@ impl GpuReferenceTracer {
                 args.extend(moments.into_iter().flatten());
                 if let Some([list, _]) = tail {
                     args.push(list);
-                }
-                if let Some(inputs) = prediction {
-                    args.extend(inputs);
                 }
                 if let Some(queue) = &queue {
                     let reset = self
@@ -1293,6 +1247,9 @@ impl GpuReferenceTracer {
                         // by the producer, and the tail skips all unoccupied slots.
                         args.push(b.buffer(vec![0; count as usize * 4])?);
                     }
+                    if let Some(grid) = &self.frame_grid {
+                        args.push(grid.clear(&mut b)?);
+                    }
                     args.extend(layers);
                     args.extend_from_slice(&geometry);
                     args.push(images[slot]);
@@ -1323,6 +1280,11 @@ impl GpuReferenceTracer {
                             }
                         }
                     } else {
+                        // The seed dispatch owns exactly one pixel per cell.
+                        // Its writes are visible to the complementary full-screen pass.
+                        if let Some(seed) = &self.frame_seed {
+                            b.record(seed, &args)?;
+                        }
                         b.record(step, &args)?;
                     }
                     // The indirect tail consumes unnormalized sums from the dense prefix.

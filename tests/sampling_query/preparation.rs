@@ -306,44 +306,6 @@ fn masked_triangle_uses_material_uv_and_blend_policy_before_committing() -> Resu
 }
 
 #[test]
-fn history_survives_remote_motion_but_not_endpoint_edits_or_skipped_versions() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let tex = ctx.create_texture(1, 1)?;
-    let mut scene = layers(&ctx, &chain, &tex, &[0.5, -2., 3.])?;
-    let mut cache = QueryCache::new(&d);
-    let mut sampler = GpuSceneSampler::new(&d, [13, 9], Settings::new(Strategy::Direct), 1)?;
-    sampler
-        .run(scene.queries(&mut cache, flag)?, frame(0))?
-        .wait()?;
-    scene.set(2, layer(&chain, &tex, 4.))?;
-    sampler
-        .run(scene.queries(&mut cache, flag)?, frame(1))?
-        .wait()?;
-    assert!(sampler.read()?.iter().any(|x| x.age > 0));
-    scene.set(1, layer(&chain, &tex, -1.9))?;
-    sampler
-        .run(scene.queries(&mut cache, flag)?, frame(2))?
-        .wait()?;
-    assert!(sampler.read()?.iter().all(|x| x.age == 0));
-    let mut q = GpuQueries::new(&d, [1, 1])?;
-    let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
-    for z in [5., 6.] {
-        scene.set(2, layer(&chain, &tex, z))?;
-        q.run(scene.queries(&mut cache, flag)?, &rays, 255)?
-            .wait()?;
-    }
-    sampler
-        .run(scene.queries(&mut cache, flag)?, frame(3))?
-        .wait()?;
-    assert!(sampler.read()?.iter().all(|x| x.age == 0));
-    Ok(())
-}
-
-#[test]
 fn borrowed_edits_validate_duplicates_and_removed_slots_do_not_hit() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

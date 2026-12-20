@@ -20,11 +20,7 @@ pub use mesh_light::MeshLight;
 mod light_selection;
 pub use light_selection::{LightClipmap, LightGrid, LightSelection};
 mod light_batch;
-pub use light_batch::{ContributionPlan, GpuLightBatch, LightRequest};
-mod light_budget;
-pub use light_budget::{CandidateBudget, LightStrategy, PrefixProposal, Scatter};
-mod light_reuse;
-pub use light_reuse::{EnhancedLights, LightReuse, RestirLights};
+pub use light_batch::{GpuLightBatch, LightRequest};
 mod light_draw;
 mod light_program;
 pub use light_draw::{GpuLightSampler, LightDraw};
@@ -81,11 +77,8 @@ pub use update::{BuildPolicy, SceneStats, Update};
 mod diagnostic;
 mod material;
 pub use material::MaterialOutput;
-mod detail;
 mod origin;
 pub use origin::SceneOrigin;
-mod feedback;
-pub use feedback::FeedbackRate;
 mod motion;
 mod surface;
 pub use diagnostic::DebugView;
@@ -107,21 +100,18 @@ mod filter;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
 pub(in crate::native::scene3d) use filter::{FilterInputs, FilterPass};
 pub use transport::{
-    GpuTransport, PathSampling, PathSchedule, TransportMode, TransportReuse, TransportSettings,
-    TransportSignals,
+    GpuTransport, PathSampling, PathSchedule, TransportMode, TransportSettings, TransportSignals,
 };
 mod allocation;
 mod energy;
 mod guiding;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};
 mod queries;
-mod view;
 mod wave;
 mod wavefront;
 pub use cache::{QueryCache, QueryFlags};
 pub use paths::{GpuPathSampler, PathBudget, PathStop, Roulette};
 pub use queries::GpuQueries;
-pub use view::{CameraFrame, GpuSceneSampler};
 type Result<T> = std::result::Result<T, NativeError>;
 pub(super) const INPUTS: [&str; 3] = ["scene_as", "mesh_buffers", "objects"];
 pub(super) const QUERY: &str = concat!(
@@ -169,18 +159,9 @@ pub struct QueryView {
     // Endpoint membership changes always recompile the proposal domain.
     endpoint_meshes: Vec<bool>,
     endpoints: u32,
-    // Inclusive physical slots. A transform update cannot change membership.
-    endpoint_slots: [u32; 2],
 }
 
 impl QueryView {
-    /// Only the built-in geometry sampler requires a nonempty domain.
-    /// Hoist uniform rejection and range setup out of every proposal.
-    pub(super) const fn anchor_domain(&self) -> [u32; 4] {
-        let [first, last] = self.endpoint_slots;
-        let n = self.endpoints;
-        [first, last, n, n.wrapping_neg() % n]
-    }
     fn slot(&self, ordinal: usize) -> Option<usize> {
         if self.linear {
             Some(ordinal)
@@ -376,8 +357,7 @@ impl QueryKernel {
             if moving {
                 inputs.push("prior_pose");
             }
-            let program =
-                super::restir::program::indexed_kernel(size, &inputs, &header, "", body, n)?;
+            let program = super::program::indexed_kernel(size, &inputs, &header, "", body, n)?;
             self.cached = Some((n, raster, program));
         }
         self.cached

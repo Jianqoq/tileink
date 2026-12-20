@@ -9,22 +9,21 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SCENES = ['interior', 'workshop', 'glass', 'automotive', 'machine', 'optics', 'water']
-REUSE = ['di', 'gi', 'pt', 'enhanced']
 FILTERS = ['reblur', 'relax', 'rr']
 STAGES = ['independent', 'stratified', 'adaptive2', 'raw', 'split', 'control',
-          'caustics', *REUSE, 'sharc', 'nrc', *FILTERS]
+          'caustics', *FILTERS]
 INDUSTRIAL = ('interior', 'glass', 'automotive', 'machine')
 EXPERIMENTS = {
     'vcm': dict(TRACE_FX='vcm'),
     'photons': dict(TRACE_FX='photons'),
-    'world-bank': dict(TRACE_GUIDING='on', TRACE_REUSE='enhanced', TRACE_FX='enhanced'),
+    'local': dict(TRACE_SCHEDULE='local'),
+    'orca': dict(TRACE_SCHEDULE='local', TRACE_CACHE='orca'),
     'blue': dict(TRACE_SAMPLING='blue'),
     'sorted': dict(TRACE_SCHEDULE='sorted'),
     'wave': dict(TRACE_SCHEDULE='wave'),
     'guided': dict(TRACE_GUIDING='on'),
     'conditional': dict(TRACE_LIGHTING='conditional'),
     'fanout': dict(TRACE_FX='caustics4'),
-    **{'interval-'+cache: dict(TRACE_FX=cache+'4') for cache in ('nrc', 'sharc')},
     **{prefix+'-'+fx: dict(TRACE_FX=fx, TRACE_OPTICS=optics)
        for prefix, optics in [('primary', 'off'), ('optical', 'on')] for fx in FILTERS},
 }
@@ -49,7 +48,7 @@ def options(stage):
         raise ValueError(f'unknown stage {stage}')
     return dict(TRACE_SAMPLING={'adaptive2': 'adaptive', 'independent': 'independent'}
                 .get(stage, 'stratified'),
-                TRACE_REUSE=stage if stage in REUSE else 'off',
+                TRACE_CACHE='off',
                 TRACE_FX=stage, TRACE_FRAMES='120')
 
 
@@ -112,6 +111,8 @@ def main():
         p.error('imported layouts require --scenes automotive interior machine glass or a subset')
     if args.spp[0] != 1 or sorted(set(args.spp)) != args.spp:
         p.error('expected increasing SPP starting at 1')
+    if 'orca' in args.stages and args.spp != [1]:
+        p.error('the orca stage requires --spp 1')
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     dest = root / 'results'

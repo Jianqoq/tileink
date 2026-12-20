@@ -13,8 +13,6 @@ CASES = {
     "local": "query_stress 100000 1 1024 1920 compact tlas",
     "world": "query_stress 100000 1 1024 1920 world tlas",
     "sparse": "query_stress 100000 1 1024 1920 queue tlas 16",
-    "reuse": "query_reuse shared 960 8",
-    "budget": "query_reuse quad 960 2",
 }
 BACKENDS = ("dx12", "vulkan")
 WARMUP = 6
@@ -128,9 +126,7 @@ def check(rows, baseline, slowdown, growth, max_frame_ms=None, max_first_gap_ms=
                 failures.append(f"{key}: FPS regression")
             if row["mem"] > before["mem"] + growth:
                 failures.append(f"{key}: peak memory regression")
-            # Timestamp feedback changes draw counts. Its estimator is checked
-            # against the analytic solution, not a particular allocation hash.
-            if name != "budget" and row["hash"] != before["hash"]:
+            if row["hash"] != before["hash"]:
                 failures.append(f"{key}: changed output")
             for field in ("trees", "actor", "hits", "material_hash"):
                 if row.get(field) != before.get(field):

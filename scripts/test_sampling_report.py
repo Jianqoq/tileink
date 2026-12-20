@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from sampling_runs import merge
-from sampling_report import REUSE, SPARSE, all_reuse, compare, load, resampling, rows
+from sampling_report import compare, load, rows
 
 
 class SamplingReportTests(unittest.TestCase):
@@ -42,27 +42,6 @@ class SamplingReportTests(unittest.TestCase):
         (self.path.parent / "quality.csv").write_text("sequence,mode,spp,signal\n")
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             load(self.path.parent)
-
-    def test_reuse_requires_every_strategy_and_valid_measurements(self):
-        path = self.path.parent / "restir.csv"
-        header = "case,fps,gpu_ms_p50,gpu_ms_p95,texture_bytes,bias,rmse,static_rms,motion_rmse,motion_rms\n"
-        data = [f"{s},10,1,2,16,-0.01,0.2,0.1,0.3,0.4\n" for s in REUSE]
-        path.write_text(header + "".join(data))
-        self.assertEqual(resampling(path.parent)["Enhanced"]["bias"], -0.01)
-        for bad in (data[:-1], data * 2, [data[0].replace("0.4", "nan")]):
-            path.write_text(header + "".join(bad))
-            with self.assertRaises(ValueError):
-                resampling(path.parent)
-
-    def test_compaction_checks_both_replays(self):
-        header = "case,fps,gpu_ms_p50,gpu_ms_p95,texture_bytes,bias,rmse,static_rms,motion_rmse,motion_rms\n"
-        for filename, cases in (("restir.csv", REUSE), ("ablation.csv", SPARSE)):
-            data = "".join(f"{case},10,1,2,16,-0.01,0.2,0.1,0.3,0.4\n" for case in cases)
-            (self.path.parent / filename).write_text(header + data)
-        self.assertEqual(len(all_reuse(self.path.parent)), len(REUSE) + len(SPARSE))
-        (self.path.parent / "ablation.csv").write_text(header + data.rstrip()[:-1] + "6\n")
-        with self.assertRaisesRegex(ValueError, "Compaction"):
-            all_reuse(self.path.parent)
 
     def test_baseline_checks_speed_memory_and_error_by_backend(self):
         old = {"fps": 250, "gpu_ms_p50": 2., "gpu_ms_p95": 3., "bias": -0.1,

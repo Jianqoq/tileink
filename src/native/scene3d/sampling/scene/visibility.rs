@@ -1,8 +1,7 @@
-//! Standalone primary queries. No endpoint set, candidate budget, or reservoir
-//! is needed by consumers of the visibility buffer.
+//! Standalone primary queries with optional material attributes and motion history.
 use super::super::resident::{params, texture};
 use super::{QueryKernel, QueryKind, QueryView, Result, SamplingDevice, invalid};
-use crate::{NativeShaderBatch, NativeShaderResource, NativeSubmission, NativeTexture};
+use crate::{NativeShaderBatch, NativeSubmission, NativeTexture};
 use glam::Mat4;
 use std::rc::{Rc, Weak};
 
@@ -74,6 +73,9 @@ pub struct GpuVisibility {
     hits: NativeTexture,
     // Only a private stream may alias the depth-tested ID texture.
     pub(super) raster_bits: Option<u32>,
+    // A private Path pass has proved it can produce all requested guides
+    // itself. Full remains the requested layout if a later frame needs it.
+    pub(super) inline_path: bool,
     pub(super) layout: PrimaryLayout,
     // A temporal consumer must reference the exact predecessor of this frame.
     pub(super) stream: Rc<()>,
@@ -86,15 +88,6 @@ pub struct GpuVisibility {
     materials_ready: bool,
     surface: Option<super::surface::Surfaces>,
     last: Option<(PrimaryCamera, Weak<()>)>,
-}
-/// Pending visibility and its scene bindings belong to the same command batch.
-/// Publish history only after all downstream passes have submitted successfully.
-pub(in crate::native::scene3d::sampling) struct Recorded {
-    pub batch: NativeShaderBatch,
-    pub resources: Vec<NativeShaderResource>,
-    pub hits: NativeShaderResource,
-    /// Optional per-pixel controller reads, followed by its destination.
-    pub feedback: Option<[NativeShaderResource; 6]>,
 }
 impl GpuVisibility {
     // A hit slot can refer to a different instance after a scene edit.
@@ -175,6 +168,7 @@ impl GpuVisibility {
             moving: QueryKernel::new(QueryKind::Moving),
             layout,
             raster_bits: None,
+            inline_path: false,
             hits: texture(
                 d,
                 if public {
@@ -417,7 +411,7 @@ impl GpuVisibility {
     pub fn run(&mut self, scene: &QueryView, camera: PrimaryCamera) -> Result<NativeSubmission> {
         self.submit_primary(scene, camera, None)
     }
-    pub(in crate::native::scene3d) fn inline_filter_allowed(
+    pub(in crate::native::scene3d) fn inline_lighting_allowed(
         &self,
         scene: &QueryView,
         lights: &super::GpuLights,
@@ -440,6 +434,7 @@ impl GpuVisibility {
             || m.has_solids
             || m.has_glass
             || !m.rough_base
+            || !m.base_map_only
             || !m.linear_repeat
             || !m.dark_emission
             || scene.material_count > m.solid_rows.len()
@@ -453,9 +448,8 @@ impl GpuVisibility {
         if !lights.distant_only(&set) || set.active != 2 {
             return Ok(false);
         }
-        // The raster draw also needs the four exact level-zero taps.
-        // Resolve the lazily built table on the first frame, before admitting
-        // an ID-only surface, so a later fallback cannot lack its hit atlas.
+        // Both primary producers need the same exact level-zero taps.
+        // Check their availability before deciding to omit the hit atlas.
         scene.opacity.prepare_taps()?;
         use super::transport_kernel::MaskSampling;
         Ok(MaskSampling::for_scene(scene, true, true) == MaskSampling::SingleCutout)
@@ -492,25 +486,6 @@ impl GpuVisibility {
         camera: PrimaryCamera,
         raster: Option<(&NativeTexture, u32)>,
     ) -> Result<NativeSubmission> {
-        let (frame, _, rotate) = self.record_primary(scene, camera, raster)?;
-        let job = frame.batch.submit()?;
-        self.raster_bits = None;
-        self.publish(scene, camera, rotate);
-        Ok(job)
-    }
-    pub(super) fn record(
-        &mut self,
-        scene: &QueryView,
-        camera: PrimaryCamera,
-    ) -> Result<(Recorded, NativeTexture, bool)> {
-        self.record_primary(scene, camera, None)
-    }
-    fn record_primary(
-        &mut self,
-        scene: &QueryView,
-        camera: PrimaryCamera,
-        raster: Option<(&NativeTexture, u32)>,
-    ) -> Result<(Recorded, NativeTexture, bool)> {
         if self.layout == PrimaryLayout::Camera {
             return Err(invalid("camera-only visibility cannot record a hit atlas"));
         }
@@ -646,16 +621,10 @@ impl GpuVisibility {
                 self.materials(),
             )?;
         }
-        Ok((
-            Recorded {
-                feedback: None,
-                batch: b,
-                resources,
-                hits,
-            },
-            target.clone(),
-            rotate,
-        ))
+        let job = b.submit()?;
+        self.raster_bits = None;
+        self.publish(scene, camera, rotate);
+        Ok(job)
     }
     fn previous(
         &self,
@@ -689,9 +658,10 @@ impl GpuVisibility {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::native::scene3d) enum PrimarySource {
     Rays,
+    InlinePath,
     Raster,
     Inline,
     Filter,
@@ -726,9 +696,21 @@ impl ViewBuffer {
         jobs: &mut Vec<NativeSubmission>,
         start: std::time::Instant,
     ) -> Result<u64> {
-        if hits.layout == PrimaryLayout::Camera {
-            // Raw Path traces jittered primaries itself.
+        hits.inline_path = source == PrimarySource::InlinePath;
+        if hits.layout == PrimaryLayout::Camera || hits.inline_path {
+            // The integrator traces the camera ray. Animated meshes still
+            // need the predecessor's vertices until guide generation finishes.
             matrices(camera.view_projection, None)?;
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if hits.motion.is_some() {
+                if let Some(job) = hits.capture_poses(scene)? {
+                    jobs.push(job.measured("Scene build and pose history", start, 0));
+                }
+                if hits.hits.size != [1, 1] {
+                    hits.hits = texture(&hits.device, [1, 1])?;
+                    hits.spare = None;
+                }
+            }
             hits.publish(scene, camera, false);
             return Ok(0);
         }

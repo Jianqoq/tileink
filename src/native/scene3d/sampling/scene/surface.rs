@@ -46,7 +46,7 @@ impl Surfaces {
             if !scene.extended {
                 code.insert_str(0, "#define TI_BASIC_VERTEX 1\n");
             }
-            let kernel = super::super::restir::program::indexed_kernel(
+            let kernel = super::super::program::indexed_kernel(
                 size,
                 &["raw_data", "visibility", "mesh_buffers", "objects"],
                 &code,

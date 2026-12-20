@@ -22,13 +22,11 @@ class ReferenceMetrics(unittest.TestCase):
         self.assertEqual(options('sorted'), base | {'TRACE_SCHEDULE': 'sorted'})
         self.assertEqual(options('vcm'),base | {'TRACE_FX':'vcm'})
         self.assertEqual(options('photons'), base | {'TRACE_FX': 'photons'})
-        self.assertEqual(options('world-bank'), options('enhanced') | {'TRACE_GUIDING': 'on'})
+        self.assertEqual(options('orca'), options('local') | {'TRACE_CACHE': 'orca'})
         self.assertEqual(options('wave'), base | {'TRACE_SCHEDULE': 'wave'})
         self.assertEqual(options('conditional'), base | {'TRACE_LIGHTING': 'conditional'})
         self.assertEqual(options('guided'), base | {'TRACE_GUIDING': 'on'})
         self.assertEqual(options('fanout'), options('caustics') | {'TRACE_FX': 'caustics4'})
-        for name in ('nrc', 'sharc'):
-            self.assertEqual(options('interval-'+name), options(name) | {'TRACE_FX': name+'4'})
         for name in ('rr', 'relax', 'reblur'):
             self.assertEqual(options('primary-'+name), options(name) | {'TRACE_OPTICS': 'off'})
             self.assertEqual(options('optical-'+name), options(name) | {'TRACE_OPTICS': 'on'})
@@ -120,9 +118,9 @@ class ReferenceMetrics(unittest.TestCase):
                     self.assertLessEqual(float(row['median']), float(row['budget_ms']))
                     self.assertEqual(float(row['rmse']), 1 / int(row['spp']))
 
-    def test_workloads_do_not_inherit_reuse(self):
-        self.assertEqual(options('gi')['TRACE_REUSE'], 'gi')
-        self.assertEqual(options('rr')['TRACE_REUSE'], 'off')
+    def test_workloads_do_not_inherit_cache_settings(self):
+        self.assertEqual(options('local')['TRACE_SCHEDULE'], 'local')
+        self.assertEqual(options('rr')['TRACE_CACHE'], 'off')
         self.assertEqual(options('adaptive2')['TRACE_SAMPLING'], 'adaptive')
         with self.assertRaises(ValueError):
             options('unknown')

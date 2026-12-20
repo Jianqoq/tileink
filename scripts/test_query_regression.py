@@ -83,9 +83,9 @@ class Regression(unittest.TestCase):
     def test_failed_sample_does_not_hide_other_backend(self):
         rows = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
         del rows["dx12/world"]
-        rows["vulkan/reuse"]["error"] = 0.054
+        rows["vulkan/sparse"]["error"] = 0.054
         self.assertEqual(check(rows, None, 0.15, 8),
-                         ["dx12/world: missing result", "vulkan/reuse: numerical error"])
+                         ["dx12/world: missing result", "vulkan/sparse: numerical error"])
 
     def test_reject_position_error_even_with_zero_velocity(self):
         rows = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
@@ -100,11 +100,10 @@ class Regression(unittest.TestCase):
     def test_detect_tail_growth_and_numerical_regression(self):
         old = {f"{api}/{case}": parse(case, log(), 4) for api in BACKENDS for case in CASES}
         new = deepcopy(old)
-        new["dx12/budget"]["hash"] = "def"
         self.assertEqual(check(new, old, 0.15, 8), [])
         new["dx12/flight"].update(p99=9, velocity=0.2)
         new["vulkan/local"].update(end_mib=100, material_hash="dead")
-        new["vulkan/reuse"].update(mem=110, fps=300)
+        new["vulkan/sparse"].update(mem=110, fps=300)
         errors = check(new, old, 0.15, 8)
         for word in ("p99", "numerical", "grew", "backend mismatch", "world mismatch",
                      "peak memory", "FPS"):

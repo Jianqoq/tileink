@@ -1,6 +1,6 @@
 //! Mesh emitters reference the same physical geometry as primary visibility.
 //! Upload one range per mesh, never a second CPU copy of its triangles.
-use super::super::{resident, restir::program::indexed_kernel};
+use super::super::{program::indexed_kernel, resident};
 use super::{
     GpuLights, QueryView, Result, invalid,
     light::LightSet,

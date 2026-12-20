@@ -53,7 +53,6 @@ fn live_view_tracks_material_and_light_edits_and_rejects_stale_output() -> Resul
             config,
             &lights,
         )?;
-        let surface_bytes = frame.stats.surface_bytes;
         frame.wait()?;
         let image = d.read_f32(renderer.ray_output().unwrap())?;
         assert!(
@@ -61,32 +60,6 @@ fn live_view_tracks_material_and_light_edits_and_rejects_stale_output() -> Resul
             "{:?}",
             image[110]
         );
-        if mode == TransportMode::Hybrid {
-            // One visible diffuse plane. A secondary ray can only miss.
-            // GI must keep the analytic direct result without allocating
-            // a full material atlas for the reservoir walk.
-            let guided = scene.render_rays(
-                &mut renderer,
-                &target,
-                [17, 13],
-                View::default(),
-                pbr::RaySettings {
-                    reuse: TransportReuse::Indirect,
-                    bounces: 1,
-                    ..config
-                },
-                &lights,
-            )?;
-            let bytes = guided.stats.surface_bytes;
-            guided.wait()?;
-            assert!(bytes <= surface_bytes, "{bytes} > {surface_bytes}");
-            let replay = d.read_f32(renderer.ray_output().unwrap())?;
-            assert!(
-                (replay[110][0] - red * scale).abs() < 0.001,
-                "{:?}",
-                replay[110]
-            );
-        }
         assert!(
             scene
                 .render_rays(
@@ -215,112 +188,6 @@ fn measure(
             .all(|p| p[3] == 1. && p[..3].iter().all(|v| v.is_finite() && *v >= 0.))
     );
     Ok(result)
-}
-
-#[test]
-fn restir_direct_replaces_the_primary_connection_and_never_adds_it_twice() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
-    upload.wait()?;
-    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
-    let chain = LodChain::new(&mesh);
-    let materials = [pbr::Material {
-        metallic: 0.,
-        specular: 0.,
-        color: [0.25, 0.5, 1., 1.],
-        ..Default::default()
-    }];
-    let objects = [pbr::Instance {
-        motion_id: 1,
-        material: 0,
-        geometry: &chain,
-        model: Mat4::from_translation(Vec3::Z * 0.25),
-    }];
-    let scene = pbr::Scene {
-        instances: &objects,
-        materials: &materials,
-        atlas: &atlas,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    let mut cache = QueryCache::new(&d);
-    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
-    let mut hits = GpuVisibility::new(&d, [12, 8])?;
-    hits.set_materials(&atlas, &materials)?;
-    let lights = GpuLights::new(&d, &[Light::lux([0., 0., 1.], [std::f32::consts::PI; 3])])?;
-    let mut tracer = GpuTransport::new(&hits)?;
-    let mut settings = TransportSettings::default();
-    settings.rays.max_bounces = 0;
-    for (i, reuse) in [
-        TransportReuse::Off,
-        TransportReuse::Direct,
-        TransportReuse::Direct,
-        TransportReuse::Enhanced,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        settings.frame = i as u32;
-        settings.reuse = reuse;
-        hits.run(view, PrimaryCamera::default())?.wait()?;
-        tracer.render(view, &hits, &lights, settings)?.wait()?;
-        assert_eq!(tracer.signals(&hits).is_some(), i > 0);
-        for p in d.read_f32(tracer.output().ok_or("missing film")?)? {
-            for (a, b) in p.iter().zip(materials[0].color) {
-                assert!((a - b).abs() < 0.0001, "{reuse:?} {p:?}");
-            }
-        }
-    }
-    tracer.path_guiding = true;
-    settings.reuse = TransportReuse::Direct;
-    settings.rays.samples = 3;
-    for frame in 4..6 {
-        settings.frame = frame;
-        hits.run(view, PrimaryCamera::default())?.wait()?;
-        tracer.render(view, &hits, &lights, settings)?.wait()?;
-        for p in d.read_f32(tracer.output().ok_or("missing guided film")?)? {
-            assert!(
-                p.iter()
-                    .zip(materials[0].color)
-                    .all(|(x, y)| (x - y).abs() < 0.0001)
-            );
-        }
-    }
-    tracer.path_guiding = false;
-    settings.reuse = TransportReuse::Indirect;
-    assert!(tracer.render(view, &hits, &lights, settings).is_err());
-    settings.reuse = TransportReuse::Off;
-    settings.mode = TransportMode::Hybrid;
-    let wrong = ctx.create_texture(12, 32)?;
-    assert!(
-        tracer
-            .render_raster(view, &hits, &lights, &wrong, settings)
-            .is_err()
-    );
-    let mut malformed = vec![[0.; 4]; 12 * 32];
-    malformed[0] = [0., 0., -1., 0.25];
-    malformed[12 * 8] = [99., 0., 0., 0.];
-    malformed[12 * 24] = [0., 0., 0.25, 1.];
-    let atlas = d.upload([12, 32], &malformed)?;
-    tracer.sampling = PathSampling::Adaptive;
-    tracer
-        .render_raster(view, &hits, &lights, &atlas, settings)?
-        .wait()?;
-    let result = d.read_f32(tracer.output().ok_or("missing film")?)?;
-    assert_eq!(result[0][3], 0.);
-    assert_eq!(result[1][3], 1.);
-    // External samples have no matching native receiver history. On return
-    // the next native frame must start fresh, then accumulate normally.
-    for age in [1., 2.] {
-        hits.run(view, PrimaryCamera::default())?.wait()?;
-        tracer.render(view, &hits, &lights, settings)?.wait()?;
-        let stats = d.read_f32(tracer.allocation_history().unwrap())?;
-        assert_eq!(stats[4 * 12 + 6][2], age, "native age after external hits");
-    }
-    Ok(())
 }
 
 #[test]
@@ -765,7 +632,7 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
 }
 
 #[test]
-fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> Result<()> {
+fn split_signals_preserve_direct_energy_across_chunks() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -801,12 +668,12 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
     let mut tracer = GpuTransport::new(&hits)?;
     tracer.split_signals = true;
     tracer.caustic_splitting = true;
-    for (i, (reuse, sampling, samples)) in [
-        (TransportReuse::Indirect, PathSampling::Stratified, 5),
-        (TransportReuse::Path, PathSampling::Adaptive, 3),
-        (TransportReuse::Enhanced, PathSampling::Stratified, 1),
-        (TransportReuse::Off, PathSampling::Adaptive, 16),
-        (TransportReuse::Off, PathSampling::Adaptive, 67),
+    for (i, (sampling, samples)) in [
+        (PathSampling::Stratified, 5),
+        (PathSampling::Adaptive, 3),
+        (PathSampling::Stratified, 1),
+        (PathSampling::Adaptive, 16),
+        (PathSampling::Adaptive, 67),
     ]
     .into_iter()
     .enumerate()
@@ -820,18 +687,10 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
                 &hits,
                 &lights,
                 TransportSettings {
-                    reuse,
                     frame: i as u32,
                     rays: ReferenceSettings {
                         samples,
-                        // At zero depth the Enhanced estimator must choose
-                        // the sole directional light. With a depth lottery
-                        // individual samples are not deterministic.
-                        max_bounces: if reuse == TransportReuse::Enhanced {
-                            0
-                        } else {
-                            2
-                        },
+                        max_bounces: if samples == 1 { 0 } else { 2 },
                         ..Default::default()
                     },
                     ..Default::default()
@@ -848,56 +707,24 @@ fn indirect_replay_and_split_signals_preserve_direct_energy_across_chunks() -> R
                 let v = split[p][ch] + split[p + color.len()][ch] + split[p + 5 * color.len()][ch];
                 assert!(
                     (v - c[ch]).abs() < 1e-5 && (c[ch] - materials[0].color[ch]).abs() < 1e-4,
-                    "{reuse:?} {p} {c:?}"
+                    "{sampling:?} {p} {c:?}"
                 );
             }
         }
     }
-    tracer.set_cache(RadianceCache::Nrc { extent: f32::NAN });
+    tracer.schedule = PathSchedule::Local;
+    tracer.sampling = PathSampling::Stratified;
+    tracer.caustic_splitting = false;
+    tracer.set_cache(RadianceCache::Orca {
+        seed_percent: 0.,
+        voxel_size: 0.1,
+    });
     assert!(
         tracer
             .render(view, &hits, &lights, TransportSettings::default())
             .is_err()
     );
     assert!(tracer.signals(&hits).is_none());
-    if std::env::var_os("TILEINK_CACHE").is_some() {
-        // Changing only the training grid must retire the old session. An
-        // invalid grid must fail even when the previous visibility is usable.
-        tracer.set_cache(RadianceCache::Nrc { extent: 2. });
-        for percent in [25., 25., 101., 0., 100., 0.1] {
-            hits.run(view, PrimaryCamera::default())?.wait()?;
-            tracer.set_nrc_training_percent(percent);
-            let result = tracer.render(view, &hits, &lights, TransportSettings::default());
-            if percent <= 0. || percent > 100. {
-                assert!(result.is_err());
-                assert!(tracer.signals(&hits).is_none());
-            } else {
-                result?.wait()?;
-            }
-        }
-        // The cache pass owns three images. Its last target must be captured
-        // as a write without assuming the four-resource upscaling layout.
-        tracer.set_cache(RadianceCache::Sharc);
-        for i in 0..12 {
-            hits.run(view, PrimaryCamera::default())?.wait()?;
-            tracer
-                .render(
-                    view,
-                    &hits,
-                    &lights,
-                    TransportSettings {
-                        frame: i,
-                        ..Default::default()
-                    },
-                )?
-                .wait()?;
-            assert!(
-                d.read_f32(tracer.output().ok_or("no cache output")?)?
-                    .iter()
-                    .all(|p| (p[2] - 1.).abs() < 1e-4)
-            );
-        }
-    }
     Ok(())
 }
 
@@ -1356,13 +1183,6 @@ fn hybrid_raster_tracks_depth_slot_changes_and_queued_frames() -> Result<()> {
             assert_eq!(names(&frame), first_names);
             frame.wait()?;
         }
-        let reuse = pbr::RaySettings {
-            reuse: TransportReuse::Direct,
-            ..config
-        };
-        let frame = draw(&mut renderer, 0.4, false, false, view, reuse)?;
-        assert!(names(&frame).contains(&"Light sampling"));
-        frame.wait()?;
         assert!(
             d.read_f32(renderer.ray_output().unwrap())?
                 .iter()

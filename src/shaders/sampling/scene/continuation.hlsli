@@ -36,13 +36,13 @@ void ti_load_guides(uint a,inout TiSignals g,out float3 primary,out float3 fract
 #if TI_WAVEFRONT
 void ti_suspend(uint id,TiHit hit,bool found,float3 origin,float3 view,float3 beta,
     float3 sum,float pdf,bool atom,TiMedia media,float3 receiver,float3 receiver_n,float2 cone,TiFootprint frame,
-    TiSignals g,float3 primary,float3 fraction,bool reused){
+    TiSignals g,float3 primary,float3 fraction){
     uint a=id*TI_RAW(3).w;
     path_state.Store4(a,uint4(asuint(hit.position),hit.obj));
     path_state.Store4(a+16,uint4(asuint(hit.normal),hit.prim));
     path_state.Store4(a+32,asuint(float4(origin,hit.t)));
     path_state.Store4(a+48,asuint(float4(view,pdf)));
-    path_state.Store4(a+64,uint4(asuint(beta),uint(atom)|uint(found)*2u|uint(reused)*4u|uint(g.split)*8u|uint(any(fraction>0))*16u));
+    path_state.Store4(a+64,uint4(asuint(beta),uint(atom)|uint(found)*2u|uint(g.split)*8u|uint(any(fraction>0))*16u));
     path_state.Store4(a+80,uint4(asuint(sum),media.depth));
     path_state.Store4(a+96,asuint(float4(hit.uv,cone)));
     path_state.Store3(a+112,asuint(receiver));
@@ -74,7 +74,7 @@ void ti_suspend(uint id,TiHit hit,bool found,float3 origin,float3 view,float3 be
 void ti_resume(uint id,out TiHit hit,out bool found,out float3 origin,out float3 view,
     out float3 beta,out float3 sum,out float pdf,out bool atom,inout TiMedia media,out float3 receiver,out float3 receiver_n,
     out float2 cone,out TiFootprint frame,inout TiSignals g,inout float3 primary,
-    inout float3 fraction,out bool reused){
+    inout float3 fraction){
     uint a=id*TI_RAW(3).w;
     uint4 x=path_state.Load4(a),n=path_state.Load4(a+16);
     hit.position=asfloat(x.xyz);hit.obj=x.w;
@@ -83,7 +83,7 @@ void ti_resume(uint id,out TiHit hit,out bool found,out float3 origin,out float3
     origin=o.xyz;hit.t=o.w;view=d.xyz;pdf=d.w;
     uint4 weight=path_state.Load4(a+64),color=path_state.Load4(a+80);
     beta=asfloat(weight.xyz);atom=(weight.w&1u)!=0;found=(weight.w&2u)!=0;
-    reused=(weight.w&4u)!=0;g.split=(weight.w&8u)!=0;
+    g.split=(weight.w&8u)!=0;
     fraction=(weight.w&16u)!=0?1:0;
     sum=asfloat(color.xyz);media.depth=color.w;
     float4 uv=asfloat(path_state.Load4(a+96));hit.uv=uv.xy;cone=uv.zw;

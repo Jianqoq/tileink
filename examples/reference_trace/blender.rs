@@ -107,8 +107,7 @@ enum Mode {
 #[derive(Deserialize)]
 enum Cache {
     Off,
-    Nrc,
-    Sharc,
+    Orca,
 }
 #[derive(Deserialize)]
 struct FrameProfiling {
@@ -143,7 +142,8 @@ struct RenderRequest {
     #[serde(flatten)]
     profiling: FrameProfiling,
     cache: Cache,
-    nrc_training_percent: Option<f32>,
+    orca_seed_percent: Option<f32>,
+    orca_voxel_size: Option<f32>,
     #[serde(default)]
     single_frame: bool,
     reset: bool,
@@ -488,14 +488,25 @@ impl Session {
             .set_lod_cache_budget(u64::from(f.lod_cache_mib.unwrap_or(64)) << 20);
         let cache = match f.cache {
             Cache::Off => RadianceCache::Native,
-            Cache::Nrc => RadianceCache::Nrc { extent: 2. },
-            Cache::Sharc => RadianceCache::Sharc,
+            Cache::Orca => RadianceCache::Orca {
+                seed_percent: f
+                    .orca_seed_percent
+                    .unwrap_or(RadianceCache::DEFAULT_ORCA_SEED_PERCENT),
+                voxel_size: f
+                    .orca_voxel_size
+                    .unwrap_or(RadianceCache::DEFAULT_ORCA_VOXEL_SIZE),
+            },
         };
-        let training = if matches!(cache, RadianceCache::Nrc { .. }) {
-            let percent = f
-                .nrc_training_percent
-                .ok_or("missing NRC training percentage")?;
-            Some((percent, RadianceCache::nrc_training_grid(percent, f.size)?))
+        let seeds = if let RadianceCache::Orca {
+            seed_percent,
+            voxel_size,
+        } = cache
+        {
+            Some((
+                seed_percent,
+                voxel_size,
+                RadianceCache::orca_seed_count(seed_percent, f.size)?,
+            ))
         } else {
             None
         };
@@ -586,10 +597,6 @@ impl Session {
                 Mode::Path => TransportMode::Path,
             },
             cache,
-            nrc_training_percent: training.map_or(
-                RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
-                |(percent, _)| percent,
-            ),
             direct_lighting: pbr::DirectLighting::Deferred,
             schedule: PathSchedule::Local,
             ..Default::default()
@@ -652,9 +659,11 @@ impl Session {
             "ray_geometry": if result.stats.ray_clusters>0 {"RtxMegaGeometry"} else {"Tileink"},
             "ray_clusters":result.stats.ray_clusters,"triangles":result.stats.triangles,
             "schedule":self.renderer.ray_schedule().map(|s|format!("{s:?}")),
-            "nrc_training_percent":training.map(|(percent, _)| percent),
-            "nrc_training_size":training.map(|(_, size)| size),
-            "nrc_effective_percent":training.map(|(_, [x, y])| 100. * f64::from(x * y) / f64::from(w * h)),
+            "orca_active":matches!(plan.cache,RadianceCache::Orca{..}),
+            "orca_seed_percent":seeds.map(|(pct,_,_)|pct),
+            "orca_voxel_size":seeds.map(|(_,size,_)|size),
+            "orca_seed_pixels":seeds.map(|(_,_,count)|count),
+            "orca_effective_percent":seeds.map(|(_,_,count)|100.*f64::from(count)/f64::from(w*h)),
             "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
         reply["rr_preset_hint"] = match self.filter {
             Filter::RR => "Default".into(),

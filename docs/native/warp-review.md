@@ -1,5 +1,6 @@
 # 原生 3D 渲染的波内分支与调度审查
 
+> 旧版代码路径可用 `git show fab50725:文件路径` 查看。
 [后端帧时与慢帧](hybrid-atrium.md) · [逐层计数](warp-review-lanes.csv) · [压紧上限](warp-review-packing.csv) · [候选与材质](warp-review-queries.csv) · [广播实测](warp-review-broadcast.csv)
 
 **最值得验证的是把后续射线中仍有工作的线程合并到更少的波。** 从第二次间接命中开始，中庭和休息室仍有大量非空波，每波往往只有几条路径继续。单个 warp 内交换位置无法减少非空 warp 数。材质行广播的帧时收益随场景变化，本轮没有将实验代码并入渲染器。
@@ -109,7 +110,7 @@ A 为未改动的着色器。B 按 A/B/B/A、B/A/A/B 交错，C 另按 A/C/C/A �
 | 可见性与光栅 | [通用剔除](../../src/shaders/visibility.hlsl#L129)按可见性设置共享位图，可先按逻辑字做波内按位或。不能把 ballot 位号直接当作实例号。[Hybrid 可见性写入](../../src/shaders/hybrid_visibility.hlsl#L23)只打包标识，[首击恢复](../../src/shaders/sampling/scene/raster.hlsli#L9)在介质边界、退化三角形和边缘歧义时回退光追，需保留精确回退。 |
 | 多灯直接光 | [启用条件](../../src/native/scene3d/sampling/scene/reference.rs#L274)限定活跃光源总数不超过 64，掩码内灯数超过 8 时启用 [Clustered](../../src/shaders/sampling/scene/deferred.hlsli#L18)。每个命中线程执行 2 次深度和 12 次位置、法线极值原子操作。满块最多 896 次，另有灯掩码合并。先按波归约深度，再按两个切片分别归约有序整数极值，每个非空分区由一个线程合并。保留跨波依赖所需的组内屏障、空片哨兵、透射接收器的全掩码和越界线程参与同步。四个环境光场景不能验证多灯收益。 |
 | 队列与自适应采样 | [像素队列](../../src/shaders/sampling/scene/pixel_queue.hlsli#L4)对每个入队像素执行一次全局加法。可参考[通用射线队列](../../src/shaders/sampling/scene/enqueue.hlsl#L14)，用波内计数和前缀分配，每个非空桶只预留一次。对两个方向分别计算新增块数 `ceil((old+k)/64) - ceil(old/64)`。必须覆盖从 63 跨至 65、恰好 64、双桶并存、末块不足和间接派发跨 4096 列。融合 Hybrid 当前不走此队列。 |
-| ReSTIR、介质、引导与焦散 | [ReSTIR 前缀重放](../../src/shaders/sampling/restir/compact.hlsli#L24)按深度压紧，[预留宏](../../src/native/scene3d/sampling/restir/transport.rs#L16)仍逐线程原子加。可以先在波内批量预留，保持原始输出位置及所有组屏障。[介质栈](../../src/shaders/sampling/scene/media.hlsli#L43)有路径相关循环。[引导槽](../../src/shaders/sampling/scene/world_elect.hlsli#L20)只可对相同键归约。[光子遍历](../../src/shaders/sampling/scene/vcm.hlsli#L80)循环长度依赖各桶密度，重排前需检查累加次序和可复现性。 |
+| ReSTIR、介质、引导与焦散 | ReSTIR 前缀重放（`src/shaders/sampling/restir/compact.hlsli`）按深度压紧，预留宏（`src/native/scene3d/sampling/restir/transport.rs`）仍逐线程原子加。可以先在波内批量预留，保持原始输出位置及所有组屏障。[介质栈](../../src/shaders/sampling/scene/media.hlsli#L43)有路径相关循环。[引导槽](../../src/shaders/sampling/scene/world_elect.hlsli#L20)只可对相同键归约。[光子遍历](../../src/shaders/sampling/scene/vcm.hlsli#L80)循环长度依赖各桶密度，重排前需检查累加次序和可复现性。 |
 | 滤波、合成与显示 | [间接滤波](../../src/shaders/sampling/scene/indirect_filter.hlsli#L17)在轮廓、深度与实例边界处跳过邻居，优先验证共享邻域读取，保留三路不同权重。[纯光栅表面](../../src/shaders/surface.hlsli#L292)和[场景效果](../../src/shaders/effects.hlsli#L54)有材质、透明、天空与水面分支，与本次融合路径分开。[光追显示](../../src/shaders/sampling/scene/ray_output.hlsl#L8)主要是固定色调映射，优先级低。 |
 
 所有波级方案都需按实际子组宽度与有效线程掩码工作。跨波、跨组有数据依赖时仍需对应同步。32 线程是这块 GPU 的观测结果，不能据此固定工作组为 32 或假定 `SV_GroupIndex` 等于波内编号。

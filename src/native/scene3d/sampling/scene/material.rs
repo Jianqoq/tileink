@@ -210,7 +210,7 @@ impl Evaluation {
             if !images.is_empty() {
                 inputs.push("opacity_maps");
             }
-            let kernel = super::super::restir::program::indexed_kernel(
+            let kernel = super::super::program::indexed_kernel(
                 size,
                 &inputs,
                 &code,

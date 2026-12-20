@@ -15,11 +15,7 @@ mod asset;
 #[cfg(tileink_native_runtime)]
 fn main() -> asset::Result<()> {
     use tileink::scene3d::{
-        sampling::{
-            SamplingDevice,
-            restir::{Settings, Strategy},
-            scene::*,
-        },
+        sampling::{SamplingDevice, scene::*},
         *,
     };
     let path = std::env::args()
@@ -44,12 +40,9 @@ fn main() -> asset::Result<()> {
         },
     )?;
     let mut cache = QueryCache::new(&dev);
-    let view = scene.queries(&mut cache, |_| QueryFlags {
-        mask: 1,
-        endpoints: true,
-    })?;
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
     let [w, h] = [1920, 1080];
-    let mut sampler = GpuSceneSampler::new(&dev, [w, h], Settings::new(Strategy::Direct), 1)?;
+    let mut sampler = GpuVisibility::new(&dev, [w, h])?;
     let mut memory = timing::Memory::default();
     let mut times = Vec::new();
     let mut wall = 0.;
@@ -59,13 +52,9 @@ fn main() -> asset::Result<()> {
         let elapsed = sampler
             .run(
                 view,
-                CameraFrame {
-                    number: frame as u32,
-                    generation: 0,
+                PrimaryCamera {
                     view_projection: Mat4::from_translation(Vec3::X * x),
-                    draws: 2,
-                    candidates: 1,
-                    allocation: None,
+                    ..Default::default()
                 },
             )?
             .wait_with_gpu_time()?
@@ -80,21 +69,14 @@ fn main() -> asset::Result<()> {
     }
     // The final camera is the identity. Check every hit against both the
     // original primitive and its independent pixel-center projection.
-    let out = dev.read_f32(sampler.receivers().ok_or("missing receiver image")?)?;
-    let estimates = sampler.read()?;
-    let n = estimates.len();
+    let out = dev.read_f32(sampler.hits())?;
+    let n = (w * h) as usize;
     let mut error = 0f32;
     let mut hits = 0;
     let mut hash = 0u64;
-    for (i, s) in estimates.iter().enumerate() {
+    for i in 0..n {
         let [x, y, z, hit] = out[i + 3 * n];
-        if !s.rgb.iter().all(|v| v.is_finite() && *v >= 0.) {
-            return Err("invalid estimate".into());
-        }
         if hit == 0. {
-            if s.key.is_some() {
-                return Err("sample selected on miss".into());
-            }
             continue;
         }
         let position = Vec3::new(x, y, z);

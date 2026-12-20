@@ -126,7 +126,7 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
         distance=travel;
         float2 flow=ti_virtual_motion(p,hit,guide,view,l.n,optical,through);
         if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
-#if !TI_INLINE_PRIMARY
+#if !TI_FILTER_OUTPUT
         if(through && step>0u){
             // Exit direction is invariant for parallel panes. A strongly
             // curved lens violates the virtual plane model. Fall back to

@@ -16,15 +16,28 @@ pub(super) struct Scene<'a> {
     pub backend: &'static str,
     pub initial: Option<u64>,
 }
-pub(super) fn nrc_training_percent(cache: RadianceCache) -> Result<f32> {
-    if matches!(cache, RadianceCache::Nrc { .. }) {
-        match env::var("TRACE_NRC_TRAINING_PERCENT") {
-            Ok(value) => return Ok(value.parse()?),
-            Err(env::VarError::NotPresent) => {}
-            Err(e) => return Err(e.into()),
+pub(super) fn cache() -> Result<RadianceCache> {
+    fn parameter(name: &str, default: f32) -> Result<f32> {
+        match env::var(name) {
+            Ok(value) => Ok(value.parse()?),
+            Err(env::VarError::NotPresent) => Ok(default),
+            Err(e) => Err(e.into()),
         }
     }
-    Ok(RadianceCache::DEFAULT_NRC_TRAINING_PERCENT)
+    match env::var("TRACE_CACHE").as_deref() {
+        Ok("orca") => Ok(RadianceCache::Orca {
+            seed_percent: parameter(
+                "TRACE_ORCA_SEED_PERCENT",
+                RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
+            )?,
+            voxel_size: parameter(
+                "TRACE_ORCA_VOXEL_SIZE",
+                RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
+            )?,
+        }),
+        Err(env::VarError::NotPresent) | Ok("off") => Ok(RadianceCache::Native),
+        _ => Err("invalid TRACE_CACHE".into()),
+    }
 }
 pub(super) fn schedule() -> Result<PathSchedule> {
     Ok(match env::var("TRACE_SCHEDULE").as_deref() {
@@ -33,16 +46,6 @@ pub(super) fn schedule() -> Result<PathSchedule> {
         Ok("sorted") => PathSchedule::Sorted,
         Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
         _ => return Err("invalid TRACE_SCHEDULE".into()),
-    })
-}
-pub(super) fn reuse() -> Result<TransportReuse> {
-    Ok(match env::var("TRACE_REUSE").as_deref() {
-        Ok("gi") => TransportReuse::Indirect,
-        Ok("pt") => TransportReuse::Path,
-        Ok("di") => TransportReuse::Direct,
-        Ok("enhanced") => TransportReuse::Enhanced,
-        Err(_) | Ok("off") => TransportReuse::Off,
-        _ => return Err("unknown TRACE_REUSE".into()),
     })
 }
 pub(super) fn elapsed(job: tileink::NativeSubmission) -> Result<f64> {
@@ -85,10 +88,8 @@ impl Scene<'_> {
                 ..Default::default()
             },
         )?)?;
-        let reuse = reuse()?;
         let options = TransportSettings {
             frame,
-            reuse,
             rays: ReferenceSettings {
                 samples,
                 max_bounces: self.export.bounces,
@@ -98,13 +99,7 @@ impl Scene<'_> {
             ..Default::default()
         };
         let job = pt.render(self.view, self.hits, self.lamps, options)?;
-        if let Some(s) = pt.take_sampling_submission() {
-            ms += elapsed(s)?;
-        }
         for s in pt.drain_chunks() {
-            ms += elapsed(s)?;
-        }
-        if let Some(s) = pt.take_transport_submission() {
             ms += elapsed(s)?;
         }
         ms += elapsed(job)?;
@@ -157,18 +152,7 @@ impl Scene<'_> {
         };
         pt.caustic_splitting = matches!(fx.as_str(), "caustics" | "caustics4");
         pt.caustic_branches = if fx == "caustics4" { 4 } else { 2 };
-        let cache = match fx.as_str() {
-            "nrc" | "nrc4" => RadianceCache::Nrc { extent: 2. },
-            "sharc" | "sharc4" => RadianceCache::Sharc,
-            _ => RadianceCache::Native,
-        };
-        pt.cache_interval = if matches!(fx.as_str(), "nrc4" | "sharc4") {
-            4
-        } else {
-            1
-        };
-        pt.set_nrc_training_percent(nrc_training_percent(cache)?);
-        pt.set_cache(cache);
+        pt.set_cache(cache()?);
         if pt.secondary_motion && matches!(fx.as_str(), "rr" | "reblur" | "relax") {
             self.hits.enable_secondary_motion();
         } else if !fx.is_empty() {
@@ -262,7 +246,6 @@ impl Scene<'_> {
                 continue;
             }
             // Explicit camera cut separates measurement and capture.
-            // Resetting only the filter leaves receiver and reservoir history.
             self.hits
                 .run(
                     self.view,
@@ -274,12 +257,6 @@ impl Scene<'_> {
                 .wait()?;
             if let Some(f) = filter.as_mut() {
                 f.reset();
-            }
-            if cache != RadianceCache::Native {
-                pt.set_cache(cache);
-                for warm in 0..24 {
-                    self.render(&mut pt, &mut filter, samples, warm + 76, 0)?;
-                }
             }
             for frame in 0..settle {
                 self.render(&mut pt, &mut filter, samples, frame, 0)?;

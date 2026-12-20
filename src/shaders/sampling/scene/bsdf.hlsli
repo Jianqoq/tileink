@@ -168,10 +168,10 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
 #if TI_INTEGRATE && !TI_SURFACE_ONLY
         float4 loss=ti_glass_loss(saturate(dot(view,l.n)),a,l.eta);
         float eta2=l.eta*l.eta;
-        // Shared by NEE and continuation, including reservoir replay.
+        // Shared by NEE and continuation, including guided paths.
         l.residual=loss.x/max(1e-8f,loss.z+loss.w/eta2);
 #endif
-#if TI_INTEGRATE && !TI_SURFACE_ONLY && !TI_REPLAY
+#if TI_INTEGRATE && !TI_SURFACE_ONLY
         float p=loss.z*eta2/max(1e-12f,loss.z*eta2+loss.w);
         l.tail=float2(l.glass*min(0.9f,loss.x),clamp(p,0.05f,0.95f));
 #else

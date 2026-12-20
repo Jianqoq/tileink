@@ -1,0 +1,95 @@
+// ORCA-style, same-frame reuse. A buffer-only clear precedes the two
+// disjoint camera dispatches. Each output pixel has exactly one owner.
+// Only a seed inserts radiance. No reconstructed path can feed itself.
+struct TiFrameVertex {
+    float3 position,normal,prefix,throughput;
+    uint material;
+    bool specular;
+};
+
+bool ti_frame_pixel(inout uint2 p){
+    uint2 size=settings.region.xy;
+    if(any(p>=size))return false;
+    const bool seed=TI_FRAME_SEED!=0;
+#ifdef TI_FRAME_CELL
+    const uint2 extent=TI_FRAME_CELL;
+    if(seed && any(p>=size/extent))return false;
+    uint2 cell=seed?p:p/extent;
+    uint col=cell.x,row=cell.y;
+    uint2 lo=cell*extent;
+#else
+    uint2 plan=TI_RAW(18).xy; // seed count, stratified rows
+    // Divide the exact budget among rows, spreading the remainder evenly.
+    // The inverse floor partition assigns a unique cell to every pixel.
+    uint row=seed?p.y:((p.y+1u)*plan.y-1u)/size.y;
+    if(row>=plan.y)return false;
+    uint extra=plan.x%plan.y;
+    uint columns=plan.x/plan.y+((row+1u)*extra)/plan.y-(row*extra)/plan.y;
+    uint col=seed?p.x:((p.x+1u)*columns-1u)/size.x;
+    if(col>=columns)return false;
+    uint2 cell=uint2(col,row),grid=uint2(columns,plan.y);
+    uint2 lo=cell*size/grid,extent=(cell+1u)*size/grid-lo;
+#endif
+    uint h=ti_pcg(ti_pcg(col+row*size.x)^9031765u);
+    // Rotate each stratum without depending on visibility, previous
+    // radiance, frame rate, or which lanes made it through the last bounce.
+    uint time=settings.region.w;
+    uint2 random=uint2(h,h>>16u)+time*uint2(49403u,37349u);
+    uint2 selected=lo+(((random&65535u)*extent)>>16u);
+    if(seed)p=selected;
+    return seed || any(p!=selected);
+}
+
+// A bounded probe failure is a cache miss. Use independent hashes for the
+// address and identity. Keep different materials and normal bins separate.
+uint ti_frame_slot(float3 position,float3 n,uint material,uint level,bool insert){
+    float3 voxel=floor(position*(asfloat(TI_RAW(18).w)/float(1u<<level)));
+    if(!all(abs(voxel)<2147483648.0f))return ~0u;
+    uint3 q=asuint(int3(voxel));
+    uint3 d=uint3(round(saturate(0.5f+0.5f*n)*(level<2u?4.0f:2.0f)));
+    uint bin=d.x+5u*(d.y+5u*d.z)+level*125u+material*13727u;
+    uint slot=ti_pcg(q.x*73856093u+q.y*19349663u+q.z*83492791u+bin*399168013u);
+    uint tag=((q.x*9144239u)^(q.y*1877743u)^(q.z*1285373u)^(bin*729000067u))|1u;
+    uint mask=TI_RAW(18).z-1u;
+    [loop]for(uint j=0;j<6u;j++){
+        uint a=24u*((slot+j)&mask);
+        uint old;
+        if(insert)path_state.InterlockedCompareExchange(a,0u,tag,old);
+        else old=path_state.Load(a);
+        if(old==tag || (insert && old==0u))return a;
+        if(!insert && old==0u)break;
+    }
+    return ~0u;
+}
+
+bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 result){
+    result=0;
+    [loop]for(uint k=0;k<5u;k++){
+        uint a=ti_frame_slot(position,normal,material,k,false);
+        if(a==~0u)continue;
+        uint4 z=path_state.Load4(a+4u);
+        if(z.w>0u && path_state.Load(a+20u)==0u){
+            result=float3(z.xyz)/(float(z.w)*65536.0f);
+            return true;
+        }
+    }
+    return false;
+}
+
+void ti_frame_insert(TiFrameVertex v,float3 radiance){
+    // Only the suffix belongs to the cell. Reject overflow for the entire
+    // cell rather than darkening HDR samples by clamping their energy.
+    float3 rgb=(radiance-v.prefix)/v.throughput;
+    bool overflow=!all(isfinite(rgb)) || any(rgb<0) || any(rgb>=65536.0f);
+    uint3 add=overflow?uint3(0,0,0):uint3(round(65536.0f*rgb));
+    [loop]for(uint k=0;k<5u;k++){
+        uint a=ti_frame_slot(v.position,v.normal,v.material,k,true);
+        if(a==~0u)continue;
+        uint x,y,z;
+        path_state.InterlockedAdd(a+4u,add.x,x);
+        path_state.InterlockedAdd(a+8u,add.y,y);
+        path_state.InterlockedAdd(a+12u,add.z,z);
+        path_state.InterlockedAdd(a+16u,1u);
+        if(overflow || any(uint3(x,y,z)>~add))path_state.InterlockedOr(a+20u,1u);
+    }
+}

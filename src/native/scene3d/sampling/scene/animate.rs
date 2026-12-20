@@ -42,9 +42,6 @@ impl QueryView {
             .filter(|m| m.rows.is_none())
             .map_or(&self.host_pose_changes, |m| &m.header[4..])
     }
-    pub(in crate::native::scene3d::sampling) const fn resident_motion(&self) -> bool {
-        self.motion.is_some()
-    }
 }
 
 // Updates can change transforms and topology without changing the layout.
@@ -382,17 +379,6 @@ pub enum TransformStream {
     LocalDirty,
     World,
     WorldDirty,
-}
-impl TransformStream {
-    pub(super) fn prewarm(self, b: &mut NativeShaderBatch, gate: bool) -> Result<()> {
-        match self {
-            Self::LocalDirty => b.prewarm(&pipeline(1, gate, Self::Local)?, false),
-            Self::WorldDirty => b.prewarm(&pipeline(1, gate, Self::World)?, false),
-            _ => {}
-        }
-        b.prewarm(&pipeline(1, gate, self)?, false);
-        Ok(())
-    }
 }
 
 fn pipeline(groups: u32, gate: bool, stream: TransformStream) -> Result<crate::ShaderPipeline> {

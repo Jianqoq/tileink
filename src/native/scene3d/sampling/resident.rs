@@ -1,7 +1,7 @@
 //! GPU-resident inputs, distribution tables and temporal control.
 //! Only the initial upload and explicit diagnostic readback cross the CPU boundary.
 use super::super::invalid;
-use super::{SamplingDevice, Sequence, gpu, restir::program::kernel};
+use super::{SamplingDevice, Sequence, gpu, program::kernel};
 use crate::{
     NativeError, NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline,
     ShaderTextureFormat as F,

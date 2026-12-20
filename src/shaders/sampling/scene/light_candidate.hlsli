@@ -1,7 +1,6 @@
 // Canonical source sample = packed light ID (one based), unit-square
 // coordinates and generalized inverse selection weight. Replaying this
 // representation at another receiver needs no change of area measure.
-#if TI_REUSE_STAGE != 2
 uint ti_light_select(float3 position,float3 n,float2 u,out float weight){
     uint key;
 #if TI_LIGHT_GRID
@@ -42,7 +41,6 @@ float4 ti_propose(uint2 p,float3 position,float3 n,uint index){
     float2 uv=kind>=3u ? ti_light_random(p,settings.layout_info.y,index):float2(0.5f,0.5f);
     return float4(float(key+1u),uv,weight);
 }
-#endif
 
 TiEmitterRay ti_replay(float4 sample_data,float3 position){
     uint key=uint(sample_data.x)-1u;

@@ -118,9 +118,6 @@ impl Timer {
         }
         Ok(())
     }
-    pub(in crate::native) fn tick_info(&self) -> (f32, u32) {
-        (self.period * 1e-6, (self.mask >> 32) as u32)
-    }
     pub(super) fn resolve(&self, cmd: vk::CommandBuffer, dst: vk::Buffer) -> Result<()> {
         let page = self.page()?;
         // SAFETY: This pair was written earlier in cmd. The frame owns both

@@ -22,8 +22,3 @@ TiReservoir ti_offer(TiReservoir r,uint id,float target,float proposal,float u){
     if(!(proposal>0.0f)||!isfinite(proposal))return r;
     return ti_add(r,id,target,target/proposal,1u,u);
 }
-TiReservoir ti_merge(TiReservoir r,TiReservoir donor,float local_target,uint cap,float u){
-    uint n=min(donor.count,cap);
-    float w=local_target*ti_normalization(donor)*float(n);
-    return ti_add(r,donor.handle,local_target,w,n,u);
-}

@@ -1,6 +1,6 @@
 //! One resident continuation per pixel. The host records the bound on
 //! depth, never the number, addresses or materials of surviving paths.
-use super::super::{Domain, Sequence, Sequences, gpu, resident, restir::program::lighting_kernel};
+use super::super::{Domain, Sequence, Sequences, gpu, program::lighting_kernel, resident};
 use super::{
     GpuLights, GpuVisibility, Layout, LightDraw, QueryView, Result, SamplingDevice, invalid,
 };

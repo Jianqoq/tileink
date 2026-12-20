@@ -11,7 +11,7 @@ select,button{border:1px solid #50545c;padding:7px;background:#252930;color:inhe
 <p>运动误差按相邻帧色差扣除对应参考帧的变化计算。split 锁定像素中心，提供未滤波的分量。各降噪器单独运行。第 0 帧没有降噪历史。缓存先在第 0 帧预热 24 帧，其他模式直接开始。</p>
 <script>
 const [list,prefix]=/*DATA*/, $=id=>document.getElementById(id), [scene,api,spp,left,right,pos]=['scene','api','spp','left','right','pos'].map($)
-const names={sharc:'SHaRC',nrc:'NRC',raw:'独立抖动',independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'split · 未降噪',pt:'ReSTIR PT',gi:'ReSTIR GI',di:'ReSTIR DI',enhanced:'Enhanced',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态光源'}
+const names={raw:'独立抖动',independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'split · 未降噪',local:'Local',orca:'ORCA',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态光源'}
 function fill(menu,items){menu.replaceChildren(...items.map(i=>new Option(names[i]||i,i)))}
 fill(scene,Object.keys(list))
 const other=$('other')

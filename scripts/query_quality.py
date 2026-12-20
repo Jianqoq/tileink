@@ -13,11 +13,6 @@ from statistics import fmean
 SEQUENCES = ("Pcg", "OwenSobol", "Stbn", "ZPlusPlus")
 SPP = (1, 2, 4, 8, 16, 64, 256)
 SIGNALS = ("all", "checker", "line", "power", "triangle", "hdr")
-REUSE = {
-    "restir": ("Initial", "DI", "GI", "PT", "EnhancedFixed", "Enhanced"),
-    "ablation": ("Local", "ReplayPT", "Full", "NoPairs", "NoFootprints", "NoForcedNEE",
-                 "NoAlternate", "NoRGB", "NoSuppression", "Compact"),
-}
 BASE = ("bias", "rmse", "static_rms", "motion_rms")
 
 
@@ -48,23 +43,17 @@ def convergence(values):
 
 def load(folder):
     data = {}
-    for name in ("quality", *REUSE):
-        with (folder / (name + ".csv")).open(encoding="utf8", newline="") as source:
-            for row in csv.DictReader(source):
-                if name == "quality":
-                    key = (row["sequence"], row["mode"], int(row["spp"]), row["signal"])
-                    fields = BASE + ("variance", "mae", "max_error")
-                    if row["signal"] == "all":
-                        fields += ("low_frequency", "peak_bin")
-                else:
-                    key = (name, row["case"])
-                    fields = BASE + ("motion_rmse",)
-                if key in data:
-                    raise ValueError(f"duplicate {key}")
-                data[key] = metrics(row, fields)
+    with (folder / "quality.csv").open(encoding="utf8", newline="") as source:
+        for row in csv.DictReader(source):
+            key = (row["sequence"], row["mode"], int(row["spp"]), row["signal"])
+            fields = BASE + ("variance", "mae", "max_error")
+            if row["signal"] == "all":
+                fields += ("low_frequency", "peak_bin")
+            if key in data:
+                raise ValueError(f"duplicate {key}")
+            data[key] = metrics(row, fields)
     expected = {(seq, mode, n, signal) for seq in SEQUENCES for signal in SIGNALS
                 for mode, counts in (("fixed", SPP), ("adaptive", (4,))) for n in counts}
-    expected.update((name, case) for name, cases in REUSE.items() for case in cases)
     if data.keys() != expected:
         raise ValueError(f"unexpected case matrix: {data.keys() ^ expected}")
     return data
@@ -93,11 +82,6 @@ def summarize(data):
         curve = [data[seq, "fixed", n, "all"]["rmse"] for n in SPP]
         result[seq] = dict(slope=convergence(curve), rmse=curve,
                            variance_256=last[0]["variance"], abs_bias_max=worst)
-    for name in REUSE:
-        for case in REUSE[name]:
-            row = data[name, case]
-            if abs(row["bias"]) > .05 or max(row["rmse"], row["motion_rmse"]) > .6:
-                raise ValueError(f"excessive estimator error: {name} {case} {row}")
     return result
 
 

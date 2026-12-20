@@ -1,12 +1,10 @@
-#[path = "support/resampling.rs"]
-mod data;
 #[path = "support/sampling64.rs"]
 mod oracle;
 use oracle::{Independent, Moments};
-use tileink::scene3d::sampling::{distribution::*, importance::*, restir::*, reuse::Reservoir, *};
+use tileink::scene3d::sampling::{distribution::*, importance::*, reuse::Reservoir, *};
 
 #[test]
-fn change_of_measure_and_mis_agree_with_fp64() {
+fn mis_agrees_with_fp64() {
     let mut random = Independent(227);
     for _ in 0..32768 {
         let pairs = std::array::from_fn::<_, 4, _>(|_| {
@@ -24,24 +22,6 @@ fn change_of_measure_and_mis_agree_with_fp64() {
                 assert!((r - f64::from(mode.weight(i, &pairs).unwrap())).abs() < 1e-7);
             }
         }
-        let offsets =
-            std::array::from_fn(|_| [random.draw() * 3., random.draw(), 0.3 + random.draw()]);
-        let pdf = std::array::from_fn(|_| [0.1 + random.draw(), 0.1 + random.draw()]);
-        let expected = oracle::jacobian(offsets, [0., 0., 1.], pdf);
-        let samples: [_; 2] = std::array::from_fn(|i| {
-            let mut v = data::path(2, 1.);
-            let d = offsets[i];
-            let d2 = d.iter().map(|x| x * x).sum::<f64>();
-            let e = &mut v.edges[0];
-            e.distance_squared = d2 as f32;
-            e.cosines[1] = (d[2] / d2.sqrt()) as f32;
-            e.pdf[0] = pdf[i][0] as f32;
-            e.continuation_pdf = pdf[i][1] as f32;
-            v.evaluate(Settings::new(Strategy::Enhanced), 1.).unwrap()
-        });
-        assert!(
-            (f64::from(samples[0].jacobian_to(samples[1]).unwrap()) / expected - 1.).abs() < 1e-6
-        );
     }
 }
 
@@ -116,56 +96,5 @@ fn convergence_across_scrambles_up_to_65536_spp() {
         let errors = rmse.map(|x| (x / 96.).sqrt());
         println!("{seq:?} RMSE {errors:?}");
         assert!(errors[4] < 0.004 && errors[4] < errors[0] / 50.);
-    }
-}
-
-#[test]
-fn shifted_reservoirs_recover_energy_with_visibility_changes() {
-    let mut random = Independent(9);
-    for strategy in [
-        Strategy::Direct,
-        Strategy::Indirect,
-        Strategy::Path,
-        Strategy::Enhanced,
-    ] {
-        let mut view = Restir::new(Settings {
-            duplication: None,
-            spatial_passes: 0,
-            ..Settings::new(strategy)
-        })
-        .unwrap();
-        let mut f = data::frame(1, 1);
-        let n = if strategy == Strategy::Direct { 1 } else { 2 };
-        let mut estimate = Moments::default();
-        for trial in 0..65536 {
-            f.generation = trial;
-            for t in 0..2 {
-                f.number = trial * 2 + t;
-                let p = &mut f.pixels[0];
-                let mut x = data::path(n, if t == 0 { 2. } else { 1. });
-                let j = if strategy == Strategy::Direct {
-                    1.
-                } else {
-                    0.25
-                };
-                if t == 1 {
-                    x.edges[0].distance_squared = 1. / j;
-                }
-                let y = data::path(n, if t == 0 { 0. } else { 3. });
-                p.paths = vec![Some(x), Some(y)];
-                let key = u32::from(random.draw() >= 0.5);
-                let pdf = if t == 1 && key == 0 { 0.5 / j } else { 0.5 };
-                p.proposals[0] = Proposal::Draw { key, pdf };
-                let v = view.run(&f).unwrap()[0];
-                if t == 1 {
-                    estimate.push(f64::from(v.rgb[0]));
-                }
-            }
-        }
-        estimate.check(if strategy == Strategy::Direct {
-            4.
-        } else {
-            3.25
-        });
     }
 }

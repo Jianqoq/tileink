@@ -84,9 +84,6 @@ const experiments=[
  ['05 · REBLUR','glass','old-reblur','tracked-reblur'],
  ['05 · RELAX','glass','old-relax','tracked-relax'],
  ['06 · 跨帧空间引导','interior','mis-world','field'],
- ['06 · 引导和 Enhanced','interior','mis-bank','field-bank'],
- ['07 · Enhanced','interior','field-bank','fresh-bank'],
- ...['gi','pt'].map(s=>['07 · ReSTIR '+s,'interior','mis-'+s,'fresh-'+s]),
  ...['glass','machine','water','interior'].map(s=>['08 · 连接与合并 '+s,s,'mis','vcm']),
  ...['glass','machine','water'].map(s=>['08 · 光子提案与合并 '+s,s,'photons','vcm']),
  ...['glass','interior','machine'].map(s=>['09 · 材质 '+s,'finish-'+s,'plain','layers']),
@@ -98,7 +95,6 @@ const experiments=[
  ...['reblur','relax'].map(f=>['5 · '+f,'glass','old-'+f,'curve-'+f]),
  ...['interior','glass'].map(s=>['6 · 阴影队列 '+s,s,'wave','sorted']),
  ['7 · 世界空间引导','interior','old-guide','world'],
- ['7 · Enhanced 与引导','interior','bank','world-bank'],
  ...['glass','machine','water','cad-glass'].map(s=>['8 · 光子引导 '+s,s,'fast','photons']),
  ...['automotive','interior','glass','machine'].map(s=>['9 · 外部资产 '+s,'cad-'+s,'before','blue-final']),
  ...(data.interior?.blue ? [] : [
@@ -120,15 +116,14 @@ const experiments=[
  ['7 · 毛玻璃','frosted','balanced','fanout'],
  ['7 · 液体','detail-glass','final','fanout'],
  ['7 · 金属','detail-machine','final','fanout'],
- ...['nrc','sharc'].map(k=>['8 · '+k.toUpperCase()+' 更新间隔','interior','mis-'+k,'interval-'+k]),
  ...['interior','glass','automotive','machine','frosted'].map(s=>['9 · '+s,s,'before','final']),
  ...['interior','glass','automotive','machine'].map(s=>['9 · 细节版 '+s,'detail-'+s,'final','final'])
 ].filter(([,s,a,b])=>data[s]?.[a] && data[s][b])
 $('navcases').hidden=!experiments.length
 $('cases').add(new Option('自定义',''))
 experiments.forEach(([title],i)=>$('cases').add(new Option(title,i)))
-const pairs={stratified:'independent',adaptive:'stratified',adaptive2:'stratified',gi:'stratified',pt:'stratified',di:'stratified',enhanced:'stratified',split:'raw',caustics:'control',nrc:'split',sharc:'split',reblur:'split',relax:'split',rr:'split'}
-const names={independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'分量输出 / Native',pt:'ReSTIR PT',gi:'ReSTIR GI',di:'ReSTIR DI',enhanced:'Enhanced',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态遮挡与光源',nrc:'NRC',sharc:'SHaRC',raw:'独立抖动'}
+const pairs={stratified:'independent',adaptive:'stratified',adaptive2:'stratified',split:'raw',caustics:'control',orca:'local',reblur:'split',relax:'split',rr:'split'}
+const names={independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'分量输出 / Native',local:'Local',orca:'ORCA',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态遮挡与光源',raw:'独立抖动'}
 function label(x){return x.startsWith('prev-')?'调整前 · '+label(x.slice(5)):names[x]||x}
 function fill(menu,items){menu.replaceChildren(...items.map(x=>new Option(label(x),x)))}
 fill(scene,Object.keys(data).sort());if(data.interior)scene.value='interior'
@@ -188,7 +183,7 @@ function draw(){
  drawBudgets()
  const modes=data[scene.value],a=modes[before.value],b=modes[after.value]
  const spp=Object.keys(a.dx12).filter(n=>b.dx12[n]),old=samples.value;fill(samples,spp);if(spp.includes(old))samples.value=old;link();plotCosts(true)
- $('detail').textContent=scene.value.startsWith('dyn-')?'本页在遮挡和光源变化下独立测量。仅有一组数据时每格只列一个值。':'分量输出锁定像素中心。SHaRC 和 NRC 在画质采集前额外预热 24 帧。各降噪器独立执行，首帧没有降噪历史。'
+ $('detail').textContent=scene.value.startsWith('dyn-')?'本页在遮挡和光源变化下独立测量。仅有一组数据时每格只列一个值。':'分量输出锁定像素中心。ORCA 与 Local 使用相同的单样本预算。各降噪器独立执行，首帧没有降噪历史。'
  const ref=references[scene.value]
  if(ref)$('detail').textContent=ref[0]+' × '+ref[1]+'　·　'+ref[2]+' 帧　·　Cycles '+ref[3]+' SPP　　'+$('detail').textContent
  document.querySelector('main').replaceChildren(...['dx12','vulkan'].map(api=>{

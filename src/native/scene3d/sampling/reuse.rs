@@ -1,9 +1,5 @@
 //! Streaming reservoir importance resampling (RIS).
-//!
-//! The caller supplies a
-//! target function and fresh independent replacement variates. Reuse across
-//! different supports or correlated donors may be biased. Rejection and
-//! capping do not implement a transport-specific bias correction.
+//! Draw fresh candidates from independent proposals with a caller-supplied target.
 use super::{SamplingError, importance::Probability};
 
 #[derive(Debug, Clone, Copy)]
@@ -87,28 +83,6 @@ impl<T> Reservoir<T> {
             u,
         )
     }
-    /// Re-evaluate the donor's selected item at the recipient. No source
-    /// samples are generated again. A cap truncates mass and count together.
-    /// # Errors
-    /// Invalid updates are rejected transactionally as for offer.
-    pub fn merge(
-        &mut self,
-        donor: &Self,
-        limit: u32,
-        u: f32,
-        target: impl FnOnce(&T) -> f32,
-    ) -> Result<bool, SamplingError>
-    where
-        T: Clone,
-    {
-        let n = donor.count.min(limit);
-        if n == 0 {
-            return Ok(false);
-        }
-        let p = donor.sample().map_or(0., target);
-        let w = f64::from(p) * donor.normalization().unwrap_or_default() * f64::from(n);
-        self.append(donor.selected.clone(), p, w, n, u)
-    }
 }
 
 /// Compatibility data in the same space for both frames. Use positive linear
@@ -162,29 +136,4 @@ pub fn reproject(size: [u32; 2], pixel: [u32; 2], motion: [f32; 2]) -> Option<us
     coord(1)?
         .checked_mul(size[0] as usize)?
         .checked_add(coord(0)?)
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Donor<T> {
-    pub surface: Surface,
-    pub reservoir: Reservoir<T>,
-}
-impl<T: Clone> Donor<T> {
-    /// Read only from a previous or frozen spatial pass. Caller chooses the
-    /// donor once per source and avoids merging its own spatial center.
-    /// # Errors
-    /// Propagates invalid RIS input without modifying the recipient.
-    pub fn reuse(
-        &mut self,
-        other: &Self,
-        gate: Gate,
-        limit: u32,
-        u: f32,
-        target: impl FnOnce(&T) -> f32,
-    ) -> Result<bool, SamplingError> {
-        if !gate.accepts(self.surface, other.surface) {
-            return Ok(false);
-        }
-        self.reservoir.merge(&other.reservoir, limit, u, target)
-    }
 }

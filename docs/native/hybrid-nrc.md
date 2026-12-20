@@ -1,5 +1,8 @@
 # 风动森林中的 NRC
 
+> 旧版代码路径可用 `git show fab50725:文件路径` 查看。
+> 此页归档旧版本的实测数据。相关实验和命令以提交 `fab50725` 为准。当前的光源采样和缓存接口见[独立采样系统](sampling.md)及[全路径追踪](path-forest.md)。
+
 固定采样的 Hybrid 可在光栅可见性有效时将 Deferred 与 NRC 或 SHaRC 组合。两个缓存二选一，可同时用 RR、REBLUR 或 RELAX。Megakernel 支持 1–4 SPP，Local 也支持 40 SPP。缓存默认关闭。多样本开启缓存后复用首命中，无法提供关闭缓存时的独立亚像素覆盖。
 
 ## 手动指定训练像素百分比
@@ -13,8 +16,8 @@
 | 3840 × 2160 | 543 × 305 | 165,615 | 1.9967% |
 
 - 在 Rust 中设置 `RaySettings::nrc_training_percent` 或调用 `GpuTransport::set_nrc_training_percent(2.)`。Bevy 相机使用同名字段。基准程序读取 `TRACE_NRC_TRAINING_PERCENT=2`。每一轴乘以 `sqrt(percent/100)`，四舍五入且至少为 1。正数不超过 100 才有效。宽高仅作为诊断输出。
-- 用 `scripts/ps1/build_radiance_cache.ps1` 重建 [ABI 2 缓存桥](../../build/radiance/bridge.cpp)。Rust 在调用前检查 ABI。两个后端向 SDK 传递同一组配置尺寸和每帧使用尺寸，再校验 SDK 返回的着色器常量。旧版 DLL 需要更新，SHaRC 的更新规则保持不变。
-- [训练着色器](../../build/radiance/cache.hlsl) 将画面按整数边界划分到不重叠的网格，每格取一个候选像素，无效表面不会成为有效训练样本。非整除的线程组边缘直接退出。查询和输出覆盖整幅画面，网格不决定相机 SPP、反弹次数或分辨率。
+- 用 `scripts/ps1/build_radiance_cache.ps1` 重建 ABI 2 缓存桥（`build/radiance/bridge.cpp`）。Rust 在调用前检查 ABI。两个后端向 SDK 传递同一组配置尺寸和每帧使用尺寸，再校验 SDK 返回的着色器常量。旧版 DLL 需要更新，SHaRC 的更新规则保持不变。
+- 训练着色器（`build/radiance/cache.hlsl`） 将画面按整数边界划分到不重叠的网格，每格取一个候选像素，无效表面不会成为有效训练样本。非整除的线程组边缘直接退出。查询和输出覆盖整幅画面，网格不决定相机 SPP、反弹次数或分辨率。
 
 [原论文第 4 页](https://d1qx31qr3h6wln.cloudfront.net/publications/mueller21realtime.pdf#page=4)讨论的是将少于 3% 的短路径延长以生成训练后缀。一条后缀可贡献多个训练顶点。这里的 2% 约束候选像素，每个候选至多提供一个顶点。实际预测被接受的比例另行统计。
 
@@ -72,7 +75,7 @@
 
 [NVIDIA 的接入指南](https://github.com/NVIDIA-RTX/RTXGI/blob/main/Docs/NrcGuide.md) 给出了从 G-buffer 出发的例子。独立的低分辨率训练路径可以记录多个顶点。全分辨率的查询路径根据光线扩散程度决定何时终止。该判定允许继续追踪镜面路径，直到查询足够可靠。官方没有给出适用于所有场景的最快设置。
 
-对照组的旧桥接每帧迭代一次，三个测试分辨率的训练宽高各为原图一半。它只记录一个顶点。[数据准备](../../build/radiance/cache.hlsl) 从已完成路径中提取间接漫反射，向 SDK 提交单位粗糙度、单位漫反射和法线方向。下一帧才在首表面使用预测。这与在多次反弹中按需查询的成本和误差都不同。
+对照组的旧桥接每帧迭代一次，三个测试分辨率的训练宽高各为原图一半。它只记录一个顶点。数据准备（`build/radiance/cache.hlsl`） 从已完成路径中提取间接漫反射，向 SDK 提交单位粗糙度、单位漫反射和法线方向。下一帧才在首表面使用预测。这与在多次反弹中按需查询的成本和误差都不同。
 
 小网格对照直接调用本机 SDK 的 `nrc::ComputeIdealTrainingDimensions`。三个 16∶9 分辨率在一次迭代、默认平均顶点数下都返回 99 × 55。显式传平均一个顶点时返回 0 × 0，无法用于有效调度。99 × 55 用于历史对照。实验保持完整查询分辨率，按训练单元在全视口内分层取样。它没有改变反弹次数或相机采样率。
 

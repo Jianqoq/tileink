@@ -56,18 +56,6 @@ fn light_sampling_full_bindings_keep_output_and_opacity_distinct() -> Result<()>
         origin: [-2.; 3],
         ..Default::default()
     });
-    s.reuse = LightReuse::Restir(RestirLights {
-        strategy: LightStrategy::Enhanced(EnhancedLights {
-            prefix: PrefixProposal::Surface,
-            ..Default::default()
-        }),
-        budget: CandidateBudget::Split {
-            direct: 2,
-            indirect: 2,
-        },
-        neighbors: 1,
-        ..Default::default()
-    });
     for sequence in [Sequence::Pcg, Sequence::Stbn] {
         let draw = LightDraw {
             sampler: Sampler::new(31, Sequences::uniform(sequence), 4)?,

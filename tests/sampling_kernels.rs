@@ -29,16 +29,8 @@ float4 verify_samples(TI_TABLE data,uint k){
         && ti_solid_angle(0.5f,2.0f,0.5f)==2.0f;
     TiReservoir r=ti_offer(ti_empty(),k,1.0f,0.5f,uv.x);
     r=ti_offer(r,k+1u,3.0f,0.5f,uv.y);
-    TiReservoir t=ti_merge(ti_empty(),r,2.0f,1u,0.25f);
-    float lc=ti_log_mass(1.0f,2.0f,1.0f);
-    float ld=ti_log_mass(3.0f,2.0f,2.0f);
-    float total=ti_add_mass(ti_add_mass(lc,ld),ti_log_mass(3.0f,0.0f,1.0f));
-    float2 split=ti_partition(lc,ti_log_mass(4.0f,2.0f,2.0f),0.75f,0.2f);
-    TiReservoir gr=ti_gris_offer(ti_empty(),k,2.0f,3.0f,0.5f,1.0f,uv.x);
-    gr=ti_gris_offer(gr,k+1u,2.0f,3.0f,2.0f,0.25f,uv.y);
-    bool ris=abs(ti_gris_weight(gr)-3.0f)<0.0001f&&abs(ti_balance(ld,total)-6.0f/7.0f)<0.0001f
-        &&abs(split.y-0.6f*8.0f/9.0f)<0.0001f&&t.handle==(uv.y<0.75f?k+1u:k)&&t.count==1u
-        && abs(ti_normalization(t)-ti_normalization(r))<0.0001f;
+    bool ris=r.handle==(uv.y<0.75f?k+1u:k)&&r.count==2u
+        && abs(ti_normalization(r)-4.0f/r.target)<0.0001f;
     float4 surface=float4(0.0f,0.0f,1.0f,1.0f);
     float4 obs=ti_history(float3(5.0f,1.0f,1.0f),float2(1.0f,0.0f),true);
     bool history=ti_compatible(surface,surface,uint2(k,k),float2(0.1f,0.9f))
@@ -105,7 +97,6 @@ fn native_distribution_and_reuse_match_reference() -> Result<(), Box<dyn std::er
         shader::DISTRIBUTIONS,
         shader::IMPORTANCE,
         shader::REUSE,
-        shader::GRIS,
         shader::HISTORY,
         TEST,
     ]

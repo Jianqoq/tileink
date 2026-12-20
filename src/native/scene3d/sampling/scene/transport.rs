@@ -1,10 +1,7 @@
 //! All three modes share exactly one radiance kernel. Only primary
 //! visibility, frame addressing and ownership of next-event samples differ.
-use super::super::{Sampler, Sequence, Sequences};
 use super::{
-    EnhancedLights, GpuLightSampler, GpuLights, GpuReferenceTracer, GpuVisibility, LightDraw,
-    LightReuse, LightSelection, LightStrategy, PrefixProposal, QueryView, ReferenceSettings,
-    RestirLights, Result, invalid,
+    GpuLights, GpuReferenceTracer, GpuVisibility, QueryView, ReferenceSettings, Result, invalid,
 };
 use crate::{NativeSubmission, NativeTexture};
 
@@ -12,66 +9,11 @@ use crate::{NativeSubmission, NativeTexture};
 pub enum TransportMode {
     /// Reuse the visibility pass, trace secondary rays.
     Hybrid,
-    /// Trace camera and continuation rays. Reuse locks the camera sample
-    /// to the receiver centre so the path and the bank see the same face.
+    /// Trace independent camera and continuation rays.
     #[default]
     Path,
     /// Independent jittered camera addresses, no history, fixed frame zero.
     Reference,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TransportReuse {
-    #[default]
-    Off,
-    Direct,
-    /// Exactly one relay, replayed using its original random numbers.
-    Indirect,
-    /// Positive prefix lengths, direct lighting stays independent.
-    Path,
-    /// One reservoir covers zero through `max_bounces` inclusive.
-    Enhanced,
-}
-impl TransportReuse {
-    fn plan(self, depth: u32) -> Result<Option<(RestirLights, u32, u32)>> {
-        if self == Self::Off {
-            return Ok(None);
-        }
-        let (lo, hi) = match self {
-            Self::Direct => (0, 0),
-            Self::Indirect => (1, 1),
-            Self::Path => (1, depth),
-            Self::Enhanced => (0, depth),
-            Self::Off => unreachable!(),
-        };
-        if lo > hi || hi > depth || hi > 7 {
-            return Err(invalid("invalid reservoir depth"));
-        }
-        let strategy = match self {
-            Self::Direct => LightStrategy::Direct,
-            Self::Indirect => LightStrategy::Indirect,
-            Self::Path => LightStrategy::Path { max_bounces: hi },
-            Self::Off => unreachable!(),
-            Self::Enhanced => LightStrategy::Enhanced(EnhancedLights {
-                min_bounces: lo,
-                max_bounces: hi,
-                prefix: PrefixProposal::Surface,
-                ..Default::default()
-            }),
-        };
-        Ok(Some((
-            RestirLights {
-                strategy,
-                // Replaying a whole path costs more than replaying one light.
-                // Bound spatial replay work independently of path length.
-                neighbors: if self == Self::Direct { 4 } else { 1 },
-                budget: super::CandidateBudget::Fixed(if self == Self::Direct { 4 } else { 2 }),
-                ..Default::default()
-            },
-            lo,
-            hi,
-        )))
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,9 +21,6 @@ pub struct TransportSettings {
     pub mode: TransportMode,
     pub frame: u32,
     pub rays: ReferenceSettings,
-    pub reuse: TransportReuse,
-    /// Selection for the reused connection. Independent NEE uses the light BVH.
-    pub selection: LightSelection,
 }
 impl Default for TransportSettings {
     fn default() -> Self {
@@ -92,17 +31,14 @@ impl Default for TransportSettings {
                 samples: 1,
                 ..Default::default()
             },
-            reuse: TransportReuse::Off,
-            selection: LightSelection::LightBvh,
         }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
-    pub history: Option<&'a super::radiance::History>,
+    pub frame_seeds: Option<super::radiance::FrameSeeds>,
     pub settings: TransportSettings,
-    pub bank: Option<(&'a NativeTexture, u32, u32)>,
     pub raster: Option<&'a NativeTexture>,
     pub filter: Option<super::FilterInputs<'a>>,
 }
@@ -179,9 +115,6 @@ pub enum PathSchedule {
 pub struct GpuTransport {
     pub schedule: PathSchedule,
     cache: super::RadianceCache,
-    nrc_training_percent: f32,
-    cache_history: Option<super::radiance::History>,
-    transport_job: Option<NativeSubmission>,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
@@ -190,7 +123,7 @@ pub struct GpuTransport {
     pub photon_radius: f32,
     /// Experimental finite-area emitter connections and surface merging.
     /// Requires a positive `photon_radius`, Megakernel or Local scheduling, no
-    /// caustic splitting, no reservoir replay and no radiance cache.
+    /// caustic splitting and no radiance cache.
     /// The finite merge radius introduces bias. Disabled by default.
     pub vertex_merging: bool,
     /// Two or four independent suffixes share one pixel sample and its prefix.
@@ -202,10 +135,7 @@ pub struct GpuTransport {
     /// Track virtual images through smooth dielectric and metal interfaces.
     pub secondary_motion: bool,
     /// Learn a world-space diffuse direction from nearby previous receivers.
-    /// Only independent paths are guided. Reservoir replay keeps its original PDF.
     pub path_guiding: bool,
-    /// Frames between cache training submissions after warmup (1..=8).
-    pub cache_interval: u32,
     /// Include the discrete selection mass in both power-heuristic weights.
     pub joint_mis: bool,
     pub sampling: PathSampling,
@@ -213,8 +143,6 @@ pub struct GpuTransport {
     /// stratified budget. The estimate is based only on earlier frames.
     pub adaptive_target_error: f32,
     core: GpuReferenceTracer,
-    sampler: Option<GpuLightSampler>,
-    sampling_job: Option<NativeSubmission>,
     guides: Option<(std::rc::Weak<()>, u64)>,
 }
 impl GpuTransport {
@@ -236,9 +164,6 @@ impl GpuTransport {
         Ok(Self {
             schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
-            nrc_training_percent: super::RadianceCache::DEFAULT_NRC_TRAINING_PERCENT,
-            cache_history: None,
-            transport_job: None,
             caustic_splitting: false,
             photon_radius: 0.,
             vertex_merging: false,
@@ -246,13 +171,10 @@ impl GpuTransport {
             split_signals: false,
             secondary_motion: true,
             path_guiding: false,
-            cache_interval: 1,
             joint_mis: true,
             sampling: PathSampling::default(),
             adaptive_target_error: Self::DEFAULT_ADAPTIVE_TARGET_ERROR,
             core: GpuReferenceTracer::new(primary)?,
-            sampler: None,
-            sampling_job: None,
             guides: None,
         })
     }
@@ -277,42 +199,31 @@ impl GpuTransport {
     ) -> Result<NativeSubmission> {
         self.core.schedule = self.schedule;
         self.core.joint_mis = self.joint_mis;
-        self.sampling_job = None;
-        self.transport_job = None;
         self.guides = None;
-        let cached =
-            self.cache != super::RadianceCache::Native && settings.mode != TransportMode::Reference;
-        if cached && !(1..=8).contains(&self.cache_interval) {
-            return Err(invalid("cache interval must be 1..=8"));
-        }
-        if cached && settings.reuse != TransportReuse::Off {
+        let frame_seeds = if settings.mode == TransportMode::Reference {
+            None
+        } else {
+            self.cache.frame_seeds(primary.extent().1)?
+        };
+        if frame_seeds.is_some()
+            && (settings.mode != TransportMode::Path
+                || self.schedule != super::PathSchedule::Local
+                || settings.rays.samples != 1
+                || settings.rays.max_bounces < 2
+                || self.sampling != super::PathSampling::Stratified
+                || self.caustic_splitting
+                || self.path_guiding
+                || self.core.path_roulette
+                || self.vertex_merging
+                || self.photon_radius > 0.)
+        {
             return Err(invalid(
-                "a cached prefix cannot also be owned by a reservoir",
+                "frame cache requires independent single-sample Local paths",
             ));
         }
-        self.core.split =
-            (self.split_signals || cached) && settings.mode != TransportMode::Reference;
-        self.core.guiding = self.path_guiding
-            && settings.mode != TransportMode::Reference
-            && (settings.reuse == TransportReuse::Off || settings.rays.samples > 1);
-        self.core.optical = self.core.split && self.split_signals && self.secondary_motion;
-        if cached {
-            let set = lights.resolve(scene)?;
-            if !self
-                .cache_history
-                .as_ref()
-                .is_some_and(|h| h.valid(primary, &set))
-            {
-                self.cache_history = Some(super::radiance::History::new(
-                    primary,
-                    &set,
-                    self.cache,
-                    self.nrc_training_percent,
-                )?);
-            }
-        } else {
-            self.cache_history = None;
-        }
+        self.core.split = self.split_signals && settings.mode != TransportMode::Reference;
+        self.core.guiding = self.path_guiding && settings.mode != TransportMode::Reference;
+        self.core.optical = self.core.split && self.secondary_motion;
         self.core.vertex_merging = self.vertex_merging && settings.mode != TransportMode::Reference;
         self.core.photon_radius = if settings.mode == TransportMode::Reference {
             0.
@@ -325,85 +236,20 @@ impl GpuTransport {
         } else {
             1
         };
-        let reuse = settings.reuse.plan(settings.rays.max_bounces)?;
-        let bank = if let Some((params, lo, hi)) = reuse {
-            if settings.mode == TransportMode::Reference
-                || settings.rays.samples == 0
-                || settings.rays.exterior_ior != 1.
-            {
-                return Err(invalid(
-                    "reservoirs require real-time samples and unit exterior IOR",
-                ));
-            }
-            if self.sampler.is_none() {
-                self.sampler = Some(GpuLightSampler::new(primary)?);
-            }
-            let sampler = self
-                .sampler
-                .as_mut()
-                .ok_or_else(|| invalid("missing light sampler"))?;
-            sampler.reuse = LightReuse::Restir(params);
-            sampler.selection = settings.selection;
-            sampler.usage = super::light_reuse::BankUse::Replay;
-            let sequence = Sampler::new(
-                settings.rays.seed ^ 0xb302_ad9b,
-                Sequences::uniform(Sequence::Pcg),
-                64,
-            )
-            .map_err(|e| invalid(&e.to_string()))?
-            .frame(settings.frame);
-            self.sampling_job = Some(sampler.run(
-                scene,
-                primary,
-                lights,
-                LightDraw {
-                    sampler: sequence,
-                    index: 0,
-                    mask: 255,
-                },
-            )?);
-            Some((
-                sampler
-                    .output()
-                    .ok_or_else(|| invalid("missing reservoir output"))?,
-                lo,
-                hi,
-            ))
-        } else {
-            self.sampler = None;
-            None
-        };
         self.core.sampling = self.sampling;
         self.core.adaptive_target_error = self.adaptive_target_error;
-        let mut job = self.core.integrate(
+        let job = self.core.integrate(
             scene,
             primary,
             lights,
             Inputs {
                 settings,
-                history: self.cache_history.as_ref(),
-                bank,
+                frame_seeds,
                 raster: None,
                 filter,
             },
         )?;
-        if let Some(h) = self.cache_history.as_mut() {
-            if h.due(primary, self.cache_interval) {
-                self.transport_job = Some(job);
-                job = h.update(
-                    primary,
-                    self.core
-                        .guides()
-                        .ok_or_else(|| invalid("missing cache training plane"))?,
-                )?;
-            } else {
-                h.reuse(primary);
-            }
-        }
-        if settings.mode == TransportMode::Hybrid
-            || self.core.split
-            || (bank.is_some() && settings.rays.samples == 1)
-        {
+        if settings.mode == TransportMode::Hybrid || self.core.split {
             self.guides = Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
         }
         Ok(job)
@@ -412,7 +258,7 @@ impl GpuTransport {
     /// `GpuVisibility::hits` layout. The caller owns the matching camera, TLAS
     /// slot/primitive IDs and perspective-correct barycentrics.
     /// # Errors
-    /// External hits cannot be paired with a reservoir built on another atlas.
+    /// Rejects a non-Hybrid configuration or incompatible visibility.
     pub fn render_raster(
         &mut self,
         scene: &QueryView,
@@ -421,8 +267,10 @@ impl GpuTransport {
         hits: &NativeTexture,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
+        if self.cache.frame_seeds(primary.extent().1)?.is_some() {
+            return Err(invalid("frame cache requires Path transport"));
+        }
         if settings.mode != TransportMode::Hybrid
-            || settings.reuse != TransportReuse::Off
             || hits.size() != primary.hits().size()
             || hits.format != primary.hits().format
             || hits.array
@@ -430,9 +278,6 @@ impl GpuTransport {
         {
             return Err(invalid("invalid external visibility for hybrid transport"));
         }
-        self.sampler = None;
-        self.cache_history = None;
-        self.transport_job = None;
         self.core.schedule = self.schedule;
         self.core.joint_mis = self.joint_mis;
         self.core.split = false;
@@ -445,7 +290,6 @@ impl GpuTransport {
         } else {
             1
         };
-        self.sampling_job = None;
         self.guides = None;
         self.core.sampling = self.sampling;
         self.core.adaptive_target_error = self.adaptive_target_error;
@@ -455,21 +299,11 @@ impl GpuTransport {
             lights,
             Inputs {
                 settings,
-                history: None,
-                bank: None,
+                frame_seeds: None,
                 raster: Some(hits),
                 filter: None,
             },
         )
-    }
-    /// Take the optional reservoir submission for timing. The integration
-    /// fence already covers this queue dependency when not profiling.
-    pub const fn take_sampling_submission(&mut self) -> Option<NativeSubmission> {
-        self.sampling_job.take()
-    }
-    /// Optional integration timer preceding a cache update.
-    pub const fn take_transport_submission(&mut self) -> Option<NativeSubmission> {
-        self.transport_job.take()
     }
     /// Log luminance mean, temporal variance, effective age and number of
     /// paths allocated before optional caustic splitting. Only when
@@ -479,20 +313,9 @@ impl GpuTransport {
         self.core.output()?;
         Some(&self.core.adaptive.as_ref()?.moments.samples[0])
     }
-    /// Set the percentage of pixels used for NRC training. An unchanged value preserves learning.
-    /// Use a value in (0, 100]. `SHaRC` has its own update policy.
-    pub fn set_nrc_training_percent(&mut self, percent: f32) {
-        if self.nrc_training_percent.to_bits() != percent.to_bits() {
-            self.nrc_training_percent = percent;
-            if matches!(self.cache, super::RadianceCache::Nrc { .. }) {
-                self.cache_history = None;
-            }
-        }
-    }
-    /// Invalidate learned data on a material edit, scene cut or policy change.
-    pub fn set_cache(&mut self, cache: super::RadianceCache) {
+    /// Select independent paths or a same-frame spatial cache.
+    pub const fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
-        self.cache_history = None;
     }
     pub(in crate::native::scene3d) const fn set_deferred_direct(
         &mut self,

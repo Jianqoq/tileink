@@ -25,7 +25,7 @@ def merge(trials):
 def combine(folder, runs):
     for source in runs:
         snapshot(source)
-    for name in ("performance", "quality", "restir", "ablation"):
+    for name in ("performance", "quality"):
         path = name + ".csv"
         data = []
         for source in runs:

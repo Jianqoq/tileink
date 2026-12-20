@@ -44,7 +44,6 @@ pub(super) fn compile<'a>(
     let mut data = Vec::with_capacity(1 + 5 * active);
     data.push([0.; 4]);
     let mut endpoints = 0u32;
-    let mut endpoint_slots = [u32::MAX, 0];
     let mut order = vec![0; active];
     let mut ordered = super::slots::ordered(reuse, entries, active)?;
     let paged = ordered
@@ -88,9 +87,6 @@ pub(super) fn compile<'a>(
             return Err(invalid("query ID exceeds exact range"));
         }
         if policy.endpoints {
-            let slot = keys.len() as u32;
-            endpoint_slots[0] = endpoint_slots[0].min(slot);
-            endpoint_slots[1] = slot;
             endpoints += count;
             if endpoints as usize > EXACT {
                 return Err(invalid("too many endpoint triangles"));
@@ -224,7 +220,6 @@ pub(super) fn compile<'a>(
     }
     let linear = order.iter().copied().eq(0..active);
     // Reprojection reads previous local positions, not old triangle IDs.
-    // Reservoirs do depend on face IDs, so leave their parent unset.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let geometry_parent = reuse
         .filter(|old| old.opacity == opacity && same_sources(old, &keys, &build.meshes))
@@ -269,7 +264,6 @@ pub(super) fn compile<'a>(
         order,
         keys,
         endpoints,
-        endpoint_slots,
         meshes: build.meshes.into_iter().map(|m| m.geometry).collect(),
     })
 }

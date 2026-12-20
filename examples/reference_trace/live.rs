@@ -131,12 +131,7 @@ fn run_budget(
         .map(|i| pbr::Instance { ..*i })
         .collect();
 
-    let cache = match env::var("TRACE_CACHE").as_deref() {
-        Ok("nrc") => RadianceCache::Nrc { extent: 2. },
-        Ok("sharc") => RadianceCache::Sharc,
-        Err(_) | Ok("off") => RadianceCache::Native,
-        _ => return Err("invalid TRACE_CACHE".into()),
-    };
+    let cache = bench::cache()?;
     let settings = pbr::RaySettings {
         samples,
         bounces: export.bounces,
@@ -166,10 +161,8 @@ fn run_budget(
             .map(|json| serde_json::from_str(&json))
             .transpose()?
             .unwrap_or_default(),
-        reuse: bench::reuse()?,
         path_guiding: env::var("TRACE_GUIDING").as_deref() == Ok("on"),
         cache,
-        nrc_training_percent: bench::nrc_training_percent(cache)?,
         filter: match env::var("TRACE_FX").as_deref() {
             Ok("rr") => Some(RayFilter::RayReconstruction(RayModel::Default)),
             Ok("relax") => Some(RayFilter::Relax),

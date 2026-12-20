@@ -29,13 +29,13 @@ impl History {
 }
 
 // At most one lane per horizontal pair can exceed nominal SPP. The list
-// holds IDs and the payload holds color, optional split lobes and training.
+// holds IDs and the payload holds color, optional split lobes and coverage.
 // Keep its stride in sync with reference_dispatch.hlsli.
 fn tail_bytes([w, h]: [u32; 2], signals: Signals) -> Result<usize> {
     let stride = match signals {
         Signals::Color => 16,
         Signals::Split | Signals::Distances | Signals::SharedDistances => 48,
-        Signals::Training | Signals::Coverage => 64,
+        Signals::Coverage => 64,
     };
     let row = w
         .checked_mul(4)
@@ -65,7 +65,6 @@ mod tests {
             (Signals::Color, 16),
             (Signals::Split, 48),
             (Signals::Coverage, 64),
-            (Signals::Training, 64),
         ] {
             assert_eq!(tail_bytes([5, 3], mode).unwrap(), 16 + 4 * 15 + 6 * bytes);
             assert_eq!(tail_bytes([1, 9], mode).unwrap(), 16 + 4 * 9);

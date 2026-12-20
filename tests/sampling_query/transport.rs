@@ -399,8 +399,6 @@ fn indirect_light_reaches_the_camera_only_after_a_mirror_bounce() -> Result<()> 
     };
     let mut cache = QueryCache::new(&d);
     let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
-    // Mixed-length reservoirs are stochastic even with one point light.
-    // Use enough independent pixels to test their expectation.
     let mut hits = GpuVisibility::new(&d, [96, 96])?;
     hits.set_materials(&atlas, &materials)?;
     hits.run(
@@ -450,72 +448,44 @@ fn indirect_light_reaches_the_camera_only_after_a_mirror_bounce() -> Result<()> 
         }
     }
     let mut transport = GpuTransport::new(&hits)?;
-    for reuse in [
-        TransportReuse::Off,
-        TransportReuse::Direct,
-        TransportReuse::Indirect,
-        TransportReuse::Path,
-        TransportReuse::Enhanced,
-    ] {
-        let mut settings = TransportSettings {
-            mode: TransportMode::Hybrid,
-            reuse,
-            ..Default::default()
-        };
-        settings.rays.max_bounces = 1;
-        transport.render(view, &hits, &lamps, settings)?.wait()?;
-        let guides = transport
-            .signals(&hits)
-            .ok_or("missing current primary guides")?;
-        assert_eq!(guides.visibility.size(), hits.hits().size());
-        assert_eq!(guides.radiance.size(), (96, 96));
-        let pixels = d.read_f32(transport.output().unwrap())?;
-        let avg = pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
-        let tolerance = if reuse == TransportReuse::Enhanced {
-            0.035
-        } else {
-            0.001
-        };
-        assert!((avg - 0.75).abs() < tolerance, "{reuse:?} {avg}");
-        if reuse == TransportReuse::Off {
-            transport
-                .render_raster(view, &hits, &lamps, hits.hits(), settings)?
-                .wait()?;
-            assert_eq!(pixels, d.read_f32(transport.output().unwrap())?);
-            assert!(transport.signals(&hits).is_none());
-        }
-        if reuse != TransportReuse::Off {
-            settings.mode = TransportMode::Reference;
-            assert!(transport.render(view, &hits, &lamps, settings).is_err());
-        }
-    }
+    let mut settings = TransportSettings {
+        mode: TransportMode::Hybrid,
+        ..Default::default()
+    };
+    settings.rays.max_bounces = 1;
+    transport.render(view, &hits, &lamps, settings)?.wait()?;
+    let guides = transport
+        .signals(&hits)
+        .ok_or("missing current primary guides")?;
+    assert_eq!(guides.visibility.size(), hits.hits().size());
+    assert_eq!(guides.radiance.size(), (96, 96));
+    let pixels = d.read_f32(transport.output().unwrap())?;
+    let avg = pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
+    assert!((avg - 0.75).abs() < 0.001, "{avg}");
+    transport
+        .render_raster(view, &hits, &lamps, hits.hits(), settings)?
+        .wait()?;
+    assert_eq!(pixels, d.read_f32(transport.output().unwrap())?);
+    assert!(transport.signals(&hits).is_none());
+    transport.set_cache(RadianceCache::Orca {
+        seed_percent: 6.25,
+        voxel_size: 0.125,
+    });
+    assert!(
+        transport
+            .render_raster(view, &hits, &lamps, hits.hits(), settings)
+            .is_err()
+    );
+    transport.set_cache(RadianceCache::Orca {
+        seed_percent: 100.,
+        voxel_size: 0.125,
+    });
+    transport
+        .render_raster(view, &hits, &lamps, hits.hits(), settings)?
+        .wait()?;
+    assert_eq!(pixels, d.read_f32(transport.output().unwrap())?);
     hits.run(view, PrimaryCamera::default())?.wait()?;
     assert!(transport.signals(&hits).is_none());
-    Ok(())
-}
-
-#[test]
-fn contribution_ownership_is_unique_and_complete() -> Result<()> {
-    let direct = LightReuse::Restir(RestirLights::default());
-    let range = |min, max| {
-        LightReuse::Restir(RestirLights {
-            strategy: LightStrategy::Enhanced(EnhancedLights {
-                min_bounces: min,
-                max_bounces: max,
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
-    };
-    let p = ContributionPlan::new(4, &[range(2, 4), direct, range(1, 1)])?;
-    assert_eq!(
-        (0..6).map(|i| p.owner(i)).collect::<Vec<_>>(),
-        [Some(1), Some(2), Some(0), Some(0), Some(0), None]
-    );
-    assert!(ContributionPlan::new(1, &[direct, range(0, 1)]).is_err());
-    assert!(ContributionPlan::new(2, &[direct, range(2, 2)]).is_err());
-    assert!(ContributionPlan::new(0, &[direct, direct]).is_err());
-    assert!(ContributionPlan::new(8, &[range(0, 8)]).is_err());
     Ok(())
 }
 

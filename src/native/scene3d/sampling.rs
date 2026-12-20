@@ -15,7 +15,7 @@ pub use allocator::{GpuBudget, Motion};
 pub mod budget;
 pub mod distribution;
 pub mod importance;
-pub mod restir;
+mod program;
 pub mod reuse;
 pub use budget::{Adaptive, Allocation, SamplingPlan};
 pub use gpu::{Probe, SampleGrid};

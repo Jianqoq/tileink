@@ -128,7 +128,7 @@ impl History {
                 include_str!("../../../../shaders/sampling/scene/capture.hlsli"),
             ));
             let capture = |extent| {
-                super::super::restir::program::indexed_kernel(
+                super::super::program::indexed_kernel(
                     extent,
                     &["raw_data", "mesh_buffers", "objects"],
                     &code,

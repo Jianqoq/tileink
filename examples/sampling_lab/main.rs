@@ -5,7 +5,6 @@
 mod graphics;
 mod performance;
 mod quality;
-mod resampling;
 mod trial;
 
 use std::{
@@ -56,7 +55,6 @@ fn main() -> Result<()> {
     }
     perf.flush()?;
     quality.flush()?;
-    resampling::measure(&ctx, frames, &out)?;
     ctx.check_validation()?;
     println!("Report {}", out.display());
     Ok(())

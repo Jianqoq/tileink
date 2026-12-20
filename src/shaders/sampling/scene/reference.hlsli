@@ -3,13 +3,20 @@
 // The direct encoder adds work after the continuation loop. Reject
 // binary shadows before evaluating the full light response in that suffix.
 #define TI_DEFER_VISIBILITY ((TI_GUIDE_SUFFIX && !TI_FILTER_SUFFIX) || TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
+#ifndef TI_INLINE_PATH
+#define TI_INLINE_PATH 0
+#endif
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In dense cutouts most light connections can be blocked. Test
 // visibility before evaluating the direct BSDF and MIS in these kernels.
 #if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
 #if !defined(__spirv__) || TI_LOCAL_RAYGEN || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
+// The DXIL Path suffix already holds the filter output state. Computing
+// its response first releases the material before shadow traversal.
+#if !(TI_INLINE_PATH && TI_RR_OUTPUT && TI_FILTER_SUFFIX && !defined(__spirv__))
 #define TI_VISIBILITY_FIRST 1
+#endif
 #endif
 #endif
 
@@ -147,16 +154,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 ){
     pending=false;
+#if TI_FRAME_CACHE
+    TiFrameVertex seed=(TiFrameVertex)0;
+#endif
     signals=(TiSignals)0;
     valid=true;
     uint4 config=TI_RAW(0);
-    uint4 mode=TI_RAW(4);
-#if !TI_REPLAY
-    mode.y=0u;
-#endif
-    // One reservoir estimates one primary sample. Additional SPP use
-    // independent camera and continuation draws, not copies of the bank.
-    if((index&0x3fffffffu)!=0u)mode.y=0;
+    bool hybrid=TI_RAW(4).x!=0u;
     TiMedia media=ti_media(asfloat(TI_RAW(1).x));
     float3 radiance=0,beta=1,origin,view,primary=0,fraction=0;
     TiHit hit;
@@ -164,7 +168,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     float2 cone=0;
     float prev_pdf=1,sky_mass=0;
     float3 receiver=0,receiver_n=0;
-    bool atom=true,found=true,reused=mode.y!=0u;
+    bool atom=true,found=true;
 #if TI_ROULETTE || TI_LOCAL
     bool refracted=false;
 #endif
@@ -177,7 +181,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     start=TI_LOCAL_SPLIT+1u;
     ti_local_load(local_address,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
         prev_pdf,frame,origin,media,
-        signals,primary,fraction,reused
+        signals,primary,fraction
 #if TI_VCM
         ,reserved,prior_connectable
 #endif
@@ -188,7 +192,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     uint id=p.x+p.y*settings.region.x;
     if(start>0){
         ti_resume(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
-            cone,frame,signals,primary,fraction,reused);
+            cone,frame,signals,primary,fraction);
     }else
 #endif
     {
@@ -202,18 +206,45 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
 #endif
 #if TI_HYBRID_FILM
-        // Caustic branches share a film sample. Only the primary path
-        // paired with the reservoir can reuse its visibility.
+        // Caustic branches share a film sample. Only sample zero can
+        // reuse the matching primary visibility.
         uint sample_id=index&0x3fffffffu;
         float2 u=ti_film_offset(p,config.w,sample_id);
         bool raster_sample=sample_id==0u;
 #else
-        float2 u=!TI_DEFERRED && mode.x+mode.y+TI_SIGNALS==0u?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
-        bool raster_sample=TI_DEFERRED || mode.x!=0u;
+        float2 u=!TI_DEFERRED && !hybrid && !TI_SIGNALS?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
+        bool raster_sample=TI_DEFERRED || hybrid;
 #endif
         float far_t;
         float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
         view=-normalize(ray);
+#if TI_INLINE_PATH
+        // This variant has no medium, mesh emitter or ray differential.
+        // Keep indices and barycentrics until the material fetch can resolve
+        // both geometry and shading attributes from the same triangle.
+        bool covered=ti_trace_from(origin,-view,0,far_t,config.z,uint2(~0u,~0u),~0u,hit);
+#if TI_FILTER_OUTPUT
+        TiHit screen=hit;
+        bool visible=covered;
+        float3 direction=-view;
+#ifndef __spirv__
+        // The DXIL visibility kernel divides by length while shading uses
+        // normalize. A last-bit difference can cross a cutout or triangle.
+        // Reuse only an identical ray, preserving both original samples.
+        direction=ray/length(ray);
+        if(any(direction!=-view))
+            visible=ti_trace_from(origin,direction,0,far_t,config.z,uint2(~0u,~0u),~0u,screen);
+#endif
+        signals.screen=float3(1e8f,1e8f,65504);
+        if(visible){
+            // Depth belongs to the camera ray. The shading point is later
+            // anchored on the triangle for spawning secondary rays.
+            screen.position=origin+direction*screen.t;
+            signals.screen=float3(ti_motion(p,screen),ti_filter_z(asfloat(TI_RAW(25)),float4(screen.position,1)));
+        }
+#endif
+        if(!covered){signals.emission=ti_environment(-view);return signals.emission;}
+#else
         if(raster_sample){
 #if TI_INLINE_PRIMARY
             bool covered=ti_primary_id(p,origin,ray,far_t,hit);
@@ -238,6 +269,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_COVERAGE
         else signals.other_surface=!ti_same_surface(p,hit);
 #endif
+#endif
 #if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT
         // Unmapped and fixed level-zero materials never use the footprint.
         frame=ti_camera_frame(hit.position,view,hit.normal);
@@ -249,16 +281,6 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     }
 #endif
     uint3 domains=asuint(settings.gates.xyz);
-    // A single replay represents an entire depth interval. Keep an
-    // independent connection per depth as a defensive estimator. Both
-    // weights are fixed before sampling; never reject a bright winner.
-    float bank_weight=mode.y==2u?rcp(2.0f+float(mode.w-mode.z)):1.0f;
-#if TI_REPLAY
-    if(start==0 && reused){
-        radiance=bank_weight*ti_resolve_connection(p,mode.y,hit,view,frame,cone,media,signals.diffuse);
-        signals.diffuse*=bank_weight;
-    }
-#endif
 #if TI_PRIMARY_QUEUE && !TI_LOCAL_RESUME
     do{
         const uint bounce=0u;
@@ -307,7 +329,6 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             // Surface connections never replace a phase-function vertex.
             reserved=0;prior_connectable=false;
 #endif
-            reused=false;
             if(bounce>settings.features.y)break;
             beta*=v.albedo;
             hit.position=origin-view*free_path;
@@ -324,9 +345,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
             radiance+=emission_weight*beta*le;
             float4 m[16],uv;
-            // Keep the raster receiver's position, including edge fallbacks.
-            // All later hits in the fused variant need a triangle anchor.
-            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_LOCAL_RESUME||bounce>0u)){valid=false;break;}
+            // Keep raster positions, including edge fallbacks. A camera
+            // query in this pass still needs the same anchor as later hits.
+            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_INLINE_PATH||TI_LOCAL_RESUME||bounce>0u)){valid=false;break;}
 #if !TI_ROUGH_BASE
             departure=0;
 #endif
@@ -345,6 +366,30 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
             l=ti_material_lobes(m,hit.normal,view,boundary);
+#if TI_FRAME_CACHE
+            // Leave the camera response, glossy highlights, transmission
+            // and medium boundaries on the independent path. A miss keeps
+            // the original ray, sample addresses and entire bounce budget.
+            float alpha2=l.alpha.x*l.alpha.y;
+            if(bounce==0u)seed.specular=m[1].x>0.5f || alpha2<0.0016f || m[8].z>0 || m[8].w>0;
+            if(bounce==1u && !seed.specular && !atom && media.depth==0u &&
+               m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && alpha2>=0.01500625f && all(beta>1e-5f)){
+                uint material=objects.Load(88+80*hit.obj);
+                if(TI_FRAME_SEED!=0){
+                    seed.position=hit.position;
+                    seed.normal=l.n;
+                    seed.material=material;
+                    seed.prefix=radiance;
+                    seed.throughput=beta;
+                }else{
+                    float3 suffix;
+                    if(ti_frame_lookup(hit.position,l.n,material,suffix)){
+                        radiance+=beta*suffix;
+                        break;
+                    }
+                }
+            }
+#endif
 #if !TI_DEFERRED && !TI_STANDALONE && !TI_FILM_SINGLE
             // Fused Hybrid requires one caustic pass. Other integrators
             // can branch on an indirect glossy interface.
@@ -379,7 +424,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     TiHit guide;
                     float3 from=ti_depart(hit,through,m[8].w>0);
                     signals.specular_distance=ti_closest_from(from,dir,0,65504,255u,face,guide)?min(guide.t,65504.0f):65504.0f;
-#if !TI_INLINE_PRIMARY
+#if !TI_FILTER_OUTPUT
                     signals.motion=TI_LOAD(primary_hits,p+uint2(0,2u*settings.region.y)).xy;
 #endif
                 }
@@ -389,21 +434,17 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             }
 #if TI_GUIDING || TI_PHOTONS
             float4 proposal=0,alternate=0;
-            // A reservoir owns the original primary prefix. Fit proposals
-            // only to independent paths, never change a replay density.
             // World-space photons also guide receivers behind transparent
             // interfaces. Screen-space history belongs to the primary only.
-            if(!reused){
 #if TI_PHOTONS
-                proposal=ti_photon_guide(hit,l);
+            proposal=ti_photon_guide(hit,l);
 #endif
 #if TI_GUIDING
                 // Screen history was already consumed by the training pass.
                 // Avoid refitting the same nine taps on every camera sample.
-                if(proposal.w==0 && bounce<2u && ti_wants_guide(TI_RAW(17).y!=0u,l.diffuse,l.glass,l.back,max(beta.x,max(beta.y,beta.z))))
-                    proposal=ti_world_guide(hit,l,ti_fine_probe(index,p,bounce),alternate);
+            if(proposal.w==0 && bounce<2u && ti_wants_guide(TI_RAW(17).y!=0u,l.diffuse,l.glass,l.back,max(beta.x,max(beta.y,beta.z))))
+                proposal=ti_world_guide(hit,l,ti_fine_probe(index,p,bounce),alternate);
 #endif
-            }
 #endif
 #if TI_VCM
             bool eligible=ti_connectable(l,media);
@@ -416,8 +457,8 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             }
 #endif
             TiConnection c=(TiConnection)0;
-            float local_weight=reused&&bounce>=mode.z&&bounce<=mode.w?1-bank_weight:1;
-#if TI_DEFERRED
+            float local_weight=1.0f;
+#if TI_DEFERRED || TI_INLINE_PATH
             bool transmit=l.glass>0||m[10].w>0;
 #if TI_DECODED_AXIS
             // The resumed hit gets its normal in ti_path_material. Use that
@@ -471,7 +512,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     c.weight=asfloat(w.x);c.mass=asfloat(w.y);c.ray.density=asfloat(w.z);c.id=w.w;
                 }else
 #endif
-#if TI_DEFERRED
+#if TI_DEFERRED || TI_INLINE_PATH
                 {
                     bool daylight=false;
 #if TI_DAYLIGHT
@@ -520,7 +561,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_DEFER_VISIBILITY
                 nee=contribution;
 #else
-#if TI_DEFERRED
+#if TI_DEFERRED || TI_INLINE_PATH
 #if TI_VISIBILITY_FIRST
                 float visibility=any(contribution>0)?1.0f:0.0f;
 #else
@@ -599,45 +640,6 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 fraction=saturate(matte/max(1e-30f,f));
                 primary=radiance;
             }
-#if TI_CACHE
-            // Only smooth, diffuse-dominated continuation is replaceable.
-            // The remaining pixels trace full paths and train the next update.
-            // At most one cached continuation per pixel. Its influence
-            // decays with SPP. Reject silhouettes and depth discontinuities.
-            if(index==0u && bounce==0u && TI_RAW(5).z>8 && all(fraction>0.90f) &&
-                (ti_pcg(p.x+settings.region.x*p.y+settings.region.w*379u)&1u)==0u){
-                uint2 step_y=uint2(0,settings.region.y);
-                float2 motion=TI_LOAD(primary_hits,p+2*step_y).xy;
-                int2 q=int2(floor(float2(p)+motion+0.5f));
-                if(TI_RAW(17).z>0u){
-                    float4x4 vp=float4x4(asfloat(TI_RAW(18)),asfloat(TI_RAW(19)),asfloat(TI_RAW(20)),asfloat(TI_RAW(21)));
-                    float4 clip=mul(vp,float4(hit.position,1));
-                    q=clip.w>0 && clip.z>=0 && clip.z<=clip.w?
-                        int2(floor((clip.xy/clip.w*float2(0.5f,-0.5f)+0.5f)*settings.region.xy)):int2(-1,-1);
-                }
-                if(all(q>0)&&all(q+1<int2(settings.region.xy))){
-                    float3 current=TI_LOAD(primary_hits,p+3*step_y).xyz;
-                    float3 last=TI_LOAD(cached_hits,q+3*step_y).xyz;
-                    float radius=0.01f*max(0.01f,hit.t);
-                    bool stable=length(current-last)<radius;
-                    [unroll]for(int axis=0;axis<4;axis++){
-                        int2 offset=axis<2?int2(axis*2-1,0):int2(0,axis*2-5);
-                        float4 surface=TI_LOAD(cached_hits,q+offset);
-                        stable=stable&&dot(surface.xyz,hit.normal)>0.97f&&abs(surface.w-hit.t)<radius;
-                    }
-                    float4 old=TI_LOAD(cached_hits,q);
-                    float4 id=TI_LOAD(cached_hits,q+step_y);
-                    float4 estimate=TI_LOAD(irradiance,q);
-                    if(stable&&all(uint2(id.xy)==face)&&dot(old.xyz,hit.normal)>0.97f&&
-                        abs(old.w-hit.t)<0.05f*max(0.01f,hit.t)&&all(isfinite(estimate.rgb))&&
-                        any(estimate.rgb>0)&&all(estimate.rgb>=0)){
-                        float3 indirect=estimate.rgb*signals.albedo;
-                        signals.diffuse+=indirect;
-                        return radiance+indirect;
-                    }
-                }
-            }
-#endif
             beta*=f/x.pdf;
             if(x.through!=0u && !ti_cross(media,boundary,hit.obj)){valid=false;break;}
 #if !TI_EARLY_ORIGIN
@@ -725,7 +727,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         if(bounce==TI_LOCAL_SPLIT && found && !keep_inline){
             ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
                 prev_pdf,frame,origin,media,
-                signals,primary,fraction,reused
+                signals,primary,fraction
 #if TI_VCM
                 ,reserved,prior_connectable
 #endif
@@ -739,7 +741,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // inside a medium) finish locally. The sparse tail stays in registers.
         if(!TI_SORTED || (bounce==0 && found && settings.features.y>0)){
         ti_suspend(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
-            cone,frame,signals,primary,fraction,reused);
+            cone,frame,signals,primary,fraction);
         pending=true;
         return 0;
         }
@@ -766,11 +768,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_PRIMARY_QUEUE && TI_LOCAL_RESUME
     ti_finish_guides(local_address,signals,primary,fraction);
 #endif
+#if TI_FRAME_SEED
+    if(valid && all(seed.throughput>0))ti_frame_insert(seed,radiance);
+#endif
     signals.diffuse+=fraction*(radiance-primary);
-    signals.training=float4(fraction*(radiance-primary),1);
 #if TI_GUIDING
-    if(index==0u && valid && all(isfinite(signals.training)))
-        guide_out[p]=float4(signals.proposal,max(0,ti_luma(signals.training.rgb)));
+    float3 indirect=fraction*(radiance-primary);
+    if(index==0u && valid && all(isfinite(indirect)))
+        guide_out[p]=float4(signals.proposal,max(0,ti_luma(indirect)));
 #endif
     return radiance;
 }

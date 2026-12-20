@@ -25,11 +25,6 @@ fn zero_mass_is_counted_invalid_input_is_atomic() {
     assert!(r.offer(1, 1., Pmf::new(0.).unwrap(), 0.).is_err());
     assert_eq!(r.count(), 2);
     assert_eq!(r.normalization(), Some(1.));
-    let mut b = Reservoir::default();
-    b.merge(&r, 1, 0.5, |&v| v as f32).unwrap();
-    assert_eq!(b.count(), 1);
-    assert_eq!(b.weight_sum(), 2.);
-    assert_eq!(b.normalization(), Some(1.));
 }
 #[test]
 fn spatial_rejection_and_previous_pixel_are_conservative() {
@@ -38,14 +33,6 @@ fn spatial_rejection_and_previous_pixel_are_conservative() {
         depth: 10.,
         normal: [0., 0., 1.],
     };
-    let mut d = Donor {
-        surface: s,
-        reservoir: Reservoir::default(),
-    };
-    let mut old = d;
-    old.reservoir
-        .offer(7, 2., Pmf::new(1.).unwrap(), 0.)
-        .unwrap();
     for other in [
         Surface { id: 2, ..s },
         Surface { depth: 11., ..s },
@@ -58,15 +45,9 @@ fn spatial_rejection_and_previous_pixel_are_conservative() {
             ..s
         },
     ] {
-        old.surface = other;
-        assert!(
-            !d.reuse(&old, Gate::default(), 8, 0., |_| unreachable!())
-                .unwrap()
-        );
+        assert!(!Gate::default().accepts(s, other));
     }
-    old.surface = s;
-    assert!(d.reuse(&old, Gate::default(), 8, 0., |_| 1.).unwrap());
-    assert_eq!(d.reservoir.sample(), Some(&7));
+    assert!(Gate::default().accepts(s, s));
     assert_eq!(reproject([4, 2], [1, 1], [-1.1, 0.]), Some(4));
     assert_eq!(reproject([4, 2], [0, 0], [-0.51, 0.]), None);
     assert_eq!(reproject([4, 2], [1, 1], [f32::NAN, 0.]), None);

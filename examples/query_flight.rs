@@ -1,7 +1,7 @@
 //! Mixed residency test. One million independently placed plants share a
 //! wind-deformed mesh. A separate articulated rig crosses a fast moving view.
-//! The default run samples a single plane behind the camera. Pass `mixed`
-//! to test eight overlapping targets, mapped materials and visibility.
+//! Pass mixed to add off-screen geometry and validate mapped materials
+//! alongside primary visibility, deformation and motion.
 #[cfg(tileink_native_runtime)]
 #[path = "query_canopy/foliage.rs"]
 mod foliage;
@@ -16,11 +16,7 @@ fn main() {}
 #[cfg(tileink_native_runtime)]
 use tileink::scene3d::{
     deform::{self, Deformer, Influence, Pose},
-    sampling::{
-        SamplingDevice,
-        restir::{Settings, Strategy},
-        scene::*,
-    },
+    sampling::{SamplingDevice, scene::*},
     *,
 };
 #[cfg(tileink_native_runtime)]
@@ -157,8 +153,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut full = false;
     let mut periodic = false;
     let mut mixed = false;
-    let mut fixed = false;
-    let mut pressure = false;
     let mut sparse = false;
     let mut size = [1920_u32, 1080];
     for option in std::env::args().skip(2) {
@@ -166,27 +160,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "transforms" => full = true,
             "periodic" => periodic = true,
             "mixed" => mixed = true,
-            "fixed" => fixed = true,
-            "pressure" => pressure = true,
             "sparse" => sparse = true,
             "720p" => size = [1280, 720],
             "1440p" => size = [2560, 1440],
             "4k" => size = [3840, 2160],
             _ => {
                 return Err(
-                    "expected transforms, mixed, periodic, sparse, fixed, pressure, 720p, 1440p or 4k"
-                        .into(),
+                    "expected transforms, mixed, periodic, sparse, 720p, 1440p or 4k".into(),
                 );
             }
         }
     }
-    if fixed && pressure {
-        return Err("choose either pressure or fixed".into());
-    }
     let zoom = if sparse { 0.25 } else { 1. };
     let [width, height] = size.map(|v| v as f32 * zoom);
-    // The mixed run covers multiple selectable owners, overlapping
-    // occluders outside the primary frustum and mapped material reads.
+    // Include additional out-of-frustum geometry to exercise residency
+    // and mapped material reads without changing the primary hits.
     let count = N + 1 + if mixed { 8 } else { 1 };
     let stride = count.div_ceil(1024) * 1024;
     let mut rows = full.then(|| vec![[0.; 4]; 3 * stride]);
@@ -262,18 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         material.maps[1] = Some(map);
         vis.request_materials(&atlas, &[material], MaterialOutput::Core, None)?;
     }
-    let mut sampler = GpuSceneSampler::with_visibility(vis, Settings::new(Strategy::Direct), 1)?;
-    // Keep the same feedback pass for deterministic comparisons, but lock
-    // its lower and upper bounds so timestamps cannot change replay keys.
-    sampler.adaptive_budget(Some((
-        if fixed { 2 } else { 1 },
-        if pressure { 1.6 } else { 6. },
-    )))?;
-    sampler.prewarm_transforms(if full {
-        TransformStream::Local
-    } else {
-        TransformStream::Poses
-    });
+    vis.enable_motion();
     let mut times = vec![];
     let trace = std::env::var_os("TILEINK_QUERY_TRACE").is_some();
     let mut costs = Vec::new();
@@ -334,10 +311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ])?;
         let v = if frame == 0 {
-            scene.queries(&mut cache, |i| QueryFlags {
-                mask: 1,
-                endpoints: i > N as u64,
-            })?
+            scene.queries(&mut cache, |_| QueryFlags::default())?
         } else if let Some(t) = &transforms {
             cache.gpu_transforms(t)?
         } else {
@@ -347,16 +321,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             point("structure");
         }
         let x = [0., -0.25, 0., 0.25][frame as usize % 4];
-        let job = sampler.run(
+        let job = vis.run(
             v,
-            CameraFrame {
-                number: frame,
-                generation: 0,
+            PrimaryCamera {
                 view_projection: Mat4::from_translation(Vec3::X * (x * zoom))
                     * Mat4::from_scale(Vec3::new(zoom, zoom, 1.)),
-                draws: 2,
-                candidates: if mixed { 8 } else { 1 },
-                allocation: None,
+                ..Default::default()
             },
         )?;
         let mut ms = 0.;
@@ -441,61 +411,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let [p50, p95, p99] = timing::percentiles(&mut times);
-    let out = d.read_f32(sampler.receivers().ok_or("missing primary")?)?;
-    let estimates = sampler.read()?;
+    let out = d.read_f32(vis.hits())?;
     let (mut trees, mut body, mut hash) = (0, 0, 0u64);
     let mut err = 0f32;
     let mut velocity = 0f32;
-    // Receiver IDs alone cannot detect changes to replay, weighting or
-    // budget selection. Read after the timed interval on every backend.
-    let pixels = estimates.len();
-    let mut digest = 0u64;
-    let mut selected = 0usize;
-    for s in &estimates {
-        if !s.weight.is_finite()
-            || !s.confidence.is_finite()
-            || !s.rgb.iter().all(|v| v.is_finite() && *v >= 0.)
-        {
-            return Err("invalid estimator".into());
-        }
-        selected += usize::from(s.key.is_some());
-        for word in [
-            u32::from(s.key.is_some()),
-            s.key.unwrap_or_default(),
-            s.age,
-            s.origin,
-            s.weight.to_bits(),
-            s.confidence.to_bits(),
-            s.duplication.to_bits(),
-        ]
-        .into_iter()
-        .chain(s.rgb.map(f32::to_bits))
-        {
-            digest = digest.wrapping_mul(16_777_619) ^ u64::from(word);
-        }
-    }
-    let budget = d.read_f32(sampler.allocation().ok_or("missing allocation")?)?;
-    let draws = budget.iter().map(|s| s[0] as u64).sum::<u64>();
-    if fixed && draws != 2 * pixels as u64 {
-        return Err("fixed draw count changed".into());
-    }
-    if fixed || full || periodic {
-        println!("policy fixed={fixed} transforms={full} periodic={periodic}");
+    let pixels = (size[0] * size[1]) as usize;
+    let digest = out.iter().flatten().fold(0u64, |d, x| {
+        d.wrapping_mul(16_777_619) ^ u64::from(x.to_bits())
+    });
+    if full || periodic {
+        println!("policy transforms={full} periodic={periodic}");
     }
     println!(
-        "extent={}x{} mixed={mixed} sparse={sparse} pressure={pressure} estimates={digest:016x} selected={selected} draws={draws}",
+        "extent={}x{} mixed={mixed} sparse={sparse} visibility={digest:016x}",
         size[0], size[1]
     );
     if mixed {
-        let image = sampler
-            .visibility()
-            .materials()
-            .ok_or("missing mapped materials")?;
+        let image = vis.materials().ok_or("missing mapped materials")?;
         let values = d.read_f32(image)?;
         let w = size[0] as usize;
-        let mut visible = 0;
-        let mut blocked = 0;
-        for (i, s) in estimates.iter().enumerate() {
+        for i in 0..pixels {
             let j = i / w * 2 * w + i % w;
             let [red, _, _, alpha] = values[j];
             let [metal, rough, ..] = values[j + w];
@@ -512,16 +447,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Err("invalid mixed material".into());
             }
-            if s.key.is_some() {
-                visible += 1;
-            } else {
-                blocked += 1;
-            }
         }
-        if visible == 0 || blocked == 0 {
-            return Err("incomplete endpoint coverage".into());
-        }
-        println!("targets=8 visible={visible} blocked={blocked}");
     }
     for i in 0..pixels {
         if out[i + 3 * pixels][3] == 0. {

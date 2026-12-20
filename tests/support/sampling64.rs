@@ -31,17 +31,6 @@ pub fn partition(samples: &[(f64, f64)], power: f64) -> Vec<f64> {
     probabilities(&logs.iter().map(|l| (l - max).exp()).collect::<Vec<_>>())
 }
 
-/// A differential patch subtends cos(theta)/r^2 steradians. Compute the
-/// ratio from two world-space offsets and a common patch normal.
-pub fn jacobian(offsets: [[f64; 3]; 2], normal: [f64; 3], pdf: [[f64; 2]; 2]) -> f64 {
-    let projected = |i: usize| {
-        let d = offsets[i];
-        let dot = |a: [f64; 3]| integral((0..3).map(|k| d[k] * a[k]));
-        dot(normal).abs() * dot(d).powf(-1.5) * pdf[i][0] * pdf[i][1]
-    };
-    projected(1) / projected(0)
-}
-
 /// Enumerate the distribution over the selected key, without RNG or
 /// incremental replacement. Return probabilities and the expected RGB.
 pub fn ris(rgb: &[[f64; 3]], q: &[f64], target: &[f64], draws: usize) -> (Vec<f64>, [f64; 3]) {
