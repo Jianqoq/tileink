@@ -324,7 +324,7 @@ pub(in crate::native) unsafe fn create(
         if shader_objects {
             table_extensions.push(ash::ext::shader_object::NAME.as_ptr());
         }
-        // Only the fused opacity-mapped RR integrator selects this stage.
+        // Only the fused Local cutout integrator selects this stage.
         // It uses inline ray queries, never invocation reorder or TraceRay.
         let mut rays = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default();
         let ray_generation =

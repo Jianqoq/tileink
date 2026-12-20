@@ -125,6 +125,38 @@ impl RaySettings {
                 && self.adaptive_target_error > 0.)
     }
 
+    // Only a single owner can consume raster IDs instead of the public
+    // hit atlas. Clustered lighting reads neighbouring receivers.
+    fn primary_source(
+        self,
+        plan: RayPlan,
+        lights: usize,
+        filter: Option<RayFilter>,
+    ) -> PrimarySource {
+        if self.mode != TransportMode::Hybrid {
+            return PrimarySource::Rays;
+        }
+        if plan.direct != DirectLighting::Deferred
+            || self.samples != 1
+            || self.schedule != PathSchedule::Local
+            || self.bounces < 2
+            || self.indirect_denoise != [0.; 3]
+            || lights > 8
+        {
+            return PrimarySource::Raster;
+        }
+        match (filter, plan.motion) {
+            (None, RayMotion::None) if plan.passes == 0 => PrimarySource::Inline,
+            (Some(RayFilter::RayReconstruction(_)), RayMotion::Secondary)
+            | (Some(RayFilter::Reblur | RayFilter::Relax), RayMotion::Primary)
+                if self.cache == RadianceCache::Native && !self.path_roulette =>
+            {
+                PrimarySource::Filter
+            }
+            _ => PrimarySource::Raster,
+        }
+    }
+
     fn validate(self) -> Result<()> {
         if !(1..=65536).contains(&self.samples)
             || !self
@@ -332,14 +364,21 @@ impl Viewport {
                 generation: self.generation,
                 ..Default::default()
             };
-            receiver_bytes = self.receivers.submit(
-                &mut self.hits,
-                query,
-                primary,
-                config.mode == TransportMode::Hybrid,
-                jobs,
-                start,
-            )?;
+            let filter = self
+                .plugins
+                .reconstruction()
+                .filter(|_| !self.screen_materials && self.plan.split_signals);
+            let source = config.primary_source(self.plan, sources.len(), filter.map(|f| f.method));
+            let source = if source == PrimarySource::Filter
+                && !self.hits.inline_filter_allowed(query, &self.lights)?
+            {
+                PrimarySource::Raster
+            } else {
+                source
+            };
+            receiver_bytes =
+                self.receivers
+                    .submit(&mut self.hits, query, primary, source, jobs, start)?;
             let start = Instant::now();
             let deferred =
                 self.plan.direct == DirectLighting::Deferred && self.receivers.rasterized();
@@ -353,7 +392,7 @@ impl Viewport {
                 config.indirect_denoise,
                 config.path_roulette,
             );
-            let job = self.transport.render(
+            let job = self.transport.render_with_filter(
                 query,
                 &self.hits,
                 &self.lights,
@@ -368,6 +407,7 @@ impl Viewport {
                     },
                     ..Default::default()
                 },
+                filter.map(|f| f.inputs(&self.hits, camera)),
             );
             if let Some(j) = self.transport.take_sampling_submission() {
                 jobs.push(j.measured("Light sampling", start, 0));
@@ -404,13 +444,11 @@ impl Viewport {
         let stats = SceneStats {
             triangles: query.triangle_count(),
             ray_clusters: query.ray_clusters(),
-            surface_bytes: pixels
-                * (16
-                    * (screen_planes
-                        + self.transport.accumulation_planes()
-                        + u64::from(config.cache != RadianceCache::Native))
-                    + self.plugins.bytes_per_pixel()
-                    + receiver_bytes),
+            surface_bytes: self.transport.accumulation_bytes()
+                + pixels
+                    * (16 * (screen_planes + u64::from(config.cache != RadianceCache::Native))
+                        + self.plugins.bytes_per_pixel()
+                        + receiver_bytes),
             ..Default::default()
         };
         Ok(SceneFrame { submissions, stats })

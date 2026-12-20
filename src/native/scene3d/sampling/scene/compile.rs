@@ -185,7 +185,12 @@ pub(super) fn compile<'a>(
         ]);
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    configure_cutouts(&mut build, &keys, &opacity, reuse);
+    {
+        // Vulkan's ordinary triangle BLAS regressed with partial-alpha
+        // tiles. Clustered traversal and DXR benefit from the tighter bound.
+        let partial = clustered || d.context.backend() == crate::NativeBackend::Dx12;
+        configure_cutouts(&mut build, &keys, opacity.transparent_tiles(partial), reuse);
+    }
     data[0] = [active as f32, endpoints as f32, 0., 0.];
     let (objects, patches, refits, revision) =
         super::slots::prepare(d, reuse, &keys, &mut build, data, policy, &opacity)?;
@@ -310,11 +315,11 @@ fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> 
 fn configure_cutouts(
     build: &mut Build,
     keys: &[InstanceKey],
-    opacity: &Opacity,
+    tiles: Option<crate::native::runtime::ray::opacity::Tiles>,
     reuse: Option<&QueryView>,
 ) {
     use crate::native::runtime::ray::opacity::Cutout;
-    if let Some(tiles) = opacity.transparent_tiles() {
+    if let Some(tiles) = tiles {
         let mut patterns = vec![u32::MAX; build.meshes.len()];
         for key in keys {
             let p = &mut patterns[key.slot];

@@ -58,7 +58,7 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
 }
 // Reuse the decoded thin-sheet flag for light selection and the
 // matching escape weight. A separate shadow queue has no material here.
-#if defined(__spirv__) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY
+#if (defined(__spirv__) || TI_LOCAL_SUN_SPLIT || TI_FILTER_SUFFIX) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY
 #define TI_DECODED_AXIS 1
 #endif
 // The same proposal axis must be reconstructible in the shadow queue
@@ -77,12 +77,19 @@ float3 ti_proposal_axis(TiHit h,bool volume){
     return h.normal;
 #endif
 }
-float ti_sky_mixture(float3 d,float3 axis,float pdf){
+float ti_sky_mixture(float3 d,float3 axis,float pdf,bool miss=false){
 #if TI_CDF_TREE
     return pdf;
 #else
     if(TI_RAW(17).x==0 || !any(axis!=0))return pdf;
-    return lerp(pdf,saturate(dot(d,axis))*0.31830988618f,asfloat(TI_RAW(22).z));
+    // The compute producer contracts this cosine differently on a BSDF
+    // miss and a direct sky draw. Keep their respective FP32 orders.
+#if TI_LOCAL_RAYGEN && !TI_SIGNALS
+    float cosine=miss?ti_rg_incidence(d,axis):dot(d,axis);
+#else
+    float cosine=dot(d,axis);
+#endif
+    return lerp(pdf,saturate(cosine)*0.31830988618f,asfloat(TI_RAW(22).z));
 #endif
 }
 TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){

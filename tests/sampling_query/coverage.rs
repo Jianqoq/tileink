@@ -240,11 +240,7 @@ fn local_rebinds_when_glass_enters_and_leaves_the_palette() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result<()> {
-    let Some((ctx, device)) = device()? else {
-        return Ok(());
-    };
+fn textured_cutout(ctx: &NativeContext) -> Result<(pbr::Atlas, pbr::Material, [Vertex; 4])> {
     // A 2x2 mask plus one padding texel gives the atlas a power-of-two
     // pitch. Vary green independently of alpha so a wrong base-color
     // corner is observable even when the coverage decision is unchanged.
@@ -252,21 +248,12 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
     let texels = [
         255, 83, 255, 0, 255, 12, 255, 255, 255, 242, 255, 35, 255, 135, 255, 213,
     ];
-    let (atlas, upload) =
-        pbr::Atlas::upload(&ctx, [([2, 2], &texels[..]), ([1, 1], &texels[..4])])?;
+    let (atlas, upload) = pbr::Atlas::upload(ctx, [([2, 2], &texels[..]), ([1, 1], &texels[..4])])?;
     upload.wait()?;
     let mut surface = vertices();
     for v in &mut surface {
         v.uv = [0.5 + v.position[0] / 8., 0.5 + v.position[1] / 8.];
     }
-    // The upper sheet casts a shadow on the right of the lower one.
-    // Its cutout runs perpendicular to the lower sheet's cutout.
-    let blocker = surface.map(|v| Vertex {
-        position: [3. + v.position[0] * 0.25, v.position[1], 1.],
-        uv: [v.uv[1], v.uv[0]],
-        ..v
-    });
-    let indices = [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4];
     let mut material = pbr::Material {
         metallic: 0.,
         roughness: 0.75,
@@ -284,6 +271,23 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
         scale: [1.; 2],
         rotation: 0.,
     });
+    Ok((atlas, material, surface))
+}
+
+#[test]
+fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, material, surface) = textured_cutout(&ctx)?;
+    // The upper sheet casts a shadow on the right of the lower one.
+    // Its cutout runs perpendicular to the lower sheet's cutout.
+    let blocker = surface.map(|v| Vertex {
+        position: [3. + v.position[0] * 0.25, v.position[1], 1.],
+        uv: [v.uv[1], v.uv[0]],
+        ..v
+    });
+    let indices = [0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4];
     let size = [64, 32];
     let target = ctx.create_texture(size[0], size[1])?;
     let mut renderer = Renderer3D::new(&ctx);
@@ -333,7 +337,14 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
         scene
             .render_rays(renderer, output, [w, h], View::default(), settings, lights)?
             .wait()?;
-        assert_eq!(renderer.ray_schedule(), Some(schedule));
+        // A supported Vulkan adapter can execute single-sun Local inline.
+        // Extra lights and emissive geometry must retain the queue.
+        match (schedule, renderer.ray_schedule()) {
+            (PathSchedule::Local, Some(PathSchedule::Megakernel)) => {
+                assert!(cfg!(feature = "vulkan") && lights.len() == 1 && emit == 0.);
+            }
+            (requested, actual) => assert_eq!(actual, Some(requested)),
+        }
         Ok(device.read_f32(renderer.ray_output().unwrap())?)
     };
     let draw_path = |mesh: &Mesh,
@@ -568,6 +579,20 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
     let tall_result = draw_tall(PathSchedule::Local, 3)?;
     assert_eq!(tall_result, draw_tall(PathSchedule::Megakernel, 3)?);
     assert_ne!(tall_result, draw_tall(PathSchedule::Megakernel, 1)?);
+    // For this near-pole normal, squaring the last component of the
+    // tangent separately changes the length by one ULP. This can change
+    // the next direction even though the visibility and material match.
+    let near_pole = surface.map(|v| Vertex {
+        normal: [0.000_907_189_45, -0.039_301_712, 0.999_226_9],
+        ..v
+    });
+    let smooth = Mesh::new(&ctx, &near_pole, QUAD)?;
+    let smooth_result = |schedule| draw(&smooth, &mut Renderer3D::new(&ctx), schedule, 0., 1);
+    let expected_smooth = smooth_result(PathSchedule::Megakernel)?;
+    let actual_smooth = smooth_result(PathSchedule::Local)?;
+    for (i, (a, b)) in expected_smooth.iter().zip(&actual_smooth).enumerate() {
+        assert_eq!(a, b, "near-pole cutout pixel {i}");
+    }
     let render_layers = |schedule, depth| {
         draw_path(
             &layers,
@@ -977,6 +1002,93 @@ fn masked_reconstruction_reuses_raster_guides_after_an_opaque_frame() -> Result<
             }
             assert!(has("Ray filter"));
             frame.wait()?;
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn local_filter_rebinds_raster_ids_and_atlas_across_lighting_changes() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, material, surface) = textured_cutout(&ctx)?;
+    let mesh = Mesh::new(&ctx, &surface, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    // Go past a full nine-row band and end on a partial 40x40 tile.
+    let size = [321, 373];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let lamps = [
+        Light::lux([-1., 0., -1.], [3.; 3]),
+        Light::lux([0., 0., -1.], [0., 0., 4.]),
+    ];
+    for (sdk, filter) in [
+        ("TILEINK_NRD", RayFilter::Reblur),
+        ("TILEINK_NRD", RayFilter::Relax),
+        ("TILEINK_DLSS_RR", RayFilter::RayReconstruction(RayModel::F)),
+    ] {
+        if std::env::var_os(sdk).is_none() {
+            continue;
+        }
+        let mut renderer = Renderer3D::new(&ctx);
+        // Lighting changes switch the same viewport between compact and
+        // public guides. Each second frame must use the previous object pose.
+        for count in [1, 2, 1] {
+            for pose in 0..2 {
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: std::slice::from_ref(&material),
+                    instances: &[pbr::Instance {
+                        geometry: &chain,
+                        model: Mat4::from_translation(Vec3::X * (pose as f32 * 0.25)),
+                        motion_id: 1,
+                        material: 0,
+                    }],
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                let frame = scene.render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    pbr::RaySettings {
+                        mode: TransportMode::Hybrid,
+                        direct_lighting: pbr::DirectLighting::Deferred,
+                        filter: Some(filter),
+                        schedule: PathSchedule::Local,
+                        ..Default::default()
+                    },
+                    &lamps[..count],
+                )?;
+                let has = |name| {
+                    frame
+                        .submissions
+                        .iter()
+                        .any(|j| j.pass_info().unwrap().0 == name)
+                };
+                let inline = count == 1
+                    && (cfg!(feature = "dx12")
+                        || renderer.ray_schedule() == Some(PathSchedule::Megakernel));
+                if has("Raster visibility") {
+                    assert_eq!(
+                        has("G-buffer resolve"),
+                        !inline,
+                        "{filter:?} {count} {pose}"
+                    );
+                } else {
+                    assert!(has("Primary visibility"));
+                }
+                assert!(has("Ray filter"));
+                frame.wait()?;
+                assert_eq!(renderer.ray_history_index(), Some(pose));
+                let pixels = device.read_f32(renderer.ray_output().unwrap())?;
+                assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+                assert!(pixels.iter().any(|p| p[0] > 0.2));
+            }
         }
     }
     ctx.check_validation()?;

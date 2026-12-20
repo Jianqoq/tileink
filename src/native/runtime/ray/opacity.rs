@@ -56,6 +56,12 @@ pub(in crate::native) fn alpha_bounds(
 }
 
 impl AlphaBounds {
+    pub(in crate::native) fn zero_tiles(&self) -> Option<Tiles> {
+        self.zero
+            .iter()
+            .any(|&r| r != 0)
+            .then(|| Rc::new(self.zero))
+    }
     /// Each pair is the base alpha factor and binary cutoff. Near equality,
     /// leave UNORM conversion, bilinear interpolation and rounding to the GPU.
     pub(in crate::native) fn transparent_tiles(
@@ -200,6 +206,7 @@ mod tests {
         data[3] = 128;
         assert!(alpha_bounds([N as u32; 2], &data, false).is_none());
         let bounds = alpha_bounds([N as u32; 2], &data, true).unwrap();
+        assert!(bounds.zero_tiles().is_none());
         let tiles = |masks: &[[f32; 2]]| bounds.transparent_tiles(masks.iter().copied());
         // One high texel protects both sides of the repeat seam.
         let half = tiles(&[[1., 0.5]]).unwrap();
@@ -219,6 +226,7 @@ mod tests {
         data[3] = 255;
         let bounds = alpha_bounds([N as u32; 2], &data, false).unwrap();
         let tiles = bounds.transparent_tiles([[1., 0.5]].into_iter()).unwrap();
+        assert_eq!(tiles, bounds.zero_tiles().unwrap());
         for &(x, y) in &[(0, 0), (0, N - 1), (N - 1, 0), (N - 1, N - 1), (1, 1)] {
             assert_eq!(tiles[y] & (1 << x), 0);
         }

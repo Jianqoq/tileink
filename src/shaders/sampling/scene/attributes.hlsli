@@ -22,7 +22,12 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #else
     uint stride=uint(abs(info.w))&255u;
 #endif
-    uint3 tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
+    uint3 tri;
+#if TI_REUSE_EDGES
+    if(!rebuild)tri=hit.vertices;
+    else
+#endif
+    tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
     uint stream=info.w<0?slot+2:slot;
     // Negative layouts carry the bind stride and an optional tangent bit.
 #if TI_UNIFORM_POSE_STRIDE
@@ -35,6 +40,10 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     float3 w=float3(1-id.z-id.w,id.zw);
     [unroll] for(uint i=0;i<3;i++){
         uint base=stride*tri[i],v=vertex_stride*tri[i];
+#if TI_REUSE_EDGES
+        if(!rebuild)x[i]=0;
+        else
+#endif
         x[i]=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v));
         float3 ni=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v+(info.w<0?16:12)));
         n+=w[i]*ni;
@@ -69,7 +78,10 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     // A rounded sum of three weights can drop 1 to the preceding half.
     precise float4 rgba=color[0]+id.z*(color[1]-color[0])+id.w*(color[2]-color[0]);
     result[2]=rgba;
-#if TI_LOCAL_RAYGEN
+#if TI_REUSE_EDGES
+    float3 e=hit.edge0,f=hit.edge1;
+    if(rebuild){e=mul(m,x[1]-x[0]);f=mul(m,x[2]-x[0]);}
+#elif TI_LOCAL_RAYGEN
     float3 e=ti_rg_mul(m,x[1]-x[0]),f=ti_rg_mul(m,x[2]-x[0]);
 #else
     float3 e=mul(m,x[1]-x[0]),f=mul(m,x[2]-x[0]);

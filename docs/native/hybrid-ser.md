@@ -2,7 +2,7 @@
 
 在风动森林短测中，Vulkan 把 Hybrid 光照合成一次光追调度后节省了 1.505 ms，帧末观测显存少了 27.3 MiB。DX12 保留 Local 计算队列。两端的正式版本均未保留 HitObject 和 SER。
 
-后续的[光线遍历和材质着色对照](hybrid-traversal.md)沿用这里的正式版本作为基线，同时复核了 RR 对柱面阴影边缘的影响。
+后续的[光线遍历和材质着色对照](hybrid-traversal.md)沿用这里的正式版本作为基线，同时复核了 RR 对柱面阴影边缘的影响。[后续的光照调度](hybrid-cutout-scheduling.md)把 Vulkan 融合执行扩展到 RAW 和 NRD，并调整了 DX12 的路径队列。
 
 ## 交付版本
 

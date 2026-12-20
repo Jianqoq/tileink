@@ -1,6 +1,8 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
-#define TI_DEFER_VISIBILITY (TI_DISTANCE_SUFFIX || TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
+// The direct encoder adds work after the continuation loop. Reject
+// binary shadows before evaluating the full light response in that suffix.
+#define TI_DEFER_VISIBILITY ((TI_GUIDE_SUFFIX && !TI_FILTER_SUFFIX) || TI_DENSE_LOCAL || (TI_STANDALONE && TI_DEFERRED && (TI_LOCAL || TI_SINGLE_SOLID)))
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In dense cutouts most light connections can be blocked. Test
@@ -12,12 +14,21 @@
 #endif
 
 // The compact suffix never owns the primary guides or the first indirect distance.
-#if TI_DISTANCE_SUFFIX
+#if TI_GUIDE_SUFFIX
 #define TI_FIRST_HIT(bounce) false
 #else
 #define TI_FIRST_HIT(bounce) ((bounce)==0u)
 #endif
 
+// Match the compute resolver's length and division, including at
+// triangle boundaries. normalize(ray) uses a different rounding.
+float ti_camera_length(float3 ray){
+#if TI_INLINE_PRIMARY && TI_LOCAL_RAYGEN
+    return sqrt(ti_rg_dot(ray,ray));
+#else
+    return length(ray);
+#endif
+}
 // The camera matrix includes the raster sample's projection displacement.
 float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
     uint reverse=TI_RAW(0).y;
@@ -26,9 +37,24 @@ float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
     float4 b=ti_unproject(float4(clip,float(1u-reverse),float(reverse)));
     origin=a.xyz/a.w;
     float3 ray=b.w==0?b.xyz:b.xyz/b.w-origin;
+#if TI_INLINE_PRIMARY
+    far_t=b.w==0?3.402823e38f:ti_camera_length(ray);
+#else
     far_t=b.w==0?3.402823466e38f:length(ray);
+#endif
     return ray;
 }
+#if TI_INLINE_PRIMARY
+#if !TI_LOCAL_RESUME
+bool ti_primary_id(uint2 p,float3 origin,float3 ray,float far_t,out TiHit hit){
+    hit=(TiHit)0;
+    float len=ti_camera_length(ray);
+    if(len>0 && isfinite(len) && all(isfinite(origin)) && TI_RAW(0).z!=0u)
+        return ti_raster_hit(p,origin,ray/len,far_t,hit);
+    return false;
+}
+#endif
+#else
 bool ti_receiver(uint2 p,out TiHit hit,out bool valid){
     hit=(TiHit)0;
     valid=true;
@@ -48,6 +74,7 @@ bool ti_receiver(uint2 p,out TiHit hit,out bool valid){
     hit.obj=uint(face_id.x);hit.prim=uint(face_id.y);hit.uv=face_id.zw;
     return true;
 }
+#endif
 
 #if TI_HYBRID_FILM
 // Sample zero owns the raster hit. Remaining rays must be allowed to
@@ -108,7 +135,7 @@ void ti_sheet_scatter(inout TiScatter x,TiLobes l,float3 view,float3 normal,floa
 float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n,float sky_mass){
     if(atom || sky_mass<0)return beta*ti_environment(dir);
     float mass=sky_mass>0?sky_mass:ti_source_mass(settings.region.z-1u,receiver,n);
-    return beta*ti_environment(dir)*ti_power(pdf,mass*ti_sky_mixture(dir,n,ti_sky_density(dir)));
+    return beta*ti_environment(dir)*ti_power(pdf,mass*ti_sky_mixture(dir,n,ti_sky_density(dir),true));
 }
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
@@ -168,7 +195,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_GUIDING
         if(index==0u)guide_out[p]=0;
 #endif
-#if TI_OPTICAL
+#if TI_OPTICAL && !TI_RR_OUTPUT
         if(index==0u){
             secondary_out[p]=float4(1e8f,1e8f,1e8f,1e8f);
             secondary_out[p+uint2(0,settings.region.y)]=0;
@@ -188,8 +215,17 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
         view=-normalize(ray);
         if(raster_sample){
+#if TI_INLINE_PRIMARY
+            bool covered=ti_primary_id(p,origin,ray,far_t,hit);
+#if TI_FILTER_OUTPUT
+            signals.screen=float3(1e8f,1e8f,65504);
+            if(covered)signals.screen=float3(ti_motion(p,hit),ti_filter_z(asfloat(TI_RAW(25)),float4(hit.position,1)));
+#endif
+            if(!covered){
+#else
             if(!ti_receiver(p,hit,valid)){
                 if(!valid)return 0;
+#endif
                 signals.emission=ti_environment(-view);
                 return signals.emission;
             }
@@ -239,7 +275,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float free_path=3.402823466e38f;
         if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,bounce==1u?index&0x3fffffffu:index).x))/v.rate;
         bool volume=free_path<distance;
-#if !TI_DISTANCE_SUFFIX
+#if !TI_GUIDE_SUFFIX
         if(bounce==1u)signals.distance=min(65504.0f,min(free_path,distance));
 #endif
         float emission_weight=1;
@@ -343,7 +379,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     TiHit guide;
                     float3 from=ti_depart(hit,through,m[8].w>0);
                     signals.specular_distance=ti_closest_from(from,dir,0,65504,255u,face,guide)?min(guide.t,65504.0f):65504.0f;
+#if !TI_INLINE_PRIMARY
                     signals.motion=TI_LOAD(primary_hits,p+uint2(0,2u*settings.region.y)).xy;
+#endif
                 }
 #endif
 #endif
@@ -499,8 +537,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 // This rough sheet has no tracked optical target. Its ID
                 // slot (positive for real receivers, zero for no target)
                 // can carry the exact first-hit sunlight to the RR pass.
-                if(sky_mass<0)
+                if(sky_mass<0){
+#if TI_RR_OUTPUT
+                    signals.optical_target=float4(-1,contribution);
+#else
                     secondary_out[p+uint2(0,settings.region.y)]=float4(-1,contribution);
+#endif
+                }
 #endif
 #endif
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;

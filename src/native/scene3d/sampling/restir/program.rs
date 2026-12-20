@@ -201,6 +201,7 @@ pub(super) fn configured_kernel<'a>(
     let mut array_uavs = (17..16 + descriptors.masks)
         .chain(17 + descriptors.masks..16 + descriptors.masks + descriptors.pages);
     let local = inputs.contains(&"local_counts");
+    let direct_filter = inputs.contains(&"rr_hdr") || inputs.contains(&"nrd_base");
     let exhausted = || invalid("scene shader exceeds the binding range");
     for &name in inputs {
         let (kind, binding) = match name {
@@ -219,10 +220,21 @@ pub(super) fn configured_kernel<'a>(
             "path_table" | "raw_data" | "objects" | "worklist" | "feedback_config" => {
                 (R::Buffer, B::ReadBuffer)
             }
-            "surface_nr" | "surface_base" | "surface_f0" => {
+            "rr_motion" | "rr_reflection" => {
+                (R::Texture(F::Rg16Float), B::WriteTexture(F::Rg16Float))
+            }
+            "rr_depth" | "rr_diffuse" | "rr_specular" => {
+                (R::Texture(F::R32Float), B::WriteTexture(F::R32Float))
+            }
+            "nrd_normal" => (
+                R::Texture(F::Rgb10a2Unorm),
+                B::WriteTexture(F::Rgb10a2Unorm),
+            ),
+            "surface_nr" | "surface_base" | "surface_f0" | "rr_hdr" | "nrd_motion"
+            | "nrd_depth" | "nrd_base" | "nrd_diffuse" | "nrd_specular" => {
                 (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
             }
-            "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
+            "film_signals" | "optical_guides" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
@@ -243,6 +255,17 @@ pub(super) fn configured_kernel<'a>(
                         .or_else(|| free.next())
                         .ok_or_else(exhausted)?
                 }
+                _ if direct_filter
+                    && matches!(
+                        binding,
+                        B::ReadWriteBuffer | B::WriteTexture(_) | B::ReadWriteTexture(_)
+                    ) =>
+                {
+                    array_uavs
+                        .next()
+                        .or_else(|| free.next())
+                        .ok_or_else(exhausted)?
+                }
                 _ => free.next().ok_or_else(exhausted)?,
             },
             name,
@@ -256,7 +279,14 @@ pub(super) fn configured_kernel<'a>(
         .next()
         .or_else(|| array_uavs.next())
         .ok_or_else(exhausted)?;
-    slots.push((dst, "dst", B::WriteTexture(FORMAT)));
+    // Only the NRD suffix loads the pending primary's exact albedo
+    // and roughness before replacing the same pixel with radiance.
+    let output = if inputs.contains(&"nrd_base") && local && !inputs.contains(&"nrd_motion") {
+        B::ReadWriteTexture(FORMAT)
+    } else {
+        B::WriteTexture(FORMAT)
+    };
+    slots.push((dst, "dst", output));
     kinds.push(R::Texture(FORMAT));
     // Inline queries require globally declared resources before their helpers.
     let (header, functions) = prelude
@@ -303,6 +333,24 @@ pub(super) fn configured_kernel<'a>(
                 "Texture2D<float4>",
                 "t",
                 "texture2d<float,access::read>",
+                "texture",
+            ),
+            B::WriteTexture(F::Rg16Float) => (
+                "#ifdef __spirv__\n[[vk::image_format(\"rg16f\")]]\n#endif\nRWTexture2D<float2>",
+                "u",
+                "texture2d<half,access::write>",
+                "texture",
+            ),
+            B::WriteTexture(F::R32Float) => (
+                "#ifdef __spirv__\n[[vk::image_format(\"r32f\")]]\n#endif\nRWTexture2D<float>",
+                "u",
+                "texture2d<float,access::write>",
+                "texture",
+            ),
+            B::WriteTexture(F::Rgb10a2Unorm) => (
+                "#ifdef __spirv__\n[[vk::image_format(\"rgb10a2\")]]\n#endif\nRWTexture2D<float4>",
+                "u",
+                "texture2d<float,access::write>",
                 "texture",
             ),
             B::WriteTexture(F::Rgba16Float) => (

@@ -79,7 +79,10 @@ struct TiLobes {
     uint thin;
 };
 float3 ti_axis(float3 n){
-#if TI_LOCAL_RAYGEN
+// When |n.z| is near one the cross product has a nonzero Z component.
+// Only the filtered compute baseline rounds the last addition separately.
+// RAW needs the full three-component dot in ti_rg_unit.
+#if TI_LOCAL_RAYGEN && TI_SIGNALS
     float3 w=cross(abs(n.z)<0.999f?float3(0,0,1):float3(1,0,0),n);
     precise float d=dot(w.xy,w.xy)+w.z*w.z;
     return w*rsqrt(d);
@@ -90,10 +93,10 @@ float3 ti_axis(float3 n){
 float3 ti_local(TiLobes l,float3 v){
     return float3(dot(v,l.t),dot(v,l.b),dot(v,l.n));
 }
-// The SPIR-V suffix and ray-generation stage can contract the incident
-// cosine differently. Preserve the original multiply-add order across
-// Fresnel, sampling and evaluation, including grazing directions.
-#if defined(__spirv__) && (TI_DISTANCE_SUFFIX || TI_LOCAL_RAYGEN)
+// The filtered SPIR-V compute path rounds the incident cosine in YXZ
+// order. RAW uses the XYZ order of ti_rg_dot. Match the corresponding
+// producer in each stage, including grazing directions.
+#if defined(__spirv__) && (TI_GUIDE_SUFFIX || (TI_LOCAL_RAYGEN && TI_SIGNALS))
 float ti_view_cosine(float3 v,float3 n){
     precise float xy=mad(v.y,n.y,v.x*n.x);
     precise float z=xy+v.z*n.z;

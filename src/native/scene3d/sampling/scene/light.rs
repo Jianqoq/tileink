@@ -148,6 +148,14 @@ pub(super) struct LightSet {
 }
 
 impl GpuLights {
+    pub(super) fn distant_only(&self, set: &LightSet) -> bool {
+        set.mesh_ranges.is_empty()
+            && self.profiles.is_empty()
+            && self
+                .source
+                .iter()
+                .all(|l| l.emission == [0.; 3] || matches!(l.kind, LightKind::Directional { .. }))
+    }
     /// # Errors
     /// Invalid light, over 2^20 sources or upload failure.
     pub fn new(device: &SamplingDevice, lights: &[Light]) -> Result<Self> {

@@ -17,7 +17,7 @@
 #endif
 // DXIL benefits from a single primary event before compaction. The
 // SPIR-V producer keeps the first indirect event with the primary.
-#if TI_LOCAL_DISTANCES && !defined(__spirv__)
+#if TI_LOCAL_GUIDES && !defined(__spirv__)
 #define TI_PRIMARY_QUEUE 1
 #define TI_LOCAL_SPLIT 0u
 #endif
@@ -32,7 +32,7 @@ uint ti_local_tile(uint2 p){
 #define TI_LOCAL_FILTER (TI_LOCAL_CONE && TI_FILM_SINGLE)
 #define TI_LOCAL_SHORT (TI_LOCAL_FIXED && !TI_LOCAL_FILTER)
 // Each 8x8 group reads one contiguous plane per field. The shortest
-// color record uses three uint4 planes and one uint2 plane. Filtered
+// color record uses three uint4 planes and one scalar. Filtered
 // records use six or seven uint4 planes. Keep in sync with local_stride.
 #if TI_LOCAL_CONE
 #define TI_LOCAL_STEP (64u*16u)
@@ -55,7 +55,9 @@ uint ti_local_slot(uint tile,uint rank){
 #endif
 }
 uint ti_local_header(uint slot){
-#if TI_LOCAL_SHORT
+#if TI_TILE_RECORD
+    return (slot&~63u)*52u+(slot&63u)*16u;
+#elif TI_LOCAL_SHORT
     return (slot&~63u)*56u+(slot&63u)*16u;
 #else
     return slot;
@@ -65,6 +67,8 @@ uint ti_local_header(uint slot){
 uint ti_local_tail(uint slot){
 #if TI_PRIMARY_QUEUE
     return slot+3u*TI_LOCAL_STEP;
+#elif TI_TILE_RECORD
+    return (slot&~63u)*52u+3u*TI_LOCAL_STEP+(slot&63u)*4u;
 #else
     return (slot&~63u)*56u+3u*TI_LOCAL_STEP+(slot&63u)*8u;
 #endif
@@ -92,7 +96,12 @@ bool ti_local_pop(inout uint2 p,uint lane,out uint address){
     if(rank>=local_counts.Load(tile*4))return false;
     address=ti_local_slot(tile,rank);
     uint id=path_state.Load(ti_local_header(address));
+#if TI_TILE_RECORD
+    // Producers and consumers share the region, including partial bands.
+    p=p/TI_LOCAL_SIDE*TI_LOCAL_SIDE+uint2(id&63u,(id>>6)&63u);
+#else
     p=uint2(id%settings.region.x,id/settings.region.x);
+#endif
     return true;
 }
 void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out float3 radiance,
@@ -105,7 +114,11 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
 ){
     uint a0=ti_local_header(slot);
     uint4 hd=path_state.Load4(a0);
+#if TI_TILE_RECORD
+    hit.obj=hd.x>>12; hit.prim=hd.y;
+#else
     hit.obj=hd.y; hit.prim=hd.z;
+#endif
 #if TI_LOCAL_CONE
     atom=false;
     refracted=false;
@@ -114,7 +127,17 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     refracted=(hd.w&2u)!=0;
 #endif
 #if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE
-#if TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
+#if TI_TILE_RECORD
+    float4 a=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
+    float4 b=asfloat(path_state.Load4(a0+2u*TI_LOCAL_STEP));
+    float tail=asfloat(path_state.Load(ti_local_tail(slot)));
+    hit.t=0;
+    cone=0;
+    hit.uv=asfloat(hd.zw);
+    view=a.xyz;
+    beta=float3(a.w,b.xy);
+    radiance=float3(b.zw,tail);
+#elif TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
     float4 a=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
     float4 b=asfloat(path_state.Load4(a0+2u*TI_LOCAL_STEP));
     float2 tail=asfloat(path_state.Load2(ti_local_tail(slot)));
@@ -283,7 +306,13 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     if(WaveIsFirstLane())local_counts.InterlockedAdd(tile*4,n,baseSlot);
     uint slot=ti_local_slot(tile,WaveReadLaneFirst(baseSlot)+WavePrefixCountBits(true));
     uint at=ti_local_header(slot);
-#if TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
+#if TI_TILE_RECORD
+    uint key=(p.x%TI_LOCAL_SIDE)|((p.y%TI_LOCAL_SIDE)<<6)|(hit.obj<<12);
+    path_state.Store4(at,uint4(key,hit.prim,asuint(hit.uv)));
+    path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(view,beta.x)));
+    path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(beta.yz,radiance.xy)));
+    path_state.Store(ti_local_tail(slot),asuint(radiance.z));
+#elif TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,asuint(view.x)));
     path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(hit.uv,view.yz)));
     path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(beta,radiance.x)));

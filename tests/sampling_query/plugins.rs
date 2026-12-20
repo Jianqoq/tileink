@@ -79,6 +79,8 @@ impl RayPass for Active {
         if self.1.get() < 0 {
             return Ok(());
         }
+        let (width, height) = frame.color.size();
+        assert_eq!(frame.primary.hits().size(), (width, height * 4));
         let input = b.import_texture(frame.color)?;
         b.record(&self.0, &[input, frame.output])
     }
@@ -218,7 +220,7 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
     let sky = GpuEnvironment::from_latlong(&d, [1, 1], &[[0., 0., 0.01]])?;
     let sun = Light::lux([-1., 0., -1.], [4., 0., 0.]);
     let back = Light::lux([0., 0., 1.], [0., 4., 0.]);
-    let render = |share_surface: bool| -> Result<_> {
+    let render = |share_surface: bool, secondary_motion: bool| -> Result<_> {
         let probe = Probe {
             share_surface,
             ..Default::default()
@@ -230,12 +232,13 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
             mode: TransportMode::Hybrid,
             direct_lighting: pbr::DirectLighting::Deferred,
             schedule: PathSchedule::Local,
-            secondary_motion: Some(true),
+            secondary_motion: Some(secondary_motion),
             samples: 1,
             bounces: 6,
             ..Default::default()
         };
         let mut frames = Vec::new();
+        let mut split = Vec::new();
         // The second lamp invalidates the single-sun specialization.
         for lights in [&[sun][..], &[sun, back][..], &[back][..]] {
             scene
@@ -253,12 +256,36 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
                 guides.size().1 == size[1],
                 share_surface && lights.len() == 1
             );
+            if !share_surface {
+                assert_eq!(guides.size().1, size[1] * 6);
+                split.push(d.read_f32(&guides)?);
+            }
             frames.push(d.read_f32(renderer.ray_output().unwrap())?);
         }
-        Ok(frames)
+        Ok((frames, split))
     };
-    let reference = render(false)?;
-    let shared = render(true)?;
+    // Both full-atlas consumers see rough sheets without a virtual specular
+    // target. Opting out of secondary motion enables the optimized split
+    // path. Compare every guide across both changes of the light set.
+    let (reference, expected) = render(false, true)?;
+    let (filtered, split) = render(false, false)?;
+    for (index, (a, b)) in expected
+        .iter()
+        .flatten()
+        .zip(split.iter().flatten())
+        .enumerate()
+    {
+        assert_eq!(a, b, "split guide {index}");
+    }
+    for (index, (a, b)) in reference
+        .iter()
+        .flatten()
+        .zip(filtered.iter().flatten())
+        .enumerate()
+    {
+        assert_eq!(a, b, "split radiance {index}");
+    }
+    let (shared, _) = render(true, true)?;
     for (i, (a, b)) in shared
         .iter()
         .flatten()
@@ -771,7 +798,13 @@ fn ordered_hdr_plugins_and_disabled_path_have_distinct_gpu_work() -> Result<()> 
     assert!(renderer.ray_output().is_none());
     let active = draw(&mut renderer)?;
     assert_eq!(active.submissions.len(), n + 2);
-    assert_eq!(active.stats.surface_bytes, bytes + 32 * 17 * 13);
+    // RAW uses three hit planes. Attaching the first plugin restores the
+    // public motion plane once, in addition to both RGBA32F effect targets.
+    let extra_planes = 1 + 2;
+    assert_eq!(
+        active.stats.surface_bytes,
+        bytes + extra_planes * 16 * 17 * 13
+    );
     active.wait()?;
     let filtered = d.read_f32(renderer.ray_output().unwrap())?;
     assert_eq!(renderer.ray_plan().unwrap().passes, 2);

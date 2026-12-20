@@ -95,7 +95,7 @@ pub(super) mod visibility;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 use raster::Raster;
 pub use visibility::{GpuVisibility, PrimaryCamera};
-pub(in crate::native::scene3d) use visibility::{PrimaryLayout, ViewBuffer};
+pub(in crate::native::scene3d) use visibility::{PrimaryLayout, PrimarySource, ViewBuffer};
 mod paths;
 mod photons;
 mod radiance;
@@ -104,8 +104,8 @@ mod transport;
 mod transport_kernel;
 pub use radiance::RadianceCache;
 mod filter;
-pub(in crate::native::scene3d) use filter::FilterPass;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
+pub(in crate::native::scene3d) use filter::{FilterInputs, FilterPass};
 pub use transport::{
     GpuTransport, PathSampling, PathSchedule, TransportMode, TransportReuse, TransportSettings,
     TransportSignals,

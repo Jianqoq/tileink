@@ -40,18 +40,6 @@ HALF_IMAGE spec_out:register(u9);
 HALF_IMAGE albedo_out:register(u7);
 HALF_IMAGE diffuse_out:register(u8);
 #endif
-float4 pack_signal(float4 value,float z,float rough){
-    float3 c=clamp(value.rgb,0,65504);
-#if RELAX
-    return float4(c,clamp(value.w,0,65504));
-#else
-    float y=dot(c,float3(0.25f,0.5f,0.25f));
-    float weight=(1-exp2(-200*rough*rough))*sqrt(rough);
-    float range=(3+0.1f*z)*(20-19*weight);
-    float hit=value.w<=0?1:clamp(value.w/range,0.0001f,1);
-    return float4(y,0.5f*(c.r-c.b),c.g-y,hit);
-#endif
-}
 #if !RR
 // A surface seen only along one axis (a sliver, bevel or wire) has no
 // two-dimensional footprint for spatial reconstruction. Do not let a
@@ -73,7 +61,7 @@ void prepare(uint2 p:SV_DispatchThreadID){
     if(p.x>=w||p.y>=h)return;
     uint2 step_y=uint2(0,h);
     float4 position=visibility[p+3*step_y];
-    float z=position.w>0?min(65504,abs(dot(vz,position))):65504;
+    float z=ti_filter_z(vz,position);
     float4 d=lobes[p],s,specular;
 #if SHARED_SURFACE
     s=float4(0,0,0,d.y);
@@ -103,7 +91,7 @@ void prepare(uint2 p:SV_DispatchThreadID){
 #endif
     if(specular.w>0)s.w=specular.w;
 #if !SHARED_SURFACE
-    float3 n=dot(nr.xyz,nr.xyz)>0?normalize(nr.xyz):float3(0,0,1);
+    float3 n=ti_filter_unit(nr.xyz);
     float4 layer=float4(0,0,0,1);
     if(shift.z>0)layer=lobes[p+6*step_y];
 #endif
@@ -122,19 +110,19 @@ void prepare(uint2 p:SV_DispatchThreadID){
 #if RR
     // A rejected reflection must never invalidate the primary surface.
     // optics.xy is the mirror path even when transmission dominates.
-    motion_out[p]=clamp((mv+shift.xy)/float2(w,h),-2,2);
+    motion_out[p]=ti_filter_flow(mv,shift.xy,uint2(w,h));
     // An untraced lobe has no reflected object. Only a traced optical
     // path can carry a rejection, even when its hit distance is finite.
     float2 reflected=0;
     if(shift.w>0 && specular.w>0)
-        reflected=clamp((optics[p].xy+shift.xy)/float2(w,h),-2,2);
+        reflected=ti_filter_flow(optics[p].xy,shift.xy,uint2(w,h));
     reflection_out[p]=reflected;
     depth_out[p]=z;
 #else
     // NRD has one motion guide.
     if(specular.w>0 && specular.w<65504)
         mv=float2(lobes[p+3*step_y].w,lobes[p+5*step_y].w);
-    motion_out[p]=float4(clamp((mv+shift.xy)/float2(w,h),-2,2),0,0);
+    motion_out[p]=float4(ti_filter_flow(mv,shift.xy,uint2(w,h)),0,0);
     depth_out[p]=float4(z,0,0,0);
 #endif
 #if RR
@@ -158,9 +146,7 @@ void prepare(uint2 p:SV_DispatchThreadID){
     hdr_out[p]=clamp(hdr,0,65504);
     distance_out[p]=d.w;
 #else
-    float3 q=n/dot(abs(n),1.0f.xxx);
-    float r=max(nr.w,1.5f/512)*(n.z<0?-1:1);
-    normal_out[p]=float4(float3(q.x+q.y,q.y-q.x,r)*0.5f+0.5f,0);
+    normal_out[p]=ti_filter_normal(n,nr.w);
     float3 tint=max(0.02f,base);
     albedo_out[p]=float4(tint,z<65000 && combined[p].w==1?resolve:0);
     diffuse_out[p]=pack_signal(float4(d.rgb/tint,d.w),z,1);

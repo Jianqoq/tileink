@@ -58,8 +58,16 @@ impl Opacity {
 
     /// Resolve the common mask only on a structural build, never on a pose refit.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(super) fn transparent_tiles(&self) -> Option<crate::native::runtime::ray::opacity::Tiles> {
-        self.alpha_bounds.as_ref()?.transparent_tiles(
+    pub(super) fn transparent_tiles(
+        &self,
+        partial: bool,
+    ) -> Option<crate::native::runtime::ray::opacity::Tiles> {
+        let bounds = self.alpha_bounds.as_ref()?;
+        if !partial {
+            // A shared alpha bound is only set for strictly positive cutoffs.
+            return bounds.zero_tiles();
+        }
+        bounds.transparent_tiles(
             self.rows
                 .as_chunks::<5>()
                 .0

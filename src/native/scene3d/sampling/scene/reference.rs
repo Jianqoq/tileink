@@ -150,13 +150,30 @@ impl GpuReferenceTracer {
         })
     }
 
-    pub(super) fn guide_planes(&self) -> u64 {
-        self.guides.as_ref().map_or(0, |images| {
-            images.len() as u64 * u64::from(images[0].size().1 / self.size[1])
-        })
+    pub(super) fn direct_filter(&self) -> Option<super::RayFilter> {
+        self.published?;
+        self.kernel.as_ref()?.1.filter
+    }
+
+    pub(super) fn accumulation_bytes(&self) -> u64 {
+        // During a transition the two optical history slots can have
+        // different heights. The temporary NRD band can also be shorter
+        // than the viewport. Count every resident RGBA32F texel once.
+        self.images
+            .iter()
+            .chain(self.direct.iter())
+            .chain(self.indirect.iter().map(|(image, _)| image))
+            .chain(self.guides.iter().flatten())
+            .chain(self.secondary.iter().flatten())
+            .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
+            .sum()
     }
 
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
+        // Band-local scratch is never a public split radiance image.
+        if self.direct_filter().is_some() {
+            return None;
+        }
         let guides = self.guides.as_ref()?;
         let index = self.published?;
         guides.get(if guides.len() == 1 { 0 } else { index })
@@ -186,6 +203,7 @@ impl GpuReferenceTracer {
                 history: None,
                 bank: None,
                 raster: None,
+                filter: None,
             },
         )
     }
@@ -401,12 +419,8 @@ impl GpuReferenceTracer {
         // the stochastic two-sided proposal for translucent receivers.
         let distant = deferred
             && (self.split || terminal_visibility)
-            && set.mesh_ranges.is_empty()
-            && lights.profiles.is_empty()
             && count_lamps > 0
-            && lights.source.iter().all(|l| {
-                l.emission == [0.; 3] || matches!(l.kind, super::LightKind::Directional { .. })
-            });
+            && lights.distant_only(&set);
         let single_sun = terminal_visibility
             && !scene.extended
             && distant
@@ -421,6 +435,9 @@ impl GpuReferenceTracer {
             .is_some_and(|sky| sky.cosine_mix == 0.);
         let mut features = Features {
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
+            raster_ids: primary.raster_bits.is_some(),
+            tile_record: false,
+            filter: None,
             film: film.is_some(),
             // Each dispatch covers exactly one sample, with no adaptive tail
             // or caustic branches. Both Local kernels use the same index.
@@ -493,19 +510,7 @@ impl GpuReferenceTracer {
             rough_base,
             white_specular: false,
             terminal_visibility,
-            masks: if scene.extended || !scene.opacity.repeat_bilinear() {
-                MaskSampling::General
-            } else if local && scene.irregular_masks == 0 {
-                if scene.opacity.taps().is_none() {
-                    MaskSampling::CornerRepeat
-                } else if linear_repeat && scene.opacity.single_cutout() {
-                    MaskSampling::SingleCutout
-                } else {
-                    MaskSampling::PackedCorners
-                }
-            } else {
-                MaskSampling::Repeat
-            },
+            masks: MaskSampling::for_scene(scene, local, linear_repeat),
             roulette: self.path_roulette && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
@@ -569,10 +574,6 @@ impl GpuReferenceTracer {
                 && self.joint_mis
                 && palette.has_transmission
                 && features.can_split_daylight();
-            #[cfg(feature = "vulkan")]
-            if let Some(grid) = features.inline_ray_grid(size) {
-                features.ray_generation = context.adapter.supports_local_ray_generation(grid);
-            }
             1
         } else if distances {
             4
@@ -581,6 +582,12 @@ impl GpuReferenceTracer {
         } else {
             6
         };
+        // Select the entry after the filter has finalized its output layout.
+        // Fusing Local never changes which guides the consumer requested.
+        #[cfg(feature = "vulkan")]
+        if let Some(grid) = features.inline_ray_grid(size) {
+            features.ray_generation = context.adapter.supports_local_ray_generation(grid);
+        }
         // In these single-draw kernels every stratified domain uses
         // index zero of the per-pixel, per-bounce scrambled Owen net.
         features.progressive |= local_cutout
@@ -591,26 +598,40 @@ impl GpuReferenceTracer {
         features.white_specular = local_cutout
             && palette.white_specular
             && (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation);
+        features.tile_record = features.can_pack_tile(context.backend(), scene.keys.len());
+        let filter = input.filter.filter(|f| {
+            (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation)
+                && features.accepts_filter(f.method)
+        });
+        features.filter = filter.map(|f| f.method);
+        // Direct RR and the single-dispatch NRD path need no separate
+        // guide atlas. DX12 NRD only needs two FP32 distances until
+        // the matching band has resumed, before the next band starts.
+        let guide_height = if !self.split {
+            0
+        } else if filter.is_none() {
+            size[1]
+                .checked_mul(planes)
+                .ok_or_else(|| invalid("guide extent"))?
+        } else if !distances && features.uses_local_queue() {
+            size[1].min(LOCAL_SIDE * features.local_rows)
+        } else {
+            0
+        };
         let guide_count = if film_single { 1 } else { 2 };
-        if self.split
-            && self
-                .guides
-                .as_ref()
-                .is_none_or(|g| g.len() != guide_count || g[0].size().1 != size[1] * planes)
+        if guide_height == 0 {
+            self.guides = None;
+        } else if self
+            .guides
+            .as_ref()
+            .is_none_or(|g| g.len() != guide_count || g[0].size().1 != guide_height)
         {
-            let extent = [
-                size[0],
-                size[1]
-                    .checked_mul(planes)
-                    .ok_or_else(|| invalid("guide extent"))?,
-            ];
+            let extent = [size[0], guide_height];
             self.guides = Some(
                 std::iter::repeat_with(|| resident::texture(device, extent))
                     .take(guide_count)
                     .collect::<Result<Vec<_>>>()?,
             );
-        } else if !self.split {
-            self.guides = None;
         }
         if self
             .kernel
@@ -683,7 +704,12 @@ impl GpuReferenceTracer {
         let [reverse, mask] = primary.camera_flags()?;
         let mut raw = vec![[0u32; 4]; 23 + usize::from(deferred)];
         if deferred {
-            raw[23] = [lamps[0], lamps[1], count_lamps, lights.base.active];
+            raw[23] = [
+                lamps[0],
+                lamps[1],
+                count_lamps,
+                primary.raster_bits.unwrap_or(0),
+            ];
             if features.daylight {
                 let sky = lights
                     .extra
@@ -692,6 +718,12 @@ impl GpuReferenceTracer {
                     .ok_or_else(|| invalid("missing sky for daylight sampling"))?;
                 raw.push(sky.sky_projection());
             }
+        }
+        if let Some(f) = filter {
+            // Row 24 is reserved for a stratified daylight projection.
+            raw.resize(25, [0; 4]);
+            raw.push(f.view_z.map(f32::to_bits));
+            raw.push([f.shift[0].to_bits(), f.shift[1].to_bits(), 0, 0]);
         }
         if let Some([x, y]) = film {
             // Projection displacement, in pixels. Undo it for samples
@@ -743,18 +775,38 @@ impl GpuReferenceTracer {
         }
         let mut pose = None;
         if self.optical {
-            if self.secondary.is_none() {
-                let extent = [size[0], 2 * size[1]];
+            // Direct RR has already written both motion vectors to the SDK.
+            // Only object IDs, distance and tagged daylight survive the frame.
+            // Keep the previous slot readable across a layout change.
+            let extent = [
+                size[0],
+                if filter.is_some() {
+                    size[1]
+                } else {
+                    2 * size[1]
+                },
+            ];
+            if let Some([_, next]) = &mut self.secondary {
+                if next.size != extent {
+                    *next = resident::texture(device, extent)?;
+                }
+            } else {
                 self.secondary = Some([
                     resident::texture(device, extent)?,
                     resident::texture(device, extent)?,
                 ]);
             }
+        } else {
+            self.secondary = None;
+        }
+        let surface_motion = filter.is_some();
+        if self.optical || surface_motion {
             if let Some((camera, snapshot)) = primary.prior_view()
-                && self.predecessor.as_ref().is_some_and(|(s, i)| {
-                    s.ptr_eq(&std::rc::Rc::downgrade(&primary.stream))
-                        && i.wrapping_add(1) == primary.serial
-                })
+                && (!self.optical
+                    || self.predecessor.as_ref().is_some_and(|(s, i)| {
+                        s.ptr_eq(&std::rc::Rc::downgrade(&primary.stream))
+                            && i.wrapping_add(1) == primary.serial
+                    }))
             {
                 pose = snapshot;
                 // Pose-only updates leave every rigid mesh in world space.
@@ -786,8 +838,15 @@ impl GpuReferenceTracer {
                     }
                 }
             }
-        } else {
-            self.secondary = None;
+            if surface_motion && raw[12][0] == 0 {
+                let vp = primary
+                    .snapshot()
+                    .ok_or_else(|| invalid("missing current projection"))?
+                    .0;
+                for (i, row) in vp.transpose().to_cols_array_2d().iter().enumerate() {
+                    raw[13 + i] = row.map(f32::to_bits);
+                }
+            }
         }
         self.predecessor = None;
         raw[0] = [
@@ -976,7 +1035,13 @@ impl GpuReferenceTracer {
                     };
                 }
             }
-            let surface = if let Some([normal, base, f0]) = rr_surface {
+            let mut targets = Vec::new();
+            let surface = if let Some(f) = filter {
+                for t in f.planes {
+                    targets.push(b.overwrite_texture(t)?);
+                }
+                None
+            } else if let Some([normal, base, f0]) = rr_surface {
                 Some([
                     b.overwrite_texture(normal)?,
                     b.overwrite_texture(base)?,
@@ -1133,16 +1198,40 @@ impl GpuReferenceTracer {
                     args.remove(bank_slot);
                 }
                 if film_single {
-                    args.push(aux[0]);
+                    if guide_height != 0 {
+                        args.push(aux[0]);
+                    }
                 } else if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
+                if let Some(f) = filter {
+                    args.extend(f.method.radiance_inputs().iter().map(|&(i, _)| targets[i]));
+                }
+                if filter.is_some()
+                    && let Some([_, _, target]) = optics
+                {
+                    args.push(target);
+                }
                 let primary_start = args.len();
+                if let Some(f) = filter {
+                    args.extend(f.method.surface_inputs().iter().map(|&(i, _)| targets[i]));
+                }
                 if let Some(inputs) = surface {
                     args.extend(inputs);
                 }
                 if let Some(inputs) = optics {
-                    args.extend(inputs);
+                    if filter.is_some() {
+                        args.extend_from_slice(&inputs[..2]);
+                    } else {
+                        args.extend(inputs);
+                    }
+                }
+                if surface_motion && optics.is_none() {
+                    args.push(if let Some(t) = pose {
+                        b.import_texture(t)?
+                    } else {
+                        sky
+                    });
                 }
                 let primary_end = args.len();
                 if let Some(inputs) = field {
@@ -1210,11 +1299,12 @@ impl GpuReferenceTracer {
                     if let Some((resume, _)) = &self.local_resume {
                         // Match the suffix shader's bindings. Only the producer reads the
                         // prior poses and optical history or writes the next history.
-                        let mut suffix = features.distance_suffix().then(|| {
-                            let mut bindings = args.clone();
-                            bindings.drain(primary_start..primary_end);
-                            bindings
-                        });
+                        let mut suffix = (features.distance_suffix() || features.filter.is_some())
+                            .then(|| {
+                                let mut bindings = args.clone();
+                                bindings.drain(primary_start..primary_end);
+                                bindings
+                            });
                         let [cols, rows] = local_grid(size);
                         for row in (0..rows).step_by(features.local_rows as usize) {
                             // gates.zw address the current band and its first counter.

@@ -64,7 +64,11 @@ float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n
 bool ti_same_path(uint2 p,float2 flow,uint primary,uint target,bool through){
     float2 uv=float2(p)+0.5f+flow;
     if(TI_RAW(12).x==0u || !all(uv>=0) || !all(uv<float2(settings.region.xy)))return false;
-    float4 old=TI_LOAD(prior_secondary,uint2(uv)+uint2(0,settings.region.y));
+    // The ID plane is always last, whether the preceding frame also
+    // needed a public pair of optical vectors or wrote them to RR.
+    uint width,height;
+    prior_secondary.GetDimensions(width,height);
+    float4 old=TI_LOAD(prior_secondary,uint2(uv)+uint2(0,height-settings.region.y));
     return old.x==float(primary+1u) && (through?old.z:old.y)==float(target+1u);
 
 }
@@ -122,6 +126,7 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
         distance=travel;
         float2 flow=ti_virtual_motion(p,hit,guide,view,l.n,optical,through);
         if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
+#if !TI_INLINE_PRIMARY
         if(through && step>0u){
             // Exit direction is invariant for parallel panes. A strongly
             // curved lens violates the virtual plane model. Fall back to
@@ -135,6 +140,7 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
                 if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
             }
         }
+#endif
         return flow;
     }
     return 1e8f;
@@ -147,7 +153,12 @@ void ti_secondary(uint2 p,TiHit hit,TiLobes l,float3 view,bool glass,TiMedia med
     bool refracted=glass && b<65504 && ti_interface_f(l,saturate(dot(view,l.n)))<0.5f;
     g.motion=refracted?t:r;
     g.specular_distance=refracted?b:a;
+    float4 target=float4(float(hit.obj+1u),reflected,transmitted,g.specular_distance);
+#if TI_RR_OUTPUT
+    g.optical_target=target;
+#else
     secondary_out[p]=float4(r,t);
-    secondary_out[p+uint2(0,settings.region.y)]=float4(float(hit.obj+1u),reflected,transmitted,g.specular_distance);
+    secondary_out[p+uint2(0,settings.region.y)]=target;
+#endif
 }
 #endif

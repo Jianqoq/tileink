@@ -41,6 +41,21 @@ pub(super) enum MaskSampling {
     SingleCutout,
 }
 impl MaskSampling {
+    pub(super) fn for_scene(scene: &super::QueryView, local: bool, linear_repeat: bool) -> Self {
+        if scene.extended || !scene.opacity.repeat_bilinear() {
+            Self::General
+        } else if local && scene.irregular_masks == 0 {
+            if scene.opacity.taps().is_none() {
+                Self::CornerRepeat
+            } else if linear_repeat && scene.opacity.single_cutout() {
+                Self::SingleCutout
+            } else {
+                Self::PackedCorners
+            }
+        } else {
+            Self::Repeat
+        }
+    }
     pub(super) const fn packed(self) -> bool {
         matches!(self, Self::PackedCorners | Self::SingleCutout)
     }
@@ -52,6 +67,9 @@ impl MaskSampling {
 )]
 pub(super) struct Features {
     pub surface_hits: bool,
+    pub raster_ids: bool,
+    pub tile_record: bool,
+    pub filter: Option<super::RayFilter>,
     pub film: bool,
     pub film_single: bool,
     pub standalone: bool,
@@ -137,15 +155,14 @@ impl Features {
             && !self.replay
     }
 
+    const fn fixed_local(self) -> bool {
+        self.fixed_level_queue && !self.roulette && self.local_rows != 0 && self.local_cone()
+    }
+
     // The distance-only contract requires one sample and no split paths.
     // Its producer owns the first surface and both optical history planes.
     pub(super) const fn distance_suffix(self) -> bool {
-        self.fixed_level_queue
-            && self.optical
-            && !self.roulette
-            && self.signals.distances()
-            && self.local_cone()
-            && self.local_rows != 0
+        self.fixed_local() && self.optical && self.signals.distances()
     }
 
     // Exactly one unprofiled directional source and one environment.
@@ -171,16 +188,24 @@ impl Features {
         ]
     }
 
-    // Inline Vulkan integration keeps all Local specializations, including
-    // direct lighting and the RR guides, without exporting any path state.
+    // The fused entry keeps the Local material and sampling specializations
+    // but completes the entire path without exporting a continuation.
     pub(super) const fn uses_local_queue(self) -> bool {
         self.local_rows != 0 && !self.ray_generation
     }
 
-    #[cfg(feature = "vulkan")]
-    pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2]) -> Option<[u32; 2]> {
-        if self.distance_suffix()
-            && self.signals == Signals::SharedDistances
+    // Only the single-draw, fixed-LOD cutout kernels can use these schedules.
+    // For Split, terminal_visibility proves filtered_local (one sample,
+    // no coverage accumulation). film_single alone also permits multi-SPP.
+    fn single_cutout_path(self) -> bool {
+        let output = match self.signals {
+            Signals::Color => self.local_single && !self.optical,
+            Signals::Split => self.terminal_visibility && !self.film && !self.optical,
+            Signals::SharedDistances => self.optical,
+            Signals::Distances | Signals::Coverage | Signals::Training => false,
+        };
+        output
+            && self.fixed_local()
             && self.deferred
             && !self.clustered
             && !self.compact
@@ -190,7 +215,41 @@ impl Features {
             && self.base_map_only
             && self.diffuse_only_transmission
             && self.masks == MaskSampling::SingleCutout
-        {
+    }
+
+    // The built-in encoders require a complete single sample, with a
+    // single owner of the primary guides and no other atlas consumers.
+    pub(super) fn accepts_filter(self, method: super::RayFilter) -> bool {
+        self.raster_ids
+            && self.single_cutout_path()
+            && matches!(
+                (method, self.signals),
+                (
+                    super::RayFilter::RayReconstruction(_),
+                    Signals::SharedDistances
+                ) | (
+                    super::RayFilter::Reblur | super::RayFilter::Relax,
+                    Signals::Split
+                )
+            )
+    }
+
+    // A 40x40 region needs six bits per coordinate. The remaining
+    // twenty bits must address *every* object, including off-screen hits.
+    pub(super) fn can_pack_tile(self, backend: crate::NativeBackend, objects: usize) -> bool {
+        const {
+            assert!(LOCAL_SIDE <= 64);
+        }
+        backend == crate::NativeBackend::Dx12
+            && self.raster_ids
+            && self.single_cutout_path()
+            && self.signals == Signals::Color
+            && objects <= 1 << 20
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2]) -> Option<[u32; 2]> {
+        if self.single_cutout_path() {
             Some([
                 w.checked_next_multiple_of(8)?,
                 h.checked_next_multiple_of(8)?,
@@ -271,6 +330,9 @@ impl Features {
                 // plane because it cannot lend its two slots to the split.
                 return if self.fixed_level_queue { 96 } else { 112 };
             }
+            if self.tile_record {
+                return 52;
+            }
             return if self.fixed_level_queue { 56 } else { 64 };
         }
         let medium = if self.volume {
@@ -342,6 +404,9 @@ pub(super) fn kernel(
     };
     let Features {
         surface_hits,
+        raster_ids,
+        tile_record,
+        filter,
         film,
         film_single,
         standalone,
@@ -404,7 +469,11 @@ pub(super) fn kernel(
         "sky",
         "raw_data",
         "previous",
-        "primary_hits",
+        if raster_ids {
+            "raster_ids"
+        } else {
+            "primary_hits"
+        },
     ];
     if !local || !cache {
         inputs.push("reservoir_samples");
@@ -418,16 +487,35 @@ pub(super) fn kernel(
     if photons {
         inputs.push("photons");
     }
-    if film_single && local {
-        inputs.push("film_signals");
-    } else if split {
-        inputs.extend(["prior_signals", "feedback_out"]);
-    }
-    if signals == Signals::SharedDistances && pass == Pass::Integrate {
-        inputs.extend(["surface_nr", "surface_base", "surface_f0"]);
-    }
-    if optical {
-        inputs.extend(["prior_pose", "prior_secondary", "secondary_out"]);
+    if let Some(method) = filter {
+        if !signals.distances() && queued {
+            inputs.push("film_signals");
+        }
+        inputs.extend(method.radiance_inputs().iter().map(|&(_, name)| name));
+        if signals.distances() {
+            inputs.push("optical_guides");
+        }
+        if pass != Pass::LocalResume {
+            inputs.extend(method.surface_inputs().iter().map(|&(_, name)| name));
+        }
+        debug_assert!(features.accepts_filter(method));
+        if optical {
+            inputs.extend(["prior_pose", "prior_secondary"]);
+        } else if pass != Pass::LocalResume {
+            inputs.push("prior_pose");
+        }
+    } else {
+        if film_single && local {
+            inputs.push("film_signals");
+        } else if split {
+            inputs.extend(["prior_signals", "feedback_out"]);
+        }
+        if signals == Signals::SharedDistances && pass == Pass::Integrate {
+            inputs.extend(["surface_nr", "surface_base", "surface_f0"]);
+        }
+        if optical {
+            inputs.extend(["prior_pose", "prior_secondary", "secondary_out"]);
+        }
     }
     if guided {
         inputs.extend(["guide_out", "world_table", "fine_table"]);
@@ -466,6 +554,17 @@ pub(super) fn kernel(
     let mut specialization = String::new();
     if surface_hits {
         specialization.push_str("#define TI_SURFACE_HITS 1\n");
+    }
+    if raster_ids {
+        if !deferred
+            || clustered
+            || spatial
+            || replay
+            || (filter.is_none() && (split || !surface_hits || !local_single))
+        {
+            return Err(super::invalid("invalid inline raster consumer"));
+        }
+        specialization.push_str("#define TI_INLINE_PRIMARY 1\n");
     }
     if masks == MaskSampling::SingleCutout {
         specialization.push_str("#define TI_SINGLE_CUTOUT 1\n");
@@ -529,9 +628,37 @@ pub(super) fn kernel(
             "../../../../shaders/sampling/scene/local_raygen.hlsli"
         ));
     }
-    if features.distance_suffix() {
+    // The DXIL split producer, like RR, publishes the primary guides before
+    // queueing the first indirect hit. Keep full diffuse/specular outputs.
+    let dx_cutout = cfg!(feature = "dx12") && queued && features.single_cutout_path();
+    let split_primary = dx_cutout && signals == Signals::Split;
+    if dx_cutout && signals == Signals::Color {
+        specialization.push_str("#define TI_LOCAL_SUN_COLOR 1\n");
+    }
+    if split_primary {
+        specialization.push_str("#define TI_LOCAL_SUN_SPLIT 1\n");
+    }
+    if features.distance_suffix() || split_primary {
         specialization
-            .push_str("#define TI_LOCAL_DISTANCES 1\n#define TI_DISTANCE_SUFFIX TI_LOCAL_RESUME\n");
+            .push_str("#define TI_LOCAL_GUIDES 1\n#define TI_GUIDE_SUFFIX TI_LOCAL_RESUME\n");
+    }
+    if let Some(method) = filter {
+        specialization.push_str("#define TI_FILTER_OUTPUT 1\n");
+        if pass == Pass::LocalResume {
+            specialization.push_str("#define TI_FILTER_SUFFIX 1\n");
+        }
+        match method {
+            super::RayFilter::RayReconstruction(_) => {
+                specialization.push_str("#define TI_RR_OUTPUT 1\n");
+            }
+            super::RayFilter::Reblur => specialization.push_str("#define TI_NRD_OUTPUT 1\n"),
+            super::RayFilter::Relax => {
+                specialization.push_str("#define TI_NRD_OUTPUT 1\n#define RELAX 1\n");
+            }
+        }
+    }
+    if tile_record {
+        specialization.push_str("#define TI_TILE_RECORD 1\n");
     }
     if signals == Signals::SharedDistances {
         specialization.push_str("#define TI_SHARED_GUIDES 1\n");
@@ -625,6 +752,10 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/replay_connection.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
+                "\n#if TI_FILTER_OUTPUT\n",
+                include_str!("../../../../shaders/sampling/scene/filter_encode.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/filter_output.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/vcm.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photon.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/world_key.hlsli"),
@@ -638,6 +769,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/local_continuation.hlsli"),
                 "\n#if !TI_EMIT\n",
                 include_str!("../../../../shaders/sampling/scene/deferred.hlsli"),
+                "\n#if TI_INLINE_PRIMARY && !TI_LOCAL_RESUME\n",
+                include_str!("../../../../shaders/sampling/scene/raster.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
                 "\n#endif\n"
             )
@@ -708,6 +842,9 @@ mod tests {
     fn training_features() -> Features {
         Features {
             surface_hits: false,
+            raster_ids: false,
+            tile_record: false,
+            filter: None,
             film: false,
             film_single: false,
             adaptive: true,
@@ -756,11 +893,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "vulkan")]
-    #[test]
-    fn local_ray_generation_fuses_the_shared_guides_without_a_queue() {
-        use crate::native::runtime::program_shader::{VulkanProgram, dxc, pipeline};
-        let size = [1919, 1079];
+    fn cutout_fixture(api: NativeBackend, signals: Signals, size: [u32; 2]) -> (Layout, Features) {
         let layout = Layout {
             meshes: 4,
             clustered: false,
@@ -769,9 +902,12 @@ mod tests {
             opacity: true,
         };
         let mut f = Features {
-            signals: Signals::SharedDistances,
-            film: true,
-            film_single: true,
+            signals,
+            optical: signals == Signals::SharedDistances,
+            local_single: signals == Signals::Color,
+            punctual: signals == Signals::Color,
+            film_single: signals != Signals::Color,
+            linear_page: api == NativeBackend::Dx12,
             adaptive: false,
             guided: false,
             volume: false,
@@ -790,20 +926,91 @@ mod tests {
             diffuse_only_transmission: true,
             ..training_features()
         };
-        f.plan_local_queue(NativeBackend::Vulkan, layout, local_grid(size), u32::MAX)
+        f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
             .unwrap();
-        let grid = f.inline_ray_grid(size).unwrap();
-        assert_eq!(grid, [1920, 1080]);
-        assert_eq!(f.inline_ray_grid([1921, 1081]), Some([1928, 1088]));
-        assert_eq!(f.inline_ray_grid([u32::MAX, 1081]), None);
-        assert!(f.uses_local_queue());
+        (layout, f)
+    }
+
+    #[test]
+    fn compact_tile_record_preserves_all_object_and_pixel_bits() {
+        let size = [1919, 1079];
+        let dx = NativeBackend::Dx12;
+        let (layout, mut raw) = cutout_fixture(dx, Signals::Color, size);
+        assert!(!raw.can_pack_tile(dx, 1));
+        raw.raster_ids = true;
+        assert_eq!(raw.local_stride(layout), 56);
+        assert!(!raw.can_pack_tile(NativeBackend::Vulkan, 1));
+        assert!(!raw.can_pack_tile(dx, (1 << 20) + 1));
+        raw.tile_record = raw.can_pack_tile(dx, 1 << 20);
+        assert_eq!(raw.local_stride(layout), 52);
+        let grid = local_grid(size);
+        let row_bytes = grid[0] * LOCAL_SIDE.pow(2) * 52;
+        assert_eq!(raw.local_band_rows(layout, grid, row_bytes).unwrap(), 1);
+        assert!(raw.local_band_rows(layout, grid, row_bytes - 1).is_err());
+    }
+
+    #[test]
+    fn fused_filter_requires_matching_motion_and_radiance() {
+        use super::super::{RayFilter, RayModel};
+        let dx = NativeBackend::Dx12;
+        let rr = RayFilter::RayReconstruction(RayModel::F);
+        for signals in [Signals::Color, Signals::Split, Signals::SharedDistances] {
+            let (_, mut f) = cutout_fixture(dx, signals, [1919, 1079]);
+            assert!(!f.accepts_filter(rr));
+            assert!(!f.accepts_filter(RayFilter::Reblur));
+            f.raster_ids = true;
+            assert_eq!(f.accepts_filter(rr), signals == Signals::SharedDistances);
+            for method in [RayFilter::Reblur, RayFilter::Relax] {
+                assert_eq!(f.accepts_filter(method), signals == Signals::Split);
+            }
+            if signals != Signals::Color {
+                assert!(!f.can_pack_tile(dx, 1));
+                f.optical = !f.optical;
+                assert!(!f.accepts_filter(rr));
+                assert!(!f.accepts_filter(RayFilter::Reblur));
+            }
+        }
+    }
+
+    #[test]
+    fn single_cutout_path_requires_a_complete_one_sample_output() {
+        let size = [1919, 1079];
+        for api in [NativeBackend::Vulkan, NativeBackend::Dx12] {
+            for signals in [Signals::Color, Signals::Split, Signals::SharedDistances] {
+                let (_, f) = cutout_fixture(api, signals, size);
+                assert!(f.single_cutout_path());
+                assert!(f.uses_local_queue());
+                let wrong_motion = Features {
+                    optical: !f.optical,
+                    ..f
+                };
+                let multi = Features {
+                    local_single: false,
+                    film_single: false,
+                    ..f
+                };
+                assert!(!wrong_motion.single_cutout_path());
+                assert!(!multi.single_cutout_path());
+                assert!(!Features { local_rows: 0, ..f }.single_cutout_path());
+            }
+        }
+        let (_, f) = cutout_fixture(NativeBackend::Dx12, Signals::Split, size);
         for other in [
+            Features { film: true, ..f },
             Features {
-                signals: Signals::Distances,
+                terminal_visibility: false,
                 ..f
             },
             Features {
-                signals: Signals::Split,
+                signals: Signals::Coverage,
+                ..f
+            },
+            Features {
+                signals: Signals::Training,
+                ..f
+            },
+            Features {
+                signals: Signals::Distances,
                 ..f
             },
             Features {
@@ -837,46 +1044,60 @@ mod tests {
                 ..f
             },
         ] {
-            assert!(other.inline_ray_grid(size).is_none());
+            assert!(!other.single_cutout_path());
         }
-        let source = |pass, features| {
-            let program = kernel(size, layout, features, pass).unwrap();
-            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
-            pipeline::prewarm(&mut batch, &program, false);
-            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
-                &program.passes[0].kernel.code
-            else {
-                unreachable!()
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn local_ray_generation_preserves_each_output_without_a_queue() {
+        use crate::native::runtime::program_shader::{VulkanProgram, dxc, pipeline};
+        let size = [1919, 1079];
+        for signals in [Signals::Color, Signals::Split, Signals::SharedDistances] {
+            let (layout, mut f) = cutout_fixture(NativeBackend::Vulkan, signals, size);
+            let source = |pass, features| {
+                let program = kernel(size, layout, features, pass).unwrap();
+                let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+                pipeline::prewarm(&mut batch, &program, false);
+                let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                    &program.passes[0].kernel.code
+                else {
+                    unreachable!()
+                };
+                std::rc::Rc::clone(native.get().unwrap())
             };
-            std::rc::Rc::clone(native.get().unwrap())
-        };
-        let resume = source(Pass::LocalResume, f);
-        let producer = source(Pass::Integrate, f);
-        assert_eq!(resume.vulkan, VulkanProgram::Compute);
-        f.ray_generation = true;
-        assert!(!f.uses_local_queue());
-        assert!(kernel(size, layout, f, Pass::LocalResume).is_err());
-        let rays = source(Pass::Integrate, f);
-        assert_eq!(rays.vulkan, VulkanProgram::RayGeneration);
-        assert_ne!(producer.key, rays.key);
-        assert_eq!(producer.workgroup, rays.workgroup);
-        let names = |s: &crate::native::runtime::program_shader::NativeSource| {
-            s.interface_bindings
-                .iter()
-                .map(|b| (b.name.clone(), b.kind))
-                .collect::<Vec<_>>()
-        };
-        let mut expected = names(&producer);
-        let before = expected.len();
-        expected.retain(|(name, _)| !matches!(name.as_str(), "path_state" | "local_counts"));
-        assert_eq!(expected.len() + 2, before);
-        assert_eq!(names(&rays), expected);
-        let text = rays.text(false).unwrap();
-        assert!(text.contains("DispatchRaysIndex().xy"));
-        assert!(!text.contains("MaybeReorderThread"));
-        // Compile the generated entry and reflect the buffer ABI. No GPU
-        // or RT pipeline support is needed to test this contract.
-        dxc::compile_batch(&[&rays], "spirv").unwrap();
+            assert_eq!(f.inline_ray_grid(size), Some([1920, 1080]));
+            assert_eq!(f.inline_ray_grid([1921, 1081]), Some([1928, 1088]));
+            assert_eq!(f.inline_ray_grid([u32::MAX, 1081]), None);
+            assert!(f.uses_local_queue());
+            let resume = source(Pass::LocalResume, f);
+            let producer = source(Pass::Integrate, f);
+            assert_eq!(resume.vulkan, VulkanProgram::Compute);
+            f.ray_generation = true;
+            assert!(!f.uses_local_queue());
+            assert!(kernel(size, layout, f, Pass::LocalResume).is_err());
+            let rays = source(Pass::Integrate, f);
+            assert_eq!(rays.vulkan, VulkanProgram::RayGeneration);
+            assert_ne!(producer.key, rays.key);
+            assert_eq!(producer.workgroup, rays.workgroup);
+            let names = |s: &crate::native::runtime::program_shader::NativeSource| {
+                s.interface_bindings
+                    .iter()
+                    .map(|b| (b.name.clone(), b.kind))
+                    .collect::<Vec<_>>()
+            };
+            let mut expected = names(&producer);
+            let before = expected.len();
+            expected.retain(|(name, _)| !matches!(name.as_str(), "path_state" | "local_counts"));
+            assert_eq!(expected.len() + 2, before);
+            assert_eq!(names(&rays), expected);
+            let text = rays.text(false).unwrap();
+            assert!(text.contains("DispatchRaysIndex().xy"));
+            assert!(!text.contains("MaybeReorderThread"));
+            // Compile the generated entry and reflect the buffer ABI. No GPU
+            // or RT pipeline support is needed to test this contract.
+            dxc::compile_batch(&[&rays], "spirv").unwrap();
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! One ray reconstruction stream per viewport. The raw combined and split
-//! buffers remain intact for reference comparisons, SDK failures or resets.
+//! One ray reconstruction stream per viewport. Keep the raw combined image.
+//! A sole built-in pass can consume SDK inputs directly from lighting when
+//! no other stage reads the reusable split-radiance atlas.
 use super::{GpuTransport, GpuVisibility, Result, invalid};
 use crate::native::runtime::reconstruction::{
     self as sdk,
@@ -27,6 +28,31 @@ pub enum RayFilter {
     Reblur,
     Relax,
     RayReconstruction(RayModel),
+}
+impl RayFilter {
+    // SDK slot and shader resource. Completed paths can finish in either
+    // dispatch. The first interaction alone owns all surface attributes.
+    pub(super) const fn radiance_inputs(self) -> &'static [(usize, &'static str)] {
+        match self {
+            Self::RayReconstruction(_) => &[(5, "rr_specular"), (6, "rr_hdr"), (7, "rr_diffuse")],
+            Self::Reblur | Self::Relax => {
+                &[(3, "nrd_base"), (4, "nrd_diffuse"), (5, "nrd_specular")]
+            }
+        }
+    }
+    pub(super) const fn surface_inputs(self) -> &'static [(usize, &'static str)] {
+        match self {
+            Self::RayReconstruction(_) => &[
+                (0, "rr_motion"),
+                (1, "surface_nr"),
+                (2, "rr_depth"),
+                (3, "surface_base"),
+                (4, "surface_f0"),
+                (8, "rr_reflection"),
+            ],
+            Self::Reblur | Self::Relax => &[(0, "nrd_motion"), (1, "nrd_normal"), (2, "nrd_depth")],
+        }
+    }
 }
 /// Unjittered camera matrices. Jitter is in pixel units, positive down/right,
 /// expressed as a sample offset (opposite to projected image displacement).
@@ -198,13 +224,57 @@ pub struct GpuRayFilter {
 // Normal/roughness, albedo and F0 in the RR SDK's plane order.
 const RR_SURFACE: [usize; 3] = [1, 3, 4];
 
+// The built-in pass lends its input attachments to lighting for this
+// submission only. Public plugin layouts and output ownership are unchanged.
+#[derive(Clone, Copy)]
+pub(in crate::native::scene3d) struct FilterInputs<'a> {
+    pub(super) method: RayFilter,
+    pub(super) planes: &'a [NativeTexture],
+    pub(super) view_z: [f32; 4],
+    pub(super) shift: [f32; 2],
+}
+impl RayFilter {
+    pub(super) const fn input_count(self) -> usize {
+        if matches!(self, Self::RayReconstruction(_)) {
+            sdk::RR_FORMATS.len() - 1
+        } else {
+            6
+        }
+    }
+}
+
+#[test]
+fn fused_filter_writes_each_sdk_input_once() {
+    for method in [
+        RayFilter::RayReconstruction(RayModel::F),
+        RayFilter::Reblur,
+        RayFilter::Relax,
+    ] {
+        let mut slots = vec![false; method.input_count()];
+        let mut bindings = std::collections::HashSet::new();
+        for &(i, name) in method
+            .surface_inputs()
+            .iter()
+            .chain(method.radiance_inputs())
+        {
+            assert!(
+                !std::mem::replace(&mut slots[i], true),
+                "{method:?} slot {i}"
+            );
+            assert!(bindings.insert(name));
+        }
+        assert!(slots.into_iter().all(|written| written));
+    }
+}
+
 pub(in crate::native::scene3d) struct FilterPass {
     session: Rc<sdk::Session>,
     prepare: ShaderPipeline,
     shared_prepare: Option<ShaderPipeline>,
-    method: RayFilter,
+    pub(in crate::native::scene3d) method: RayFilter,
     compose: ShaderPipeline,
     daylight: Option<ShaderPipeline>,
+    direct_compose: Option<ShaderPipeline>,
     planes: Vec<NativeTexture>,
     pending: Option<History>,
     history: Option<History>,
@@ -254,8 +324,32 @@ impl GpuRayFilter {
         Ok(job)
     }
 }
-use crate::scene3d::pbr::plugins::{RayFrame, RayPass, create_surface_target};
+use crate::scene3d::pbr::plugins::{
+    RayFrame, RayPass, ReconstructionTargets, create_surface_target,
+};
 impl FilterPass {
+    fn previous(&self, primary: &GpuVisibility, generation: u64) -> Option<&History> {
+        self.history.as_ref().filter(|h| {
+            h.stream.ptr_eq(&Rc::downgrade(&primary.stream))
+                && h.serial.wrapping_add(1) == primary.serial
+                && h.generation == generation
+        })
+    }
+    pub(in crate::native::scene3d) fn inputs(
+        &self,
+        primary: &GpuVisibility,
+        camera: FilterCamera,
+    ) -> FilterInputs<'_> {
+        let previous = self
+            .previous(primary, camera.generation)
+            .map_or(camera.jitter, |h| h.frame.current.jitter);
+        FilterInputs {
+            method: self.method,
+            planes: &self.planes[..self.method.input_count()],
+            view_z: camera.view.row(2).to_array(),
+            shift: jitter_correction(camera.jitter, previous),
+        }
+    }
     pub(in crate::native::scene3d) fn new(
         ctx: &crate::NativeContext,
         size: [u32; 2],
@@ -297,6 +391,7 @@ impl FilterPass {
             method,
             compose: pipeline(method, size, FilterStage::Compose)?,
             daylight: None,
+            direct_compose: None,
             planes,
             history: None,
             pending: None,
@@ -304,6 +399,10 @@ impl FilterPass {
     }
 }
 impl RayPass for FilterPass {
+    fn reconstruction_targets(&self) -> Option<ReconstructionTargets<'_>> {
+        Some(ReconstructionTargets(self))
+    }
+
     fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
         (!self.session.nrd()).then(|| RR_SURFACE.map(|i| &self.planes[i]))
     }
@@ -336,8 +435,18 @@ impl RayPass for FilterPass {
             output,
             ..
         } = input;
-        let split = transport.matching_split(primary)?;
+        let encoded = transport.direct_filter(primary) == Some(self.method);
         let secondary = transport.optical_motion();
+        let direct_nrd = encoded && self.session.nrd();
+        let split = if encoded {
+            if direct_nrd {
+                None
+            } else {
+                Some(secondary.ok_or_else(|| invalid("missing optical history"))?)
+            }
+        } else {
+            Some(transport.matching_split(primary)?)
+        };
         let (_, size) = primary.extent();
         if size != self.session.size
             || [camera.view, camera.projection]
@@ -353,11 +462,7 @@ impl RayPass for FilterPass {
             jitter: camera.jitter,
         };
         let stream = Rc::downgrade(&primary.stream);
-        let history = self.history.as_ref().filter(|h| {
-            h.stream.ptr_eq(&stream)
-                && h.serial.wrapping_add(1) == primary.serial
-                && h.generation == camera.generation
-        });
+        let history = self.previous(primary, camera.generation);
         let previous = history.map_or(current, |h| h.frame.current);
         let frame = Frame {
             current,
@@ -366,25 +471,11 @@ impl RayPass for FilterPass {
             sun: [0.; 3],
         };
 
-        let [x, y] = jitter_correction(current.jitter, previous.jitter);
-        let direct = !self.session.nrd() && split.size().1 == size[1];
-        if direct && secondary.is_none() {
+        let shared =
+            !encoded && !self.session.nrd() && split.is_some_and(|s| s.size().1 == size[1]);
+        if shared && secondary.is_none() {
             return Err(invalid("shared surface guides require optical distances"));
         }
-        let shift = [
-            x,
-            y,
-            if split.size().1 == size[1] * 4 {
-                -1.
-            } else {
-                f32::from(transport.has_coverage())
-            },
-            f32::from(secondary.is_some()),
-        ];
-        let params =
-            b.buffer(bytemuck::bytes_of(&[camera.view.row(2).to_array(), shift]).to_vec())?;
-        let vis = b.import_texture(primary.hits())?;
-        let lobes = b.import_texture(split)?;
         let combined = b.import_texture(
             transport
                 .output()
@@ -393,7 +484,8 @@ impl RayPass for FilterPass {
         let mut img = Vec::with_capacity(self.planes.len());
         for (i, plane) in self.planes.iter().enumerate() {
             img.push(
-                if (direct && RR_SURFACE.contains(&i))
+                if (encoded && i < self.method.input_count())
+                    || (shared && RR_SURFACE.contains(&i))
                     || (self.session.nrd() && i >= 7 && history.is_some())
                 {
                     b.import_texture(plane)?
@@ -402,33 +494,54 @@ impl RayPass for FilterPass {
                 },
             );
         }
-        let mut args = vec![params, vis, lobes, combined];
-        let mut optics = lobes;
-        if self.session.nrd() {
-            args.extend_from_slice(&img[..6]);
+        let lobes = if let Some(t) = split {
+            b.import_texture(t)?
         } else {
-            // Keep SDK plane order. The shared pipeline has no UAVs for the
-            // three textures already written by the first lighting dispatch.
-            for (i, &image) in img[..img.len() - 1].iter().enumerate() {
-                if !direct || !RR_SURFACE.contains(&i) {
-                    args.push(image);
-                }
-            }
-            // A manually configured transport may omit the optical atlas.
-            // shift.w prevents reads from the placeholder in that case.
-            if let Some(secondary) = secondary {
-                optics = b.import_texture(secondary)?;
-            }
-            args.push(optics);
-        }
-        let prepare = if direct {
-            self.shared_prepare
-                .as_ref()
-                .ok_or_else(|| invalid("missing RR producer"))?
-        } else {
-            &self.prepare
+            combined
         };
-        b.record(prepare, &args)?;
+        let mut optics = lobes;
+        if !encoded {
+            let [x, y] = jitter_correction(current.jitter, previous.jitter);
+            let shift = [
+                x,
+                y,
+                if split.is_some_and(|s| s.size().1 == size[1] * 4) {
+                    -1.
+                } else {
+                    f32::from(transport.has_coverage())
+                },
+                f32::from(secondary.is_some()),
+            ];
+            let params =
+                b.buffer(bytemuck::bytes_of(&[camera.view.row(2).to_array(), shift]).to_vec())?;
+            let vis = b.import_texture(primary.hits())?;
+            let mut args = vec![params, vis, lobes, combined];
+            if self.session.nrd() {
+                args.extend_from_slice(&img[..6]);
+            } else {
+                // Keep SDK plane order. The shared pipeline has no UAVs for the
+                // three textures already written by the first lighting dispatch.
+                for (i, &image) in img[..img.len() - 1].iter().enumerate() {
+                    if !shared || !RR_SURFACE.contains(&i) {
+                        args.push(image);
+                    }
+                }
+                // A manually configured transport may omit the optical atlas.
+                // shift.w prevents reads from the placeholder in that case.
+                if let Some(secondary) = secondary {
+                    optics = b.import_texture(secondary)?;
+                }
+                args.push(optics);
+            }
+            let prepare = if shared {
+                self.shared_prepare
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing RR producer"))?
+            } else {
+                &self.prepare
+            };
+            b.record(prepare, &args)?;
+        }
         b.batch
             .reconstruct(sdk::Pass {
                 session: Rc::clone(&self.session),
@@ -437,13 +550,24 @@ impl RayPass for FilterPass {
             })
             .map_err(NativeError::Recording)?;
 
-        let mut resolve = vec![combined, lobes, img[3]];
+        let mut resolve = vec![combined];
+        if !direct_nrd {
+            resolve.push(lobes);
+        }
+        resolve.push(img[3]);
         if self.session.nrd() {
             resolve.extend([img[7], img[8]]);
         } else {
             resolve.push(img[img.len() - 1]);
         }
-        let compose = if direct && transport.has_daylight() {
+        let compose = if direct_nrd {
+            if let Some(kernel) = &self.direct_compose {
+                kernel
+            } else {
+                self.direct_compose
+                    .insert(pipeline(self.method, size, FilterStage::DirectNrd)?)
+            }
+        } else if (shared || encoded) && transport.has_daylight() {
             // Share the already bound optical atlas. Convert the SDK sample
             // offset back to the displacement of projected geometry.
             resolve[1] = optics;
@@ -476,10 +600,12 @@ enum FilterStage {
     Shared,
     Compose,
     Daylight,
+    DirectNrd,
 }
 fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPipeline> {
     let daylight = stage == FilterStage::Daylight;
-    let compose = stage == FilterStage::Compose || daylight;
+    let direct_nrd = stage == FilterStage::DirectNrd;
+    let compose = stage == FilterStage::Compose || daylight || direct_nrd;
     let shared = stage == FilterStage::Shared;
     let rr = matches!(method, RayFilter::RayReconstruction(_));
     let (entry, code, names, write) = if compose {
@@ -515,13 +641,17 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
         }
         (
             "prepare",
-            include_str!("../../../../shaders/sampling/scene/filter.hlsl"),
+            concat!(
+                include_str!("../../../../shaders/sampling/scene/filter_encode.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/filter.hlsl")
+            ),
             names,
             4,
         )
     };
     let source = format!(
-        "#define DAYLIGHT {}\n#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        "#define DIRECT_NRD {}\n#define DAYLIGHT {}\n#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        u8::from(direct_nrd),
         u8::from(daylight),
         u8::from(shared),
         u8::from(rr),
@@ -531,6 +661,9 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
     let mut bindings = Vec::new();
     // Shader registers stay fixed. External resource indices stay dense.
     for (i, name) in names.iter().enumerate() {
+        if direct_nrd && *name == "lobes" {
+            continue;
+        }
         if shared && i >= 4 && RR_SURFACE.contains(&(i - 4)) {
             continue;
         }

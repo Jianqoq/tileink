@@ -1,6 +1,6 @@
 // The current hit and barycentrics are still in registers. Do not read
 // back the output atlas or replace velocity in a second image-wide pass.
-#if !TI_INTEGRATE || TI_OPTICAL
+#if !TI_INTEGRATE || TI_OPTICAL || (TI_INLINE_PRIMARY && TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
 #define TI_PRIOR_POSE 1
 float4 prior(uint i){
     return prior_pose.Load(int3(i&4095u,i>>12u,0));
@@ -26,12 +26,25 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
 float3x4 ti_old_model(uint obj){
     return float3x4(prior(3*obj),prior(3*obj+1),prior(3*obj+2));
 }
-#if !TI_INTEGRATE
+#if !TI_INTEGRATE || (TI_INLINE_PRIMARY && TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
 float2 ti_motion(uint2 p,TiHit hit){
-    uint motion_object;
-    float3 x=ti_object_local(hit,10u,motion_object);
-    float3x4 model=ti_old_model(motion_object);
+#if TI_INTEGRATE
+    uint table=TI_RAW(12).z;
+    float4x4 vp=float4x4(asfloat(TI_RAW(13)),asfloat(TI_RAW(14)),asfloat(TI_RAW(15)),asfloat(TI_RAW(16)));
+    if(TI_RAW(12).y==0){
+        float4 v=float4(hit.position,1);
+        float4 prev=float4(dot(vp[0],v),dot(vp[1],v),dot(vp[2],v),dot(vp[3],v));
+        if(prev.w>0 && prev.z>=0 && prev.z<=prev.w)
+            return (prev.xy/prev.w*float2(0.5f,-0.5f)+0.5f)*settings.region.xy-(float2(p)+0.5f);
+        return 1e8f;
+    }
+#else
+    uint table=10u;
     float4x4 vp=float4x4(asfloat(TI_RAW(4)),asfloat(TI_RAW(5)),asfloat(TI_RAW(6)),asfloat(TI_RAW(7)));
+#endif
+    uint motion_object;
+    float3 x=ti_object_local(hit,table,motion_object);
+    float3x4 model=ti_old_model(motion_object);
     // Cancel the previous camera and object translations before adding
     // the local offset. This preserves subpixel motion far from the origin.
     precise float4 clip=mul(vp,float4(model._m03_m13_m23,1))+mul(vp,float4(mul((float3x3)model,x),0));

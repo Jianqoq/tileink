@@ -2,7 +2,7 @@
 //! allocation. Sessions only record GPU work; the host submits and retires it.
 use super::{DirectLighting, RaySettings, Renderer3D, invalid};
 use crate::scene3d::sampling::scene::{
-    FilterCamera, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
+    FilterCamera, FilterPass, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
     TransportMode, TransportReuse,
 };
 use crate::{
@@ -74,7 +74,19 @@ pub fn create_surface_target(
     ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba16Float)
 }
 
+/// Input attachments lent by a built-in reconstruction session.
+///
+/// Only the owning filter creates this handle. Adapters may forward it if
+/// they consume precisely the same inputs and need no other frame data.
+pub struct ReconstructionTargets<'a>(pub(in crate::native::scene3d) &'a FilterPass);
+
 pub trait RayPass {
+    /// Opt in to direct lighting writes for a sole built-in filter. Passes
+    /// that read visibility or split radiance keep the default full layout.
+    fn reconstruction_targets(&self) -> Option<ReconstructionTargets<'_>> {
+        None
+    }
+
     /// Optional direct destinations for a single distance-only filter.
     /// Return three distinct, viewport-sized RGBA16F textures in this order:
     /// world normal + roughness, diffuse albedo, and F0. The latter two
@@ -268,6 +280,14 @@ impl Chain {
         Ok(Self(active))
     }
 
+    // Both the settings shortcut and the plugin factory create the same
+    // pass. A third-party filter keeps the full public guide contract.
+    pub(super) fn reconstruction(&self) -> Option<&FilterPass> {
+        let [only] = self.0.as_slice() else {
+            return None;
+        };
+        Some(only.pass.reconstruction_targets()?.0)
+    }
     pub(super) fn surface_targets(&self) -> Result<Option<[NativeTexture; 3]>, NativeError> {
         let [only] = self.0.as_slice() else {
             return Ok(None);

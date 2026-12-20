@@ -104,6 +104,7 @@ pub(super) struct Inputs<'a> {
     pub settings: TransportSettings,
     pub bank: Option<(&'a NativeTexture, u32, u32)>,
     pub raster: Option<&'a NativeTexture>,
+    pub filter: Option<super::FilterInputs<'a>>,
 }
 
 /// Unfiltered GPU inputs from a single, matching visibility generation.
@@ -264,6 +265,16 @@ impl GpuTransport {
         lights: &GpuLights,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
+        self.render_with_filter(scene, primary, lights, settings, None)
+    }
+    pub(in crate::native::scene3d) fn render_with_filter(
+        &mut self,
+        scene: &QueryView,
+        primary: &GpuVisibility,
+        lights: &GpuLights,
+        settings: TransportSettings,
+        filter: Option<super::FilterInputs<'_>>,
+    ) -> Result<NativeSubmission> {
         self.core.schedule = self.schedule;
         self.core.joint_mis = self.joint_mis;
         self.sampling_job = None;
@@ -373,6 +384,7 @@ impl GpuTransport {
                 history: self.cache_history.as_ref(),
                 bank,
                 raster: None,
+                filter,
             },
         )?;
         if let Some(h) = self.cache_history.as_mut() {
@@ -446,6 +458,7 @@ impl GpuTransport {
                 history: None,
                 bank: None,
                 raster: Some(hits),
+                filter: None,
             },
         )
     }
@@ -506,11 +519,8 @@ impl GpuTransport {
     pub(in crate::native::scene3d) const fn has_coverage(&self) -> bool {
         self.core.hybrid_film.is_some() && self.core.split
     }
-    pub(in crate::native::scene3d) fn accumulation_planes(&self) -> u64 {
-        self.core.images.len() as u64
-            + self.core.guide_planes()
-            + u64::from(self.core.direct.is_some())
-            + 3 * u64::from(self.core.indirect.is_some())
+    pub(in crate::native::scene3d) fn accumulation_bytes(&self) -> u64 {
+        self.core.accumulation_bytes()
     }
     /// Schedule used for the most recently published radiance image.
     #[must_use]
@@ -551,6 +561,11 @@ impl GpuTransport {
         self.core
             .guides()
             .ok_or_else(|| invalid("split path signals required"))
+    }
+    pub(super) fn direct_filter(&self, primary: &GpuVisibility) -> Option<super::RayFilter> {
+        self.matches_primary(primary)
+            .then(|| self.core.direct_filter())
+            .flatten()
     }
     pub(super) fn has_daylight(&self) -> bool {
         self.core.has_daylight()

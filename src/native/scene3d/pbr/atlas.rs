@@ -325,12 +325,12 @@ impl Atlas {
             rects.push(Image {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 alpha_bounds: if ctx.adapter.opacity_micromaps() {
-                    // Partial-alpha tiles helped DXR, but regressed Vulkan in
-                    // paired and interleaved forest runs. Keep its zero-only map.
+                    // Geometry is chosen after upload. Keep conservative partial
+                    // maxima on devices that can use them at BLAS build time.
                     crate::native::runtime::ray::opacity::alpha_bounds(
                         [w, h],
                         base,
-                        ctx.backend() == crate::NativeBackend::Dx12,
+                        ctx.backend() == crate::NativeBackend::Dx12 || ctx.adapter.mega_geometry(),
                     )
                 } else {
                     None

@@ -18,7 +18,7 @@
 float4 ti_table(ByteAddressBuffer data,uint i){
     return asfloat(data.Load4(16u*i));
 }
-float3x4 ti_local_triangle(uint obj,uint prim,out float3 x,out float3 y,out float3 z){
+float3x4 ti_indexed_triangle(uint obj,uint prim,out float3 x,out float3 y,out float3 z,out uint3 ids){
     uint i=1u+obj*5u;
     float4 layout_info=ti_table(objects,i);
     uint slot=uint(layout_info.x)*3u;
@@ -27,13 +27,18 @@ float3x4 ti_local_triangle(uint obj,uint prim,out float3 x,out float3 y,out floa
 #else
     uint stride=layout_info.w<0?(layout_info.w<-255?48u:32u):uint(layout_info.w);
 #endif
-    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+    ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
     if(layout_info.w<0)slot+=2u;
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
     x=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x));
     y=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y));
     z=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.z));
     return world;
+}
+
+float3x4 ti_local_triangle(uint obj,uint prim,out float3 x,out float3 y,out float3 z){
+    uint3 ids;
+    return ti_indexed_triangle(obj,prim,x,y,z,ids);
 }
 
 // Public callbacks interpolate three world positions, including translation.
@@ -46,9 +51,9 @@ void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
 }
 
 // For traversal and replay form edges before adding the world translation.
-void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f){
+void ti_indexed_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f,out uint3 ids){
     float3 x,y,z;
-    float3x4 world=ti_local_triangle(obj,prim,x,y,z);
+    float3x4 world=ti_indexed_triangle(obj,prim,x,y,z,ids);
 #if TI_LOCAL_RAYGEN
     a=ti_rg_position(world,x);
     e=ti_rg_mul((float3x3)world,y-x);
@@ -58,6 +63,11 @@ void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f
     e=mul((float3x3)world,y-x);
     f=mul((float3x3)world,z-x);
 #endif
+}
+
+void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f){
+    uint3 ids;
+    ti_indexed_edges(obj,prim,a,e,f,ids);
 }
 
 #ifdef TI_MASKS
@@ -160,7 +170,16 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     return ti_coverage(obj,prim,bary,binary,material.y==0u?0u:material.w);
 }
 #endif
+// DXIL can keep the first triangle live until attribute interpolation.
+// On the single-dispatch SPIR-V path the extra live state costs more.
+#if TI_INLINE_PRIMARY && !TI_LOCAL_RESUME && !defined(__spirv__)
+#define TI_REUSE_EDGES 1
+#endif
 struct TiHit{
+#if TI_REUSE_EDGES
+    uint3 vertices;
+    float3 edge0,edge1;
+#endif
     float3 position;
     float3 normal;
     float2 uv;
@@ -206,8 +225,8 @@ bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 depar
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
-#if TI_LOCAL_RAYGEN && TI_DISTANT
-    // The fused sun/sky path has no mesh emitter at the far end. Never
+#if (TI_LOCAL_RAYGEN || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX) && TI_DISTANT
+    // The sun/sky path has no mesh emitter at the far end. Never
     // ignore another face just because it belongs to the same instance.
     if(id.x!=from_id.x)return false;
     if(id.y==from_id.y)return true;
@@ -291,8 +310,8 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 // Tileink builds triangle BLASes, including for posed cutouts. The flag
 // only skips procedural AABBs. Proceed still exposes every non-opaque
 // triangle for endpoint and coverage tests. Limit this specialization to
-// the measured DXR shared-guide kernels and Vulkan ray-generation stage.
-#if TI_SHARED_GUIDES && (!defined(__spirv__) || TI_LOCAL_RAYGEN)
+// the measured DXIL cutout kernels and shared-guide paths.
+#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_SHARED_GUIDES && (!defined(__spirv__) || TI_LOCAL_RAYGEN))
 #define TI_TRIANGLE_QUERY 1
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
 #else

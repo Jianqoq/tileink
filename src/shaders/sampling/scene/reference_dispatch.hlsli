@@ -45,7 +45,16 @@ if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
 TI_STORE(p,result);
 #else
-#if TI_FILM_SINGLE
+#if TI_FILTER_OUTPUT
+const uint first=0,count=1,budget=1,limit=1;
+#if TI_RR_OUTPUT
+float4 rr_target=0;
+#endif
+#if TI_NRD_OUTPUT
+float4 filter_surface=0;
+float filter_distance=0,filter_z=0;
+#endif
+#elif TI_FILM_SINGLE
 uint first=settings.options.w,count=1u;
 uint budget=settings.features.z;
 uint limit=budget;
@@ -101,6 +110,7 @@ float4 training=0;
 if(first!=0u && !tail)training=TI_LOAD(prior_signals,p+6u*step_y);
 #endif
 // The distance-only layout has one sample and always starts at zero.
+#if !TI_FILTER_OUTPUT
 if(first!=0u && !tail){
 #if TI_FILM_SINGLE
     diffuse=feedback_out[p];
@@ -113,6 +123,7 @@ if(first!=0u && !tail){
     gloss=TI_LOAD(prior_signals,p+step_y);
 #endif
 }
+#endif
 #endif
 #if TI_COMPACT
 if(tail){
@@ -152,7 +163,26 @@ uint branch=0;
 #endif
     );
 #if TI_FILM_SINGLE && !TI_LOCAL_RESUME
-#if TI_SHARED_GUIDES
+#if TI_FILTER_OUTPUT
+    ti_filter_primary(p,g);
+#if TI_RR_OUTPUT
+    rr_target=g.optical_target;
+#endif
+#if TI_NRD_OUTPUT
+    filter_surface=float4(g.albedo,g.roughness);
+    filter_distance=g.specular_distance;
+    filter_z=g.screen.z;
+#if TI_LOCAL
+    // A pending pixel has no radiance yet. Use its own output slot for
+    // the unrounded albedo and roughness until the matching lane resumes.
+    if(pending){
+        TI_STORE(p,filter_surface);
+        // This band drains before the next producer reuses the same rows.
+        feedback_out[p-uint2(0,asuint(settings.gates.z))]=float4(filter_z,filter_distance,0,0);
+    }
+#endif
+#endif
+#elif TI_SHARED_GUIDES
     // Convert once at the SDK boundary, using the same typed stores as prepare.
     float3 n=dot(g.normal,g.normal)>0?normalize(g.normal):float3(0,0,1);
     surface_nr[p]=float4(n,g.roughness);
@@ -278,7 +308,20 @@ if(first+count==limit){
 #if TI_COVERAGE
 feedback_out[p+6u*step_y]=layer;
 #endif
-#if TI_DISTANCE_GUIDES
+#if TI_RR_OUTPUT
+#if TI_LOCAL_RESUME
+rr_target=optical_guides[p];
+#endif
+ti_filter_rr(p,rr_target,sum,diffuse.w,gloss.w);
+#elif TI_NRD_OUTPUT
+#if TI_LOCAL_RESUME
+filter_surface=dst[p];
+float2 distances=feedback_out[p-uint2(0,asuint(settings.gates.z))].xy;
+filter_z=distances.x;
+filter_distance=distances.y;
+#endif
+ti_filter_nrd(p,filter_z,sum.w,filter_surface,filter_distance,diffuse,gloss);
+#elif TI_DISTANCE_GUIDES
 feedback_out[p]=float4(diffuse.w,gloss.w,0,0);
 #else
 feedback_out[p]=diffuse;
