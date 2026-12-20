@@ -130,7 +130,7 @@ impl Frame {
                 .map(|p| std::rc::Rc::clone(&p.session)),
             synchronization: synchronization.map(|(_, sync)| sync.clone()),
             device: device.clone(),
-            commands: frame_cache.acquire_commands(device, family, batch.passes())?,
+            commands: frame_cache.acquire_commands(device, family, batch.passes(), pipelines)?,
             mesh_copies: super::super::graphics::resident::Copies::new(batch.acceptance()),
             graphics: None,
             gpu: None,
@@ -524,12 +524,19 @@ impl Frame {
                     pipelines,
                     pass.key(),
                 );
-                let set = device.allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(this.commands.descriptors)
-                        .set_layouts(&[pipeline.bindings]),
-                )?[0];
-                this.write_bindings(batch, pass, set, grids[index])?;
+                let mut tables = pass
+                    .bindings
+                    .iter()
+                    .filter(|(b, _)| b.kind == BindingKind::Read && b.count > 1);
+                let geometry = match (tables.next(), tables.next()) {
+                    (Some((_, id)), None) => match &this.resources[id.index()] {
+                        GpuResource::Acceleration(map) => Some(&map.geometry_tag),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let (set, retained) = this.commands.descriptor_set(index, pipeline, geometry)?;
+                this.write_bindings(batch, pass, set, grids[index], retained)?;
                 pipeline.bind(command);
                 device.cmd_bind_descriptor_sets(
                     command,

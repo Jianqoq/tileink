@@ -141,6 +141,9 @@ pub struct QueryView {
     pub(super) parent: Option<std::rc::Weak<()>>,
     opacity: opacity::Opacity,
     motion: Option<animate::Stream>,
+    // Per-mesh dirty flags for poses with unchanged host placements.
+    // Only camera-only reprojection needs these on the GPU.
+    host_pose_changes: Vec<u32>,
     objects: crate::native::runtime::buffer::Buffer,
     patches: Vec<(usize, Vec<u8>)>,
     stats: SceneStats,

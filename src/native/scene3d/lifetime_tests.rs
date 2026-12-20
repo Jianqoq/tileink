@@ -89,7 +89,9 @@ fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> 
 fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
 -> Result<(), NativeError> {
     use deform::*;
-    let ctx = context()?;
+    let mut ctx = context()?;
+    let timed = ctx.capabilities().gpu_timestamps;
+    ctx.set_gpu_timing(timed)?;
     let v = Vertex {
         position: [1., 0., 0.],
         normal: [0., 1., 0.],
@@ -108,6 +110,7 @@ fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
     upload.wait()?;
     let a = d.stream()?;
     let b = d.stream()?;
+    let c = d.stream()?;
     let pose = Pose {
         inverse_mesh: Mat4::from_translation(Vec3::X * 3.),
         joints: vec![Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)],
@@ -115,7 +118,7 @@ fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
         weights: vec![],
     };
     let plain = Pose {
-        joints: vec![Mat4::IDENTITY],
+        joints: vec![Mat4::IDENTITY; 5],
         ..Pose::default()
     };
     let job = |output| Binding {
@@ -125,27 +128,85 @@ fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
     };
     assert!(evaluate_batch(&[]).is_err());
     assert!(evaluate_batch(&[job(&a), job(&a)]).is_err());
-    evaluate_batch(&[
+    let mut distinct = evaluate_batch(&[
+        job(&b),
+        Binding {
+            deformer: &d,
+            pose: &plain,
+            output: &a,
+        },
+    ])?;
+    let pair = distinct.take_resources().map(|r| r.uploads);
+    distinct.wait()?;
+    let mut submitted = evaluate_batch(&[
+        job(&c),
         Binding {
             deformer: &d,
             pose: &plain,
             output: &a,
         },
         job(&b),
-    ])?
-    .wait()?;
+    ])?;
+    // Non-adjacent primitives may refer to the same joint palette. The
+    // distinct pose between them still needs its own joint offset.
+    let uploads = submitted.take_resources().map(|r| r.uploads);
+    submitted.wait()?;
+    if timed {
+        assert_eq!(uploads, Some(pair.expect("profiled pair") + 16));
+    }
     let mut batch = ComputeBatch::new();
-    for s in [&a, &b] {
+    for s in [&a, &b, &c] {
         let id = batch
             .import_texture(&s.image)
             .map_err(NativeError::Recording)?;
         batch.readback(id).map_err(NativeError::Recording)?;
     }
     let images = ctx.submit_compute(&batch)?.readback()?;
-    for (pixels, expected) in images.iter().zip([Vec3::X, Vec3::new(3., 3., 0.)]) {
+    for (pixels, expected) in
+        images
+            .iter()
+            .zip([Vec3::X, Vec3::new(3., 3., 0.), Vec3::new(3., 3., 0.)])
+    {
         let p = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(&pixels[..12]));
         assert!(p.abs_diff_eq(expected, 1e-5), "{p:?}");
     }
+    ctx.check_validation()
+}
+
+#[test]
+fn gpu_skin_packed_morph_weights_cross_rows_and_clear_between_poses() -> Result<(), NativeError> {
+    use deform::*;
+    let ctx = context()?;
+    let v = Vertex {
+        position: [0.; 3],
+        normal: [0., 1., 0.],
+        uv: [0.; 2],
+    };
+    let mut targets = vec![MorphDelta::default(); 256];
+    for (index, t) in targets.iter_mut().enumerate() {
+        t.position = [(index + 1) as f32, 0., 0.];
+    }
+    let (d, bind) = Deformer::upload(&ctx, &[v], &[pbr::Attributes::default()], &[], &targets)?;
+    let stream = d.stream()?;
+    let mut weights = vec![0.; 256];
+    weights[0] = 1.;
+    weights[3] = 0.5;
+    weights[4] = -1.;
+    weights[255] = 0.25;
+    for (weights, expected) in [(weights, 62.), (vec![], 0.)] {
+        let submitted = d.evaluate(
+            &Pose {
+                weights,
+                ..Pose::default()
+            },
+            &stream,
+        )?;
+        let mut data = [v];
+        stream.snapshot(&mut data, &mut [pbr::Attributes::default()])?;
+        assert_eq!(data[0].position, [expected, 0., 0.]);
+        submitted.wait()?;
+    }
+    bind.wait()?;
     ctx.check_validation()
 }
 

@@ -49,7 +49,41 @@ fn pipeline(groups: u32) -> Result<ShaderPipeline, crate::ShaderError> {
         }],
     )
 }
+// Four pose indices per row, one inverse mesh matrix per pose, then
+// world and inverse-bind matrix pairs in joint order. See palette.hlsli.
+fn joint_data(poses: &[&Pose], count: usize, bytes: usize) -> Vec<u8> {
+    let mut data = Vec::with_capacity(bytes);
+    data.extend_from_slice(bytemuck::bytes_of(&[
+        count as f32,
+        poses.len() as f32,
+        0.,
+        0.,
+    ]));
+    for (index, p) in poses.iter().enumerate() {
+        let id = (index as f32).to_ne_bytes();
+        for _ in &p.joints {
+            data.extend_from_slice(&id);
+        }
+    }
+    data.resize(16 + count.div_ceil(4) * 16, 0);
+    for p in poses {
+        data.extend_from_slice(bytemuck::bytes_of(&p.inverse_mesh.to_cols_array()));
+    }
+    for p in poses {
+        for (i, world) in p.joints.iter().enumerate() {
+            let bind = p.inverse_bind.get(i).unwrap_or(&Mat4::IDENTITY);
+            data.extend_from_slice(bytemuck::bytes_of(&[
+                world.to_cols_array(),
+                bind.to_cols_array(),
+            ]));
+        }
+    }
+    data
+}
+
 /// Validate all destinations and inputs before publishing any outputs.
+///
+/// Bind the same pose reference to multiple primitives to share the palette.
 /// Motion history may still be reading an earlier stream on the same queue.
 /// # Errors
 /// Rejects empty, cross-device and duplicate batches, or excessive palettes.
@@ -62,6 +96,10 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
         .atlas
         .context;
     let mut ids = std::collections::HashSet::with_capacity(jobs.len());
+    // Multiple mesh primitives may refer to one immutable pose. Keep the
+    // joint offsets by reference, never by comparing floating-point matrices.
+    let mut offsets = rustc_hash::FxHashMap::default();
+    let mut poses = Vec::new();
     let mut count = 0usize;
     for job in jobs {
         let Binding {
@@ -78,43 +116,42 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
             || (!p.joints.is_empty() && p.joints.len() < d.required)
             || (!p.inverse_bind.is_empty() && p.inverse_bind.len() != p.joints.len())
             || (!p.weights.is_empty() && p.weights.len() != d.targets)
-            || p.weights.iter().any(|v| !v.is_finite())
-            || !p.inverse_mesh.is_finite()
-            || p.joints
-                .iter()
-                .chain(&p.inverse_bind)
-                .any(|m| !m.is_finite())
         {
             return Err(invalid("invalid skin, morph weights or deformation output"));
         }
-        count = count.saturating_add(p.joints.len());
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            offsets.entry(std::ptr::from_ref(*p))
+        {
+            if p.weights.iter().any(|v| !v.is_finite())
+                || !p.inverse_mesh.is_finite()
+                || p.joints
+                    .iter()
+                    .chain(&p.inverse_bind)
+                    .any(|m| !m.is_finite())
+            {
+                return Err(invalid("invalid skin, morph weights or deformation output"));
+            }
+            slot.insert(count);
+            if !p.joints.is_empty() {
+                poses.push(*p);
+            }
+            count = count.saturating_add(p.joints.len());
+        }
     }
     let limits = ctx.adapter.limits();
-    if count.div_ceil(64) > limits.dispatch_dimension as usize
-        || count > (limits.storage_buffer_bytes as usize - 16) / (12 * 16)
-    {
+    // The shader stores offsets as exactly representable f32 integers.
+    if count > (1 << 24) || count.div_ceil(64) > limits.dispatch_dimension as usize {
+        return Err(invalid("joint batch exceeds device capacity"));
+    }
+    let bytes = 16 + count.div_ceil(4) * 16 + poses.len() * 64 + count * 128;
+    if bytes > limits.storage_buffer_bytes as usize {
         return Err(invalid("joint batch exceeds device capacity"));
     }
     let mut batch = NativeShaderBatch::new(ctx);
     let palette = if count == 0 {
         batch.buffer(vec![0; 16])?
     } else {
-        let mut data = Vec::with_capacity(1 + count * 12);
-        data.push([count as f32, 0., 0., 0.]);
-        for job in jobs {
-            let p = job.pose;
-            for (i, world) in p.joints.iter().enumerate() {
-                data.extend(p.inverse_mesh.to_cols_array_2d());
-                data.extend(world.to_cols_array_2d());
-                data.extend(
-                    p.inverse_bind
-                        .get(i)
-                        .unwrap_or(&Mat4::IDENTITY)
-                        .to_cols_array_2d(),
-                );
-            }
-        }
-        let raw = batch.buffer(bytemuck::cast_slice(&data).to_vec())?;
+        let raw = batch.buffer(joint_data(&poses, count, bytes))?;
         let out = NativeShaderResource(
             batch
                 .batch
@@ -125,22 +162,23 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
         batch.record(&graph, &[raw, out])?;
         out
     };
-    let mut offset = 0;
     for job in jobs {
         let d = job.deformer;
         let pose = job.pose;
-        let mut data = vec![[
+        // Immutable parameters share one aligned uniform upload per batch.
+        let mut data = Vec::with_capacity(16 * super::pose_rows(d.targets));
+        data.extend_from_slice(bytemuck::bytes_of(&[
             d.count as f32,
             pose.joints.len() as f32,
             pose.weights.len() as f32,
-            offset as f32,
-        ]];
-        data.extend(pose.weights.iter().map(|&w| [w, 0., 0., 0.]));
-        let params = batch.buffer(bytemuck::cast_slice(&data).to_vec())?;
+            offsets[&std::ptr::from_ref(pose)] as f32,
+        ]));
+        data.extend_from_slice(bytemuck::cast_slice(&pose.weights));
+        data.resize(16 * super::pose_rows(d.targets), 0);
+        let params = batch.buffer(data)?;
         let atlas = batch.import_texture(&d.atlas)?;
         let out = batch.overwrite_texture(&job.output.image)?;
         batch.record(&d.pipeline, &[atlas, params, out, palette])?;
-        offset += pose.joints.len();
     }
     let receipt = batch.submit()?;
     for job in jobs {

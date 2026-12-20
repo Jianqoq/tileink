@@ -13,6 +13,7 @@ impl Frame {
         pass: &Pass,
         set: vk::DescriptorSet,
         grid_offset: u64,
+        retained_geometry: bool,
     ) -> Result<()> {
         let device = &self.device;
         let gpu = &self.resources;
@@ -35,6 +36,9 @@ impl Frame {
                     let GpuResource::Acceleration(map) = &gpu[id.index()] else {
                         return Err("invalid geometry table".into());
                     };
+                    if retained_geometry {
+                        continue;
+                    }
                     let views: Vec<_> = (0..binding.count as usize)
                         .map(|i| {
                             let index = (i / 3).min(map.meshes.len() - 1);

@@ -12,7 +12,9 @@
 
 外部程序已经算好顶点位置和法线时，可用 `deform::Stream::from_evaluated_vertices` 创建每顶点 32 字节的姿态流。固定拓扑下按原顶点顺序调用 `update_vertices`。快照返回零切线。需要让 GPU 蒙皮或形态变形写入切线时，使用 `Deformer::stream` 或 `Stream::from_vertices` 创建每顶点 48 字节的完整姿态流。
 
-标准 TLAS 已构建且实例数量不变时，只更新顶点姿态的实例会复用原生描述符。变形仍会更新加速结构包围盒和历史标记。受影响的实例继续计入重建阈值，`SceneStats::instance_writes` 仅统计实际写入的描述符。详见[风动森林验证](hybrid-local-rough.md#第三十五轮变形网格的加速结构与描述符)。
+多个流一起更新时，在帧间保留一个 `deform::VertexUploads::default()`。每帧只把有变动的流放入 `uploads.submit(&[(&stream_a, &verts_a), (&stream_b, &verts_b)])?`。每个流只传一次，所有顶点按绑定顺序排列。空批次、重复目标、跨设备或无效姿态会在提交前报错。可立即复用 CPU 暂存区，同队列的绘制依次读取新姿态。GPU 蒙皮使用 `deform::evaluate_batch`，共享同一份 `&Pose` 的多个部件只生成一份关节矩阵，仍分别输出顶点。
+
+普通 TLAS 构建完成后，如果只更新姿态，实例变换、材质和可见性等都没变，场景会同时复用实例描述符和着色器实例表。此时 `SceneStats::upload_bytes` 可以为零。这个计数不包含单独提交的顶点数据。变化的网格仍会更新包围盒和加速结构，时序重投影仍可读取上一帧顶点。受影响的实例继续计入重建阈值，`SceneStats::instance_writes` 仅统计实际写入的原生描述符。详见[动态场景的更新与测量](dynamic-scene-pipeline.md)和[早期风动森林验证](hybrid-local-rough.md#第三十五轮变形网格的加速结构与描述符)。
 
 - Hybrid 先用光栅深度选出像素中心的实例与三角形，解析出主命中后供后续阶段共用。固定机位、场景未变且没有时序消费者时，继续使用已解析的 G-buffer。无需运动矢量、插件或间接光过滤的 RAW Hybrid 视口使用[三层主命中缓冲](hybrid-local-rough.md#第十四轮省去-raw-hybrid-未读取的运动矢量)，公开可见性接口仍输出四层。无时序依赖的 Path 直接采样相机射线。见[实测、回退条件与验收记录](hybrid-gbuffer.md)。
 - Bevy 实体挂载 `RayLight` 后，系统按可见性和世界变换提取方向光、点光、聚光或矩形光。常量自发光网格参与选灯，贴图自发光仍在命中时求值。

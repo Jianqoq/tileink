@@ -20,8 +20,9 @@ impl ComputeBatch {
     pub(in crate::native) fn add_upload(
         &mut self,
         texture: &NativeTexture,
-        bytes: Vec<u8>,
+        bytes: impl Into<super::resource::TextureBytes>,
     ) -> Result<()> {
+        let bytes = bytes.into();
         if texture.array || self.imports.contains_key(&texture.allocation_id()) {
             return Err("expected a unique 2D asset upload".into());
         }
@@ -38,7 +39,7 @@ impl ComputeBatch {
         let Resource::Texture(input) = &mut self.resources[id.index] else {
             unreachable!()
         };
-        input.bytes = bytes.into();
+        input.bytes = bytes;
         Ok(())
     }
 

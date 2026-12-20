@@ -236,6 +236,7 @@ pub(super) fn compile<'a>(
         irregular_masks,
         material_count: usize::MAX,
         motion: None,
+        host_pose_changes: Vec::new(),
         turnover: if build.refit {
             reuse
                 .map_or(0, |v| v.turnover)

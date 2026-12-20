@@ -22,6 +22,7 @@ use windows::{
 type Inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS;
 type Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
 pub(crate) struct Storage {
+    pub(super) views: Rc<RefCell<super::compute_tables::GeometryViews>>,
     pub(in crate::native::runtime) has_omm: bool,
     pub(super) poses: Vec<Option<Pose>>,
     pub(super) top: ID3D12Resource,
@@ -252,7 +253,24 @@ impl Dx12 {
                 .filter_map(|(i, _)| poses[*i].is_none().then_some(*i))
                 .collect(),
         )?;
+        let views = prior
+            .filter(|old| {
+                old.meshes.len() == data.meshes.len()
+                    && data.meshes.iter().enumerate().all(|(i, m)| {
+                        Rc::ptr_eq(&old.meshes[i], &m.geometry)
+                            && match (&old.poses[i], &poses[i]) {
+                                (None, None) => true,
+                                (Some(a), Some(b)) => {
+                                    a.vertices == b.vertices && a.bytes == b.bytes
+                                }
+                                _ => false,
+                            }
+                    })
+            })
+            .map(|old| Rc::clone(&old.views))
+            .unwrap_or_default();
         Ok(Storage {
+            views,
             clusters,
             has_omm: poses.iter().flatten().any(|p| p.mask.is_some()),
             poses,

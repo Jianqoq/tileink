@@ -148,6 +148,11 @@ pub enum TextureBytes {
     Raw(Vec<u8>),
     Pixels(std::rc::Rc<Vec<u32>>),
 }
+impl From<std::rc::Rc<Vec<u32>>> for TextureBytes {
+    fn from(words: std::rc::Rc<Vec<u32>>) -> Self {
+        Self::Pixels(words)
+    }
+}
 impl From<Vec<u8>> for TextureBytes {
     fn from(bytes: Vec<u8>) -> Self {
         Self::Raw(bytes)

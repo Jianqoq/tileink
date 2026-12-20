@@ -1,6 +1,12 @@
 use super::super::*;
 use crate::native::{runtime::compute::Pass, shaders::BindingKind};
 
+struct BoundSet {
+    pipeline: std::sync::Weak<compute_pipeline::Handles>,
+    set: vk::DescriptorSet,
+    geometry: std::rc::Weak<()>,
+}
+
 /// Moves from a frame into its context cache only after a successful fence wait.
 /// Pool reset and fence reset must never race an in-flight command buffer.
 pub(crate) struct Commands {
@@ -12,6 +18,7 @@ pub(crate) struct Commands {
     pub command: vk::CommandBuffer,
     counts: [u32; 7],
     sets: u32,
+    bound: Vec<Option<BoundSet>>,
 }
 
 impl Commands {
@@ -20,6 +27,7 @@ impl Commands {
         family: u32,
         passes: &[Pass],
         cached: Option<Self>,
+        reuse: bool,
     ) -> Result<Self> {
         let mut this = if let Some(cached) = cached {
             // SAFETY: Only completed slots enter the free cache; this owner exclusively resets their command pool and fence.
@@ -31,8 +39,67 @@ impl Commands {
         } else {
             Self::new(device, family)?
         };
-        this.prepare_descriptors(passes)?;
+        if !reuse && !passes.is_empty() {
+            this.bound.clear();
+            this.prepare_descriptors(passes)?;
+            if passes.iter().any(|p| {
+                p.bindings
+                    .iter()
+                    .any(|(b, _)| b.kind == BindingKind::Read && b.count > 1)
+            }) {
+                this.bound.resize_with(passes.len(), || None);
+            }
+        }
         Ok(this)
+    }
+
+    pub(super) fn compatible(
+        &self,
+        passes: &[Pass],
+        pipelines: &BTreeMap<String, compute_pipeline::Pipeline>,
+    ) -> bool {
+        !self.bound.is_empty()
+            && self.bound.len() == passes.len()
+            && self.bound.iter().zip(passes).all(|(old, p)| {
+                old.as_ref().is_some_and(|slot| {
+                    pipelines.get(p.key()).is_some_and(|pipeline| {
+                        std::ptr::eq(slot.pipeline.as_ptr(), std::sync::Arc::as_ptr(pipeline))
+                    })
+                })
+            })
+    }
+
+    // One pass index owns one set in a command slot. Only the geometry array
+    // can outlive its submission. All other bindings must be rewritten.
+    pub(in crate::native::runtime::vulkan) fn descriptor_set(
+        &mut self,
+        index: usize,
+        pipeline: &compute_pipeline::Pipeline,
+        geometry: Option<&std::rc::Rc<()>>,
+    ) -> Result<(vk::DescriptorSet, bool)> {
+        let tag = geometry.map(std::rc::Rc::downgrade).unwrap_or_default();
+        if let Some(Some(slot)) = self.bound.get_mut(index) {
+            let retained = geometry.is_some() && slot.geometry.ptr_eq(&tag);
+            slot.geometry = tag;
+            return Ok((slot.set, retained));
+        }
+        // SAFETY: The pool belongs to this retired command slot. Its layout
+        // and descriptor limits were checked before recording.
+        let set = unsafe {
+            self.device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(self.descriptors)
+                    .set_layouts(&[pipeline.bindings]),
+            )?[0]
+        };
+        if let Some(entry) = self.bound.get_mut(index) {
+            *entry = Some(BoundSet {
+                pipeline: std::sync::Arc::downgrade(pipeline),
+                set,
+                geometry: tag,
+            });
+        }
+        Ok((set, false))
     }
 
     /// This command slot and the binary semaphore are recycled only when
@@ -57,6 +124,7 @@ impl Commands {
             command: vk::CommandBuffer::null(),
             counts: [0; 7],
             sets: 0,
+            bound: vec![],
         };
         // SAFETY: The live device and compute queue family define owned command-pool, fence and command-buffer allocations.
         unsafe {

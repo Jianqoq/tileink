@@ -187,6 +187,11 @@ impl QueryView {
         // retain the same transform, mask, corner code and device address.
         // Partitioned updates still need a WRITE_INSTANCE for changed bounds.
         let retain = !resize && self.map.partition.is_none() && self.map.built.get();
+        // Changes to a shared pose do not modify a single instance row.
+        // Full motion reads the saved vertices. Camera-only visibility reads
+        // a per-mesh dirty flag instead of matching per-instance stamps.
+        let poses_only = retain && edits.iter().all(|(i, k)| self.keys[*i] == *k);
+        let changed = if poses_only { &[][..] } else { edits };
         let mut instances = Vec::new();
         if resize {
             let header = [
@@ -197,7 +202,7 @@ impl QueryView {
             ];
             append(&mut patches, 0, &[header]);
         }
-        for &(index, key) in edits {
+        for &(index, key) in changed {
             let [a, b, c, _] = key.model.transpose().to_cols_array_2d();
             if !retain || self.keys[index] != key {
                 if instances.is_empty() {
@@ -263,13 +268,18 @@ impl QueryView {
                 .all(|(i, k)| k.id == self.keys[*i].id && k.slot == self.keys[*i].slot))
         .then(|| std::rc::Rc::downgrade(&self.identity));
         self.identity = std::rc::Rc::new(());
+        self.host_pose_changes.clear();
+        if poses_only {
+            self.host_pose_changes
+                .extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
+        }
         if !resize {
-            for &(i, key) in edits {
+            for &(i, key) in changed {
                 self.keys[i] = key;
             }
         }
         self.stats =
-            SceneStats::prepared(&map, &build, edits.len() * 80 + usize::from(resize) * 16);
+            SceneStats::prepared(&map, &build, changed.len() * 80 + usize::from(resize) * 16);
         self.inputs = build.meshes;
         for m in &mut self.inputs {
             m.refresh = false;

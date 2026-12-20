@@ -302,7 +302,7 @@ impl Frame {
                     batch.resources(),
                     &gpu,
                     pipeline,
-                );
+                )?;
                 if let Some(root) = pipeline.grid {
                     let grid = [pass.grid[0], pass.grid[1], pass.grid[2], 0];
                     frame

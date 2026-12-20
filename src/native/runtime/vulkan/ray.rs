@@ -82,6 +82,9 @@ enum Top {
     Partitioned(partition::Ops),
 }
 pub(crate) struct Storage {
+    // The tag covers every address and range in the geometry descriptor array.
+    // It owns no GPU resources. Poses may refresh their contents in place.
+    pub(super) geometry_tag: Rc<()>,
     pub(super) poses: Vec<Option<Pose>>,
     top: Top,
     pub(in crate::native) bottom: Vec<Rc<Bottom>>,
@@ -440,7 +443,22 @@ impl Vulkan {
                 .filter(|&i| poses[i].is_none() && !data.meshes[i].clustered)
                 .collect::<Vec<_>>(),
         )?;
+        let geometry_tag = prior
+            .filter(|old| {
+                old.meshes.len() == data.meshes.len()
+                    && data.meshes.iter().enumerate().all(|(i, m)| {
+                        Rc::ptr_eq(&old.meshes[i], &m.geometry)
+                            && match (&old.poses[i], &poses[i]) {
+                                (None, None) => true,
+                                (Some(a), Some(b)) => Rc::ptr_eq(&a.vertices, &b.vertices),
+                                _ => false,
+                            }
+                    })
+            })
+            .map(|old| Rc::clone(&old.geometry_tag))
+            .unwrap_or_default();
         Ok(Storage {
+            geometry_tag,
             clusters,
             poses,
             report: RefCell::new(report),

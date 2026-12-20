@@ -12,7 +12,9 @@ use crate::{
 
 mod envelope;
 mod palette;
+mod upload;
 pub use palette::{Binding, evaluate_batch};
+pub use upload::VertexUploads;
 
 #[derive(Clone, Copy, Default)]
 pub struct Influence {
@@ -110,40 +112,7 @@ impl Stream {
     /// # Errors
     /// Rejects mismatched counts, invalid positions or normals and upload failures.
     pub fn update_vertices(&self, vertices: &[Vertex]) -> Result<NativeSubmission, NativeError> {
-        use glam::Vec3;
-        if vertices.len() != self.count {
-            return Err(invalid("pose vertex count mismatch"));
-        }
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        let size = (self.image.size[0] * self.image.size[1] * 16) as usize;
-        let mut bytes = Vec::with_capacity(size);
-        for v in vertices {
-            let position = Vec3::from(v.position);
-            let normal = Vec3::from(v.normal);
-            if !position.is_finite() || normal.try_normalize().is_none() {
-                return Err(invalid("invalid evaluated position or normal"));
-            }
-            min = min.min(position);
-            max = max.max(position);
-            bytes.extend_from_slice(bytemuck::bytes_of(&[
-                position.extend(1.).to_array(),
-                normal.extend(0.).to_array(),
-            ]));
-            if self.image.size[0] == FULL_WIDTH {
-                bytes.extend_from_slice(&[0; 16]);
-            }
-        }
-        bytes.resize(size, 0);
-        let batch = ComputeBatch::with_texture_upload(&self.image, bytes)
-            .map_err(NativeError::Recording)?;
-        let upload = self.image.context.submit_compute(&batch)?;
-        self.bounds.set(Some([min, max]));
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        if let Some(tracker) = &self.refinement {
-            tracker.update(self, vertices);
-        }
-        Ok(upload)
+        VertexUploads::default().submit(&[(self, vertices)])
     }
 
     /// Read back one evaluated GPU pose. Drawing the mesh does not require a readback.
@@ -177,18 +146,28 @@ impl Stream {
         Ok(())
     }
 }
-fn pipeline(rows: u32) -> Result<ShaderPipeline, crate::ShaderError> {
+// One header followed by four weights per vector. Bucket counts keep
+// shader variants bounded while a pure skeleton only needs a single row.
+const fn pose_rows(targets: usize) -> usize {
+    (1 + targets.div_ceil(4)).next_power_of_two()
+}
+fn pipeline(rows: u32, targets: usize) -> Result<ShaderPipeline, crate::ShaderError> {
+    let params = pose_rows(targets);
     let common = include_str!("../../shaders/deform.hlsli");
     let kernel = ShaderKernel::new(
         ShaderSources {
-            hlsl: Some(include_str!("../../shaders/deform.hlsl").replace("/* KERNEL */", common)),
+            hlsl: Some(
+                include_str!("../../shaders/deform.hlsl")
+                    .replace("TI_POSE_ROWS", &params.to_string())
+                    .replace("/* KERNEL */", common),
+            ),
             metal: Some(include_str!("../../shaders/deform.metal").replace("/* KERNEL */", common)),
         },
         "deform",
         [64, 1, 1],
         [
             (0, "bind_map", B::Texture),
-            (1, "pose", B::ReadBuffer),
+            (1, "pose", B::Uniform((16 * params) as u32)),
             (2, "stream_out", B::WriteTexture(F::Rgba32Float)),
             (3, "palette", B::ReadBuffer),
         ]
@@ -271,7 +250,8 @@ impl Deformer {
             false,
             F::Rgba32Float,
         )?;
-        let pipeline = pipeline(count.div_ceil(256) as u32).map_err(|e| invalid(&e.to_string()))?;
+        let pipeline = pipeline(count.div_ceil(256) as u32, morph.len() / count)
+            .map_err(|e| invalid(&e.to_string()))?;
         let upload =
             ComputeBatch::with_texture_upload(&atlas, bytemuck::cast_slice(&table).to_vec())
                 .map_err(NativeError::Recording)?;

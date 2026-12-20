@@ -3,18 +3,18 @@
 //! identifiers cross the boundary. Native resources survive viewport updates.
 use super::{
     Camera, Deserialize, LodChain, Mat4, Mesh, Msaa, Panorama, Result, SamplingDevice, Surface,
-    create_mesh, decode_vertex_stream, decode_vertices, fs, pbr,
+    Vertex, create_mesh, decode_vertex_stream, decode_vertices, fs, pbr,
 };
 use std::{
     collections::HashMap,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::Path,
 };
 use tileink::{
     NativeContext, NativeTexture,
     scene3d::{
         Renderer3D, View,
-        deform::Stream,
+        deform::{Stream, VertexUploads},
         sampling::scene::{
             GpuEnvironment, Light, LightKind, PathSchedule, RadianceCache, RayFilter, RayModel,
             TransportMode,
@@ -149,6 +149,7 @@ struct RenderRequest {
     reset: bool,
 }
 struct Asset {
+    vertex_count: usize,
     topology: Option<u64>,
     clusters: Option<u64>,
     spatial: bool,
@@ -234,8 +235,26 @@ fn read_words(path: &Path) -> Result<Vec<u32>> {
     Ok(words.iter().copied().map(u32::from_le_bytes).collect())
 }
 
+// Evaluated poses use the same little-endian, eight-float layout as Vertex.
+// Bound the read by the topology we already accepted, including on a bad file.
+fn read_pose(path: &Path, count: usize, dst: &mut Vec<Vertex>) -> Result<()> {
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.len() != (count * size_of::<Vertex>()) as u64 {
+        return Err("pose vertex count mismatch".into());
+    }
+    dst.resize(count, bytemuck::Zeroable::zeroed());
+    file.read_exact(bytemuck::cast_slice_mut(dst))?;
+    #[cfg(target_endian = "big")]
+    for word in bytemuck::cast_slice_mut::<_, u32>(dst) {
+        *word = u32::from_le(*word);
+    }
+    Ok(())
+}
+
 struct Session {
     renderer: Renderer3D,
+    pose_vertices: Vec<Vec<Vertex>>,
+    pose_uploads: VertexUploads,
     meshes: HashMap<u64, Asset>,
     atlas: Option<(Vec<Image>, pbr::Atlas)>,
     sky: Option<(Image, GpuEnvironment)>,
@@ -247,6 +266,8 @@ impl Session {
     fn new(ctx: &NativeContext) -> Self {
         Self {
             renderer: Renderer3D::new(ctx),
+            pose_vertices: vec![],
+            pose_uploads: VertexUploads::default(),
             meshes: HashMap::new(),
             atlas: None,
             sky: None,
@@ -293,13 +314,16 @@ impl Session {
                 })
         });
         let mut uploaded = 0;
+        let mut pending = Vec::new();
         for (key, (id, pose, topology, clusters)) in live {
-            if self
-                .meshes
-                .get(&key)
-                .is_some_and(|a| a.current == id && (!pose || a.stream.is_some()))
-            {
-                continue;
+            if let Some(asset) = self.meshes.get(&key) {
+                if asset.current == id && (!pose || asset.stream.is_some()) {
+                    continue;
+                }
+                if pose && asset.stream.is_some() {
+                    pending.push((key, id));
+                    continue;
+                }
             }
             let bytes = fs::read(dir.join(format!("{id}.bin")))?;
             let vertices = if topology.is_some() {
@@ -311,6 +335,7 @@ impl Session {
             let asset = match self.meshes.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(Asset {
+                    vertex_count: vertices.len(),
                     topology,
                     clusters,
                     spatial,
@@ -342,13 +367,9 @@ impl Session {
             if pose {
                 // Queue ordered. The visibility pass owns its previous vertex
                 // snapshot, so all instances share this one pose upload.
-                if let Some(stream) = &asset.stream {
-                    drop(stream.update_vertices(&vertices)?);
-                } else {
-                    let (stream, upload) = Stream::from_lod_vertices(&asset.mesh, &vertices)?;
-                    drop(upload);
-                    asset.stream = Some(stream);
-                }
+                let (stream, upload) = Stream::from_lod_vertices(&asset.mesh, &vertices)?;
+                drop(upload);
+                asset.stream = Some(stream);
             } else {
                 // A still can return to the original bind geometry after
                 // a different pose. Never label the old stream as current.
@@ -356,6 +377,26 @@ impl Session {
             }
             asset.current = id;
             uploaded += 1;
+        }
+        if !pending.is_empty() {
+            // Read each shared pose once. Commit the identity changes together
+            // only after the native queue accepts every updated stream.
+            self.pose_vertices.resize_with(pending.len(), Vec::new);
+            let mut updates = Vec::with_capacity(pending.len());
+            for (&(key, id), vertices) in pending.iter().zip(&mut self.pose_vertices) {
+                let asset = &self.meshes[&key];
+                let stream = asset.stream.as_ref().ok_or("missing live pose")?;
+                read_pose(&dir.join(format!("{id}.bin")), asset.vertex_count, vertices)?;
+                updates.push((stream, vertices.as_slice()));
+            }
+            drop(self.pose_uploads.submit(&updates)?);
+            uploaded += pending.len();
+            for (key, id) in pending {
+                self.meshes
+                    .get_mut(&key)
+                    .ok_or("missing live asset")?
+                    .current = id;
+            }
         }
         if self
             .atlas

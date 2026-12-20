@@ -10,7 +10,7 @@ float3 p = BIND(index*5u).xyz;
 float3 n = BIND(index*5u+1u).xyz;
 float4 t = BIND(index*5u+2u);
 for (uint k=0;k<targets;k++) {
-    float weight = POSE(1u+k).x;
+    float weight = POSE(1u+k/4u)[k%4u];
     if (weight == 0.0f) continue;
     uint offset = count*5u+(k*count+index)*3u;
     p += BIND(offset).xyz * weight;

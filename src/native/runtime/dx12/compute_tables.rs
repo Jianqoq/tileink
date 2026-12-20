@@ -183,7 +183,7 @@ impl Tables {
         inputs: &[Resource],
         gpu: &super::compute_resources::Resources,
         pipeline: &super::compute_pipeline::Pipeline,
-    ) {
+    ) -> Result<()> {
         let previous = self.current;
         self.current = self.page_for_pass(pass_index);
         if self.current != previous {
@@ -193,7 +193,7 @@ impl Tables {
             unsafe { self.pages[self.current].bind(list) };
         }
         // SAFETY: Validated reflection and resource indices fit this pass page; the frame retains every referenced descriptor resource.
-        unsafe { self.pages[self.current].write(device, list, pass, inputs, gpu, pipeline) };
+        unsafe { self.pages[self.current].write(device, list, pass, inputs, gpu, pipeline) }
     }
 
     fn page_for_pass(&self, pass: usize) -> usize {
@@ -236,7 +236,7 @@ impl Page {
         inputs: &[Resource],
         gpu: &super::compute_resources::Resources,
         pipeline: &super::compute_pipeline::Pipeline,
-    ) {
+    ) -> Result<()> {
         // SAFETY: Pipeline root slots and page capacities come from validated reflection; every resource and sampler descriptor remains frame-owned.
         unsafe {
             if let Some(root) = pipeline.resources {
@@ -266,26 +266,10 @@ impl Page {
                         .resources
                         .as_mut()
                         .expect("geometry table has a descriptor heap");
-                    // Fill unused entries in the last power-of-two bucket with valid views.
-                    for i in 0..binding.count as usize {
-                        let index = (i / 3).min(map.meshes - 1);
-                        let mesh = &map.native.meshes[index];
-                        let (buffer, len) = if i % 3 == 2
-                            && let Some(p) = &map.native.poses[index]
-                        {
-                            (&p.vertices, p.bytes)
-                        } else {
-                            mesh.buffers()[usize::from(i % 3 == 1)]
-                        };
-                        super::compute_bindings::write(
-                            device,
-                            binding,
-                            buffer,
-                            0,
-                            len / 4,
-                            table.allocate(),
-                        );
-                    }
+                    map.native
+                        .views
+                        .borrow_mut()
+                        .bind(device, binding, &map.native, table)?;
                 } else if let Resource::TextureTable(images) = &inputs[index] {
                     for image in images {
                         super::compute_bindings::write(
@@ -337,6 +321,78 @@ impl Page {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+// CPU-only descriptors can be copied into any recording page. The owning
+// scene keeps the underlying vertex, index and pose buffers alive. Geometry
+// replacement or slot reordering creates a new cache before the next binding.
+#[derive(Default)]
+pub(super) struct GeometryViews(Option<(ID3D12DescriptorHeap, u32)>);
+
+impl GeometryViews {
+    fn bind(
+        &mut self,
+        device: &ID3D12Device,
+        binding: &crate::native::shaders::Binding,
+        map: &super::ray::Storage,
+        dst: &mut Heap,
+    ) -> Result<()> {
+        let count = binding.count;
+        debug_assert_eq!(binding.kind, BindingKind::Read);
+        debug_assert!(dst.next + count as usize <= dst.capacity);
+        // SAFETY: The page planner reserved count slots for this binding. The
+        // source is a non-shader-visible heap on this device. Both heaps hold
+        // CBV/SRV/UAV descriptors. CopyDescriptorsSimple consumes the CPU
+        // descriptors immediately. Each in-flight page has its own copy.
+        unsafe {
+            let views = if let Some((heap, capacity)) = &self.0
+                && *capacity >= count
+            {
+                heap.GetCPUDescriptorHandleForHeapStart()
+            } else {
+                let heap: ID3D12DescriptorHeap =
+                    device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: count,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                        NodeMask: 0,
+                    })?;
+                let start = heap.GetCPUDescriptorHandleForHeapStart();
+                for i in 0..count as usize {
+                    let index = (i / 3).min(map.meshes.len() - 1);
+                    let mesh = &map.meshes[index];
+                    let (buffer, len) = if i % 3 == 2
+                        && let Some(p) = &map.poses[index]
+                    {
+                        (&p.vertices, p.bytes)
+                    } else {
+                        mesh.buffers()[usize::from(i % 3 == 1)]
+                    };
+                    super::compute_bindings::write(
+                        device,
+                        binding,
+                        buffer,
+                        0,
+                        len / 4,
+                        D3D12_CPU_DESCRIPTOR_HANDLE {
+                            ptr: start.ptr + i * dst.step,
+                        },
+                    );
+                }
+                self.0 = Some((heap, count));
+                start
+            };
+            device.CopyDescriptorsSimple(
+                count,
+                dst.allocate(),
+                views,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            );
+        }
+        dst.next += count as usize - 1;
+        Ok(())
     }
 }
 

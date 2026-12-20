@@ -37,18 +37,23 @@ impl Cache {
         device: &ash::Device,
         family: u32,
         passes: &[super::super::compute::Pass],
+        pipelines: &BTreeMap<String, compute_pipeline::Pipeline>,
     ) -> Result<Commands> {
         // Empty batches can reuse command storage without hiding a descriptor pool
         // needed by the next draw. All candidates have completed their fence wait.
-        let preferred = self
+        let matched = self
             .commands
             .iter()
-            .rposition(|commands| {
-                (commands.descriptors == vk::DescriptorPool::null()) == passes.is_empty()
+            .rposition(|c| c.compatible(passes, pipelines));
+        let preferred = matched
+            .or_else(|| {
+                self.commands.iter().rposition(|commands| {
+                    (commands.descriptors == vk::DescriptorPool::null()) == passes.is_empty()
+                })
             })
             .or_else(|| self.commands.len().checked_sub(1));
         let cached = preferred.map(|index| self.commands.swap_remove(index));
-        Commands::prepare(device, family, passes, cached)
+        Commands::prepare(device, family, passes, cached, matched.is_some())
     }
 
     pub(super) fn acquire_storage(

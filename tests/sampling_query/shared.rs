@@ -395,9 +395,9 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
             assert!(view.stats().instance_writes >= 2);
         } else if i != 0 {
             // Deformation keeps the same BLAS address, even on the age
-            // rebuild at i == 3. Only the shader row needs a fresh stamp.
+            // rebuild at i == 3. The instance row stays resident too.
             assert_eq!(view.stats().instance_writes, 0);
-            assert_eq!(view.stats().upload_bytes, 80);
+            assert_eq!(view.stats().upload_bytes, 0);
         }
         let _submit = q.run(view, &rays, 255)?;
         assert_eq!(d.read_f32(q.texture())?[0], [1., 1., 1. + 2. * k, 1.]);

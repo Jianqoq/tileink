@@ -40,7 +40,7 @@ impl QueryView {
         self.motion
             .as_ref()
             .filter(|m| m.rows.is_none())
-            .map_or(&[], |m| &m.header[4..])
+            .map_or(&self.host_pose_changes, |m| &m.header[4..])
     }
     pub(in crate::native::scene3d::sampling) const fn resident_motion(&self) -> bool {
         self.motion.is_some()
@@ -279,6 +279,7 @@ impl QueryCache {
         v.stats.partitions_touched_upper_bound =
             map.partition.as_ref().map_or(0, |g| g.count as usize);
         v.allocation.2 = policy;
+        v.host_pose_changes.clear();
         v.motion = Some(Stream {
             reuse_dense,
             world_positions,

@@ -120,6 +120,14 @@ fn surface_layout_changes_with_equal_descriptor_counts() -> Result<()> {
         ..Default::default()
     };
     let extended = Mesh::with_attributes(&ctx, &verts, QUAD, &[attr; 4])?;
+    // Same pipeline, layout and descriptor count, different buffers.
+    // A retired command slot must refresh its table on both replacements.
+    let other = Attributes {
+        color: [0., 1., 0.5, 1.],
+        extra_uv: [[4., 3.]; 3],
+        ..attr
+    };
+    let replacement = Mesh::with_attributes(&ctx, &verts, QUAD, &[other; 4])?;
     let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
     upload.wait()?;
     let materials = [pbr::Material::default()];
@@ -128,6 +136,8 @@ fn surface_layout_changes_with_equal_descriptor_counts() -> Result<()> {
     pass.enable_surfaces()?;
     for (mesh, expected) in [
         (&basic, Attributes::default()),
+        (&extended, attr),
+        (&replacement, other),
         (&extended, attr),
         (&basic, Attributes::default()),
     ] {
@@ -305,6 +315,52 @@ fn evaluated_stream_preserves_rows_and_cannot_overwrite_gpu_tangents() -> Result
     driver.evaluate(&Pose::default(), &full)?.wait()?;
     full.snapshot(&mut output, &mut attrs)?;
     assert_eq!(attrs[256].tangent, [1., 0., 0., 1.]);
+    Ok(())
+}
+
+#[test]
+fn evaluated_batch_publishes_all_poses_or_none_across_layout_changes() -> Result<()> {
+    use tileink::scene3d::{
+        deform::{Stream, VertexUploads},
+        pbr::Attributes,
+    };
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let base = vertices();
+    let mut moved = base;
+    moved[0].position[0] += 0.5;
+    moved[1].normal = [0., 2., 1.];
+    let (a, first) = Stream::from_evaluated_vertices(&ctx, &base)?;
+    let (b, second) = Stream::from_vertices(&ctx, &moved)?;
+    let mut uploads = VertexUploads::default();
+    let mut bad = base;
+    bad[3].position[0] = f32::NAN;
+    assert!(uploads.submit(&[]).is_err());
+    assert!(uploads.submit(&[(&a, &moved), (&a, &base)]).is_err());
+    assert!(uploads.submit(&[(&a, &moved), (&b, &bad)]).is_err());
+    let check = |s: &Stream, v: &[tileink::scene3d::Vertex]| -> Result<()> {
+        let mut data = base;
+        let mut attrs = [Attributes::default(); 4];
+        s.snapshot(&mut data, &mut attrs)?;
+        for ((got, want), attr) in data.iter().zip(v).zip(attrs) {
+            assert_eq!(got.position, want.position);
+            assert_eq!(got.normal, want.normal);
+            assert_eq!(attr.tangent, [0.; 4]);
+        }
+        Ok(())
+    };
+    check(&a, &base)?;
+    check(&b, &moved)?;
+    let update = uploads.submit(&[(&a, &moved), (&b, &base)])?;
+    // Reuse both CPU staging slots before waiting on either queue ticket.
+    let next = uploads.submit(&[(&b, &moved), (&a, &moved)])?;
+    check(&a, &moved)?;
+    check(&b, &moved)?;
+    for job in [first, second, update, next] {
+        job.wait()?;
+    }
+    ctx.check_validation()?;
     Ok(())
 }
 
@@ -513,7 +569,7 @@ fn motion_tracks_rigid_morph_and_skin_and_resets_on_cut() -> Result<()> {
                 },
             )?
             .wait()?;
-            if only_poses {
+            if only_poses || !dense {
                 camera_only.run(view, PrimaryCamera::default())?.wait()?;
                 if (2..=5).contains(&i) {
                     assert_eq!(d.read_f32(camera_only.hits())?[35][0], 1e8);
