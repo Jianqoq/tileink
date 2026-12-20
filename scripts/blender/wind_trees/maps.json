@@ -1,0 +1,67 @@
+{
+  "bark_willow_02_diff_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_willow_02/bark_willow_02_diff_4k.jpg",
+    "bytes": 16154740,
+    "sha256": "c43752aedf4d10fb55479223d4935368c407af8834a7450c52a6dba13308ef8e"
+  },
+  "bark_willow_02_disp_2k.exr": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/2k/bark_willow_02/bark_willow_02_disp_2k.exr",
+    "bytes": 4584214,
+    "sha256": "01a83ce4dad95de728184fd010c80023f47bdcf37b9eb87c2b3005cb8add1a70"
+  },
+  "bark_willow_02_nor_gl_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_willow_02/bark_willow_02_nor_gl_4k.jpg",
+    "bytes": 18403595,
+    "sha256": "61ba79159ee88883bbd005d1d44217df2a25fc5f99afbd8e14f70be29c8080f8"
+  },
+  "bark_willow_02_rough_2k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/bark_willow_02/bark_willow_02_rough_2k.jpg",
+    "bytes": 2172857,
+    "sha256": "360bfce5b6f8ff6fd6ab5c8b61dcdaa4bcc36c86c920964c71d38e8fc671ebcb"
+  },
+  "jolcham_oak_bark_01_diff_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/jolcham_oak_bark_01/jolcham_oak_bark_01_diff_4k.jpg",
+    "bytes": 28356845,
+    "sha256": "030866e13b959d93073bff31ea13c3a0c5f2a5dca5452e7840d5e50ab7d85ab8"
+  },
+  "jolcham_oak_bark_01_disp_2k.exr": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/2k/jolcham_oak_bark_01/jolcham_oak_bark_01_disp_2k.exr",
+    "bytes": 2927740,
+    "sha256": "914c8ebdc4f447994fc816a19245d2db55cdf544519e68924e43dddf24c1630c"
+  },
+  "jolcham_oak_bark_01_nor_gl_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/jolcham_oak_bark_01/jolcham_oak_bark_01_nor_gl_4k.jpg",
+    "bytes": 37209709,
+    "sha256": "96485e1211cb737b799d383e31a724df525b4e8a23177ff4b61031217c757f02"
+  },
+  "jolcham_oak_bark_01_rough_2k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/jolcham_oak_bark_01/jolcham_oak_bark_01_rough_2k.jpg",
+    "bytes": 3347715,
+    "sha256": "831efb4bfef79ee43270f99e0c0428b2723c34725341ca4357b102102b1d0eec"
+  },
+  "knotted_pine_bark_diff_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/knotted_pine_bark/knotted_pine_bark_diff_4k.jpg",
+    "bytes": 11870965,
+    "sha256": "b73ce5eb1f410786d54b01ee02265d27d111f4d0f3d23aa71d61f205a1d6eef9"
+  },
+  "knotted_pine_bark_disp_2k.exr": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/exr/2k/knotted_pine_bark/knotted_pine_bark_disp_2k.exr",
+    "bytes": 1100006,
+    "sha256": "154898a5d586a77c5d894cf7c1d738a6f351e6dcfacd25bfca2c7541315b4a28"
+  },
+  "knotted_pine_bark_nor_gl_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/knotted_pine_bark/knotted_pine_bark_nor_gl_4k.jpg",
+    "bytes": 20141969,
+    "sha256": "9bc922e536114e99652764911674155a687d06bf93dde913e0bb6631a343c4cd"
+  },
+  "knotted_pine_bark_rough_2k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knotted_pine_bark/knotted_pine_bark_rough_2k.jpg",
+    "bytes": 2244117,
+    "sha256": "edf078e30f5da62d19c9e607de2d0af54305c9096b7a323a36d18436d934a18a"
+  },
+  "lythwood_field_4k.exr": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/lythwood_field_4k.exr",
+    "bytes": 21166389,
+    "sha256": "e441662b810eac8abbe89cdc92cbcfeb2a8dc4aa97404415021d6a1e887ddf99"
+  }
+}

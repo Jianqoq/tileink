@@ -2,6 +2,8 @@
 
 The Windows x64 extension supplies a Blender render engine with F12 output and a perspective Rendered viewport. It was tested with Blender 5.3.1 on an RTX 4090. The manifest targets Blender 5.0 and later. The example worker is built locally from this repository for each graphics API.
 
+For a generated wind test with fully modeled leaves, attached branches and animated grass, see the [Blender tree study](wind_trees/README.md). Its files stay independent of the extension and can also be rendered in Cycles.
+
 ## Build and run
 
 From the repository root, with a Windows Rust toolchain and Blender installed, run
