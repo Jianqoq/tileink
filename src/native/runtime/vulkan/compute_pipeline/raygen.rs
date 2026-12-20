@@ -85,6 +85,7 @@ impl Support {
         device: &ash::Device,
         properties: &vk::PhysicalDeviceProperties,
         key: &str,
+        partitioned: bool,
         layout: vk::PipelineLayout,
         stage: vk::PipelineShaderStageCreateInfo<'_>,
     ) -> Result<Box<Kernel>> {
@@ -106,7 +107,11 @@ impl Support {
             device,
             properties,
             key,
-            b"native-local-raygen-inline-v1",
+            if partitioned {
+                b"native-local-raygen-ptlas-inline-v1"
+            } else {
+                b"native-local-raygen-inline-v1"
+            },
             |cache| unsafe {
                 self.api.create_ray_tracing_pipelines(
                     vk::DeferredOperationKHR::null(),

@@ -89,6 +89,10 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
     for (guide, specular) in motion[4..].iter_mut().zip(&lobes[16..20]) {
         guide[3] = specular[3];
     }
+    // The third receiver has no reflected target. In the shared layout it
+    // carries primary sheet illumination. Blue must not become a distance.
+    motion[6] = [-1., 0.25, 0.5, 0.75];
+    motion[7][0] = 1.;
     let optics = device.upload([4, 2], &motion)?;
     // The distance-only producer omits RGB lighting, not either motion
     // vector. The third pixel falls back to the measured glossy distance.
@@ -137,6 +141,24 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
                 .readback(args[slot].0)
                 .map_err(NativeError::Recording)?;
         }
+        if height == 1 {
+            // Use the prepared HDR as an identity reconstructor. A single
+            // tagged pixel must contribute exactly once, including across
+            // its boundary with unmarked pixels and an optical receiver.
+            let compose = pipeline(
+                RayFilter::RayReconstruction(RayModel::F),
+                size,
+                FilterStage::Daylight,
+            )?;
+            let film = b.buffer(bytemuck::bytes_of(&[0.25f32, 0., 0., 0.]).to_vec())?;
+            let result =
+                b.overwrite_texture(&ctx.create_texture_format(size, 1, false, F::Rgba32Float)?)?;
+            b.record(
+                &compose,
+                &[args[3], args[10], args[7], args[7], film, result],
+            )?;
+            b.batch.readback(result.0).map_err(NativeError::Recording)?;
+        }
         let data = b.submit()?.readback()?;
         // Half-float pairs after jitter removal and conversion to normalized UV.
         // Every primary is (+.125,+.125). Reflections are respectively
@@ -148,6 +170,17 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
         );
         assert_eq!(data[2], bytemuck::bytes_of(&[5.0f32, 5., 3., 65504.]));
         assert_eq!(data[3], bytemuck::bytes_of(&[2.0f32; 4]));
+        if height == 1 {
+            // Cubic B-spline integrated at a quarter-pixel shift. The
+            // coefficients sum to 384/384, including the dark background.
+            for (i, value) in data[4].chunks_exact(16).enumerate() {
+                let rgba: [f32; 4] = bytemuck::pod_read_unaligned(value);
+                let k = [1., 121., 235., 27.][i] / 384. - f32::from(i == 2);
+                for (v, sun) in rgba.into_iter().zip([0.25, 0.5, 0.75, 0.]) {
+                    assert!((v - (1. + k * sun)).abs() < 1e-5, "{i} {rgba:?}");
+                }
+            }
+        }
     }
     ctx.check_validation()?;
     Ok(())
@@ -169,7 +202,9 @@ pub(in crate::native::scene3d) struct FilterPass {
     session: Rc<sdk::Session>,
     prepare: ShaderPipeline,
     shared_prepare: Option<ShaderPipeline>,
+    method: RayFilter,
     compose: ShaderPipeline,
+    daylight: Option<ShaderPipeline>,
     planes: Vec<NativeTexture>,
     pending: Option<History>,
     history: Option<History>,
@@ -259,7 +294,9 @@ impl FilterPass {
             shared_prepare: rr
                 .then(|| pipeline(method, size, FilterStage::Shared))
                 .transpose()?,
+            method,
             compose: pipeline(method, size, FilterStage::Compose)?,
+            daylight: None,
             planes,
             history: None,
             pending: None,
@@ -366,6 +403,7 @@ impl RayPass for FilterPass {
             );
         }
         let mut args = vec![params, vis, lobes, combined];
+        let mut optics = lobes;
         if self.session.nrd() {
             args.extend_from_slice(&img[..6]);
         } else {
@@ -378,11 +416,10 @@ impl RayPass for FilterPass {
             }
             // A manually configured transport may omit the optical atlas.
             // shift.w prevents reads from the placeholder in that case.
-            args.push(if let Some(secondary) = secondary {
-                b.import_texture(secondary)?
-            } else {
-                lobes
-            });
+            if let Some(secondary) = secondary {
+                optics = b.import_texture(secondary)?;
+            }
+            args.push(optics);
         }
         let prepare = if direct {
             self.shared_prepare
@@ -406,8 +443,23 @@ impl RayPass for FilterPass {
         } else {
             resolve.push(img[img.len() - 1]);
         }
+        let compose = if direct && transport.has_daylight() {
+            // Share the already bound optical atlas. Convert the SDK sample
+            // offset back to the displacement of projected geometry.
+            resolve[1] = optics;
+            let [x, y] = current.jitter;
+            resolve.push(b.buffer(bytemuck::bytes_of(&[-x, -y, 0., 0.]).to_vec())?);
+            if let Some(kernel) = &self.daylight {
+                kernel
+            } else {
+                self.daylight
+                    .insert(pipeline(self.method, size, FilterStage::Daylight)?)
+            }
+        } else {
+            &self.compose
+        };
         resolve.push(output);
-        b.record(&self.compose, &resolve)?;
+        b.record(compose, &resolve)?;
         self.history = None;
         self.pending = Some(History {
             stream,
@@ -423,22 +475,27 @@ enum FilterStage {
     Prepare,
     Shared,
     Compose,
+    Daylight,
 }
 fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPipeline> {
-    let compose = stage == FilterStage::Compose;
+    let daylight = stage == FilterStage::Daylight;
+    let compose = stage == FilterStage::Compose || daylight;
     let shared = stage == FilterStage::Shared;
     let rr = matches!(method, RayFilter::RayReconstruction(_));
     let (entry, code, names, write) = if compose {
         let mut names = vec!["combined", "lobes", "tint", "filtered"];
-        if !rr {
+        if daylight {
+            names.push("Film");
+        } else if !rr {
             names.push("gloss");
         }
+        let write = names.len();
         names.push("result");
         (
             "compose",
             include_str!("../../../../shaders/sampling/scene/filter_compose.hlsl"),
             names,
-            if rr { 4 } else { 5 },
+            write,
         )
     } else {
         let mut names = vec![
@@ -464,7 +521,8 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
         )
     };
     let source = format!(
-        "#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        "#define DAYLIGHT {}\n#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        u8::from(daylight),
         u8::from(shared),
         u8::from(rr),
         u8::from(method == RayFilter::Relax)
@@ -486,7 +544,9 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
             } else {
                 F::Rgba16Float
             };
-        let (kind, usage) = if !compose && i == 0 {
+        let (kind, usage) = if *name == "Film" {
+            (B::Uniform(16), R::Buffer)
+        } else if !compose && i == 0 {
             (B::Uniform(32), R::Buffer)
         } else {
             (

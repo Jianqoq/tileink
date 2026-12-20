@@ -2,8 +2,14 @@
 // Optical flow is measured in the previous jittered film. A planar mirror
 // has an exact virtual target. For curved glass use a locally parallel
 // interface and the refracted virtual depth (a first-order approximation).
-float3 ti_prior_point(TiHit hit){
-    if(TI_RAW(12).y==0)return hit.position;
+bool ti_needs_pose(TiHit hit){
+    uint motion=TI_RAW(12).y;
+    // Negative vertex stride marks a posed mesh. A placement-only
+    // change still needs the old affine matrix for every mesh.
+    return motion==1u || (motion==2u && ti_table(objects,1u+5u*hit.obj).w<0);
+}
+float3 ti_prior_point(TiHit hit,bool moved){
+    if(!moved)return hit.position;
     uint motion_object;
     float3 x=ti_object_local(hit,TI_RAW(12).z,motion_object);
 #if TI_LOCAL_RAYGEN
@@ -15,8 +21,9 @@ float3 ti_prior_point(TiHit hit){
 float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n,
                          float travel,bool through){
     if(TI_RAW(12).x==0)return 1e8f;
-    float3 plane=ti_prior_point(primary);
-    float3 prior_hit=ti_prior_point(target);
+    bool moved=ti_needs_pose(primary);
+    float3 plane=ti_prior_point(primary,moved);
+    float3 prior_hit=ti_prior_point(target,ti_needs_pose(target));
     float3 anchor;
     if(through){
         float3 relative=(prior_hit-plane)-(target.position-primary.position);
@@ -24,15 +31,15 @@ float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n
     }else{
         // Transport the smooth normal by the change of facet orientation,
         // including skinned triangles. Reject collapsed and flipped facets.
-        if(TI_RAW(12).y!=0){
+        if(moved){
             float3 a,e,f;
             ti_triangle_edges(primary.obj,primary.prim,a,e,f);
             primary.uv=0;
-            float3 b=ti_prior_point(primary);
+            float3 b=ti_prior_point(primary,true);
             primary.uv=float2(1,0);
-            float3 u=ti_prior_point(primary)-b;
+            float3 u=ti_prior_point(primary,true)-b;
             primary.uv=float2(0,1);
-            float3 v=ti_prior_point(primary)-b;
+            float3 v=ti_prior_point(primary,true)-b;
             float3 current=normalize(cross(e,f)),old_n=normalize(cross(u,v));
             float cos_angle=dot(current,old_n);
             if(!(cos_angle>0))return 1e8f;

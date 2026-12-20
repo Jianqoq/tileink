@@ -8,6 +8,8 @@ title: 独立采样
 
 ## GPU 光照传输
 
+RR 可独立跟踪光滑电介质上的反射运动。1 SPP 时，在共享 G-buffer、单方向光和集中 HDR 环境的特定 Deferred Local 配置下，粗糙透光薄片的直射日光按像素覆盖单独合成。更高采样数继续使用逐样本覆盖。第三方滤镜只有显式启用 `RayPlugin::separates_sunlight()` 才会接收到这种光学数据。
+
 `scene::GpuTransport` 共用混合、实时路径与参考积分。先运行主可见性，再按视口创建实例。下例用一个储备池分配零到三次反弹的直接连接。
 
 ```rust
@@ -190,6 +192,8 @@ for (i, view_projection) in cameras.into_iter().enumerate() {
 外部求值的动态网格可用 `deform::Stream::from_lod_vertices(&mesh, vertices)?` 跟踪相对绑定姿态的位移范围。共享姿态的实例按每个细化组取最高需求。没有有效位移范围时使用完整网格。RTX 动态网格可复用簇模板，带透明度微贴图的簇直接构建。两条路径都只更新位置发生变化的簇。
 
 外部程序已经算好顶点位置和法线时，可用 `deform::Stream::from_evaluated_vertices` 创建每顶点 32 字节的姿态流。固定拓扑下按原顶点顺序调用 `update_vertices`。快照返回零切线。需要让 GPU 蒙皮或形态变形写入切线时，使用 `Deformer::stream` 或 `Stream::from_vertices` 创建每顶点 48 字节的完整姿态流。
+
+Hybrid 与 Path 可通过 `pbr::RaySettings::tlas` 传入 `TlasPolicy`，与 `geometry` 及几何精度独立。`renderer.ray_scene()` 返回的快照可以查询 `tlas_mode()`、`partition_count()` 和 `acceleration_bytes()`。`stats().partitions_touched_upper_bound` 为更新分区数量的上界。顶层分区可减少未变化区域的更新，但仍会影响光线遍历成本。对比时应把构建、光照和整帧分开计时。
 
 每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构，默认 `TlasMode::Standard`。需要 PTLAS 时显式指定 `TlasMode::Partitioned`，分组容量 `group_size` 默认为 256。可用 `device.supports_partitioned_queries()` 检查能力，设备不支持或分区数超限会返回错误。通过 `view.tlas_mode()`、`view.stats().partitions_touched_upper_bound` 和 `view.acceleration_bytes().total()` 检查模式、更新范围及显存。
 

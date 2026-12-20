@@ -627,7 +627,7 @@ impl Storage {
                 t.bottom.mark_end(cmd)?;
                 t.top.mark_start(cmd)?;
             }
-            ops.record(device, cmd, self.work.scratch);
+            ops.record(device, cmd, self.work.scratch, shaders);
         }
         if let Some(t) = timers {
             t.top.mark_end(cmd)?;

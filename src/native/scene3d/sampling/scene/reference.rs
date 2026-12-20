@@ -56,6 +56,7 @@ pub struct GpuReferenceTracer {
     pub(super) optical: bool,
     pub(super) distance_guides: bool,
     pub(super) shared_guides: Option<[NativeTexture; 3]>,
+    pub(super) separate_sunlight: bool,
     pub(super) guiding: bool,
     allocator: Option<ShaderPipeline>,
     pub(super) adaptive: Option<super::allocation::History>,
@@ -111,6 +112,7 @@ impl GpuReferenceTracer {
             optical: false,
             distance_guides: false,
             shared_guides: None,
+            separate_sunlight: false,
             joint_mis: true,
             caustics: 1,
             guides: None,
@@ -127,6 +129,10 @@ impl GpuReferenceTracer {
     pub fn output(&self) -> Option<&NativeTexture> {
         self.published.map(|i| &self.images[i])
     }
+    pub(super) fn has_daylight(&self) -> bool {
+        self.kernel.as_ref().is_some_and(|(_, f, _)| f.daylight)
+    }
+
     /// Schedule of the published image, independent of pending setting changes.
     #[must_use]
     pub fn active_schedule(&self) -> Option<super::PathSchedule> {
@@ -519,6 +525,7 @@ impl GpuReferenceTracer {
             // The filtered Local pass owns both MIS directions. Stratify
             // the primary pair for the same fixed sampling mode across
             // budgets, independently of the light-tree specialization.
+            daylight: false,
             stratified_sky: film_single
                 && self.split
                 && deferred
@@ -556,8 +563,14 @@ impl GpuReferenceTracer {
             .filter(|_| features.distance_suffix());
         let planes = if rr_surface.is_some() {
             features.signals = Signals::SharedDistances;
+            // The filter must opt in independently of shared G-buffer
+            // targets. Other consumers retain the ordinary optical atlas.
+            features.daylight = self.separate_sunlight
+                && self.joint_mis
+                && palette.has_transmission
+                && features.can_split_daylight();
             #[cfg(feature = "vulkan")]
-            if let Some(grid) = features.inline_ray_grid(size, scene.map.partition.is_some()) {
+            if let Some(grid) = features.inline_ray_grid(size) {
                 features.ray_generation = context.adapter.supports_local_ray_generation(grid);
             }
             1
@@ -671,6 +684,14 @@ impl GpuReferenceTracer {
         let mut raw = vec![[0u32; 4]; 23 + usize::from(deferred)];
         if deferred {
             raw[23] = [lamps[0], lamps[1], count_lamps, lights.base.active];
+            if features.daylight {
+                let sky = lights
+                    .extra
+                    .environment
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing sky for daylight sampling"))?;
+                raw.push(sky.sky_projection());
+            }
         }
         if let Some([x, y]) = film {
             // Projection displacement, in pixels. Undo it for samples
@@ -736,7 +757,14 @@ impl GpuReferenceTracer {
                 })
             {
                 pose = snapshot;
-                raw[12] = [1, u32::from(pose.is_some()), raw.len() as u32, 0];
+                // Pose-only updates leave every rigid mesh in world space.
+                // The optical pass can use the hit point directly for those.
+                let motion = match pose {
+                    None => 0,
+                    Some(_) if scene.placements_held() => 2,
+                    Some(_) => 1,
+                };
+                raw[12] = [1, motion, raw.len() as u32, 0];
                 for (i, row) in camera
                     .view_projection
                     .transpose()

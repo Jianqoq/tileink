@@ -56,6 +56,7 @@ macro_rules! options {
 options! {
     Mode{Off,Hybrid,Path}
     GeometryMode{Tileink,RtxMegaGeometry}
+    TopLevel{Standard,Partitioned}
     Pattern{Independent,Stratified,Adaptive,BlueNoise}
     Reuse{Off,Direct,Indirect,Path,Enhanced}
     Cache{Native,Sharc,Nrc}
@@ -67,6 +68,7 @@ options! {
 pub struct Options {
     pub mode: Mode,
     pub geometry: GeometryMode,
+    pub top_level: TopLevel,
     /// Independent of the acceleration structure. Original is lossless.
     pub continuous_lod: bool,
     pub lod_error_pixels: f32,
@@ -106,6 +108,7 @@ impl Default for Options {
         Self {
             mode: Mode::Off,
             geometry: GeometryMode::Tileink,
+            top_level: TopLevel::Standard,
             continuous_lod: false,
             lod_error_pixels: 0.25,
             lod_cache_mib: 64,
@@ -172,6 +175,13 @@ impl Options {
             geometry: match self.geometry {
                 GeometryMode::Tileink => RayGeometry::Tileink,
                 GeometryMode::RtxMegaGeometry => RayGeometry::RtxMegaGeometry,
+            },
+            tlas: TlasPolicy {
+                mode: match self.top_level {
+                    TopLevel::Standard => TlasMode::Standard,
+                    TopLevel::Partitioned => TlasMode::Partitioned,
+                },
+                ..Default::default()
             },
             mode: match self.mode {
                 Mode::Off => return None,
@@ -248,6 +258,7 @@ mod tests {
     fn ray_geometry_defaults_and_round_trips() {
         let mut options: Options = serde_json::from_str(r#"{"mode":"Hybrid"}"#).unwrap();
         assert_eq!(options.settings().unwrap().geometry, RayGeometry::Tileink);
+        assert_eq!(options.settings().unwrap().tlas, TlasPolicy::default());
         assert!(!options.continuous_lod);
         options.lod_error_pixels = f32::NAN;
         assert!(options.valid());
@@ -259,9 +270,15 @@ mod tests {
         assert!(options.valid());
         options.lod_error_pixels = 0.125;
         options.lod_cache_mib = 0;
+        options.top_level = TopLevel::Partitioned;
+        assert_eq!(options.settings().unwrap().tlas.mode, TlasMode::Partitioned);
         options.geometry = GeometryMode::RtxMegaGeometry;
         let restored: Options =
             serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(
+            restored.settings().unwrap().tlas.mode,
+            TlasMode::Partitioned
+        );
         assert!(restored.continuous_lod);
         assert_eq!(restored.lod_error_pixels, 0.125);
         assert_eq!(restored.lod_cache_mib, 0);

@@ -314,6 +314,8 @@ CPU 持有场景拓扑、资源分配、命令录制、阈值和策略。变形�
 
 ### 顶层加速结构选择
 
+视口可以用 `pbr::RaySettings::tlas` 选择顶层结构。Studio 和 Blender 0.1.7 的对应设置为 **Top level**。参见[风动中庭的顶层结构与 RR F 实测](forest-ptlas-rr.md)。
+
 每个查询缓存默认使用普通 TLAS。游戏可以在加载关卡时检查设备能力，明确选择 PTLAS。只要调用方没有更改模式，实例数量、运动比例和帧时间都不会改变选择。实例更新、容量不足或达到更新次数上限时，仍可更新或重建同类型的结构。开发者显式更改模式需要完整构建，建议放在加载阶段。
 
 每个查询缓存独立配置。DX12 使用 [NVAPI 的原生 PTLAS 接口](https://docs.nvidia.com/nvapi/group__dx.html)，Vulkan 使用 [VK_NV_partitioned_acceleration_structure](https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_partitioned_acceleration_structure.html)。普通硬件光线查询能力不能保证支持分区。二者共用同一组 BLAS、场景记录、候选生成、路径重放和命中 ID 映射。

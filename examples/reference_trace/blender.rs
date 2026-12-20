@@ -136,6 +136,7 @@ struct RenderRequest {
     filter: Filter,
     mode: Mode,
     ray_geometry: Option<String>,
+    tlas_mode: Option<String>,
     lod_mode: Option<String>,
     lod_error_pixels: Option<f32>,
     lod_cache_mib: Option<u32>,
@@ -423,6 +424,14 @@ impl Session {
             Some("RtxMegaGeometry") => pbr::RayGeometry::RtxMegaGeometry,
             Some(_) => return Err("unknown Tileink ray geometry mode".into()),
         };
+        let tlas = pbr::TlasPolicy {
+            mode: match f.tlas_mode.as_deref() {
+                Some("Standard") | None => pbr::TlasMode::Standard,
+                Some("Partitioned") => pbr::TlasMode::Partitioned,
+                Some(_) => return Err("unknown TLAS mode".into()),
+            },
+            ..Default::default()
+        };
         let lod_error = match f.lod_mode.as_deref() {
             Some("Original") | None => 0.,
             Some("Continuous") => f
@@ -526,6 +535,7 @@ impl Session {
             .collect();
         let settings = pbr::RaySettings {
             geometry,
+            tlas,
             samples: f.samples,
             single_frame: f.single_frame,
             bounces: f.bounces,
@@ -591,7 +601,9 @@ impl Session {
             fs::write(dir.join("linear.rgba"), bytemuck::cast_slice(&linear))?;
         }
         let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
-        let mut reply = serde_json::json!({"uploaded":uploaded,"material_rows":materials.len(),"plugins":plan.passes,
+        let snapshot = self.renderer.ray_scene().ok_or("missing ray scene")?;
+        let mut reply = serde_json::json!({"uploaded":uploaded,
+            "tlas_mode":format!("{:?}",snapshot.tlas_mode()), "partitions":snapshot.partition_count(),"material_rows":materials.len(),"plugins":plan.passes,
             "history_index":self.renderer.ray_history_index(),
             "lod_error_pixels":lod_error, "lod_instances":result.stats.simplified,
             "lod_pages":result.stats.virtual_pages, "lod_upload_bytes":result.stats.page_upload_bytes,
@@ -609,12 +621,22 @@ impl Session {
             _ => serde_json::Value::Null,
         };
         if f.profiling.cluster_diagnostics {
-            let snapshot = self.renderer.ray_scene().ok_or("missing ray scene")?;
+            let stats = snapshot.stats();
+            let bytes = snapshot.acceleration_bytes();
+            reply["top_bytes"] = bytes.top.into();
+            reply["instance_bytes"] = bytes.instances.into();
+            reply["scratch_bytes"] = bytes.scratch.into();
+            reply["instance_writes_upper_bound"] = stats.instance_writes.into();
+            reply["partitions_touched_upper_bound"] = stats.partitions_touched_upper_bound.into();
+            reply["mesh_builds"] = stats.mesh_builds.into();
+            reply["mesh_refits"] = stats.mesh_refits.into();
+            reply["top_reused"] = stats.top_reused.into();
+            reply["scene_update"] = format!("{:?}", stats.update).into();
             reply["template_builds"] = snapshot.cluster_template_builds().into();
             reply["cluster_updates"] = snapshot
                 .read_cluster_updates(&SamplingDevice::new(ctx))?
                 .into();
-            reply["bottom_bytes"] = snapshot.acceleration_bytes().bottom.into();
+            reply["bottom_bytes"] = bytes.bottom.into();
         }
         if let Some(timing) = timing {
             reply["timing"] = timing;

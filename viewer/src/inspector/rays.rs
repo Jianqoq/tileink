@@ -70,6 +70,16 @@ impl Panel {
             ],
             |q, mode| q.geometry = mode,
         )?;
+        self.group("Top level")?;
+        self.ray_choices(
+            game,
+            r.top_level,
+            &[
+                ("TLAS", TopLevel::Standard),
+                ("PTLAS", TopLevel::Partitioned),
+            ],
+            |q, mode| q.top_level = mode,
+        )?;
         self.group("Geometry detail")?;
         self.ray_choices(
             game,

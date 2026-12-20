@@ -79,7 +79,8 @@ void prepare(uint2 p:SV_DispatchThreadID){
     s=float4(0,0,0,d.y);
     d.w=d.x;
     // The producer stores the same dominant hit distance beside the IDs.
-    specular=float4(0,0,0,optics[p+step_y].w);
+    float4 target=optics[p+step_y];
+    specular=float4(0,0,0,target.x<0?0:target.w);
 #else
     float4 nr;
     float3 base;
@@ -147,9 +148,14 @@ void prepare(uint2 p:SV_DispatchThreadID){
     diffuse_out[p]=float4(specular.xyz,0);
 #endif
     spec_out[p]=s.w;
-    // Resolve all visible surfaces before reconstruction. Off-surface
-    // radiance is noisy, too, and must not be added after the SDK.
-    hdr_out[p]=clamp(combined[p],0,65504);
+    float4 hdr=combined[p];
+#if SHARED_SURFACE
+    // A negative receiver ID carries exact primary sunlight on a diffuse
+    // sheet. The SDK reconstructs all stochastic radiance, including sky,
+    // reflections and indirect light. Never interpret blue as hit distance.
+    if(target.x<0)hdr.rgb-=target.yzw;
+#endif
+    hdr_out[p]=clamp(hdr,0,65504);
     distance_out[p]=d.w;
 #else
     float3 q=n/dot(abs(n),1.0f.xxx);

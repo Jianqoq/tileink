@@ -8,6 +8,8 @@ title: Independent sampling
 
 ## GPU light transport
 
+RR tracks smooth dielectric reflections independently of surface motion. At 1 SPP, eligible Deferred Local configurations with a shared G-buffer, one directional light and a concentrated HDR sky resolve direct sunlight on rough diffuse sheets using pixel coverage. Higher sample counts retain multisample coverage. Third-party filters receive the tagged optical data only if they opt into `RayPlugin::separates_sunlight()`.
+
 The live viewport accepts `RaySettings::path_guiding` with `reuse = Off`. Set `TRACE_GUIDING=on` in `reference_trace live` to try it. Guiding uses world-space directions from the previous frame and leaves radiance caching under separate control. Fixed-budget ReSTIR reads the scene material table directly. A full screen material atlas is generated only when requested by a plugin.
 
 Create one `scene::GpuTransport` per view after setting up primary visibility. Hybrid consumes primary hits and traces secondary rays. Path traces the camera rays. Reference starts from a fresh jittered film. Use `render_raster` to supply a matching external visibility atlas in Hybrid mode.
@@ -188,6 +190,8 @@ Use `Mesh::with_spatial_ray_clusters(ctx, vertices, indices, attributes)?` to gr
 For evaluated poses, `deform::Stream::from_lod_vertices(&mesh, vertices)?` tracks displacement relative to the bind mesh. Instances sharing a pose use the finest requested level per group. Missing bounds retain full detail. Animated RTX meshes reuse cluster templates where possible. Clusters with opacity micromaps use direct builds. Both paths update only clusters with changed positions.
 
 For positions and normals evaluated outside Tileink, use `deform::Stream::from_evaluated_vertices` to create a 32-byte pose per vertex. Call `update_vertices` in bind order while topology stays fixed. Snapshots return zero tangents. For GPU skinning or morph targets, allocate a 48-byte pose with `Deformer::stream` or `Stream::from_vertices` so the deformer can write tangents.
+
+Hybrid and Path accept a `TlasPolicy` in `pbr::RaySettings::tlas` independently of `geometry` and mesh detail. Inspect `tlas_mode()`, `partition_count()` and `acceleration_bytes()` on the snapshot returned by `renderer.ray_scene()`. The `stats().partitions_touched_upper_bound` field bounds the number of partitions touched. Partitioning can avoid work in unchanged regions and can also affect traversal. Measure build time, lighting and the whole frame separately.
 
 Each query cache defaults to `TlasMode::Standard`. To require PTLAS, set `cache.policy.tlas.mode = TlasMode::Partitioned` during loading. Check `device.supports_partitioned_queries()` first. Unsupported devices and excess partition counts return an error. The default group size is 256. Use `view.tlas_mode()`, `view.stats().partitions_touched_upper_bound` and `view.acceleration_bytes().total()` to inspect the layout, update scope and memory.
 

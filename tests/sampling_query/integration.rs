@@ -542,6 +542,86 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
 }
 
 #[test]
+fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let lights = GpuLights::new(&d, &[])?;
+    // The receiver at +0.25 is stationary. The target behind the eye at
+    // -0.25 moves right by 0.3 pixels in the orthographic film.
+    for (metallic, specular, reflected) in [(0., 1., true), (0.38, 0., true), (0., 0., false)] {
+        let materials = [
+            pbr::Material {
+                metallic,
+                specular,
+                roughness: 0.1,
+                ..Default::default()
+            },
+            pbr::Material {
+                double_sided: true,
+                ..Default::default()
+            },
+        ];
+        let mut cache = QueryCache::new(&d);
+        let mut hits = GpuVisibility::new(&d, [3, 3])?;
+        hits.set_materials(&atlas, &materials)?;
+        hits.enable_secondary_motion();
+        let mut transport = GpuTransport::new(&hits)?;
+        transport.split_signals = true;
+        for x in [0., 0.2] {
+            let instances = [Vec3::Z * 0.25, Vec3::new(x, 0., -0.25)];
+            let instances = std::array::from_fn::<_, 2, _>(|i| pbr::Instance {
+                motion_id: i as u64 + 1,
+                material: i,
+                geometry: &chain,
+                model: Mat4::from_translation(instances[i]),
+            });
+            let scene = pbr::Scene {
+                instances: &instances,
+                materials: &materials,
+                atlas: &atlas,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+            hits.run(view, PrimaryCamera::default())?.wait()?;
+            transport
+                .render(view, &hits, &lights, TransportSettings::default())?
+                .wait()?;
+            let guides = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
+            let [dx, dy, ..] = guides[4];
+            let [receiver, target, _, distance] = guides[9 + 4];
+            if reflected {
+                assert_eq!(
+                    [receiver, target],
+                    [1., 2.],
+                    "metal {metallic}, specular {specular}"
+                );
+                assert!((distance - 0.5).abs() < 0.002);
+            } else {
+                assert_eq!(guides[9 + 4], [0.; 4]);
+            }
+            if x != 0. {
+                let receiver_motion = d.read_f32(hits.hits())?[2 * 9 + 4];
+                assert!(receiver_motion[0].abs() < 0.002 && receiver_motion[1].abs() < 0.002);
+            }
+            if reflected && x != 0. {
+                assert!((dx + 0.3).abs() < 0.002 && dy.abs() < 0.002, "{dx}, {dy}");
+            } else {
+                assert!(dx > 1e5 && dy > 1e5);
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

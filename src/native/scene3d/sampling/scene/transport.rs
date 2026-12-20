@@ -125,6 +125,11 @@ pub struct TransportSignals<'a> {
     pub split: Option<&'a NativeTexture>,
     /// Reflection xy and refraction zw in pixels, then surface and target
     /// identities. Magnitudes >= 1e5 reject history at a cut or disocclusion.
+    /// Only for a single filter opting into `RayPlugin::separates_sunlight`
+    /// with a one-plane split atlas, a negative receiver ID instead marks
+    /// an untracked rough sheet. The remaining three channels are its
+    /// scene-linear, visible direct sunlight, already included in radiance.
+    /// It has no dominant optical hit. All other IDs retain their meaning.
     pub secondary: Option<&'a NativeTexture>,
     /// Linear combined radiance and valid sample fraction.
     pub radiance: &'a NativeTexture,
@@ -489,7 +494,9 @@ impl GpuTransport {
     pub(in crate::native::scene3d) fn set_distance_guides(
         &mut self,
         targets: Option<[NativeTexture; 3]>,
+        separate_sunlight: bool,
     ) {
+        self.core.separate_sunlight = separate_sunlight;
         self.core.shared_guides = targets;
         self.core.distance_guides = true;
     }
@@ -544,6 +551,9 @@ impl GpuTransport {
         self.core
             .guides()
             .ok_or_else(|| invalid("split path signals required"))
+    }
+    pub(super) fn has_daylight(&self) -> bool {
+        self.core.has_daylight()
     }
     pub(super) fn optical_motion(&self) -> Option<&NativeTexture> {
         self.core.secondary.as_ref().map(|x| &x[0])

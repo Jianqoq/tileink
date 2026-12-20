@@ -63,7 +63,7 @@ pub mod graph;
 mod material;
 pub mod plugins;
 pub(super) mod rays;
-pub use super::sampling::scene::RayGeometry;
+pub use super::sampling::scene::{RayGeometry, TlasMode, TlasPolicy};
 pub use rays::{DirectLighting, RaySettings};
 mod transparency;
 pub use atlas::{Atlas, AtlasImage, reduce_rgba8};

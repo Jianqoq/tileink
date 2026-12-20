@@ -108,6 +108,8 @@ Blender 运行生成器、修改器和模拟。Tileink 从依赖图读取求值�
 
 Studio 的场景和游戏相机开启 Hybrid 或 Path 后，可在 **Ray geometry** 选择 Tileink 或 RTX Mega Geometry。Blender 扩展 0.1.5 也提供同一选项。默认保留 Tileink。RTX 模式需要支持簇加速结构的 NVIDIA 设备和驱动，速度取决于场景。切换模式会重建光追结构并重新开始降噪历史。
 
+**Top level** 单独选择实例的顶层加速结构，Blender 扩展从 0.1.7 起也提供此选项。默认使用 **TLAS**。对于实例很多且每帧只有部分区域在动的场景，可在支持的设备上试用 **PTLAS**。设备不支持时会提示错误。切换后需要重建并重新积累历史。两种结构使用相同的几何和动画。PTLAS 不会合并枝条运动或停止远景动画。
+
 **Geometry detail** 可在两种光追模式下独立设置，Blender 扩展从 0.1.6 起也提供这项选择。默认的 **Original (no LOD)** 为相机、阴影、反射和间接光保留原始几何，适合制作参考图。**Continuous LOD** 根据投影误差选择细节。**LOD error (px)** 初始为 0.25，设为零恢复原始几何。**Idle LOD cache (MiB)** 默认 64，仅控制空闲几何页和对应的静态光追加速结构。设为零会释放空闲页。
 
 Blender 选择 RTX 后，可通过 **Cluster source** 指定分组。默认读取求值后网格上的整数面属性 `tileink_cluster`。同一材质槽内相同的非负编号归到同一簇，未标注的网格自动按空间分组。也可选择 **Automatic** 忽略属性，或选择 **Fixed size** 按连续三角形分组。分组保留原始三角形和光追效果，不会自动降低远景精度。

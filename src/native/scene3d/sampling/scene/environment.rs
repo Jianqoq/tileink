@@ -24,6 +24,7 @@ pub struct GpuEnvironment {
     pub(super) active: bool,
     pub(super) cosine_mix: f32,
     rotation: Quat,
+    direction: glam::Vec3,
     pub(super) extent: [u32; 4],
 }
 
@@ -116,20 +117,40 @@ impl GpuEnvironment {
         let (mut first, mut second) = (0., 0.);
         let pitch = std::f64::consts::PI / f64::from(h);
         let mut north = 1.;
+        // Integrate the vector moment of the piecewise-constant map in
+        // the same pass as the flux. Factor the azimuth and polar integrals
+        // so there is no extra trigonometry per texel.
+        let half = std::f64::consts::PI / f64::from(w);
+        let sinc = if w == 1 { 0. } else { half.sin() / half };
+        let columns: Vec<_> = (0..w)
+            .map(|x| glam::DVec2::from_angle((2. * f64::from(x) + 1.) * half) * sinc)
+            .collect();
+        let mut vector = glam::DVec3::ZERO;
+        let mut top = 0.;
         for (y, row) in pixels.chunks_exact(w as usize).enumerate() {
             let south = (pitch * (y + 1) as f64).cos();
             let mut sum = 0.;
             let mut squares = 0.;
-            for &[r, g, b] in row {
+            let mut horizontal = glam::DVec2::ZERO;
+            for (&[r, g, b], &axis) in row.iter().zip(&columns) {
                 if [r, g, b].iter().any(|v| !v.is_finite() || *v < 0.) {
                     return Err(invalid("invalid environment radiance"));
                 }
                 peak = peak.max(r).max(g).max(b);
                 values.push([r, g, b, 0.]);
                 let luma = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+                horizontal += axis * luma;
                 sum += luma;
                 squares += luma * luma;
             }
+            let bottom = (pitch * (y + 1) as f64).sin() * south;
+            horizontal *= 0.5 * (pitch + top - bottom);
+            vector += glam::DVec3::new(
+                horizontal.x,
+                0.5 * (north - south) * (north + south) * sum,
+                horizontal.y,
+            );
+            top = bottom;
             first += (north - south) * sum;
             second += (north - south) * squares;
             north = south;
@@ -167,6 +188,11 @@ impl GpuEnvironment {
             active: peak > 0.,
             cosine_mix,
             rotation: Quat::IDENTITY,
+            direction: if first > 0. {
+                (vector / first).as_vec3()
+            } else {
+                glam::Vec3::ZERO
+            },
         };
         environment.build_cdf(Some(&input), false)?;
         Ok(environment)
@@ -226,6 +252,19 @@ impl GpuEnvironment {
             self.build_cdf(None, compensated)?;
         }
         Ok(&self.table)
+    }
+
+    // A unit-mean constant sky contributes pi on every hemisphere.
+    // Concentrating a fraction |E[direction]| in a single direction
+    // contributes 4 pi times its projected cosine. The approximation
+    // only changes emitter selection, never evaluated radiance.
+    pub(super) fn sky_projection(&self) -> [u32; 4] {
+        use std::f32::consts::PI;
+        let axis = self.rotation * self.direction;
+        (axis * (4. * PI))
+            .extend((1. - self.direction.length()).max(0.) * PI)
+            .to_array()
+            .map(f32::to_bits)
     }
 
     /// Set the absolute map-to-world orientation (quaternion XYZW).

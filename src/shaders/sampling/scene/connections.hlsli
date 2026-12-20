@@ -107,12 +107,32 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     r.density=ti_sky_mixture(r.direction,axis,r.density);
     return r;
 }
+#if TI_DAYLIGHT
+// Light-tree sorting preserves emitter order for a pair of distant lights.
+// Project the sky's mean luminance direction and its isotropic remainder
+// onto the receiver. The actual sample still uses the full HDR map.
+float ti_daylight_sky_mass(TiHit hit){
+    float4 sky=asfloat(TI_RAW(24));
+    float sun=ti_node_score(2u,hit.position,hit.normal);
+#if TI_LOCAL_RAYGEN
+    float projected=ti_rg_incidence(hit.normal,sky.xyz);
+#else
+    float projected=dot(hit.normal,sky.xyz);
+#endif
+    float diffuse=TI_LOAD(light_tree,ti_node_at(3u,1)).w*(sky.w+max(0.0f,projected));
+    // Retain support when the directional approximation misses a light.
+    return 0.025f+0.95f*((sun+diffuse)>0?diffuse/(sun+diffuse):0.5f);
+}
+#endif
 struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
+    // Competing direct sky probability on a continuation miss.
+    // Zero uses the tree. Negative reserves the connection for the sun.
+    float sky_mass;
     uint id;
 };
-TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact){
+TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight=false){
     TiConnection c=(TiConnection)0;
     if(settings.region.z==0u)return c;
     float2 uv=ti_path_sample(p,settings.layout_info.y,depth,index);
@@ -135,6 +155,23 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(sky_remaining){
         key=settings.region.z-1u;
         c.mass=ti_source_mass(key,h.position,axis);
+    }else
+#endif
+#if TI_DAYLIGHT
+    if(daylight){
+        if(transmit){
+            // A diffuse sheet can receive sunlight on either side. Keep
+            // this delta sample deterministic and sample sky on the path.
+            c.sky_mass=-1;
+        }else{
+            // Use one stratified dimension to choose the emitter and
+            // invert its conditional CDF. Both MIS directions use this
+            // mass, including a BSDF miss when the sun was selected.
+            c.sky_mass=ti_daylight_sky_mass(h);
+            key=uint(uv.y<c.sky_mass);
+            weight=rcp(key!=0u?c.sky_mass:1.0f-c.sky_mass);
+            if(key!=0u)uv.y=min(uv.y*weight,0.99999994f);
+        }
     }else
 #endif
     {

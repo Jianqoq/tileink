@@ -148,7 +148,7 @@ fn create(
         .iter()
         .any(|b| b.kind == BindingKind::Acceleration);
     let rays = if prepared.vulkan == VulkanProgram::RayGeneration {
-        if !ray || partitioned || artifact.workgroup != [8, 8, 1] {
+        if !ray || artifact.workgroup != [8, 8, 1] {
             return Err("ray generation requires the direct Local layout".into());
         }
         Some(
@@ -233,7 +233,15 @@ fn create(
             .module(shader)
             .name(&name);
         if let Some(api) = rays {
-            let kernel = api.load(device, properties, artifact.cache_key, result.layout, stage);
+            // Both descriptors trace the same SPIR-V, but their set layouts differ.
+            let kernel = api.load(
+                device,
+                properties,
+                artifact.cache_key,
+                partitioned,
+                result.layout,
+                stage,
+            );
             device.destroy_shader_module(shader, None);
             result.program = Program::RayGeneration(kernel?);
             return Ok(Arc::new(result));

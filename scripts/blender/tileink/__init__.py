@@ -31,6 +31,13 @@ class Settings(bpy.types.PropertyGroup):
             ("RtxMegaGeometry", "RTX Mega Geometry", "Require native NVIDIA ray-tracing clusters at the same mesh detail"),
         ],
     )
+    tlas_mode: EnumProperty(
+        name="Top level", update=update_settings, default="Standard",
+        items=[
+            ("Standard", "TLAS", "Standard top-level acceleration structure"),
+            ("Partitioned", "PTLAS", "Require native partitions for sparse instance updates in large scenes"),
+        ],
+    )
     lod_mode: EnumProperty(
         name="Geometry detail", update=update_settings, default="Original",
         items=[
@@ -101,6 +108,7 @@ class RenderPanel(bpy.types.Panel):
                 self.layout.prop(settings, "cluster_attribute")
             elif settings.cluster_source == "Fixed":
                 self.layout.prop(settings, "cluster_size")
+        self.layout.prop(settings, "tlas_mode")
         self.layout.prop(settings, "lod_mode")
         if settings.lod_mode == "Continuous":
             self.layout.prop(settings, "lod_error_pixels")

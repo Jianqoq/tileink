@@ -151,7 +151,13 @@ impl Plan {
     }
 }
 impl Ops {
-    pub(super) fn record(&self, device: &ash::Device, cmd: vk::CommandBuffer, scratch: u64) {
+    pub(super) fn record(
+        &self,
+        device: &ash::Device,
+        cmd: vk::CommandBuffer,
+        scratch: u64,
+        shaders: vk::PipelineStageFlags,
+    ) {
         use vk::{AccessFlags as A, PipelineStageFlags as S};
         let job = Job {
             tag: BASE + 4,
@@ -175,7 +181,7 @@ impl Ops {
             device.cmd_pipeline_barrier(
                 cmd,
                 S::ACCELERATION_STRUCTURE_BUILD_KHR,
-                S::COMPUTE_SHADER | S::ACCELERATION_STRUCTURE_BUILD_KHR,
+                shaders | S::ACCELERATION_STRUCTURE_BUILD_KHR,
                 vk::DependencyFlags::empty(),
                 &[barrier],
                 &[],

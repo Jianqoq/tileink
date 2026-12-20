@@ -22,6 +22,8 @@ For fine gaps, rails or bevels in stills and animations, choose **Hybrid**, **Ra
 
 From 0.1.5, **Render Properties → Tileink → Ray geometry** defaults to **Tileink** (triangle BLAS). **RTX Mega Geometry** uses NVAPI on DX12 and `VK_NV_cluster_acceleration_structure` on Vulkan. Select it only on compatible devices. The worker rejects unsupported requests. The setting changes ray acceleration and preserves the complete Blender mesh, camera resolution, sampling budget and shading. It does not turn on distance simplification. See the [forest comparison](../../docs/native/rtx-mega-geometry.md).
 
+From 0.1.7, **Top level** selects the instance acceleration structure independently of **Ray geometry**. Keep **TLAS** (default) for reference renders and as a baseline. Try **PTLAS** on a compatible device for large worlds with spatially localized changes. An unsupported selection reports an error. Both options use the same poses, alpha tests, shadows and reflections. PTLAS does not simplify geometry or freeze distant animation. Switching rebuilds the view and starts a new history. The worker reports the active `tlas_mode` and partition count. See the [wind animation comparison](../../docs/native/forest-ptlas-rr.md).
+
 Version 0.1.6 adds **Geometry detail** for both ray modes.
 
 - **Original (no LOD)** is the default, including for older scenes. Every camera, reflection, shadow and indirect ray sees the original triangles. The idle cache budget cannot reduce this detail. Dynamic RTX clusters still update where positions change.
@@ -40,7 +42,7 @@ The worker accepts optional `lod_mode` (`Original` or `Continuous`), `lod_error_
 
 An authored cluster supports up to 256 triangles and 256 distinct exported vertex indices. UV, normal and per-triangle corner splits can increase that vertex count. Each object record may reference an immutable `.cls` file by numeric asset ID, with one little-endian u32 per triangle in the exported material slot. Requests that omit `ray_geometry` retain Tileink behavior.
 
-With the two worker paths set, run the focused Blender check on a compatible machine.
+With the two worker paths set, run the focused Blender check on a machine supporting both CLAS and PTLAS.
 
 ```powershell
 blender --background --factory-startup --python-exit-code 1 --python scripts/blender/test_ray_clusters.py
@@ -57,6 +59,8 @@ With an extracted Microsoft.Direct3D.D3D12 1.620 package, you can build a separa
 Install `target/blender-620/tileink-windows-x64.zip` from disk. This version packages Microsoft's signed x64 `D3D12Core.dll` and exports the SDK selection from the DX12 executable at startup. The renderer and NGX share the same runtime. The standard package and any system-wide settings stay unchanged. A worker path override takes precedence over the bundled worker.
 
 ### Optional NVIDIA filters
+
+RR tracks smooth dielectric reflections independently of surface motion. At 1 SPP, eligible Deferred Local scenes with a single directional light, a concentrated HDR sky and diffuse thin sheets resolve direct sunlight separately from stochastic radiance. At higher sample counts the existing multisample coverage path stays active. See [the image comparison and limitations](../../docs/native/forest-ptlas-rr.md).
 
 The ZIP contains no vendor bridge DLLs. The extension uses the same native SDK adapters as the renderer. For example, with existing bridges built in this checkout, start Blender from the following environment.
 

@@ -37,6 +37,12 @@ pub trait RayPlugin {
     fn needs_split_radiance(&self) -> bool {
         true
     }
+    /// Opt into resolved first-hit sunlight for diffuse sheets. Only a
+    /// single distance-only filter can request this layout. See
+    /// [`TransportSignals::secondary`](crate::scene3d::sampling::scene::TransportSignals::secondary).
+    fn separates_sunlight(&self) -> bool {
+        false
+    }
     /// # Errors
     /// Report unsupported hardware or allocation failures before recording.
     fn create(
@@ -110,6 +116,9 @@ impl RayPlugin for RayFilter {
     }
     fn needs_split_radiance(&self) -> bool {
         !matches!(self, Self::RayReconstruction(_))
+    }
+    fn separates_sunlight(&self) -> bool {
+        matches!(self, Self::RayReconstruction(_))
     }
     fn name(&self) -> &'static str {
         "Ray filter"

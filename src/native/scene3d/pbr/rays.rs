@@ -31,6 +31,8 @@ pub struct RaySettings {
     pub mode: TransportMode,
     /// Native ray acceleration structures. Both modes keep the scene’s selected triangle detail.
     pub geometry: RayGeometry,
+    /// Independent of the bottom-level geometry. Partitioned requires native PTLAS support.
+    pub tlas: TlasPolicy,
     /// Opt into G-buffer lighting with ray-traced shadows for Hybrid.
     /// Incompatible features retain the integrated estimator.
     pub direct_lighting: DirectLighting,
@@ -72,6 +74,7 @@ impl Default for RaySettings {
         Self {
             mode: TransportMode::Path,
             geometry: RayGeometry::Tileink,
+            tlas: TlasPolicy::default(),
             direct_lighting: DirectLighting::Integrated,
             indirect_denoise: [0.; 3],
             path_roulette: false,
@@ -178,6 +181,7 @@ impl Viewport {
         let device = SamplingDevice::new(ctx);
         let mut queries = QueryCache::new(&device);
         queries.set_ray_geometry(settings.geometry)?;
+        queries.policy.tlas = settings.tlas;
         let plan = RayPlan::resolve(settings, plugins)?;
         // Keep the public four-plane contract for plugins and temporal
         // consumers. Only the private RAW viewport may omit motion.
@@ -217,8 +221,9 @@ impl Viewport {
                 .as_ref()
                 .map(|f| f as &dyn RayPlugin)
                 .or_else(|| plugins.first().map(AsRef::as_ref));
-            if filter.is_some_and(|f| !f.needs_split_radiance()) {
-                transport.set_distance_guides(chain.surface_targets()?);
+            if let Some(filter) = filter.filter(|f| !f.needs_split_radiance()) {
+                transport
+                    .set_distance_guides(chain.surface_targets()?, filter.separates_sunlight());
             }
         }
         transport.cache_interval = settings.cache_interval;

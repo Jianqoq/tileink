@@ -81,6 +81,7 @@ pub(super) struct Features {
     pub area_only: bool,
     pub cdf_tree: bool,
     pub stratified_sky: bool,
+    pub daylight: bool,
     pub lights: LightSelection,
     pub roulette: bool,
     pub replay: bool,
@@ -147,6 +148,22 @@ impl Features {
             && self.local_rows != 0
     }
 
+    // Exactly one unprofiled directional source and one environment.
+    // A primary miss is resolved before the Local queue, so its alternate
+    // sampling density never needs a field in the continuation record.
+    pub(super) fn can_split_daylight(self) -> bool {
+        self.signals == Signals::SharedDistances
+            && self.distance_suffix()
+            && self.deferred
+            && self.distant
+            && self.lights == LightSelection::Pair
+            && self.stratified_sky
+            && self.cdf_tree
+            && self.rough_base
+            && self.diffuse_only_transmission
+            && !self.punctual
+    }
+
     fn local_size(self, size: [u32; 2]) -> [u32; 2] {
         [
             local_grid(size)[0] * LOCAL_SIDE,
@@ -161,7 +178,7 @@ impl Features {
     }
 
     #[cfg(feature = "vulkan")]
-    pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2], partitioned: bool) -> Option<[u32; 2]> {
+    pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2]) -> Option<[u32; 2]> {
         if self.distance_suffix()
             && self.signals == Signals::SharedDistances
             && self.deferred
@@ -173,7 +190,6 @@ impl Features {
             && self.base_map_only
             && self.diffuse_only_transmission
             && self.masks == MaskSampling::SingleCutout
-            && !partitioned
         {
             Some([
                 w.checked_next_multiple_of(8)?,
@@ -355,6 +371,7 @@ pub(super) fn kernel(
         area_only,
         cdf_tree,
         stratified_sky,
+        daylight,
         lights,
         roulette,
         replay,
@@ -546,6 +563,9 @@ pub(super) fn kernel(
     if stratified_sky && pass == Pass::Integrate {
         specialization.push_str("#define TI_STRATIFIED_SKY 1\n");
     }
+    if daylight && pass == Pass::Integrate {
+        specialization.push_str("#define TI_DAYLIGHT 1\n");
+    }
     if cdf_tree {
         specialization.push_str("#define TI_CDF_TREE 1\n");
     }
@@ -719,6 +739,7 @@ mod tests {
             area_only: false,
             cdf_tree: false,
             stratified_sky: false,
+            daylight: false,
             lights: LightSelection::Tree,
             roulette: false,
             replay: false,
@@ -771,12 +792,11 @@ mod tests {
         };
         f.plan_local_queue(NativeBackend::Vulkan, layout, local_grid(size), u32::MAX)
             .unwrap();
-        let grid = f.inline_ray_grid(size, false).unwrap();
+        let grid = f.inline_ray_grid(size).unwrap();
         assert_eq!(grid, [1920, 1080]);
-        assert_eq!(f.inline_ray_grid([1921, 1081], false), Some([1928, 1088]));
-        assert_eq!(f.inline_ray_grid([u32::MAX, 1081], false), None);
+        assert_eq!(f.inline_ray_grid([1921, 1081]), Some([1928, 1088]));
+        assert_eq!(f.inline_ray_grid([u32::MAX, 1081]), None);
         assert!(f.uses_local_queue());
-        assert!(f.inline_ray_grid(size, true).is_none());
         for other in [
             Features {
                 signals: Signals::Distances,
@@ -817,7 +837,7 @@ mod tests {
                 ..f
             },
         ] {
-            assert!(other.inline_ray_grid(size, false).is_none());
+            assert!(other.inline_ray_grid(size).is_none());
         }
         let source = |pass, features| {
             let program = kernel(size, layout, features, pass).unwrap();
@@ -1364,6 +1384,32 @@ mod tests {
             let expected = 0.75 * 256. / 511. + 0.25 * 65536. / (65536. + 255.);
             assert!((share - expected).abs() < 1e-5, "peak probability {share}");
             assert!((marginal * peak / (2. * 511. * exposure) - 1.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn sky_projection_preserves_isotropy_rotation_and_exposure() {
+        use std::f32::consts::PI;
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let projection = |sky: &super::super::GpuEnvironment| {
+            glam::Vec4::from_array(sky.sky_projection().map(f32::from_bits))
+        };
+        for exposure in [0., 1., 128.] {
+            let sky = super::super::GpuEnvironment::from_latlong(&d, [4, 2], &[[exposure; 3]; 8])
+                .unwrap();
+            assert!(projection(&sky).abs_diff_eq(glam::Vec4::W * PI, 1e-5));
+        }
+        for exposure in [0.125, 128.] {
+            // Uniform over the northern hemisphere gives E[direction] = Y/2.
+            let sky =
+                super::super::GpuEnvironment::from_latlong(&d, [1, 2], &[[exposure; 3], [0.; 3]])
+                    .unwrap();
+            let north = glam::Vec4::new(0., 2. * PI, 0., 0.5 * PI);
+            assert!(projection(&sky).abs_diff_eq(north, 1e-5));
+            let rotated = sky.rotated([1., 0., 0., 0.]).unwrap();
+            assert!(projection(&rotated).abs_diff_eq(north.with_y(-2. * PI), 1e-5));
+            assert!(projection(&sky).abs_diff_eq(north, 1e-5));
         }
     }
 

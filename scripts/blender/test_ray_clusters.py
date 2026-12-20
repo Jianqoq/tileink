@@ -1,4 +1,4 @@
-"""Focused Blender bridge check. Use --factory-startup --background on a CLAS device."""
+"""Focused Blender bridge check. Use --factory-startup --background on a CLAS and PTLAS device."""
 from pathlib import Path
 import sys
 
@@ -30,6 +30,8 @@ def run(scene, backend):
         expected_error = request.get("lod_error_pixels", 0) if request.get("lod_mode") == "Continuous" else 0
         assert info["lod_error_pixels"] == expected_error, info
         assert info["lod_instances"] == 0 and info["lod_resident_bytes"] == 0, info
+        assert info["tlas_mode"] == request.get("tlas_mode", "Standard"), info
+        assert info["partitions"] == int(info["tlas_mode"] == "Partitioned"), info
         assert info["ray_clusters"] == count and info["triangles"] == 12, info
         assert info["ray_geometry"] == ("RtxMegaGeometry" if count else "Tileink"), info
         assert np.isfinite(result).all() and result[:, :, :3].max() > 0
@@ -38,7 +40,7 @@ def run(scene, backend):
     try:
         legacy = export()
         assert legacy["lod_mode"] == "Original" and legacy["lod_error_pixels"] == 0
-        for key in ("ray_geometry", "lod_mode", "lod_error_pixels", "lod_cache_mib"):
+        for key in ("ray_geometry", "tlas_mode", "lod_mode", "lod_error_pixels", "lod_cache_mib"):
             del legacy[key]
         baseline = draw(legacy, 0)
         settings.ray_geometry = "RtxMegaGeometry"
@@ -69,9 +71,15 @@ def run(scene, backend):
         settings.cluster_source = "Auto"
         np.testing.assert_array_equal(baseline, draw(export(), 1))
         assert not list(worker.root.glob("*.cls"))
+        settings.tlas_mode = "Partitioned"
+        assert export()["tlas_mode"] == "Partitioned"
+        np.testing.assert_array_equal(baseline, draw(export(), 1))
         settings.ray_geometry = "Tileink"
         np.testing.assert_array_equal(baseline, draw(export(), 0))
+        settings.tlas_mode = "Standard"
+        np.testing.assert_array_equal(baseline, draw(export(), 0))
         for patch, message in ((dict(ray_geometry="unknown"), "geometry"),
+                               (dict(tlas_mode="unknown"), "TLAS"),
                                (dict(lod_mode="unknown"), "LOD"),
                                (dict(lod_mode="Continuous", lod_error_pixels=-1), "LOD")):
             try:
@@ -89,6 +97,7 @@ def run(scene, backend):
 tileink.register()
 try:
     scene = bpy.context.scene
+    assert scene.tileink.tlas_mode == "Standard"
     assert scene.tileink.ray_geometry == "Tileink" and scene.tileink.lod_mode == "Original"
     scene.render.engine = "TILEINK"
     mesh = bpy.data.objects["Cube"].data

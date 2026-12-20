@@ -83,11 +83,32 @@ bool ti_same_surface(uint2 p,TiHit hit){
 }
 #endif
 
+#if TI_DAYLIGHT
+// A sheet uses the unused directional-light coordinates to mix the sky
+// CDF into its one continuation. Sample the full BSDF on the other branch
+// and divide by the same mixture on a miss or a hit. No extra ray.
+void ti_sheet_scatter(inout TiScatter x,TiLobes l,float3 view,float3 normal,float2 u){
+    const float sky=0.25f;
+    if(u.y<sky){
+        float3 incoming;
+        float pdf;
+        ti_sky_sample(float2(u.x,u.y/sky),x.dir,incoming,pdf);
+        x.through=uint(dot(normal,x.dir)<0);
+        x.spread=1;
+        x.delta=0;
+        x.pdf=(1-sky)*ti_bsdf_pdf(l,view,x.dir,normal)+sky*pdf;
+    }else if(x.pdf>0){
+        x.pdf=(1-sky)*x.pdf+(x.delta!=0u?0:sky*ti_sky_density(x.dir));
+    }
+}
+#endif
+
 // Both inline misses and misses at the Local queue cut use exactly the
 // same competing sky density and throughput multiplication order.
-float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n){
-    return beta*ti_environment(dir)*(atom?1:ti_power(pdf,
-        ti_source_mass(settings.region.z-1u,receiver,n)*ti_sky_mixture(dir,n,ti_sky_density(dir))));
+float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n,float sky_mass){
+    if(atom || sky_mass<0)return beta*ti_environment(dir);
+    float mass=sky_mass>0?sky_mass:ti_source_mass(settings.region.z-1u,receiver,n);
+    return beta*ti_environment(dir)*ti_power(pdf,mass*ti_sky_mixture(dir,n,ti_sky_density(dir)));
 }
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
@@ -114,7 +135,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     TiHit hit;
     TiFootprint frame=(TiFootprint)0;
     float2 cone=0;
-    float prev_pdf=1;
+    float prev_pdf=1,sky_mass=0;
     float3 receiver=0,receiver_n=0;
     bool atom=true,found=true,reused=mode.y!=0u;
 #if TI_ROULETTE || TI_LOCAL
@@ -232,9 +253,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
-            if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n);
+            if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,sky_mass);
             break;
         }
+        sky_mass=0;
         uint2 face=uint2(hit.obj,hit.prim);
         TiScatter x=(TiScatter)0;
 #if TI_DECODED_AXIS
@@ -303,13 +325,17 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
                 float r=(1-l.eta)/(1+l.eta);
 #if TI_SIGNALS
-                // A diffuse continuation (or a dark hit) cannot describe the
-                // geometry seen through a polished dielectric. Trace the
-                // dominant smooth lobe once, independent of radiance and SPP.
-                if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
+                // The stochastic continuation can be diffuse even when a
+                // glossy dielectric has a visible reflection. Follow its
+                // virtual target once, independently of the sampled path.
 #if TI_OPTICAL
+                bool reflective=m[1].x>0 || m[8].z>0 ||
+                    (l.eta!=1 && any(m[4].rgb*m[4].w>0));
+                if(index==0u && signals.roughness<0.3f && reflective){
                     ti_secondary(p,hit,l,view,m[8].z>0.5f && m[1].x<0.5f,media,boundary,signals);
+                }
 #else
+                if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
                     bool through=m[8].z>0.5f && m[1].x<0.5f;
                     float3 dir=l.thin!=0u?-view:refract(-view,l.n,l.eta);
                     through=through && dot(dir,dir)>0 && dot(dir,hit.normal)<0;
@@ -318,8 +344,8 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     float3 from=ti_depart(hit,through,m[8].w>0);
                     signals.specular_distance=ti_closest_from(from,dir,0,65504,255u,face,guide)?min(guide.t,65504.0f):65504.0f;
                     signals.motion=TI_LOAD(primary_hits,p+uint2(0,2u*settings.region.y)).xy;
-#endif
                 }
+#endif
 #endif
                 signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
             }
@@ -408,7 +434,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 }else
 #endif
 #if TI_DEFERRED
-                c=ti_propose(hit,false,transmit,p,bounce,index,exact);
+                {
+                    bool daylight=false;
+#if TI_DAYLIGHT
+                    daylight=bounce==0u && signals.roughness>=0.3f && any(signals.albedo>0);
+#endif
+                    c=ti_propose(hit,false,transmit,p,bounce,index,exact,daylight);
+                    sky_mass=c.sky_mass;
+                }
 #else
                 c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
 #endif
@@ -462,6 +495,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 matte*=visibility;
 #endif
                 radiance+=contribution;
+#if TI_DAYLIGHT
+                // This rough sheet has no tracked optical target. Its ID
+                // slot (positive for real receivers, zero for no target)
+                // can carry the exact first-hit sunlight to the RR pass.
+                if(sky_mass<0)
+                    secondary_out[p+uint2(0,settings.region.y)]=float4(-1,contribution);
+#endif
 #endif
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
             }
@@ -485,6 +525,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
 #endif
+#endif
+#if TI_DAYLIGHT
+            if(sky_mass<0)
+                ti_sheet_scatter(x,l,view,hit.normal,ti_path_sample(p,settings.layout_info.y,0,index));
 #endif
 #if TI_DEFER_VISIBILITY
             // Evaluate both responses before tracing visibility so the
@@ -660,7 +704,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_PRIMARY_QUEUE && !TI_LOCAL_RESUME
         // At this cut every surviving hit was queued. Resolve the sky
         // miss using the same MIS weight as the next loop iteration.
-        if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n);
+        if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,sky_mass);
     }while(false);
 #else
     }
