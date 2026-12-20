@@ -89,6 +89,7 @@ impl AlphaBounds {
 pub(in crate::native) struct Cutout {
     pub tiles: Tiles,
     pub pattern: u32,
+    pub faces: Option<Rc<[u8]>>,
 }
 
 // Vulkan ray traversal uses the hierarchical microtriangle order. Interleave
@@ -144,8 +145,8 @@ impl Cutout {
         }
     }
 
-    /// The input pattern repeats every four primitives. Only bake each
-    /// distinct UV triangle once, irrespective of mesh or instance count.
+    /// Only bake each distinct UV triangle once, irrespective of mesh
+    /// or instance count. Both orders refer to the original corner order.
     #[cfg(test)]
     pub(in crate::native) fn bake(&self, count: u32) -> (Vec<u8>, Vec<u16>) {
         self.bake_ordered(count, None)
@@ -156,21 +157,30 @@ impl Cutout {
         order: Option<&[u8]>,
     ) -> (Vec<u8>, Vec<u16>) {
         let mut maps = Vec::new();
-        let mut codes = Vec::new();
-        let mut cycle = [0u16; 4];
-        for (i, entry) in cycle.iter_mut().enumerate().take(count as usize) {
-            let code = (self.pattern >> (6 * i)) & 63;
-            *entry = codes.iter().position(|v| *v == code).unwrap_or_else(|| {
+        let mut table = [u16::MAX; 64];
+        let mut lookup = |code: u8| {
+            let id = &mut table[code as usize];
+            if *id == u16::MAX {
                 let offset = maps.len();
+                *id = (offset / MAP_BYTES) as u16;
                 maps.resize(offset + MAP_BYTES, 0);
-                self.write_map(code, &mut maps[offset..]);
-                codes.push(code);
-                codes.len() - 1
-            }) as u16;
-        }
-        let indices = match order {
-            None => cycle.into_iter().cycle().take(count as usize).collect(),
-            Some(faces) => faces.iter().map(|&i| cycle[i as usize]).collect(),
+                self.write_map(u32::from(code), &mut maps[offset..]);
+            }
+            *id
+        };
+        let indices = if let Some(faces) = &self.faces {
+            let codes = order.unwrap_or(faces);
+            debug_assert_eq!(codes.len(), count as usize);
+            codes.iter().copied().map(lookup).collect()
+        } else {
+            let mut cycle = [0u16; 4];
+            for (i, entry) in cycle.iter_mut().enumerate().take(count as usize) {
+                *entry = lookup(((self.pattern >> (6 * i)) & 63) as u8);
+            }
+            match order {
+                None => cycle.into_iter().cycle().take(count as usize).collect(),
+                Some(faces) => faces.iter().map(|&i| cycle[i as usize]).collect(),
+            }
         };
         (maps, indices)
     }
@@ -179,6 +189,59 @@ impl Cutout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cutout_map_indexes_nonperiodic_faces_in_source_and_cluster_order() {
+        use super::super::cluster::Partition;
+        let faces: Rc<[u8]> = Rc::from([6, 27, 0, 6, 63, 6, 27]);
+        let labels = [9, 7, 7, 2, 9, 7, 2];
+        let (partition, _) =
+            Partition::create(&(0..21).collect::<Vec<_>>(), &labels, Some(&faces)).unwrap();
+        let mask = Cutout {
+            tiles: Rc::new(std::array::from_fn(|i| (1u64 << i).wrapping_sub(1))),
+            pattern: 0,
+            faces: Some(faces.clone()),
+        };
+        let (data, ids) = mask.bake(7);
+        assert_eq!(ids, [0, 1, 2, 0, 3, 0, 1]);
+        assert_eq!(data.len(), 4 * MAP_BYTES);
+        let (ordered, remap) = mask.bake_ordered(7, Some(&partition.uv_order));
+        for (i, source) in [3, 6, 1, 2, 5, 0, 4].into_iter().enumerate() {
+            let mut expected = vec![0; MAP_BYTES];
+            mask.write_map(u32::from(faces[source]), &mut expected);
+            assert_eq!(
+                ordered
+                    .chunks_exact(MAP_BYTES)
+                    .nth(remap[i] as usize)
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(
+                data.chunks_exact(MAP_BYTES)
+                    .nth(ids[source] as usize)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn cutout_map_all_binary_triangles_reuse_the_same_dictionary() {
+        let mask = Cutout {
+            tiles: Rc::new([0x3333_1111_ffff_0000; N]),
+            pattern: 0,
+            faces: Some((0..64).chain((0..64).rev()).collect()),
+        };
+        let (data, ids) = mask.bake(128);
+        assert_eq!(data.len(), 64 * MAP_BYTES);
+        assert_eq!(ids.len(), 128);
+        for (code, raw) in data.chunks_exact(MAP_BYTES).enumerate() {
+            assert_eq!(ids[code], code as u16);
+            assert_eq!(ids[code], ids[127 - code]);
+            let mut expected = [0; MAP_BYTES];
+            mask.write_map(code as u32, &mut expected);
+            assert_eq!(raw, expected);
+        }
+    }
+
     #[test]
     fn cutout_map_covers_every_microtriangle_once() {
         let mut seen = [false; N * N];
@@ -234,6 +297,7 @@ mod tests {
         let mask = Cutout {
             tiles,
             pattern: code | (code << 12),
+            faces: None,
         };
         let (data, ids) = mask.bake(7);
         assert_eq!(data.len(), 2 * MAP_BYTES);

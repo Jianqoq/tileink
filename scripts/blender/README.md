@@ -27,18 +27,36 @@ From 0.1.7, **Top level** selects the instance acceleration structure independen
 Version 0.1.6 adds **Geometry detail** for both ray modes.
 
 - **Original (no LOD)** is the default, including for older scenes. Every camera, reflection, shadow and indirect ray sees the original triangles. The idle cache budget cannot reduce this detail. Dynamic RTX clusters still update where positions change.
-- **Continuous LOD** chooses a complete set of geometry pages before raster visibility and ray tracing. **LOD error (px)** sets a projected geometric tolerance. The initial value is 0.25 px. Zero selects the original mesh. This tolerance does not bound reflected colors or shadow displacement. For a reference render choose Original.
+- **Continuous LOD** chooses a complete set of geometry pages before raster visibility and ray tracing. **LOD error (px)** sets a projected geometric tolerance. In 0.1.8 the initial tolerance for continuous LOD is 1 px. Zero selects the original mesh. This tolerance does not bound reflected colors or shadow displacement. For a reference render choose Original.
 - **Idle LOD cache (MiB)** keeps inactive geometry pages and their static ray acceleration structures together. The default is 64 MiB. Zero releases inactive pages at the next selection. Live pages, in-flight submissions, dynamic acceleration structures, textures and reconstruction have separate memory requirements.
 
 Explicit face groups and fixed partitions retain the original mesh. Automatic groups keep cutouts, transmission, emissive and reflective surfaces at source detail. Off-camera regions can still cast shadows and appear in reflections. Instances driven by the same deformation share the finest requested detail at each refinement group.
 
-The worker accepts optional `lod_mode` (`Original` or `Continuous`), `lod_error_pixels` and `lod_cache_mib`. A missing mode always means Original. Continuous requires a finite nonnegative error. Results include `lod_instances`, `lod_pages`, `lod_upload_bytes`, `lod_resident_bytes` (page buffers) and `lod_acceleration_bytes` (their static acceleration structures). See the [shared LOD measurements](../../docs/native/rtx-mega-geometry-streaming.md). With `TILEINK_BLENDER_PROFILE`, a benchmark can set `timing_only` to skip the output readback and file write. Do not use that option for image comparisons. Setting `cluster_diagnostics` reads back the compacted update count after timing and reports `template_builds`, `cluster_updates` and `bottom_bytes`.
+### Tileink Mega Geometry (0.1.8)
+
+Select **RTX Mega Geometry** or **Continuous LOD** under **Render Properties → Tileink**. The controls shown depend on the selected modes. Rust uses `scene3d::MegaGeometrySettings`. Blender exposes the same fields on `bpy.context.scene.tileink`. Worker requests use the names in the table as optional top-level fields.
+
+| Property | Default | Meaning |
+| --- | ---: | --- |
+| `lod_error_pixels` | 1 | Projected tolerance in px, 0–20 in Blender. Original always uses 0. |
+| `cluster_triangles` | 128 | Maximum 1–256 triangles per automatic or fixed cluster. |
+| `cluster_vertices` | 128 | Maximum 3–256 vertices per automatic or fixed cluster. |
+| `cluster_group_size` | 32 | Target of 2–256 clusters simplified together. Actual sizes follow connectivity. |
+| `node_width` | 8 | Maximum 2–64 children per node during shared LOD traversal. |
+| `clas_pool_mib` | 2048 | Residency target for CLAS, cluster BLAS, templates and pose storage. |
+| `geometry_pool_mib` | 2048 | Residency target for managed vertex/index buffers and streamed child pages. |
+
+The two pools accept 0–65536 MiB each. Allocations grow on demand. Zero disables idle retention in that pool. Live meshes, required roots and GPU work in flight may exceed a target. Changing a budget preserves mesh uploads and history. Changing the active cluster layout rebuilds the affected meshes. The reply includes `mega_geometry`, `mega_geometry_usage` (managed bytes for cluster acceleration and vertex/index buffers) and `omm_triangles` (unique posed triangles backed by opacity micromaps). These counters exclude whole-frame costs such as textures, TLAS and RR.
+
+Tileink bakes supported posed cutouts on both ordinary and clustered ray geometry. Binary UV corners need no fixed triangle order. A mask only skips proven transparent coverage. Mixed opaque placements, arbitrary UVs and unsupported filters retain shader alpha testing. See the [measurements and Rust example](../../docs/native/mega-geometry-settings.md).
+
+The worker accepts optional `lod_mode` (`Original` or `Continuous`), `lod_error_pixels` and `lod_cache_mib`. A missing mode always means Original. Continuous requires a finite nonnegative error and uses 1 px when omitted. Results include `lod_instances`, `lod_pages`, `lod_upload_bytes`, `lod_resident_bytes` (page buffers) and `lod_acceleration_bytes` (their static acceleration structures). See the [shared LOD measurements](../../docs/native/rtx-mega-geometry-streaming.md). With `TILEINK_BLENDER_PROFILE`, a benchmark can set `timing_only` to skip the output readback and file write. Do not use that option for image comparisons. Setting `cluster_diagnostics` reads back the compacted update count after timing and reports `template_builds`, `cluster_updates` and `bottom_bytes`.
 
 **Cluster source** offers three choices.
 
 - **Face IDs or automatic** reads the named integer attribute on the Face domain, by default `tileink_cluster`. You can author it in Geometry Nodes with Store Named Attribute. Each triangle inherits the evaluated polygon’s nonnegative ID. Groups are local to one evaluated mesh and material slot. An absent attribute selects spatial grouping. Invalid attributes or oversized groups raise an error.
 - **Automatic** ignores labels and uses the mesh’s bind positions. It retains the resulting partition across topology-preserving deformations.
-- **Fixed size** groups consecutive triangles in batches of 1–64. The last batch can be smaller.
+- **Fixed size** groups consecutive triangles, allowing three vertices per triangle. The batch limit is the smaller of the triangle cap and the vertex cap divided by three, rounded down. Existing `cluster_size` values remain available through `cluster_triangles`.
 
 An authored cluster supports up to 256 triangles and 256 distinct exported vertex indices. UV, normal and per-triangle corner splits can increase that vertex count. Each object record may reference an immutable `.cls` file by numeric asset ID, with one little-endian u32 per triangle in the exported material slot. Requests that omit `ray_geometry` retain Tileink behavior.
 
@@ -93,6 +111,8 @@ Blender runs the add-on, modifiers and simulations. Tileink reads their evaluate
 The v2 worker protocol stores an indexed pose as a vertex stream and a shared triangle list. The exporter preserves triangle order, each leading corner and all UV seams. It shares other corners by point only when normals are point attributes and UVs agree within the material slot. Otherwise it reuses only identical Blender loops. A change to the normal domain also invalidates the layout. The worker still accepts v1 triangle streams. Update the extension and workers together when using custom executable paths.
 
 Each request groups instances with identical shading inputs into one material row. Names, vertex counts and transforms can differ. Texture slots, glass, thin sheets, alpha thresholds and blending participate in the comparison. The worker reports the resulting count in `material_rows`. An instance changing to another existing row restarts history even if the material table itself stays unchanged.
+
+Large animated meshes are exported in stable batches per material slot. One native pose texture holds 256 vertices per row across at most 16,384 rows. The bridge partitions the corner stream on complete triangles before indexing, with at most 1,398,101 triangles per batch. Fixed and authored clusters stay together. Batching preserves every corner, normal and UV. A stable layout retains each batch's pose identity on the next update. Batching does not reduce triangle count or cap overall VRAM. Run `blender --factory-startup --background --python-exit-code 1 -P scripts/blender/test_pose_streams.py` to verify boundaries, topology and pose updates.
 
 Standalone stills use the latest evaluated mesh directly. Live RAW rendering and denoised rendering share deforming vertex streams. Switching filters resets the filter history and preserves the current pose. For native Hybrid with the radiance cache off, both RAW and RR test several positions per pixel at higher SPP. RR receives current-to-previous surface and reflected motion in separate textures. A rejected mirror path can no longer erase the motion of a thin foreground object.
 

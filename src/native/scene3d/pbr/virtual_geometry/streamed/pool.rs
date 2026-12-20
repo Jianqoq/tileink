@@ -14,7 +14,7 @@ pub(in crate::native) struct Pool {
 impl Default for Pool {
     fn default() -> Self {
         Self {
-            limit: Cell::new(512 << 20),
+            limit: Cell::new(usize::MAX),
             recent: RefCell::default(),
         }
     }
@@ -28,10 +28,13 @@ impl NativeContext {
     pub fn set_geometry_page_budget(&self, bytes: usize) {
         self.geometry_pool.limit.set(bytes);
     }
-    /// Shared refinement budget in bytes. The initial limit is 512 MiB.
+    /// Shared refinement budget in bytes. Initially 2048 MiB, also bounded by the geometry pool.
     #[must_use]
     pub fn geometry_page_budget(&self) -> usize {
-        self.geometry_pool.limit.get()
+        self.geometry_pool
+            .limit
+            .get()
+            .min(usize::try_from(self.mega_geometry.geometry.limit()).unwrap_or(usize::MAX))
     }
 }
 
@@ -75,7 +78,11 @@ impl Pool {
             .collect();
         // Give small meshes their full share first. Split any remaining
         // bytes among larger meshes, rounding down to whole pages.
-        let mut remaining = self.limit.get();
+        let free = ctx.mega_geometry.geometry.available();
+        let mut remaining = self
+            .limit
+            .get()
+            .min(usize::try_from(free).unwrap_or(usize::MAX));
         let mut left = active.len();
         active.sort_by_key(|(s, cap)| s.store.page_bytes() * cap);
         for (s, limit) in &mut active {

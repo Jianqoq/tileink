@@ -246,6 +246,97 @@ fn dry_panels_do_not_exhaust_camera_medium_queries() -> Result<()> {
 }
 
 #[test]
+fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let mut hits = GpuVisibility::new(&d, [43, 17])?;
+    hits.enable_secondary_motion();
+    let mut cache = QueryCache::new(&d);
+    let lights = sky(&d, &[])?;
+    let mut local = GpuTransport::new(&hits)?;
+    let mut control = GpuTransport::new(&hits)?;
+    local.schedule = PathSchedule::Local;
+    for t in [&mut local, &mut control] {
+        t.split_signals = true;
+        t.sampling = PathSampling::Stratified;
+    }
+    // The rear plane is only visible in reflection. Changing its medium
+    // must re-plan the queue even with identical primary visibility.
+    for (frame, glass) in [false, true, false].into_iter().enumerate() {
+        let materials = [
+            pbr::Material {
+                metallic: 1.,
+                roughness: 0.15,
+                ..Default::default()
+            },
+            pbr::Material {
+                metallic: 0.,
+                double_sided: true,
+                roughness: 0.4,
+                thickness: if glass { 1. } else { 0. },
+                transmission: if glass { 1. } else { 0. },
+                ..Default::default()
+            },
+        ];
+        let instances = [0.25, -0.25].map(|z| pbr::Instance {
+            motion_id: if z > 0. { 1 } else { 2 },
+            material: usize::from(z < 0.),
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::new(
+                if z > 0. { 0. } else { frame as f32 * 0.01 },
+                0.,
+                z,
+            )),
+        });
+        let scene = pbr::Scene {
+            instances: &instances,
+            materials: &materials,
+            atlas: &atlas,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+        hits.set_materials(&atlas, &materials)?;
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        let settings = TransportSettings {
+            frame: frame as u32,
+            ..Default::default()
+        };
+        for t in [&mut local, &mut control] {
+            t.render(view, &hits, &lights, settings)?.wait()?;
+        }
+        let expected = if glass {
+            PathSchedule::Local
+        } else {
+            PathSchedule::Megakernel
+        };
+        assert_eq!(local.active_schedule(), Some(expected));
+        let a = local.signals(&hits).unwrap();
+        let b = control.signals(&hits).unwrap();
+        for (left, right) in [
+            (a.radiance, b.radiance),
+            (a.split.unwrap(), b.split.unwrap()),
+            (a.secondary.unwrap(), b.secondary.unwrap()),
+        ] {
+            let actual = d.read_f32(left)?;
+            let reference = d.read_f32(right)?;
+            assert_eq!(actual.len(), reference.len());
+            for (pixel, (x, y)) in actual.iter().zip(reference).enumerate() {
+                assert_eq!(*x, y, "frame {frame}, texel {pixel}");
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

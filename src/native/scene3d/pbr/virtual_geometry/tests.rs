@@ -26,9 +26,57 @@ pub(super) fn grid(n: u32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 #[test]
+fn mega_geometry_layout_caps_every_level_and_regroups_leaves() {
+    use crate::native::scene3d::MegaGeometrySettings;
+    use rustc_hash::FxHashSet;
+    let (v, i) = grid(24);
+    let a = vec![Attributes::default(); v.len()];
+    let mut page_counts = Vec::new();
+    for (triangles, vertices, group_size) in [
+        (1, 3, 2),
+        (7, 11, 3),
+        (64, 32, 4),
+        (64, 32, 64),
+        (256, 256, 32),
+    ] {
+        let settings = MegaGeometrySettings {
+            cluster_triangles: triangles,
+            cluster_vertices: vertices,
+            cluster_group_size: group_size,
+            ..Default::default()
+        };
+        let tree = build::hierarchy(&v, &i, &a, settings).unwrap();
+        let mut leaf_indices = 0;
+        for node in &tree {
+            for c in &node.clusters {
+                let ids = &node.indices[c.first as usize..(c.first + c.count) as usize];
+                assert!(c.count > 0 && c.count <= triangles * 3);
+                assert!(ids.iter().collect::<FxHashSet<_>>().len() <= vertices as usize);
+                if c.finer.is_none() {
+                    leaf_indices += ids.len();
+                }
+            }
+        }
+        assert_eq!(leaf_indices, i.len());
+        page_counts.push(
+            tree.iter()
+                .filter(|n| n.clusters[0].finer.is_none())
+                .count(),
+        );
+    }
+    assert!(page_counts[2] > page_counts[3]);
+}
+
+#[test]
 fn regrouped_surfaces_preserve_boundaries_and_cover_every_leaf() {
     let (v, i) = grid(160);
-    let tree = build::hierarchy(&v, &i, &vec![Attributes::default(); v.len()]).unwrap();
+    let tree = build::hierarchy(
+        &v,
+        &i,
+        &vec![Attributes::default(); v.len()],
+        Default::default(),
+    )
+    .unwrap();
     let mut leaves = Vec::new();
     let mut outputs = vec![Vec::new(); tree.len()];
     let mut consumers = vec![0; tree.len()];
@@ -104,7 +152,13 @@ fn regrouped_surfaces_preserve_boundaries_and_cover_every_leaf() {
 fn disconnected_and_degenerate_components_terminate_without_loss() {
     let (v, _) = grid(8);
     let i = vec![0u32; 3 * 4096];
-    let tree = build::hierarchy(&v, &i, &vec![Attributes::default(); v.len()]).unwrap();
+    let tree = build::hierarchy(
+        &v,
+        &i,
+        &vec![Attributes::default(); v.len()],
+        Default::default(),
+    )
+    .unwrap();
     assert!(tree.iter().all(|node| node.parents == 0));
     assert_eq!(
         tree.iter().map(|node| node.indices.len()).sum::<usize>(),

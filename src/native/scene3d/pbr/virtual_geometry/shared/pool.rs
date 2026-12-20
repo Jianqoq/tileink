@@ -8,7 +8,7 @@ use crate::native::scene3d::{
 };
 use std::collections::BTreeSet;
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     owner: *const Source,
     posed: bool,
@@ -57,7 +57,7 @@ impl Renderer3D {
     pub fn set_lod_cache_budget(&mut self, bytes: u64) {
         if self.shared_geometry.budget != bytes {
             self.shared_geometry.budget = bytes;
-            self.shared_geometry.trim();
+            self.shared_geometry.trim(&self.context.mega_geometry);
         }
     }
 }
@@ -67,7 +67,7 @@ impl Pool {
         self.cuts.clear();
         self.page_ids.clear();
     }
-    fn trim(&mut self) {
+    fn trim(&mut self, state: &crate::native::scene3d::mega::State) {
         let mut idle = 0;
         self.cuts.retain(|_, entry| {
             if entry.owner.strong_count() == 0 {
@@ -78,25 +78,32 @@ impl Pool {
             }
             true
         });
-        if idle <= self.budget {
+        if idle == 0 || (idle <= self.budget && !state.geometry.over() && !state.clas.over()) {
             return;
         }
+        // A CLAS-only eviction leaves the raster page intact. Do not infer
+        // space reclaimed from page sizes: submissions and posed cuts may
+        // still share an allocation. The live reservations decide when to stop.
         let mut order: Vec<_> = self
             .cuts
-            .values()
-            .filter(|e| e.used != self.clock)
-            .map(|e| (e.used, e.cost()))
+            .iter()
+            .filter(|(_, e)| e.used != self.clock)
+            .map(|(key, e)| (e.used, key.clone()))
             .collect();
-        order.sort_unstable();
-        let mut last = 0;
-        for (tick, bytes) in order {
-            if idle <= self.budget {
+        order.sort_unstable_by_key(|e| e.0);
+        for (_, key) in order {
+            if idle > self.budget || state.geometry.over() {
+                if let Some(entry) = self.cuts.remove(&key) {
+                    idle -= entry.cost();
+                }
+            } else if state.clas.over() {
+                if let Some(lod) = &self.cuts[&key].mesh.lod {
+                    lod.release_clustered();
+                }
+            } else {
                 break;
             }
-            idle -= bytes;
-            last = tick;
         }
-        self.cuts.retain(|_, v| v.used > last);
     }
     fn acquire(
         &mut self,
@@ -288,7 +295,7 @@ pub(in crate::native::scene3d) fn render(
         }
         selected.push(pieces);
     }
-    pool.trim();
+    pool.trim(&renderer.context.mega_geometry);
     // A posed level change can reuse a bind allocation. Count that
     // allocation once even when the previous cut remains warm.
     let mut seen = BTreeSet::new();
@@ -383,6 +390,11 @@ pub(in crate::native::scene3d) fn render(
     };
     // The draw publishes the actual BLAS/CLAS lease, including on a page
     // first brought in by a raster-only pass.
+    if renderer.context.mega_geometry.clas.over() {
+        renderer
+            .shared_geometry
+            .trim(&renderer.context.mega_geometry);
+    }
     result.stats.lod_acceleration_bytes = renderer
         .shared_geometry
         .cuts

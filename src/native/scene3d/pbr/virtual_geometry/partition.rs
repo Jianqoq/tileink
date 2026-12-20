@@ -4,8 +4,7 @@
 use super::{NativeError, Vertex, invalid};
 use rustc_hash::FxHashMap;
 
-const TRIANGLES: usize = 128;
-const TARGET: usize = 40;
+use crate::native::scene3d::MegaGeometrySettings;
 
 pub(super) struct Piece {
     pub source: Option<usize>,
@@ -17,43 +16,49 @@ pub(super) fn cluster(
     view: &meshopt::VertexDataAdapter<'_>,
     remap: Option<&[u32]>,
     source: Option<usize>,
+    settings: MegaGeometrySettings,
 ) -> Vec<Piece> {
     // Flex follows connectivity on the dense input. Recluster each reduced
     // surface in its own local index space to avoid whole-mesh scratch.
+    let (vertices, min, max) = settings.meshlet_limits(64);
     let meshlets = if source.is_some() {
-        meshopt::build_meshlets_spatial(indices, view, 128, 64, TRIANGLES, 0.5)
+        meshopt::build_meshlets_spatial(indices, view, vertices, min, max, 0.5)
     } else {
-        meshopt::build_meshlets_flex(indices, view, 128, 64, TRIANGLES, 0., 2.)
+        meshopt::build_meshlets_flex(indices, view, vertices, min, max, 0., 2.)
     };
-    meshlets
-        .iter()
-        .map(|m| Piece {
-            source,
-            indices: m
-                .triangles
-                .iter()
-                .map(|&i| {
-                    let local = m.vertices[i as usize];
-                    remap.map_or(local, |original| original[local as usize])
-                })
-                .collect(),
-        })
-        .collect()
+    let mut pieces = Vec::with_capacity(meshlets.len());
+    for m in meshlets.iter() {
+        for part in m.triangles.chunks(3 * settings.cluster_triangles as usize) {
+            pieces.push(Piece {
+                source,
+                indices: part
+                    .iter()
+                    .map(|&i| {
+                        let local = m.vertices[i as usize];
+                        remap.map_or(local, |original| original[local as usize])
+                    })
+                    .collect(),
+            });
+        }
+    }
+    pieces
 }
 
 pub(super) fn groups(
     vertices: &[Vertex],
     welded: &[u32],
     pieces: Vec<Piece>,
+    settings: MegaGeometrySettings,
 ) -> Result<Vec<Vec<Piece>>, NativeError> {
-    if pieces.len() <= TARGET {
+    let target = settings.cluster_group_size as usize;
+    if pieces.len() <= target {
         return Ok(vec![pieces]);
     }
     let mut edges = FxHashMap::default();
     let mut points = Vec::new();
     let mut counts = Vec::with_capacity(pieces.len());
     let mut ids = Vec::new();
-    let mut local = Vec::with_capacity(TRIANGLES * 3);
+    let mut local = Vec::with_capacity(settings.cluster_triangles as usize * 3);
     for p in &pieces {
         local.clear();
         for tri in p.indices.as_chunks::<3>().0 {
@@ -95,7 +100,7 @@ pub(super) fn groups(
         meshopt::VertexDataAdapter::new(bytemuck::cast_slice(&points), size_of::<[f32; 3]>(), 0)
             .map_err(|e| invalid(&e.to_string()))?;
     let mut labels = vec![0; pieces.len()];
-    let n = meshopt::partition_clusters_with_positions(&mut labels, &ids, &counts, &view, TARGET);
+    let n = meshopt::partition_clusters_with_positions(&mut labels, &ids, &counts, &view, target);
     let mut result: Vec<Vec<Piece>> = std::iter::repeat_with(Vec::new).take(n).collect();
     // Stable order keeps pieces from the same finer group contiguous, even
     // when siblings are distributed across several different new groups.

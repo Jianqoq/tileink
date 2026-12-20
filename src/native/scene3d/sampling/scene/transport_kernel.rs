@@ -73,6 +73,7 @@ pub(super) struct Features {
     pub filter: Option<super::RayFilter>,
     pub film: bool,
     pub film_single: bool,
+    pub filtered_path: bool,
     pub standalone: bool,
     pub ray_generation: bool,
     pub dense_local: bool,
@@ -166,12 +167,12 @@ impl Features {
     }
 
     // Exactly one unprofiled directional source and one environment.
-    // A primary miss is resolved before the Local queue, so its alternate
-    // sampling density never needs a field in the continuation record.
+    // Both producers resolve primary misses before a Local queue cut.
+    // The alternate sampling density never crosses that cut.
     pub(super) fn can_split_daylight(self) -> bool {
         self.signals == Signals::SharedDistances
             && self.distance_suffix()
-            && self.deferred
+            && (self.deferred || self.inline_path)
             && self.distant
             && self.lights == LightSelection::Pair
             && self.stratified_sky
@@ -181,17 +182,61 @@ impl Features {
             && !self.punctual
     }
 
-    fn local_size(self, size: [u32; 2]) -> [u32; 2] {
+    pub(super) fn local_size(self, size: [u32; 2]) -> [u32; 2] {
         [
             local_grid(size)[0] * LOCAL_SIDE,
             self.local_rows * LOCAL_SIDE,
         ]
     }
 
-    // The fused entry keeps the Local material and sampling specializations
-    // but completes the entire path without exporting a continuation.
+    // A single Path sample can publish its four immutable guide planes
+    // before a queue cut. The two radiance planes belong to the path's
+    // final writer. Neither pass needs to import a prior guide atlas.
+    pub(super) fn plan_filtered_path(
+        &mut self,
+        layout: Layout,
+        settings: super::TransportSettings,
+        sampling: super::PathSampling,
+        branches: u32,
+    ) {
+        self.filtered_path = settings.mode == super::TransportMode::Path
+            && settings.rays.samples == 1
+            && sampling == super::PathSampling::Stratified
+            && branches == 1
+            && self.signals == Signals::Split
+            && self.optical
+            && !self.film
+            && !self.inline_path
+            && !self.deferred
+            && !self.guided
+            && !self.photons
+            && !self.spatial
+            && self.frame_cache.is_none()
+            && self.standard
+            && layout.pages == 0;
+        self.film_single |= self.filtered_path;
+        self.progressive |= self.filtered_path;
+    }
+
+    // Without a medium stack or texture differentials, the filtered
+    // surface kernel can keep the path in registers. Compaction still
+    // pays for itself on paths with changing medium membership.
+    const fn fused_surface_path(self) -> bool {
+        self.filtered_path && !self.volume
+    }
+
     pub(super) const fn uses_local_queue(self) -> bool {
-        self.local_rows != 0 && !self.ray_generation && self.frame_cache.is_none()
+        self.local_rows != 0
+            && (self.queues_cache_misses()
+                || (!self.ray_generation
+                    && !self.fused_surface_path()
+                    && self.frame_cache.is_none()))
+    }
+
+    // Seeds always trace to completion. A packed record is reserved for
+    // each possible miss in a band, even if the whole frame misses.
+    const fn queues_cache_misses(self) -> bool {
+        self.frame_cache.is_some() && self.tile_record
     }
 
     // Only the single-draw, fixed-LOD cutout kernels can use these schedules.
@@ -245,11 +290,19 @@ impl Features {
         const {
             assert!(LOCAL_SIDE <= 64);
         }
+        if objects > 1 << 20 || !self.single_cutout_path() {
+            return false;
+        }
+        if self.frame_cache.is_some() {
+            // The inline RR path has no emissive surfaces, medium boundary
+            // or cone state to replay. Its direct guides are single-owner.
+            return self.inline_path
+                && self.signals == Signals::SharedDistances
+                && matches!(self.filter, Some(super::RayFilter::RayReconstruction(_)));
+        }
         backend == crate::NativeBackend::Dx12
             && (self.raster_ids || (self.inline_path && self.uses_local_queue()))
-            && self.single_cutout_path()
             && self.signals == Signals::Color
-            && objects <= 1 << 20
     }
 
     #[cfg(feature = "vulkan")]
@@ -273,6 +326,12 @@ impl Features {
         grid: [u32; 2],
         max_bytes: u32,
     ) -> Result<()> {
+        if self.fused_surface_path() {
+            // Retain Local's shader features without requiring scratch
+            // capacity for a continuation that is never produced.
+            self.local_rows = grid[1];
+            return Ok(());
+        }
         // The level-zero sampler never uses a ray cone. Both passes must
         // use the same record layout, including when the viewport changes.
         let fixed =
@@ -328,6 +387,10 @@ impl Features {
 
     // Keep in sync with local_continuation.hlsli. No half precision conversion.
     pub(super) fn local_stride(self, layout: Layout) -> u32 {
+        if self.queues_cache_misses() {
+            // Five 16-byte planes, including the full-precision RR split.
+            return 80;
+        }
         if self.local_cone() {
             debug_assert!(self.rough_base && !self.volume);
             if self.film_single {
@@ -389,6 +452,7 @@ pub(super) fn kernel(
     let features = if shadow || emit || allocate {
         Features {
             standalone: false,
+            filtered_path: false,
             ray_generation: false,
             dense_local: false,
             fixed_level_queue: false,
@@ -419,6 +483,7 @@ pub(super) fn kernel(
         filter,
         film,
         film_single,
+        filtered_path,
         standalone,
         ray_generation,
         dense_local,
@@ -464,8 +529,12 @@ pub(super) fn kernel(
     } = features;
     let local = local_rows != 0;
     let distance_suffix = pass == Pass::LocalResume && features.distance_suffix();
-    let raygen = ray_generation && integrate;
-    let queued = features.uses_local_queue();
+    // The seed has a different extent and owns no queue. The suffix
+    // consumes accepted work only and must not look up the grid twice.
+    let frame_cache = frame_cache.filter(|_| pass != Pass::LocalResume);
+    let queued = features.uses_local_queue() && pass != Pass::FrameSeed;
+    let miss_queue = queued && features.queues_cache_misses();
+    let raygen = ray_generation && (integrate || miss_queue);
     if pass == Pass::LocalResume && !queued {
         return Err(super::invalid("Local resume requires a continuation queue"));
     }
@@ -543,12 +612,9 @@ pub(super) fn kernel(
     if wave {
         inputs.extend(["worklist", "next_queue", "launch", "path_state"]);
     }
-    if queued {
-        inputs.extend(["path_state", "local_counts"]);
-    }
     if frame_cache.is_some() {
         if !local
-            || queued
+            || (queued && !miss_queue)
             || wave
             || compact
             || deferred
@@ -559,7 +625,10 @@ pub(super) fn kernel(
         {
             return Err(super::invalid("incompatible frame cache consumer"));
         }
-        inputs.push("path_state");
+        inputs.push("frame_grid");
+    }
+    if queued {
+        inputs.extend(["path_state", "local_counts"]);
     }
     if spatial {
         inputs.push("feedback_out");
@@ -669,6 +738,9 @@ pub(super) fn kernel(
     if film_single && local {
         specialization.push_str("#define TI_FILM_SINGLE 1\n#define feedback_out film_signals\n");
     }
+    if filtered_path {
+        specialization.push_str("#define TI_FILTERED_PATH 1\n");
+    }
     if raygen {
         specialization.push_str(include_str!(
             "../../../../shaders/sampling/scene/local_raygen.hlsli"
@@ -703,7 +775,10 @@ pub(super) fn kernel(
             }
         }
     }
-    if tile_record {
+    if miss_queue {
+        specialization.push_str("#define TI_CACHE_QUEUE 1\n");
+    }
+    if tile_record && queued {
         specialization.push_str("#define TI_TILE_RECORD 1\n");
     }
     if signals == Signals::SharedDistances {
@@ -893,6 +968,7 @@ mod tests {
             filter: None,
             film: false,
             film_single: false,
+            filtered_path: false,
             adaptive: true,
             compact: false,
             blue: false,
@@ -974,6 +1050,184 @@ mod tests {
         f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
             .unwrap();
         (layout, f)
+    }
+
+    #[test]
+    fn filtered_path_keeps_unsupported_draws_and_medium_stacks_out_of_fusion() {
+        use super::super::{PathSampling, TransportMode, TransportSettings};
+        let layout = Layout {
+            meshes: 2,
+            clustered: false,
+            masks: 0,
+            pages: 0,
+            opacity: false,
+        };
+        let base = Features {
+            adaptive: false,
+            photons: false,
+            guided: false,
+            standard: true,
+            volume: false,
+            progressive: false,
+            ..full_features()
+        };
+        let draw = TransportSettings::default();
+        let fixed = PathSampling::Stratified;
+        let grid = local_grid([1919, 1079]);
+        let plan = |mut f: Features, layout, settings, sampling, branches| {
+            f.plan_filtered_path(layout, settings, sampling, branches);
+            f
+        };
+        let mut surface = plan(base, layout, draw, fixed, 1);
+        assert!(surface.film_single && surface.progressive && surface.filtered_path);
+        // No scratch is needed, even when one row would exceed the device limit.
+        surface
+            .plan_local_queue(NativeBackend::Dx12, layout, grid, 1)
+            .unwrap();
+        assert!(!surface.uses_local_queue());
+        assert_eq!(surface.local_rows, grid[1]);
+        let mut glass = plan(
+            Features {
+                volume: true,
+                ..base
+            },
+            layout,
+            draw,
+            fixed,
+            1,
+        );
+        glass
+            .plan_local_queue(NativeBackend::Dx12, layout, grid, u32::MAX)
+            .unwrap();
+        assert!(glass.film_single && glass.uses_local_queue());
+        let mut multi = draw;
+        multi.rays.samples = 2;
+        for excluded in [
+            plan(base, layout, multi, fixed, 1),
+            plan(base, Layout { pages: 1, ..layout }, draw, fixed, 1),
+            plan(
+                base,
+                layout,
+                TransportSettings {
+                    mode: TransportMode::Hybrid,
+                    ..draw
+                },
+                fixed,
+                1,
+            ),
+            plan(base, layout, draw, PathSampling::Independent, 1),
+            plan(base, layout, draw, fixed, 2),
+            plan(
+                Features {
+                    guided: true,
+                    ..base
+                },
+                layout,
+                draw,
+                fixed,
+                1,
+            ),
+            plan(
+                Features {
+                    optical: false,
+                    ..base
+                },
+                layout,
+                draw,
+                fixed,
+                1,
+            ),
+        ] {
+            assert!(!excluded.filtered_path && !excluded.film_single && !excluded.progressive);
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn filtered_path_cache_separates_seed_lookup_and_resume_bindings() {
+        use super::super::{RayFilter, RayModel, radiance::SeedGrid};
+        use crate::native::runtime::program_shader::{dxc, pipeline};
+        let api = if cfg!(feature = "dx12") {
+            NativeBackend::Dx12
+        } else {
+            NativeBackend::Vulkan
+        };
+        let size = [1919, 1079];
+        let (layout, mut f) = cutout_fixture(api, Signals::SharedDistances, size);
+        f.deferred = false;
+        f.inline_path = true;
+        f.ray_generation = api == NativeBackend::Vulkan;
+        f.filter = Some(RayFilter::RayReconstruction(RayModel::F));
+        f.cdf_tree = true;
+        f.stratified_sky = true;
+        assert!(f.can_split_daylight());
+        assert!(
+            !Features {
+                stratified_sky: false,
+                ..f
+            }
+            .can_split_daylight()
+        );
+        assert!(
+            !Features {
+                lights: LightSelection::Tree,
+                ..f
+            }
+            .can_split_daylight()
+        );
+        assert!(
+            !Features {
+                diffuse_only_transmission: false,
+                ..f
+            }
+            .can_split_daylight()
+        );
+        f.daylight = true;
+        let grid = SeedGrid {
+            extent: [480, 270],
+            cell: None,
+        };
+        f.frame_cache = Some(grid);
+        assert!(!f.can_pack_tile(api, (1 << 20) + 1));
+        assert!(!Features { filter: None, ..f }.can_pack_tile(api, 2));
+        assert!(!f.uses_local_queue());
+        f.tile_record = f.can_pack_tile(api, 1 << 20);
+        assert!(f.uses_local_queue());
+        assert_eq!(f.local_stride(layout), 80);
+        let mut sources = vec![];
+        for pass in [Pass::FrameSeed, Pass::Integrate, Pass::LocalResume] {
+            let extent = if pass == Pass::FrameSeed {
+                grid.extent
+            } else {
+                size
+            };
+            let program = kernel(extent, layout, f, pass).unwrap();
+            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+            pipeline::prewarm(&mut batch, &program, false);
+            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                &program.passes[0].kernel.code
+            else {
+                unreachable!()
+            };
+            let src = native.get().unwrap();
+            let has = |name| src.interface_bindings.iter().any(|b| b.name == name);
+            assert_eq!(has("path_state"), pass != Pass::FrameSeed);
+            assert_eq!(has("local_counts"), pass != Pass::FrameSeed);
+            assert_eq!(has("frame_grid"), pass != Pass::LocalResume);
+            assert_eq!(has("prior_pose"), pass != Pass::LocalResume);
+            assert!(has("optical_guides") && has("rr_hdr"));
+            sources.push(std::rc::Rc::clone(src));
+        }
+        let target = if api == NativeBackend::Dx12 {
+            "dxil"
+        } else {
+            "spirv"
+        };
+        dxc::compile_batch(
+            &sources.iter().map(std::rc::Rc::as_ref).collect::<Vec<_>>(),
+            target,
+        )
+        .unwrap();
     }
 
     #[test]

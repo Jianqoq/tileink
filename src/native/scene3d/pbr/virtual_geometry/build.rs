@@ -5,6 +5,7 @@ use super::{
     Attributes, Bounds, Cluster, NativeError, Node, Vertex, attributes, invalid,
     partition::{self, Piece},
 };
+use crate::native::scene3d::MegaGeometrySettings;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -14,6 +15,7 @@ fn reduce(
     scale: f32,
     id: usize,
     node: &mut Node,
+    settings: MegaGeometrySettings,
 ) -> Result<Vec<Piece>, String> {
     if node.clusters.len() < 2 {
         return Ok(Vec::new());
@@ -71,6 +73,7 @@ fn reduce(
         &view,
         Some(&original),
         Some(id),
+        settings,
     ))
 }
 
@@ -109,17 +112,18 @@ pub(super) fn hierarchy(
     vertices: &[Vertex],
     source: &[u32],
     attributes: &[Attributes],
+    settings: MegaGeometrySettings,
 ) -> Result<Vec<Node>, NativeError> {
     let view =
         meshopt::VertexDataAdapter::new(bytemuck::cast_slice(vertices), size_of::<Vertex>(), 0)
             .map_err(|e| invalid(&e.to_string()))?;
     let welded = meshopt::generate_position_remap(&view);
     let scale = meshopt::simplify_scale(&view);
-    let mut pieces = partition::cluster(source, &view, None, None);
+    let mut pieces = partition::cluster(source, &view, None, None, settings);
     let mut nodes = Vec::new();
     while !pieces.is_empty() {
         let start = nodes.len();
-        for group in partition::groups(vertices, &welded, pieces)? {
+        for group in partition::groups(vertices, &welded, pieces, settings)? {
             let node = page(vertices, group, &mut nodes);
             nodes.push(node);
         }
@@ -127,7 +131,7 @@ pub(super) fn hierarchy(
         let next = nodes[start..]
             .par_iter_mut()
             .enumerate()
-            .map(|(i, node)| reduce(vertices, attributes, scale, start + i, node))
+            .map(|(i, node)| reduce(vertices, attributes, scale, start + i, node, settings))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| invalid(&e))?;
         pieces = next.into_iter().flatten().collect();

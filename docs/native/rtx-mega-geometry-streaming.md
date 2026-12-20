@@ -1,5 +1,7 @@
 # 共享连续 LOD 与 RTX 动态簇更新
 
+下文保留早期 0.25 px 实测。[0.1.8 的参数、默认值与新测量](mega-geometry-settings.md) 使用 1 px 作为连续 LOD 的初始误差。
+
 在风动森林中，建议选 **Tileink + Original (no LOD)**。RTX 能复用不动的簇，这组风动姿态每帧恰好改变两份动态网格的全部簇。启用 0.25 像素容差只能减少 1,280 个三角形。短测没有显示稳定的整帧收益。
 
 ## 精度设置
@@ -10,14 +12,14 @@ Blender 扩展 0.1.6 在 **Render Properties → Tileink** 中提供 **Ray geome
 | --- | --- |
 | Original (no LOD) | 保留原始几何、顶点精度和面顺序。即使保存了正的误差值或缓存预算为零，也不会主动减面。仍可使用 RTX 和动态簇更新。 |
 | Continuous LOD | 在现有层级上按细化组选择同一份完整几何，提供给光栅、主射线、阴影、反射、折射和 GI。没有在两个几何版本之间混合颜色。 |
-| LOD error (px) | 默认 0.25。零恢复原始几何。它是几何投影估计，不能约束反射中的放大、遮挡边缘的位移或像素亮度。 |
+| LOD error (px) | Blender 0.1.8 和 Rust MG 设置的默认值为 1。下方历史测试使用 0.25。零恢复原始几何。它是几何投影估计，不能约束反射中的放大、遮挡边缘的位移或像素亮度。 |
 | Idle LOD cache (MiB) | 默认 64。包含不再使用的几何页及其静态底层加速结构。零会在下一次选择时释放空闲页。正在使用的几何、飞行中的帧、动态光追结构、临时缓冲、纹理和 RR 另计。 |
 
 ## 实现和适用范围
 
 - [原生网格和姿态](../../src/native/scene3d/pbr/virtual_geometry/shared.rs)通过 `Mesh::with_continuous_lod` 接入现有的细化层级，用 `Scene::max_error_pixels` 设置容差。只合并绑定姿态下属性完全一致的顶点。固定拓扑姿态可用 `Stream::from_lod_vertices` 跟踪位移区间。焊接点分离、缺失可信姿态范围或 GPU 单独改写姿态时保留原始几何。共享姿态的所有实例按组取最高细节需求。
 - 光栅和光追使用相同的页和顶点。保留完全位于屏幕外的遮挡几何，近裁面不明确时也使用原始细节。透明、裁剪、透射、发光、金属、清漆和自定义着色器材质不简化。用户指定的面分组或固定分组也保留原始连接关系。光滑介电反射可以看到其他已简化的物体，所以绝对高精度输出仍应关闭 LOD。
-- [几何页缓存](../../src/native/scene3d/pbr/virtual_geometry/shared/pool.rs)按需解压和上传，刚体使用局部顶点和索引，变形网格按当前选择生成一条索引流并保留原始顶点编号。仅 RTX 使用额外的簇索引。页的静态 BLAS 和 CLAS 与顶点、索引一同回收。活动页和在途命令保留使用权。预算按逻辑字节计，同一姿态的不同闲置切分可保守重复计入共享顶点。显存压力不会主动放宽误差。当前由 CPU 选择细化组并同步解码缺页，首次加载可能增加耗时。完整源顶点仍在主机端。
+- [几何页缓存](../../src/native/scene3d/pbr/virtual_geometry/shared/pool.rs)按需解压和上传，刚体使用局部顶点和索引，变形网格按当前选择生成一条索引流并保留原始顶点编号。仅 RTX 使用额外的簇索引。空闲页的 CLAS 可以先于顶点和索引释放。回收页面时一并释放相应的静态加速结构。活动页和在途命令保留使用权。预算按逻辑字节计，同一姿态的不同闲置切分可保守重复计入共享顶点。显存压力不会主动放宽误差。当前由 CPU 选择细化组并同步解码缺页，首次加载可能增加耗时。完整源顶点仍在主机端。
 - [换页与运动历史](../../src/native/scene3d/sampling/scene/compile.rs)保留原物体身份及上一帧姿态。额外页面引用同一份变换快照，表面和反射运动分别重投影。面号只在当前页内有效，依赖旧三角形编号的储层不跨拓扑变化继承。显式切换光追模式会重建视口历史。Blender 手工改变误差值也可触发重置。
 - [原生构建计划](../../src/native/runtime/ray/cluster.rs)在 DX12 和 Vulkan 上为不含透明度微贴图的动态网格创建簇模板。拓扑或遮罩绑定发生变化时重建。[GPU 更新](../../src/shaders/sampling/scene/cluster_vertices.hlsl)比较原始位置位模式，压紧发生变化的簇编号，只提交相应的目标地址和构建命令。仅改法线会更新着色数据，簇和底层结构的间接构建计数为零。显示更新数时才会显式回读诊断计数器。
 - 带透明度微贴图的几何复用原生直接构建描述，仍参与局部更新。在 [DX12 对照](rtx-mega-geometry/streaming/template-check.csv) 中，把这些簇也改成模板后，整帧中位数从约 12.16 ms 增至 14.61 ms，主要变化在 Hybrid 光照。未保留这个变体。相关实现参考 [NVIDIA 动画簇示例](https://github.com/nvpro-samples/vk_animated_clusters)、[连续 LOD 示例](https://github.com/nvpro-samples/vk_lod_clusters)和 [Vulkan 模板实例化结构](https://docs.vulkan.org/refpages/latest/refpages/source/VkClusterAccelerationStructureInstantiateClusterInfoNV.html)。

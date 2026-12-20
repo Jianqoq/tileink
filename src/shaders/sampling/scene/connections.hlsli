@@ -114,7 +114,7 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     r.density=ti_sky_mixture(r.direction,axis,r.density);
     return r;
 }
-#if TI_DAYLIGHT
+#if TI_DAYLIGHT && TI_DEFERRED
 // Light-tree sorting preserves emitter order for a pair of distant lights.
 // Project the sky's mean luminance direction and its isotropic remainder
 // onto the receiver. The actual sample still uses the full HDR map.
@@ -165,21 +165,23 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     }else
 #endif
 #if TI_DAYLIGHT
-    if(daylight){
-        if(transmit){
-            // A diffuse sheet can receive sunlight on either side. Keep
-            // this delta sample deterministic and sample sky on the path.
-            c.sky_mass=-1;
-        }else{
-            // Use one stratified dimension to choose the emitter and
-            // invert its conditional CDF. Both MIS directions use this
-            // mass, including a BSDF miss when the sun was selected.
-            c.sky_mass=ti_daylight_sky_mass(h);
-            key=uint(uv.y<c.sky_mass);
-            weight=rcp(key!=0u?c.sky_mass:1.0f-c.sky_mass);
-            if(key!=0u)uv.y=min(uv.y*weight,0.99999994f);
-        }
-    }else
+    if(daylight && transmit){
+        // A diffuse sheet can receive sunlight on either side. Keep
+        // this delta sample deterministic and sample sky on the path.
+        c.sky_mass=-1;
+    }
+#if TI_DEFERRED
+    else if(daylight){
+        // Deferred uses its sky projection for both directions of MIS.
+        c.sky_mass=ti_daylight_sky_mass(h);
+        key=uint(uv.y<c.sky_mass);
+        weight=rcp(key!=0u?c.sky_mass:1.0f-c.sky_mass);
+        if(key!=0u)uv.y=min(uv.y*weight,0.99999994f);
+    }
+#endif
+    // Path keeps the independent light-selection dimension for opaque
+    // receivers, even if an unrelated sheet opts into sunlight separation.
+    else
 #endif
     {
         float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);

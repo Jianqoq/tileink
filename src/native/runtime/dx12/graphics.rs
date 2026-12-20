@@ -14,6 +14,11 @@ pub(crate) struct Geometry {
     index: Stream,
 }
 impl Geometry {
+    pub(in crate::native) fn account(&self, pool: &Rc<super::super::residency::Budget>) {
+        for stream in [self.vertex.as_ref(), &self.index] {
+            stream.reservation.account(pool, u64::from(stream.bytes));
+        }
+    }
     pub(in crate::native) fn profile_bytes(
         &self,
         seen: &mut std::collections::BTreeSet<usize>,
@@ -64,6 +69,7 @@ impl Geometry {
     }
 }
 struct Stream {
+    reservation: super::super::residency::Reservation,
     staging: Pending<ID3D12Resource>,
     buffer: ID3D12Resource,
     bytes: u32,
@@ -249,6 +255,7 @@ impl Dx12 {
             None,
         )?;
         Ok(Stream {
+            reservation: super::super::residency::Reservation::default(),
             staging: Pending::new(staging),
             buffer,
             bytes: u32::try_from(bytes.len())?,

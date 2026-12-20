@@ -429,6 +429,7 @@ impl GpuReferenceTracer {
             // Each dispatch covers exactly one sample, with no adaptive tail
             // or caustic branches. Both Local kernels use the same index.
             film_single,
+            filtered_path: false,
             standalone,
             ray_generation: false,
             dense_local,
@@ -512,13 +513,13 @@ impl GpuReferenceTracer {
             } else {
                 LightSelection::AtMostOne
             },
-            // The filtered Local pass owns both MIS directions. Stratify
-            // the primary pair for the same fixed sampling mode across
-            // budgets, independently of the light-tree specialization.
+            // Keep the camera and all suffix domains independent. The inline
+            // RR producer owns both MIS directions just like Deferred, even
+            // when the second surface is resolved by the frame cache.
             daylight: false,
             stratified_sky: film_single
                 && self.split
-                && deferred
+                && (deferred || (inline_path && distances))
                 && concentrated_sky
                 && sampling == super::PathSampling::Stratified,
             // A sky with zero cosine weight can use the same draw as any leaf.
@@ -534,6 +535,7 @@ impl GpuReferenceTracer {
         let local_cutout =
             local && features.local_cone() && features.masks == MaskSampling::SingleCutout;
         if local {
+            features.plan_filtered_path(layout, input.settings, sampling, self.caustics);
             features.linear_page = context.backend() == crate::NativeBackend::Dx12
                 && local_cutout
                 && features.linear_repeat
@@ -582,7 +584,6 @@ impl GpuReferenceTracer {
         features.white_specular = local_cutout
             && palette.white_specular
             && (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation);
-        features.tile_record = features.can_pack_tile(context.backend(), scene.keys.len());
         let filter = input.filter.filter(|f| {
             (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation)
                 && features.accepts_filter(f.method)
@@ -593,6 +594,18 @@ impl GpuReferenceTracer {
             ));
         }
         features.filter = filter.map(|f| f.method);
+        features.tile_record = features.can_pack_tile(context.backend(), scene.keys.len());
+        // The fused launch was checked at 8x8 granularity. A queue can pad
+        // a partial right or bottom tile to 40x40 and exceed the ray limit.
+        #[cfg(feature = "vulkan")]
+        if features.ray_generation
+            && features.uses_local_queue()
+            && !context
+                .adapter
+                .supports_local_ray_generation(features.local_size(size))
+        {
+            features.tile_record = false;
+        }
         // Direct RR and the single-dispatch NRD path need no separate
         // guide atlas. DX12 NRD only needs two FP32 distances until
         // the matching band has resumed, before the next band starts.
@@ -607,7 +620,7 @@ impl GpuReferenceTracer {
         } else {
             0
         };
-        let guide_count = if film_single { 1 } else { 2 };
+        let guide_count = if features.film_single { 1 } else { 2 };
         if guide_height == 0 {
             self.guides = None;
         } else if self
@@ -992,7 +1005,7 @@ impl GpuReferenceTracer {
             let mut aux = [sky; 2];
             if let Some(guides) = &self.guides {
                 for (j, guide) in guides.iter().enumerate() {
-                    aux[j] = if first == 0 || (!film_single && j == slot) {
+                    aux[j] = if first == 0 || (!features.film_single && j == slot) {
                         b.overwrite_texture(guide)?
                     } else {
                         b.import_texture(guide)?
@@ -1154,7 +1167,7 @@ impl GpuReferenceTracer {
                         args.extend(inputs);
                     }
                 }
-                if film_single {
+                if features.film_single {
                     if guide_height != 0 {
                         args.push(aux[0]);
                     }
@@ -1237,32 +1250,39 @@ impl GpuReferenceTracer {
                         queue.dispatch(&mut b, depth)?;
                     }
                 } else {
-                    if let Some(state) = local_state {
+                    let grid_at = args.len();
+                    if let Some(grid) = &self.frame_grid {
+                        args.push(grid.clear(&mut b)?);
+                    }
+                    let queue_at = args.len();
+                    args.extend(layers);
+                    args.extend_from_slice(&geometry);
+                    args.push(images[slot]);
+                    // Complete all seeds before starting any band. The same
+                    // full-screen grid supplies every subsequent lookup.
+                    if let Some(seed) = &self.frame_seed {
+                        b.record(seed, &args)?;
+                    }
+                    if let Some((resume, _)) = &self.local_resume {
                         let [cols, rows] = local_grid(size);
                         let count = cols
                             .checked_mul(rows)
                             .ok_or_else(|| invalid("local tile count"))?;
-                        args.push(state);
-                        // Only counters need clearing. Each active slot is initialized
-                        // by the producer, and the tail skips all unoccupied slots.
-                        args.push(b.buffer(vec![0; count as usize * 4])?);
-                    }
-                    if let Some(grid) = &self.frame_grid {
-                        args.push(grid.clear(&mut b)?);
-                    }
-                    args.extend(layers);
-                    args.extend_from_slice(&geometry);
-                    args.push(images[slot]);
-                    if let Some((resume, _)) = &self.local_resume {
+                        let state =
+                            local_state.ok_or_else(|| invalid("missing Local path storage"))?;
+                        // Only counts need clearing. Every reserved record is
+                        // initialized before the suffix can consume it.
+                        let counts = b.buffer(vec![0; count as usize * 4])?;
+                        args.splice(queue_at..queue_at, [state, counts]);
                         // Match the suffix shader's bindings. Only the producer reads the
                         // prior poses and optical history or writes the next history.
                         let mut suffix = (features.distance_suffix() || features.filter.is_some())
                             .then(|| {
                                 let mut bindings = args.clone();
+                                bindings.drain(grid_at..queue_at);
                                 bindings.drain(primary_start..primary_end);
                                 bindings
                             });
-                        let [cols, rows] = local_grid(size);
                         for row in (0..rows).step_by(features.local_rows as usize) {
                             // gates.zw address the current band and its first counter.
                             // Keep pixel coordinates and sample domains global.
@@ -1280,11 +1300,6 @@ impl GpuReferenceTracer {
                             }
                         }
                     } else {
-                        // The seed dispatch owns exactly one pixel per cell.
-                        // Its writes are visible to the complementary full-screen pass.
-                        if let Some(seed) = &self.frame_seed {
-                            b.record(seed, &args)?;
-                        }
                         b.record(step, &args)?;
                     }
                     // The indirect tail consumes unnormalized sums from the dense prefix.

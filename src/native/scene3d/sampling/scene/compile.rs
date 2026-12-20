@@ -22,6 +22,8 @@ pub(super) fn compile<'a>(
     geometry_mode: super::RayGeometry,
 ) -> Result<QueryView> {
     let clustered = geometry_mode == super::RayGeometry::RtxMegaGeometry;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let tiles = std::cell::OnceCell::new();
     let prior = reuse
         .into_iter()
         .flat_map(|v| v.inputs.iter().enumerate().map(|(i, g)| (g.identity(), i)))
@@ -104,8 +106,32 @@ pub(super) fn compile<'a>(
             pose.as_ref()
                 .map_or(std::ptr::null(), |p| Rc::as_ptr(&p.image)),
         );
+        let alpha = opacity.index(material);
         let slot = *slots.entry(key).or_insert_with(|| {
             let i = build.meshes.len();
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if clustered {
+                geometry.account(&d.context.mega_geometry.geometry);
+            }
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            let pose = pose.map(|mut input| {
+                if alpha != 0
+                    && (mesh.uv_pattern != 0 || mesh.opacity_faces.is_some())
+                    && let Some(tiles) = tiles.get_or_init(|| {
+                        // Partial-alpha tiles only improve DXR and clustered traversal.
+                        opacity.transparent_tiles(
+                            clustered || d.context.backend() == crate::NativeBackend::Dx12,
+                        )
+                    })
+                {
+                    input.cutout = Some(crate::native::runtime::ray::opacity::Cutout {
+                        tiles: Rc::clone(tiles),
+                        pattern: mesh.uv_pattern,
+                        faces: mesh.opacity_faces.clone(),
+                    });
+                }
+                input
+            });
             if let Some(input) = &pose {
                 has_pose = true;
                 tangent_pose |= input.stride() != 32;
@@ -118,6 +144,8 @@ pub(super) fn compile<'a>(
                 primitive_id: mesh.primitive_id,
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 cluster_width: mesh.cluster_width,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                clas_pool: Rc::clone(&d.context.mega_geometry.clas),
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 ray_partition: mesh.ray_partition.clone(),
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -140,8 +168,15 @@ pub(super) fn compile<'a>(
             });
             i
         });
+        // A BLAS is shared by every placement with the same immutable
+        // geometry and pose. One opaque placement disqualifies the slot.
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if alpha == 0
+            && let Some(input) = &mut build.meshes[slot].pose
+        {
+            input.cutout = None;
+        }
         let index = keys.len();
-        let alpha = opacity.index(material);
         if let Some(parent) = chain.motion_anchor {
             let key: &InstanceKey = keys
                 .get(parent as usize)
@@ -181,11 +216,8 @@ pub(super) fn compile<'a>(
         ]);
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    {
-        // Vulkan's ordinary triangle BLAS regressed with partial-alpha
-        // tiles. Clustered traversal and DXR benefit from the tighter bound.
-        let partial = clustered || d.context.backend() == crate::NativeBackend::Dx12;
-        configure_cutouts(&mut build, &keys, opacity.transparent_tiles(partial), reuse);
+    if has_pose && let Some(old) = reuse {
+        invalidate_changed_cutouts(&mut build, old);
     }
     data[0] = [active as f32, endpoints as f32, 0., 0.];
     let (objects, patches, refits, revision) =
@@ -196,7 +228,7 @@ pub(super) fn compile<'a>(
         .adapter
         .acceleration(&build)
         .map_err(|e| invalid(&e.to_string()))?;
-    d.geometry.borrow_mut().publish(&build, &map);
+    d.geometry.borrow_mut().publish(&build, &map, &d.context);
     let stats =
         super::SceneStats::prepared(&map, &build, patches.iter().map(|(_, v)| v.len()).sum());
     let inputs = build
@@ -303,43 +335,13 @@ fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> 
     })
 }
 
-// Micromaps are part of the BLAS, so all placements must agree. Only
-// posed geometry has private BLAS storage independent of the static cache.
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-fn configure_cutouts(
-    build: &mut Build,
-    keys: &[InstanceKey],
-    tiles: Option<crate::native::runtime::ray::opacity::Tiles>,
-    reuse: Option<&QueryView>,
-) {
-    use crate::native::runtime::ray::opacity::Cutout;
-    if let Some(tiles) = tiles {
-        let mut patterns = vec![u32::MAX; build.meshes.len()];
-        for key in keys {
-            let p = &mut patterns[key.slot];
-            if key.alpha == 0 || (*p != u32::MAX && *p != key.uv_pattern) {
-                *p = 0;
-            } else {
-                *p = key.uv_pattern;
-            }
-        }
-        for (mesh, pattern) in build.meshes.iter_mut().zip(patterns) {
-            if let Some(pose) = &mut mesh.pose
-                && pattern != 0
-                && pattern != u32::MAX
-            {
-                pose.cutout = Some(Cutout {
-                    tiles: Rc::clone(&tiles),
-                    pattern,
-                });
-            }
-        }
-    }
+fn invalidate_changed_cutouts(build: &mut Build, reuse: &QueryView) {
     // The same vertex stream may be rebound with different opacity. A
     // refit cannot replace the visibility mask embedded in the old BLAS.
     for mesh in &mut build.meshes {
         if let Some(pose) = &mesh.pose
-            && let Some(old) = mesh.previous.and_then(|i| reuse?.inputs[i].pose.as_ref())
+            && let Some(old) = mesh.previous.and_then(|i| reuse.inputs[i].pose.as_ref())
             && old.cutout != pose.cutout
         {
             mesh.previous = None;

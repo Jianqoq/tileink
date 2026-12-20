@@ -305,7 +305,7 @@ impl Vulkan {
                     micromap,
                 };
                 let base = address(&dst.arena);
-                bottom.push(Bottom::clustered(dst, job, base, |n| {
+                bottom.push(Bottom::clustered(dst, job, &m.clas_pool, base, |n| {
                     if n > self.properties.limits.max_storage_buffer_range {
                         return Err("animation buffer exceeds maxStorageBufferRange".into());
                     }

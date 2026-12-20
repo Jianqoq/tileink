@@ -28,6 +28,7 @@ impl super::Bottom {
     pub(in crate::native::runtime) fn clustered(
         handle: super::NativeBottom,
         slot: &Slot,
+        pool: &Rc<super::super::residency::Budget>,
         bottom: u64,
         allocate: impl FnOnce(u32) -> Result<(super::super::buffer::Allocation, u64)>,
     ) -> Result<Rc<Self>> {
@@ -45,7 +46,13 @@ impl super::Bottom {
         } else {
             None
         };
+        let reservation = super::super::residency::Reservation::default();
+        reservation.account(
+            pool,
+            slot.bytes + slot.animation.map_or(0, |a| u64::from(a.size)),
+        );
         Ok(Rc::new(Self {
+            _reservation: reservation,
             handle,
             bytes: slot.bytes,
             animation,

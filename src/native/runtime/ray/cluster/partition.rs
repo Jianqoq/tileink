@@ -12,7 +12,8 @@ pub(in crate::native) struct Partition {
     pub(super) max_triangles: u32,
     pub(super) max_geometries: u32,
     pub(super) max_base: u32,
-    /// UV patterns used for OMMs repeat every four source triangles.
+    /// OMMs follow CLAS order. Periodic cards use their phase, other
+    /// binary UVs use their complete six-bit triangle code.
     pub(in crate::native) uv_order: Vec<u8>,
 }
 
@@ -29,7 +30,11 @@ pub(super) struct Group {
 }
 
 impl Partition {
-    pub(in crate::native) fn create(indices: &[u32], ids: &[u32]) -> Result<(Rc<Self>, Vec<u32>)> {
+    pub(in crate::native) fn create(
+        indices: &[u32],
+        ids: &[u32],
+        opacity_faces: Option<&[u8]>,
+    ) -> Result<(Rc<Self>, Vec<u32>)> {
         if ids.is_empty() || ids.len() != indices.len() / 3 {
             return Err("ray clusters require exactly one label per source triangle".into());
         }
@@ -75,7 +80,8 @@ impl Partition {
                     })?);
                 }
                 bases.push(face - k as u32);
-                plan.uv_order.push((face & 3) as u8);
+                plan.uv_order
+                    .push(opacity_faces.map_or((face & 3) as u8, |codes| codes[face as usize]));
             }
             let count = faces.len() as u32;
             let vertices = plan.vertices - start_vertex;

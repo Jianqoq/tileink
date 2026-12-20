@@ -13,7 +13,7 @@ use std::{
 use tileink::{
     NativeContext, NativeTexture,
     scene3d::{
-        Renderer3D, View,
+        MegaGeometrySettings, Renderer3D, View,
         deform::{Stream, VertexUploads},
         sampling::scene::{
             GpuEnvironment, Light, LightKind, PathSchedule, RadianceCache, RayFilter, RayModel,
@@ -137,7 +137,8 @@ struct RenderRequest {
     ray_geometry: Option<String>,
     tlas_mode: Option<String>,
     lod_mode: Option<String>,
-    lod_error_pixels: Option<f32>,
+    #[serde(flatten)]
+    mega: MegaGeometrySettings,
     lod_cache_mib: Option<u32>,
     #[serde(flatten)]
     profiling: FrameProfiling,
@@ -152,8 +153,7 @@ struct Asset {
     vertex_count: usize,
     topology: Option<u64>,
     clusters: Option<u64>,
-    spatial: bool,
-    continuous: bool,
+    layout: [u32; 4],
     mesh: Mesh,
     bind: u64,
     current: u64,
@@ -281,8 +281,25 @@ impl Session {
         // correspondence is supplied by the exporter, even in RAW mode.
         let mut live = HashMap::new();
         let spatial = f.ray_geometry.as_deref() == Some("RtxMegaGeometry");
-        let continuous = f.lod_mode.as_deref() == Some("Continuous")
-            && f.lod_error_pixels.is_some_and(|v| v > 0.);
+        let continuous =
+            f.lod_mode.as_deref() == Some("Continuous") && f.mega.lod_error_pixels > 0.;
+        // Shared cuts include spatial data even on the ordinary ray path.
+        // A budget, a tolerance or a backend change need not re-upload a mesh.
+        let layout = |clusters: Option<u64>| {
+            let s = f.mega;
+            if clusters.is_some() || !(continuous || spatial) {
+                [0; 4]
+            } else if continuous {
+                [
+                    s.cluster_triangles,
+                    s.cluster_vertices,
+                    s.cluster_group_size,
+                    s.node_width,
+                ]
+            } else {
+                [s.cluster_triangles, s.cluster_vertices, 0, 0]
+            }
+        };
         for o in &f.objects {
             let pose = !f.single_frame && o.pose.is_some();
             if o.topology.is_some() && f.version != 2 {
@@ -303,16 +320,21 @@ impl Session {
                 return Err("conflicting pose instances".into());
             }
         }
+        let mut changed_layout = false;
         self.meshes.retain(|key, asset| {
             live.get(key)
                 .is_some_and(|&(id, pose, topology, clusters)| {
-                    (continuous || asset.spatial == spatial)
-                        && asset.continuous == continuous
+                    let same_layout = layout(clusters) == asset.layout;
+                    changed_layout |= !same_layout;
+                    same_layout
                         && asset.topology == topology
                         && asset.clusters == clusters
                         && (pose || asset.bind == id)
                 })
         });
+        if changed_layout {
+            self.renderer.reset_history();
+        }
         let mut uploaded = 0;
         let mut pending = Vec::new();
         for (key, (id, pose, topology, clusters)) in live {
@@ -338,8 +360,7 @@ impl Session {
                     vertex_count: vertices.len(),
                     topology,
                     clusters,
-                    spatial,
-                    continuous,
+                    layout: layout(clusters),
                     mesh: if topology.is_some() || spatial || continuous {
                         let indices = if let Some(layout) = topology {
                             read_words(&dir.join(format!("{layout}.idx")))?
@@ -475,10 +496,7 @@ impl Session {
         };
         let lod_error = match f.lod_mode.as_deref() {
             Some("Original") | None => 0.,
-            Some("Continuous") => f
-                .lod_error_pixels
-                .filter(|x| x.is_finite() && *x >= 0.)
-                .ok_or("continuous LOD requires a finite nonnegative pixel error")?,
+            Some("Continuous") => f.mega.lod_error_pixels,
             Some(_) => return Err("unknown geometry LOD mode".into()),
         };
         if f.profiling.timing_only && !profile {
@@ -510,6 +528,7 @@ impl Session {
         } else {
             None
         };
+        ctx.set_mega_geometry_settings(f.mega)?;
         let uploaded = self.assets(ctx, dir, &f)?;
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
             self.target = Some(ctx.create_texture(w, h)?);
@@ -665,6 +684,9 @@ impl Session {
             "orca_seed_pixels":seeds.map(|(_,_,count)|count),
             "orca_effective_percent":seeds.map(|(_,_,count)|100.*f64::from(count)/f64::from(w*h)),
             "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
+        reply["mega_geometry"] = serde_json::to_value(f.mega)?;
+        reply["mega_geometry_usage"] = serde_json::to_value(ctx.mega_geometry_usage())?;
+        reply["omm_triangles"] = snapshot.opacity_mapped_triangles().into();
         reply["rr_preset_hint"] = match self.filter {
             Filter::RR => "Default".into(),
             Filter::RrF => "F".into(),

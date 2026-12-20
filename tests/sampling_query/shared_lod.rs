@@ -33,6 +33,117 @@ fn sheet(n: u32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 #[test]
+fn mega_geometry_pool_pressure_releases_only_idle_resources() -> Result<()> {
+    use tileink::scene3d::MegaGeometrySettings;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    if !supported(&d, &mut QueryCache::new(&d)) {
+        return Ok(());
+    }
+    let config = MegaGeometrySettings {
+        cluster_triangles: 63,
+        cluster_vertices: 47,
+        cluster_group_size: 8,
+        node_width: 3,
+        ..Default::default()
+    };
+    ctx.set_mega_geometry_settings(config)?;
+    let copy = ctx.clone();
+    assert!(
+        copy.set_mega_geometry_settings(MegaGeometrySettings {
+            node_width: 1,
+            ..config
+        })
+        .is_err()
+    );
+    assert_eq!(ctx.mega_geometry_settings(), config);
+    let (v, ids) = sheet(64);
+    let mesh = Mesh::with_continuous_lod(&ctx, &v, &ids, None)?;
+    let chain = LodChain::new(&mesh);
+    let (atlas, up) = pbr::Atlas::upload(&ctx, [])?;
+    up.wait()?;
+    let target = ctx.create_texture(64, 64)?;
+    assert_eq!(
+        copy.mega_geometry_usage(),
+        tileink::scene3d::MegaGeometryUsage::default()
+    );
+    let mut renderer = Renderer3D::new(&copy);
+    let settings = pbr::RaySettings {
+        geometry: RayGeometry::RtxMegaGeometry,
+        mode: TransportMode::Path,
+        bounces: 1,
+        ..Default::default()
+    };
+    let mut scene = pbr::Scene {
+        atlas: &atlas,
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+            material: 0,
+        }],
+        materials: &[pbr::Material {
+            metallic: 0.,
+            double_sided: true,
+            ..Default::default()
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: config.lod_error_pixels,
+        max_transparent_layers: 1,
+    };
+    let mut coarse = 0;
+    for (step, (clas_pool_mib, geometry_pool_mib, exact)) in [
+        (2048, 2048, false),
+        (0, 2048, true),
+        (2048, 2048, false),
+        (2048, 0, true),
+        (0, 0, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ctx.set_mega_geometry_settings(MegaGeometrySettings {
+            clas_pool_mib,
+            geometry_pool_mib,
+            ..config
+        })?;
+        scene.max_error_pixels = if exact {
+            1e-12
+        } else {
+            config.lod_error_pixels
+        };
+        let stats = scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                [64, 64],
+                distant_view(),
+                settings,
+                &[],
+            )?
+            .wait()?;
+        let usage = ctx.mega_geometry_usage();
+        assert!(usage.clas_bytes > 0 && usage.geometry_bytes > 0);
+        assert_eq!(stats.simplified, usize::from(!exact));
+        if exact {
+            assert_eq!(stats.triangles, ids.len() as u64 / 3);
+            assert_eq!(stats.lod_acceleration_bytes, 0);
+            assert_eq!(stats.resident_bytes > 0, step == 1);
+        } else {
+            if step == 0 {
+                coarse = stats.triangles;
+            }
+            assert_eq!(stats.triangles, coarse);
+            assert_eq!(stats.page_upload_bytes > 0, step != 2);
+            assert!(renderer.ray_scene().unwrap().stats().mesh_builds > 0);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn shared_detail_preserves_secondary_hits_and_obeys_residency() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

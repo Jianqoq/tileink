@@ -48,6 +48,13 @@ impl TlasPolicy {
     }
 }
 impl SamplingDevice {
+    /// Whether this logical device supports opacity micromaps in ray queries.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[must_use]
+    pub fn supports_opacity_micromaps(&self) -> bool {
+        self.supports_ray_queries() && self.context.adapter.opacity_micromaps()
+    }
+
     /// Whether this logical device can build and trace native NVIDIA clusters.
     #[must_use]
     pub fn supports_rtx_mega_geometry(&self) -> bool {

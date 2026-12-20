@@ -46,7 +46,7 @@ class Settings(bpy.types.PropertyGroup):
         ],
     )
     lod_error_pixels: FloatProperty(
-        name="LOD error (px)", default=0.25, min=0.0, max=20.0, precision=3, update=update_settings,
+        name="LOD error (px)", default=1.0, min=0.0, max=20.0, precision=3, update=update_settings,
         description="Projected geometric tolerance for automatic groups. Zero keeps original geometry",
     )
     lod_cache_mib: IntProperty(
@@ -65,9 +65,36 @@ class Settings(bpy.types.PropertyGroup):
         name="Face ID attribute", update=update_settings, default="tileink_cluster",
         description="Faces with the same nonnegative integer form one cluster per material",
     )
+    # The original Fixed control was saved as cluster_size in .blend files.
+    # Keep that storage and its RNA accessor for existing files and scripts.
     cluster_size: IntProperty(
-        name="Triangles per cluster", update=update_settings, default=64, min=1, max=64,
-        description="Maximum number of consecutive triangles per cluster",
+        update=update_settings, default=128, min=1, max=256, options={"HIDDEN", "ANIMATABLE"},
+    )
+    cluster_triangles: IntProperty(
+        name="Cluster triangles", default=128, min=1, max=256,
+        get=lambda self: self.cluster_size,
+        set=lambda self, value: setattr(self, "cluster_size", value),
+        description="Maximum triangles in an automatic or fixed cluster. Authored face IDs take priority",
+    )
+    cluster_vertices: IntProperty(
+        name="Cluster vertices", default=128, min=3, max=256, update=update_settings,
+        description="Maximum vertices in an automatic or fixed cluster",
+    )
+    cluster_group_size: IntProperty(
+        name="Cluster group size", default=32, min=2, max=256, update=update_settings,
+        description="Target number of clusters simplified together for continuous LOD",
+    )
+    node_width: IntProperty(
+        name="Node width", default=8, min=2, max=64, update=update_settings,
+        description="Maximum children per node in the shared LOD traversal tree",
+    )
+    clas_pool_mib: IntProperty(
+        name="CLAS pool (MiB)", default=2048, min=0, max=65536, update=update_settings,
+        description="Cluster acceleration residency target. Zero disables idle retention",
+    )
+    geometry_pool_mib: IntProperty(
+        name="Geometry pool (MiB)", default=2048, min=0, max=65536, update=update_settings,
+        description="Vertex and index residency target. Required geometry can exceed this limit",
     )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
     bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
@@ -117,13 +144,27 @@ class RenderPanel(bpy.types.Panel):
             self.layout.prop(settings, "cluster_source")
             if settings.cluster_source == "Mesh":
                 self.layout.prop(settings, "cluster_attribute")
-            elif settings.cluster_source == "Fixed":
-                self.layout.prop(settings, "cluster_size")
         self.layout.prop(settings, "tlas_mode")
         self.layout.prop(settings, "lod_mode")
-        if settings.lod_mode == "Continuous":
-            self.layout.prop(settings, "lod_error_pixels")
-            self.layout.prop(settings, "lod_cache_mib")
+        rtx = settings.ray_geometry == "RtxMegaGeometry"
+        continuous = settings.lod_mode == "Continuous"
+        if rtx or continuous:
+            section = self.layout.box()
+            section.label(text="Tileink Mega Geometry")
+            if continuous:
+                section.prop(settings, "lod_error_pixels")
+            section.prop(settings, "cluster_triangles")
+            section.prop(settings, "cluster_vertices")
+            if continuous:
+                section.prop(settings, "cluster_group_size")
+                section.prop(settings, "node_width")
+            if rtx:
+                section.prop(settings, "clas_pool_mib")
+            section.prop(settings, "geometry_pool_mib")
+            if continuous:
+                section.prop(settings, "lod_cache_mib")
+            if rtx and settings.cluster_source != "Auto":
+                section.label(text="Explicit groups keep original detail", icon="INFO")
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
         if settings.cache == "Orca":

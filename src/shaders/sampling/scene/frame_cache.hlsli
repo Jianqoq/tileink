@@ -54,8 +54,8 @@ uint ti_frame_slot(float3 position,float3 n,uint material,uint level,bool insert
     [loop]for(uint j=0;j<6u;j++){
         uint a=24u*((slot+j)&mask);
         uint old;
-        if(insert)path_state.InterlockedCompareExchange(a,0u,tag,old);
-        else old=path_state.Load(a);
+        if(insert)frame_grid.InterlockedCompareExchange(a,0u,tag,old);
+        else old=frame_grid.Load(a);
         if(old==tag || (insert && old==0u))return a;
         if(!insert && old==0u)break;
     }
@@ -67,14 +67,39 @@ bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 resu
     [loop]for(uint k=0;k<5u;k++){
         uint a=ti_frame_slot(position,normal,material,k,false);
         if(a==~0u)continue;
-        uint4 z=path_state.Load4(a+4u);
-        if(z.w>0u && path_state.Load(a+20u)==0u){
+        uint4 z=frame_grid.Load4(a+4u);
+        if(z.w>0u && frame_grid.Load(a+20u)==0u){
             result=float3(z.xyz)/(float(z.w)*65536.0f);
             return true;
         }
     }
     return false;
 }
+
+// Keep exactly the same material gate in the seed, full and queued paths.
+bool ti_frame_diffuse(float4 m[16],TiLobes l){
+    return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && l.alpha.x*l.alpha.y>=0.01500625f;
+}
+
+#if TI_CACHE_QUEUE
+// Test the first indirect hit before reserving a continuation. In this
+// fixed-LOD surface kernel the segment has no absorption or emission.
+// Decode into a copy so a miss retains the original hit for replay.
+bool ti_frame_resolve(TiHit hit,float3 view,TiMedia media,out float3 suffix){
+    suffix=0;
+    float4 m[16],uv;
+    float3 dn[2],departure;
+    if(!ti_path_material(hit,view,0,(TiFootprint)0,dn,m,uv,departure,true) ||
+       (uint(m[1].w)&2u)!=0u)return false;
+#if TI_SURFACE_ONLY
+    m[8].w=0;
+#endif
+    TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+    TiLobes l=ti_material_lobes(m,hit.normal,view,boundary);
+    if(!ti_frame_diffuse(m,l))return false;
+    return ti_frame_lookup(hit.position,l.n,objects.Load(88u+80u*hit.obj),suffix);
+}
+#endif
 
 void ti_frame_insert(TiFrameVertex v,float3 radiance){
     // Only the suffix belongs to the cell. Reject overflow for the entire
@@ -86,10 +111,10 @@ void ti_frame_insert(TiFrameVertex v,float3 radiance){
         uint a=ti_frame_slot(v.position,v.normal,v.material,k,true);
         if(a==~0u)continue;
         uint x,y,z;
-        path_state.InterlockedAdd(a+4u,add.x,x);
-        path_state.InterlockedAdd(a+8u,add.y,y);
-        path_state.InterlockedAdd(a+12u,add.z,z);
-        path_state.InterlockedAdd(a+16u,1u);
-        if(overflow || any(uint3(x,y,z)>~add))path_state.InterlockedOr(a+20u,1u);
+        frame_grid.InterlockedAdd(a+4u,add.x,x);
+        frame_grid.InterlockedAdd(a+8u,add.y,y);
+        frame_grid.InterlockedAdd(a+12u,add.z,z);
+        frame_grid.InterlockedAdd(a+16u,1u);
+        if(overflow || any(uint3(x,y,z)>~add))frame_grid.InterlockedOr(a+20u,1u);
     }
 }

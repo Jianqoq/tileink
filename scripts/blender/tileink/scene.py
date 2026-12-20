@@ -116,7 +116,9 @@ def indexed_corners(corners, loops, uv, smooth):
 def cluster_source(settings):
     if settings.ray_geometry == "RtxMegaGeometry":
         if settings.cluster_source == "Fixed":
-            return ("Fixed", settings.cluster_size)
+            # Fixed uses consecutive corners, so an unindexed triangle may
+            # cost three vertices. Never exceed either cap when emitting IDs.
+            return ("Fixed", min(settings.cluster_triangles, settings.cluster_vertices // 3))
         if settings.cluster_source == "Mesh":
             return ("Mesh", settings.cluster_attribute)
     return ("Auto", None)
@@ -135,6 +137,40 @@ def face_clusters(mesh, name):
     polygons = np.empty(len(mesh.loop_triangles), dtype="i")
     mesh.loop_triangles.foreach_get("polygon_index", polygons)
     return values[polygons].astype("<u4", copy=False)
+
+
+# External Stream::allocate stores 256 vertices per row of a 16K-high
+# texture. Bound the worst case (all three corners unique), before upload.
+POSE_VERTEX_LIMIT = 256 * 16384
+
+
+def pose_batches(selected, labels, fixed):
+    """Split only at complete triangle/cluster boundaries. Use local indices."""
+    limit = POSE_VERTEX_LIMIT // 3
+    if len(selected) <= limit:
+        yield selected
+        return
+    if fixed:
+        limit -= limit % fixed
+        if not limit:
+            raise ValueError("Fixed cluster exceeds the pose stream capacity")
+    if labels is None:
+        for first in range(0, len(selected), limit):
+            yield selected[first:first + limit]
+        return
+    # A custom cluster may be scattered throughout the material. Sort only
+    # oversized streams and keep face and corner order inside every label.
+    order = selected[np.argsort(labels[selected], kind="stable")]
+    keys = labels[order]
+    start = 0
+    while start < len(order):
+        end = min(start + limit, len(order))
+        if end < len(order) and keys[end] == keys[end - 1]:
+            end = int(np.searchsorted(keys, keys[end]))
+        if end <= start:
+            raise ValueError("Mesh cluster exceeds the pose stream capacity")
+        yield order[start:end]
+        start = end
 
 
 def triangles(obj, graph, mode, cache, groups):
@@ -157,41 +193,48 @@ def triangles(obj, graph, mode, cache, groups):
         uv = np.zeros((len(loops), 2), "f")
         if mesh.uv_layers.active:
             mesh.uv_layers.active.data.foreach_get("uv", uv.ravel())
-        vertices = np.column_stack((xyz[loops], normals, uv)).astype("<f4")
-        if not np.isfinite(vertices).all():
+        if not all(np.isfinite(field).all() for field in (xyz, normals, uv)):
             raise ValueError(f"Non-finite mesh data in {obj.name}")
         bind = None
         if (obj.is_deform_modified(scene, mode) or getattr(obj.original.data, "shape_keys", None)
                 or any(m.type in {"OCEAN", "CLOTH", "MESH_SEQUENCE_CACHE", "SOFT_BODY"}
                        for m in obj.modifiers)):
-            source = getattr(obj.original.data, "session_uid", None)
-            bind = (source, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain)
+            source_id = getattr(obj.original.data, "session_uid", None)
+            bind = (source_id, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain)
+        # Gather only the current packet. Creating every expanded corner
+        # first would keep an additional full mesh alive during animation.
+        def pack(corners):
+            return np.column_stack((xyz[loops[corners]], normals[corners], uv[corners])).astype("<f4", copy=False)
+
+        fixed = option if source == "Fixed" else None
         for slot in np.unique(slots):
             slot = int(slot)
-            selected = slots == slot
-            clusters = None
-            if labels is not None:
-                clusters = cache.cluster_file(labels[selected])
-            elif source == "Fixed":
-                clusters = cache.cluster_file(np.arange(np.count_nonzero(selected), dtype="<u4") // option)
-            if bind is None:
-                stream = vertices[tri[selected].ravel()]
-                yield slot, stream, None, None, len(stream), clusters
-                continue
-            binding = (bind, clusters)
-            key = (binding, slot)
-            if key not in cache.layouts:
-                corners = tri[selected].ravel()
-                gather, indices = indexed_corners(corners, loops, uv, mesh.normals_domain == "POINT")
-                layout = None
-                if len(gather) < len(corners):
-                    layout = cache.allocate()
-                    indices.tofile(cache.root / f"{layout}.idx")
-                else:
-                    gather = corners
-                cache.layouts[key] = (layout, gather, len(corners))
-            layout, gather, count = cache.layouts[key]
-            yield slot, vertices[gather], binding, layout, count, clusters
+            selected = np.flatnonzero(slots == slot)
+            batches = pose_batches(selected, labels, fixed) if bind is not None else (selected,)
+            for part, faces in enumerate(batches):
+                clusters = None
+                if labels is not None:
+                    clusters = cache.cluster_file(labels[faces])
+                elif fixed:
+                    clusters = cache.cluster_file(np.arange(len(faces), dtype="<u4") // fixed)
+                if bind is None:
+                    stream = pack(tri[faces].ravel())
+                    yield slot, part, stream, None, None, len(stream), clusters
+                    continue
+                binding = (bind, clusters, part)
+                key = (binding, slot)
+                if key not in cache.layouts:
+                    corners = tri[faces].ravel()
+                    gather, indices = indexed_corners(corners, loops, uv, mesh.normals_domain == "POINT")
+                    layout = None
+                    if len(gather) < len(corners):
+                        layout = cache.allocate()
+                        indices.tofile(cache.root / f"{layout}.idx")
+                    else:
+                        gather = corners
+                    cache.layouts[key] = (layout, gather, len(corners))
+                layout, gather, count = cache.layouts[key]
+                yield slot, part, pack(gather), binding, layout, count, clusters
     finally:
         obj.to_mesh_clear()
 
@@ -381,7 +424,7 @@ class SceneCache:
             active.add(key)
             if key not in self.geometry:
                 parts = []
-                for slot, stream, bind, layout, count, clusters in triangles(obj, graph, mode, self, groups):
+                for slot, part, stream, bind, layout, count, clusters in triangles(obj, graph, mode, self, groups):
                     # A fresh render depsgraph can mark every static object
                     # dirty. Reuse only byte-identical exported attributes.
                     asset = None
@@ -396,11 +439,11 @@ class SceneCache:
                         stream.tofile(self.root / f"{asset}.bin")
                         if bind is None:
                             self.static_assets[content] = asset
-                    parts.append((slot, asset, count, bind, layout, clusters))
+                    parts.append((slot, part, asset, count, bind, layout, clusters))
                 self.geometry[key] = parts
-            for slot, token, count, bind, layout, clusters in self.geometry[key]:
+            for slot, part, token, count, bind, layout, clusters in self.geometry[key]:
                 # Keep motion identity independent of the evaluated mesh.
-                identity = (owner, slot, tuple(instance.persistent_id),
+                identity = (owner, slot, part, tuple(instance.persistent_id),
                             instance.parent.original.session_uid if instance.parent else 0)
                 identities[identity] = self.identities.get(identity) or self.allocate()
                 # Only the evaluated buffer expires on a depsgraph update.
@@ -431,7 +474,7 @@ class SceneCache:
         self.bindings = bindings
         self.identities = identities
         self.geometry = {key: value for key, value in self.geometry.items() if key in active}
-        used = {(bind, slot) for parts in self.geometry.values() for slot, _, _, bind, _, _ in parts}
+        used = {(bind, slot) for parts in self.geometry.values() for slot, _, _, _, bind, _, _ in parts}
         for key in self.layouts.keys() - used:
             layout, _, _ = self.layouts.pop(key)
             if layout is not None:
@@ -441,7 +484,7 @@ class SceneCache:
             if token not in active_labels:
                 (self.root / f"{token}.cls").unlink(missing_ok=True)
                 del self.clusters[key]
-        live = {token for parts in self.geometry.values() for _, token, *_ in parts}
+        live = {token for parts in self.geometry.values() for _, _, token, *_ in parts}
         self.static_assets = {k: v for k, v in self.static_assets.items() if v in live}
         for path in self.root.glob("*.bin"):
             if path.stem.isdecimal() and int(path.stem) not in live:
@@ -455,6 +498,11 @@ class SceneCache:
         # Render graphs report WORLD updates even on unchanged frames.
         # Compare the values actually delivered to the worker.
         lod_error = settings.lod_error_pixels if settings.lod_mode == "Continuous" else 0.0
+        mega = {name: getattr(settings, name) for name in (
+            "cluster_triangles", "cluster_vertices", "cluster_group_size", "node_width",
+            "clas_pool_mib", "geometry_pool_mib",
+        )}
+        # Residency changes do not alter the sample sequence or invalidate RR.
         shading = (world, lights, surfaces, images, lod_error)
         if self.shading != shading:
             self.reset = True
@@ -465,7 +513,7 @@ class SceneCache:
                       lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
                       lod_cache_mib=settings.lod_cache_mib,
                       cache=settings.cache or "Off", filter=settings.filter,
-                      **camera, **world)
+                      **camera, **world, **mega)
         if settings.cache == "Orca":
             result["orca_seed_percent"] = settings.orca_seed_percent
             result["orca_voxel_size"] = settings.orca_voxel_size

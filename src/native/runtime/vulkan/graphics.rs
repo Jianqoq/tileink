@@ -19,6 +19,11 @@ pub(crate) struct Geometry {
     ray_input: bool,
 }
 impl Geometry {
+    pub(in crate::native) fn account(&self, pool: &Rc<super::super::residency::Budget>) {
+        for stream in [self.vertex.as_ref(), self.index.as_ref()] {
+            stream.reservation.account(pool, stream.arena.capacities[0]);
+        }
+    }
     pub(in crate::native) fn profile_bytes(
         &self,
         seen: &mut std::collections::BTreeSet<usize>,
@@ -92,6 +97,7 @@ impl Geometry {
     }
 }
 struct Storage {
+    reservation: super::super::residency::Reservation,
     staging: Pending<Arena>,
     arena: Arena,
 }
@@ -250,6 +256,7 @@ impl Vulkan {
         )?;
         staging.write(upload)?;
         Ok(Rc::new(Storage {
+            reservation: super::super::residency::Reservation::default(),
             arena,
             staging: Pending::new(staging),
         }))

@@ -5,11 +5,12 @@ use super::{
     Attributes, Bounds, Mat4, Mesh, NativeContext, NativeError, Node, Rc, RefCell, Vertex, build,
     graphics, invalid, store::Store,
 };
-use crate::native::scene3d::{ClusterSource, Geometry, deform::Stream};
+use crate::native::scene3d::{ClusterSource, Geometry, MegaGeometrySettings, deform::Stream};
 use glam::Vec3;
 use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Weak};
 mod pool;
+mod traversal;
 pub(in crate::native::scene3d) use pool::{Pool, render};
 type Result<T> = std::result::Result<T, NativeError>;
 
@@ -21,6 +22,8 @@ pub(in crate::native::scene3d) struct Source {
     index_count: usize,
     leading: bool,
     nodes: Vec<Node>,
+    traversal: traversal::Tree,
+    vertex_limit: usize,
     pages: Store,
     // The compact index prefix is sufficient for raster and standard BLAS.
     // A full rigid mesh is one allocation. Only posed geometry or an
@@ -47,7 +50,10 @@ impl Mesh {
         indices: &[u32],
         attributes: Option<&[Attributes]>,
     ) -> Result<Self> {
-        if indices.len() <= 3 * 128 {
+        let settings = ctx.mega_geometry_settings();
+        if indices.len() <= 3 * settings.cluster_triangles as usize
+            && vertices.len() <= settings.cluster_vertices as usize
+        {
             return Self::with_spatial_ray_clusters(ctx, vertices, indices, attributes);
         }
         Self::upload(
@@ -98,6 +104,7 @@ impl Source {
         indices: &[u32],
         attributes: Option<&[Attributes]>,
         stored: &[u32],
+        settings: MegaGeometrySettings,
     ) -> Result<Self> {
         let defaults;
         let extra = if let Some(a) = attributes {
@@ -125,7 +132,7 @@ impl Source {
             })
             .collect();
         let welded: Vec<_> = indices.iter().map(|&i| canonical[i as usize]).collect();
-        let mut nodes = build::hierarchy(vertices, &welded, extra)?;
+        let mut nodes = build::hierarchy(vertices, &welded, extra, settings)?;
         let pages = Store::pack(vertices.len(), &mut nodes)?;
         Ok(Self {
             vertices: vertices.into(),
@@ -136,6 +143,8 @@ impl Source {
             leading: attributes.is_none()
                 && crate::native::scene3d::triangle_numbers(indices)
                     != graphics::PrimitiveId::Hardware,
+            traversal: traversal::Tree::build(&nodes, settings.node_width as usize),
+            vertex_limit: settings.cluster_vertices as usize,
             nodes,
             pages,
             exact: Default::default(),
@@ -194,6 +203,7 @@ impl Source {
         if self.tracked_pose.get() {
             *self.bind.borrow_mut() = Rc::downgrade(&g);
         }
+        g.account(&ctx.mega_geometry.geometry);
         *slot.borrow_mut() = Rc::downgrade(&g);
         Ok(g)
     }
@@ -212,24 +222,18 @@ impl Source {
         // A child's demand propagates to every parent. Only after the final
         // union can all incoming spans be removed together. Offscreen nodes
         // have no camera error bound, so retain their exact occluders.
+        self.traversal
+            .refine(&self.nodes, clip, size, pixels, motion, open);
         let mut reduced = false;
-        let deformation = (motion.hi - motion.lo).length();
         for (id, node) in self.nodes.iter().enumerate() {
-            if open[id] {
-                continue;
+            if !open[id] {
+                open[id] = node.parents == 0
+                    || node
+                        .clusters
+                        .iter()
+                        .any(|c| c.finer.is_some_and(|j| open[j]));
+                reduced |= !open[id];
             }
-            let [lo, hi] = node.bounds.extents().map(Vec3::from);
-            let bounds = Bounds::from_extents([lo + motion.lo, hi + motion.hi]);
-            open[id] = node.parents == 0
-                || node
-                    .clusters
-                    .iter()
-                    .any(|c| c.finer.is_some_and(|j| open[j]))
-                || bounds.projected_scale(clip, size).is_none_or(|scale| {
-                    let error = (node.error + deformation) * scale;
-                    !error.is_finite() || error > pixels
-                });
-            reduced |= !open[id];
         }
         reduced
     }
@@ -275,8 +279,8 @@ impl Source {
                 }
             }
         }
-        let clusters = ClusterSource::SharedPage(clustered.then_some(&labels), bind);
         if posed {
+            let clusters = ClusterSource::SharedPage(clustered.then_some(&labels), bind);
             // Pose streams use original vertex IDs on both sides of a cut.
             let mesh = Mesh::upload(
                 ctx,
@@ -291,12 +295,37 @@ impl Source {
         // A rigid cut uploads only referenced vertices. No full-resolution
         // device allocation is needed just to display a coarse page.
         let gather = compact_indices(&mut indices, self.leading);
+        if clustered && self.leading {
+            split_provoking(&indices, &mut labels, self.vertex_limit);
+        }
+        let clusters = ClusterSource::SharedPage(clustered.then_some(&labels), bind);
         let verts: Vec<_> = gather.iter().map(|&i| self.vertices[i as usize]).collect();
         let attrs = self
             .attributes
             .as_ref()
             .map(|v| gather.iter().map(|&i| v[i as usize]).collect::<Vec<_>>());
         Mesh::upload(ctx, &verts, &indices, attrs.as_deref(), clusters)
+    }
+}
+
+// Per-face provoking corners can increase the vertex count after the
+// meshlets have been built. Only subdivide existing automatic spans.
+fn split_provoking(indices: &[u32], labels: &mut [u32], limit: usize) {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut previous = None;
+    let mut next = 0;
+    for (face, label) in indices.as_chunks::<3>().0.iter().zip(labels) {
+        if previous.replace(*label) != Some(*label) {
+            seen.clear();
+            next += 1;
+        }
+        seen.extend(face.iter().copied());
+        if seen.len() > limit {
+            seen.clear();
+            seen.extend(face.iter().copied());
+            next += 1;
+        }
+        *label = next;
     }
 }
 
@@ -415,6 +444,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mega_geometry_provoking_vertex_splits_respect_the_configured_cap() {
+        let mut ids = [0, 1, 2, 0, 1, 3, 0, 3, 2, 0, 2, 4];
+        let mut labels = [7, 7, 7, 14];
+        compact_indices(&mut ids, true);
+        split_provoking(&ids, &mut labels, 4);
+        // The second span cannot merge with the next original cluster.
+        assert_eq!(labels, [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn page_compaction_keeps_provoking_corners_and_winding() {
         let original = [4, 8, 5, 4, 5, 2, 8, 4, 9];
         for leading in [true, false] {
@@ -445,7 +484,7 @@ mod tests {
                 }
             }
         }
-        let src = Source::new(&v, &ids, None, &ids).unwrap();
+        let src = Source::new(&v, &ids, None, &ids, Default::default()).unwrap();
         let projection = crate::scene3d::View::default().matrices([64; 2]).unwrap();
         let near = projection * Mat4::from_translation(Vec3::Z);
         let far = projection * Mat4::from_translation(-8. * Vec3::Z);

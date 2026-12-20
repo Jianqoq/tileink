@@ -139,8 +139,8 @@ pub(super) fn configured_kernel<'a>(
                 R::TextureTable(descriptors.pages),
                 B::TextureTable(descriptors.pages),
             ),
-            "next_queue" | "local_counts" | "path_state" | "launch" | "photon_grid"
-            | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
+            "next_queue" | "local_counts" | "path_state" | "frame_grid" | "launch"
+            | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
             "path_table" | "raw_data" | "objects" | "worklist" => (R::Buffer, B::ReadBuffer),
             "rr_motion" | "rr_reflection" => {

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 // Two adjacent meshlets from the same refinement always produce at most
 // one contiguous draw. Each still gets its own frustum and occlusion test.
-// Two 16-bit counts are ample for the 128-triangle meshlet limit.
+// Two 16-bit counts are ample for the 256-triangle meshlet limit.
 fn pair(slice: &[Cluster], group: u32, probe: u32) -> [[u32; 4]; 4] {
     let first = &slice[0];
     let mut bounds = [[0; 4]; 4];
@@ -23,7 +23,7 @@ fn pair(slice: &[Cluster], group: u32, probe: u32) -> [[u32; 4]; 4] {
         debug_assert_eq!(c.first, first.first + first.count);
         c.count
     });
-    debug_assert!(first.count <= 384 && second <= 384);
+    debug_assert!(first.count <= 768 && second <= 768);
     bounds[0][3] = first.first;
     bounds[1][3] = first.count | (second << 16);
     bounds[2][3] = group;
@@ -160,7 +160,7 @@ fn gpu_pairs_preserve_order_and_independent_visibility() -> Result<(), Box<dyn s
             inputs.len() as u32 + 1,
         ));
     }
-    inputs.push(pair(&[cluster(0., 18, 384)], 0, 5));
+    inputs.push(pair(&[cluster(0., 18, 768)], 0, 5));
     let mut params = vec![[64., 64., 1., f32::from_bits(inputs.len() as u32)]];
     params.extend(Mat4::IDENTITY.to_cols_array_2d());
     params.extend([[0.; 4]; 4]);
@@ -190,7 +190,7 @@ fn gpu_pairs_preserve_order_and_independent_visibility() -> Result<(), Box<dyn s
             [3, 1, 9, 0, 0],
             [6, 1, 12, 0, 0],
             [0, 1, 9, 0, 0],
-            [384, 1, 18, 0, 0]
+            [768, 1, 18, 0, 0]
         ]
     );
     assert_eq!(words(1), [1, 1, 1, 0, 1]);

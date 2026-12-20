@@ -372,8 +372,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             // the original ray, sample addresses and entire bounce budget.
             float alpha2=l.alpha.x*l.alpha.y;
             if(bounce==0u)seed.specular=m[1].x>0.5f || alpha2<0.0016f || m[8].z>0 || m[8].w>0;
+#if !TI_CACHE_QUEUE
             if(bounce==1u && !seed.specular && !atom && media.depth==0u &&
-               m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && alpha2>=0.01500625f && all(beta>1e-5f)){
+               ti_frame_diffuse(m,l) && all(beta>1e-5f)){
                 uint material=objects.Load(88+80*hit.obj);
                 if(TI_FRAME_SEED!=0){
                     seed.position=hit.position;
@@ -389,6 +390,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     }
                 }
             }
+#endif
 #endif
 #if !TI_DEFERRED && !TI_STANDALONE && !TI_FILM_SINGLE
             // Fused Hybrid requires one caustic pass. Other integrators
@@ -723,6 +725,15 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // Misses finish here, including free-flight events in a medium.
 #if TI_PRIMARY_QUEUE
         signals.distance=found?min(65504.0f,hit.t):65504.0f;
+#if TI_CACHE_QUEUE
+        if(found && !seed.specular && !atom && media.depth==0u && all(beta>1e-5f)){
+            float3 suffix;
+            if(ti_frame_resolve(hit,view,media,suffix)){
+                radiance+=beta*suffix;
+                break;
+            }
+        }
+#endif
 #endif
         if(bounce==TI_LOCAL_SPLIT && found && !keep_inline){
             ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,

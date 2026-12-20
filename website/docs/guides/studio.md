@@ -57,7 +57,7 @@ Windows 默认使用 DX12。验证 Vulkan 时，把 `--features editor` 换成 `
 
 渲染器可用 `Mesh::streamed_on_disk` 将精确几何和细节页暂存到磁盘。子页异步读取时继续绘制常驻父页。第一次需要精确几何的通道可能等待读盘。每个视口最多保留 256 MiB 常用精确网格，独立于子页预算。
 
-Profiler 中的 `Visibility + depth` 或其他 `Visibility + …` 行包含几何可见性计算和紧接着的相机通道。两者共用一次提交，比较旧录制时请合计旧的两行。多个实例共享一个网格的分页请求位图，并合并到同一组计算调度，各实例仍按自己的变换选择细节。超过存储或调度上限时自动拆分。原生应用可通过 `NativeContext::set_geometry_page_budget` 调整跨网格的子页预算，默认 512 MiB，不含根页和等待 GPU 完成的旧分配。如果只容纳根页或已经载入全部页，该网格就无需回读请求。
+Profiler 中的 `Visibility + depth` 或其他 `Visibility + …` 行包含几何可见性计算和紧接着的相机通道。两者共用一次提交，比较旧录制时请合计旧的两行。多个实例共享一个网格的分页请求位图，并合并到同一组计算调度，各实例仍按自己的变换选择细节。超过存储或调度上限时自动拆分。原生应用可通过 `NativeContext::set_geometry_page_budget` 调整跨网格的子页预算，默认取几何池的剩余额度（初始 2048 MiB），不含根页和等待 GPU 完成的旧分配。如果只容纳根页或已经载入全部页，该网格就无需回读请求。
 
 
 进入 **Render → Output → Sampling…**，选择 Scene 或 Game。**Custom** 提供原生 FSR、DLAA、MSAA、SSAA 和关闭。可用选项由设备和本地运行库决定。原生 FSR 和 DLAA 在输出分辨率下重建画面。
@@ -104,13 +104,17 @@ cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --featu
 
 Blender 运行生成器、修改器和模拟。Tileink 从依赖图读取求值后的网格与实例，包括 Geometry Nodes、Ocean、布料和刚体的几何结果。多个集合实例可以共用同一份网格。Studio 内的海洋和船体物理模拟独立运行。
 
+超大动态网格会在材质槽内分批上传。每批最多 1,398,101 个三角形，固定簇和手动指定的簇保持完整。分批保留全部三角形、法线和 UV。顶点对应关系稳定时，各批次的姿态标识会跨帧复用。总显存需求仍取决于完整场景。
+
 制作树叶时，可将同一张贴图的颜色接入 Principled BSDF 的基础色，将 Alpha 通过数学节点 Round 接入 Alpha，按 0.5 裁出轮廓。启用 Thin Wall 后，桥接将次表面权重映射到薄片漫透射。两项可以独立控制。Hybrid 现在可以在写入深度前裁掉叶片空隙，满足光栅可见性条件时使用 Deferred 直接光。直接连接 Alpha 时，首个可见表面仍按光追的阈值判定（默认 0.5），阴影按连续透明度衰减。相机尚不逐层混合半透明表面的颜色。从扩展 0.1.4 起，开启 RR 或 NRD 后，带遮罩的树叶和固定拓扑的风动网格也能使用同一套光栅主命中和 Deferred 直接光。阴影、反射、折射和间接光继续用光追计算。
 
 Studio 的场景和游戏相机开启 Hybrid 或 Path 后，可在 **Ray geometry** 选择 Tileink 或 RTX Mega Geometry。Blender 扩展 0.1.5 也提供同一选项。默认保留 Tileink。RTX 模式需要支持簇加速结构的 NVIDIA 设备和驱动，速度取决于场景。切换模式会重建光追结构并重新开始降噪历史。
 
 **Top level** 单独选择实例的顶层加速结构，Blender 扩展从 0.1.7 起也提供此选项。默认使用 **TLAS**。对于实例很多且每帧只有部分区域在动的场景，可在支持的设备上试用 **PTLAS**。设备不支持时会提示错误。切换后需要重建并重新积累历史。两种结构使用相同的几何和动画。PTLAS 不会合并枝条运动或停止远景动画。
 
-**Geometry detail** 可在两种光追模式下独立设置，Blender 扩展从 0.1.6 起也提供这项选择。默认的 **Original (no LOD)** 为相机、阴影、反射和间接光保留原始几何，适合制作参考图。**Continuous LOD** 根据投影误差选择细节。**LOD error (px)** 初始为 0.25，设为零恢复原始几何。**Idle LOD cache (MiB)** 默认 64，仅控制空闲几何页和对应的静态光追加速结构。设为零会释放空闲页。
+**Geometry detail** 可在两种光追模式下独立设置，Blender 扩展从 0.1.6 起也提供这项选择。默认的 **Original (no LOD)** 为相机、阴影、反射和间接光保留原始几何，适合制作参考图。**Continuous LOD** 根据投影误差选择细节。**LOD error (px)** 设为零恢复原始几何。Blender 0.1.8 新建场景的连续 LOD 误差默认是 1 像素。**Idle LOD cache (MiB)** 默认 64，仅控制空闲几何页和对应的静态光追加速结构。设为零会释放空闲页。
+
+Blender 0.1.8 在 **Render Properties → Tileink** 下提供 **Tileink Mega Geometry**。启用 RTX 或连续 LOD 后可见，选项随模式显示。自动分簇默认每簇最多 128 个三角形和 128 个顶点。连续 LOD 默认以 32 簇为一组，空间树的节点宽度为 8。**CLAS pool** 和 **Geometry pool** 各为 2048 MiB，按需分配。减小预算会优先释放闲置资源，正在使用的内容可超过预算。修改预算不重置 RR 历史。
 
 Blender 选择 RTX 后，可通过 **Cluster source** 指定分组。默认读取求值后网格上的整数面属性 `tileink_cluster`。同一材质槽内相同的非负编号归到同一簇，未标注的网格自动按空间分组。也可选择 **Automatic** 忽略属性，或选择 **Fixed size** 按连续三角形分组。分组保留原始三角形和光追效果，不会自动降低远景精度。
 

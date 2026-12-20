@@ -9,6 +9,10 @@ use std::rc::Rc;
 
 mod aa;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) mod mega;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub use mega::{MegaGeometrySettings, MegaGeometryUsage};
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod ray_clusters;
 #[derive(Clone, Copy)]
 enum ClusterSource<'a> {
@@ -70,6 +74,10 @@ pub struct Mesh {
     vertices: usize,
     usable_faces: usize,
     uv_pattern: u32,
+    // Only non-periodic, binary UV0 cards on micromap-capable devices
+    // need a byte per triangle. Shading keeps using the original UVs.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    opacity_faces: Option<Rc<[u8]>>,
     primitive_id: graphics::PrimitiveId,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     cluster_width: u32,
@@ -146,22 +154,43 @@ impl Mesh {
     // UV0 on cutout cards often cycles through the same corners of a unit square.
     // Four triangles fit in 24 bits. The high marker distinguishes a valid all-zero
     // pattern from an unsupported mesh. Check the complete index stream once.
-    fn uv_pattern(vertices: &[Vertex], indices: &[u32]) -> u32 {
+    fn opacity_layout(
+        vertices: &[Vertex],
+        indices: &[u32],
+        allow_faces: bool,
+    ) -> (u32, Option<Rc<[u8]>>) {
         let mut pattern = 1 << 24;
-        for (i, &index) in indices.iter().enumerate() {
-            let [u, v] = vertices[index as usize].uv;
-            if !matches!(u, 0. | 1.) || !matches!(v, 0. | 1.) {
-                return 0;
+        let mut faces = Vec::new();
+        let triangles = indices.as_chunks::<3>().0;
+        for (i, face) in triangles.iter().enumerate() {
+            let mut code = 0;
+            for (j, &index) in face.iter().enumerate() {
+                let [u, v] = vertices[index as usize].uv;
+                if !matches!(u, 0. | 1.) || !matches!(v, 0. | 1.) {
+                    return (0, None);
+                }
+                code |= (u as u32 | ((v as u32) << 1)) << (2 * j);
             }
-            let bits = u as u32 | ((v as u32) << 1);
-            let shift = 2 * (i % 12);
-            if i < 12 {
-                pattern |= bits << shift;
-            } else if (pattern >> shift) & 3 != bits {
-                return 0;
+            if i < 4 {
+                pattern |= code << (6 * i);
+            } else if !faces.is_empty() {
+                faces.push(code as u8);
+            } else if (pattern >> (6 * (i & 3))) & 63 != code {
+                if !allow_faces {
+                    return (0, None);
+                }
+                // Recover the complete periodic prefix without a second
+                // vertex walk. Only non-periodic cards require a face table.
+                faces.reserve_exact(triangles.len());
+                faces.extend((0..i).map(|j| ((pattern >> (6 * (j & 3))) & 63) as u8));
+                faces.push(code as u8);
             }
         }
-        pattern
+        if faces.is_empty() {
+            (pattern, None)
+        } else {
+            (0, Some(faces.into()))
+        }
     }
     fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), NativeError> {
         if indices.is_empty()
@@ -225,18 +254,32 @@ impl Mesh {
     ) -> Result<Self, NativeError> {
         Self::validate(vertices, indices)?;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let allow_faces = context.adapter.opacity_micromaps();
+        #[cfg(feature = "metal")]
+        let allow_faces = false;
+        let (uv_pattern, opacity_faces) = if attributes.is_none() {
+            Self::opacity_layout(vertices, indices, allow_faces)
+        } else {
+            (0, None)
+        };
+        #[cfg(feature = "metal")]
+        let _ = opacity_faces;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let settings = context.mega_geometry_settings();
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let custom = {
-            use super::runtime::ray::cluster::{Partition, TRIANGLES};
+            use super::runtime::ray::cluster::Partition;
             match groups {
                 ClusterSource::Labels(ids) | ClusterSource::SharedPage(Some(ids), _) => {
-                    Some(Partition::create(indices, ids))
+                    Some(Partition::create(indices, ids, opacity_faces.as_deref()))
                 }
                 ClusterSource::Spatial | ClusterSource::Continuous
-                    if indices.len() > TRIANGLES as usize * 3 =>
+                    if indices.len() > settings.implicit_width() as usize * 3 =>
                 {
                     Some(Partition::create(
                         indices,
-                        &ray_clusters::spatial(vertices, indices)?,
+                        &ray_clusters::spatial(vertices, indices, settings)?,
+                        opacity_faces.as_deref(),
                     ))
                 }
                 _ => None,
@@ -278,9 +321,11 @@ impl Mesh {
         };
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let geometry = match groups {
-            ClusterSource::Continuous => Geometry::Continuous(Rc::new(
-                pbr::virtual_geometry::shared::Source::new(vertices, indices, attributes, stored)?,
-            )),
+            ClusterSource::Continuous => {
+                Geometry::Continuous(Rc::new(pbr::virtual_geometry::shared::Source::new(
+                    vertices, indices, attributes, stored, settings,
+                )?))
+            }
             ClusterSource::SharedPage(_, Some(bind)) => Geometry::Fixed(Rc::new(
                 context
                     .adapter
@@ -291,6 +336,12 @@ impl Mesh {
         };
         #[cfg(feature = "metal")]
         let geometry = fixed()?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if !matches!(groups, ClusterSource::Original)
+            && let Geometry::Fixed(g) = &geometry
+        {
+            g.account(&context.mega_geometry.geometry);
+        }
         Ok(Self {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             pages: None,
@@ -302,7 +353,7 @@ impl Mesh {
             usable_faces: Self::usable_faces(vertices, indices),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             cluster_width: if custom.is_none() {
-                ray_clusters::choose(vertices, indices)
+                ray_clusters::choose(vertices, indices).min(settings.implicit_width())
             } else {
                 super::runtime::ray::cluster::TRIANGLES
             },
@@ -315,11 +366,9 @@ impl Mesh {
             } else {
                 graphics::PrimitiveId::Hardware
             },
-            uv_pattern: if attributes.is_none() {
-                Self::uv_pattern(vertices, indices)
-            } else {
-                0
-            },
+            uv_pattern,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            opacity_faces,
             extended: attributes.is_some(),
         })
     }
@@ -333,7 +382,8 @@ fn cutout_uv_pattern_requires_exact_periodic_indexed_corners() {
         uv,
     });
     let mut indices = [0, 1, 2, 0, 2, 3, 3, 1, 2, 1, 0, 3].repeat(3);
-    let pattern = Mesh::uv_pattern(&vertices, &indices);
+    let (pattern, faces) = Mesh::opacity_layout(&vertices, &indices, true);
+    assert!(faces.is_none());
     assert_ne!(pattern, 0);
     for (prim, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
         let corners = pattern >> (6 * (prim & 3));
@@ -345,11 +395,30 @@ fn cutout_uv_pattern_requires_exact_periodic_indexed_corners() {
             );
         }
     }
-    assert_ne!(Mesh::uv_pattern(&vertices, &[3, 3, 3]), 0);
+    assert_ne!(Mesh::opacity_layout(&vertices, &[3, 3, 3], true).0, 0);
     *indices.last_mut().unwrap() = 0;
-    assert_eq!(Mesh::uv_pattern(&vertices, &indices), 0);
+    assert_eq!(Mesh::opacity_layout(&vertices, &indices, false), (0, None));
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    {
+        let (pattern, faces) = Mesh::opacity_layout(&vertices, &indices, true);
+        assert_eq!(pattern, 0);
+        let codes = faces.unwrap();
+        assert_ne!(codes[3], codes[11]);
+        assert_eq!(codes[3], codes[7]);
+        for (&code, face) in codes.iter().zip(indices.chunks_exact(3)) {
+            for (i, &v) in face.iter().enumerate() {
+                let bits = code >> (2 * i);
+                assert_eq!(
+                    vertices[v as usize].uv,
+                    [f32::from(bits & 1), f32::from((bits >> 1) & 1)]
+                );
+            }
+        }
+    }
     vertices[2].uv[1] = 1.0_f32.next_down();
-    assert_eq!(Mesh::uv_pattern(&vertices, &indices[..3]), 0);
+    assert_eq!(Mesh::opacity_layout(&vertices, &indices[..3], false).0, 0);
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    assert!(Mesh::opacity_layout(&vertices, &indices, true).1.is_none());
 }
 
 /// The first forward pass uses bilinear clamped texture sampling and depth-writing

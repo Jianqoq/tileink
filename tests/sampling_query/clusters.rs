@@ -38,6 +38,12 @@ fn native_clusters_preserve_triangle_ids_and_switch_both_directions() -> Result<
     if !supported(&d, &mut cache) {
         return Ok(());
     }
+    // Exercise the 64-corner-triplet boundary in the implicit layout
+    // independently of the default 128-vertex setting.
+    ctx.set_mega_geometry_settings(tileink::scene3d::MegaGeometrySettings {
+        cluster_vertices: 192,
+        ..Default::default()
+    })?;
     let mut corners = Vec::new();
     for i in 0..133 {
         for x in [0., 1., 0.] {

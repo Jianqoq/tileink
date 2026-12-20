@@ -86,6 +86,11 @@ impl Lod {
             });
         }
     }
+    pub fn release_clustered(&self) {
+        if let Some(page) = &self.page {
+            page.borrow_mut().take_if(|lease| lease.clustered);
+        }
+    }
     pub fn bytes(&self) -> u64 {
         self.page
             .as_ref()
@@ -104,6 +109,8 @@ pub(in crate::native) struct MeshInput {
     pub primitive_id: super::graphics::PrimitiveId,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub cluster_width: u32,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub clas_pool: Rc<super::residency::Budget>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub ray_partition: Option<Rc<cluster::Partition>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -189,6 +196,8 @@ type NativeBottom = ();
 /// hold a queue owner. Size feedback arrives only after fence retirement.
 pub(in crate::native) struct Bottom {
     pub handle: NativeBottom,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    _reservation: super::residency::Reservation,
     pub bytes: u64,
     pub compact_size: Cell<Option<u64>>,
     // Posed CLAS retain their own packed positions, independent of which
@@ -203,6 +212,8 @@ impl Bottom {
             bytes,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             animation: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            _reservation: super::residency::Reservation::default(),
             compact_size: Cell::new(None),
         })
     }

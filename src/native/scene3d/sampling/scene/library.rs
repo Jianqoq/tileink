@@ -14,19 +14,13 @@ struct Item {
     bottom: Rc<Bottom>,
     access: u64,
 }
+#[derive(Default)]
 pub(in crate::native::scene3d::sampling) struct Library {
     items: HashMap<(*const Geometry, bool), Item>,
-    budget: u64,
+    // Existing explicit cache limits apply across all static entries.
+    // Otherwise each resource class uses its own residency target.
+    budget: Option<u64>,
     time: u64,
-}
-impl Default for Library {
-    fn default() -> Self {
-        Self {
-            items: HashMap::new(),
-            budget: 256 << 20,
-            time: 0,
-        }
-    }
 }
 impl Library {
     pub(super) fn get(
@@ -46,41 +40,70 @@ impl Library {
         item.access = self.time;
         item.ready.get().then(|| Rc::clone(&item.bottom))
     }
-    fn trim(&mut self) {
+    fn trim(&mut self, context: &crate::NativeContext) {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let pressure = || context.mega_geometry.clas.over();
+        #[cfg(feature = "metal")]
+        let pressure = || {
+            let _ = context;
+            false
+        };
+        let budget = self.budget.unwrap_or(256 << 20);
+        let combined = self.budget.is_some();
         let mut used = 0u64;
-        self.items.retain(|_, item| {
+        self.items.retain(|&(_, clustered), item| {
             let live = item.geometry.strong_count() != 0;
-            if live {
+            if live && (combined || !clustered) {
                 used += item.bottom.bytes;
             }
             live
         });
-        if used <= self.budget {
+        if used <= budget && !pressure() {
             return;
         }
         let mut order: Vec<_> = self.items.iter().map(|(&k, v)| (v.access, k)).collect();
         order.sort_unstable();
         for (_, k) in order {
-            if used <= self.budget {
+            if used <= budget && !pressure() {
                 break;
             }
-            if let Some(v) = self.items.remove(&k) {
-                used -= v.bottom.bytes;
+            let charged = combined || !k.1;
+            if (k.1 && pressure()) || (charged && used > budget) {
+                let removed = self.items.remove(&k);
+                if charged && let Some(item) = removed {
+                    used -= item.bottom.bytes;
+                }
             }
         }
     }
-    pub(super) fn publish(&mut self, build: &Build, map: &Acceleration) {
+    pub(super) fn publish(
+        &mut self,
+        build: &Build,
+        map: &Acceleration,
+        context: &crate::NativeContext,
+    ) {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         for (input, bottom) in build.meshes.iter().zip(&map.native.bottom) {
             let reused = input.previous.is_some() && input.compact.is_none();
             if reused || input.pose.is_some() || input.cached.is_some() {
                 continue;
             }
+            if input.clustered && input.clas_pool.limit() == 0 {
+                continue;
+            }
             if let Some(lod) = &input.lod {
                 lod.publish(input.clustered, &map.built, bottom);
                 continue;
             }
-            if bottom.bytes > self.budget {
+            if bottom.bytes
+                > self.budget.unwrap_or_else(|| {
+                    if input.clustered {
+                        input.clas_pool.limit()
+                    } else {
+                        256 << 20
+                    }
+                })
+            {
                 continue;
             }
             self.time = self.time.wrapping_add(1);
@@ -94,16 +117,17 @@ impl Library {
                 },
             );
         }
-        self.trim();
+        self.trim(context);
     }
 }
 impl SamplingDevice {
-    /// Limit reusable static BLAS. Live scenes and in-flight frames retain
-    /// independent references. Zero disables the shared library.
+    /// Limit reusable static BLAS, including clusters. Zero disables the
+    /// shared library. The CLAS pool remains an independent upper target.
+    /// Live scenes and in-flight frames retain independent references.
     pub fn set_geometry_cache_budget(&self, bytes: u64) {
         let mut lib = self.geometry.borrow_mut();
-        lib.budget = bytes;
-        lib.trim();
+        lib.budget = Some(bytes);
+        lib.trim(&self.context);
     }
 }
 impl QueryCache {
@@ -157,7 +181,7 @@ impl QueryCache {
             .adapter
             .acceleration(&build)
             .map_err(|e| invalid(&e.to_string()))?;
-        d.geometry.borrow_mut().publish(&build, &map);
+        d.geometry.borrow_mut().publish(&build, &map, &d.context);
         view.stats = super::SceneStats::prepared(&map, &build, 0);
         view.map = map;
         view.patches.clear();

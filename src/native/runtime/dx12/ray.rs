@@ -177,11 +177,17 @@ impl Dx12 {
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
                     )?;
                     let address = partition::address(&handle);
-                    bottom.push(Bottom::clustered(handle, job, address, |n| {
-                        let packed = allocate(u64::from(n), D3D12_RESOURCE_STATE_COMMON)?;
-                        let va = partition::address(&packed);
-                        Ok((super::super::buffer::Allocation::Dx12(packed), va))
-                    })?);
+                    bottom.push(Bottom::clustered(
+                        handle,
+                        job,
+                        &m.clas_pool,
+                        address,
+                        |n| {
+                            let packed = allocate(u64::from(n), D3D12_RESOURCE_STATE_COMMON)?;
+                            let va = partition::address(&packed);
+                            Ok((super::super::buffer::Allocation::Dx12(packed), va))
+                        },
+                    )?);
                 }
                 continue;
             }

@@ -1,7 +1,9 @@
-#if TI_FRAME_CACHE
-if(!ti_frame_pixel(p))return;
-#elif TI_LOCAL
+#if TI_LOCAL
 p.y+=asuint(settings.gates.z);
+#endif
+#if TI_FRAME_CACHE
+// Evaluate cell ownership in absolute screen coordinates in every band.
+if(!ti_frame_pixel(p))return;
 #endif
 #if TI_CLUSTERED && TI_LOCAL_RESUME
 // Only bounce zero consumes the mask. Compacted lanes no longer share
@@ -19,6 +21,11 @@ const bool tail=false;
 #endif
 #if TI_LOCAL_RESUME
 uint local_address;
+#if TI_LOCAL_RAYGEN
+// A ray-generation launch has no SV_GroupIndex. Use the logical
+// 8x8 block index, independent of how the driver grouped invocations.
+uint lane=(p.x&7u)+8u*(p.y&7u);
+#endif
 if(!ti_local_pop(p,lane,local_address))return;
 #elif TI_COMPACT
 bool tail=(settings.features.x>>31)!=0u;
@@ -47,7 +54,7 @@ if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
 TI_STORE(p,result);
 #else
-#if TI_FILTER_OUTPUT
+#if TI_FILTER_OUTPUT || TI_FILTERED_PATH
 const uint first=0,count=1,budget=1,limit=1;
 #if TI_RR_OUTPUT
 float4 rr_target=0;
@@ -208,7 +215,11 @@ uint branch=0;
         transmission+=float4(g.transmission,g.glass);
     }
 #endif
+#if TI_FILTERED_PATH
+    const float weight=1.0f;
+#else
     float weight=g.split?rcp(float(passes)):1.0f;
+#endif
 #endif
 #if TI_VARIANCE
     // Use the same pilot path across schedules, even when split or resumed.

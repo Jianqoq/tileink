@@ -374,7 +374,7 @@ fn transfer(
 fn pressure_pins_all_roots_and_replaces_only_selected_children() {
     let (v, i) = super::super::tests::grid(128);
     let a = vec![Attributes::default(); v.len()];
-    let nodes = super::build::hierarchy(&v, &i, &a).unwrap();
+    let nodes = super::build::hierarchy(&v, &i, &a, Default::default()).unwrap();
     let pages = Pages::pack(&nodes, &v, &a, 0).unwrap();
     let roots = nodes.iter().filter(|n| n.parents == 0).count();
     assert_eq!(pages.slots.get(), roots);

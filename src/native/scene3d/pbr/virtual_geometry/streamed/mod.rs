@@ -166,7 +166,12 @@ impl Mesh {
             indices: encode(i)?,
             len: i.len(),
         };
-        let store = store::Pages::pack(&build::hierarchy(v, i, a)?, v, a, bytes)?;
+        let store = store::Pages::pack(
+            &build::hierarchy(v, i, a, ctx.mega_geometry_settings())?,
+            v,
+            a,
+            bytes,
+        )?;
         let graph =
             crate::native::runtime::buffer::Buffer::new(&ctx.adapter, store.graph.len() * 4)
                 .map_err(NativeError::Recording)?;
@@ -194,10 +199,12 @@ impl Mesh {
             extended: true,
             vertices: v.len(),
             usable_faces: Self::usable_faces(v, i),
-            cluster_width: crate::native::scene3d::ray_clusters::choose(v, i),
+            cluster_width: crate::native::scene3d::ray_clusters::choose(v, i)
+                .min(ctx.mega_geometry_settings().implicit_width()),
             ray_partition: None,
             lod: None,
             uv_pattern: 0,
+            opacity_faces: None,
             primitive_id: crate::native::runtime::graphics::PrimitiveId::Hardware,
         })
     }

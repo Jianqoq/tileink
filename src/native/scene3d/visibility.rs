@@ -49,6 +49,17 @@ impl Bounds {
             .any(|p| self.maximum(p) < 0.)
     }
 
+    // Only fully contained boxes can certify a coarse cut for all their
+    // children. A partially visible parent may contain offscreen occluders.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn inside(self, transform: Mat4) -> bool {
+        let rows = transform.transpose();
+        let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
+        [w + x, w - x, w + y, w - y, z, w - z]
+            .into_iter()
+            .all(|p| self.maximum(-p) < 0.)
+    }
+
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) fn union(self, other: Self) -> Self {
         Self {

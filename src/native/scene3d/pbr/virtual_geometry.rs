@@ -105,7 +105,7 @@ impl Mesh {
         bytes: usize,
     ) -> Result<Self, NativeError> {
         let mut mesh = Self::with_attributes(ctx, v, i, a)?;
-        let mut nodes = build::hierarchy(v, i, a)?;
+        let mut nodes = build::hierarchy(v, i, a, ctx.mega_geometry_settings())?;
         let store = store::Store::pack(v.len(), &mut nodes)?;
         let cache = RefCell::new(Cache::new(nodes.len(), bytes, mesh.exact()?));
         let demands = std::iter::repeat_with(Rc::default)

@@ -43,7 +43,9 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
 
-单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的一类场景。优化要求 Hybrid Deferred、1 SPP、关闭轮盘、标准粗糙材质、无镜面透射和体介质。叶片仍可双面漫透射。增加光源、更换材质或改变输出要求时会重新判断。
+使用 Path、Local 和分层采样时，部分 1 SPP 降噪路径可以直接写出光学引导和分量信号。在无贴图的标准表面上，如果没有体介质、分裂路径、缓存、路径引导或光子映射，渲染器可以用一次计算调度完成路径，实际调度显示为 `Megakernel`。需要维护介质栈时，Local 仍可通过队列传递路径状态。
+
+单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的另一类场景。Hybrid Deferred 和符合条件的 Path 都支持 1 SPP、关闭轮盘的标准粗糙材质，无镜面透射和体介质。叶片仍可双面漫透射。使用共享引导的 RR 时，符合条件的 Path 还可对高亮环境光分层采样，单独传递漫透射薄片的直接阳光。不透明表面保留独立的光源选择采样维度。增加光源、更换材质或改变输出要求时会重新判断。
 
 在支持光追管线、着色器对象和透明度微图的 Windows NVIDIA Vulkan 设备上，符合条件的 RAW、使用漫反射和镜面分量且不另需次级运动的 NRD，以及共享引导的 RR 可以在一次光追调度内完成全部反弹。程序通过内联查询追踪光线，保留滤镜需要的全部信号。此时 `ray_schedule()` 返回 `Megakernel`，设置仍为 Local。省去路径队列后，驱动报告的设备显存仍可能增加。
 
@@ -119,6 +121,8 @@ CPU 可用 `budget::History`，GPU 可使用 `GpuBudget` 的两个实例交替�
 
 启用缓存需要 Path、Local、分层采样、1 SPP 和至少两次反弹，关闭轮盘、引导、焦散分裂与光子功能。种子比例大于 0 且不超过 100%。100% 直接走无缓存路径。时间降噪的历史独立维护。
 
+在支持共享 RR 引导的二值裁剪路径上，种子像素独立完成追踪。其他像素到达首次间接命中后，只有仍需追踪的路径进入后续队列。切回 Off 时，不会分配这条路径的缓存网格。
+
 ## GPU 场景查询
 
 用 `device.supports_ray_queries()` 检查 DXR 1.1 或 Vulkan 内联射线查询能力。Vulkan 还需要存储缓冲区数组的非统一索引，呈现设备需请求 `PresentationOptions::ray_queries`。示例中的 `scene` 就是绘制时使用的 `Scene3D` 或 `pbr::Scene`，`target_id` 是目标实例的场景 ID 或 `motion_id`。相机需使用有限远平面，裁剪深度为 0 到 1。
@@ -152,6 +156,12 @@ for view_projection in cameras {
 `pbr::RaySettings::geometry` 默认使用 `RayGeometry::Tileink`。选择 `RayGeometry::RtxMegaGeometry` 后，DX12 经 NVAPI、Vulkan 经 `VK_NV_cluster_acceleration_structure` 构建三角形簇和簇 BLAS。先用 `SamplingDevice::supports_rtx_mega_geometry()` 查询当前逻辑设备。未支持时会返回错误。独立查询使用 `cache.set_ray_geometry(...)?`，实际模式和唯一簇数分别由 `view.ray_geometry()` 和 `view.ray_clusters()` 给出。
 
 加载新资产时用 `Mesh::with_spatial_ray_clusters(ctx, vertices, indices, attributes)?` 预先做空间分组。已有分组时用 `Mesh::with_ray_clusters(ctx, vertices, indices, attributes, ids)?`，每个原始三角形对应一个 `u32`。相同编号的面可不连续，每簇最多 256 个三角形和 256 个不同的顶点索引。给普通网格打开簇光追时沿用连续三角形范围。两种后端都保留原始命中编号。分簇本身不改变精度，不会主动删减反射、阴影或间接光需要的屏幕外几何。
+
+上传前通过 `ctx.set_mega_geometry_settings(scene3d::MegaGeometrySettings::default())?` 设置参数。上下文的克隆共用设置。自动簇默认最多 128 个三角形和 128 个顶点，简化组目标为 32 簇，连续 LOD 空间树最大分支数为 8。改动这些布局参数后需要重新上传网格。自定义面编号的分组始终优先。使用连续 LOD 时，将 `ctx.mega_geometry_settings().lod_error_pixels` 赋给场景的 `max_error_pixels`，初始为 1。
+
+`clas_pool_mib` 与 `geometry_pool_mib` 默认各 2048 MiB，按需增长。零会关闭对应的闲置保留。当前帧和未完成的命令保留所需资源，可以超过目标。`ctx.mega_geometry_usage()` 分别报告簇加速数据及受管顶点、索引的逻辑字节。纹理、图集、临时缓冲、TLAS 和 RR 另计。
+
+可通过 `SamplingDevice::supports_opacity_micromaps()` 确认硬件能力。受支持的动态镂空网格使用 Tileink 烘焙的不透明度微贴图（OMM）。UV0 各分量为 0 或 1 时，角点顺序可以不规则。只跳过能证明完全透明的区域，其他位置仍由着色器判断。`view.opacity_mapped_triangles()` 不重复统计共享网格和姿态的实例。
 
 **几何精度与光追结构可独立选择。** 用 `Mesh::with_continuous_lod(ctx, vertices, indices, attributes)?` 为网格创建层级。`pbr::Scene::max_error_pixels` 为零时保留原始三角形。正值允许光栅和光追共用一组完整的细化页。`Renderer3D::ray_scene()` 返回上一次光追绘制实际用到的几何，独立的 `Scene::queries` 仍遵循调用方的查询策略。简化后，命中实例 ID 仍指向原对象，三角形编号属于当前页。
 

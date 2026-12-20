@@ -9,6 +9,19 @@ fn posed_cutout_rechecks_transparency_on_atlas_or_cutoff_change() -> Result<()> 
 }
 
 pub(super) fn posed_cutout(geometry: RayGeometry) -> Result<()> {
+    check_posed_cutout(geometry, false)
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn nonperiodic_omm_keeps_source_and_cluster_order_through_pose_changes() -> Result<()> {
+    for geometry in [RayGeometry::Tileink, RayGeometry::RtxMegaGeometry] {
+        check_posed_cutout(geometry, true)?;
+    }
+    Ok(())
+}
+
+fn check_posed_cutout(geometry: RayGeometry, irregular: bool) -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -17,11 +30,33 @@ pub(super) fn posed_cutout(geometry: RayGeometry) -> Result<()> {
         v.uv = [v.position[0] / 8. + 0.5, v.position[1] / 8. + 0.5];
         v
     });
-    let mesh = if geometry == RayGeometry::RtxMegaGeometry {
-        // The second UV triangle is first in CLAS order.
-        Mesh::with_ray_clusters(&ctx, &base, QUAD, None, &[9, 2])?
+    // Rotate both triangles of the final quad without changing UVs or
+    // winding. Its faces cannot be decoded from their index modulo four.
+    let copies: u32 = if irregular { 3 } else { 1 };
+    let base: Vec<_> = (0..copies)
+        .flat_map(|i| {
+            base.map(|mut v| {
+                v.position[0] += 10. * i as f32;
+                v
+            })
+        })
+        .collect();
+    let indices = if irregular {
+        &[0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4, 9, 10, 8, 8, 10, 11][..]
     } else {
-        Mesh::new(&ctx, &base, QUAD)?
+        QUAD
+    };
+    let mesh = if geometry == RayGeometry::RtxMegaGeometry {
+        // CLAS order is different from triangle order, even across cards.
+        Mesh::with_ray_clusters(
+            &ctx,
+            &base,
+            indices,
+            None,
+            &[9, 2, 9, 1, 2, 1][..indices.len() / 3],
+        )?
+    } else {
+        Mesh::new(&ctx, &base, indices)?
     };
     let (pose, upload) = Stream::from_vertices(&ctx, &base)?;
     upload.wait()?;
@@ -40,21 +75,17 @@ pub(super) fn posed_cutout(geometry: RayGeometry) -> Result<()> {
     let left = upload_mask(false, 0)?;
     let right = upload_mask(true, 0)?;
     let partial = upload_mask(false, 127)?;
-    let rays = d.upload(
-        [2, 2],
-        &[
-            [-2., 0., -1., 0.],
-            [2., 0., -1., 0.],
-            [0., 0., 1., 10.],
-            [0., 0., 1., 10.],
-        ],
-    )?;
+    let mut data: Vec<_> = (0..copies)
+        .flat_map(|i| [-2., 2.].map(|x| [x + i as f32 * 10., 0., -1., 0.]))
+        .collect();
+    data.extend(vec![[0., 0., 1., 10.]; data.len()]);
+    let rays = d.upload([copies * 2, 2], &data)?;
     let mut cache = QueryCache::new(&d);
     if geometry == RayGeometry::RtxMegaGeometry && !super::clusters::supported(&d, &mut cache) {
         return Ok(());
     }
     cache.set_ray_geometry(geometry)?;
-    let mut q = GpuQueries::new(&d, [2, 1])?;
+    let mut q = GpuQueries::new(&d, [copies * 2, 1])?;
     let mut material = pbr::Material::default();
     material.maps[0] = Some(pbr::Map {
         image: 0,
@@ -79,11 +110,11 @@ pub(super) fn posed_cutout(geometry: RayGeometry) -> Result<()> {
     ] {
         if z != old_z {
             old_z = z;
-            pose.update_vertices(&base.map(|mut v| {
+            let mut moved = base.clone();
+            for v in &mut moved {
                 v.position[2] = z;
-                v
-            }))?
-            .wait()?;
+            }
+            pose.update_vertices(&moved)?.wait()?;
         }
         material.cutoff = Some(cutoff);
         let scene = pbr::Scene {
@@ -100,14 +131,51 @@ pub(super) fn posed_cutout(geometry: RayGeometry) -> Result<()> {
             max_transparent_layers: 1,
         };
         let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if std::ptr::eq(atlas, &raw const left) && cutoff > 0. && d.supports_opacity_micromaps() {
+            assert_eq!(view.opacity_mapped_triangles(), u64::from(copies * 2));
+        }
         q.run(view, &rays, 255)?.wait()?;
         let out = d.read_f32(q.texture())?;
-        for (p, expected) in out.iter().zip(hits) {
+        for (p, expected) in out[..copies as usize * 2]
+            .iter()
+            .zip(hits.into_iter().cycle())
+        {
             assert_eq!(p[0], f32::from(expected));
             if expected {
                 assert_eq!(p[2], z + 1.);
             }
         }
+    }
+    if irregular {
+        // A later opaque placement sharing the BLAS must disable the
+        // entire slot's mask, even for rays missing the first placement.
+        let scene = pbr::Scene {
+            instances: &[
+                pbr::Instance {
+                    geometry: &chain,
+                    material: 0,
+                    motion_id: 1,
+                    model: Mat4::from_translation(100. * Vec3::X),
+                },
+                pbr::Instance {
+                    geometry: &chain,
+                    material: 1,
+                    motion_id: 2,
+                    model: Mat4::IDENTITY,
+                },
+            ],
+            materials: &[material, pbr::Material::default()],
+            atlas: &left,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        assert_eq!(view.opacity_mapped_triangles(), 0);
+        q.run(view, &rays, 255)?.wait()?;
+        assert!(d.read_f32(q.texture())?[..6].iter().all(|p| p[0] != 0.));
     }
     ctx.check_validation()?;
     Ok(())
@@ -1017,6 +1085,79 @@ fn local_filter_rebinds_raster_ids_and_atlas_across_lighting_changes() -> Result
 #[test]
 fn local_path_filter_rebinds_camera_and_atlas_across_lighting_changes() -> Result<()> {
     check_local_filter_sources(TransportMode::Path)
+}
+
+#[test]
+fn local_path_filter_keeps_opaque_light_samples_when_a_sheet_changes() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, mut sheet, surface) = textured_cutout(&ctx)?;
+    let mesh = Mesh::new(&ctx, &surface, QUAD)?;
+    let geometry = LodChain::new(&mesh);
+    // A disjoint coplanar sheet can change the set of active BSDFs, but
+    // cannot shadow the receiver or be reached by any of its continuations.
+    let instances = [0., 16.].map(|x| pbr::Instance {
+        geometry: &geometry,
+        model: Mat4::from_translation(Vec3::X * x),
+        motion_id: if x == 0. { 1 } else { 2 },
+        material: usize::from(x != 0.),
+    });
+    let mut rgb = [[0., 0., 0.2]; 32];
+    rgb[0] = [0., 0., 64.];
+    let sky = GpuEnvironment::from_latlong(&d, [1, 32], &rgb)?
+        .rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?;
+    let size = [96, 96];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mut reference = None;
+    for transmission in [0., 0.5] {
+        sheet.diffuse_transmission = transmission;
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            instances: &instances,
+            materials: &[
+                pbr::Material {
+                    metallic: 0.,
+                    roughness: 0.75,
+                    ..Default::default()
+                },
+                sheet.clone(),
+            ],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_environment(Some(sky.clone()))?;
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            size,
+            View::default(),
+            pbr::RaySettings {
+                mode: TransportMode::Path,
+                filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+                schedule: PathSchedule::Local,
+                ..Default::default()
+            },
+            &[Light::lux([0., 0., -1.], [4., 0., 0.])],
+        )?;
+        frame.wait()?;
+        let pixels = d.read_f32(renderer.ray_output().ok_or("missing Path output")?)?;
+        assert!(pixels.iter().any(|p| p[0] > 0.2 && p[2] > 0.));
+        if let Some(previous) = &reference {
+            for (i, (a, b)) in pixels.iter().zip(previous).enumerate() {
+                assert_eq!(a, b, "opaque receiver at texel {i}");
+            }
+        } else {
+            reference = Some(pixels);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
 }
 
 fn check_local_filter_sources(mode: TransportMode) -> Result<()> {

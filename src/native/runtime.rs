@@ -6,6 +6,8 @@ pub mod allocations;
 pub(crate) mod profile;
 pub(super) mod ray;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) mod residency;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(crate) mod warmup;
 #[cfg(feature = "dx12")]
 pub(crate) use dx12::timing::Timer;

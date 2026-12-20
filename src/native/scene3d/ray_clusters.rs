@@ -1,6 +1,6 @@
 //! Choose a CLAS layout from bind coordinates. The normal mesh upload keeps
 //! bounded metadata. An explicit spatial upload also stores per-cluster indices.
-use super::{Geometry, Mesh, NativeError, Vec3, Vertex, invalid};
+use super::{Geometry, MegaGeometrySettings, Mesh, NativeError, Vec3, Vertex, invalid};
 use crate::native::runtime::ray::cluster::TRIANGLES;
 use std::rc::Rc;
 
@@ -12,7 +12,11 @@ const LEVELS: usize = (GROUP / MIN).ilog2() as usize + 1;
 /// Meshoptimizer can rotate triangles and can emit identical faces in
 /// either order. Pop the next source ID for each unordered triple. Material,
 /// winding, corner order and pose gathering still use the original indices.
-pub(super) fn spatial(vertices: &[Vertex], indices: &[u32]) -> Result<Vec<u32>, NativeError> {
+pub(super) fn spatial(
+    vertices: &[Vertex],
+    indices: &[u32],
+    settings: MegaGeometrySettings,
+) -> Result<Vec<u32>, NativeError> {
     let view =
         meshopt::VertexDataAdapter::new(bytemuck::cast_slice(vertices), size_of::<Vertex>(), 0)
             .map_err(|e| invalid(&e.to_string()))?;
@@ -25,16 +29,26 @@ pub(super) fn spatial(vertices: &[Vertex], indices: &[u32]) -> Result<Vec<u32>, 
     for (i, &face) in indices.as_chunks::<3>().0.iter().enumerate() {
         labels.push(heads.insert(key(face), i as u32).unwrap_or(u32::MAX));
     }
-    let groups = meshopt::build_meshlets_spatial(indices, &view, 128, MIN, GROUP, 0.2);
-    for (id, meshlet) in groups.iter().enumerate() {
-        for &face in meshlet.triangles.as_chunks::<3>().0 {
-            let face = key(face.map(|i| meshlet.vertices[i as usize]));
-            let Some(head) = heads.get_mut(&face).filter(|p| **p != u32::MAX) else {
-                return Err(invalid("invalid face in spatial ray partition"));
-            };
-            let index = *head as usize;
-            *head = labels[index];
-            labels[index] = id as u32;
+    let (verts, min, max) = settings.meshlet_limits(MIN);
+    let groups = meshopt::build_meshlets_spatial(indices, &view, verts, min, max, 0.2);
+    let mut id = 0;
+    for meshlet in groups.iter() {
+        for chunk in meshlet
+            .triangles
+            .as_chunks::<3>()
+            .0
+            .chunks(settings.cluster_triangles as usize)
+        {
+            for &face in chunk {
+                let face = key(face.map(|i| meshlet.vertices[i as usize]));
+                let Some(head) = heads.get_mut(&face).filter(|p| **p != u32::MAX) else {
+                    return Err(invalid("invalid face in spatial ray partition"));
+                };
+                let index = *head as usize;
+                *head = labels[index];
+                labels[index] = id;
+            }
+            id += 1;
         }
     }
     if heads.values().any(|&i| i != u32::MAX) {
@@ -78,16 +92,20 @@ impl Mesh {
             return Err(invalid("incompatible spatial ray mesh"));
         }
         Self::validate(vertices, indices)?;
-        let labels = spatial(vertices, indices)?;
-        let (partition, data) =
-            super::super::runtime::ray::cluster::Partition::create(indices, &labels)
-                .map_err(NativeError::Recording)?;
+        let labels = spatial(vertices, indices, self.context.mega_geometry_settings())?;
+        let (partition, data) = super::super::runtime::ray::cluster::Partition::create(
+            indices,
+            &labels,
+            self.opacity_faces.as_deref(),
+        )
+        .map_err(NativeError::Recording)?;
         let source = self.exact()?;
         let geometry = self
             .context
             .adapter
             .upload_indices(&source, bytemuck::cast_slice(&data))
             .map_err(NativeError::Recording)?;
+        geometry.account(&self.context.mega_geometry.geometry);
         Ok(Self {
             pages: None,
             geometry: Geometry::Fixed(Rc::new(geometry)),
@@ -98,6 +116,7 @@ impl Mesh {
             vertices: self.vertices,
             usable_faces: self.usable_faces,
             uv_pattern: self.uv_pattern,
+            opacity_faces: self.opacity_faces.clone(),
             primitive_id: self.primitive_id,
             cluster_width: TRIANGLES,
             ray_partition: Some(partition),
@@ -162,7 +181,15 @@ fn spatial_partition_keeps_each_copy_of_coincident_faces() {
     // The same triangle, rotated and with reversed winding, spans several
     // clusters. Looking up just one ID per triple would overwrite faces.
     let indices = [0, 1, 2, 1, 2, 0, 0, 2, 1].repeat(GROUP);
-    let labels = spatial(&vertices, &indices).unwrap();
+    let labels = spatial(
+        &vertices,
+        &indices,
+        MegaGeometrySettings {
+            cluster_triangles: GROUP as u32,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(labels.len(), GROUP * 3);
     let mut sizes = vec![0; labels.len()];
     for label in labels {
