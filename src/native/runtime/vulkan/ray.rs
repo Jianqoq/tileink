@@ -301,7 +301,23 @@ impl Vulkan {
                     count,
                     micromap,
                 };
-                bottom.push(Bottom::new(dst, job.bytes));
+                let base = address(&dst.arena);
+                bottom.push(Bottom::clustered(dst, job, base, |n| {
+                    if n > self.properties.limits.max_storage_buffer_range {
+                        return Err("animation buffer exceeds maxStorageBufferRange".into());
+                    }
+                    let packed = Rc::new(allocate(
+                        u64::from(n),
+                        U::STORAGE_BUFFER
+                            | U::INDIRECT_BUFFER
+                            | U::TRANSFER_DST
+                            | U::TRANSFER_SRC
+                            | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+                        M::DEVICE_LOCAL,
+                    )?);
+                    let va = address(&packed);
+                    Ok((super::super::buffer::Allocation::Vulkan(packed), va))
+                })?);
                 continue;
             }
             let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()

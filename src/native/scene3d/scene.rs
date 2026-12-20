@@ -44,13 +44,15 @@ pub struct SceneStats {
     pub lod_candidates: usize,
     /// Camera shading consumed a current-frame conservative hierarchical Z map.
     pub hierarchical_z: bool,
-    /// Camera pages submitted in the conservative LOD overlap band.
+    /// Camera pages submitted in the overlap band or selected for a shared LOD cut.
     pub virtual_pages: usize,
     /// Meshlets offered to the GPU before frustum and depth rejection.
     pub meshlets: usize,
     /// Indexed arguments per virtual camera pass, including zero-count draws.
     pub meshlet_commands: usize,
-    /// Index bytes newly uploaded by this view, excluding the shared source mesh.
+    /// Static BLAS and CLAS held by continuous LOD pages, separate from `resident_bytes`.
+    pub lod_acceleration_bytes: u64,
+    /// New page uploads, including compact shared-LOD vertices and indices.
     pub page_upload_bytes: u64,
     /// Per-mesh compressed source, counted once across shared instances.
     pub compressed_page_bytes: u64,

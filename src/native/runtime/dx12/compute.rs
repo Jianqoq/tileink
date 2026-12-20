@@ -184,14 +184,16 @@ impl Frame {
                     crate::native::runtime::compute::Command::Dispatch(index) => {
                         (*index, &batch.passes()[*index])
                     }
-                    crate::native::runtime::compute::Command::BuildScene(id, input) => {
+                    crate::native::runtime::compute::Command::BuildScene(id, input, positions) => {
                         let Resource::Acceleration(map) = &batch.resources()[id.index()] else {
                             return Err("invalid build".into());
                         };
-                        for (slot, i) in input.iter().enumerate() {
-                            let Some(i) = i else { continue };
-                            let i = i.index();
-                            let next = if slot == 0 && map.partition.is_some() {
+                        for id in input.iter().chain(positions) {
+                            let i = id.index();
+                            let next = if input.as_ref() != Some(id) {
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                                    | D3D12_RESOURCE_STATE_COPY_SOURCE
+                            } else if map.partition.is_some() {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                                     | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
                             } else {

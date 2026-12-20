@@ -20,6 +20,7 @@ struct Api {
 const LIMITS: Limits = Limits {
     scratch_alignment: 256,
     cluster_alignment: 128,
+    template_alignment: 32,
     bottom_alignment: 256,
     max_geometry: 0x00ff_ffff,
     max_vertices: 256,
@@ -177,7 +178,10 @@ impl Ops {
                 let vb = pose.map_or_else(|| m.geometry.buffers()[0].0, |p| &p.vertices);
                 Source {
                     output: address(&bottom[i].handle),
-                    vertices: address(vb),
+                    vertices: bottom[i]
+                        .animation
+                        .as_ref()
+                        .map_or_else(|| address(vb), |a| a.address),
                     indices: address(m.geometry.buffers()[1].0),
                     stride: m.vertex_stride(),
                     opacity: pose
@@ -200,7 +204,8 @@ impl Ops {
             vertices,
         }))
     }
-    pub(super) fn start(&self, list: &ID3D12GraphicsCommandList, work: &ID3D12Resource) {
+    pub(super) fn start(&self, list: &ID3D12GraphicsCommandList, storage: &Storage) {
+        let work = &storage.work.scratch;
         // The destination array is required to be a UAV even for explicit
         // input addresses. Keep it in the disjoint prefix of shared scratch.
         buffer::transition(
@@ -211,6 +216,25 @@ impl Ops {
         );
         // SAFETY: plan sizes both buffers and the source never changes.
         unsafe { list.CopyBufferRegion(work, 0, &self.packet, 0, self.plan.destinations) };
+        for slot in &self.plan.slots {
+            if let Some(animation) = slot.animation
+                && let Some(packed) = &storage.bottom[slot.index].animation
+            {
+                let Allocation::Dx12(src) = &packed.state.allocation;
+                // The compact list and the CLAS address array referenced by
+                // the BLAS differ. Keep the latter in the immutable packet.
+                // SAFETY: the per-slot range is sized for every cluster.
+                unsafe {
+                    list.CopyBufferRegion(
+                        work,
+                        slot.clas.dest,
+                        src,
+                        u64::from(animation.destinations),
+                        8 * u64::from(slot.clas.count),
+                    );
+                }
+            }
+        }
         buffer::transition(
             list,
             work,
@@ -229,7 +253,12 @@ impl Ops {
         let scratch = va + reserved(&self.plan);
         for slot in &self.plan.slots {
             let target = &storage.bottom[slot.index].handle;
-            for op in [slot.clas, slot.blas] {
+            for op in slot.operations() {
+                let [_, args, count] = slot.command(
+                    address(&self.packet),
+                    op,
+                    storage.bottom[slot.index].animation.as_deref(),
+                );
                 let desc = Desc {
                     inputs: inputs(op),
                     resolution: 0,
@@ -237,8 +266,8 @@ impl Ops {
                     scratch,
                     destinations: [va + op.dest, 8],
                     sizes: [0; 2],
-                    args: [address(&self.packet) + op.args, op.stride],
-                    count: 0,
+                    args: [args, op.stride],
+                    count,
                 };
                 let params = Params {
                     version: version::<Params>(),
@@ -272,13 +301,19 @@ impl Storage {
             }
         }
     }
-    pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Allocation)> {
+    pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Option<Allocation>)> {
         let ops = self.clusters.as_ref()?;
-        Some((&ops.plan, Allocation::Dx12(ops.vertices.as_ref()?.clone())))
+        Some((&ops.plan, ops.vertices.clone().map(Allocation::Dx12)))
     }
     pub(super) fn cluster_work(&self) -> u64 {
         self.clusters
             .as_ref()
             .map_or(0, |o| o.plan.input_bytes + u64::from(o.plan.vertex_bytes))
+            + self
+                .bottom
+                .iter()
+                .filter_map(|b| b.animation.as_ref())
+                .map(|a| u64::from(a.state.size))
+                .sum::<u64>()
     }
 }

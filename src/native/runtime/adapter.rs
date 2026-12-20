@@ -208,6 +208,21 @@ impl Adapter {
             Device::Metal(device) => device.upload_geometry(vertices, indices),
         }
     }
+    /// The index layout of a shared page can change while the vertex stream
+    /// survives. Give each its own lifetime even on combined-buffer backends.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn upload_page_geometry(
+        &self,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<super::graphics::Geometry> {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.upload_geometry(vertices, indices),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.upload_page_geometry(vertices, indices),
+        }
+    }
     /// The exact mesh already owns all vertices referenced by the simplifier.
     /// A page only needs its own immutable, independently retired index stream.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]

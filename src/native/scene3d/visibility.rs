@@ -122,6 +122,8 @@ impl LodErrorAxis {
 /// Supply an upper bound on the deviation from the original in mesh units.
 pub struct LodChain<'a> {
     pub(super) original: &'a Mesh,
+    // Extra rigid pages follow all source instances in a resolved scene.
+    pub(super) motion_anchor: Option<u32>,
     pub(super) previous: Option<&'a super::deform::Stream>,
     pub(super) stream: Option<&'a super::deform::Stream>,
     pub(super) levels: Vec<(&'a Mesh, f32)>,
@@ -133,6 +135,7 @@ impl<'a> LodChain<'a> {
     pub const fn new(original: &'a Mesh) -> Self {
         Self {
             original,
+            motion_anchor: None,
             previous: None,
             stream: None,
             levels: Vec::new(),

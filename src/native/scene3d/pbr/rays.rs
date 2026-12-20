@@ -449,6 +449,16 @@ impl Renderer3D {
             .active_schedule()
     }
 
+    /// Read-only snapshot shared by the latest primary raster and ray passes.
+    #[must_use]
+    pub fn ray_scene(&self) -> Option<&QueryView> {
+        self.rays
+            .as_ref()
+            .filter(|v| v.ready)?
+            .queries
+            .current_view()
+    }
+
     /// Last submitted scene-linear image, before exposure and tone mapping.
     #[must_use]
     pub fn ray_output(&self) -> Option<&NativeTexture> {
@@ -490,6 +500,16 @@ impl Scene<'_> {
         settings: RaySettings,
         lights: &[Light],
     ) -> Result<SceneFrame> {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let result = super::virtual_geometry::shared::render(
+            self,
+            renderer,
+            view,
+            size,
+            Some(settings.geometry),
+            |scene, renderer| scene.record_rays(renderer, target, size, view, settings, lights),
+        );
+        #[cfg(feature = "metal")]
         let result = self.record_rays(renderer, target, size, view, settings, lights);
         if result.is_err()
             && let Some(v) = &mut renderer.rays

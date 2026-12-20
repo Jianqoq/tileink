@@ -98,6 +98,8 @@ For foliage, connect an image's Color to Principled Base Color and route its Alp
 
 In Studio, turn on Hybrid or Path for the scene or game camera. Under **Ray geometry**, choose Tileink (the default) or RTX Mega Geometry. The Blender extension exposes the same setting from 0.1.5. RTX mode requires an NVIDIA device and driver with cluster acceleration structure support. Performance depends on the scene. Changing modes rebuilds ray geometry and starts a fresh denoising history.
 
+Use **Geometry detail** with either ray geometry option in Studio or Blender 0.1.6 and later. **Original (no LOD)** is the default and preserves all input triangles for camera rays, reflections, shadows and indirect light. Choose it for reference renders. **Continuous LOD** estimates detail from projected error. **LOD error (px)** starts at 0.25 and zero restores full detail. **Idle LOD cache (MiB)** defaults to 64 and limits inactive geometry pages together with their static acceleration structures. Zero releases idle pages.
+
 In Blender, **Cluster source** in RTX mode reads the evaluated mesh’s integer face attribute `tileink_cluster` by default. Equal nonnegative IDs in one material slot form a cluster. Meshes without the attribute use spatial groups. Select **Automatic** to ignore attributes or **Fixed size** to group consecutive triangles. Grouping preserves the original triangles, including distant geometry.
 
 Optional REBLUR, RELAX and DLSS RR require their local runtimes. Off skips all denoising commands. Viewport timing includes scene export and image readback, so it differs from native game timing.

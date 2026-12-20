@@ -62,6 +62,18 @@ impl ComputeBatch {
         self.persistent_buffer(buffer, &[], true)
     }
 
+    /// Upload an immutable region before the GPU initializes all other
+    /// live bytes of the same allocation in this batch.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn seed_buffer(
+        &mut self,
+        buffer: &Buffer,
+        offset: usize,
+        seed: &[u8],
+    ) -> Result<ResourceId> {
+        self.persistent_buffer(buffer, &[(offset, seed)], true)
+    }
+
     fn persistent_buffer(
         &mut self,
         buffer: &Buffer,

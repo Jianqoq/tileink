@@ -175,7 +175,12 @@ impl Dx12 {
                         job.bytes,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
                     )?;
-                    bottom.push(Bottom::new(handle, job.bytes));
+                    let address = partition::address(&handle);
+                    bottom.push(Bottom::clustered(handle, job, address, |n| {
+                        let packed = allocate(u64::from(n), D3D12_RESOURCE_STATE_COMMON)?;
+                        let va = partition::address(&packed);
+                        Ok((super::super::buffer::Allocation::Dx12(packed), va))
+                    })?);
                 }
                 continue;
             }
@@ -365,7 +370,7 @@ impl Storage {
                     }
                 }
             }
-            ops.start(list, &self.work.scratch);
+            ops.start(list, self);
             ops.record(&dxr, self)?;
         }
         for (slot, g) in &self.geometry {

@@ -211,7 +211,7 @@ impl QueryView {
                 [
                     key.slot as f32,
                     (input.indices / 3) as f32,
-                    key.limit as f32,
+                    key.endpoint_or_anchor(),
                     input.layout(),
                 ],
                 a,

@@ -304,6 +304,14 @@ CPU 持有场景拓扑、资源分配、命令录制、阈值和策略。变形�
 
 默认的 `pbr::RayGeometry::Tileink` 使用普通三角形 BLAS。选择 `RtxMegaGeometry` 会在同一份选定的几何上构建 NVIDIA CLAS 和簇 BLAS。树叶裁剪、透光、光照、射线预算和顶层策略独立于这个选择。用 `device.supports_rtx_mega_geometry()` 查询设备支持。原生接口、手工分簇、Blender 设置与风动森林实测见 [RTX Mega Geometry](rtx-mega-geometry.md)。
 
+**几何精度与光追结构可独立选择。** 用 `Mesh::with_continuous_lod(ctx, vertices, indices, attributes)?` 为网格创建层级。`pbr::Scene::max_error_pixels` 为零时保留原始三角形。正值允许光栅和光追共用一组完整的细化页。`Renderer3D::ray_scene()` 返回上一次光追绘制实际用到的几何，独立的 `Scene::queries` 仍遵循调用方的查询策略。简化后，命中实例 ID 仍指向原对象，三角形编号属于当前页。
+
+`Renderer3D::set_lod_cache_budget(bytes)` 约束空闲页和对应静态底层加速结构的总字节数。默认 64 MiB，零表示不保留空闲页。预算不会降低在用几何的精度。投影误差只衡量相机空间的几何近似，无法约束放大反射或阴影位移。对照渲染请使用零误差。
+
+外部求值的动态网格可用 `deform::Stream::from_lod_vertices(&mesh, vertices)?` 跟踪相对绑定姿态的位移范围。共享姿态的实例按每个细化组取最高需求。没有有效位移范围时使用完整网格。RTX 动态网格可复用簇模板，带透明度微贴图的簇直接构建。两条路径都只更新位置发生变化的簇。
+
+实现边界、监测指标与双后端实测见[共享连续 LOD 和簇更新](rtx-mega-geometry-streaming.md)。
+
 ### 顶层加速结构选择
 
 每个查询缓存默认使用普通 TLAS。游戏可以在加载关卡时检查设备能力，明确选择 PTLAS。只要调用方没有更改模式，实例数量、运动比例和帧时间都不会改变选择。实例更新、容量不足或达到更新次数上限时，仍可更新或重建同类型的结构。开发者显式更改模式需要完整构建，建议放在加载阶段。

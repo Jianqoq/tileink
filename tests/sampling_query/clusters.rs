@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "shared_lod.rs"]
+mod shared_lod;
+
 #[test]
 fn cluster_cutout_rebuilds_on_poses_and_mask_changes() -> Result<()> {
     super::coverage::posed_cutout(RayGeometry::RtxMegaGeometry)
@@ -115,6 +118,89 @@ fn native_clusters_preserve_triangle_ids_and_switch_both_directions() -> Result<
     for (i, prim) in ids.into_iter().enumerate() {
         assert_eq!(result[i], [1., (prim + 1) as f32, 1., 1.]);
     }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn cluster_templates_only_instantiate_moved_faces_and_keep_unchanged_hits() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut cache = QueryCache::new(&d);
+    if !supported(&d, &mut cache) {
+        return Ok(());
+    }
+    cache.set_ray_geometry(RayGeometry::RtxMegaGeometry)?;
+    // Each group contains non-consecutive triangles. A second placement
+    // must reuse the same set of templates and the same packed positions.
+    let mut v = Vec::new();
+    for i in 0..6 {
+        for (x, y) in [(0., 0.), (1., 0.), (0., 1.)] {
+            let mut vertex = vertices()[0];
+            vertex.position = [i as f32 * 2. + x, y, 0.];
+            v.push(vertex);
+        }
+    }
+    let mesh = Mesh::with_ray_clusters(
+        &ctx,
+        &v,
+        &(0..18).collect::<Vec<_>>(),
+        None,
+        &[8, 3, 7, 8, 3, 7],
+    )?;
+    let (pose, upload) = Stream::from_evaluated_vertices(&ctx, &v)?;
+    upload.wait()?;
+    let chain = LodChain::new(&mesh).with_stream(&pose, None)?;
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[1., 8.])?;
+    let mut q = GpuQueries::new(&d, [6, 1])?;
+    let mut data: Vec<_> = (0..6)
+        .map(|i| [i as f32 * 2. + 0.25, 0.25, 0., 0.])
+        .collect();
+    data.extend([[0., 0., 1., 15.]; 6]);
+    let rays = d.upload([6, 2], &data)?;
+    for (step, (groups, dirty)) in [
+        (0u32, 3),
+        (1 << 3, 1),
+        (0, 0),
+        ((1 << 1) | (1 << 4), 1),
+        (0b111, 3),
+        (0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if step > 0 {
+            for (i, vertex) in v.iter_mut().enumerate() {
+                if (groups >> (i / 3)) & 1 != 0 {
+                    vertex.position[2] += 1.;
+                }
+                vertex.normal = [0., 1., step as f32];
+            }
+            pose.update_vertices(&v)?.wait()?;
+        }
+        let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+        assert_eq!(view.ray_clusters(), 3);
+        assert_eq!(
+            view.cluster_template_builds(),
+            if step == 0 { 3 } else { 0 }
+        );
+        q.run(view, &rays, 255)?.wait()?;
+        assert_eq!(view.read_cluster_updates(&d)?, dirty, "frame {step}");
+        let hits = d.read_f32(q.texture())?;
+        for i in 0..6 {
+            assert_eq!(
+                hits[i],
+                [1., (i + 1) as f32, 1. + v[i * 3].position[2], 1.],
+                "frame {step}"
+            );
+        }
+    }
+    let unchanged = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    assert_eq!(unchanged.read_cluster_updates(&d)?, 0);
+    assert_eq!(unchanged.cluster_template_builds(), 0);
     ctx.check_validation()?;
     Ok(())
 }

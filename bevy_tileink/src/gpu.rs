@@ -32,23 +32,27 @@ struct Geometry {
     // vertex stream, including color-set overrides and deformed poses.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     clustered: std::cell::OnceCell<Mesh>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    continuous: std::cell::OnceCell<Mesh>,
     deformer: Option<tileink::scene3d::deform::Deformer>,
     full: Mesh,
     simplified: Vec<(Mesh, f32)>,
     error_axis: LodErrorAxis,
 }
 impl Geometry {
-    fn new(ctx: &NativeContext, p: &Primitive, set: usize) -> Result<Self> {
-        let mut overrides;
-        let attributes = if let Some(colors) = set.checked_sub(1).and_then(|i| p.colors.get(i)) {
-            overrides = p.attributes.clone();
+    fn attributes(p: &Primitive, set: usize) -> std::borrow::Cow<'_, [pbr::Attributes]> {
+        if let Some(colors) = set.checked_sub(1).and_then(|i| p.colors.get(i)) {
+            let mut overrides = p.attributes.clone();
             for (a, &c) in overrides.iter_mut().zip(colors) {
                 a.color = c;
             }
-            &overrides
+            std::borrow::Cow::Owned(overrides)
         } else {
-            &p.attributes
-        };
+            std::borrow::Cow::Borrowed(&p.attributes)
+        }
+    }
+    fn new(ctx: &NativeContext, p: &Primitive, set: usize) -> Result<Self> {
+        let attributes = &Self::attributes(p, set);
         // Large rigid meshes use the native cluster hierarchy when the
         // viewport opts into a positive screen-space error. Deformed meshes
         // retain joint-space bounds and exact topology.
@@ -92,6 +96,8 @@ impl Geometry {
             diagnostic: Default::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             clustered: Default::default(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            continuous: Default::default(),
             full,
             simplified,
             error_axis: if authored {
@@ -114,6 +120,20 @@ impl Geometry {
         }
         Ok(LodChain::new(
             self.diagnostic.get().expect("stream prepared"),
+        ))
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn continuous_chain(&self, p: &Primitive, set: usize) -> Result<LodChain<'_>> {
+        if self.continuous.get().is_none() {
+            let mesh = self.full.continuous_lod_variant(
+                &p.vertices,
+                &p.indices,
+                Some(&Self::attributes(p, set)),
+            )?;
+            let _ = self.continuous.set(mesh);
+        }
+        Ok(LodChain::new(
+            self.continuous.get().expect("continuous geometry prepared"),
         ))
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -377,6 +397,15 @@ impl Gpu {
             .settings()
             .filter(|_| cfg.debug == DebugView::Color);
         if rays.is_some() {
+            let options = cfg.sampling.rays;
+            cfg.lod = if options.continuous_lod {
+                options.lod_error_pixels
+            } else {
+                0.
+            };
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            self.renderer
+                .set_lod_cache_budget(u64::from(options.lod_cache_mib) << 20);
             cfg.filter = Filter::Off;
             cfg.upscale = SuperResolution::Off;
         }
@@ -413,7 +442,8 @@ impl Gpu {
         // Keep even partially submitted work alive if a later pass fails.
         self.pending.push_back(Pending::default());
         let work = self.pending.back_mut().unwrap();
-        let sampling = (s.settings.lod > 0.).then(|| skin::Sampling {
+        // A geometry error tolerance never changes animation sampling for rays.
+        let sampling = (rays.is_none() && s.settings.lod > 0.).then(|| skin::Sampling {
             view: camera.unwrap_or_else(|| s.camera.view()),
             height: h.saturating_mul(supersampling as u32),
             bounds: &self.local_bounds,
@@ -450,6 +480,12 @@ impl Gpu {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 let mut chain = if cfg.debug.geometry() {
                     source.meshes[j].inspect_geometry(&self.ctx, &source.model.primitives[j])?
+                } else if rays.is_some()
+                    && cfg.lod > 0.
+                    && source.model.primitives[j].indices.len() > 3 * 128
+                    && source.model.primitives[j].bind.is_none()
+                {
+                    source.meshes[j].continuous_chain(&source.model.primitives[j], s.color_set)?
                 } else if rays.is_some_and(|r| r.geometry == pbr::RayGeometry::RtxMegaGeometry) {
                     source.meshes[j].ray_chain(&source.model.primitives[j])?
                 } else {

@@ -33,12 +33,19 @@ pub(super) struct InstanceKey {
     pub(super) model: Mat4,
     pub(super) policy: QueryFlags,
     pub(super) limit: u32,
+    pub(super) anchor: Option<u32>,
     pub(super) alpha: u32,
     pub(super) uv_pattern: u32,
     pub(super) material: usize,
 }
 
 impl InstanceKey {
+    // A page is only created for non-emissive PBR draws, never as an
+    // endpoint proposal. The negative domain is a one-based motion alias.
+    pub(super) fn endpoint_or_anchor(&self) -> f32 {
+        self.anchor
+            .map_or(self.limit as f32, |id| -((id + 1) as f32))
+    }
     pub(super) fn opacity_corners(&self) -> Option<u32> {
         (self.alpha != 0).then_some(self.uv_pattern & 0x00ff_ffff)
     }
@@ -131,6 +138,10 @@ impl QueryCache {
             lod: None,
             blend_cutoff: 0.5,
         }
+    }
+
+    pub(in crate::native::scene3d) const fn current_view(&self) -> Option<&QueryView> {
+        self.view.as_ref()
     }
 
     /// Select the native BLAS representation independently of LOD and TLAS policy.
@@ -232,6 +243,7 @@ impl QueryCache {
                 if let Some(index) = v.slot(active)
                     && let Some(key) = v.keys.get(index)
                     && key.id == id
+                    && key.anchor == chain.motion_anchor
                     && key.alpha == opacity.index(material)
                     && key.policy.endpoints == policy.endpoints
                     && match (chain.stream, v.inputs[key.slot].pose.as_ref()) {
@@ -265,6 +277,7 @@ impl QueryCache {
                         ));
                     }
                 } else if active >= v.keys.len()
+                    && chain.motion_anchor.is_none()
                     && chain.stream.is_none()
                     && let Some(slot) = v
                         .meshes
@@ -279,6 +292,7 @@ impl QueryCache {
                         model,
                         policy,
                         limit: 0,
+                        anchor: None,
                         alpha: opacity.index(material),
                         uv_pattern: mesh.uv_pattern,
                     });
@@ -308,7 +322,7 @@ impl QueryCache {
                 self.edits.sort_unstable_by_key(|e| e.0);
                 v.patch(d, &self.edits, self.policy)?;
                 done = true;
-            } else if active != v.keys.len() {
+            } else if active != v.keys.len() && v.transform_count() == v.keys.len() {
                 if active < v.keys.len() {
                     batch.remove.extend_from_slice(&v.order[active..]);
                 }

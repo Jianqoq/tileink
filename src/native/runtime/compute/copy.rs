@@ -12,10 +12,10 @@ pub struct TextureCopy {
     pub extent: [u32; 3],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Command {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    BuildScene(ResourceId, [Option<ResourceId>; 2]),
+    BuildScene(ResourceId, Option<ResourceId>, Vec<ResourceId>),
     Reconstruct,
     Dispatch(usize),
     CopyTexture(TextureCopy),

@@ -4,10 +4,12 @@
 // interface and the refracted virtual depth (a first-order approximation).
 float3 ti_prior_point(TiHit hit){
     if(TI_RAW(12).y==0)return hit.position;
+    uint motion_object;
+    float3 x=ti_object_local(hit,TI_RAW(12).z,motion_object);
 #if TI_LOCAL_RAYGEN
-    return ti_rg_position(ti_old_model(hit.obj),ti_object_local(hit,TI_RAW(12).z));
+    return ti_rg_position(ti_old_model(motion_object),x);
 #else
-    return mul(ti_old_model(hit.obj),float4(ti_object_local(hit,TI_RAW(12).z),1));
+    return mul(ti_old_model(motion_object),float4(x,1));
 #endif
 }
 float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n,

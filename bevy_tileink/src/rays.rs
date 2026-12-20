@@ -67,6 +67,10 @@ options! {
 pub struct Options {
     pub mode: Mode,
     pub geometry: GeometryMode,
+    /// Independent of the acceleration structure. Original is lossless.
+    pub continuous_lod: bool,
+    pub lod_error_pixels: f32,
+    pub lod_cache_mib: u32,
     pub deferred_direct: bool,
     /// Compensated secondary path termination in Deferred Hybrid.
     pub path_roulette: bool,
@@ -102,6 +106,9 @@ impl Default for Options {
         Self {
             mode: Mode::Off,
             geometry: GeometryMode::Tileink,
+            continuous_lod: false,
+            lod_error_pixels: 0.25,
+            lod_cache_mib: 64,
             deferred_direct: false,
             path_roulette: false,
             indirect_denoise: [0.; 3],
@@ -132,6 +139,8 @@ impl Default for Options {
 impl Options {
     pub fn valid(&self) -> bool {
         !(self.local_paths && self.wavefront)
+            && (!self.continuous_lod
+                || (self.lod_error_pixels.is_finite() && self.lod_error_pixels >= 0.))
             && (1..=65536).contains(&self.samples)
             && self
                 .indirect_denoise
@@ -239,9 +248,23 @@ mod tests {
     fn ray_geometry_defaults_and_round_trips() {
         let mut options: Options = serde_json::from_str(r#"{"mode":"Hybrid"}"#).unwrap();
         assert_eq!(options.settings().unwrap().geometry, RayGeometry::Tileink);
+        assert!(!options.continuous_lod);
+        options.lod_error_pixels = f32::NAN;
+        assert!(options.valid());
+        options.continuous_lod = true;
+        assert!(!options.valid());
+        options.lod_error_pixels = -0.1;
+        assert!(!options.valid());
+        options.lod_error_pixels = 0.;
+        assert!(options.valid());
+        options.lod_error_pixels = 0.125;
+        options.lod_cache_mib = 0;
         options.geometry = GeometryMode::RtxMegaGeometry;
         let restored: Options =
             serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert!(restored.continuous_lod);
+        assert_eq!(restored.lod_error_pixels, 0.125);
+        assert_eq!(restored.lod_cache_mib, 0);
         assert_eq!(
             restored.settings().unwrap().geometry,
             RayGeometry::RtxMegaGeometry

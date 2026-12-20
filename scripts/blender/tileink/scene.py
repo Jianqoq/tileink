@@ -454,13 +454,16 @@ class SceneCache:
         world = self.world(scene.world)
         # Render graphs report WORLD updates even on unchanged frames.
         # Compare the values actually delivered to the worker.
-        shading = (world, lights, surfaces, images)
+        lod_error = settings.lod_error_pixels if settings.lod_mode == "Continuous" else 0.0
+        shading = (world, lights, surfaces, images, lod_error)
         if self.shading != shading:
             self.reset = True
         self.shading = shading
         result = dict(version=2, size=size, objects=objects, lights=lights, images=images,
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
                       mode=settings.mode, ray_geometry=settings.ray_geometry,
+                      lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
+                      lod_cache_mib=settings.lod_cache_mib,
                       cache=settings.cache, filter=settings.filter,
                       **camera, **world)
         if settings.cache == "Nrc":

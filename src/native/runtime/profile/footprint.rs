@@ -101,10 +101,10 @@ impl Footprint {
                 }
                 result
             }
-            Command::BuildScene(id, input) => {
+            Command::BuildScene(id, input, positions) => {
                 let mut result = Self::new("build_scene");
                 result.bind(batch, *id, true, true);
-                for source in input.iter().flatten() {
+                for source in input.iter().chain(positions) {
                     result.bind(batch, *source, true, false);
                 }
                 result

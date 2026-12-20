@@ -15,6 +15,10 @@ enum ClusterSource<'a> {
     Original,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     Spatial,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Continuous,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    SharedPage(Option<&'a [u32]>, Option<&'a graphics::Geometry>),
     Labels(&'a [u32]),
 }
 pub mod curves;
@@ -50,6 +54,8 @@ enum Geometry {
     Fixed(Rc<graphics::Geometry>),
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     Streamed(Rc<pbr::virtual_geometry::streamed::Stream>),
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Continuous(Rc<pbr::virtual_geometry::shared::Source>),
 }
 
 /// Immutable geometry shared by instances. Streamed meshes only pin coarse pages.
@@ -69,6 +75,9 @@ pub struct Mesh {
     cluster_width: u32,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     ray_partition: Option<Rc<super::runtime::ray::cluster::Partition>>,
+    // Stable across cuts of a single source, never across unrelated meshes.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    lod: Option<Rc<super::runtime::ray::Lod>>,
 }
 fn triangle_numbers(indices: &[u32]) -> graphics::PrimitiveId {
     use graphics::PrimitiveId;
@@ -96,19 +105,28 @@ impl Mesh {
             Geometry::Fixed(g) => Rc::ptr_eq(g, geometry),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Geometry::Streamed(s) => s.holds_exact(geometry),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Geometry::Continuous(s) => s.holds(geometry),
         }
     }
     fn exact(&self) -> Result<Rc<graphics::Geometry>, NativeError> {
+        self.exact_for(false)
+    }
+    fn exact_for(&self, clustered: bool) -> Result<Rc<graphics::Geometry>, NativeError> {
+        #[cfg(feature = "metal")]
+        let _ = clustered;
         match &self.geometry {
             Geometry::Fixed(g) => Ok(Rc::clone(g)),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Geometry::Streamed(s) => s.exact(&self.context),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            Geometry::Continuous(s) => s.exact(&self.context, clustered),
         }
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     const fn stream(&self) -> Option<&Rc<pbr::virtual_geometry::streamed::Stream>> {
         match &self.geometry {
-            Geometry::Fixed(_) => None,
+            Geometry::Fixed(_) | Geometry::Continuous(_) => None,
             Geometry::Streamed(s) => Some(s),
         }
     }
@@ -210,10 +228,17 @@ impl Mesh {
         let custom = {
             use super::runtime::ray::cluster::{Partition, TRIANGLES};
             match groups {
-                ClusterSource::Labels(ids) => Some(Partition::create(indices, ids)),
-                ClusterSource::Spatial if indices.len() > TRIANGLES as usize * 3 => Some(
-                    Partition::create(indices, &ray_clusters::spatial(vertices, indices)?),
-                ),
+                ClusterSource::Labels(ids) | ClusterSource::SharedPage(Some(ids), _) => {
+                    Some(Partition::create(indices, ids))
+                }
+                ClusterSource::Spatial | ClusterSource::Continuous
+                    if indices.len() > TRIANGLES as usize * 3 =>
+                {
+                    Some(Partition::create(
+                        indices,
+                        &ray_clusters::spatial(vertices, indices)?,
+                    ))
+                }
                 _ => None,
             }
             .transpose()
@@ -230,21 +255,46 @@ impl Mesh {
             }
             indices
         };
-        let packed;
-        let bytes = if let Some(extra) = attributes {
-            packed = pbr::pack_vertices(vertices, extra)?;
-            bytemuck::cast_slice(&packed)
-        } else {
-            bytemuck::cast_slice(vertices)
+        let fixed = || {
+            let packed;
+            let bytes = if let Some(extra) = attributes {
+                packed = pbr::pack_vertices(vertices, extra)?;
+                bytemuck::cast_slice(&packed)
+            } else {
+                bytemuck::cast_slice(vertices)
+            };
+            let data = bytemuck::cast_slice(stored);
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            let upload = if matches!(groups, ClusterSource::SharedPage(..)) {
+                context.adapter.upload_page_geometry(bytes, data)
+            } else {
+                context.adapter.upload_geometry(bytes, data)
+            };
+            #[cfg(feature = "metal")]
+            let upload = context.adapter.upload_geometry(bytes, data);
+            upload
+                .map(|g| Geometry::Fixed(Rc::new(g)))
+                .map_err(NativeError::Recording)
         };
-        let geometry = context
-            .adapter
-            .upload_geometry(bytes, bytemuck::cast_slice(stored))
-            .map_err(NativeError::Recording)?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let geometry = match groups {
+            ClusterSource::Continuous => Geometry::Continuous(Rc::new(
+                pbr::virtual_geometry::shared::Source::new(vertices, indices, attributes, stored)?,
+            )),
+            ClusterSource::SharedPage(_, Some(bind)) => Geometry::Fixed(Rc::new(
+                context
+                    .adapter
+                    .upload_indices(bind, bytemuck::cast_slice(stored))
+                    .map_err(NativeError::Recording)?,
+            )),
+            _ => fixed()?,
+        };
+        #[cfg(feature = "metal")]
+        let geometry = fixed()?;
         Ok(Self {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             pages: None,
-            geometry: Geometry::Fixed(Rc::new(geometry)),
+            geometry,
             context: context.clone(),
             count: indices.len() as u32,
             bounds: visibility::Bounds::from_indexed(vertices, indices),
@@ -258,6 +308,8 @@ impl Mesh {
             },
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             ray_partition: custom.map(|(layout, _)| layout),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            lod: matches!(groups, ClusterSource::Continuous).then(Rc::default),
             primitive_id: if attributes.is_none() {
                 triangle_numbers(indices)
             } else {
@@ -355,6 +407,8 @@ pub struct Renderer3D {
     ocean: Option<pbr::ocean::Field>,
     visibility: pbr::indirect::Cache,
     indirect_threshold: usize,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    shared_geometry: pbr::virtual_geometry::shared::Pool,
     // Raw Vulkan attachments must be destroyed before the last device owner.
     context: NativeContext,
 }
@@ -416,6 +470,8 @@ impl Renderer3D {
             ocean: None,
             visibility: pbr::indirect::Cache::default(),
             indirect_threshold: 1024,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            shared_geometry: pbr::virtual_geometry::shared::Pool::default(),
         }
     }
 

@@ -31,11 +31,26 @@ class Settings(bpy.types.PropertyGroup):
             ("RtxMegaGeometry", "RTX Mega Geometry", "Require native NVIDIA ray-tracing clusters at the same mesh detail"),
         ],
     )
+    lod_mode: EnumProperty(
+        name="Geometry detail", update=update_settings, default="Original",
+        items=[
+            ("Original", "Original (no LOD)", "Keep the original triangles for the camera and all rays"),
+            ("Continuous", "Continuous LOD", "Share complete refinement groups between raster and ray tracing"),
+        ],
+    )
+    lod_error_pixels: FloatProperty(
+        name="LOD error (px)", default=0.25, min=0.0, max=20.0, precision=3, update=update_settings,
+        description="Projected geometric tolerance for automatic groups. Zero keeps original geometry",
+    )
+    lod_cache_mib: IntProperty(
+        name="Idle LOD cache (MiB)", default=64, min=0, max=65536, update=update_settings,
+        description="Keep unused geometry pages and their static acceleration structures. Never reduce active detail",
+    )
     cluster_source: EnumProperty(
         name="Cluster source", update=update_settings, default="Mesh",
         items=[
             ("Mesh", "Face IDs or automatic", "Use the named integer face attribute where present"),
-            ("Auto", "Automatic", "Group consecutive triangles using mesh bounds"),
+            ("Auto", "Automatic", "Group spatially close triangles from bind positions"),
             ("Fixed", "Fixed size", "Group consecutive triangles within each material"),
         ],
     )
@@ -86,6 +101,10 @@ class RenderPanel(bpy.types.Panel):
                 self.layout.prop(settings, "cluster_attribute")
             elif settings.cluster_source == "Fixed":
                 self.layout.prop(settings, "cluster_size")
+        self.layout.prop(settings, "lod_mode")
+        if settings.lod_mode == "Continuous":
+            self.layout.prop(settings, "lod_error_pixels")
+            self.layout.prop(settings, "lod_cache_mib")
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
         if settings.cache == "Nrc":

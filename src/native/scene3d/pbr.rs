@@ -236,7 +236,7 @@ impl Frame<'_> {
     fn geometry(&self, mesh: &Mesh) -> Result<Rc<graphics::Geometry>, NativeError> {
         let geometry = mesh.exact()?;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        if mesh.stream().is_some() {
+        if mesh.stream().is_some() || mesh.lod_source().is_some() {
             self.exact.borrow_mut().retain(mesh, &geometry);
         }
         Ok(geometry)
@@ -282,6 +282,29 @@ impl Scene<'_> {
     }
 
     pub(super) fn render_at(
+        &self,
+        renderer: &mut Renderer3D,
+        target: &NativeTexture,
+        resolution: super::resolution::Plan,
+        view: View,
+        rig: Scenery,
+    ) -> Result<SceneFrame, NativeError> {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            virtual_geometry::shared::render(
+                self,
+                renderer,
+                view,
+                resolution.input,
+                None,
+                |scene, renderer| scene.render_selected(renderer, target, resolution, view, rig),
+            )
+        }
+        #[cfg(feature = "metal")]
+        self.render_selected(renderer, target, resolution, view, rig)
+    }
+
+    fn render_selected(
         &self,
         renderer: &mut Renderer3D,
         target: &NativeTexture,

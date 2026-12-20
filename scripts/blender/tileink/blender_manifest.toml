@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "tileink"
-version = "0.1.5"
+version = "0.1.6"
 name = "Tileink Renderer"
 tagline = "Render evaluated geometry with the native Tileink renderer"
 maintainer = "Tileink contributors"

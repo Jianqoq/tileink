@@ -203,7 +203,7 @@ impl Capture {
                         node.counter = Some((std::rc::Rc::clone(pool), u32::try_from(*index)?));
                     }
                 }
-                if let Command::BuildScene(id, _) = cmd
+                if let Command::BuildScene(id, ..) = cmd
                     && let super::compute::Resource::Acceleration(map) =
                         &batch.resources()[id.index()]
                 {

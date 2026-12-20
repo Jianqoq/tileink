@@ -63,7 +63,7 @@ impl History {
         {
             return Ok(None);
         }
-        let start = 3 * scene.keys.len() as u32;
+        let start = 3 * scene.transform_count() as u32;
         let mut end = start;
         let base = raw.len();
         raw.extend_from_slice(&[0; 16]);
@@ -99,7 +99,7 @@ impl History {
     ) -> Result<()> {
         let layout = scene.descriptors();
         let grid = extent(end);
-        let tail = extent(end - 3 * scene.keys.len() as u32);
+        let tail = extent(end - 3 * scene.transform_count() as u32);
 
         let dst_image = if self.keep_pose {
             &mut self.spare

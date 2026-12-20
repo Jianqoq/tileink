@@ -190,9 +190,11 @@ impl ComputeBatch {
     pub(in crate::native) fn build_scene(
         &mut self,
         id: ResourceId,
-        input: [Option<ResourceId>; 2],
+        input: Option<ResourceId>,
+        positions: Vec<ResourceId>,
     ) {
-        self.commands.push(Command::BuildScene(id, input));
+        self.commands
+            .push(Command::BuildScene(id, input, positions));
     }
     pub fn buffer(&mut self, bytes: Vec<u8>) -> Result<ResourceId> {
         self.push_buffer(Resource::Buffer(bytes))

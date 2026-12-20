@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 
 pub(in crate::native) struct Partition {
     pub(super) groups: Vec<Group>,
+    pub(in crate::native) ranges: u32,
     pub(super) vertices: u32,
     pub(super) max_vertices: u32,
     pub(super) max_triangles: u32,
@@ -38,6 +39,7 @@ impl Partition {
         order.sort_unstable_by_key(|&i| (ids[i as usize], i));
         let mut plan = Self {
             groups: Vec::new(),
+            ranges: 0,
             vertices: 0,
             max_vertices: 0,
             max_triangles: 0,
@@ -110,6 +112,12 @@ impl Partition {
             }
             plan.max_geometries = plan.max_geometries.max(bases.len() as u32);
             plan.groups.push(group);
+        }
+        // Indexed position gathers need the range of each cluster, including
+        // the final partial one. The table lives after the immutable gather IDs.
+        plan.ranges = u32::try_from(stream.len())?;
+        for g in &plan.groups {
+            stream.extend([g.start_vertex, g.vertices]);
         }
         let tail = stream.len();
         if (tail + payload.len()) > u32::MAX as usize / 4 {

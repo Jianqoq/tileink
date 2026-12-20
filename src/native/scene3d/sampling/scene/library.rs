@@ -29,7 +29,18 @@ impl Default for Library {
     }
 }
 impl Library {
-    pub(super) fn get(&mut self, g: &Rc<Geometry>, clustered: bool) -> Option<Rc<Bottom>> {
+    pub(super) fn get(
+        &mut self,
+        mesh: &super::super::super::Mesh,
+        g: &Rc<Geometry>,
+        clustered: bool,
+    ) -> Option<Rc<Bottom>> {
+        #[cfg(feature = "metal")]
+        let _ = mesh;
+        #[cfg(any(feature = "vulkan", feature = "dx12"))]
+        if let Some(lod) = &mesh.lod {
+            return lod.cached(clustered);
+        }
         let item = self.items.get_mut(&(Rc::as_ptr(g), clustered))?;
         self.time = self.time.wrapping_add(1);
         item.access = self.time;
@@ -61,11 +72,15 @@ impl Library {
     pub(super) fn publish(&mut self, build: &Build, map: &Acceleration) {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         for (input, bottom) in build.meshes.iter().zip(&map.native.bottom) {
-            if input.pose.is_some()
-                || bottom.bytes > self.budget
-                || input.cached.is_some()
-                || (input.previous.is_some() && input.compact.is_none())
-            {
+            let reused = input.previous.is_some() && input.compact.is_none();
+            if reused || input.pose.is_some() || input.cached.is_some() {
+                continue;
+            }
+            if let Some(lod) = &input.lod {
+                lod.publish(input.clustered, &map.built, bottom);
+                continue;
+            }
+            if bottom.bytes > self.budget {
                 continue;
             }
             self.time = self.time.wrapping_add(1);

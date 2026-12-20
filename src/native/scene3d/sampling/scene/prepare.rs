@@ -8,6 +8,102 @@ use crate::native::runtime::buffer::{Buffer, State};
 use crate::{ShaderBindingKind as B, ShaderResourceKind as R, ShaderSources};
 use std::{cell::Cell, rc::Rc};
 impl QueryView {
+    /// Number of templates built for this preparation. Shared placements count once.
+    #[must_use]
+    pub fn cluster_template_builds(&self) -> u64 {
+        if self.stats.update == super::Update::Unchanged {
+            return 0;
+        }
+        self.map.native.cluster_positions().map_or(0, |(p, _)| {
+            p.slots
+                .iter()
+                .filter_map(|s| s.animation?.create)
+                .map(|op| u64::from(op.count))
+                .sum()
+        })
+    }
+
+    /// Synchronous diagnostic, outside the render path. Read one indirect
+    /// argument count per updated mesh, never the position or address arrays.
+    /// # Errors
+    /// The latest build must have been submitted on this device.
+    pub fn read_cluster_updates(&self, device: &super::SamplingDevice) -> Result<u64> {
+        if !self.map.adapter.same_device(&device.context.adapter) || !self.map.built.get() {
+            return Err(invalid(
+                "cluster statistics require a submitted scene on this device",
+            ));
+        }
+        let Some((plan, _)) = self.map.native.cluster_positions() else {
+            return Ok(0);
+        };
+        if self.stats.update == super::Update::Unchanged {
+            return Ok(0);
+        }
+        let mut batch = NativeShaderBatch::new(&device.context);
+        let kernel = program(
+            ShaderSources {
+                hlsl: Some(
+                    "
+ByteAddressBuffer packed : register(t0);
+ByteAddressBuffer offset_bytes : register(t1);
+RWByteAddressBuffer count : register(u2);
+[numthreads(8,8,1)]
+void cluster_counter(uint i : SV_GroupIndex) {
+    if (i == 0) count.Store(0, packed.Load(offset_bytes.Load(0)));
+}"
+                    .into(),
+                ),
+                metal: None,
+            },
+            "cluster_counter",
+            [1, 1],
+            &[R::Buffer; 3],
+            vec![
+                (0, "packed", B::ReadBuffer),
+                (1, "offset_bytes", B::ReadBuffer),
+                (2, "count", B::ReadWriteBuffer),
+            ],
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
+        let mut any = false;
+        for slot in &plan.slots {
+            let Some(a) = slot.animation else {
+                continue;
+            };
+            let resident = self.map.native.bottom[slot.index]
+                .animation
+                .as_ref()
+                .ok_or_else(|| invalid("missing cluster counter"))?;
+            let packed = Res(batch
+                .batch
+                .read_buffer(&Buffer {
+                    adapter: self.map.adapter.clone(),
+                    state: Rc::clone(&resident.state),
+                })
+                .map_err(NativeError::Recording)?);
+            let offset = batch.buffer(a.counter().to_le_bytes().to_vec())?;
+            let output = super::paths::scratch(&mut batch, 4)?;
+            batch.record(&kernel, &[packed, offset, output])?;
+            batch
+                .batch
+                .readback(output.0)
+                .map_err(NativeError::Recording)?;
+            any = true;
+        }
+        if !any {
+            return Ok(0);
+        }
+        let mut count = 0;
+        for entry in batch.submit()?.readback()? {
+            let bytes: [u8; 4] = entry
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("invalid cluster count"))?;
+            count += u64::from(u32::from_le_bytes(bytes));
+        }
+        Ok(count)
+    }
+
     // Vulkan can populate the BLAS input in-place without a pair of
     // image transitions per mesh. The build's existing memory barrier
     // publishes these writes to both the builder and hit reconstruction.
@@ -55,22 +151,29 @@ impl QueryView {
         &self,
         b: &mut NativeShaderBatch,
         map: Res,
-    ) -> Result<Option<Res>> {
+    ) -> Result<Vec<crate::native::runtime::compute::ResourceId>> {
         let Some((plan, allocation)) = self.map.native.cluster_positions() else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let positions = Buffer {
-            adapter: self.map.adapter.clone(),
-            state: Rc::new(State {
-                allocation,
-                size: plan.vertex_bytes,
-                initialized: Cell::new(false),
-            }),
+        let mut inputs = Vec::new();
+        let shared = if let Some(allocation) = allocation {
+            let positions = Buffer {
+                adapter: self.map.adapter.clone(),
+                state: Rc::new(State {
+                    allocation,
+                    size: plan.vertex_bytes,
+                    initialized: Cell::new(false),
+                }),
+            };
+            let id = b
+                .batch
+                .overwrite_buffer(&positions)
+                .map_err(NativeError::Recording)?;
+            inputs.push(id);
+            Some(Res(id))
+        } else {
+            None
         };
-        let dst = Res(b
-            .batch
-            .overwrite_buffer(&positions)
-            .map_err(NativeError::Recording)?);
         let meshes = self.descriptors().meshes;
         for job in &plan.slots {
             let Some(offset) = job.position_offset else {
@@ -78,7 +181,7 @@ impl QueryView {
             };
             let input = &self.inputs[job.index];
             let count = job.clas.data[6];
-            let info = [
+            let mut info = vec![
                 job.index as u32 * 3,
                 count,
                 input.vertex_stride(),
@@ -89,16 +192,68 @@ impl QueryView {
                     0
                 },
             ];
-            let groups = count.div_ceil(64);
+            let (dst, groups) = if let Some(a) = job.animation {
+                let packed = self.map.native.bottom[job.index]
+                    .animation
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing persistent cluster positions"))?;
+                let buffer = Buffer {
+                    adapter: self.map.adapter.clone(),
+                    state: Rc::clone(&packed.state),
+                };
+                // Only the two counts are reset. Previously built positions are read
+                // on the same queue, without a host copy or a readback fence.
+                let id = if let Some(offset) = a.records.filter(|_| a.initial) {
+                    let records = job
+                        .seeds
+                        .get()
+                        .ok_or_else(|| invalid("missing CLAS records"))?;
+                    b.batch.seed_buffer(&buffer, offset as usize, records)
+                } else if a.initial {
+                    b.batch.overwrite_buffer(&buffer)
+                } else {
+                    b.batch
+                        .import_buffer(&buffer, &[(a.counter() as usize, &[0; 8])])
+                }
+                .map_err(NativeError::Recording)?;
+                inputs.push(id);
+                info.extend([
+                    input.ray_partition.as_ref().map_or(0, |p| p.ranges),
+                    input.cluster_width * 3,
+                    job.clas.count,
+                    a.destinations,
+                    a.args,
+                    a.counter(),
+                    u32::from(a.initial),
+                ]);
+                for addr in job.shader_addresses(packed) {
+                    info.extend([addr as u32, (addr >> 32) as u32]);
+                }
+                info.extend([
+                    job.clas_stride() as u32,
+                    a.template_stride,
+                    a.records.unwrap_or(0),
+                ]);
+                (Res(id), job.clas.count)
+            } else {
+                (
+                    shared.ok_or_else(|| invalid("missing static cluster positions"))?,
+                    count.div_ceil(64),
+                )
+            };
             let mut kinds = vec![R::Acceleration, R::Buffer, R::Buffer];
             let mut slots = vec![
                 (30, "mesh_buffers", B::GeometryTable(meshes)),
                 (0, "info", B::ReadBuffer),
                 (1, "positions", B::ReadWriteBuffer),
             ];
-            let mut args = vec![map, b.buffer(bytemuck::bytes_of(&info).to_vec())?, dst];
+            let mut args = vec![map, b.buffer(bytemuck::cast_slice(&info).to_vec())?, dst];
             let mut source = format!("#define TI_MESH_SLOTS {meshes}\n");
             if let Some(pose) = &input.pose {
+                source.push_str("#define TI_CLUSTER_ANIMATION 1\n");
+                if job.animation.is_some_and(|a| a.records.is_some()) {
+                    source.push_str("#define TI_CLUSTER_DIRECT 1\n");
+                }
                 if cfg!(feature = "vulkan") {
                     source.push_str("#define TI_POSE_TEXTURE 1\n");
                     kinds.push(R::Texture(crate::ShaderTextureFormat::Rgba32Float));
@@ -124,7 +279,7 @@ impl QueryView {
             .map_err(|e| invalid(&e.to_string()))?;
             b.record(&pipeline, &args)?;
         }
-        Ok(Some(dst))
+        Ok(inputs)
     }
     pub(super) fn prepare(&self, b: &mut NativeShaderBatch, objects: Res) -> Result<Option<Res>> {
         #[cfg(feature = "vulkan")]

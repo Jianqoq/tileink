@@ -20,6 +20,7 @@ mod partition;
 mod projection_tests;
 mod repair;
 mod select;
+pub(in crate::native::scene3d) mod shared;
 mod store;
 pub(in crate::native) mod streamed;
 #[cfg(test)]

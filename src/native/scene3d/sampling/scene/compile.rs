@@ -46,9 +46,16 @@ pub(super) fn compile<'a>(
     let mut endpoints = 0u32;
     let mut endpoint_slots = [u32::MAX, 0];
     let mut order = vec![0; active];
-    for (ordinal, ((id, chain, model, material), mesh, policy)) in
-        super::slots::ordered(reuse, entries, active)?
-    {
+    let mut ordered = super::slots::ordered(reuse, entries, active)?;
+    let paged = ordered
+        .iter()
+        .any(|(_, ((_, c, _, _), _, _))| c.motion_anchor.is_some());
+    if paged {
+        // The renderer keeps original slots first and appends additional
+        // rigid pages. Keep this order even if the page population changes.
+        ordered.sort_unstable_by_key(|(i, _)| *i);
+    }
+    for (ordinal, ((id, chain, model, material), mesh, policy)) in ordered {
         order[ordinal] = keys.len();
         if !seen.insert(id) {
             return Err(invalid("duplicate query instance ID"));
@@ -95,7 +102,7 @@ pub(super) fn compile<'a>(
             } else {
                 0
             }) as u32;
-        let geometry = mesh.exact()?;
+        let geometry = mesh.exact_for(clustered)?;
         let key = (
             Rc::as_ptr(&geometry),
             pose.as_ref()
@@ -117,11 +124,13 @@ pub(super) fn compile<'a>(
                 cluster_width: mesh.cluster_width,
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 ray_partition: mesh.ray_partition.clone(),
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                lod: mesh.lod.clone(),
                 clustered,
                 stride,
                 previous: prior.get(&key).copied(),
                 cached: if pose.is_none() {
-                    d.geometry.borrow_mut().get(&geometry, clustered)
+                    d.geometry.borrow_mut().get(mesh, &geometry, clustered)
                 } else {
                     None
                 },
@@ -137,7 +146,21 @@ pub(super) fn compile<'a>(
         });
         let index = keys.len();
         let alpha = opacity.index(material);
+        if let Some(parent) = chain.motion_anchor {
+            let key: &InstanceKey = keys
+                .get(parent as usize)
+                .ok_or_else(|| invalid("missing page anchor"))?;
+            if key.anchor.is_some()
+                || key.model != model
+                || key.material != material
+                || policy.endpoints
+                || chain.stream.is_some()
+            {
+                return Err(invalid("invalid page motion alias"));
+            }
+        }
         keys.push(InstanceKey {
+            anchor: chain.motion_anchor,
             material,
             alpha,
             uv_pattern: mesh.uv_pattern,
@@ -152,7 +175,7 @@ pub(super) fn compile<'a>(
             [
                 slot as f32,
                 count as f32,
-                endpoints as f32,
+                keys[index].endpoint_or_anchor(),
                 build.meshes[slot].layout(),
             ],
             a,
@@ -195,6 +218,14 @@ pub(super) fn compile<'a>(
         endpoint_meshes[key.slot] |= key.policy.endpoints;
     }
     let linear = order.iter().copied().eq(0..active);
+    // Reprojection reads previous local positions, not old triangle IDs.
+    // Reservoirs do depend on face IDs, so leave their parent unset.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let geometry_parent = reuse
+        .filter(|old| old.opacity == opacity && same_sources(old, &keys, &build.meshes))
+        .map(|old| Rc::downgrade(&old.identity));
+    #[cfg(feature = "metal")]
+    let geometry_parent = None;
     Ok(QueryView {
         // Geometry slots keep their vertex layout through refits and pose changes.
         compact_poses: has_pose && !tangent_pose,
@@ -218,7 +249,7 @@ pub(super) fn compile<'a>(
         endpoint_meshes,
         identity: Rc::new(()),
         parent: None,
-        geometry_parent: None,
+        geometry_parent,
         opacity,
         allocation: (policy.growth, policy.min_capacity, policy.tlas),
         pages: Vec::new(),
@@ -234,6 +265,41 @@ pub(super) fn compile<'a>(
         endpoints,
         endpoint_slots,
         meshes: build.meshes.into_iter().map(|m| m.geometry).collect(),
+    })
+}
+
+// A rigid cut can remap vertices and split or merge mesh slots. Instance
+// rows must stay in order. Posed slots must also retain the packed history
+// offsets: their vertices are always stored in original bind order.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> bool {
+    let keys = &keys[..keys.partition_point(|k| k.anchor.is_none())];
+    if old.transform_count() != keys.len() || !meshes.iter().any(|m| m.lod.is_some()) {
+        return false;
+    }
+    let pose_key = |m: &MeshInput| m.pose.as_ref().map(|p| (Rc::as_ptr(&p.image), m.vertices));
+    if !old
+        .inputs
+        .iter()
+        .filter_map(pose_key)
+        .eq(meshes.iter().filter_map(pose_key))
+    {
+        return false;
+    }
+    old.keys.iter().zip(keys).all(|(a, b)| {
+        let prev = &old.inputs[a.slot];
+        let next = &meshes[b.slot];
+        a.id == b.id
+            && a.policy == b.policy
+            && a.material == b.material
+            && a.alpha == b.alpha
+            && pose_key(prev) == pose_key(next)
+            && (Rc::ptr_eq(&prev.geometry, &next.geometry)
+                || prev
+                    .lod
+                    .as_ref()
+                    .zip(next.lod.as_ref())
+                    .is_some_and(|(x, y)| Rc::ptr_eq(&x.origin, &y.origin)))
     })
 }
 

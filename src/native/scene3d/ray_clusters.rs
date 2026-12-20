@@ -101,6 +101,7 @@ impl Mesh {
             primitive_id: self.primitive_id,
             cluster_width: TRIANGLES,
             ray_partition: Some(partition),
+            lod: self.lod.clone(),
         })
     }
 }

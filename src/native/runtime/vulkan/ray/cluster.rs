@@ -5,7 +5,7 @@ use super::super::upload::Upload;
 use super::*;
 use crate::native::runtime::{
     buffer::Allocation,
-    ray::cluster::{Limits, Operation, Plan, Source, TRIANGLES, VERTICES},
+    ray::cluster::{BUILD, Limits, Operation, Plan, Source, TRIANGLES, VERTICES},
 };
 use std::ffi::c_void;
 
@@ -72,13 +72,19 @@ impl Feature {
         let ok = feature.enabled != 0
             && limits.max_vertices >= VERTICES
             && limits.max_triangles >= TRIANGLES
-            && [limits.cluster, limits.scratch, limits.bottom]
-                .iter()
-                .all(|a| a.is_power_of_two());
+            && [
+                limits.cluster,
+                limits.template,
+                limits.scratch,
+                limits.bottom,
+            ]
+            .iter()
+            .all(|a| a.is_power_of_two());
         (
             feature,
             ok.then_some(Limits {
                 cluster_alignment: u64::from(limits.cluster),
+                template_alignment: u64::from(limits.template),
                 bottom_alignment: u64::from(limits.bottom),
                 scratch_alignment: u64::from(limits.scratch),
                 max_geometry: limits.max_geometry.saturating_sub(1),
@@ -128,7 +134,8 @@ impl Detail {
     const fn new(op: Operation) -> Self {
         // The BLAS variant consumes only the first two words of the data.
         Self {
-            tag: BASE + 1 + op.kind as i32,
+            // Template build and instantiation both take the triangle input.
+            tag: BASE + 1 + (if op.kind > BUILD { BUILD } else { op.kind }) as i32,
             next: std::ptr::null(),
             data: op.data,
         }
@@ -260,7 +267,10 @@ impl Ops {
                 let l = &bottom[i].handle;
                 Source {
                     output: address(&l.arena),
-                    vertices: address(vb),
+                    vertices: bottom[i]
+                        .animation
+                        .as_ref()
+                        .map_or_else(|| address(vb), |a| a.address),
                     indices: {
                         let (ib, offset) = m.geometry.buffers()[1];
                         address(ib) + offset
@@ -294,7 +304,9 @@ impl Ops {
             {
                 map.record(device, cmd);
             }
-            for op in [slot.clas, slot.blas] {
+            for op in slot.operations() {
+                let [dest, args, count] =
+                    slot.command(self.base, op, storage.bottom[i].animation.as_deref());
                 let detail = Detail::new(op);
                 let n = u64::from(op.count);
                 let command = Commands {
@@ -303,10 +315,10 @@ impl Ops {
                     input: detail.input(op),
                     implicit: 0,
                     scratch: storage.work.scratch,
-                    destinations: [self.base + op.dest, 8, n * 8],
+                    destinations: [dest, 8, n * 8],
                     sizes: [0, 4, 0],
-                    args: [self.base + op.args, op.stride, n * op.stride],
-                    count: 0,
+                    args: [args, op.stride, n * op.stride],
+                    count,
                     resolution: 0,
                 };
                 // SAFETY: Storage retains all device memory through retirement.
@@ -328,16 +340,18 @@ impl Ops {
     }
 }
 impl Storage {
-    pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Allocation)> {
+    pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Option<Allocation>)> {
         let ops = self.clusters.as_ref()?;
-        Some((
-            &ops.plan,
-            Allocation::Vulkan(Rc::clone(ops.vertices.as_ref()?)),
-        ))
+        Some((&ops.plan, ops.vertices.clone().map(Allocation::Vulkan)))
     }
     pub(super) fn cluster_work(&self) -> u64 {
         self.clusters.as_ref().map_or(0, |o| {
             o.packet.capacities[0] + u64::from(o.plan.vertex_bytes)
-        })
+        }) + self
+            .bottom
+            .iter()
+            .filter_map(|b| b.animation.as_ref())
+            .map(|a| u64::from(a.state.size))
+            .sum::<u64>()
     }
 }

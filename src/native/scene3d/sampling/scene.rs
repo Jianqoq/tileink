@@ -198,7 +198,19 @@ impl QueryView {
     /// Map a one-based hit from the query shader to its renderer instance ID.
     #[must_use]
     pub fn instance_id(&self, hit: u32) -> Option<u64> {
-        self.keys.get(hit.checked_sub(1)? as usize).map(|k| k.id)
+        let k = self.keys.get(hit.checked_sub(1)? as usize)?;
+        Some(if let Some(i) = k.anchor {
+            self.keys[i as usize].id
+        } else {
+            k.id
+        })
+    }
+    fn transform_count(&self) -> usize {
+        if self.keys.last().is_none_or(|k| k.anchor.is_none()) {
+            self.keys.len()
+        } else {
+            self.keys.partition_point(|k| k.anchor.is_none())
+        }
     }
     #[must_use]
     pub fn triangle_count(&self) -> u64 {
@@ -256,8 +268,7 @@ impl QueryView {
         if !self.map.built.get() {
             let input = self.prepare(b, NativeShaderResource(table))?;
             let vertices = self.prepare_cluster_vertices(b, map)?;
-            b.batch
-                .build_scene(map.0, [input.map(|v| v.0), vertices.map(|v| v.0)]);
+            b.batch.build_scene(map.0, input.map(|v| v.0), vertices);
         }
         let mut out = vec![map, map, NativeShaderResource(table)];
         if !masks.is_empty() {

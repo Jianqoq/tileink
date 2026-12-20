@@ -22,6 +22,16 @@ For fine gaps, rails or bevels in stills and animations, choose **Hybrid**, **Ra
 
 From 0.1.5, **Render Properties → Tileink → Ray geometry** defaults to **Tileink** (triangle BLAS). **RTX Mega Geometry** uses NVAPI on DX12 and `VK_NV_cluster_acceleration_structure` on Vulkan. Select it only on compatible devices. The worker rejects unsupported requests. The setting changes ray acceleration and preserves the complete Blender mesh, camera resolution, sampling budget and shading. It does not turn on distance simplification. See the [forest comparison](../../docs/native/rtx-mega-geometry.md).
 
+Version 0.1.6 adds **Geometry detail** for both ray modes.
+
+- **Original (no LOD)** is the default, including for older scenes. Every camera, reflection, shadow and indirect ray sees the original triangles. The idle cache budget cannot reduce this detail. Dynamic RTX clusters still update where positions change.
+- **Continuous LOD** chooses a complete set of geometry pages before raster visibility and ray tracing. **LOD error (px)** sets a projected geometric tolerance. The initial value is 0.25 px. Zero selects the original mesh. This tolerance does not bound reflected colors or shadow displacement. For a reference render choose Original.
+- **Idle LOD cache (MiB)** keeps inactive geometry pages and their static ray acceleration structures together. The default is 64 MiB. Zero releases inactive pages at the next selection. Live pages, in-flight submissions, dynamic acceleration structures, textures and reconstruction have separate memory requirements.
+
+Explicit face groups and fixed partitions retain the original mesh. Automatic groups keep cutouts, transmission, emissive and reflective surfaces at source detail. Off-camera regions can still cast shadows and appear in reflections. Instances driven by the same deformation share the finest requested detail at each refinement group.
+
+The worker accepts optional `lod_mode` (`Original` or `Continuous`), `lod_error_pixels` and `lod_cache_mib`. A missing mode always means Original. Continuous requires a finite nonnegative error. Results include `lod_instances`, `lod_pages`, `lod_upload_bytes`, `lod_resident_bytes` (page buffers) and `lod_acceleration_bytes` (their static acceleration structures). See the [shared LOD measurements](../../docs/native/rtx-mega-geometry-streaming.md). With `TILEINK_BLENDER_PROFILE`, a benchmark can set `timing_only` to skip the output readback and file write. Do not use that option for image comparisons. Setting `cluster_diagnostics` reads back the compacted update count after timing and reports `template_builds`, `cluster_updates` and `bottom_bytes`.
+
 **Cluster source** offers three choices.
 
 - **Face IDs or automatic** reads the named integer attribute on the Face domain, by default `tileink_cluster`. You can author it in Geometry Nodes with Store Named Attribute. Each triangle inherits the evaluated polygon’s nonnegative ID. Groups are local to one evaluated mesh and material slot. An absent attribute selects spatial grouping. Invalid attributes or oversized groups raise an error.

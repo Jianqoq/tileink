@@ -73,6 +73,7 @@ impl Scene3D<'_> {
                         model: item.model,
                         policy: QueryFlags::default(),
                         limit: 0,
+                        anchor: None,
                         alpha: 0,
                         uv_pattern: item.geometry.original.uv_pattern,
                     });

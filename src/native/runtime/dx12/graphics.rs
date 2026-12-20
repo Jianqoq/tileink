@@ -14,7 +14,7 @@ pub(crate) struct Geometry {
     index: Stream,
 }
 impl Geometry {
-    pub(in crate::native::runtime) fn profile_bytes(
+    pub(in crate::native) fn profile_bytes(
         &self,
         seen: &mut std::collections::BTreeSet<usize>,
     ) -> u64 {

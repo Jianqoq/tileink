@@ -48,6 +48,50 @@ impl PoseInput {
         self.version != self.image.content_version.get()
     }
 }
+// A shared cut needs two identities. All cuts of a source can reproject
+// the same pose, but only one exact page can reuse a bottom-level build.
+// The lease lives on the page so both resources have one eviction policy.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[derive(Default)]
+pub(in crate::native) struct Lod {
+    pub origin: Rc<()>,
+    page: Option<std::cell::RefCell<Option<Lease>>>,
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+struct Lease {
+    clustered: bool,
+    ready: Rc<Cell<bool>>,
+    bottom: Rc<Bottom>,
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl Lod {
+    pub fn rigid_page(&self) -> Rc<Self> {
+        Rc::new(Self {
+            origin: Rc::clone(&self.origin),
+            page: Some(std::cell::RefCell::default()),
+        })
+    }
+    pub fn cached(&self, clustered: bool) -> Option<Rc<Bottom>> {
+        let item = self.page.as_ref()?.borrow();
+        let lease = item.as_ref()?;
+        (lease.clustered == clustered && lease.ready.get()).then(|| Rc::clone(&lease.bottom))
+    }
+    pub fn publish(&self, clustered: bool, ready: &Rc<Cell<bool>>, bottom: &Rc<Bottom>) {
+        if let Some(page) = &self.page {
+            *page.borrow_mut() = Some(Lease {
+                clustered,
+                ready: Rc::clone(ready),
+                bottom: Rc::clone(bottom),
+            });
+        }
+    }
+    pub fn bytes(&self) -> u64 {
+        self.page
+            .as_ref()
+            .map_or(0, |p| p.borrow().as_ref().map_or(0, |l| l.bottom.bytes))
+    }
+}
 /// Shared indexed raster buffers. The first 12 bytes of either vertex layout
 /// are object-space position. CLAS gathers indexed positions on the GPU.
 #[derive(Clone)]
@@ -62,6 +106,8 @@ pub(in crate::native) struct MeshInput {
     pub cluster_width: u32,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub ray_partition: Option<Rc<cluster::Partition>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub lod: Option<Rc<Lod>>,
     pub clustered: bool,
     pub previous: Option<usize>,
     pub cached: Option<Rc<Bottom>>,
@@ -145,12 +191,18 @@ pub(in crate::native) struct Bottom {
     pub handle: NativeBottom,
     pub bytes: u64,
     pub compact_size: Cell<Option<u64>>,
+    // Posed CLAS retain their own packed positions, independent of which
+    // other meshes changed or were evicted from the scene this frame.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) animation: Option<Box<cluster::Resident>>,
 }
 impl Bottom {
     pub(super) fn new(handle: NativeBottom, bytes: u64) -> Rc<Self> {
         Rc::new(Self {
             handle,
             bytes,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            animation: None,
             compact_size: Cell::new(None),
         })
     }

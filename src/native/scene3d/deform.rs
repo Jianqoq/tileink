@@ -43,6 +43,8 @@ pub struct Deformer {
 }
 pub struct Stream {
     pub(super) image: NativeTexture,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) refinement: Option<super::pbr::virtual_geometry::shared::Tracking>,
     pub(super) count: usize,
     pub(super) bounds: std::rc::Rc<std::cell::Cell<Option<[glam::Vec3; 2]>>>,
 }
@@ -57,6 +59,8 @@ impl Stream {
         }
         Ok(Self {
             bounds: std::rc::Rc::default(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            refinement: None,
             count,
             image: ctx.create_texture_format(
                 [width, count.div_ceil(256) as u32],
@@ -135,6 +139,10 @@ impl Stream {
             .map_err(NativeError::Recording)?;
         let upload = self.image.context.submit_compute(&batch)?;
         self.bounds.set(Some([min, max]));
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Some(tracker) = &self.refinement {
+            tracker.update(self, vertices);
+        }
         Ok(upload)
     }
 

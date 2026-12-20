@@ -19,7 +19,7 @@ pub(crate) struct Geometry {
     ray_input: bool,
 }
 impl Geometry {
-    pub(in crate::native::runtime) fn profile_bytes(
+    pub(in crate::native) fn profile_bytes(
         &self,
         seen: &mut std::collections::BTreeSet<usize>,
     ) -> u64 {
@@ -201,13 +201,26 @@ impl Vulkan {
             ray_input: self.enabled.ray_queries,
         })
     }
+    pub(in crate::native::runtime) fn upload_page_geometry(
+        &self,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<Geometry> {
+        self.indexed_geometry(self.geometry_stream(vertices)?, indices)
+    }
     pub(crate) fn upload_indices(&self, source: &Geometry, indices: &[u8]) -> Result<Geometry> {
+        self.indexed_geometry(Rc::clone(&source.vertex), indices)
+    }
+    fn geometry_stream(&self, bytes: &[u8]) -> Result<Rc<Storage>> {
         let mut upload = Upload::new();
-        let offset = upload.push(indices, 4)? as u64;
+        upload.push(bytes, 4)?;
+        self.geometry_storage(&upload)
+    }
+    fn indexed_geometry(&self, vertex: Rc<Storage>, indices: &[u8]) -> Result<Geometry> {
         Ok(Geometry {
-            vertex: Rc::clone(&source.vertex),
-            index: self.geometry_storage(&upload)?,
-            offset,
+            vertex,
+            index: self.geometry_stream(indices)?,
+            offset: 0,
             ray_input: self.enabled.ray_queries,
         })
     }

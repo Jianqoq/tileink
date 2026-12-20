@@ -1,0 +1,15 @@
+{
+  "name": "tileink-windows-x64.zip",
+  "version": "0.1.6",
+  "bytes": 9416256,
+  "sha256": "fcc892eeed49d0b7a7c3a8f2e437ec30ec17fe3431a8b2d4406713947d0a219d",
+  "files": {
+    "blender_manifest.toml": "3b450bedededba06d491007eb74d2e484276b8a90ce4ddfdc0125de48777279a",
+    "bin/dx12.exe": "123773d2498716f987f5c6aad6058e1748aa6ba94d73192f3411357f5edce652",
+    "bin/Tileink.D3D12.620/D3D12Core.dll": "de33d6921ae9284f789682475793207051e129f67e305dda9ad06d5748fb8324",
+    "bin/vulkan.exe": "6f8a5b2e0c2373676c945cc2cce54b5b7c5e17955dee8b9ec46a1386903e23e0",
+    "scene.py": "ff6b7f27754952b00184720587c6d87c7963c52d3eabe7e862c136819608d7c8",
+    "worker.py": "3a560c65dd9bb73f0e8123cf68c7437555ff0877181ac7b629501792b7cf264f",
+    "__init__.py": "1b0a9c415d03ab9b4cdf3257660ab38cc38b35d182276d9f3c96f250ae5b53ce"
+  }
+}

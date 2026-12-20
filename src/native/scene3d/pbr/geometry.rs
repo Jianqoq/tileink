@@ -27,10 +27,10 @@ pub(in crate::native::scene3d) struct Packed {
 }
 const _: () = assert!(size_of::<Packed>() == 88);
 
-pub(in crate::native::scene3d) fn pack_vertices(
+pub(super) fn validate_attributes(
     vertices: &[Vertex],
     attributes: &[Attributes],
-) -> Result<Vec<Packed>, NativeError> {
+) -> Result<(), NativeError> {
     if attributes.len() != vertices.len()
         || vertices.len() > u32::MAX as usize / size_of::<Packed>()
         || attributes.iter().any(|a| {
@@ -44,6 +44,13 @@ pub(in crate::native::scene3d) fn pack_vertices(
     {
         return Err(invalid("invalid surface mesh attributes"));
     }
+    Ok(())
+}
+pub(in crate::native::scene3d) fn pack_vertices(
+    vertices: &[Vertex],
+    attributes: &[Attributes],
+) -> Result<Vec<Packed>, NativeError> {
+    validate_attributes(vertices, attributes)?;
     Ok(vertices
         .iter()
         .zip(attributes)

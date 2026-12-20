@@ -747,7 +747,7 @@ impl GpuReferenceTracer {
                     raw[13 + i] = row.map(f32::to_bits);
                 }
                 if pose.is_some() {
-                    let mut offset = 3 * scene.keys.len() as u32;
+                    let mut offset = 3 * scene.transform_count() as u32;
                     for m in &scene.inputs {
                         raw.push([offset, 0, 0, 0]);
                         if m.pose.is_some() {

@@ -70,6 +70,31 @@ impl Panel {
             ],
             |q, mode| q.geometry = mode,
         )?;
+        self.group("Geometry detail")?;
+        self.ray_choices(
+            game,
+            r.continuous_lod,
+            &[("Original (no LOD)", false), ("Continuous LOD", true)],
+            |q, enabled| q.continuous_lod = enabled,
+        )?;
+        if r.continuous_lod {
+            self.slider(
+                "LOD error (px)",
+                r.lod_error_pixels,
+                [0., 4.],
+                move |s, v| {
+                    options(s, game).lod_error_pixels = v;
+                },
+            )?;
+            self.slider(
+                "Idle LOD cache (MiB)",
+                r.lod_cache_mib as f32,
+                [0., 1024.],
+                move |s, v| {
+                    options(s, game).lod_cache_mib = v.round() as u32;
+                },
+            )?;
+        }
         self.group(if r.local_paths && r.bounces < 2 {
             "Path schedule (Megakernel below 2 bounces)"
         } else {

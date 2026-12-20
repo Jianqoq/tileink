@@ -27,6 +27,9 @@ def run(scene, backend):
     def draw(request, count):
         worker.start(dict(request, single_frame=False))
         result, info = worker.receive()
+        expected_error = request.get("lod_error_pixels", 0) if request.get("lod_mode") == "Continuous" else 0
+        assert info["lod_error_pixels"] == expected_error, info
+        assert info["lod_instances"] == 0 and info["lod_resident_bytes"] == 0, info
         assert info["ray_clusters"] == count and info["triangles"] == 12, info
         assert info["ray_geometry"] == ("RtxMegaGeometry" if count else "Tileink"), info
         assert np.isfinite(result).all() and result[:, :, :3].max() > 0
@@ -34,7 +37,9 @@ def run(scene, backend):
 
     try:
         legacy = export()
-        del legacy["ray_geometry"]
+        assert legacy["lod_mode"] == "Original" and legacy["lod_error_pixels"] == 0
+        for key in ("ray_geometry", "lod_mode", "lod_error_pixels", "lod_cache_mib"):
+            del legacy[key]
         baseline = draw(legacy, 0)
         settings.ray_geometry = "RtxMegaGeometry"
         request = export()
@@ -42,6 +47,19 @@ def run(scene, backend):
         labels = np.fromfile(worker.root / f"{token}.cls", dtype="<u4")
         assert dict(zip(*np.unique(labels, return_counts=True))) == {2: 4, 7: 4, 19: 4}
         np.testing.assert_array_equal(baseline, draw(request, 3))
+        # Explicit no-LOD must ignore a stale nonzero slider. Face labels
+        # also pin original connectivity when a nonzero error is requested.
+        np.testing.assert_array_equal(baseline, draw(dict(request, lod_error_pixels=20), 3))
+        settings.lod_mode = "Continuous"
+        settings.lod_error_pixels = 0.25
+        settings.lod_cache_mib = 0
+        continuous = export()
+        assert continuous["lod_error_pixels"] == 0.25 and continuous["lod_cache_mib"] == 0
+        np.testing.assert_array_equal(baseline, draw(continuous, 3))
+        settings.lod_error_pixels = 0
+        np.testing.assert_array_equal(baseline, draw(export(), 3))
+        settings.lod_mode = "Original"
+        settings.lod_error_pixels = 0.25
         settings.cluster_source = "Fixed"
         settings.cluster_size = 5
         request = export()
@@ -53,13 +71,16 @@ def run(scene, backend):
         assert not list(worker.root.glob("*.cls"))
         settings.ray_geometry = "Tileink"
         np.testing.assert_array_equal(baseline, draw(export(), 0))
-        try:
-            worker.start(dict(legacy, ray_geometry="unknown"))
-            worker.receive()
-        except RuntimeError as exc:
-            assert "geometry" in str(exc)
-        else:
-            raise AssertionError("unknown geometry accepted")
+        for patch, message in ((dict(ray_geometry="unknown"), "geometry"),
+                               (dict(lod_mode="unknown"), "LOD"),
+                               (dict(lod_mode="Continuous", lod_error_pixels=-1), "LOD")):
+            try:
+                worker.start(dict(legacy, **patch))
+                worker.receive()
+            except RuntimeError as exc:
+                assert message in str(exc), exc
+            else:
+                raise AssertionError(f"invalid settings accepted {patch}")
         print("PASS ray clusters", backend, flush=True)
     finally:
         worker.close()
@@ -68,7 +89,7 @@ def run(scene, backend):
 tileink.register()
 try:
     scene = bpy.context.scene
-    assert scene.tileink.ray_geometry == "Tileink"
+    assert scene.tileink.ray_geometry == "Tileink" and scene.tileink.lod_mode == "Original"
     scene.render.engine = "TILEINK"
     mesh = bpy.data.objects["Cube"].data
     attr = mesh.attributes.new("tileink_cluster", "INT", "FACE")

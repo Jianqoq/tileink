@@ -111,6 +111,13 @@ enum Cache {
     Sharc,
 }
 #[derive(Deserialize)]
+struct FrameProfiling {
+    #[serde(default)]
+    timing_only: bool,
+    #[serde(default)]
+    cluster_diagnostics: bool,
+}
+#[derive(Deserialize)]
 struct RenderRequest {
     version: u32,
     size: [u32; 2],
@@ -129,6 +136,11 @@ struct RenderRequest {
     filter: Filter,
     mode: Mode,
     ray_geometry: Option<String>,
+    lod_mode: Option<String>,
+    lod_error_pixels: Option<f32>,
+    lod_cache_mib: Option<u32>,
+    #[serde(flatten)]
+    profiling: FrameProfiling,
     cache: Cache,
     nrc_training_percent: Option<f32>,
     #[serde(default)]
@@ -139,6 +151,7 @@ struct Asset {
     topology: Option<u64>,
     clusters: Option<u64>,
     spatial: bool,
+    continuous: bool,
     mesh: Mesh,
     bind: u64,
     current: u64,
@@ -246,6 +259,8 @@ impl Session {
         // correspondence is supplied by the exporter, even in RAW mode.
         let mut live = HashMap::new();
         let spatial = f.ray_geometry.as_deref() == Some("RtxMegaGeometry");
+        let continuous = f.lod_mode.as_deref() == Some("Continuous")
+            && f.lod_error_pixels.is_some_and(|v| v > 0.);
         for o in &f.objects {
             let pose = !f.single_frame && o.pose.is_some();
             if o.topology.is_some() && f.version != 2 {
@@ -269,7 +284,8 @@ impl Session {
         self.meshes.retain(|key, asset| {
             live.get(key)
                 .is_some_and(|&(id, pose, topology, clusters)| {
-                    asset.spatial == spatial
+                    (continuous || asset.spatial == spatial)
+                        && asset.continuous == continuous
                         && asset.topology == topology
                         && asset.clusters == clusters
                         && (pose || asset.bind == id)
@@ -297,7 +313,8 @@ impl Session {
                     topology,
                     clusters,
                     spatial,
-                    mesh: if topology.is_some() || spatial {
+                    continuous,
+                    mesh: if topology.is_some() || spatial || continuous {
                         let indices = if let Some(layout) = topology {
                             read_words(&dir.join(format!("{layout}.idx")))?
                         } else {
@@ -306,6 +323,8 @@ impl Session {
                         if let Some(token) = clusters {
                             let labels = read_words(&dir.join(format!("{token}.cls")))?;
                             Mesh::with_ray_clusters(ctx, &vertices, &indices, None, &labels)?
+                        } else if continuous {
+                            Mesh::with_continuous_lod(ctx, &vertices, &indices, None)?
                         } else if spatial {
                             Mesh::with_spatial_ray_clusters(ctx, &vertices, &indices, None)?
                         } else {
@@ -325,7 +344,7 @@ impl Session {
                 if let Some(stream) = &asset.stream {
                     drop(stream.update_vertices(&vertices)?);
                 } else {
-                    let (stream, upload) = Stream::from_evaluated_vertices(ctx, &vertices)?;
+                    let (stream, upload) = Stream::from_lod_vertices(&asset.mesh, &vertices)?;
                     drop(upload);
                     asset.stream = Some(stream);
                 }
@@ -404,6 +423,19 @@ impl Session {
             Some("RtxMegaGeometry") => pbr::RayGeometry::RtxMegaGeometry,
             Some(_) => return Err("unknown Tileink ray geometry mode".into()),
         };
+        let lod_error = match f.lod_mode.as_deref() {
+            Some("Original") | None => 0.,
+            Some("Continuous") => f
+                .lod_error_pixels
+                .filter(|x| x.is_finite() && *x >= 0.)
+                .ok_or("continuous LOD requires a finite nonnegative pixel error")?,
+            Some(_) => return Err("unknown geometry LOD mode".into()),
+        };
+        if f.profiling.timing_only && !profile {
+            return Err("timing-only frames require TILEINK_BLENDER_PROFILE".into());
+        }
+        self.renderer
+            .set_lod_cache_budget(u64::from(f.lod_cache_mib.unwrap_or(64)) << 20);
         let cache = match f.cache {
             Cache::Off => RadianceCache::Native,
             Cache::Nrc => RadianceCache::Nrc { extent: 2. },
@@ -484,7 +516,7 @@ impl Session {
             materials: &materials,
             atlas: &self.atlas.as_ref().ok_or("missing atlas")?.1,
             msaa: Msaa::Off,
-            max_error_pixels: 0.,
+            max_error_pixels: lod_error,
             max_transparent_layers: 1,
         };
         let lamps: Vec<_> = f
@@ -547,18 +579,23 @@ impl Session {
             }
             None
         };
-        let linear = SamplingDevice::new(ctx)
-            .read_f32(self.renderer.ray_output().ok_or("missing ray output")?)?;
-        if linear
-            .iter()
-            .any(|pixel| pixel[3] != 1. || !pixel.iter().all(|x| x.is_finite()))
-        {
-            return Err("non-finite or incomplete radiance".into());
+        if !f.profiling.timing_only {
+            let linear = SamplingDevice::new(ctx)
+                .read_f32(self.renderer.ray_output().ok_or("missing ray output")?)?;
+            if linear
+                .iter()
+                .any(|pixel| pixel[3] != 1. || !pixel.iter().all(|x| x.is_finite()))
+            {
+                return Err("non-finite or incomplete radiance".into());
+            }
+            fs::write(dir.join("linear.rgba"), bytemuck::cast_slice(&linear))?;
         }
-        fs::write(dir.join("linear.rgba"), bytemuck::cast_slice(&linear))?;
         let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
         let mut reply = serde_json::json!({"uploaded":uploaded,"material_rows":materials.len(),"plugins":plan.passes,
             "history_index":self.renderer.ray_history_index(),
+            "lod_error_pixels":lod_error, "lod_instances":result.stats.simplified,
+            "lod_pages":result.stats.virtual_pages, "lod_upload_bytes":result.stats.page_upload_bytes,
+            "lod_resident_bytes":result.stats.resident_bytes,"lod_acceleration_bytes":result.stats.lod_acceleration_bytes,
             "ray_geometry": if result.stats.ray_clusters>0 {"RtxMegaGeometry"} else {"Tileink"},
             "ray_clusters":result.stats.ray_clusters,"triangles":result.stats.triangles,
             "schedule":self.renderer.ray_schedule().map(|s|format!("{s:?}")),
@@ -571,6 +608,14 @@ impl Session {
             Filter::RrF => "F".into(),
             _ => serde_json::Value::Null,
         };
+        if f.profiling.cluster_diagnostics {
+            let snapshot = self.renderer.ray_scene().ok_or("missing ray scene")?;
+            reply["template_builds"] = snapshot.cluster_template_builds().into();
+            reply["cluster_updates"] = snapshot
+                .read_cluster_updates(&SamplingDevice::new(ctx))?
+                .into();
+            reply["bottom_bytes"] = snapshot.acceleration_bytes().bottom.into();
+        }
         if let Some(timing) = timing {
             reply["timing"] = timing;
         }
