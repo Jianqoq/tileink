@@ -4,12 +4,12 @@ import math
 import time
 
 import bpy
-from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.app.handlers import persistent
 
 from .poses import (GpuPose as GpuPose, register_pose_provider as register_pose_provider,
                     unregister_pose_provider as unregister_pose_provider)
-from .scene import SceneCache, columns
+from .scene import SceneCache, columns, roulette_available
 from .worker import Worker
 
 
@@ -100,6 +100,17 @@ class Settings(bpy.types.PropertyGroup):
     )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
     bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
+    path_roulette: BoolProperty(
+        name="Russian roulette", default=False, update=update_settings,
+        description="Randomly terminate weak paths after the first indirect hit and reweight survivors. "
+                    "Can increase noise. Requires Path or Deferred Hybrid and 2+ bounces. ORCA seeds skip roulette",
+    )
+    roulette_threshold: FloatProperty(
+        name="Survival threshold", default=0.25, min=0.0001, max=1.0, precision=6,
+        update=update_settings,
+        description="Continue all paths at or above this throughput. "
+                    "Lower values keep more indirect samples and cost more GPU time",
+    )
     filter: EnumProperty(
         name="Ray filter", update=update_settings,
         items=choices("Off", "Reblur", "Relax") + [
@@ -169,6 +180,11 @@ class RenderPanel(bpy.types.Panel):
                 section.label(text="Explicit groups keep original detail", icon="INFO")
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
+        row = self.layout.row()
+        row.enabled = roulette_available(settings)
+        row.prop(settings, "path_roulette")
+        if settings.path_roulette and roulette_available(settings):
+            self.layout.prop(settings, "roulette_threshold")
         if settings.cache == "Orca":
             self.layout.prop(settings, "orca_seed_percent")
             if settings.orca_seed_percent < 100.0:

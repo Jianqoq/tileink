@@ -1048,6 +1048,106 @@ fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
 }
 
 #[test]
+fn resident_pose_groups_rebuild_separately_and_follow_dirty_siblings() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let base = vertices();
+    let moved = |x: f32| {
+        base.map(|mut v| {
+            v.position[0] += x;
+            v.position[2] += 0.5;
+            v
+        })
+    };
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let stream = || -> Result<Stream> {
+        let (s, upload) = Stream::from_evaluated_vertices(&ctx, &base)?;
+        upload.wait()?;
+        Ok(s)
+    };
+    let (back, front, other) = (stream()?, stream()?, stream()?);
+    let chains = [
+        LodChain::new(&mesh).with_stream(&back, None)?,
+        LodChain::new(&mesh).with_stream(&front, None)?,
+        LodChain::new(&mesh).with_stream(&other, None)?,
+    ];
+    let materials = [[0., 1., 0.], [1., 0., 0.]].map(|emissive| pbr::Material {
+        emissive,
+        emissive_strength: 1.,
+        ..Default::default()
+    });
+    // Front and back have the same placements. Only the second member
+    // changes, so its physical BLAS must also be updated on rebuild frames.
+    let instances = [(0, 0.), (1, 0.), (0, 24.), (1, 24.), (2, 48.)];
+    let draws = std::array::from_fn::<_, 5, _>(|i| {
+        let (id, x) = instances[i];
+        pbr::Instance {
+            geometry: &chains[id],
+            material: id % 2,
+            model: Mat4::from_translation(Vec3::X * x),
+            motion_id: i as u64 + 1,
+        }
+    });
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 17)?;
+    let view = View::default();
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &draws,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Path,
+        bounces: 1,
+        environment: [0.; 3],
+        ..Default::default()
+    };
+    scene
+        .render_rays(&mut renderer, &target, [17; 2], view, settings, &[])?
+        .wait()?;
+    let stats = renderer.ray_scene().unwrap().stats();
+    assert_eq!((stats.mesh_builds, stats.instance_writes), (2, 3));
+    let limit = tileink::scene3d::sampling::scene::BuildPolicy::default().max_refits;
+    let mut refreshed = Vec::new();
+    for step in 1..=limit + 2 {
+        let red = step % 2 == 1;
+        front
+            .update_vertices(&moved(if red { 0. } else { 12. }))?
+            .wait()?;
+        let moving = step > 4;
+        if moving {
+            other.update_vertices(&moved(0.))?.wait()?;
+        }
+        renderer.render_ray_poses(&target, view, &[])?.wait()?;
+        let stats = renderer.ray_scene().unwrap().stats();
+        assert_eq!(stats.instance_writes, 0);
+        assert_eq!(
+            stats.mesh_builds + stats.mesh_refits,
+            1 + usize::from(moving)
+        );
+        if stats.mesh_builds != 0 {
+            assert_eq!(stats.mesh_builds, 1);
+            refreshed.push(step);
+        }
+        if stats.mesh_builds != 0 || step >= limit {
+            let c = device.read_f32(renderer.ray_output().unwrap())?[8 * 17 + 8];
+            assert_eq!(c[0] > 0.9, red, "step {step}: {c:?}");
+            assert_eq!(c[1] > 0.9, !red, "step {step}: {c:?}");
+        }
+    }
+    assert_eq!(refreshed, [limit / 4 + 1, 4 + 3 * limit / 4 + 1]);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn resident_pose_groups_preserve_logical_hits_and_split_on_independent_motion() -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, device)) = device()? else {

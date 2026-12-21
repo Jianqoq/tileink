@@ -622,6 +622,11 @@ impl Storage {
         // the same group share a single native build, even if the first
         // member did not change.
         let mut last = None;
+        // The base may consume up to one alignment unit of padding.
+        let mut pool = super::super::ray::RefitScratch::new(
+            self.work.sizes()[1] - self.work.alignment,
+            self.work.alignment,
+        );
         let bottom = self
             .build_meshes
             .iter()
@@ -631,18 +636,23 @@ impl Storage {
             })
             .map(|&slot| {
                 let l = &self.bottom[slot].handle;
-                (
-                    l,
-                    self.poses[slot]
-                        .as_ref()
-                        .filter(|p| p.previous && self.refit.meshes)
-                        .map(|_| l),
-                )
+                let update =
+                    self.refit.mesh(slot) && self.poses[slot].as_ref().is_some_and(|p| p.previous);
+                // Fresh builds and micromaps keep their existing dependencies.
+                let offset = pool.reserve(if update && l.micromap.is_none() {
+                    l.scratch
+                } else {
+                    0
+                });
+                (l, update.then_some(l), offset)
             });
-        for (l, previous) in bottom.chain(
-            self.ordinary()
-                .map(|t| (t.as_ref(), self.refit.top.then_some(t.as_ref()))),
-        ) {
+        let mut jobs = bottom
+            .chain(
+                self.ordinary()
+                    .map(|t| (t.as_ref(), self.refit.top.then_some(t.as_ref()), 0)),
+            )
+            .peekable();
+        while let Some((l, previous, offset)) = jobs.next() {
             if l.kind == Kind::TOP_LEVEL
                 && let Some(t) = timers
             {
@@ -661,7 +671,7 @@ impl Storage {
             let mut job = info(l.kind, l.dynamic, geometries)
                 .dst_acceleration_structure(l.handle)
                 .scratch_data(vk::DeviceOrHostAddressKHR {
-                    device_address: self.work.scratch,
+                    device_address: self.work.scratch + offset,
                 });
             if let Some(old) = previous {
                 job = job
@@ -680,11 +690,15 @@ impl Storage {
                     Access::ACCELERATION_STRUCTURE_READ_KHR
                         | Access::ACCELERATION_STRUCTURE_WRITE_KHR,
                 );
-            // SAFETY: the frame retains all inputs and output objects. Serialize
-            // scratch reuse, BLAS references and subsequent compute ray queries.
+            // SAFETY: the frame retains all inputs and output objects. Each
+            // BLAS is scheduled once. A nonzero next offset is disjoint.
+            // Publish the batch before scratch reuse, TLAS build or queries.
             unsafe {
                 l.api
                     .cmd_build_acceleration_structures(cmd, &[job], &[ranges]);
+                if jobs.peek().is_some_and(|&(_, _, next)| next != 0) {
+                    continue;
+                }
                 device.cmd_pipeline_barrier(
                     cmd,
                     Stage::ACCELERATION_STRUCTURE_BUILD_KHR,

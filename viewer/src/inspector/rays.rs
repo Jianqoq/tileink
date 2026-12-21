@@ -120,9 +120,9 @@ impl Panel {
             ],
             |q, choice| (q.local_paths, q.wavefront) = choice,
         )?;
+        let deferred = r.settings().is_some_and(|v| v.supports_deferred_direct());
         if r.mode == Mode::Hybrid {
-            let available = r.settings().is_some_and(|v| v.supports_deferred_direct());
-            self.group(if available {
+            self.group(if deferred {
                 "Direct lighting"
             } else {
                 "Direct lighting  ·  Integrated fallback"
@@ -133,25 +133,36 @@ impl Panel {
                 &[("Integrated", false), ("Deferred", true)],
                 |q, v| q.deferred_direct = v,
             )?;
-            if available && r.deferred_direct {
-                if r.bounces >= 2 {
-                    self.group("Indirect paths")?;
-                    self.ray_choices(
-                        game,
-                        r.path_roulette,
-                        &[("Full depth", false), ("Russian roulette", true)],
-                        |q, v| q.path_roulette = v,
-                    )?;
-                }
-                self.group("Spatial denoising  ·  strength")?;
-                for (i, label) in ["GI filter", "Reflection filter", "Refraction filter"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    self.slider(label, r.indirect_denoise[i], [0., 1.], move |s, v| {
-                        options(s, game).indirect_denoise[i] = v;
-                    })?;
-                }
+        }
+        if r.bounces >= 2 && (r.mode == Mode::Path || (deferred && r.deferred_direct)) {
+            self.group("Indirect paths")?;
+            self.ray_choices(
+                game,
+                r.path_roulette,
+                &[("Full depth", false), ("Russian roulette", true)],
+                |q, v| q.path_roulette = v,
+            )?;
+            if r.path_roulette {
+                self.slider_with_precision(
+                    "Threshold (%)",
+                    100. * r.roulette_threshold,
+                    [0.01, 100.],
+                    3,
+                    move |s, v| {
+                        options(s, game).roulette_threshold = v / 100.;
+                    },
+                )?;
+            }
+        }
+        if deferred && r.deferred_direct {
+            self.group("Spatial denoising  ·  strength")?;
+            for (i, label) in ["GI filter", "Reflection filter", "Refraction filter"]
+                .into_iter()
+                .enumerate()
+            {
+                self.slider(label, r.indirect_denoise[i], [0., 1.], move |s, v| {
+                    options(s, game).indirect_denoise[i] = v;
+                })?;
             }
         }
         let (nrd, rr) = s.ray_filters();
@@ -228,7 +239,7 @@ impl Panel {
             if r.orca_seed_percent < 100. {
                 if !r.settings().is_some_and(|v| v.supports_orca()) {
                     self.group("Requires Local Path, 1 stratified SPP, 2+ bounces")?;
-                    self.group("Disable guiding, roulette and caustic split")?;
+                    self.group("Disable guiding and caustic split")?;
                 }
                 self.slider("Cell size", r.orca_voxel_size, [0.001, 1.], move |s, v| {
                     options(s, game).orca_voxel_size = v;

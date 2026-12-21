@@ -540,6 +540,23 @@ fn hybrid_spatial_filters_keep_full_sample_contributions() -> Result<()> {
 
 #[test]
 fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() -> Result<()> {
+    check_suffix(TransportMode::Hybrid, PathSchedule::Megakernel)
+}
+
+#[test]
+fn path_roulette_compensates_survivors_and_preserves_glass_across_dispatches() -> Result<()> {
+    for schedule in [
+        PathSchedule::Megakernel,
+        PathSchedule::Local,
+        PathSchedule::Wavefront,
+        PathSchedule::Sorted,
+    ] {
+        check_suffix(TransportMode::Path, schedule)?;
+    }
+    Ok(())
+}
+
+fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -570,6 +587,8 @@ fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() ->
         ior: 1.,
         ..Default::default()
     };
+    let cutoff = std::cell::Cell::new(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD);
+    let mut last_layout = None;
     let mut draw =
         |materials: &[pbr::Material], roulette, bounces| -> Result<Option<Vec<[f32; 4]>>> {
             let scene = pbr::Scene {
@@ -585,10 +604,12 @@ fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() ->
                 max_transparent_layers: 1,
             };
             let settings = pbr::RaySettings {
-                mode: TransportMode::Hybrid,
+                mode,
+                schedule,
                 direct_lighting: pbr::DirectLighting::Deferred,
                 environment: [1.; 3],
                 path_roulette: roulette,
+                roulette_threshold: cutoff.get(),
                 bounces,
                 ..Default::default()
             };
@@ -606,20 +627,35 @@ fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() ->
             let fused = frame
                 .submissions
                 .iter()
-                .any(|j| j.pass_info().unwrap().0 == "Hybrid lighting");
+                .any(|j| matches!(j.pass_info(), Some(("Hybrid lighting", ..))));
             frame.wait()?;
-            if cfg!(feature = "dx12") {
-                assert!(fused);
+            // Editing just the cutoff or switch must keep the resident BLAS.
+            let layout = (bounces, materials[0].transmission > 0.);
+            if last_layout.replace(layout) == Some(layout) {
+                let resident = renderer
+                    .ray_scene()
+                    .ok_or("missing ray scene after roulette change")?;
+                assert_eq!(resident.stats().mesh_builds, 0);
             }
-            if !fused {
+            if mode == TransportMode::Path {
+                assert!(!fused);
+            } else if !fused {
+                #[cfg(feature = "dx12")]
+                return Err("expected Deferred Hybrid lighting".into());
+                #[cfg(not(feature = "dx12"))]
                 return Ok(None);
             }
-            Ok(Some(d.read_f32(renderer.ray_output().unwrap())?))
+            Ok(Some(d.read_f32(
+                renderer.ray_output().ok_or("missing ray output")?,
+            )?))
         };
     let mut panes = [pane.clone(), pane];
     panes[0].color = [0.125, 0.0625, 0., 1.];
     let Some(full) = draw(&panes, false, 2)? else {
         return Ok(());
+    };
+    let mut draw = |m: &[pbr::Material], enabled, depth| -> Result<Vec<[f32; 4]>> {
+        draw(m, enabled, depth)?.ok_or_else(|| "lighting mode changed during the test".into())
     };
     let check = |image: &[[f32; 4]], value: f32| {
         assert!(
@@ -632,17 +668,25 @@ fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() ->
         );
     };
     check(&full, 0.125);
-    check(&draw(&panes, true, 1)?.unwrap(), 0.125);
-    check(&draw(&panes, true, 2)?.unwrap(), 0.125);
+    check(&draw(&panes, true, 1)?, 0.125);
+    check(&draw(&panes, true, 2)?, 0.125);
     let mut metal = [0, 1].map(|_| pbr::Material {
         roughness: 0.,
         metallic: 1.,
         ..Default::default()
     });
-    for (tint, survivor) in [(0.125, 0.25), (0.015_625, 0.125)] {
+    for (threshold, tint, survivor) in [
+        (0.25, 0.125, 0.25),
+        (0.25, 0.015_625, 0.125),
+        (0.03125, 0.015_625, 0.03125),
+    ] {
         metal[0].color = [tint, tint * 0.5, 0., 1.];
-        check(&draw(&metal, false, 2)?.unwrap(), tint);
-        let pixels = draw(&metal, true, 2)?.unwrap();
+        check(&draw(&metal, false, 2)?, tint);
+        // Even a dark path keeps its full contribution above the chosen threshold.
+        cutoff.set(tint * 0.5);
+        check(&draw(&metal, true, 2)?, tint);
+        cutoff.set(threshold);
+        let pixels = draw(&metal, true, 2)?;
         let mut sum = 0.;
         for v in &pixels {
             assert!(
@@ -657,16 +701,28 @@ fn roulette_compensates_only_the_indirect_suffix_and_tracks_palette_changes() ->
         let mean = sum / pixels.len() as f32;
         assert!((mean - tint).abs() < 0.004, "{mean} vs {tint}");
     }
+    if mode == TransportMode::Path {
+        cutoff.set(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD);
+        // The second event is a mirror, not another refraction. The
+        // exemption from the first pane must survive a queue boundary.
+        let window = [panes[0].clone(), metal[1].clone()];
+        let full = draw(&window, false, 3)?;
+        assert!(full.iter().all(|v| v[0] > 0. && v[0] < 0.125));
+        assert_eq!(draw(&window, true, 3)?, full);
+        assert_eq!(draw(&window, false, 3)?, full);
+        ctx.check_validation()?;
+        return Ok(());
+    }
     // Change material features without changing topology, resolution or
     // sampling. A stale single-medium or clear-medium program leaks light.
     panes[0].color = [0.5, 0.25, 0., 1.];
     panes[0].thickness = 1.;
-    check(&draw(&panes, true, 2)?.unwrap(), 0.5);
+    check(&draw(&panes, true, 2)?, 0.5);
     panes[0].attenuation_color = [0.5; 3];
     panes[0].attenuation_distance = 1.;
-    check(&draw(&panes, true, 2)?.unwrap(), 0.);
+    check(&draw(&panes, true, 2)?, 0.);
     panes[1].thickness = 1.;
-    let nested = draw(&panes, true, 2)?.unwrap();
+    let nested = draw(&panes, true, 2)?;
     // The tinted first interval spans 0.25 at the central pixel.
     check(
         &nested[nested.len() / 2..=nested.len() / 2],

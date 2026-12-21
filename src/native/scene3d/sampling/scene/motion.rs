@@ -8,10 +8,17 @@ use std::rc::{Rc, Weak};
 #[derive(Default)]
 pub(in crate::native::scene3d::sampling) struct History {
     previous: Option<Weak<()>>,
-    image: Option<NativeTexture>,
+    image: Option<Snapshot>,
     pub(super) keep_pose: bool,
-    pub(super) spare: Option<NativeTexture>,
+    spare: Option<Snapshot>,
     kernels: Option<Kernels>,
+}
+
+// A rotating history writes into the image from two captures ago.
+// Each image owns its affine prefix, independently of the pose suffix.
+struct Snapshot {
+    texture: NativeTexture,
+    transforms: Weak<()>,
 }
 
 struct Kernels {
@@ -54,22 +61,27 @@ impl QueryView {
 }
 impl History {
     pub(in crate::native::scene3d::sampling) fn publish(&mut self, scene: &QueryView) {
-        if self.keep_pose
-            && self
-                .previous
-                .as_ref()
-                .is_none_or(|p| !p.ptr_eq(&Rc::downgrade(&scene.identity)))
-        {
+        let id = Rc::downgrade(&scene.identity);
+        if self.previous.as_ref().is_some_and(|p| p.ptr_eq(&id)) {
+            return;
+        }
+        if self.keep_pose {
             std::mem::swap(&mut self.image, &mut self.spare);
         }
-        self.previous = Some(Rc::downgrade(&scene.identity));
+        if let Some(image) = &mut self.image {
+            image.transforms = Weak::clone(&scene.transform_revision);
+        }
+        self.previous = Some(id);
+    }
+    pub(super) fn retained(&self) -> Option<&NativeTexture> {
+        self.spare.as_ref().map(|s| &s.texture)
     }
     pub(super) fn prior(&self, scene: &QueryView, continuous: bool) -> Option<&NativeTexture> {
         // Cuts and skipped snapshots keep the camera-only path. A shared
         // identity has no object motion and needs no pose-table reads.
         let previous = self.previous.as_ref()?;
         if continuous && previous.ptr_eq(scene.geometry_parent.as_ref()?) {
-            self.image.as_ref()
+            self.image.as_ref().map(|s| &s.texture)
         } else {
             None
         }
@@ -79,7 +91,6 @@ impl History {
     pub(super) fn append_table(
         &self,
         scene: &QueryView,
-        prior: bool,
         raw: &mut Vec<u8>,
     ) -> Result<Option<[u32; 2]>> {
         if self
@@ -93,7 +104,15 @@ impl History {
         let base = raw.len();
         raw.extend_from_slice(&[0; 16]);
         let end = scene.pose_ranges(|range| raw.extend_from_slice(bytemuck::bytes_of(&range)))?;
-        let first = if !self.keep_pose && prior && scene.placements_held() {
+        let dst = if self.keep_pose {
+            &self.spare
+        } else {
+            &self.image
+        };
+        let [w, h] = extent(end);
+        let first = if dst.as_ref().is_some_and(|s| {
+            s.texture.size() == (w, h) && s.transforms.ptr_eq(&scene.transform_revision)
+        }) {
             start
         } else {
             0
@@ -125,16 +144,24 @@ impl History {
         };
         if dst_image
             .as_ref()
-            .is_none_or(|v| v.size() != (grid[0], grid[1]))
+            .is_none_or(|v| v.texture.size() != (grid[0], grid[1]))
         {
-            *dst_image = Some(super::super::resident::texture(device, grid)?);
+            *dst_image = Some(Snapshot {
+                texture: super::super::resident::texture(device, grid)?,
+                transforms: Weak::new(),
+            });
             if !self.keep_pose {
                 self.previous = None;
             }
         }
-        let image = dst_image
-            .as_ref()
+        let dst = dst_image
+            .as_mut()
             .ok_or_else(|| invalid("no history allocation"))?;
+        // Never publish a full overwrite before the queue accepts it.
+        if first == 0 {
+            dst.transforms = Weak::new();
+        }
+        let image = &dst.texture;
         if self
             .kernels
             .as_ref()
@@ -170,9 +197,8 @@ impl History {
             .kernels
             .as_ref()
             .ok_or_else(|| invalid("no motion kernels"))?;
-        // An adjacent pose-only frame keeps every affine row. Update only
-        // the vertex suffix. After a cut or a skipped
-        // snapshot a complete capture restores the prefix before reuse.
+        // Motion reprojection still requires the immediately preceding
+        // scene. A matching prefix only saves stores in the destination.
         if first == end {
             return Ok(());
         }

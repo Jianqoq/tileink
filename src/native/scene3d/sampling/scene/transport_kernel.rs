@@ -157,7 +157,14 @@ impl Features {
     }
 
     const fn fixed_local(self) -> bool {
-        self.fixed_level_queue && !self.roulette && self.local_rows != 0 && self.local_cone()
+        // The short record has no refraction flag. On the inline cutout
+        // path all transmission is diffuse, so that flag is always false.
+        let no_refraction =
+            self.inline_path && self.rough_base && self.diffuse_only_transmission && !self.volume;
+        self.fixed_level_queue
+            && (!self.roulette || no_refraction)
+            && self.local_rows != 0
+            && self.local_cone()
     }
 
     // The distance-only contract requires one sample and no split paths.
@@ -211,11 +218,11 @@ impl Features {
             && !self.guided
             && !self.photons
             && !self.spatial
-            && self.frame_cache.is_none()
             && self.standard
-            // Fixed base maps never read ray differentials, including
-            // after a thin dielectric event. Keep all optical guides.
-            && (layout.pages == 0
+            // Cached paths only fuse for the fixed-map RR surface producer.
+            // Its seed and lookup kernels can both publish final guides.
+            // Keep general cache consumers on their existing visibility path.
+            && ((layout.pages == 0 && self.frame_cache.is_none())
                 || (self.linear_repeat && self.terminal_visibility && !self.volume));
         self.film_single |= self.filtered_path;
         self.progressive |= self.filtered_path;
@@ -230,7 +237,7 @@ impl Features {
 
     // Only this fixed-level surface path has no consumer of the next
     // hit's geometry before the BSDF, and no light at a finite endpoint.
-    const fn distant_path(self) -> bool {
+    pub(super) const fn distant_path(self) -> bool {
         self.fused_surface_path()
             && self.base_map_only
             && self.linear_repeat
@@ -770,7 +777,10 @@ pub(super) fn kernel(
             specialization.push_str("#define TI_DIRECT_ESCAPE 1\n");
         }
     }
-    if raygen || (cfg!(feature = "dx12") && distant_path) {
+    // The separate-camera compute entry exposes the same linear signals
+    // as the general integrator. It needs the same dot and lerp order.
+    // Only the fused filter owns the camera and its full FP32 math path.
+    if raygen || (cfg!(feature = "dx12") && distant_path && filter.is_some()) {
         specialization.push_str(include_str!(
             "../../../../shaders/sampling/scene/ordered_math.hlsli"
         ));
@@ -829,7 +839,10 @@ pub(super) fn kernel(
         specialization.push_str("#define TI_UNIFORM_POSE_STRIDE 1\n");
     }
     if single_sun {
-        specialization.push_str("#define TI_SINGLE_SUN 1\n#define TI_BASIC_VERTEX 1\n");
+        specialization.push_str("#define TI_SINGLE_SUN 1\n");
+    }
+    if single_sun || uniform_pose_stride {
+        specialization.push_str("#define TI_BASIC_VERTEX 1\n");
     }
     if distant {
         specialization.push_str("#define TI_DISTANT 1\n");
@@ -855,7 +868,9 @@ pub(super) fn kernel(
             u32::from(local_single),
             u32::from(pass == Pass::LocalResume),
             LOCAL_SIDE,
-            u32::from(roulette),
+            // One seed can supply many receivers. Keep its complete suffix.
+            // A cache hit exits before roulette, and misses continue as usual.
+            u32::from(roulette && pass != Pass::FrameSeed),
             u32::from(single_solid),
             u32::from(area_only),
             u32::from(matches!(
@@ -1289,6 +1304,7 @@ mod tests {
             let text = src.text(false).unwrap();
             assert_eq!(text.contains("DispatchRaysIndex().xy"), ray_generation);
             assert!(text.contains("#define TI_DISTANT_PATH 1"));
+            assert_eq!(text.contains("#define TI_ORDERED_MATH 1"), ray_generation);
             assert_eq!(
                 text.contains("#define TI_DIRECT_ESCAPE 1"),
                 backend == NativeBackend::Dx12
@@ -1305,6 +1321,16 @@ mod tests {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]
     fn filtered_path_distant_lights_write_rr_without_an_intermediate_atlas() {
+        use super::super::radiance::SeedGrid;
+        check_surface_rr(None);
+        check_surface_rr(Some(SeedGrid {
+            extent: [480, 270],
+            cell: None,
+        }));
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn check_surface_rr(cache: Option<super::super::radiance::SeedGrid>) {
         use super::super::{PathSampling, RayFilter, RayModel, TransportSettings};
         use crate::native::runtime::program_shader::{dxc, pipeline};
         let layout = Layout {
@@ -1316,6 +1342,8 @@ mod tests {
             opacity: false,
         };
         let mut f = Features {
+            frame_cache: cache,
+            roulette: cache.is_some(),
             adaptive: false,
             guided: false,
             photons: false,
@@ -1365,41 +1393,67 @@ mod tests {
             assert!(!other.accepts_filter(method));
         }
         f.filter = Some(method);
-        let program = kernel(size, layout, f, Pass::Integrate).unwrap();
-        let mut batch = crate::native::runtime::compute::ComputeBatch::new();
-        pipeline::prewarm(&mut batch, &program, false);
-        let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
-            &program.passes[0].kernel.code
-        else {
-            unreachable!()
-        };
-        let src = native.get().unwrap();
-        let has = |name| src.interface_bindings.iter().any(|b| b.name == name);
-        for needed in [
-            "prior_pose",
-            "prior_secondary",
-            "optical_guides",
-            "rr_hdr",
-            "rr_depth",
-            "rr_reflection",
-            "rr_motion",
-            "surface_nr",
-            "surface_base",
-            "surface_f0",
-        ] {
-            assert!(has(needed), "missing {needed}");
-        }
-        for unused in [
-            "secondary_out",
-            "feedback_out",
-            "film_signals",
-            "path_state",
-            "local_counts",
-        ] {
-            assert!(!has(unused), "unnecessary {unused}");
+        f.uniform_pose_stride = true;
+        let mut sources = vec![];
+        for pass in [Pass::Integrate, Pass::FrameSeed] {
+            let extent = match (pass, cache) {
+                (Pass::FrameSeed, None) => continue,
+                (Pass::FrameSeed, Some(grid)) => grid.extent,
+                _ => size,
+            };
+            let program = kernel(extent, layout, f, pass).unwrap();
+            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+            pipeline::prewarm(&mut batch, &program, false);
+            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                &program.passes[0].kernel.code
+            else {
+                unreachable!()
+            };
+            let src = native.get().unwrap();
+            let text = src.text(false).unwrap();
+            if backend == NativeBackend::Dx12 {
+                assert!(text.contains("#define TI_ORDERED_MATH 1"));
+            }
+            assert_eq!(
+                text.contains("#define TI_ROULETTE 1"),
+                f.roulette && pass != Pass::FrameSeed
+            );
+            assert_eq!(
+                text.contains("#define TI_FRAME_SEED 1"),
+                pass == Pass::FrameSeed
+            );
+            assert!(text.contains("#define TI_UNIFORM_POSE_STRIDE 1"));
+            assert!(text.contains("#define TI_BASIC_VERTEX 1"));
+            assert!(!text.contains("#define TI_SINGLE_SUN 1"));
+            let has = |name| src.interface_bindings.iter().any(|b| b.name == name);
+            assert_eq!(has("frame_grid"), cache.is_some());
+            for needed in [
+                "prior_pose",
+                "prior_secondary",
+                "optical_guides",
+                "rr_hdr",
+                "rr_depth",
+                "rr_reflection",
+                "rr_motion",
+                "surface_nr",
+                "surface_base",
+                "surface_f0",
+            ] {
+                assert!(has(needed), "missing {needed}");
+            }
+            for unused in [
+                "secondary_out",
+                "feedback_out",
+                "film_signals",
+                "path_state",
+                "local_counts",
+            ] {
+                assert!(!has(unused), "unnecessary {unused}");
+            }
+            sources.push(std::rc::Rc::clone(src));
         }
         dxc::compile_batch(
-            &[src],
+            &sources.iter().map(std::rc::Rc::as_ref).collect::<Vec<_>>(),
             if backend == NativeBackend::Dx12 {
                 "dxil"
             } else {
@@ -1412,6 +1466,12 @@ mod tests {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]
     fn filtered_path_cache_separates_seed_lookup_and_resume_bindings() {
+        check_cache_queue(false);
+        check_cache_queue(true);
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn check_cache_queue(roulette: bool) {
         use super::super::{RayFilter, RayModel, radiance::SeedGrid};
         use crate::native::runtime::program_shader::{dxc, pipeline};
         let api = if cfg!(feature = "dx12") {
@@ -1454,6 +1514,15 @@ mod tests {
             extent: [480, 270],
             cell: None,
         };
+        f.roulette = roulette;
+        assert!(f.single_cutout_path());
+        assert!(
+            !Features {
+                diffuse_only_transmission: false,
+                ..f
+            }
+            .single_cutout_path()
+        );
         f.frame_cache = Some(grid);
         assert!(!f.can_pack_tile(api, (1 << 20) + 1));
         assert!(!Features { filter: None, ..f }.can_pack_tile(api, 2));
@@ -1481,6 +1550,10 @@ mod tests {
             assert_eq!(has("path_state"), pass != Pass::FrameSeed);
             assert_eq!(has("local_counts"), pass != Pass::FrameSeed);
             assert_eq!(has("frame_grid"), pass != Pass::LocalResume);
+            assert_eq!(
+                src.text(false).unwrap().contains("#define TI_ROULETTE 1"),
+                roulette && pass != Pass::FrameSeed
+            );
             assert_eq!(has("prior_pose"), pass != Pass::LocalResume);
             assert!(has("optical_guides") && has("rr_hdr"));
             sources.push(std::rc::Rc::clone(src));

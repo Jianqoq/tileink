@@ -39,9 +39,15 @@ pub struct RaySettings {
     /// Independent edge-aware strengths for diffuse GI, reflection and
     /// transmission, from 0 to 1. All use the complete camera sample budget.
     pub indirect_denoise: [f32; 3],
-    /// Deferred Hybrid only. Use compensated Russian roulette after the
-    /// first indirect hit. Preserves camera SPP, increases tail variance.
+    /// Opt into compensated Russian roulette for Path or Deferred Hybrid.
+    /// Starts after the first indirect hit, preserves camera SPP and the
+    /// bounce limit, and can increase noise. Disabled by default.
+    /// ORCA seeds always trace independently to the configured limit.
     pub path_roulette: bool,
+    /// Path throughput at which continuation becomes certain when
+    /// `path_roulette` is enabled. Lower thresholds keep more indirect
+    /// samples. Must be positive, normal and at most one.
+    pub roulette_threshold: f32,
     /// Paths per pixel. See `RayPlan::subpixel_visibility` for the film pattern.
     pub samples: u32,
     /// Restart temporal history for an independent image. Hybrid film
@@ -74,6 +80,7 @@ impl Default for RaySettings {
             direct_lighting: DirectLighting::Integrated,
             indirect_denoise: [0.; 3],
             path_roulette: false,
+            roulette_threshold: Self::DEFAULT_ROULETTE_THRESHOLD,
             samples: 1,
             single_frame: false,
             bounces: 4,
@@ -93,6 +100,9 @@ impl Default for RaySettings {
     }
 }
 impl RaySettings {
+    /// Preserves the original survival probability of four times throughput.
+    pub const DEFAULT_ROULETTE_THRESHOLD: f32 = 0.25;
+
     /// Whether an active frame-local cache can share diffuse suffixes.
     /// Full coverage bypasses the cache before checking these conditions.
     #[must_use]
@@ -104,7 +114,17 @@ impl RaySettings {
             && self.sampling == PathSampling::Stratified
             && !self.caustics
             && !self.path_guiding
-            && !self.path_roulette
+    }
+
+    /// Whether compensated termination is enabled for the active lighting
+    /// mode. Use the `direct` field from [`Renderer3D::ray_plan`] to account
+    /// for a Hybrid view falling back to integrated lighting.
+    #[must_use]
+    pub fn uses_path_roulette(self, direct: DirectLighting) -> bool {
+        self.path_roulette
+            && self.bounces >= 2
+            && (self.mode == TransportMode::Path
+                || (self.mode == TransportMode::Hybrid && direct == DirectLighting::Deferred))
     }
 
     /// Whether this configuration can shade a raster receiver separately.
@@ -137,7 +157,6 @@ impl RaySettings {
         filter: Option<RayFilter>,
     ) -> PrimarySource {
         let filter_owner = plan.passes == 1
-            && !self.path_roulette
             && matches!(
                 (filter, plan.motion),
                 (Some(RayFilter::RayReconstruction(_)), RayMotion::Secondary)
@@ -157,7 +176,6 @@ impl RaySettings {
                 && self.samples == 1
                 && self.bounces >= 2
                 && self.sampling == PathSampling::Stratified
-                && !self.path_roulette
                 && !self.path_guiding
                 && !self.caustics
             {
@@ -177,7 +195,7 @@ impl RaySettings {
         }
         if raw {
             PrimarySource::Inline
-        } else if filter_owner {
+        } else if filter_owner && !self.path_roulette {
             PrimarySource::Filter
         } else {
             PrimarySource::Raster
@@ -190,6 +208,8 @@ impl RaySettings {
                 .indirect_denoise
                 .iter()
                 .all(|x| (0.0..=1.0).contains(x))
+            || !self.roulette_threshold.is_normal()
+            || !(0.0..=1.0).contains(&self.roulette_threshold)
             || !self.adaptive_target_error.is_finite()
             || self.adaptive_target_error < 0.
             || self.bounces > 32
@@ -419,8 +439,9 @@ impl Viewport {
                 .reconstruction()
                 .filter(|_| !self.screen_materials && self.plan.split_signals);
             let source = config.primary_source(self.plan, sources.len(), filter.map(|f| f.method));
+            // ORCA partitions the camera pixels between two dispatches.
+            // Each pixel still has a single owner for its history and RR inputs.
             let surface_rr = source == PrimarySource::InlinePath
-                && self.plan.cache == RadianceCache::Native
                 && !query.has_coverage()
                 && matches!(
                     filter.map(|f| f.method),
@@ -452,10 +473,12 @@ impl Viewport {
             } else {
                 DirectLighting::Integrated
             };
-            self.transport.set_deferred_direct(
+            self.transport.set_lighting_options(
                 deferred,
                 config.indirect_denoise,
-                config.path_roulette,
+                config
+                    .uses_path_roulette(self.active_direct)
+                    .then(|| config.roulette_threshold.recip()),
             );
             let job = self.transport.render_with_filter(
                 query,
@@ -730,12 +753,22 @@ impl Scene<'_> {
         // inactive, so native settings and temporal history still apply.
         let mut settings = settings;
         settings.cache = settings.cache.for_view(size)?;
+        if !settings.uses_path_roulette(settings.direct_lighting) {
+            // Inactive controls must not invalidate a view's temporal history.
+            settings.path_roulette = false;
+            settings.roulette_threshold = RaySettings::DEFAULT_ROULETTE_THRESHOLD;
+        }
         settings.validate()?;
         if renderer.rays.as_ref().is_none_or(|v| {
             v.size != size
                 || v.settings
                     != RaySettings {
+                        // These options do not change the geometry, the
+                        // attachments or the plugin chain. Transport selects
+                        // the active shader permutation for each dispatch.
                         exposure: v.settings.exposure,
+                        path_roulette: v.settings.path_roulette,
+                        roulette_threshold: v.settings.roulette_threshold,
                         ..settings
                     }
         }) {
@@ -755,12 +788,39 @@ impl Scene<'_> {
             .rays
             .as_mut()
             .ok_or_else(|| invalid("missing ray viewport"))?;
-        viewport.settings.exposure = settings.exposure;
-        if settings.single_frame {
+        let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
+            || viewport.settings.roulette_threshold != settings.roulette_threshold;
+        viewport.settings = settings;
+        if settings.single_frame || sampling_changed {
             viewport.reset();
         }
         viewport.render(Some(self), target, view, lights)
     }
+}
+
+#[test]
+fn path_roulette_requires_an_eligible_suffix() {
+    let mut s = RaySettings::default();
+    assert!(!s.uses_path_roulette(DirectLighting::Integrated));
+    s.path_roulette = true;
+    s.bounces = 1;
+    assert!(!s.uses_path_roulette(DirectLighting::Integrated));
+    s.bounces = 2;
+    assert!(s.uses_path_roulette(DirectLighting::Integrated));
+    assert_eq!(s.roulette_threshold, 0.25);
+    for threshold in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::from_bits(1), 1.01] {
+        s.roulette_threshold = threshold;
+        assert!(s.validate().is_err());
+    }
+    for threshold in [f32::MIN_POSITIVE, 0.03125, 0.25, 1.] {
+        s.roulette_threshold = threshold;
+        assert!(s.validate().is_ok());
+    }
+    s.mode = TransportMode::Hybrid;
+    assert!(!s.uses_path_roulette(DirectLighting::Integrated));
+    assert!(s.uses_path_roulette(DirectLighting::Deferred));
+    s.mode = TransportMode::Reference;
+    assert!(!s.uses_path_roulette(DirectLighting::Deferred));
 }
 
 #[test]
@@ -781,6 +841,39 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
     };
     assert_eq!(choose(base), PrimarySource::InlinePath);
     assert_eq!(choose(rr), PrimarySource::InlinePath);
+    assert!(!base.path_roulette);
+    // Termination is decided after the first indirect hit. It has no
+    // bearing on camera visibility or ownership of reconstruction guides.
+    for s in [base, rr] {
+        let enabled = RaySettings {
+            path_roulette: true,
+            ..s
+        };
+        assert_eq!(choose(enabled), PrimarySource::InlinePath);
+        let cached = RaySettings {
+            cache: RadianceCache::Orca {
+                seed_percent: 6.25,
+                voxel_size: 0.0625,
+            },
+            ..enabled
+        };
+        cached.validate().unwrap();
+        assert_eq!(choose(cached), PrimarySource::InlinePath);
+        assert!(
+            !RaySettings {
+                path_guiding: true,
+                ..cached
+            }
+            .supports_orca()
+        );
+        assert!(
+            !RaySettings {
+                caustics: true,
+                ..cached
+            }
+            .supports_orca()
+        );
+    }
     for filter in [RayFilter::Reblur, RayFilter::Relax] {
         assert_eq!(
             choose(RaySettings {

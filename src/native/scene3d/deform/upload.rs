@@ -68,18 +68,23 @@ fn pack<const WORDS: usize>(
 ) -> Result<[Vec3; 2], NativeError> {
     let mut min = Vec4::splat(f32::INFINITY);
     let mut max = Vec4::splat(f32::NEG_INFINITY);
+    // The fourth reduction lane validates all normal lengths. A separate
+    // NaN flag is needed because SIMD min/max can discard a NaN operand.
+    let mut any_nan = false;
     let (rows, padding) = dst.split_at_mut(vertices.len() * WORDS);
     for (v, row) in vertices.iter().zip(rows.as_chunks_mut::<WORDS>().0) {
         let position = Vec3::from(v.position).extend(1.);
         let normal = Vec3::from(v.normal);
-        if !position.is_finite() || normal.try_normalize().is_none() {
-            return Err(invalid("invalid evaluated position or normal"));
-        }
-        min = min.min(position);
-        max = max.max(position);
+        let sample = position.with_w(normal.length_squared());
+        any_nan |= sample.is_nan();
+        min = min.min(sample);
+        max = max.max(sample);
         row[..4].copy_from_slice(&position.to_array().map(f32::to_bits));
         row[4..8].copy_from_slice(&normal.extend(0.).to_array().map(f32::to_bits));
         row[8..].fill(0);
+    }
+    if any_nan || !min.is_finite() || !max.is_finite() || min.w <= 0. {
+        return Err(invalid("invalid evaluated position or normal"));
     }
     padding.fill(0);
     Ok([min.truncate(), max.truncate()])

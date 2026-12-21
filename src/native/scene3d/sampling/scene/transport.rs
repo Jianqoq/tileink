@@ -214,7 +214,6 @@ impl GpuTransport {
                 || self.sampling != super::PathSampling::Stratified
                 || self.caustic_splitting
                 || self.path_guiding
-                || self.core.path_roulette
                 || self.vertex_merging
                 || self.photon_radius > 0.)
         {
@@ -318,15 +317,15 @@ impl GpuTransport {
     pub const fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
     }
-    pub(in crate::native::scene3d) const fn set_deferred_direct(
+    pub(in crate::native::scene3d) const fn set_lighting_options(
         &mut self,
-        enabled: bool,
+        deferred: bool,
         denoise: [f32; 3],
-        roulette: bool,
+        roulette_scale: Option<f32>,
     ) {
-        self.core.deferred_direct = enabled;
+        self.core.deferred_direct = deferred;
         self.core.indirect_denoise = denoise;
-        self.core.path_roulette = enabled && roulette;
+        self.core.roulette_scale = roulette_scale;
     }
     pub(in crate::native::scene3d) fn set_distance_guides(
         &mut self,

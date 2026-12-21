@@ -137,6 +137,9 @@ struct RenderRequest {
     yaw: f32,
     samples: u32,
     bounces: u32,
+    #[serde(default)]
+    path_roulette: bool,
+    roulette_threshold: Option<f32>,
     filter: Filter,
     mode: Mode,
     ray_geometry: Option<String>,
@@ -449,6 +452,11 @@ impl Session {
             asset.current = id;
             uploaded += 1;
         }
+        // GPU outputs and pending host poses have disjoint stream owners.
+        // Start GPU evaluation while the host reads and packs its vertices.
+        // The same queue orders both submissions before the scene build.
+        self.programs
+            .dispatch(ctx, dir, &self.meshes, &f.gpu_poses)?;
         if !pending.is_empty() {
             // Read each shared pose once. Commit the identity changes together
             // only after the native queue accepts every updated stream.
@@ -469,8 +477,6 @@ impl Session {
                     .current = id;
             }
         }
-        self.programs
-            .dispatch(ctx, dir, &self.meshes, &f.gpu_poses)?;
         if self
             .atlas
             .as_ref()
@@ -662,6 +668,10 @@ impl Session {
             samples: f.samples,
             single_frame: f.single_frame,
             bounces: f.bounces,
+            path_roulette: f.path_roulette,
+            roulette_threshold: f
+                .roulette_threshold
+                .unwrap_or(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD),
             environment: f.sky,
             mode: match f.mode {
                 Mode::Hybrid => TransportMode::Hybrid,
@@ -730,6 +740,8 @@ impl Session {
             "ray_geometry": if result.stats.ray_clusters>0 {"RtxMegaGeometry"} else {"Tileink"},
             "ray_clusters":result.stats.ray_clusters,"triangles":result.stats.triangles,
             "schedule":self.renderer.ray_schedule().map(|s|format!("{s:?}")),
+            "path_roulette":settings.uses_path_roulette(plan.direct),
+            "roulette_threshold":settings.uses_path_roulette(plan.direct).then_some(settings.roulette_threshold),
             "orca_active":matches!(plan.cache,RadianceCache::Orca{..}),
             "orca_seed_percent":seeds.map(|(pct,_,_)|pct),
             "orca_voxel_size":seeds.map(|(_,size,_)|size),

@@ -73,8 +73,10 @@ pub struct Options {
     pub lod_error_pixels: f32,
     pub lod_cache_mib: u32,
     pub deferred_direct: bool,
-    /// Compensated secondary path termination in Deferred Hybrid.
+    /// Opt-in compensated path termination in Path and Deferred Hybrid.
     pub path_roulette: bool,
+    /// Strongest throughput channel that guarantees continuation.
+    pub roulette_threshold: f32,
     /// Spatial strength for diffuse GI, reflection and transmission.
     pub indirect_denoise: [f32; 3],
     /// Local and Wavefront are mutually exclusive schedules.
@@ -111,6 +113,7 @@ impl Default for Options {
             lod_cache_mib: 64,
             deferred_direct: false,
             path_roulette: false,
+            roulette_threshold: RaySettings::DEFAULT_ROULETTE_THRESHOLD,
             indirect_denoise: [0.; 3],
             path_guiding: false,
             secondary_motion: None,
@@ -144,6 +147,8 @@ impl Options {
                 .indirect_denoise
                 .iter()
                 .all(|x| (0.0..=1.0).contains(x))
+            && self.roulette_threshold.is_normal()
+            && (0.0..=1.0).contains(&self.roulette_threshold)
             && self.adaptive_target_error.is_finite()
             && self.adaptive_target_error >= 0.
             && matches!(self.caustic_branches, 2 | 4)
@@ -197,6 +202,7 @@ impl Options {
             samples: self.samples,
             indirect_denoise: self.indirect_denoise,
             path_roulette: self.path_roulette,
+            roulette_threshold: self.roulette_threshold,
             adaptive_target_error: self.adaptive_target_error,
             bounces: self.bounces,
             caustics: self.caustics,
@@ -305,6 +311,9 @@ mod tests {
         v.local_paths = true;
         v.orca_seed_percent = 3.;
         assert!(v.valid());
+        v.path_roulette = true;
+        assert!(v.valid() && v.settings().unwrap().path_roulette);
+        v.path_roulette = false;
         assert_eq!(
             v.settings().unwrap().cache,
             RadianceCache::Orca {
@@ -378,8 +387,17 @@ mod tests {
         );
         v.deferred_direct = true;
         assert!(!v.settings().unwrap().path_roulette);
+        assert_eq!(
+            v.roulette_threshold,
+            RaySettings::DEFAULT_ROULETTE_THRESHOLD
+        );
         v.path_roulette = true;
-        assert!(v.settings().unwrap().path_roulette);
+        v.roulette_threshold = 0.;
+        assert!(!v.valid());
+        v.roulette_threshold = 0.03125;
+        let saved: Options = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(saved.settings().unwrap().path_roulette);
+        assert_eq!(saved.settings().unwrap().roulette_threshold, 0.03125);
         assert_eq!(
             v.settings().unwrap().direct_lighting,
             DirectLighting::Deferred

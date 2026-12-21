@@ -12,6 +12,9 @@
 #define TI_TRACE_CAMERA TI_INLINE_PATH
 #endif
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
+// The distant, single-sample RR path has no queue or volume. All guide
+// planes are final at the receiver unless direct sun still needs a slot.
+#define TI_EARLY_RR_GUIDES (TI_DISTANT_PATH && TI_RR_OUTPUT && !TI_DAYLIGHT)
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In dense cutouts most light connections can be blocked. Test
 // visibility before evaluating the direct BSDF and MIS in these kernels.
@@ -23,6 +26,16 @@
 #define TI_VISIBILITY_FIRST 1
 #endif
 #endif
+#endif
+
+// On a standard thin surface a sampled light can contribute on the back
+// only through diffuse transmission. Keep the same tangent case and both
+// normal tests as ti_response. A solid interface or coat needs its own test.
+#if TI_VISIBILITY_FIRST || (TI_DISTANT_PATH && TI_STANDARD && TI_SURFACE_ONLY)
+bool ti_lit_side(float3 normal,float3 shading,float3 dir,float back){
+    float cosine=dot(dir,shading);
+    return dot(normal,dir)>0.0f ? cosine>0.0f : (cosine<0.0f && back>0.0f);
+}
 #endif
 
 // The compact suffix never owns the primary guides or the first indirect distance.
@@ -174,7 +187,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     float prev_pdf=1,sky_mass=0;
     float3 receiver=0,receiver_n=0;
     bool atom=true,found=true;
-#if TI_ROULETTE || TI_LOCAL
+#if TI_ROULETTE || TI_LOCAL || TI_WAVEFRONT
     bool refracted=false;
 #endif
 #if TI_VCM
@@ -196,7 +209,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     start=settings.features.x;
     uint id=p.x+p.y*settings.region.x;
     if(start>0){
-        ti_resume(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
+        ti_resume(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,refracted,media,receiver,receiver_n,
             cone,frame,signals,primary,fraction);
     }else
 #endif
@@ -252,7 +265,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             signals.screen=float3(ti_motion(p,screen),ti_filter_z(asfloat(TI_RAW(25)),float4(screen.position,1)));
         }
 #endif
-        if(!covered){signals.emission=ti_environment(-view);return signals.emission;}
+        if(!covered){
+            signals.emission=ti_environment(-view);
+#if TI_EARLY_RR_GUIDES
+            ti_filter_primary(p,signals);
+#endif
+            return signals.emission;
+        }
 #else
         if(raster_sample){
 #if TI_INLINE_PRIMARY
@@ -358,7 +377,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             float4 m[16],uv;
             // Keep raster positions, including edge fallbacks. A camera
             // query in this pass still needs the same anchor as later hits.
-            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_TRACE_CAMERA||TI_LOCAL_RESUME||bounce>0u)){valid=false;break;}
+            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_TRACE_CAMERA||TI_LOCAL_RESUME||bounce>0u)){
+#if TI_EARLY_RR_GUIDES
+                if(bounce==0u)ti_filter_primary(p,signals);
+#endif
+                valid=false;
+                break;
+            }
 #if !TI_ROUGH_BASE && !TI_DISTANT_PATH
             departure=0;
 #endif
@@ -446,6 +471,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 #endif
                 signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
+#if TI_EARLY_RR_GUIDES
+                ti_filter_primary(p,signals);
+#endif
             }
 #if TI_GUIDING || TI_PHOTONS
             float4 proposal=0,alternate=0;
@@ -536,6 +564,15 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     c=ti_propose(hit,false,transmit,p,bounce,index,exact,daylight);
                     sky_mass=c.sky_mass;
                 }
+#elif TI_DISTANT_PATH && TI_STANDARD && TI_SURFACE_ONLY
+                // Keep the draw, density and MIS intact. Only visibility
+                // for an identically zero response can be discarded.
+                c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,false);
+                if(c.weight>0){
+                    if(ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w))
+                        c.weight*=ti_light_visibility(hit.position,face,c.ray,departure);
+                    else c.weight=0;
+                }
 #else
                 c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,departure);
 #endif
@@ -546,11 +583,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_VISIBILITY_FIRST
             bool lit=c.weight>0;
             if(lit){
-                // Match the geometric side and shading cosine in ti_response.
-                // Only the diffuse back lobe can light the opposite side.
-                float3 lightdir=c.ray.direction;
-                float cos_light=dot(lightdir,l.n);
-                lit=dot(lightdir,hit.normal)>0.0f?cos_light>0.0f:(cos_light<0.0f&&m[10].w>0.0f);
+                lit=ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w);
                 if(lit)lit=ti_light_visibility(hit.position,face,c.ray,departure)>0.0f;
             }
             if(lit){
@@ -671,7 +704,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // A weak path behind a window can dominate a small visible detail.
         refracted=refracted || (x.through!=0u && l.glass>0);
         if(bounce>=1u && !refracted){
-            float p_continue=clamp(4.0f*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
+            float p_continue=clamp(asfloat(TI_RAW(17).z)*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
             uint key=ti_pcg(settings.options.x^0xcef01327u^settings.region.w);
             key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
             if(ti_unit(ti_pcg(key^bounce))>=p_continue)break;
@@ -777,7 +810,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // Sort only populated first extensions. Misses (including paths
         // inside a medium) finish locally. The sparse tail stays in registers.
         if(!TI_SORTED || (bounce==0 && found && settings.features.y>0)){
-        ti_suspend(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
+        ti_suspend(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,refracted,media,receiver,receiver_n,
             cone,frame,signals,primary,fraction);
         pending=true;
         return 0;

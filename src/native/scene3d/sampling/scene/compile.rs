@@ -88,6 +88,7 @@ pub(super) fn compile<'a>(
             image: Rc::clone(&s.image.state),
             bounds: Rc::clone(&s.bounds),
             version: s.image.state.content_version.get(),
+            refit_age: None,
             size: s.image.size,
         });
         if pose.as_ref().is_some_and(|p| !p.image.initialized.get()) {
@@ -326,6 +327,7 @@ pub(super) fn compile<'a>(
         .map(|old| Rc::downgrade(&old.identity));
     #[cfg(feature = "metal")]
     let geometry_parent = None;
+    let identity = Rc::new(());
     Ok(QueryView {
         // Geometry slots keep their vertex layout through refits and pose changes.
         compact_poses: has_pose && !tangent_pose,
@@ -350,7 +352,8 @@ pub(super) fn compile<'a>(
         static_rows,
         references,
         endpoint_meshes,
-        identity: Rc::new(()),
+        transform_revision: Rc::downgrade(&identity),
+        identity,
         parent: None,
         geometry_parent,
         opacity,

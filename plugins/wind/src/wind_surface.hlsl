@@ -35,6 +35,7 @@ void wind_surface(uint2 p : SV_DispatchThreadID) {
     const uint begin = 0;
 #else
     uint begin = 2 * info.y + info.w;
+    float4 pair = 0;
 #endif
     uint2 out_pos = uint2(2 * p.x, p.y);
     if (!info.z) {
@@ -51,7 +52,9 @@ void wind_surface(uint2 p : SV_DispatchThreadID) {
         uint code = (j < 3 ? packed.x : packed.y) >> (8 * (j % 3));
         uint2 edge = info.x + uint2(code & 15u, (code >> 4u) & 15u) - 8u;
 #else
-        float4 pair = fans.Load(int3((j >> 1) & 1023u, j >> 11, 0));
+        // One texel stores two edges. A fan can start in the second half.
+        if (j == begin || (j & 1u) == 0u)
+            pair = fans.Load(int3((j >> 1) & 1023u, j >> 11, 0));
         uint2 edge = uint2((j & 1u) ? pair.zw : pair.xy);
 #endif
         float3 a = point_at(edge.x) - x;

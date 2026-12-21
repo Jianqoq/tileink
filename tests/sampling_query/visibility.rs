@@ -339,6 +339,20 @@ fn evaluated_batch_publishes_all_poses_or_none_across_layout_changes() -> Result
     assert!(uploads.submit(&[]).is_err());
     assert!(uploads.submit(&[(&a, &moved), (&a, &base)]).is_err());
     assert!(uploads.submit(&[(&a, &moved), (&b, &bad)]).is_err());
+    // Invalid values in a middle row must survive a vector min/max
+    // reduction, even when the last row is valid and in the other layout.
+    for normal in [
+        [0.; 3],
+        [f32::NAN, 0., 1.],
+        [0., f32::INFINITY, 0.],
+        [f32::MAX; 3],
+        [f32::MIN_POSITIVE; 3],
+    ] {
+        let mut bad = base;
+        bad[1].normal = normal;
+        assert!(uploads.submit(&[(&a, &bad), (&b, &base)]).is_err());
+        assert!(uploads.submit(&[(&a, &moved), (&b, &bad)]).is_err());
+    }
     let check = |s: &Stream, v: &[tileink::scene3d::Vertex]| -> Result<()> {
         let mut data = base;
         let mut attrs = [Attributes::default(); 4];
@@ -399,9 +413,16 @@ fn reproject_evaluated_stream(compact: bool) -> Result<()> {
     for (shear, x, generation) in [
         (0., 0., 0),
         (0.5, 0.25, 0),
+        // The other history image still contains x = 0. Warm both
+        // images, reuse the affine prefix, then move and cut the camera.
+        (0.125, 0.25, 0),
+        (0.375, 0.25, 0),
         (-0.25, 0., 0),
         (0., 0., 1),
         (0.25, 0., 1),
+        (-0.125, -0.25, 1),
+        (0.25, -0.25, 1),
+        (0.125, -0.25, 1),
     ] {
         let data = base.map(|mut v| {
             v.position[0] += v.position[1] * shear;

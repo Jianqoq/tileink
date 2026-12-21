@@ -1,5 +1,5 @@
 // Use an explicit FP32 operation order in the Vulkan ray-generation entry
-// and the DXIL fixed-level Path kernel. Stage-specific contraction of a
+// and the fused DXIL Path filter. Stage-specific contraction of a
 // dot product can otherwise select a neighboring sky texel on a later hit.
 #define TI_ORDERED_MATH 1
 float ti_rg_dot(float2 a,float2 b){

@@ -37,9 +37,18 @@ fn numeric(text: &str, min: f32, max: f32) -> Result<f32> {
     );
     Ok(value)
 }
+fn slider_caption(value: f32, decimals: u8) -> String {
+    let half_unit = 0.5 * 10_f32.powi(-i32::from(decimals));
+    let value = if value.abs() < half_unit { 0. } else { value };
+    format!("{value:.precision$}", precision = usize::from(decimals))
+}
 #[test]
 fn precise_entry_validates_the_authored_range() {
     assert_eq!(numeric(" -0.125 ", -1., 1.).unwrap(), -0.125);
+    assert_eq!(slider_caption(-0.0001, 2), "0.00");
+    let percent = numeric("3.125", 0.01, 100.).unwrap();
+    assert_eq!(slider_caption(percent, 3), "3.125");
+    assert_eq!(percent / 100., 0.03125);
     for input in ["NaN", "-inf", "2.", "0x01", ""] {
         assert!(numeric(input, -1., 1.).is_err());
     }
@@ -139,11 +148,19 @@ impl Panel {
         range: [f32; 2],
         apply: impl Fn(&mut Studio, f32) + 'static,
     ) -> Result<()> {
+        self.slider_with_precision(name, v, range, 2, apply)
+    }
+
+    pub fn slider_with_precision(
+        &self,
+        name: &'static str,
+        v: f32,
+        range: [f32; 2],
+        decimals: u8,
+        apply: impl Fn(&mut Studio, f32) + 'static,
+    ) -> Result<()> {
         let [min, max] = range;
-        let caption = move |value: f32| {
-            let value = if value.abs() < 0.005 { 0. } else { value };
-            format!("{value:.2}")
-        };
+        let caption = move |value: f32| slider_caption(value, decimals);
         let input = InputState::new(caption(v));
         let label = input.value.clone();
         let apply = Rc::new(apply);

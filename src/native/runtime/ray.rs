@@ -24,6 +24,8 @@ pub(in crate::native) struct PoseInput {
     /// Follows pose updates even when the geometry slot survives a refit.
     pub bounds: Rc<Cell<Option<[glam::Vec3; 2]>>>,
     pub version: u64,
+    /// Refit age of a physical group head. Independent of the TLAS clock.
+    pub refit_age: Option<u32>,
     pub size: [u32; 2],
 }
 impl PoseInput {
@@ -176,7 +178,19 @@ pub(in crate::native) struct Build {
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) struct Refits {
     pub top: bool,
-    pub meshes: bool,
+    uniform: bool,
+    per_mesh: Box<[bool]>,
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl Refits {
+    pub(super) fn mesh(&self, slot: usize) -> bool {
+        self.per_mesh.get(slot).copied().unwrap_or(self.uniform)
+    }
+
+    #[cfg(feature = "dx12")]
+    pub(super) fn batch_updates(&self) -> bool {
+        self.uniform || !self.per_mesh.is_empty()
+    }
 }
 impl Build {
     /// Changing an index level changes the BLAS, not its vertex stream.
@@ -221,13 +235,24 @@ impl Build {
     }
 
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(super) const fn refits(&self) -> Refits {
+    pub(super) fn refits(&self) -> Refits {
         Refits {
             top: self.refit,
-            meshes: self.refit_meshes(),
+            uniform: self.refit && !self.rebuild_meshes,
+            per_mesh: if self.groups.is_some() && self.reuse.is_some() {
+                (0..self.meshes.len()).map(|i| self.refit_mesh(i)).collect()
+            } else {
+                Box::default()
+            },
         }
     }
-    pub(in crate::native) const fn refit_meshes(&self) -> bool {
+
+    pub(in crate::native) fn refit_mesh(&self, slot: usize) -> bool {
+        if self.groups.is_some()
+            && let Some(age) = self.meshes[slot].pose.as_ref().and_then(|p| p.refit_age)
+        {
+            return age > 0;
+        }
         self.refit && !self.rebuild_meshes
     }
 }
@@ -281,6 +306,58 @@ pub(crate) struct Acceleration {
     pub built: Rc<Cell<bool>>,
     pub count: usize,
     pub adapter: Adapter,
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) struct RefitScratch {
+    capacity: u64,
+    alignment: u64,
+    end: u64,
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl RefitScratch {
+    pub(super) const fn new(capacity: u64, alignment: u64) -> Self {
+        Self {
+            capacity,
+            alignment,
+            end: 0,
+        }
+    }
+
+    /// Offsets are relative to the aligned workspace base. A zero starts
+    /// a new batch. The caller orders the preceding writes before reuse.
+    pub(super) fn reserve(&mut self, bytes: u64) -> u64 {
+        assert!(bytes <= self.capacity);
+        if bytes == 0 {
+            self.end = 0;
+            return 0;
+        }
+        let offset = self
+            .end
+            .checked_next_multiple_of(self.alignment)
+            .filter(|&at| at <= self.capacity - bytes)
+            .unwrap_or(0);
+        self.end = offset + bytes;
+        offset
+    }
+}
+
+#[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]
+#[test]
+fn refit_scratch_packs_disjoint_ranges_and_wraps_only_at_a_barrier() {
+    let mut pool = RefitScratch::new(960, 256);
+    let offsets = [960, 1, 257, 192, 128, 832].map(|bytes| pool.reserve(bytes));
+    assert_eq!(offsets, [0, 0, 256, 768, 0, 0]);
+    // A driver may return an unaligned size or request no scratch at all.
+    let mut pool = RefitScratch::new(129, 64);
+    assert_eq!(
+        [0, 1, 63, 1, 1].map(|n| pool.reserve(n)),
+        [0, 0, 64, 128, 0]
+    );
+    let mut huge = RefitScratch::new(u64::MAX, 256);
+    assert_eq!(huge.reserve(u64::MAX), 0);
+    assert_eq!(huge.reserve(1), 0);
 }
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]

@@ -191,6 +191,9 @@ impl Barriers {
             *before = after;
         }
     }
+    pub(super) fn order_uav(&mut self, resource: &ID3D12Resource) {
+        self.0.push(make_uav(resource));
+    }
     pub(super) fn flush(&mut self, list: &ID3D12GraphicsCommandList) {
         if !self.0.is_empty() {
             record(list, &mut self.0);

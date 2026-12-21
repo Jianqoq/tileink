@@ -6,6 +6,10 @@ import numpy as np
 from . import poses
 
 
+def roulette_available(settings):
+    return settings.bounces >= 2
+
+
 def columns(m):
     return list(sum((tuple(c) for c in m.col), ()))
 
@@ -606,6 +610,8 @@ class SceneCache:
         self.shading = shading
         result = dict(version=2, size=size, objects=objects, lights=lights, images=images,
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
+                      path_roulette=settings.path_roulette and roulette_available(settings),
+                      roulette_threshold=settings.roulette_threshold,
                       mode=settings.mode, ray_geometry=settings.ray_geometry, tlas_mode=settings.tlas_mode,
                       lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
                       lod_cache_mib=settings.lod_cache_mib,

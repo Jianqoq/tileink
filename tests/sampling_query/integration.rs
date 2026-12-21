@@ -267,6 +267,19 @@ fn fixed_base_fuses_thin_glass_and_replans_for_a_solid() -> Result<()> {
     Ok(())
 }
 
+const fn repeated_color_map() -> pbr::Map {
+    pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [tileink::scene3d::AddressMode::Repeat; 2],
+        nearest: false,
+        minification: pbr::Minification::Linear,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    }
+}
+
 fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8>) -> Result<()> {
     let mapped = width.is_some();
     // Odd-sized image on a power-of-two page. The fixed sampler must wrap
@@ -321,16 +334,7 @@ fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8
             },
         ];
         if mapped {
-            materials[1].maps[0] = Some(pbr::Map {
-                image: 0,
-                uv: 0,
-                address: [tileink::scene3d::AddressMode::Repeat; 2],
-                nearest: false,
-                minification: pbr::Minification::Linear,
-                offset: [0.; 2],
-                scale: [1.; 2],
-                rotation: 0.,
-            });
+            materials[1].maps[0] = Some(repeated_color_map());
         }
         let instances = [0.25, -0.25].map(|z| pbr::Instance {
             motion_id: if z > 0. { 1 } else { 2 },
@@ -393,6 +397,88 @@ fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let texels = [255u8; 4 * 7];
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [([7, 1], texels.as_slice())])?;
+    upload.wait()?;
+    let mut leaf = pbr::Material {
+        metallic: 0.,
+        double_sided: true,
+        diffuse_transmission: 0.6,
+        ..Default::default()
+    };
+    leaf.maps[0] = Some(repeated_color_map());
+    let tilted = vertices().map(|v| Vertex {
+        normal: [-0.8, 0., -0.6],
+        ..v
+    });
+    let mesh = Mesh::new(&ctx, &tilted, &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[leaf],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            motion_id: 1,
+            model: Mat4::from_translation(Vec3::Z * 0.25),
+        }],
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+        msaa: Msaa::Off,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [17, 17])?;
+    hits.enable_secondary_motion();
+    hits.set_materials(&atlas, scene.materials)?;
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let mut local = GpuTransport::new(&hits)?;
+    let mut control = GpuTransport::new(&hits)?;
+    local.schedule = PathSchedule::Local;
+    for t in [&mut local, &mut control] {
+        t.sampling = PathSampling::Stratified;
+        t.split_signals = true;
+    }
+    // Direct light is valid on both sides of a thin sheet. The two
+    // grazing directions disagree on the geometric and shading sides.
+    for (direction, lit) in [
+        ([0., 0., -1.], true),
+        ([1., 0., -0.1], false),
+        ([-1., 0., 0.1], false),
+        ([0., 0., 1.], true),
+    ] {
+        let lights = GpuLights::new(&d, &[Light::lux(direction, [4.; 3])])?;
+        // Two bounces enable Local. Beyond the sheet every ray escapes
+        // into black, so the expected answer is just the direct response.
+        let cfg = TransportSettings {
+            rays: ReferenceSettings {
+                samples: 1,
+                max_bounces: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for t in [&mut local, &mut control] {
+            t.render(view, &hits, &lights, cfg)?.wait()?;
+        }
+        let a = d.read_f32(local.signals(&hits).unwrap().radiance)?;
+        let b = d.read_f32(control.signals(&hits).unwrap().radiance)?;
+        let center = a[8 * 17 + 8][0];
+        assert_eq!(local.active_schedule(), Some(PathSchedule::Megakernel));
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x, y, "response mismatch for {direction:?}");
+        }
+        assert_eq!(center > 0., lit, "{direction:?}: {center}");
+    }
+    ctx.check_validation()?;
     Ok(())
 }
 

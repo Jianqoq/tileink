@@ -166,9 +166,15 @@ uint branch=0;
     );
 #if TI_FILM_SINGLE && !TI_LOCAL_RESUME
 #if TI_FILTER_OUTPUT
+#if TI_EARLY_RR_GUIDES
+    // IDs and motion have already been published. Without daylight
+    // separation the final radiance encoder only needs optical distance.
+    rr_target.w=g.optical_target.w;
+#else
     ti_filter_primary(p,g);
 #if TI_RR_OUTPUT
     rr_target=g.optical_target;
+#endif
 #endif
 #if TI_NRD_OUTPUT
     filter_surface=float4(g.albedo,g.roughness);

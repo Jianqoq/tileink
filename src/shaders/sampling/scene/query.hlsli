@@ -332,6 +332,22 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
+#if defined(__spirv__) && TI_LOCAL_RAYGEN && TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE)
+    // With only opaque triangles a camera ray has no candidate work.
+    // A separate query gives SPIR-V constant traversal flags. Secondary
+    // rays still visit candidates for exact rejection at the source.
+    if(source.x==~0u){
+        RayQuery<TI_PRIMITIVE_FLAGS | RAY_FLAG_FORCE_OPAQUE> primary;
+        primary.TraceRayInline(scene_as,0u,mask,ray);
+        primary.Proceed();
+        if(primary.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
+        h.obj=TI_COMMITTED_OBJECT(primary);
+        h.prim=TI_COMMITTED_TRIANGLE(primary);
+        h.t=primary.CommittedRayT();
+        h.uv=primary.CommittedTriangleBarycentrics();
+        return true;
+    }
+#endif
     RayQuery<TI_PRIMITIVE_FLAGS> q;
 #ifdef TI_OPAQUE_SCENE
     uint primary_flags=RAY_FLAG_FORCE_OPAQUE;

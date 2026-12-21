@@ -40,6 +40,23 @@ bool ti_frame_pixel(inout uint2 p){
     return seed || any(p!=selected);
 }
 
+static const uint TI_FRAME_LEVELS=5u;
+
+// Every matching cell has the same coarsest parent and material. A set
+// bit only permits the normal lookup. The finer normal bins can straddle a
+// coarser bin boundary, so normals must not participate in this test.
+// Use bits 1..16 of the existing flags words. Bit 0 belongs to overflow.
+uint2 ti_frame_mask(float3 position,uint material){
+    float scale=asfloat(TI_RAW(18).w)/float(1u<<(TI_FRAME_LEVELS-1u));
+    float3 parent=floor(position*scale);
+    uint3 q=asuint(int3(clamp(parent,-2147483520.0f,2147483520.0f)));
+    // Merge -1 and 0 conservatively if tiny negative values flush to zero.
+    q+=q>>31u;
+    uint code=ti_pcg(q.x*73856093u+q.y*19349663u+q.z*83492791u+material*399168013u);
+    uint word=(code&(TI_RAW(18).z-1u))>>4u;
+    return uint2(24u*word+20u,2u<<(code&15u));
+}
+
 // A bounded probe failure is a cache miss. Use independent hashes for the
 // address and identity. Keep different materials and normal bins separate.
 uint ti_frame_slot(float3 position,float3 n,uint material,uint level,bool insert){
@@ -64,11 +81,13 @@ uint ti_frame_slot(float3 position,float3 n,uint material,uint level,bool insert
 
 bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 result){
     result=0;
-    [loop]for(uint k=0;k<5u;k++){
+    uint2 cover=ti_frame_mask(position,material);
+    if((frame_grid.Load(cover.x)&cover.y)==0u)return false;
+    [loop]for(uint k=0;k<TI_FRAME_LEVELS;k++){
         uint a=ti_frame_slot(position,normal,material,k,false);
         if(a==~0u)continue;
         uint4 z=frame_grid.Load4(a+4u);
-        if(z.w>0u && frame_grid.Load(a+20u)==0u){
+        if(z.w>0u && (frame_grid.Load(a+20u)&1u)==0u){
             result=float3(z.xyz)/(float(z.w)*65536.0f);
             return true;
         }
@@ -107,7 +126,9 @@ void ti_frame_insert(TiFrameVertex v,float3 radiance){
     float3 rgb=(radiance-v.prefix)/v.throughput;
     bool overflow=!all(isfinite(rgb)) || any(rgb<0) || any(rgb>=65536.0f);
     uint3 add=overflow?uint3(0,0,0):uint3(round(65536.0f*rgb));
-    [loop]for(uint k=0;k<5u;k++){
+    uint2 cover=ti_frame_mask(v.position,v.material);
+    frame_grid.InterlockedOr(cover.x,cover.y);
+    [loop]for(uint k=0;k<TI_FRAME_LEVELS;k++){
         uint a=ti_frame_slot(v.position,v.normal,v.material,k,true);
         if(a==~0u)continue;
         uint x,y,z;

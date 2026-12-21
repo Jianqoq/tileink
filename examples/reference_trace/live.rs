@@ -145,6 +145,11 @@ fn run_budget(
             Err(_) | Ok("0") => false,
             _ => return Err("invalid TRACE_ROULETTE".into()),
         },
+        roulette_threshold: env::var("TRACE_ROULETTE_THRESHOLD")
+            .ok()
+            .map(|v| v.parse::<f32>())
+            .transpose()?
+            .unwrap_or(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD),
         environment: export.sky,
         mode: match env::var("TRACE_MODE").as_deref() {
             Ok("hybrid") => TransportMode::Hybrid,

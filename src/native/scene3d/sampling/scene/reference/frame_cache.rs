@@ -5,7 +5,8 @@ use crate::{
     native::runtime::{adapter::Adapter, compute::PrivateScratch},
 };
 
-// Six u32 words per slot, including checksum and overflow marker.
+// Six u32 words per slot. The final word holds the overflow flag
+// and bits for the coarse occupancy check, cleared in the same dispatch.
 const STRIDE: u32 = 24;
 fn capacity(seeds: u32, limit: u32) -> Result<u32> {
     // Up to five entries per seed. Leave room for collisions but cap working

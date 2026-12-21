@@ -6,6 +6,7 @@ pub(super) struct Workspace {
     pub records: Rc<Arena>,
     memory: Rc<Arena>,
     pub scratch: u64,
+    pub alignment: u64,
 }
 impl Workspace {
     pub fn new(
@@ -48,6 +49,7 @@ impl Workspace {
                 records,
                 memory,
                 scratch,
+                alignment,
             },
             reused,
         ))

@@ -134,6 +134,9 @@ const EXACT: usize = 1 << 24;
 pub struct QueryView {
     pub(super) map: Acceleration,
     pub(super) identity: Rc<()>,
+    // Identifies the last revision that wrote affine rows. A Weak keeps
+    // the identity unique without retaining a scene or allocating per pose.
+    transform_revision: std::rc::Weak<()>,
     geometry_parent: Option<std::rc::Weak<()>>,
     pub(super) parent: Option<std::rc::Weak<()>>,
     opacity: opacity::Opacity,

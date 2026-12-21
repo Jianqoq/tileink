@@ -39,7 +39,7 @@ impl SceneStats {
             let changed = build.meshes[i..i + width].iter().any(|m| m.refresh);
             if mesh.previous.is_none() {
                 mesh_builds += usize::from(mesh.cached.is_none() || changed);
-            } else if changed && build.refit_meshes() {
+            } else if changed && build.refit_mesh(i) {
                 mesh_refits += 1;
             } else if changed {
                 mesh_builds += 1;
@@ -150,6 +150,44 @@ pub(super) fn validate(model: Mat4) -> Result<()> {
     }
     Ok(())
 }
+// A group owns one BLAS even when its materials have independent pose streams.
+// Give the first cycle evenly spaced deadlines. After the first rebuild every
+// group gets the full refit allowance. Idle groups do not spend it.
+fn next_age(age: Option<u32>, index: usize, count: usize, limit: u32) -> u32 {
+    let age = age.unwrap_or_else(|| {
+        let first = (2 * index as u64 + 1) * u64::from(limit) / (2 * count as u64);
+        limit - first as u32
+    });
+    if age < limit { age + 1 } else { 0 }
+}
+
+fn spread_pose_rebuilds(build: &mut Build, limit: u32) {
+    let Some(groups) = &build.groups else { return };
+    let heads = groups
+        .widths
+        .iter()
+        .zip(&build.meshes)
+        .filter(|(width, m)| **width != 0 && m.pose.is_some())
+        .count();
+    if heads < 2 {
+        return;
+    }
+    let mut index = 0;
+    for (i, &width) in groups.widths.iter().enumerate() {
+        if width == 0 {
+            continue;
+        }
+        let parts = &mut build.meshes[i..i + width];
+        let dirty = parts.iter().any(|m| m.refresh);
+        if let Some(pose) = &mut parts[0].pose {
+            if dirty {
+                pose.refit_age = Some(next_age(pose.refit_age, index, heads, limit));
+            }
+            index += 1;
+        }
+    }
+}
+
 impl QueryView {
     // Ordinary descriptors keep their addresses across pose refits. Partition
     // bounds and sampled endpoints still require per-instance invalidation.
@@ -275,6 +313,11 @@ impl QueryView {
             count: self.map.count,
             refit,
         };
+        // Work on the draft inputs. A failed native allocation must leave
+        // the last successful frame's maintenance ages untouched.
+        if mesh_dirty_flags {
+            spread_pose_rebuilds(&mut build, policy.max_refits);
+        }
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let consumed = retain
             && !self.static_rows.is_empty()
@@ -322,6 +365,9 @@ impl QueryView {
             }))
         .then(|| std::rc::Rc::downgrade(&self.identity));
         self.identity = std::rc::Rc::new(());
+        if !poses_only {
+            self.transform_revision = std::rc::Rc::downgrade(&self.identity);
+        }
         self.host_pose_changes.clear();
         if poses_only || mesh_dirty_flags && !resize && build.meshes.iter().any(|m| m.refresh) {
             self.host_pose_changes
@@ -362,6 +408,34 @@ pub(super) fn append(patches: &mut Vec<(usize, Vec<u8>)>, offset: usize, row: &[
     } else {
         patches.push((offset, bytemuck::cast_slice(row).to_vec()));
     }
+}
+
+#[test]
+fn grouped_blas_rebuilds_are_spread_and_age_only_on_new_poses() {
+    // Different group sizes share the same update period. The TLAS is due
+    // at step 13, when none of the four continually animated BLAS is due.
+    let mut ages = [None; 4];
+    let mut builds = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for step in 1..=40 {
+        let mut rebuilt = 0;
+        for (i, age) in ages.iter_mut().enumerate() {
+            *age = Some(next_age(*age, i, 4, 12));
+            if *age == Some(0) {
+                rebuilt += 1;
+                builds[i].push(step);
+            }
+        }
+        assert!(rebuilt <= 1);
+        if step % 13 == 0 {
+            assert_eq!(rebuilt, 0);
+        }
+    }
+    assert_eq!(builds[0], [2, 15, 28]);
+    assert_eq!(builds[3], [11, 24, 37]);
+    assert_eq!(next_age(Some(10), 0, 4, 5), 0);
+    assert_eq!(next_age(None, 0, 4, 0), 0);
+    assert_eq!(next_age(Some(u32::MAX), 1, 4, u32::MAX), 0);
+    assert_eq!(next_age(None, 18, 20, 1), 0);
 }
 
 #[test]

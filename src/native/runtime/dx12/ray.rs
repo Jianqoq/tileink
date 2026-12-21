@@ -38,13 +38,14 @@ pub(crate) struct Storage {
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
     pub(in crate::native::runtime) standard: [u64; 2],
-    geometry: Vec<(usize, Geometry)>,
+    geometry: Vec<(usize, Geometry, u64)>,
     groups: Vec<GroupBuild>,
     count: u32,
 }
 struct GroupBuild {
     first: usize,
     previous: bool,
+    scratch: u64,
     parts: Vec<Geometry>,
 }
 impl GroupBuild {
@@ -240,19 +241,22 @@ impl Dx12 {
                 let first = bottom.len();
                 parts.push(g);
                 if parts.len() == data.width(first) {
-                    let group = GroupBuild {
+                    let mut group = GroupBuild {
                         first,
+                        scratch: 0,
                         previous: previous.is_some(),
                         parts: std::mem::take(&mut parts),
                     };
                     let dirty = data.meshes[first..=i].iter().any(|m| m.refresh);
                     let shared = if let Some((old, slot)) = previous {
                         if dirty {
-                            max_scratch = max_scratch.max(prebuild(&group.inputs())[1]);
+                            group.scratch = prebuild(&group.inputs())[1];
+                            max_scratch = max_scratch.max(group.scratch);
                         }
                         Rc::clone(&old.bottom[slot])
                     } else {
                         let [size, scratch] = prebuild(&group.inputs());
+                        group.scratch = scratch;
                         max_scratch = max_scratch.max(scratch);
                         let handle =
                             allocate(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
@@ -276,7 +280,7 @@ impl Dx12 {
                     allocate(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
                 bottom.push(Bottom::new(handle, size));
             }
-            geometry.push((i, g));
+            geometry.push((i, g, scratch));
         }
         let clusters = cluster_plan
             .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &bottom))
@@ -306,7 +310,7 @@ impl Dx12 {
             device,
             geometry
                 .iter()
-                .filter_map(|(i, _)| poses[*i].is_none().then_some(*i))
+                .filter_map(|(i, _, _)| poses[*i].is_none().then_some(*i))
                 .collect(),
         )?;
         let views = prior
@@ -413,7 +417,10 @@ impl Storage {
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         );
-        let build = |mut inputs: Inputs, out: &ID3D12Resource, source: Option<&ID3D12Resource>| {
+        let dispatch = |mut inputs: Inputs,
+                        out: &ID3D12Resource,
+                        source: Option<&ID3D12Resource>,
+                        offset: u64| {
             if source.is_some() {
                 inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
             }
@@ -426,11 +433,15 @@ impl Storage {
                         Inputs: inputs,
                         SourceAccelerationStructureData: source
                             .map_or(0, |s| s.GetGPUVirtualAddress()),
-                        ScratchAccelerationStructureData: self.work.scratch.GetGPUVirtualAddress(),
+                        ScratchAccelerationStructureData: self.work.scratch.GetGPUVirtualAddress()
+                            + offset,
                     },
                     None,
                 );
             }
+        };
+        let build = |inputs: Inputs, out: &ID3D12Resource, source: Option<&ID3D12Resource>| {
+            dispatch(inputs, out, source, 0);
             buffer::uav_barrier(list, out);
         };
         if let Some(t) = timers {
@@ -461,44 +472,88 @@ impl Storage {
                 pose.record(list);
             }
         }
-        for (slot, _) in &self.geometry {
+        for (slot, _, _) in &self.geometry {
             if let Some(p) = &self.poses[*slot] {
                 p.record(list);
             }
         }
-        for group in &self.groups {
-            let dst = &self.bottom[group.first].handle;
-            buffer::uav_barrier(list, dst);
-            build(
-                group.inputs(),
-                dst,
-                (group.previous && self.refit.meshes).then_some(dst),
-            );
-            buffer::uav_barrier(list, &self.work.scratch);
-        }
-        for (slot, g) in &self.geometry {
-            let dst = &self.bottom[*slot].handle;
-            let posed = self.poses[*slot].as_ref();
-            if posed.is_some() {
-                buffer::uav_barrier(list, dst);
+        // Each ordinary in-place update writes a distinct BLAS. Order
+        // prior readers and subsequent TLAS consumers once per batch.
+        // Micromap baking and CLAS have their own scratch dependencies.
+        let batched = self.refit.batch_updates()
+            && self.groups.len() + self.geometry.len() > 1
+            && self.clusters.is_none()
+            && !self.has_omm
+            && self.groups.iter().all(|g| g.previous)
+            && self
+                .geometry
+                .iter()
+                .all(|(slot, _, _)| self.poses[*slot].as_ref().is_some_and(|p| p.previous));
+        if batched {
+            let jobs = self
+                .groups
+                .iter()
+                .map(|g| (g.first, g.inputs(), g.scratch))
+                .chain(
+                    self.geometry
+                        .iter()
+                        .map(|(slot, g, bytes)| (*slot, blas(g, true), *bytes)),
+                );
+            let mut barriers = buffer::Barriers::default();
+            for (slot, _, _) in jobs.clone() {
+                barriers.order_uav(&self.bottom[slot].handle);
             }
-            let mask = posed.and_then(|p| p.mask.as_deref());
-            if let Some(m) = mask
-                && posed.is_some_and(|p| p.bake)
-            {
-                m.record(build);
+            barriers.flush(list);
+            let mut pool = super::super::ray::RefitScratch::new(
+                self.work.scratch_bytes,
+                u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT),
+            );
+            for (slot, inputs, bytes) in jobs {
+                let offset = pool.reserve(bytes);
+                if offset == 0 && barriers.len() != 0 {
+                    buffer::uav_barrier(list, &self.work.scratch);
+                }
+                let dst = &self.bottom[slot].handle;
+                dispatch(inputs, dst, self.refit.mesh(slot).then_some(dst), offset);
+                barriers.order_uav(dst);
+            }
+            barriers.order_uav(&self.work.scratch);
+            barriers.flush(list);
+        } else {
+            for group in &self.groups {
+                let dst = &self.bottom[group.first].handle;
+                buffer::uav_barrier(list, dst);
+                build(
+                    group.inputs(),
+                    dst,
+                    (group.previous && self.refit.mesh(group.first)).then_some(dst),
+                );
                 buffer::uav_barrier(list, &self.work.scratch);
             }
-            micromap::with_geometry(g, mask, |g| {
-                build(
-                    blas(g, posed.is_some()),
-                    dst,
-                    posed
-                        .filter(|p| p.previous && self.refit.meshes)
-                        .map(|_| dst),
-                );
-            });
-            buffer::uav_barrier(list, &self.work.scratch);
+            for (slot, g, _) in &self.geometry {
+                let dst = &self.bottom[*slot].handle;
+                let posed = self.poses[*slot].as_ref();
+                if posed.is_some() {
+                    buffer::uav_barrier(list, dst);
+                }
+                let mask = posed.and_then(|p| p.mask.as_deref());
+                if let Some(m) = mask
+                    && posed.is_some_and(|p| p.bake)
+                {
+                    m.record(build);
+                    buffer::uav_barrier(list, &self.work.scratch);
+                }
+                micromap::with_geometry(g, mask, |g| {
+                    build(
+                        blas(g, posed.is_some()),
+                        dst,
+                        posed
+                            .filter(|p| p.previous && self.refit.mesh(*slot))
+                            .map(|_| dst),
+                    );
+                });
+                buffer::uav_barrier(list, &self.work.scratch);
+            }
         }
         if let Some(t) = timers {
             t.bottom.mark_end(list)?;

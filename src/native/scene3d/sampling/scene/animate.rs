@@ -294,6 +294,9 @@ impl QueryCache {
         v.parent = (!rebase && v.revision != 0).then(|| Rc::downgrade(&v.identity));
         v.geometry_parent = (!rebase).then(|| Rc::downgrade(&v.identity));
         v.identity = Rc::new(());
+        if !hold || rebase {
+            v.transform_revision = Rc::downgrade(&v.identity);
+        }
         v.patches.clear();
         // Poses already have a per-mesh version for BLAS refresh. Fold those
         // flags once instead of marking every instance. Endpoint edits (2)

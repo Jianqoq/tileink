@@ -48,7 +48,7 @@ pub struct GpuReferenceTracer {
     pub(super) direct: Option<NativeTexture>,
     pub(super) deferred_direct: bool,
     pub(super) hybrid_film: Option<[f32; 2]>,
-    pub(super) path_roulette: bool,
+    pub(super) roulette_scale: Option<f32>,
     pub(super) indirect_denoise: [f32; 3],
     pub(super) indirect: Option<(NativeTexture, ShaderPipeline)>,
     pub(super) sampling: super::PathSampling,
@@ -104,7 +104,7 @@ impl GpuReferenceTracer {
             direct: None,
             deferred_direct: false,
             hybrid_film: None,
-            path_roulette: false,
+            roulette_scale: None,
             indirect_denoise: [0.; 3],
             indirect: None,
             device: device.clone(),
@@ -384,7 +384,7 @@ impl GpuReferenceTracer {
         let dense_local = single_path
             && local
             && deferred
-            && !self.path_roulette
+            && self.roulette_scale.is_none()
             && options.max_bounces >= 3
             && (context.backend() == crate::NativeBackend::Dx12 || (standalone && single_solid));
         let rough_base = local && palette.standard && palette.rough_base && !palette.has_solids;
@@ -404,7 +404,7 @@ impl GpuReferenceTracer {
             && self.caustics == 1
             && !self.guiding
             && !photons
-            && input.frame_seeds.is_none()
+            && (input.frame_seeds.is_none() || surface_path)
             && palette.standard
             && !palette.has_solids
             && palette.linear_repeat
@@ -516,7 +516,7 @@ impl GpuReferenceTracer {
             white_specular: false,
             terminal_visibility,
             masks: MaskSampling::for_scene(scene, local, linear_repeat),
-            roulette: self.path_roulette && options.max_bounces >= 2,
+            roulette: self.roulette_scale.is_some() && options.max_bounces >= 2,
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
             lights: if local_lighting
@@ -621,6 +621,11 @@ impl GpuReferenceTracer {
             ));
         }
         features.filter = filter.map(|f| f.method);
+        // The fused distant Path entry has its own material fetch. It can
+        // use the same fixed stride without requiring a particular light.
+        if features.filter.is_some() && features.distant_path() {
+            features.uniform_pose_stride = !scene.extended && scene.compact_poses;
+        }
         features.tile_record = features.can_pack_tile(context.backend(), scene.keys.len());
         // The fused launch was checked at 8x8 granularity. A queue can pad
         // a partial right or bottom tile to 40x40 and exceed the ray limit.
@@ -773,6 +778,9 @@ impl GpuReferenceTracer {
         } else {
             self.frame_grid = None;
         }
+        // Uniform for the whole view. Changing the threshold does not
+        // require a new shader permutation or an additional binding.
+        raw[17][2] = self.roulette_scale.unwrap_or_default().to_bits();
         raw[17][3] = self.photon_radius.to_bits();
         raw[17][0] = u32::from(self.joint_mis);
         if let Some(sky) = &lights.extra.environment {
