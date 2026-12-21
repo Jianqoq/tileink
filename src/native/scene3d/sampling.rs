@@ -7,6 +7,8 @@ mod allocator;
 mod config;
 pub mod diagnostics;
 mod gpu;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) use gpu::program as compute_program;
 pub mod resident;
 mod resources;
 pub mod scene;

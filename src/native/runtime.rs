@@ -2,6 +2,7 @@
 pub(super) mod adapter;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub mod allocations;
+pub(super) mod pose;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(crate) mod profile;
 pub(super) mod ray;

@@ -280,7 +280,7 @@ impl QueryCache {
                     && key.policy.endpoints == policy.endpoints
                     && match (chain.stream, v.inputs[key.slot].pose.as_ref()) {
                         (None, None) => true,
-                        (Some(s), Some(p)) => Rc::ptr_eq(&s.image.state, &p.image),
+                        (Some(s), Some(p)) => Rc::ptr_eq(&s.storage, &p.source),
                         _ => false,
                     }
                     && mesh.holds_exact(&v.meshes[key.slot])

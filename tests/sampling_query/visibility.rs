@@ -379,6 +379,99 @@ fn evaluated_batch_publishes_all_poses_or_none_across_layout_changes() -> Result
 }
 
 #[test]
+fn sparse_pose_capture_tracks_each_rotating_destination() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((mut ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let timings = ctx.capabilities().gpu_timestamps;
+    if timings {
+        ctx.set_pass_profiling(true)?;
+    }
+    let d = SamplingDevice::new(&ctx);
+    let quad = vertices().map(|mut v| {
+        v.position[0] *= 0.125;
+        v
+    });
+    let mut big = vec![quad[0]; 256];
+    big.extend(quad);
+    let a = Mesh::new(
+        &ctx,
+        &big,
+        &QUAD.iter().map(|i| i + 256).collect::<Vec<_>>(),
+    )?;
+    let b = Mesh::new(&ctx, &quad, QUAD)?;
+    let (left, _first) = Stream::from_evaluated_vertices(&ctx, &big)?;
+    let (right, _second) = Stream::from_vertices(&ctx, &quad)?;
+    let a = LodChain::new(&a).with_stream(&left, None)?;
+    let b = LodChain::new(&b).with_stream(&right, None)?;
+    let tex = ctx.create_texture(1, 1)?;
+    let mut source = Scene3D::new(&ctx);
+    for (id, chain, x) in [(0, &a, -0.5), (1, &b, 0.5)] {
+        let mut item = layer(chain, &tex, 0.5);
+        item.model.w_axis.x = x;
+        source.set(id, item)?;
+    }
+    let mut cache = QueryCache::new(&d);
+    let mut pass = GpuVisibility::new(&d, [8, 2])?;
+    pass.enable_secondary_motion();
+    let mut prior = [0f32; 2];
+    let mut grids = Vec::new();
+    // At frame 2, left has stopped but the destination still contains
+    // frame 0. From frame 3 both copies have the correct left pose.
+    for offsets in [
+        [0., 0.],
+        [0.1, 0.],
+        [0.1, 0.08],
+        [0.1, -0.05],
+        [-0.1, -0.05],
+        [-0.1, 0.1],
+    ] {
+        for (i, stream, bind) in [(0, &left, big.as_slice()), (1, &right, quad.as_slice())] {
+            if offsets[i] != prior[i] {
+                let mut moved = bind.to_vec();
+                for v in &mut moved {
+                    v.position[0] += offsets[i];
+                }
+                drop(stream.update_vertices(&moved)?);
+            }
+        }
+        let view = source.queries(&mut cache, |_| QueryFlags::default())?;
+        let job = pass.run(view, PrimaryCamera::default())?;
+        if timings {
+            let profile = job
+                .wait_with_gpu_profile()?
+                .expect("missing motion profile");
+            grids.push(
+                profile
+                    .passes
+                    .iter()
+                    .rev()
+                    .find_map(|p| p.grid)
+                    .expect("missing capture grid"),
+            );
+        } else {
+            job.wait()?;
+        }
+        let hits = d.read_f32(pass.hits())?;
+        for (i, pixel) in [(0, 2), (1, 6)] {
+            let expected = 4. * (prior[i] - offsets[i]);
+            let velocity = hits[32 + pixel][0];
+            assert!(
+                (velocity - expected).abs() < 1e-4,
+                "slot {i}: {velocity} expected {expected}"
+            );
+        }
+        prior = offsets;
+    }
+    if timings {
+        assert!(grids[3][0] < grids[2][0], "{grids:?}");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn evaluated_stream_reprojects_nonrigid_vertices_with_prior_transform() -> Result<()> {
     for compact in [false, true] {
         reproject_evaluated_stream(compact)?;

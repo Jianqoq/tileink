@@ -366,7 +366,7 @@ impl GeometryViews {
                     let (buffer, len) = if i % 3 == 2
                         && let Some(p) = &map.poses[index]
                     {
-                        (&p.vertices, p.bytes)
+                        (p.buffer(), p.bytes)
                     } else {
                         mesh.buffers()[usize::from(i % 3 == 1)]
                     };

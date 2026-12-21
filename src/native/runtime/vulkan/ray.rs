@@ -63,7 +63,6 @@ pub(in crate::native) struct Level {
     geometry: Geometry,
     count: u32,
     group: Option<Box<Group>>,
-    scratch: u64,
     micromap: Option<Rc<micromap::Mask>>,
 }
 #[derive(Default)]
@@ -203,7 +202,6 @@ impl Vulkan {
                 geometry,
                 count,
                 group: None,
-                scratch: 0,
                 micromap: None,
             })
         };
@@ -214,18 +212,18 @@ impl Vulkan {
         }
         let mut compact = Vec::new();
         let mut poses = Vec::new();
-        let mut streams = data.pose_buffers(
-            |slot| Some(Rc::clone(&prior?.poses[slot].as_ref()?.vertices)),
-            |p| {
-                let bytes = u64::from(p.size[1]) * u64::from(p.size[0]) * 16;
-                allocate(
-                    bytes,
-                    U::STORAGE_BUFFER | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
-                    M::DEVICE_LOCAL,
-                )
-                .map(Rc::new)
-            },
-        )?;
+        let mut streams = data.pose_buffers(|p| {
+            let bytes = u64::from(p.size[1]) * u64::from(p.size[0]) * 16;
+            allocate(
+                bytes,
+                U::STORAGE_BUFFER
+                    | U::TRANSFER_SRC
+                    | U::TRANSFER_DST
+                    | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+                M::DEVICE_LOCAL,
+            )
+            .map(|a| crate::native::runtime::buffer::Allocation::Vulkan(Rc::new(a)))
+        })?;
         let mut bottom = Vec::with_capacity(data.meshes.len());
         let mut build_meshes = Vec::new();
         let mut group = Group::default();
@@ -236,15 +234,14 @@ impl Vulkan {
                 return Err("indexed mesh exceeds storage descriptor range".into());
             }
             let previous = prior.zip(m.previous);
-            let pose = streams[i].take().map(|(vertices, upload)| Pose {
-                vertices,
-                upload,
+            let pose = streams[i].take().map(|stream| Pose {
+                vertices: stream.vertices,
+                upload: stream.upload,
                 previous: previous.is_some(),
             });
             poses.push(pose);
             if let Some((old, slot)) = previous {
                 if m.refresh {
-                    let l = &old.bottom[slot].handle;
                     if m.clustered {
                         let job = cluster_plan
                             .as_ref()
@@ -256,7 +253,7 @@ impl Vulkan {
                     } else {
                         // Refit preserves the descriptor layout, including
                         // the full geometry list of a compound BLAS.
-                        max_scratch = max_scratch.max(l.scratch);
+                        max_scratch = max_scratch.max(old.bottom[slot].scratch);
                     }
                     build_meshes.push(i);
                 }
@@ -271,7 +268,7 @@ impl Vulkan {
                         Rc::new(arena),
                         false,
                     )?;
-                    bottom.push(Bottom::new(dst, n));
+                    bottom.push(Bottom::new(dst, n, 0));
                     compact.push((i, Rc::clone(src)));
                 } else {
                     bottom.push(Rc::clone(&old.bottom[slot]));
@@ -288,7 +285,7 @@ impl Vulkan {
                 return Err("native ray triangle count exceeds device limit".into());
             }
             let stride = m.vertex_stride();
-            let vb = poses[i].as_ref().map_or(vb, |p| &*p.vertices);
+            let vb = poses[i].as_ref().map_or(vb, Pose::buffer);
             let micromap = m
                 .pose
                 .as_ref()
@@ -313,7 +310,6 @@ impl Vulkan {
                     kind: Kind::BOTTOM_LEVEL,
                     dynamic: poses[i].is_some(),
                     group: None,
-                    scratch: 0,
                     geometry: Geometry::default(),
                     count,
                     micromap,
@@ -395,8 +391,7 @@ impl Vulkan {
             let mut dst = level(Kind::BOTTOM_LEVEL, geometry, count, Rc::new(arena), dynamic)?;
             dst.micromap = micromap;
             dst.group = parts;
-            dst.scratch = work;
-            bottom.resize(i + 1, Bottom::new(dst, bytes));
+            bottom.resize(i + 1, Bottom::new(dst, bytes, work));
         }
         let clusters = cluster_plan
             .map(|p| cluster::Ops::new(self, data, p, prior, &bottom, &poses, address))
@@ -559,7 +554,7 @@ impl Storage {
                 .iter()
                 .flatten()
                 .filter(|p| seen.insert(Rc::as_ptr(&p.vertices) as usize))
-                .map(|p| p.vertices.capacities[0])
+                .map(|p| p.buffer().capacities[0])
                 .sum::<u64>()
             + self
                 .bottom
@@ -640,7 +635,7 @@ impl Storage {
                     self.refit.mesh(slot) && self.poses[slot].as_ref().is_some_and(|p| p.previous);
                 // Fresh builds and micromaps keep their existing dependencies.
                 let offset = pool.reserve(if update && l.micromap.is_none() {
-                    l.scratch
+                    self.bottom[slot].scratch
                 } else {
                     0
                 });

@@ -399,18 +399,15 @@ impl Tracking {
             hi = hi.max(d);
         }
         if lo.is_finite() && hi.is_finite() {
-            self.current.set(Some((
-                stream.image.state.content_version.get(),
-                Motion { lo, hi },
-            )));
+            self.current
+                .set(Some((stream.storage.version.get(), Motion { lo, hi })));
         }
     }
     fn motion(stream: &Stream, source: &Rc<Source>) -> Option<Motion> {
         let tracking = stream.refinement.as_ref()?;
         let (version, delta) = tracking.current.get()?;
-        (version == stream.image.state.content_version.get()
-            && tracking.source.as_ptr() == Rc::as_ptr(source))
-        .then_some(delta)
+        (version == stream.storage.version.get() && tracking.source.as_ptr() == Rc::as_ptr(source))
+            .then_some(delta)
     }
 }
 impl Stream {

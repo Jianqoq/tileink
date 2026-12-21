@@ -3,10 +3,26 @@ Texture2D<float4> moved : register(t0);
 Texture2D<float4> fans : register(t1);
 #endif
 Texture2D<float4> mapping : register(t2);
+#if TI_LINEAR
+RWByteAddressBuffer pose_out : register(u3);
+#else
 #ifdef __spirv__
 [[vk::image_format("rgba32f")]]
 #endif
 RWTexture2D<float4> pose_out : register(u3);
+#endif
+
+void write_vertex(uint2 p, float4 position, float4 normal) {
+#if TI_LINEAR
+    uint address = 32u * (256u * p.y + p.x);
+    pose_out.Store4(address, asuint(position));
+    pose_out.Store4(address + 16u, asuint(normal));
+#else
+    uint2 q = uint2(2 * p.x, p.y);
+    pose_out[q] = position;
+    pose_out[q + uint2(1,0)] = normal;
+#endif
+}
 
 #if TI_TILED
 groupshared float3 cache[TI_TILED];
@@ -37,10 +53,8 @@ void wind_surface(uint2 p : SV_DispatchThreadID) {
     uint begin = 2 * info.y + info.w;
     float4 pair = 0;
 #endif
-    uint2 out_pos = uint2(2 * p.x, p.y);
     if (!info.z) {
-        pose_out[out_pos] = 0;
-        pose_out[out_pos + uint2(1,0)] = 0;
+        write_vertex(p, 0, 0);
         return;
     }
     float3 x = point_at(info.x);
@@ -68,6 +82,5 @@ void wind_surface(uint2 p : SV_DispatchThreadID) {
     }
     float len2 = dot(sum,sum);
     float3 normal = len2 > 0 ? sum * rsqrt(len2) : float3(0,0,1);
-    pose_out[out_pos] = float4(x, 1);
-    pose_out[out_pos + uint2(1,0)] = float4(normal, 0);
+    write_vertex(p, float4(x, 1), float4(normal, 0));
 }

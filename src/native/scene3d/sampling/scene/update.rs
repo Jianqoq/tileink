@@ -205,7 +205,7 @@ impl QueryView {
         for m in &mut meshes {
             if let Some(p) = &mut m.pose {
                 m.refresh = p.changed();
-                p.version = p.image.content_version.get();
+                p.version = p.source.version.get();
             }
         }
         meshes

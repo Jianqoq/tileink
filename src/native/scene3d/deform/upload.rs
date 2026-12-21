@@ -27,15 +27,15 @@ impl VertexUploads {
         let &(first, _) = updates
             .first()
             .ok_or_else(|| invalid("empty pose upload"))?;
-        let ctx = &first.image.context;
+        let ctx = &first.context;
         let mut batch = ComputeBatch::new();
-        let mut bounds = Vec::with_capacity(updates.len());
+        let mut writes = Vec::with_capacity(updates.len());
         self.words.resize_with(updates.len(), Rc::default);
         for (&(stream, vertices), words) in updates.iter().zip(&mut self.words) {
-            if !ctx.shares_device(&stream.image.context) || vertices.len() != stream.count {
+            if !ctx.shares_device(&stream.context) || vertices.len() != stream.count {
                 return Err(invalid("pose vertex count or device mismatch"));
             }
-            let [width, height] = stream.image.size;
+            let [width, height] = stream.storage.size;
             let dst = Rc::make_mut(words);
             dst.resize((width * height * 4) as usize, 0);
             let extent = if width == super::FULL_WIDTH {
@@ -43,15 +43,23 @@ impl VertexUploads {
             } else {
                 pack::<8>(vertices, dst)?
             };
-            bounds.push(extent);
-            batch
-                .add_upload(&stream.image, Rc::clone(words))
-                .map_err(NativeError::Recording)?;
+            let target = stream.storage.destination(ctx);
+            if let Some(buffer) = &target {
+                batch
+                    .upload_buffer_words(buffer, Rc::clone(words))
+                    .map_err(NativeError::Recording)?;
+            } else {
+                batch
+                    .add_upload(&stream.storage.target(ctx)?, Rc::clone(words))
+                    .map_err(NativeError::Recording)?;
+            }
+            writes.push((extent, target));
         }
         let upload = ctx.submit_compute(&batch)?;
-        for (&(stream, vertices), extent) in updates.iter().zip(bounds) {
+        for (&(stream, vertices), (extent, target)) in updates.iter().zip(writes) {
             #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
             let _ = vertices;
+            stream.storage.publish(target);
             stream.bounds.set(Some(extent));
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             if let Some(tracker) = &stream.refinement {

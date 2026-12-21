@@ -263,7 +263,7 @@ impl Ops {
                 let m = &data.meshes[i];
                 let vb = poses[i]
                     .as_ref()
-                    .map_or_else(|| m.geometry.buffers()[0].0, |p| &*p.vertices);
+                    .map_or_else(|| m.geometry.buffers()[0].0, |p| p.buffer());
                 let l = &bottom[i].handle;
                 Source {
                     output: address(&l.arena),

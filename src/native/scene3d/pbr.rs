@@ -181,9 +181,9 @@ struct Draw<'a> {
     atlas: usize,
     motion_id: u64,
     mesh: &'a Mesh,
-    stream: Option<&'a NativeTexture>,
+    stream: Option<&'a super::deform::Stream>,
 
-    previous: Option<&'a NativeTexture>,
+    previous: Option<&'a super::deform::Stream>,
     model: Mat4,
     basis: [[f32; 4]; 3],
     sign: f32,
@@ -505,8 +505,8 @@ impl Scene<'_> {
                 atlas: self.atlas.slot(i.material),
                 motion_id: i.motion_id,
                 mesh,
-                stream: i.geometry.stream.map(|s| &s.image),
-                previous: i.geometry.previous.map(|s| &s.image),
+                stream: i.geometry.stream,
+                previous: i.geometry.previous,
                 model: i.model,
                 sign: i.model.determinant().signum(),
                 basis: std::array::from_fn(|k| {
@@ -961,14 +961,11 @@ impl Scene<'_> {
                 if skip {
                     continue;
                 }
-                let stream = d
-                    .stream
-                    .map(|s| batch.import_texture(s).map_err(NativeError::Recording))
-                    .transpose()?;
+                let stream = d.stream.map(|s| s.raster(&mut batch)).transpose()?;
                 let prior = d
                     .previous
                     .filter(|_| stage == Stage::Warp)
-                    .map(|p| batch.import_texture(p).map_err(NativeError::Recording))
+                    .map(|p| p.raster(&mut batch))
                     .transpose()?;
                 let clip = f.camera * d.model;
                 if d.stream.is_none() && d.mesh.bounds.outside(clip) {

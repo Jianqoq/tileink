@@ -269,7 +269,7 @@ impl ComputeBatch {
             [size[0], size[1]],
             size[2],
             array,
-            resource::TextureBytes::Pixels(pixels),
+            resource::UploadBytes::Words(pixels),
         )
     }
     fn texture(
@@ -277,7 +277,7 @@ impl ComputeBatch {
         size: [u32; 2],
         layers: u32,
         array: bool,
-        bytes: resource::TextureBytes,
+        bytes: resource::UploadBytes,
     ) -> Result<ResourceId> {
         let texture = Texture::new(size, layers, array, bytes)?;
         let id = ResourceId {

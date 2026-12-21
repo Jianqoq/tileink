@@ -218,7 +218,7 @@ fn pipeline(
     program(src, "sample_grid", size, &kinds, slots)
 }
 
-pub(super) fn program(
+pub(in crate::native::scene3d) fn program(
     src: ShaderSources,
     entry: &'static str,
     size: [u32; 2],

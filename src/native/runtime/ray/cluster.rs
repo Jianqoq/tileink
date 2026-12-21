@@ -55,6 +55,7 @@ impl super::Bottom {
             _reservation: reservation,
             handle,
             bytes: slot.bytes,
+            scratch: 0,
             animation,
             compact_size: std::cell::Cell::new(None),
         }))

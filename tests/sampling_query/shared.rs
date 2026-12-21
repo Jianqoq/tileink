@@ -329,7 +329,7 @@ fn pose_batch_keeps_shared_and_independent_blas_inputs_current() -> Result<()> {
 
 #[cfg(feature = "vulkan")]
 #[test]
-fn vulkan_pose_writes_blas_rows_only_for_changed_meshes() -> Result<()> {
+fn vulkan_pose_uploads_bypass_atlas_after_the_initial_build() -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((mut ctx, _)) = device()? else {
         return Ok(());
@@ -359,7 +359,7 @@ fn vulkan_pose_writes_blas_rows_only_for_changed_meshes() -> Result<()> {
         let chain = LodChain::new(&mesh).with_stream(&stream, None)?;
         let mut scene = layers(&ctx, &chain, &tex, &[1., 6.])?;
         let mut cache = QueryCache::new(&d);
-        for (z, offset, writes) in [(1., 0., 1), (2., 0., 0), (2., 1., 1)] {
+        for (z, offset, writes) in [(1., 0., 1), (2., 0., 0), (2., 1., 0)] {
             scene.set(0, layer(&chain, &tex, z))?;
             let _update = if offset > 0. {
                 for v in &mut data {
@@ -403,7 +403,10 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
     let (driver, upload) = Deformer::upload(
         &ctx,
         &vertices,
-        &[Attributes::default(); 4],
+        &[Attributes {
+            tangent: [1., 0., 0., -1.],
+            ..Default::default()
+        }; 4],
         &[Influence {
             joints: [0; 4],
             weights: [1., 0., 0., 0.],
@@ -451,6 +454,16 @@ fn posed_blas_tracks_morph_and_joint_poses_without_rest_pose_aliases() -> Result
         }
         let _submit = q.run(view, &rays, 255)?;
         assert_eq!(d.read_f32(q.texture())?[0], [1., 1., 1. + 2. * k, 1.]);
+    }
+    // A normal-mapped mesh needs the full 48-byte stream even when the
+    // acceleration structure itself only consumes the position.
+    let mut result = vertices;
+    let mut attrs = [Attributes::default(); 4];
+    stream.snapshot(&mut result, &mut attrs)?;
+    for (v, attr) in result.iter().zip(attrs) {
+        assert_eq!(v.position[2], 2.);
+        assert_eq!(v.normal, [0., 0., 1.]);
+        assert_eq!(attr.tangent, [1., 0., 0., -1.]);
     }
     // A shared mesh can simultaneously own an endpoint and an occluder.
     let mut shared = layers(&ctx, &rest, &tex, &[0.5])?;

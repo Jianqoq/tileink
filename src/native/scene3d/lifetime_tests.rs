@@ -61,7 +61,7 @@ fn gpu_skin_morph_and_stream_reuse_match_reference() -> Result<(), NativeError> 
         stream.snapshot(&mut vertices, &mut attrs)?;
         let mut read = ComputeBatch::new();
         let id = read
-            .import_texture(&stream.image)
+            .import_texture(&stream.storage.texture(&ctx)?)
             .map_err(NativeError::Recording)?;
         read.readback(id).map_err(NativeError::Recording)?;
         let data = ctx.submit_compute(&read)?.readback()?;
@@ -157,7 +157,7 @@ fn gpu_skin_batches_apply_inverse_mesh_and_inverse_bind_in_the_correct_order()
     let mut batch = ComputeBatch::new();
     for s in [&a, &b, &c] {
         let id = batch
-            .import_texture(&s.image)
+            .import_texture(&s.storage.texture(&ctx)?)
             .map_err(NativeError::Recording)?;
         batch.readback(id).map_err(NativeError::Recording)?;
     }

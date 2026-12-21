@@ -867,7 +867,7 @@ impl GpuReferenceTracer {
                     raw[13 + i] = row.map(f32::to_bits);
                 }
                 if let Some(previous) = snapshot {
-                    scene.pose_ranges(Some(previous), |range| raw.push(range))?;
+                    scene.pose_ranges(Some(previous), &[], |range| raw.push(range))?;
                 }
             }
             if surface_motion && raw[12][0] == 0 {

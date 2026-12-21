@@ -38,14 +38,13 @@ pub(crate) struct Storage {
     pub(in crate::native) scratch_reused: bool,
     pub(in crate::native) top_reused: bool,
     pub(in crate::native::runtime) standard: [u64; 2],
-    geometry: Vec<(usize, Geometry, u64)>,
+    geometry: Vec<(usize, Geometry)>,
     groups: Vec<GroupBuild>,
     count: u32,
 }
 struct GroupBuild {
     first: usize,
     previous: bool,
-    scratch: u64,
     parts: Vec<Geometry>,
 }
 impl GroupBuild {
@@ -132,10 +131,7 @@ impl Dx12 {
         let mut parts = Vec::new();
         let mut compact = Vec::new();
         let mut poses = Vec::new();
-        let mut streams = data.pose_buffers(
-            |slot| Some(prior?.poses[slot].as_ref()?.vertices.clone()),
-            |p| Pose::allocate(device, p),
-        )?;
+        let mut streams = data.pose_buffers(|p| Pose::allocate(device, p))?;
         let mut bottom = Vec::with_capacity(data.meshes.len());
         for (i, m) in data.meshes.iter().enumerate() {
             let previous = prior.zip(m.previous);
@@ -150,7 +146,8 @@ impl Dx12 {
                         previous.and_then(|(a, i)| a.poses[i].as_ref()),
                         m.refresh,
                     )
-                });
+                })
+                .transpose()?;
             if previous.is_none()
                 && let Some(p) = &mut pose
                 && let Some(cutout) = m.pose.as_ref().and_then(|input| input.cutout.as_ref())
@@ -172,7 +169,7 @@ impl Dx12 {
             {
                 if let Some(n) = m.compact {
                     let dst = allocate(n, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
-                    bottom.push(Bottom::new(dst, n));
+                    bottom.push(Bottom::new(dst, n, 0));
                     compact.push((i, Rc::clone(&old.bottom[slot])));
                 } else {
                     bottom.push(Rc::clone(&old.bottom[slot]));
@@ -215,7 +212,7 @@ impl Dx12 {
             }
             let [(vb, _), (ib, _)] = m.geometry.buffers();
             let stride = m.vertex_stride();
-            let vb = poses[i].as_ref().map_or(vb, |p| &p.vertices);
+            let vb = poses[i].as_ref().map_or(vb, Pose::buffer);
             // SAFETY: the same immutable streams are retained for both AS and shader reads.
             let (base, index) = unsafe { (vb.GetGPUVirtualAddress(), ib.GetGPUVirtualAddress()) };
             let g = Geometry {
@@ -241,46 +238,43 @@ impl Dx12 {
                 let first = bottom.len();
                 parts.push(g);
                 if parts.len() == data.width(first) {
-                    let mut group = GroupBuild {
+                    let group = GroupBuild {
                         first,
-                        scratch: 0,
                         previous: previous.is_some(),
                         parts: std::mem::take(&mut parts),
                     };
                     let dirty = data.meshes[first..=i].iter().any(|m| m.refresh);
                     let shared = if let Some((old, slot)) = previous {
-                        if dirty {
-                            group.scratch = prebuild(&group.inputs())[1];
-                            max_scratch = max_scratch.max(group.scratch);
-                        }
                         Rc::clone(&old.bottom[slot])
                     } else {
                         let [size, scratch] = prebuild(&group.inputs());
-                        group.scratch = scratch;
-                        max_scratch = max_scratch.max(scratch);
                         let handle =
                             allocate(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
-                        Bottom::new(handle, size)
+                        Bottom::new(handle, size, scratch)
                     };
-                    bottom.resize(i + 1, shared);
                     if !group.previous || dirty {
+                        max_scratch = max_scratch.max(shared.scratch);
                         groups.push(group);
                     }
+                    bottom.resize(i + 1, shared);
                 }
                 continue;
             }
-            let mask = poses[i].as_ref().and_then(|p| p.mask.as_deref());
-            let [size, scratch] =
-                micromap::with_geometry(&g, mask, |g| prebuild(&blas(g, poses[i].is_some())));
-            max_scratch = max_scratch.max(scratch);
-            if let Some((old, slot)) = previous {
-                bottom.push(Rc::clone(&old.bottom[slot]));
+            // Refit and periodic rebuilds preserve the vertex format,
+            // topology, build flags and micromap used by the initial query.
+            let level = if let Some((old, slot)) = previous {
+                Rc::clone(&old.bottom[slot])
             } else {
+                let mask = poses[i].as_ref().and_then(|p| p.mask.as_deref());
+                let [size, scratch] =
+                    micromap::with_geometry(&g, mask, |g| prebuild(&blas(g, poses[i].is_some())));
                 let handle =
                     allocate(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
-                bottom.push(Bottom::new(handle, size));
-            }
-            geometry.push((i, g, scratch));
+                Bottom::new(handle, size, scratch)
+            };
+            max_scratch = max_scratch.max(level.scratch);
+            bottom.push(level);
+            geometry.push((i, g));
         }
         let clusters = cluster_plan
             .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &bottom))
@@ -310,7 +304,7 @@ impl Dx12 {
             device,
             geometry
                 .iter()
-                .filter_map(|(i, _, _)| poses[*i].is_none().then_some(*i))
+                .filter_map(|(i, _)| poses[*i].is_none().then_some(*i))
                 .collect(),
         )?;
         let views = prior
@@ -320,9 +314,7 @@ impl Dx12 {
                         Rc::ptr_eq(&old.meshes[i], &m.geometry)
                             && match (&old.poses[i], &poses[i]) {
                                 (None, None) => true,
-                                (Some(a), Some(b)) => {
-                                    a.vertices == b.vertices && a.bytes == b.bytes
-                                }
+                                (Some(a), Some(b)) => Rc::ptr_eq(&a.vertices, &b.vertices),
                                 _ => false,
                             }
                     })
@@ -386,7 +378,7 @@ impl Storage {
                 .iter()
                 .flatten()
                 .map(|p| {
-                    u64::from(seen.insert(p.vertices.as_raw() as usize)) * u64::from(p.bytes)
+                    u64::from(seen.insert(Rc::as_ptr(&p.vertices) as usize)) * u64::from(p.bytes)
                         + p.mask.as_ref().map_or(0, |m| m.bytes)
                 })
                 .sum::<u64>()
@@ -475,7 +467,7 @@ impl Storage {
             .chain(
                 self.geometry
                     .iter()
-                    .filter_map(|(i, _, _)| self.poses[*i].as_ref()),
+                    .filter_map(|(i, _)| self.poses[*i].as_ref()),
             );
         Pose::record_batch(list, poses);
         // Each ordinary in-place update writes a distinct BLAS. Order
@@ -489,19 +481,15 @@ impl Storage {
             && self
                 .geometry
                 .iter()
-                .all(|(slot, _, _)| self.poses[*slot].as_ref().is_some_and(|p| p.previous));
+                .all(|(slot, _)| self.poses[*slot].as_ref().is_some_and(|p| p.previous));
         if batched {
             let jobs = self
                 .groups
                 .iter()
-                .map(|g| (g.first, g.inputs(), g.scratch))
-                .chain(
-                    self.geometry
-                        .iter()
-                        .map(|(slot, g, bytes)| (*slot, blas(g, true), *bytes)),
-                );
+                .map(|g| (g.first, g.inputs()))
+                .chain(self.geometry.iter().map(|(slot, g)| (*slot, blas(g, true))));
             let mut barriers = buffer::Barriers::default();
-            for (slot, _, _) in jobs.clone() {
+            for (slot, _) in jobs.clone() {
                 barriers.order_uav(&self.bottom[slot].handle);
             }
             barriers.flush(list);
@@ -509,8 +497,8 @@ impl Storage {
                 self.work.scratch_bytes,
                 u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT),
             );
-            for (slot, inputs, bytes) in jobs {
-                let offset = pool.reserve(bytes);
+            for (slot, inputs) in jobs {
+                let offset = pool.reserve(self.bottom[slot].scratch);
                 if offset == 0 && barriers.len() != 0 {
                     buffer::uav_barrier(list, &self.work.scratch);
                 }
@@ -531,7 +519,7 @@ impl Storage {
                 );
                 buffer::uav_barrier(list, &self.work.scratch);
             }
-            for (slot, g, _) in &self.geometry {
+            for (slot, g) in &self.geometry {
                 let dst = &self.bottom[*slot].handle;
                 let posed = self.poses[*slot].as_ref();
                 if posed.is_some() {

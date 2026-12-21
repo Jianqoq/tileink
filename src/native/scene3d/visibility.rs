@@ -215,12 +215,12 @@ impl<'a> LodChain<'a> {
         previous: Option<&'a super::deform::Stream>,
     ) -> Result<Self, NativeError> {
         if self.original.vertices != stream.count
-            || !self.original.context.shares_device(&stream.image.context)
+            || !self.original.context.shares_device(&stream.context)
         {
             return Err(invalid("incompatible deformation stream"));
         }
         if previous.is_some_and(|p| {
-            p.count != stream.count || !self.original.context.shares_device(&p.image.context)
+            p.count != stream.count || !self.original.context.shares_device(&p.context)
         }) {
             return Err(invalid("incompatible prior pose"));
         }

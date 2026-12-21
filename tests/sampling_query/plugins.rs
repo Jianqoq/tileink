@@ -909,6 +909,123 @@ void run(uint2 p:SV_DispatchThreadID) {
 }
 
 #[test]
+fn resident_pose_direct_writes_follow_the_stream_across_queries_and_host_edits() -> Result<()> {
+    use tileink::scene3d::deform::{GpuDestination, GpuOutput, Stream, evaluate_gpu_resident};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // The active quad crosses a padded atlas row, with two independent views.
+    let mut base = vec![vertices()[0]; 254];
+    base.extend(vertices());
+    let mesh = Mesh::new(
+        &ctx,
+        &base,
+        &QUAD.iter().map(|i| i + 254).collect::<Vec<_>>(),
+    )?;
+    let (stream, _upload) = Stream::from_evaluated_vertices(&ctx, &base)?;
+    let chain = LodChain::new(&mesh).with_stream(&stream, None)?;
+    let tex = ctx.create_texture(1, 1)?;
+    let scene = layers(&ctx, &chain, &tex, &[1.])?;
+    let rays = d.upload([1, 2], &[[1., 0., 0., 0.], [0., 0., 1., 10.]])?;
+    let mut query = GpuQueries::new(&d, [1, 1])?;
+    let mut cache = QueryCache::new(&d);
+    let mut second = QueryCache::new(&d);
+    let old = scene.queries(&mut cache, flag)?;
+    query.run(old, &rays, 255)?.wait()?;
+    let kernel = ShaderKernel::new(
+        ShaderSources {
+            hlsl: Some(
+                "
+RWByteAddressBuffer result : register(u0);
+[numthreads(64,1,1)]
+void run(uint i : SV_DispatchThreadID) {
+    uint corner = (i + 2) & 3;
+    float x = corner == 1 || corner == 2 ? 4 : -4;
+    float y = corner >= 2 ? 4 : -4;
+    result.Store4(i * 32, asuint(float4(x, y, 2, 1)));
+    result.Store4(i * 32 + 16, asuint(float4(0, 0, 1, 0)));
+}"
+                .into(),
+            ),
+            metal: None,
+        },
+        "run",
+        [64, 1, 1],
+        vec![ShaderBinding {
+            slot: 0,
+            name: "result".into(),
+            kind: B::ReadWriteBuffer,
+        }],
+    )?;
+    let pipe = ShaderPipeline::new(
+        vec![ShaderResource::External {
+            index: 0,
+            kind: R::Buffer,
+        }],
+        vec![ShaderPass {
+            kernel,
+            bindings: vec![(0, 0)],
+            dispatch: ShaderDispatch::Groups([8, 1, 1]),
+        }],
+    )?;
+    let output = [GpuOutput {
+        stream: &stream,
+        bounds: [[-4., -4., 2.], [4., 4., 2.]],
+    }];
+    let evaluate = |cancel| {
+        evaluate_gpu_resident(&output, |batch, dst| {
+            let GpuDestination::Vertices(raw) = dst[0] else {
+                panic!("expected resident BLAS vertices")
+            };
+            batch.record(&pipe, &[raw])?;
+            if cancel {
+                return Err(NativeError::Recording("cancelled".into()));
+            }
+            Ok(())
+        })
+    };
+    assert!(evaluate(true).is_err());
+    assert!(evaluate_gpu_resident(&output, |_, _| Ok(())).is_err());
+    query.run(old, &rays, 255)?.wait()?;
+    assert_eq!(d.read_f32(query.texture())?[0][2], 1.);
+    let _submitted = evaluate(false)?;
+    assert!(query.run(old, &rays, 255).is_err());
+    let active = scene.queries(&mut cache, flag)?;
+    let _refit = query.run(active, &rays, 255)?;
+    assert_eq!(d.read_f32(query.texture())?[0][2], 3.);
+    // A new view must consume the GPU buffer, even without a previous BLAS.
+    let _build = query.run(scene.queries(&mut second, flag)?, &rays, 255)?;
+    assert_eq!(d.read_f32(query.texture())?[0][2], 3.);
+    let mut result = base.clone();
+    stream.snapshot(
+        &mut result,
+        &mut vec![pbr::Attributes::default(); base.len()],
+    )?;
+    for (v, expected) in result[254..].iter().zip(vertices()) {
+        assert_eq!(v.position, [expected.position[0], expected.position[1], 2.]);
+        assert_eq!(v.normal, expected.normal);
+    }
+    // Reading the buffer is not a new pose. Replacing it from the host is.
+    query.run(active, &rays, 255)?.wait()?;
+    let _upload = stream.update_vertices(&base)?;
+    assert!(query.run(active, &rays, 255).is_err());
+    for c in [&mut second, &mut cache] {
+        query.run(scene.queries(c, flag)?, &rays, 255)?.wait()?;
+        assert_eq!(d.read_f32(query.texture())?[0][2], 1.);
+    }
+    drop(evaluate(false)?);
+    drop(cache);
+    drop(second);
+    let mut new = QueryCache::new(&d);
+    query
+        .run(scene.queries(&mut new, flag)?, &rays, 255)?
+        .wait()?;
+    assert_eq!(d.read_f32(query.texture())?[0][2], 3.);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, d)) = device()? else {

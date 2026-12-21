@@ -21,14 +21,15 @@ pub(super) struct Snapshot {
     pub(super) texture: NativeTexture,
     groups: Option<Rc<PoseGroups>>,
     transforms: Weak<()>,
+    // The layout and pose sources are fixed throughout a transform revision.
+    // Only compare versions with this destination, never with the prior image.
+    versions: Vec<u64>,
 }
 
 struct Kernels {
     meshes: u32,
     grid: [u32; 2],
-    tail: [u32; 2],
     store: ShaderPipeline,
-    store_poses: ShaderPipeline,
 }
 // Texels are addressed with a 12-bit column in capture and reprojection.
 // Short images are one row wide, so the same mask applies without padding.
@@ -51,8 +52,10 @@ impl QueryView {
     pub(super) fn pose_ranges(
         &self,
         prior: Option<&Snapshot>,
+        versions: &[u64],
         mut emit: impl FnMut([u32; 4]),
-    ) -> Result<u32> {
+    ) -> Result<[u32; 2]> {
+        let mut writes = 0u32;
         let start = self.affine_rows();
         let mut end = start;
         // Geometry can remain continuous when a structural edit splits a
@@ -65,10 +68,11 @@ impl QueryView {
         });
         let lookup = if remap { self.inputs.len() as u32 } else { 0 };
         let mut offsets = rustc_hash::FxHashMap::default();
-        for m in &self.inputs {
+        for (slot, m) in self.inputs.iter().enumerate() {
+            let begin = writes;
             let mut offset = end;
             if let Some(p) = &m.pose {
-                let key = (Rc::as_ptr(&p.image), m.vertices);
+                let key = (Rc::as_ptr(&p.source), m.vertices);
                 if let Some(&start) = offsets.get(&key) {
                     offset = start;
                 } else {
@@ -76,9 +80,19 @@ impl QueryView {
                     end = end
                         .checked_add(m.vertices)
                         .ok_or_else(|| invalid("pose history too large"))?;
+                    if versions.get(slot) != Some(&p.version) {
+                        writes += m.vertices;
+                    }
                 }
             }
-            emit([offset, end, m.vertex_stride(), lookup]);
+            // Reprojection uses the absolute offset (x) and remap (w).
+            // Capture searches compacted work ends (y). z holds the first
+            // work index in this stream and the 32/48-byte stride bit.
+            let packed = begin
+                .checked_mul(2)
+                .ok_or_else(|| invalid("pose index overflow"))?
+                | u32::from(m.vertex_stride() == 48);
+            emit([offset, writes, packed, lookup]);
         }
         if remap {
             let old = prior.and_then(|snapshot| snapshot.groups.as_deref());
@@ -93,7 +107,7 @@ impl QueryView {
                 emit(rows);
             }
         }
-        Ok(end)
+        Ok([end, writes])
     }
 }
 impl History {
@@ -108,6 +122,13 @@ impl History {
         if let Some(image) = &mut self.image {
             image.transforms = Weak::clone(&scene.transform_revision);
             image.groups.clone_from(&scene.map.groups);
+            image.versions.clear();
+            image.versions.extend(
+                scene
+                    .inputs
+                    .iter()
+                    .map(|m| m.pose.as_ref().map_or(0, |p| p.version)),
+            );
         }
         self.previous = Some(id);
     }
@@ -142,33 +163,33 @@ impl History {
         let start = scene.affine_rows();
         let base = raw.len();
         raw.extend_from_slice(&[0; 16]);
-        let end = scene.pose_ranges(prior, |range| {
-            raw.extend_from_slice(bytemuck::bytes_of(&range));
-        })?;
         let dst = if self.keep_pose {
             &self.spare
         } else {
             &self.image
         };
-        let [w, h] = extent(end);
-        let first = if dst.as_ref().is_some_and(|s| {
-            s.texture.size() == (w, h) && s.transforms.ptr_eq(&scene.transform_revision)
-        }) {
-            start
-        } else {
+        let reuse = dst
+            .as_ref()
+            .filter(|s| s.transforms.ptr_eq(&scene.transform_revision));
+        let versions = reuse.map_or(&[][..], |s| s.versions.as_slice());
+        let [end, vertices] = scene.pose_ranges(prior, versions, |range| {
+            raw.extend_from_slice(bytemuck::bytes_of(&range));
+        })?;
+        let transforms = if reuse.is_some() {
             0
+        } else {
+            3 * scene.transform_count() as u32
         };
+        let work = vertices
+            .checked_add(transforms)
+            .ok_or_else(|| invalid("pose dispatch too large"))?;
         raw[base..base + 16].copy_from_slice(bytemuck::bytes_of(&[
             start,
             scene.inputs.len() as u32,
-            end,
-            if first == 0 {
-                3 * scene.transform_count() as u32
-            } else {
-                0
-            },
+            work,
+            transforms,
         ]));
-        Ok(Some([end, first]))
+        Ok(Some([end, work]))
     }
     pub(super) fn capture(
         &mut self,
@@ -176,17 +197,14 @@ impl History {
         device: &super::SamplingDevice,
         scene: &QueryView,
         [settings, meta, meshes, objects]: [Res; 4],
-        [end, first]: [u32; 2],
+        [end, work]: [u32; 2],
     ) -> Result<()> {
+        if work == 0 {
+            return Ok(());
+        }
         let layout = scene.descriptors();
         let allocation = extent(end);
-        let vertices = end - scene.affine_rows();
-        let grid = extent(
-            vertices
-                .checked_add(3 * scene.transform_count() as u32)
-                .ok_or_else(|| invalid("pose dispatch too large"))?,
-        );
-        let tail = extent(vertices);
+        let grid = extent(work);
 
         let dst_image = if self.keep_pose {
             &mut self.spare
@@ -201,6 +219,7 @@ impl History {
                 texture: super::super::resident::texture(device, allocation)?,
                 groups: None,
                 transforms: Weak::new(),
+                versions: Vec::new(),
             });
             if !self.keep_pose {
                 self.previous = None;
@@ -209,56 +228,45 @@ impl History {
         let dst = dst_image
             .as_mut()
             .ok_or_else(|| invalid("no history allocation"))?;
-        // Never publish a full overwrite before the queue accepts it.
-        if first == 0 {
+        // A partial capture preserves both the previous transforms and
+        // every unchanged pose range in the selected image.
+        let partial = dst.transforms.ptr_eq(&scene.transform_revision);
+        if !partial {
             dst.transforms = Weak::new();
         }
         let image = &dst.texture;
         if self
             .kernels
             .as_ref()
-            .is_none_or(|k| k.meshes < layout.meshes || k.grid != grid || k.tail != tail)
+            .is_none_or(|k| k.meshes < layout.meshes || k.grid != grid)
         {
             let code = super::super::resident::prelude(concat!(
                 "\n// TI_SCENE_FUNCTIONS\n",
                 include_str!("../../../../shaders/sampling/scene/capture.hlsli"),
             ));
-            let capture = |extent| {
-                super::super::program::indexed_kernel(
-                    extent,
-                    &["raw_data", "mesh_buffers", "objects"],
-                    &code,
-                    "",
-                    "capture(p);}",
-                    layout,
-                )
-            };
-            let store = capture(grid)?;
-            let store_poses = capture(tail)?;
+            let store = super::super::program::indexed_kernel(
+                grid,
+                &["raw_data", "mesh_buffers", "objects"],
+                &code,
+                "",
+                "capture(p);}",
+                layout,
+            )?;
             self.kernels = Some(Kernels {
                 meshes: layout.meshes,
                 grid,
-                tail,
                 store,
-                store_poses,
             });
         }
-        let Kernels {
-            store, store_poses, ..
-        } = self
+        let kernel = self
             .kernels
             .as_ref()
-            .ok_or_else(|| invalid("no motion kernels"))?;
-        // Motion reprojection still requires the immediately preceding
-        // scene. A matching prefix only saves stores in the destination.
-        if first == end {
-            return Ok(());
-        }
-        let (dst, kernel) = if first != 0 {
-            (b.import_texture(image)?, store_poses)
+            .ok_or_else(|| invalid("no motion kernel"))?;
+        let dst = if partial {
+            b.import_texture(image)?
         } else {
-            (b.overwrite_texture(image)?, store)
+            b.overwrite_texture(image)?
         };
-        b.record(kernel, &[settings, meta, meshes, objects, dst])
+        b.record(&kernel.store, &[settings, meta, meshes, objects, dst])
     }
 }

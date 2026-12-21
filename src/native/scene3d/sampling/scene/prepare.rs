@@ -110,20 +110,16 @@ void cluster_counter(uint i : SV_GroupIndex) {
     #[cfg(feature = "vulkan")]
     fn prepare_poses(&self, b: &mut NativeShaderBatch) -> Result<()> {
         use crate::ShaderTextureFormat as F;
-        for (slot, allocation) in self.map.native.pose_updates() {
+        for (slot, state) in self.map.native.pose_updates() {
             let pose = self.inputs[slot]
                 .pose
                 .as_ref()
                 .ok_or_else(|| invalid("missing BLAS pose"))?;
             let [width, height] = pose.size;
-            let image = b.import_texture(&pose.texture(&b.context))?;
+            let image = b.import_texture(&pose.source.target(&b.context)?)?;
             let vertices = Buffer {
                 adapter: self.map.adapter.clone(),
-                state: Rc::new(State {
-                    allocation,
-                    size: width * height * 16,
-                    initialized: Cell::new(false),
-                }),
+                state,
             };
             let dst = Res(b
                 .batch
@@ -254,11 +250,11 @@ void cluster_counter(uint i : SV_GroupIndex) {
                 if job.animation.is_some_and(|a| a.records.is_some()) {
                     source.push_str("#define TI_CLUSTER_DIRECT 1\n");
                 }
-                if cfg!(feature = "vulkan") {
+                if cfg!(feature = "vulkan") && !pose.source.direct() {
                     source.push_str("#define TI_POSE_TEXTURE 1\n");
                     kinds.push(R::Texture(crate::ShaderTextureFormat::Rgba32Float));
                     slots.push((2, "pose_atlas", B::Texture));
-                    args.push(b.import_texture(&pose.texture(&b.context))?);
+                    args.push(b.import_texture(&pose.source.target(&b.context)?)?);
                 } else {
                     source.push_str("#define TI_POSE_BUFFER 1\n");
                 }

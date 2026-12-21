@@ -244,7 +244,7 @@ pub(in crate::native::scene3d) fn render(
             .ok_or_else(|| invalid("missing LOD material"))?;
         let slot = if let Some(pose) = chain.stream {
             *poses
-                .entry((Rc::as_ptr(source), Rc::as_ptr(&pose.image.state)))
+                .entry((Rc::as_ptr(source), Rc::as_ptr(&pose.storage)))
                 .or_insert(requests.len())
         } else {
             requests.len()

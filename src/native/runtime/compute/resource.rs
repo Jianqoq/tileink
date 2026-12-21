@@ -83,7 +83,7 @@ pub struct Texture {
     pub size: [u32; 2],
     pub layers: u32,
     pub array: bool,
-    pub bytes: TextureBytes,
+    pub bytes: UploadBytes,
     pub persistent: Option<crate::native::NativeTexture>,
 }
 impl Texture {
@@ -94,7 +94,7 @@ impl Texture {
         size: [u32; 2],
         layers: u32,
         array: bool,
-        bytes: TextureBytes,
+        bytes: UploadBytes,
     ) -> Result<Self> {
         Self::with_format(
             size,
@@ -109,7 +109,7 @@ impl Texture {
         layers: u32,
         array: bool,
         format: crate::ShaderTextureFormat,
-        bytes: TextureBytes,
+        bytes: UploadBytes,
     ) -> Result<Self> {
         let count = (size[0] as usize)
             .checked_mul(size[1] as usize)
@@ -142,28 +142,28 @@ pub enum SamplerFilter {
     Linear,
 }
 
-/// Retain immutable image pixels through submission without reinterpreting their
-/// allocation ownership or copying a complete atlas into a second CPU buffer.
-pub enum TextureBytes {
+/// Retain immutable words through a buffer or image upload without copying
+/// the whole payload into a second CPU allocation.
+pub enum UploadBytes {
     Raw(Vec<u8>),
-    Pixels(std::rc::Rc<Vec<u32>>),
+    Words(std::rc::Rc<Vec<u32>>),
 }
-impl From<std::rc::Rc<Vec<u32>>> for TextureBytes {
+impl From<std::rc::Rc<Vec<u32>>> for UploadBytes {
     fn from(words: std::rc::Rc<Vec<u32>>) -> Self {
-        Self::Pixels(words)
+        Self::Words(words)
     }
 }
-impl From<Vec<u8>> for TextureBytes {
+impl From<Vec<u8>> for UploadBytes {
     fn from(bytes: Vec<u8>) -> Self {
         Self::Raw(bytes)
     }
 }
-impl std::ops::Deref for TextureBytes {
+impl std::ops::Deref for UploadBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match self {
             Self::Raw(bytes) => bytes,
-            Self::Pixels(pixels) => bytemuck::cast_slice(pixels),
+            Self::Words(pixels) => bytemuck::cast_slice(pixels),
         }
     }
 }

@@ -20,7 +20,7 @@ pub(in crate::native) struct Placement {
 pub(in crate::native) struct PoseInput {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub cutout: Option<opacity::Cutout>,
-    pub image: Rc<super::texture::State>,
+    pub source: Rc<super::pose::Storage>,
     /// Follows pose updates even when the geometry slot survives a refit.
     pub bounds: Rc<Cell<Option<[glam::Vec3; 2]>>>,
     pub version: u64,
@@ -29,25 +29,11 @@ pub(in crate::native) struct PoseInput {
     pub size: [u32; 2],
 }
 impl PoseInput {
-    pub(in crate::native) fn texture(
-        &self,
-        context: &crate::NativeContext,
-    ) -> crate::NativeTexture {
-        crate::NativeTexture {
-            state: Rc::clone(&self.image),
-            context: context.clone(),
-            size: self.size,
-            format: crate::ShaderTextureFormat::Rgba32Float,
-            layers: 1,
-            array: false,
-        }
-    }
-
     pub const fn stride(&self) -> u32 {
         self.size[0] / 256 * 16
     }
     pub fn changed(&self) -> bool {
-        self.version != self.image.content_version.get()
+        self.version != self.source.version.get()
     }
 }
 // A shared cut needs two identities. All cuts of a source can reproject
@@ -143,13 +129,13 @@ impl MeshInput {
         &self,
     ) -> (
         *const super::graphics::Geometry,
-        *const super::texture::State,
+        *const super::pose::Storage,
     ) {
         (
             Rc::as_ptr(&self.geometry),
             self.pose
                 .as_ref()
-                .map_or(std::ptr::null(), |p| Rc::as_ptr(&p.image)),
+                .map_or(std::ptr::null(), |p| Rc::as_ptr(&p.source)),
         )
     }
 }
@@ -192,36 +178,31 @@ impl Refits {
         self.uniform || !self.per_mesh.is_empty()
     }
 }
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) struct PoseBuffer {
+    pub vertices: Rc<super::buffer::State>,
+    pub upload: bool,
+}
+
 impl Build {
-    /// Changing an index level changes the BLAS, not its vertex stream.
-    /// Resolve the whole batch before allocating. A later slot can already
-    /// own a retained allocation, even when the first slot is new.
+    /// A single stream can feed several physical BLASes and index cuts.
+    /// The first dirty consumer owns the transfer. A direct producer has
+    /// already filled this allocation and still needs the normal BLAS refit.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(super) fn pose_buffers<T: Clone, E>(
+    pub(super) fn pose_buffers(
         &self,
-        retained: impl Fn(usize) -> Option<T>,
-        mut allocate: impl FnMut(&PoseInput) -> Result<T, E>,
-    ) -> Result<Vec<Option<(T, bool)>>, E> {
-        let key = |m: &MeshInput, p: &PoseInput| (Rc::as_ptr(&p.image), p.size, m.clustered);
-        let mut streams = rustc_hash::FxHashMap::default();
-        for m in &self.meshes {
-            if let Some(p) = &m.pose
-                && let Some(buffer) = m.previous.and_then(&retained)
-            {
-                streams.insert(key(m, p), (buffer, false));
-            }
-        }
+        mut allocate: impl FnMut(&PoseInput) -> super::Result<super::buffer::Allocation>,
+    ) -> super::Result<Vec<Option<PoseBuffer>>> {
+        let mut uploads = rustc_hash::FxHashSet::default();
         self.meshes
             .iter()
             .map(|m| {
                 let Some(p) = &m.pose else { return Ok(None) };
-                let (buffer, written) = match streams.entry(key(m, p)) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert((allocate(p)?, false)),
-                };
-                let write = !*written && (m.previous.is_none() || m.refresh);
-                *written |= write;
-                Ok(Some((buffer.clone(), write)))
+                let vertices = p.source.acquire(|| allocate(p))?;
+                let upload = (m.previous.is_none() || m.refresh)
+                    && !p.source.direct()
+                    && uploads.insert(Rc::as_ptr(&p.source));
+                Ok(Some(PoseBuffer { vertices, upload }))
             })
             .collect()
     }
@@ -276,6 +257,9 @@ pub(in crate::native) struct Bottom {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     _reservation: super::residency::Reservation,
     pub bytes: u64,
+    /// Maximum of build and update scratch for this immutable geometry layout.
+    /// Compaction destinations and clusters have separate build plans.
+    pub scratch: u64,
     pub compact_size: Cell<Option<u64>>,
     // Posed CLAS retain their own packed positions, independent of which
     // other meshes changed or were evicted from the scene this frame.
@@ -283,10 +267,11 @@ pub(in crate::native) struct Bottom {
     pub(in crate::native) animation: Option<Box<cluster::Resident>>,
 }
 impl Bottom {
-    pub(super) fn new(handle: NativeBottom, bytes: u64) -> Rc<Self> {
+    pub(super) fn new(handle: NativeBottom, bytes: u64, scratch: u64) -> Rc<Self> {
         Rc::new(Self {
             handle,
             bytes,
+            scratch,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             animation: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

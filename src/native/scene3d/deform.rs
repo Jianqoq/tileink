@@ -19,9 +19,10 @@ pub(super) use levels::MeshLevels;
 pub use levels::{PoseLevel, PoseSource, PoseView, ResidentPose, simplify_pose};
 mod palette;
 mod procedural;
+mod surface;
 mod upload;
 pub use palette::{Binding, evaluate_batch};
-pub use procedural::{GpuOutput, evaluate_gpu};
+pub use procedural::{GpuDestination, GpuOutput, evaluate_gpu, evaluate_gpu_resident};
 pub use upload::VertexUploads;
 
 #[derive(Clone, Copy, Default)]
@@ -46,13 +47,15 @@ pub struct Pose {
 pub struct Deformer {
     atlas: NativeTexture,
     pipeline: ShaderPipeline,
+    vertices: std::cell::OnceCell<Result<ShaderPipeline, crate::ShaderError>>,
     count: usize,
     required: usize,
     targets: usize,
     envelope: envelope::Envelope,
 }
 pub struct Stream {
-    pub(super) image: NativeTexture,
+    pub(super) context: NativeContext,
+    pub(super) storage: std::rc::Rc<crate::native::runtime::pose::Storage>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) refinement: Option<super::pbr::virtual_geometry::shared::Tracking>,
     pub(super) count: usize,
@@ -75,12 +78,15 @@ impl Stream {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             refinement: None,
             count,
-            image: ctx.create_texture_format(
-                [width, count.div_ceil(256) as u32],
-                1,
-                false,
-                F::Rgba32Float,
-            )?,
+            context: ctx.clone(),
+            storage: std::rc::Rc::new(crate::native::runtime::pose::Storage::new(
+                ctx.create_texture_format(
+                    [width, count.div_ceil(256) as u32],
+                    1,
+                    false,
+                    F::Rgba32Float,
+                )?,
+            )),
         })
     }
 
@@ -143,15 +149,20 @@ impl Stream {
             return Err(invalid("pose snapshot vertex count mismatch"));
         }
         let mut read = ComputeBatch::new();
-        let id = read
-            .import_texture(&self.image)
-            .map_err(NativeError::Recording)?;
+        // Both layouts have the same packed rows. A diagnostic readback
+        // must not allocate a raster mirror or change the next writer.
+        let id = if let Some(vertices) = self.storage.current(&self.context) {
+            read.read_buffer(&vertices)
+        } else {
+            read.import_texture(&self.storage.target(&self.context)?)
+        }
+        .map_err(NativeError::Recording)?;
         read.readback(id).map_err(NativeError::Recording)?;
-        let data = self.image.context.submit_compute(&read)?.readback()?;
+        let data = self.context.submit_compute(&read)?.readback()?;
         for ((v, a), row) in vertices
             .iter_mut()
             .zip(attributes)
-            .zip(data[0].chunks_exact(self.image.size[0] as usize / 256 * 16))
+            .zip(data[0].chunks_exact(self.storage.size[0] as usize / 256 * 16))
         {
             v.position = bytemuck::pod_read_unaligned(&row[..12]);
             v.normal = bytemuck::pod_read_unaligned(&row[16..28]);
@@ -167,24 +178,33 @@ impl Stream {
 const fn pose_rows(targets: usize) -> usize {
     (1 + targets.div_ceil(4)).next_power_of_two()
 }
-fn pipeline(rows: u32, targets: usize) -> Result<ShaderPipeline, crate::ShaderError> {
+fn pipeline(rows: u32, targets: usize, linear: bool) -> Result<ShaderPipeline, crate::ShaderError> {
     let params = pose_rows(targets);
     let common = include_str!("../../shaders/deform.hlsli");
+    let f = R::Texture(F::Rgba32Float);
+    let (binding, output) = if linear {
+        (B::ReadWriteBuffer, R::Buffer)
+    } else {
+        (B::WriteTexture(F::Rgba32Float), f)
+    };
     let kernel = ShaderKernel::new(
         ShaderSources {
             hlsl: Some(
                 include_str!("../../shaders/deform.hlsl")
+                    .replace("TI_LINEAR", if linear { "1" } else { "0" })
                     .replace("TI_POSE_ROWS", &params.to_string())
                     .replace("/* KERNEL */", common),
             ),
-            metal: Some(include_str!("../../shaders/deform.metal").replace("/* KERNEL */", common)),
+            metal: (!linear).then(|| {
+                include_str!("../../shaders/deform.metal").replace("/* KERNEL */", common)
+            }),
         },
         "deform",
         [64, 1, 1],
         [
             (0, "bind_map", B::Texture),
             (1, "pose", B::Uniform((16 * params) as u32)),
-            (2, "stream_out", B::WriteTexture(F::Rgba32Float)),
+            (2, "stream_out", binding),
             (3, "palette", B::ReadBuffer),
         ]
         .into_iter()
@@ -195,9 +215,8 @@ fn pipeline(rows: u32, targets: usize) -> Result<ShaderPipeline, crate::ShaderEr
         })
         .collect(),
     )?;
-    let f = R::Texture(F::Rgba32Float);
     ShaderPipeline::new(
-        [f, R::Buffer, f, R::Buffer]
+        [f, R::Buffer, output, R::Buffer]
             .into_iter()
             .enumerate()
             .map(|(index, kind)| ShaderResource::External { index, kind })
@@ -266,7 +285,7 @@ impl Deformer {
             false,
             F::Rgba32Float,
         )?;
-        let pipeline = pipeline(count.div_ceil(256) as u32, morph.len() / count)
+        let pipeline = pipeline(count.div_ceil(256) as u32, morph.len() / count, false)
             .map_err(|e| invalid(&e.to_string()))?;
         let upload =
             ComputeBatch::with_texture_upload(&atlas, bytemuck::cast_slice(&table).to_vec())
@@ -276,6 +295,7 @@ impl Deformer {
             Self {
                 atlas,
                 pipeline,
+                vertices: std::cell::OnceCell::new(),
                 count,
                 required,
                 targets: morph.len() / count,

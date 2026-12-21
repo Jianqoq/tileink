@@ -213,7 +213,10 @@ impl Cache {
         })
     }
 }
-fn same(a: Option<&super::NativeTexture>, b: Option<&super::NativeTexture>) -> bool {
+fn same(
+    a: Option<&super::super::deform::Stream>,
+    b: Option<&super::super::deform::Stream>,
+) -> bool {
     match (a, b) {
         (Some(x), Some(y)) => std::ptr::eq(x, y),
         (None, None) => true,
@@ -283,11 +286,11 @@ impl Plan<'_> {
                     pass.draws.extend(direct.by_ref().take(end - begin));
                 }
                 let d = &f.draws[s.source];
-                let stream = d.stream.map(|t| batch.import_texture(t)).transpose()?;
+                let stream = d.stream.map(|t| t.raster(batch)).transpose()?;
                 let prior = d
                     .previous
                     .filter(|_| stage == Stage::Warp)
-                    .map(|t| batch.import_texture(t))
+                    .map(|t| t.raster(batch))
                     .transpose()?;
                 pass.draws.push(graphics::Draw {
                     geometry: f.geometry(s.mesh)?,

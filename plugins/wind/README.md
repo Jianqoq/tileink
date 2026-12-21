@@ -25,6 +25,8 @@ let animation = evaluate(&[Binding { rig: &rig, wind, outputs: &[&stream] }])?;
 
 Submit the draw on the same context after `evaluate`. The draw sees the new pose in submission order. Each rig receives 32 bytes of control parameters per update. Multiple instances of one stream share the same pose. Bind additional streams for independent motion. Include only changed rigs in the batch.
 
+The plugin uses `deform::evaluate_gpu_resident`. Each output starts as a texture. When a ray scene has supplied a resident vertex buffer, the surface shader can write the same position and normal directly to that buffer. A raster read can materialize the texture and request texture output on the next update. The caller keeps the same rig, wind parameters and stream. Neither layout changes the wind model or the index levels.
+
 All maps in a rig use the fused kernel when a row of 256 outputs and their complete one-rings fit within a span of 288 source points, each point has at most six incident faces and every neighbor offset lies in −8 through +7. The offsets and fan sizes are packed without quantization of positions or normals. Otherwise the GPU evaluates positions first and then uses the full adjacency table. Both paths accumulate angle-weighted normals in authored order.
 
 ## Continuous detail

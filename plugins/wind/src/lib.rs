@@ -10,7 +10,7 @@ use tileink::{
     ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass, ShaderPipeline,
     ShaderResource, ShaderResourceKind as R, ShaderSources, ShaderTextureFormat as F,
     scene3d::{
-        deform::{GpuOutput, Stream, evaluate_gpu},
+        deform::{GpuDestination, GpuOutput, Stream, evaluate_gpu_resident},
         sampling::SamplingDevice,
     },
 };
@@ -43,6 +43,7 @@ pub struct Wind {
 struct Part {
     points: NativeTexture,
     surface: ShaderPipeline,
+    vertices: ShaderPipeline,
     count: usize,
 }
 
@@ -112,7 +113,7 @@ fn pipeline(
         .enumerate()
         .map(|(index, (_, kind))| ShaderResource::External {
             index,
-            kind: if matches!(kind, B::Uniform(_)) {
+            kind: if matches!(kind, B::Uniform(_) | B::ReadWriteBuffer) {
                 R::Buffer
             } else {
                 R::Texture(F::Rgba32Float)
@@ -488,25 +489,36 @@ impl Rig {
             } else {
                 288
             };
-            let surface = pipeline(
-                format!(
-                    "#define TI_TILED {capacity}\n{bend}\n{}",
-                    include_str!("wind_surface.hlsl")
-                ),
-                "wind_surface",
-                &[
-                    bindings[0],
-                    bindings[1],
-                    ("mapping", B::Texture),
-                    ("pose_out", B::WriteTexture(F::Rgba32Float)),
-                ],
-                [256 / threads, map.len().div_ceil(256) as u32, 1],
-                threads,
-            )
-            .map_err(|e| invalid(&e.to_string()))?;
+            let surface = |linear: bool| {
+                pipeline(
+                    format!(
+                        "#define TI_LINEAR {}\n#define TI_TILED {capacity}\n{bend}\n{}",
+                        u32::from(linear),
+                        include_str!("wind_surface.hlsl")
+                    ),
+                    "wind_surface",
+                    &[
+                        bindings[0],
+                        bindings[1],
+                        ("mapping", B::Texture),
+                        (
+                            "pose_out",
+                            if linear {
+                                B::ReadWriteBuffer
+                            } else {
+                                B::WriteTexture(F::Rgba32Float)
+                            },
+                        ),
+                    ],
+                    [256 / threads, map.len().div_ceil(256) as u32, 1],
+                    threads,
+                )
+                .map_err(|e| invalid(&e.to_string()))
+            };
             parts.push(Part {
                 points,
-                surface,
+                surface: surface(false)?,
+                vertices: surface(true)?,
                 count: map.len(),
             });
         }
@@ -557,7 +569,7 @@ pub fn evaluate(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeError> {
             outputs.push(GpuOutput { stream, bounds });
         }
     }
-    evaluate_gpu(&outputs, |batch, target| {
+    evaluate_gpu_resident(&outputs, |batch, target| {
         let mut cursor = 0;
         for job in jobs {
             let d = job.rig;
@@ -585,7 +597,11 @@ pub fn evaluate(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeError> {
             };
             for part in &d.parts {
                 let map = batch.import_texture(&part.points)?;
-                batch.record(&part.surface, &[first, second, map, target[cursor]])?;
+                let (kernel, output) = match target[cursor] {
+                    GpuDestination::Atlas(dst) => (&part.surface, dst),
+                    GpuDestination::Vertices(dst) => (&part.vertices, dst),
+                };
+                batch.record(kernel, &[first, second, map, output])?;
                 cursor += 1;
             }
         }

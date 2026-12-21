@@ -20,7 +20,7 @@ impl ComputeBatch {
     pub(in crate::native) fn add_upload(
         &mut self,
         texture: &NativeTexture,
-        bytes: impl Into<super::resource::TextureBytes>,
+        bytes: impl Into<super::resource::UploadBytes>,
     ) -> Result<()> {
         let bytes = bytes.into();
         if texture.array || self.imports.contains_key(&texture.allocation_id()) {

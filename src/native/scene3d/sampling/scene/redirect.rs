@@ -45,7 +45,7 @@ impl QueryView {
             && a.pose
                 .as_ref()
                 .zip(b.pose.as_ref())
-                .is_some_and(|(p, q)| Rc::ptr_eq(&p.image, &q.image))
+                .is_some_and(|(p, q)| Rc::ptr_eq(&p.source, &q.source))
             && a.lod
                 .as_ref()
                 .zip(b.lod.as_ref())

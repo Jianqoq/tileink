@@ -175,7 +175,7 @@ impl Raster {
                 stream = Some(if let Some(pose) = &mesh.pose {
                     constants[6][2] += if pose.stride() == 32 { 8. } else { 4. };
                     batch
-                        .import_texture(&pose.texture(&self.ids.context))
+                        .import_texture(&pose.source.texture(&self.ids.context)?)
                         .map_err(NativeError::Recording)?
                 } else {
                     placeholder

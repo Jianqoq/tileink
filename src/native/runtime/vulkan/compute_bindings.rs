@@ -46,7 +46,7 @@ impl Frame {
                             let (arena, offset) = if i % 3 == 2
                                 && let Some(p) = &map.poses[index]
                             {
-                                (&*p.vertices, 0)
+                                (p.buffer(), 0)
                             } else {
                                 mesh.buffers()[usize::from(i % 3 == 1)]
                             };

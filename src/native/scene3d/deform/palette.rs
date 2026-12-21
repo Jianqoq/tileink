@@ -108,9 +108,9 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
             output: s,
         } = job;
         if !ctx.shares_device(&d.atlas.context)
-            || !ctx.shares_device(&s.image.context)
+            || !ctx.shares_device(&s.context)
             || s.count != d.count
-            || s.image.size[0] != super::FULL_WIDTH
+            || s.storage.size[0] != super::FULL_WIDTH
             || !ids.insert(std::ptr::from_ref(*s))
             || p.joints.len() > 65536
             || (!p.joints.is_empty() && p.joints.len() < d.required)
@@ -162,6 +162,7 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
         batch.record(&graph, &[raw, out])?;
         out
     };
+    let mut writes = Vec::with_capacity(jobs.len());
     for job in jobs {
         let d = job.deformer;
         let pose = job.pose;
@@ -177,11 +178,24 @@ pub fn evaluate_batch(jobs: &[Binding<'_>]) -> Result<NativeSubmission, NativeEr
         data.resize(16 * super::pose_rows(d.targets), 0);
         let params = batch.buffer(data)?;
         let atlas = batch.import_texture(&d.atlas)?;
-        let out = batch.overwrite_texture(&job.output.image)?;
-        batch.record(&d.pipeline, &[atlas, params, out, palette])?;
+        let (target, buffer) = job.output.gpu_target(&mut batch, true)?;
+        let (kernel, out) = match target {
+            super::GpuDestination::Atlas(dst) => (&d.pipeline, dst),
+            super::GpuDestination::Vertices(dst) => {
+                let pipeline = d
+                    .vertices
+                    .get_or_init(|| super::pipeline(d.count.div_ceil(256) as u32, d.targets, true))
+                    .as_ref()
+                    .map_err(|e| invalid(&e.to_string()))?;
+                (pipeline, dst)
+            }
+        };
+        batch.record(kernel, &[atlas, params, out, palette])?;
+        writes.push(buffer);
     }
     let receipt = batch.submit()?;
-    for job in jobs {
+    for (job, target) in jobs.iter().zip(writes) {
+        job.output.storage.publish(target);
         job.output
             .bounds
             .set(Some(job.deformer.envelope.posed(job.pose)));

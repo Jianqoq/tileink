@@ -1,4 +1,4 @@
-use super::{ComputeBatch, Resource, ResourceId};
+use super::{ComputeBatch, Resource, ResourceId, resource::UploadBytes};
 use crate::native::runtime::{Result, buffer::Buffer};
 use std::{cell::Cell, rc::Rc};
 
@@ -12,7 +12,7 @@ mod scatter;
 
 pub struct BufferUpload {
     pub buffer: Buffer,
-    pub bytes: Vec<u8>,
+    pub bytes: UploadBytes,
     /// Packed source offset, device destination offset, and byte count.
     pub copies: Vec<[u64; 3]>,
     pub accepted: Rc<Cell<bool>>,
@@ -80,9 +80,6 @@ impl ComputeBatch {
         updates: &[(usize, &[u8])],
         overwrite: bool,
     ) -> Result<ResourceId> {
-        if self.resources.iter().any(|resource| matches!(resource, Resource::PersistentBuffer(old) if Rc::ptr_eq(&old.buffer.state, &buffer.state))) {
-            return Err("persistent buffer already imported in this batch".into());
-        }
         if !(overwrite
             || buffer.state.initialized.get()
             || updates.len() == 1
@@ -100,6 +97,37 @@ impl ComputeBatch {
         #[cfg(not(any(feature = "dx12", feature = "metal")))]
         let packed = upload.into_packed();
         let PackedUpdates { bytes, copies } = packed;
+        let id = self.register_buffer(buffer, bytes.into(), copies)?;
+        #[cfg(any(feature = "dx12", feature = "metal"))]
+        if let Some(packet) = scatter {
+            scatter::record(self, id, packet)?;
+        }
+        Ok(id)
+    }
+
+    /// A complete, already packed upload. Keep the producer's staging alive
+    /// until submission, just as for an image upload.
+    pub(in crate::native) fn upload_buffer_words(
+        &mut self,
+        buffer: &Buffer,
+        words: Rc<Vec<u32>>,
+    ) -> Result<ResourceId> {
+        let size = buffer.state.size;
+        if words.len() != size as usize / 4 {
+            return Err("buffer upload size mismatch".into());
+        }
+        self.register_buffer(buffer, words.into(), vec![[0, 0, u64::from(size)]])
+    }
+
+    fn register_buffer(
+        &mut self,
+        buffer: &Buffer,
+        bytes: UploadBytes,
+        copies: Vec<[u64; 3]>,
+    ) -> Result<ResourceId> {
+        if self.resources.iter().any(|resource| matches!(resource, Resource::PersistentBuffer(old) if Rc::ptr_eq(&old.buffer.state, &buffer.state))) {
+            return Err("persistent buffer already imported in this batch".into());
+        }
         let id = ResourceId {
             owner: self.owner,
             index: self.resources.len(),
@@ -111,10 +139,6 @@ impl ComputeBatch {
                 copies,
                 accepted: std::rc::Rc::clone(&self.accepted),
             }));
-        #[cfg(any(feature = "dx12", feature = "metal"))]
-        if let Some(packet) = scatter {
-            scatter::record(self, id, packet)?;
-        }
         Ok(id)
     }
 }

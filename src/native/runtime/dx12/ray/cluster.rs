@@ -175,7 +175,7 @@ impl Ops {
             |i| {
                 let m = &data.meshes[i];
                 let pose = poses[i].as_ref();
-                let vb = pose.map_or_else(|| m.geometry.buffers()[0].0, |p| &p.vertices);
+                let vb = pose.map_or_else(|| m.geometry.buffers()[0].0, |p| p.buffer());
                 Source {
                     output: address(&bottom[i].handle),
                     vertices: bottom[i]

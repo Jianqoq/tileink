@@ -85,13 +85,13 @@ pub(super) fn compile<'a>(
         let pose = chain.stream.map(|s| PoseInput {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             cutout: None,
-            image: Rc::clone(&s.image.state),
+            source: Rc::clone(&s.storage),
             bounds: Rc::clone(&s.bounds),
-            version: s.image.state.content_version.get(),
+            version: s.storage.version.get(),
             refit_age: None,
-            size: s.image.size,
+            size: s.storage.size,
         });
-        if pose.as_ref().is_some_and(|p| !p.image.initialized.get()) {
+        if pose.as_ref().is_some_and(|p| p.bounds.get().is_none()) {
             return Err(invalid("query pose has not been evaluated"));
         }
         if !d.context.shares_device(&mesh.context) {
@@ -119,7 +119,7 @@ pub(super) fn compile<'a>(
         let key = (
             Rc::as_ptr(&geometry),
             pose.as_ref()
-                .map_or(std::ptr::null(), |p| Rc::as_ptr(&p.image)),
+                .map_or(std::ptr::null(), |p| Rc::as_ptr(&p.source)),
         );
         let alpha = opacity.index(material);
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -395,7 +395,7 @@ fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> 
     if old.transform_count() != keys.len() || !meshes.iter().any(|m| m.lod.is_some()) {
         return false;
     }
-    let pose_key = |m: &MeshInput| m.pose.as_ref().map(|p| (Rc::as_ptr(&p.image), m.vertices));
+    let pose_key = |m: &MeshInput| m.pose.as_ref().map(|p| (Rc::as_ptr(&p.source), m.vertices));
     let packed = |inputs: &[MeshInput]| {
         let mut seen = rustc_hash::FxHashSet::default();
         inputs
