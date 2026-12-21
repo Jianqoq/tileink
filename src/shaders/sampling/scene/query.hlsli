@@ -406,7 +406,14 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     ray.TMin=lo;ray.TMax=hi;
     // Candidate order is unspecified. Accumulate the product, committing
     // only at full occlusion. BLAS flags forbid duplicate primitive visits.
+    // All triangles are exposed as candidates for the endpoint tests.
+    // For opaque DXIL surface paths the result is final at the first
+    // accepted candidate. No committed hit or continuation is needed.
+#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && !defined(__spirv__)
+#define TI_BINARY_SEGMENT 1
+#else
     float tr=1.0f;
+#endif
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | TI_PRIMITIVE_FLAGS> q;
     q.TraceRayInline(scene_as,RAY_FLAG_NONE,mask,ray);
     while(q.Proceed()){
@@ -419,7 +426,9 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
             if(t<=lo||t>=hi)continue;
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
-#if TI_SINGLE_CUTOUT
+#if TI_BINARY_SEGMENT
+            return 0.0f;
+#elif TI_SINGLE_CUTOUT
             if(ti_coverage(id.x,id.y,uv,false TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
 #else
             tr*=1.0f-ti_coverage(id.x,id.y,uv,false);
@@ -427,7 +436,12 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
         }
     }
+#if TI_BINARY_SEGMENT
+    return 1.0f;
+#else
     return q.CommittedStatus()==COMMITTED_NOTHING ? tr : 0.0f;
+#endif
+#undef TI_BINARY_SEGMENT
 }
 #undef TI_PRIMITIVE_FLAGS
 #undef TI_TRIANGLE_QUERY

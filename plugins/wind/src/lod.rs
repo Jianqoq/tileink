@@ -107,10 +107,11 @@ struct Motion {
     extra: f32,
 }
 impl Motion {
-    fn measure(s: &Source) -> Self {
+    fn measure(s: &Source, map: &[u32]) -> Self {
         let [bend, flutter] = amplitudes(s.maximum);
         let (mut height, mut arm, mut tail) = (0f32, 0f32, 0f32);
-        for p in &s.points {
+        for &i in map {
+            let p = &s.points[i as usize];
             height = height.max(p.position[2] - p.arm[2] - 0.18);
             arm = arm.max(Vec3::from(p.arm).length());
             tail = tail.max(p.pendant * 0.078);
@@ -135,29 +136,37 @@ impl Motion {
     // anchors on the same connected blade can be slightly different in f32.
     // Intervals that overlap in point order are conservatively treated as
     // connected. Unrelated rotation axes fall back to the full bound.
-    fn local_slack(self, s: &Source) -> f32 {
-        if self.extra == 0. || s.points.iter().any(|p| p.pendant != 0.) {
+    fn local_slack(self, s: &Source, surface: &Surface) -> f32 {
+        if self.extra == 0.
+            || surface
+                .map
+                .iter()
+                .any(|&i| s.points[i as usize].pendant != 0.)
+        {
             return self.extra;
         }
-        let mut ends = vec![0u32; s.points.len()];
-        for &[a, b, c] in &s.faces {
+        let mut ends = vec![0u32; surface.map.len()];
+        for &[a, b, c] in surface.indices.as_chunks::<3>().0 {
             let k = a.min(b).min(c) as usize;
             ends[k] = ends[k].max(a.max(b).max(c));
         }
         let mut last = 0;
         let mut origin = Vec3::ZERO;
         let mut axis = None;
+        let mut component_spread = 0f32;
         let mut spread = 0f32;
         let mut reach = 0f32;
-        for (i, (p, end)) in s.points.iter().zip(ends).enumerate() {
+        for (i, (&id, end)) in surface.map.iter().zip(ends).enumerate() {
+            let p = &s.points[id as usize];
             let arm = Vec3::from(p.arm);
             let pivot = Vec3::from(p.position) - arm;
             if i == 0 || i > last {
                 origin = pivot;
+                component_spread = 0.;
                 axis = None;
             }
             last = last.max(end as usize);
-            spread = spread.max(pivot.distance(origin));
+            component_spread = component_spread.max(pivot.distance(origin));
             if arm != Vec3::ZERO {
                 if axis.is_some_and(|old| old != p.axis) {
                     return self.extra;
@@ -165,11 +174,27 @@ impl Motion {
                 axis = Some(p.axis);
                 reach = reach.max(arm.length());
             }
+            // A separate stationary strip has no rotation about a pivot.
+            if i == last && axis.is_some() {
+                spread = spread.max(component_spread);
+            }
         }
         // Derivative of the two phase terms in wind.hlsli with respect
         // to pivot position, and the operator norm of R - I.
         self.pivot_error(spread, reach, amplitudes(s.maximum)[1])
             .min(self.extra)
+    }
+    // Invert the animated distance bound. Subtract in f64 before
+    // rounding down, including when the two costs nearly exhaust a tier.
+    fn span(self, budget: f32, residual: f32) -> f32 {
+        let remaining = f64::from(budget) - f64::from(residual) - f64::from(self.extra);
+        if remaining > 0. {
+            ((remaining / f64::from(self.stretch)) as f32)
+                .next_down()
+                .max(0.)
+        } else {
+            0.
+        }
     }
     fn pivot_error(self, spread: f32, reach: f32, angle: f32) -> f32 {
         let slope = Vec3::new(4.8, -5.04, 3.1).length() * 0.24 * (1. + 0.74 * 0.42) * angle;
@@ -177,53 +202,60 @@ impl Motion {
     }
 }
 
-// The prototype is assembled in two passes. The first pass measures the
-// actual accumulated strip and mesh errors across all material packets.
-// Subpixel cuts then share the same ceiling including that residual.
+// Bound each packet independently, even when branches and blades share
+// a GPU wind job. Only the projection and the available screen-error
+// budgets are common to the whole placement.
 struct Hierarchy {
     surface: Surface,
     levels: Vec<PoseLevel>,
     original: usize,
+    motion: Motion,
 }
 
 impl Hierarchy {
-    fn local(
-        mut surface: Surface,
-        points: &[Point],
-        motion: Motion,
-        slack: f32,
-    ) -> Result<Self, NativeError> {
+    fn local(mut surface: Surface, source: &Source) -> Result<Self, NativeError> {
+        let motion = Motion::measure(source, &surface.map);
         for (v, &i) in surface.vertices.iter_mut().zip(&surface.map) {
-            v.position = points[i as usize].position;
+            v.position = source.points[i as usize].position;
         }
         let mut levels = simplify_pose(&surface.vertices, &surface.indices, motion.stretch)?;
-        for cut in &mut levels {
+        let slack = motion.local_slack(source, &surface);
+        let mut last = 0.;
+        levels.retain_mut(|cut| {
             cut.error += slack;
-        }
+            if !cut.error.is_finite() || cut.error <= last {
+                return false;
+            }
+            last = cut.error;
+            true
+        });
         Ok(Self {
             original: surface.vertices.len(),
+            motion,
             surface,
             levels,
         })
     }
-    fn finish(
-        self,
-        diameter: f32,
-        motion: Motion,
-        residual: f32,
-    ) -> Result<(PoseSource, Vec<u32>), NativeError> {
+    fn finish(self, diameter: f32) -> Result<(PoseSource, Vec<u32>), NativeError> {
         let Self {
             surface: s,
             mut levels,
             original,
+            motion,
         } = self;
         let coarsest = levels.last().map_or(&s.indices, |l| &l.indices);
         let mut count = coarsest.len();
         if count >= 12 {
-            let limits = [1. / 32., 1. / 16., 1. / 8., 1. / 4., 1. / 2., 1.].map(|p| p * diameter);
-            let cuts = canopy::cuts(&s.vertices, coarsest, &limits);
-            for (indices, limit) in cuts.into_iter().zip(limits) {
-                let error = limit * motion.stretch + motion.extra + residual;
+            let residual = levels.last().map_or(0., |l| l.error);
+            // Use the same projected sizes for grouping across material
+            // packets, so placements can share the resulting BLAS. Solve
+            // the permitted spatial span separately for each packet. Never
+            // charge the flutter of a blade to an unrelated stem.
+            let budgets = [1. / 32., 1. / 16., 1. / 8., 1. / 4., 1. / 2., 1.].map(|p| p * diameter);
+            let limits = budgets.map(|budget| motion.span(budget, residual));
+            let first = limits.partition_point(|&l| l <= 0.);
+            let cuts = canopy::cuts(&s.vertices, coarsest, &limits[first..]);
+            for (indices, &error) in cuts.into_iter().zip(&budgets[first..]) {
                 if indices.len() * 10 <= count * 9 && levels.last().is_none_or(|l| l.error < error)
                 {
                     count = indices.len();
@@ -244,43 +276,38 @@ struct Local {
     input: Source,
     packets: Vec<Hierarchy>,
     bounds: [Vec3; 2],
-    motion: Motion,
     auxiliary: bool,
 }
 impl Local {
     fn build(mut input: Source) -> Result<Self, String> {
         let mut bounds = input.bounds().map_err(|e| e.to_string())?;
-        let mut motion = Motion::measure(&input);
-        let slack = motion.local_slack(&input);
         let mut packets: Vec<_> = std::mem::take(&mut input.surfaces)
             .into_par_iter()
-            .map(|p| Hierarchy::local(p, &input.points, motion, slack).map_err(|e| e.to_string()))
+            .map(|p| Hierarchy::local(p, &input).map_err(|e| e.to_string()))
             .collect::<Result<_, _>>()?;
         let before = input.points.len();
-        blades::append(&mut input, &mut packets, motion);
+        blades::append(&mut input, &mut packets);
         let auxiliary = input.points.len() != before;
         if auxiliary {
             bounds = visit_points(&input.points, |_, _, _, _| {})
                 .map_err(|e| e.to_string())?
                 .bounds(input.maximum);
-            motion = Motion::measure(&input);
+            for p in &mut packets {
+                p.motion = Motion::measure(&input, &p.surface.map);
+            }
         }
         Ok(Self {
             input,
             packets,
             bounds,
-            motion,
             auxiliary,
         })
     }
-    fn finish(self, diameter: f32, motion: Motion, residual: f32) -> Result<Prepared, String> {
+    fn finish(self, diameter: f32) -> Result<Prepared, String> {
         let (surfaces, maps) = self
             .packets
             .into_par_iter()
-            .map(|p| {
-                p.finish(diameter, motion, residual)
-                    .map_err(|e| e.to_string())
-            })
+            .map(|p| p.finish(diameter).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .unzip();
@@ -307,35 +334,24 @@ impl Model {
             return Err(invalid("missing wind source"));
         }
         let mut bounds = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        let mut motion = Motion {
-            stretch: 1.,
-            extra: 0.,
-        };
         let local = inputs
             .into_par_iter()
             .map(Local::build)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| invalid(&e))?;
-        let mut residual = 0f32;
         for part in &local {
             let [min, max] = part.bounds;
             bounds = [bounds[0].min(min), bounds[1].max(max)];
-            let m = part.motion;
-            motion.stretch = motion.stretch.max(m.stretch);
-            motion.extra = motion.extra.max(m.extra);
-            for hierarchy in &part.packets {
-                if let Some(l) = hierarchy.levels.last() {
-                    residual = residual.max(l.error);
-                }
-            }
         }
-        let diameter = (bounds[1] - bounds[0]).max_element();
+        // The diagonal bounds any projected chord, including oblique
+        // views of a wide crown or an elongated shape.
+        let diameter = (bounds[1] - bounds[0]).length();
         if !(diameter > 0. && diameter.is_finite()) {
             return Err(invalid("invalid plant extent"));
         }
         let sources = local
             .into_par_iter()
-            .map(|p| p.finish(diameter, motion, residual))
+            .map(|p| p.finish(diameter))
             .collect::<Result<_, _>>()
             .map_err(|e| invalid(&e))?;
         Ok(Self {

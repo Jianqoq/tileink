@@ -419,7 +419,17 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
         normal: [-0.8, 0., -0.6],
         ..v
     });
-    let mesh = Mesh::new(&ctx, &tilted, &[0, 2, 1, 2, 0, 3])?;
+    // A separate patch in the same mesh blocks only the oblique light
+    // arriving from +X,+Z. The receiver's own split edge must not block it.
+    let blocker = tilted.map(|v| Vertex {
+        position: [0.25 + v.position[0] * 0.03, v.position[1] * 0.03, 0.5],
+        ..v
+    });
+    let mesh = Mesh::new(
+        &ctx,
+        &[tilted, blocker].concat(),
+        &[0, 2, 1, 2, 0, 3, 4, 6, 5, 6, 4, 7],
+    )?;
     let chain = LodChain::new(&mesh);
     let scene = pbr::Scene {
         atlas: &atlas,
@@ -454,10 +464,11 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
         ([1., 0., -0.1], false),
         ([-1., 0., 0.1], false),
         ([0., 0., 1.], true),
+        ([-1., 0., -2.], false),
+        ([1., 0., -2.], true),
     ] {
         let lights = GpuLights::new(&d, &[Light::lux(direction, [4.; 3])])?;
-        // Two bounces enable Local. Beyond the sheet every ray escapes
-        // into black, so the expected answer is just the direct response.
+        // Two bounces enable Local. The environment is black.
         let cfg = TransportSettings {
             rays: ReferenceSettings {
                 samples: 1,

@@ -90,6 +90,37 @@ fn pose_lod_uses_conservative_projection_for_scaled_and_offscreen_instances() ->
 }
 
 #[test]
+fn pose_lod_cone_bounds_rotation_shear_and_overflow() -> Result<()> {
+    let eye = View {
+        camera: Mat4::IDENTITY,
+        vertical_fov: std::f32::consts::FRAC_PI_2,
+        ..View::default()
+    };
+    let pose = PoseView::new(eye, [256, 256], 1.)?;
+    let b = [-Vec3::ONE, Vec3::ONE];
+    let far = Mat4::from_translation(Vec3::X * 33.);
+    // Nearest point is 32 units away. A rigid transform must not
+    // introduce a spurious sqrt(3) magnification from the three axes.
+    let rotated = far * Mat4::from_rotation_x(0.6);
+    let full = pose.allowance(rotated, b);
+    assert!(full <= 0.25 && full > 0.24999);
+    let mirror = rotated * Mat4::from_scale(Vec3::new(-1., 2., 1.));
+    assert!((pose.allowance(mirror, b) * 2. - full).abs() < 1e-6);
+    let mut shear = far;
+    shear.y_axis.z = 2.;
+    // Largest singular value of this shear is 1 + sqrt(2).
+    let limit = pose.allowance(shear, b);
+    assert!(limit > 0. && limit * (1. + 2f32.sqrt()) <= 0.25);
+    assert_eq!(PoseView::new(eye, [256, 256], 0.)?.allowance(far, b), 0.);
+    assert_eq!(
+        pose.allowance(Mat4::from_translation(Vec3::X * f32::MAX), b),
+        0.
+    );
+    assert_eq!(PoseView::new(eye, [1, 1], f32::MAX)?.allowance(far, b), 0.);
+    Ok(())
+}
+
+#[test]
 fn pose_lod_rejects_unordered_and_out_of_range_levels() -> Result<()> {
     let (v, t, mut levels) = surface();
     assert!(simplify_pose(&v, &t, 0.5).is_err());

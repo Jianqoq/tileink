@@ -168,30 +168,47 @@ pub fn simplify_pose(
         if source.len() < 12 {
             break;
         }
-        let mut residual = 0.;
-        let next = meshopt::simplify_with_attributes_and_locks(
-            source,
-            &view,
-            &values,
-            &weights,
-            size_of::<[f32; 5]>(),
-            &locks,
-            source.len() / 12 * 3,
-            relative * extent,
-            options,
-            Some(&mut residual),
-        );
-        if next.is_empty() || !residual.is_finite() {
+        // A full step can collapse a thin tube to a line for very little
+        // quadric cost. Back off the reduction on this same input, never
+        // chaining through a failed mesh or accumulating its error.
+        let mut accepted = None;
+        let mut previous = 0;
+        for (numerator, denominator) in [(1, 4), (1, 2), (3, 4), (7, 8)] {
+            let target = (source.len() / 3 * numerator / denominator) * 3;
+            if target <= previous {
+                continue;
+            }
+            let mut residual = 0.;
+            let next = meshopt::simplify_with_attributes_and_locks(
+                source,
+                &view,
+                &values,
+                &weights,
+                size_of::<[f32; 5]>(),
+                &locks,
+                target,
+                relative * extent,
+                options,
+                Some(&mut residual),
+            );
+            if next.len() * 10 > source.len() * 9 {
+                break;
+            }
+            previous = next.len();
+            if !next.is_empty()
+                && residual.is_finite()
+                && (area(vertices, &next) - reference).abs() <= 0.065 * reference
+            {
+                accepted = Some((next, residual));
+                break;
+            }
+        }
+        let Some((next, residual)) = accepted else {
+            if previous == 0 {
+                continue;
+            }
             break;
-        }
-        if next.len() * 10 > source.len() * 9 {
-            continue;
-        }
-        // Collapsing a thin tube to its centerline may have little quadric
-        // cost while removing a substantial amount of shadowing surface.
-        if (area(vertices, &next) - reference).abs() > 0.065 * reference {
-            break;
-        }
+        };
         accumulated += residual.max(extent * f32::EPSILON);
         let error = accumulated * deformation_scale;
         if !error.is_finite() {
@@ -203,4 +220,40 @@ pub fn simplify_pose(
         });
     }
     Ok(levels)
+}
+
+#[test]
+fn pose_lod_retries_thin_tube_without_losing_shadow_area() {
+    // The quarter-size request for this tube fails the area guard.
+    // A smaller reduction is valid on the very same source.
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for row in 0..=4 {
+        for side in 0..8 {
+            let (y, x) = (std::f32::consts::FRAC_PI_4 * side as f32).sin_cos();
+            vertices.push(Vertex {
+                position: [x * 0.02, y * 0.02, row as f32 * 0.25],
+                normal: [x, y, 0.],
+                uv: [0.; 2],
+            });
+            if row < 4 {
+                let a = row * 8 + side;
+                let b = row * 8 + (side + 1) % 8;
+                indices.extend([a, b, a + 8, b, b + 8, a + 8]);
+            }
+        }
+    }
+    let levels = simplify_pose(&vertices, &indices, 1.).unwrap();
+    assert!(!levels.is_empty());
+    validate_steps(&indices, 0., &levels).unwrap();
+    let original = area(&vertices, &indices);
+    for cut in &levels {
+        assert!((area(&vertices, &cut.indices) / original - 1.).abs() <= 0.065);
+    }
+    let stretched = simplify_pose(&vertices, &indices, 2.).unwrap();
+    assert_eq!(levels.len(), stretched.len());
+    for (a, b) in levels.iter().zip(stretched) {
+        assert_eq!(a.indices, b.indices);
+        assert_eq!(a.error * 2., b.error);
+    }
 }

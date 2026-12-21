@@ -306,6 +306,9 @@ fn visit(
 }
 
 pub(super) fn cuts(v: &[Vertex], tri: &[u32], limits: &[f32]) -> Vec<Vec<u32>> {
+    if limits.is_empty() {
+        return Vec::new();
+    }
     let mut out = vec![Vec::new(); limits.len()];
     let mut faces = tri
         .as_chunks::<3>()
