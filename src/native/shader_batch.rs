@@ -118,6 +118,9 @@ impl NativeShaderBatch {
             ShaderSampler::Linear => SamplerFilter::Linear,
         }))
     }
+    /// Record explicit compute dispatches with external resources and optional
+    /// fixed-size scratch textures. Scratch is local to this invocation and must
+    /// be initialized by a shader before reading it.
     ///
     /// # Errors
     /// Returns an error for missing/foreign resources, binding/type mismatches, invalid extents, or uninitialized reads.

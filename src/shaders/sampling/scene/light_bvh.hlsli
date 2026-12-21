@@ -26,7 +26,7 @@ float ti_node_score(uint node,float3 pos,float3 n){
 #endif
     if(node>=settings.layout_info.w && score>0.0f){
         uint key=uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
         if(any(n!=0) && TI_LOAD(emitters,ti_emitter_at(key,0)).w==0.0f)score*=saturate(ti_rg_incidence(n,-TI_LOAD(emitters,ti_emitter_at(key,1)).xyz));
 #else
         if(any(n!=0) && TI_LOAD(emitters,ti_emitter_at(key,0)).w==0.0f)score*=saturate(dot(n,-TI_LOAD(emitters,ti_emitter_at(key,1)).xyz));

@@ -77,7 +77,8 @@ pub struct QueryCache {
     policies: Vec<QueryFlags>,
     pub(super) cursor: Option<(std::rc::Weak<()>, u64)>,
     pub(super) edits: Vec<(usize, InstanceKey)>,
-    geometry: super::RayGeometry,
+    pub(super) geometry: super::RayGeometry,
+    pub(in crate::native::scene3d) group_poses: bool,
     pub policy: super::BuildPolicy,
     /// Binary visibility threshold for BLEND materials. MASK uses the asset cutoff.
     pub blend_cutoff: f32,
@@ -134,6 +135,7 @@ impl QueryCache {
             cursor: None,
             edits: vec![],
             geometry: super::RayGeometry::Tileink,
+            group_poses: false,
             policy: super::BuildPolicy::default(),
             lod: None,
             blend_cutoff: 0.5,
@@ -142,6 +144,33 @@ impl QueryCache {
 
     pub(in crate::native::scene3d) const fn current_view(&self) -> Option<&QueryView> {
         self.view.as_ref()
+    }
+
+    // A viewport only has CPU-authored placements. Keep the query in that
+    // mode so Hybrid can still rasterize its first hit, and ordinary edits
+    // can resume without losing the previous pose or rebuilding the scene.
+    pub(in crate::native::scene3d) fn fixed_poses(&mut self) -> Result<&QueryView> {
+        let v = self
+            .view
+            .as_mut()
+            .filter(|v| v.motion.is_none() && v.map.built.get())
+            .ok_or_else(|| invalid("submit a fixed ray scene before updating poses"))?;
+        self.edits.clear();
+        let by_mesh = v.batch_poses(self.policy);
+        if !by_mesh {
+            // PTLAS needs explicit instance writes for changed bounds.
+            self.edits
+                .extend(v.keys.iter().enumerate().filter_map(|(i, &key)| {
+                    v.inputs[key.slot]
+                        .pose
+                        .as_ref()
+                        .is_some_and(PoseInput::changed)
+                        .then_some((i, key))
+                }));
+        }
+        v.patch(&self.device, &self.edits, self.policy)?;
+        v.stats.checked_instances = if by_mesh { 0 } else { v.keys.len() };
+        Ok(v)
     }
 
     /// Select the native BLAS representation independently of LOD and TLAS policy.
@@ -228,6 +257,9 @@ impl QueryCache {
         // A rejected CPU edit must leave the last GPU snapshot usable.
         let old = self.view.as_mut().filter(|v| v.motion.is_none());
         let mut stable = old.as_deref().is_some_and(|v| v.opacity == opacity);
+        // A shared pose can move thousands of placements without changing a
+        // single transform. Keep CPU edits proportional to real row changes.
+        let mesh_dirty_flags = old.as_deref().is_some_and(|v| v.batch_poses(self.policy));
         let mut active = 0;
         let mut batch = super::membership::Batch::default();
         for ((id, chain, model, material), mesh, policy) in entries.clone() {
@@ -257,10 +289,11 @@ impl QueryCache {
                     if key.policy != policy
                         || key.material != material
                         || moved
-                        || v.inputs[key.slot]
-                            .pose
-                            .as_ref()
-                            .is_some_and(PoseInput::changed)
+                        || (!mesh_dirty_flags
+                            && v.inputs[key.slot]
+                                .pose
+                                .as_ref()
+                                .is_some_and(PoseInput::changed))
                     {
                         // The retained transform was validated at insertion.
                         if moved {
@@ -320,9 +353,18 @@ impl QueryCache {
         {
             if v.keys.len() == active && (v.map.built.get() || self.edits.is_empty()) {
                 self.edits.sort_unstable_by_key(|e| e.0);
-                v.patch(d, &self.edits, self.policy)?;
-                done = true;
-            } else if active != v.keys.len() && v.transform_count() == v.keys.len() {
+                if v.map
+                    .groups
+                    .as_ref()
+                    .is_none_or(|g| super::pose_groups::compatible(g, &v.keys, &self.edits))
+                {
+                    v.patch(d, &self.edits, self.policy)?;
+                    done = true;
+                }
+            } else if active != v.keys.len()
+                && v.transform_count() == v.keys.len()
+                && v.map.groups.is_none()
+            {
                 if active < v.keys.len() {
                     batch.remove.extend_from_slice(&v.order[active..]);
                 }
@@ -330,20 +372,11 @@ impl QueryCache {
             }
         }
         if !done {
-            let old = self.view.as_ref();
             let selected = entries.enumerate().filter_map(|(i, (e, m, _))| {
                 let f = self.policies[i];
                 (f.mask != 0).then_some((e, m, f))
             });
-            self.view = Some(super::compile::compile(
-                d,
-                old.filter(|v| v.motion.is_none() && v.map.built.get()),
-                selected,
-                active,
-                self.policy,
-                opacity,
-                self.geometry,
-            )?);
+            self.view = Some(super::compile::compile(self, selected, active, opacity)?);
         }
         let v = self
             .view

@@ -226,6 +226,9 @@ pub(in crate::native::scene3d) struct Viewport {
     index: u32,
     generation: u64,
     ready: bool,
+    resident: bool,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    selection: Option<super::virtual_geometry::shared::Selection>,
 }
 impl Viewport {
     fn new(
@@ -239,6 +242,10 @@ impl Viewport {
         let mut queries = QueryCache::new(&device);
         queries.set_ray_geometry(settings.geometry)?;
         queries.policy.tlas = settings.tlas;
+        queries.group_poses = settings.mode == TransportMode::Path;
+        // Keep the same rebuild age as resident GPU poses. A changed
+        // deformation is not a set of CPU instance transform edits.
+        queries.policy.pose_top_refits = Some(queries.policy.max_refits);
         let plan = RayPlan::resolve(settings, plugins)?;
         // Keep the public four-plane contract for plugins and temporal
         // consumers. Only the private RAW viewport may omit motion.
@@ -305,6 +312,9 @@ impl Viewport {
             index: 0,
             generation: 0,
             ready: false,
+            resident: false,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            selection: None,
         })
     }
     pub(in crate::native::scene3d) fn reset(&mut self) {
@@ -344,12 +354,16 @@ impl Viewport {
     }
     fn render(
         &mut self,
-        scene: &Scene<'_>,
+        scene: Option<&Scene<'_>>,
         target: &NativeTexture,
         view: View,
         sources: &[Light],
     ) -> Result<SceneFrame> {
-        self.sync(scene, sources)?;
+        if let Some(scene) = scene {
+            self.sync(scene, sources)?;
+        } else if self.lights.update(sources)? {
+            self.reset();
+        }
         let vp = view.matrices(self.size)?;
         let config = self.settings;
         // The first sample owns the G-buffer, motion and any history.
@@ -376,7 +390,23 @@ impl Viewport {
         };
         let start = Instant::now();
         let screen_planes = if self.screen_materials { 13 } else { 0 };
-        let query = scene.queries(&mut self.queries, |_| QueryFlags::default())?;
+        let query = match scene {
+            Some(scene) => scene.queries(&mut self.queries, |_| QueryFlags::default())?,
+            None => {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                {
+                    let changes = match &mut self.selection {
+                        Some(selection) => selection
+                            .advance(view)
+                            .ok_or_else(|| invalid("missing pose level for camera"))?,
+                        None => Vec::new(),
+                    };
+                    self.queries.redirect_poses(&changes)?
+                }
+                #[cfg(feature = "metal")]
+                self.queries.fixed_poses()?
+            }
+        };
         let mut receiver_bytes = 0;
         let submissions = record_passes(|jobs| {
             let primary = PrimaryCamera {
@@ -389,9 +419,18 @@ impl Viewport {
                 .reconstruction()
                 .filter(|_| !self.screen_materials && self.plan.split_signals);
             let source = config.primary_source(self.plan, sources.len(), filter.map(|f| f.method));
+            let surface_rr = source == PrimarySource::InlinePath
+                && self.plan.cache == RadianceCache::Native
+                && !query.has_coverage()
+                && matches!(
+                    filter.map(|f| f.method),
+                    Some(RayFilter::RayReconstruction(_))
+                );
             let source = match source {
                 PrimarySource::Filter | PrimarySource::InlinePath
-                    if !self.hits.inline_lighting_allowed(query, &self.lights)? =>
+                    if !self
+                        .hits
+                        .inline_lighting_allowed(query, &self.lights, surface_rr)? =>
                 {
                     if source == PrimarySource::Filter {
                         PrimarySource::Raster
@@ -399,6 +438,7 @@ impl Viewport {
                         PrimarySource::Rays
                     }
                 }
+                PrimarySource::InlinePath if surface_rr => PrimarySource::SurfacePath,
                 _ => source,
             };
             receiver_bytes =
@@ -494,6 +534,73 @@ impl Renderer3D {
         Ok(())
     }
 
+    /// Whether the previous placement and index selection remains reusable.
+    /// Submit the scene again when this returns false. Material and placement
+    /// edits still require a full submission, regardless of this result.
+    #[must_use]
+    pub fn can_render_ray_poses(&self, view: View) -> bool {
+        self.rays.as_ref().is_some_and(|v| {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if v.selection.as_ref().is_some_and(|c| !c.valid(view)) {
+                return false;
+            }
+            #[cfg(feature = "metal")]
+            let _ = view;
+            v.resident
+        })
+    }
+
+    /// Render the last fixed-layout scene after updating its vertex streams.
+    /// Pose streams and analytic lights may change. The previous
+    /// placements, materials, mesh lights and ray settings remain in force.
+    /// Call [`Scene::render_rays`] again for edits to those, a resize, or
+    /// a change of deformation bounds. For a moving camera, check
+    /// [`Self::can_render_ray_poses`] before submission. A missing level
+    /// or a different compound BLAS layout needs a scene submission.
+    /// A history reset does not discard the scene.
+    ///
+    /// # Errors
+    /// Requires a successful full scene submission with a reusable layout, a
+    /// compatible target, valid camera/lights and a supported ray backend.
+    pub fn render_ray_poses(
+        &mut self,
+        target: &NativeTexture,
+        view: View,
+        lights: &[Light],
+    ) -> Result<SceneFrame> {
+        if !self.can_render_ray_poses(view) {
+            return Err(invalid("submit a fixed-layout ray scene first"));
+        }
+        let viewport = self
+            .rays
+            .as_mut()
+            .filter(|v| v.resident)
+            .ok_or_else(|| invalid("submit a fixed-layout ray scene first"))?;
+        if target.size != viewport.size
+            || target.array
+            || target.format != ShaderTextureFormat::Rgba8Unorm
+            || !self.context.shares_device(&target.context)
+        {
+            return Err(invalid("invalid resident ray destination"));
+        }
+        if viewport.settings.single_frame {
+            viewport.reset();
+        }
+        let frame = viewport.render(None, target, view, lights);
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let frame = frame.map(|mut frame| {
+            if let Some(s) = &viewport.selection {
+                frame.stats.simplified = s.simplified;
+            }
+            frame
+        });
+        if frame.is_err() {
+            viewport.resident = false;
+            viewport.reset();
+        }
+        frame
+    }
+
     /// Actual schedule of the current ray output, including depth fallback.
     #[must_use]
     pub fn ray_schedule(&self) -> Option<PathSchedule> {
@@ -566,12 +673,33 @@ impl Scene<'_> {
         );
         #[cfg(feature = "metal")]
         let result = self.record_rays(renderer, target, size, view, settings, lights);
-        if result.is_err()
-            && let Some(v) = &mut renderer.rays
-        {
-            // Covers validation and allocation failures before the first
-            // submission as well as failures in a partially recorded frame.
-            v.reset();
+        if let Some(v) = &mut renderer.rays {
+            // Test the source scene. The LOD resolver can hand record_rays
+            // a reduced view with its own error budget set to zero.
+            v.resident = result.is_ok() && !size.contains(&0) && self.max_error_pixels == 0.;
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            {
+                v.selection = match &result {
+                    Ok(frame) if !size.contains(&0) && self.max_error_pixels > 0. => {
+                        super::virtual_geometry::shared::Selection::new(
+                            self,
+                            view,
+                            frame.stats.simplified,
+                            size,
+                            v.queries
+                                .current_view()
+                                .filter(|_| settings.mode == TransportMode::Path),
+                        )
+                    }
+                    _ => None,
+                };
+                v.resident |= v.selection.is_some();
+            }
+            if result.is_err() {
+                // Covers validation/allocation failures before the first
+                // submission and failures in a partially recorded frame.
+                v.reset();
+            }
         }
         result
     }
@@ -631,7 +759,7 @@ impl Scene<'_> {
         if settings.single_frame {
             viewport.reset();
         }
-        viewport.render(self, target, view, lights)
+        viewport.render(Some(self), target, view, lights)
     }
 }
 

@@ -130,6 +130,51 @@ impl SamplingDevice {
         lib.trim(&self.context);
     }
 }
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl super::QueryView {
+    // During a regular animated TLAS update, also replace singleton static
+    // BLAS using the completed size report. No wait, second TLAS build or
+    // scan of the placement table. Never relocate a shared static mesh here:
+    // a single change of address could fan out to millions of writes.
+    pub(super) fn pack_static_rows(&self, device: &SamplingDevice, build: &mut Build) -> bool {
+        if self.motion.is_some() {
+            return false;
+        }
+        let bottoms = &self.map.native.bottom;
+        if !self
+            .static_rows
+            .iter()
+            .any(|&(slot, _)| bottoms[slot].compact_size.get().is_some())
+        {
+            return false;
+        }
+        // Both the old structure and the destination must fit until the
+        // copy fence retires. A missing budget is not permission to grow.
+        let mut available = device
+            .context
+            .memory_usage()
+            .map_or(0, |m| m.budget_bytes.saturating_sub(m.used_bytes));
+        for &(slot, row) in &self.static_rows {
+            let b = &bottoms[slot];
+            let Some(n) = b
+                .compact_size
+                .get()
+                .filter(|&n| n > 0 && n < b.bytes && n <= available)
+            else {
+                continue;
+            };
+            let key = self.keys[row];
+            if key.slot == slot && self.references[slot] == 1 {
+                build.meshes[slot].compact = Some(n);
+                build.instances.push(key.placement(row));
+                available -= n;
+            }
+        }
+        build.instances.sort_unstable_by_key(|p| p.index);
+        true
+    }
+}
 impl QueryCache {
     /// Schedule compact copies on the next query, using retired GPU size
     /// reports only. Returns the logical reduction in BLAS bytes. No wait.
@@ -165,6 +210,7 @@ impl QueryCache {
             instances.extend(super::slots::padding(&view.keys, view.capacity()));
         }
         let mut build = Build {
+            groups: None,
             resident: false,
             rebuild_meshes: false,
             partition: None,

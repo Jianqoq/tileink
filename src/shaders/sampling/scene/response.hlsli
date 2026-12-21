@@ -3,7 +3,7 @@
 // the specular safety floor) out of the physical layer weights.
 float ti_smith_exit(float3 d,float2 alpha){
     float z=abs(d.z);
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     float3 v=float3(d.xy*alpha,z);
     return 2*z/max(1e-12f,z+sqrt(dot(v,v)));
 #else
@@ -20,7 +20,7 @@ float3 ti_albedo(float mu,float alpha){
     uint2 ij=min(uint2(xy),31u);
     float2 f=xy-ij;
     uint k=TI_RAW(1).y+ij.x+33u*ij.y;
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     return ti_rg_lerp(ti_rg_lerp(asfloat(TI_RAW(k).xyz),asfloat(TI_RAW(k+1u).xyz),f.x),
                 ti_rg_lerp(asfloat(TI_RAW(k+33u).xyz),asfloat(TI_RAW(k+34u).xyz),f.x),f.y);
 #else

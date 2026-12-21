@@ -144,7 +144,14 @@ pub(crate) fn record_bindings(
         }
         if !matches!(
             r,
-            R::External { .. } | R::Uniform(_) | R::Buffer(_) | R::Sampler(_)
+            R::External { .. }
+                | R::Uniform(_)
+                | R::Buffer(_)
+                | R::Sampler(_)
+                | R::Texture {
+                    extent: crate::ShaderExtent::Fixed(_),
+                    ..
+                }
         ) {
             return Err(format!("native invocation resource {i} requires a canvas surface").into());
         }
@@ -180,6 +187,15 @@ fn record_invocation(
                 .rposition(|p| p.bindings.iter().any(|&(_, r)| r == i))
         })
         .collect();
+    // Fixed-size scratch storage is also meaningful outside a canvas.
+    // Resolve it identically on allocation and last-use recycling.
+    let texture_size = |extent: crate::ShaderExtent| -> Result<[u32; 2]> {
+        if let crate::ShaderExtent::Fixed(size) = extent {
+            return Ok(size);
+        }
+        let surface = region.ok_or("pipeline texture requires a surface")?;
+        Ok(extent.resolve([surface.width, surface.height]))
+    };
     let mut allocated = vec![None; pipeline.resources.len()];
     let mut available = Vec::new();
     for (pass_index, pass) in pipeline.passes.iter().enumerate() {
@@ -226,9 +242,19 @@ fn record_invocation(
                         ShaderSampler::Nearest => SamplerFilter::Nearest,
                         ShaderSampler::Linear => SamplerFilter::Linear,
                     }),
+                    R::Texture { extent, format } => {
+                        let size = texture_size(*extent)?;
+                        if let Some(i) = available
+                            .iter()
+                            .position(|&(s, f, _)| s == size && f == *format)
+                        {
+                            available.swap_remove(i).2
+                        } else {
+                            batch.shader_texture(size, *format)?
+                        }
+                    }
                     resource => {
                         let region = region.ok_or("pipeline resource requires a surface")?;
-                        let surface = [region.width, region.height];
                         match resource {
                             R::Input(i) => inputs[*i],
                             R::Output => output.as_ref().ok_or("pipeline output missing")?.image,
@@ -240,17 +266,6 @@ fn record_invocation(
                                 format,
                                 bytes,
                             } => batch.shader_image(*size, *format, bytes)?,
-                            R::Texture { extent, format } => {
-                                let size = extent.resolve(surface);
-                                if let Some(i) = available
-                                    .iter()
-                                    .position(|&(s, f, _)| s == size && f == *format)
-                                {
-                                    available.swap_remove(i).2
-                                } else {
-                                    batch.shader_texture(size, *format)?
-                                }
-                            }
                             R::Config(c) => config::buffer(
                                 batch,
                                 pipeline,
@@ -285,10 +300,8 @@ fn record_invocation(
             if last[index] == Some(pass_index)
                 && let R::Texture { extent, format } = r
             {
-                let region = region.ok_or("pipeline texture requires a surface")?;
-                let surface = [region.width, region.height];
                 available.push((
-                    extent.resolve(surface),
+                    texture_size(*extent)?,
                     *format,
                     allocated[index].expect(
                         "Validated scratch resources are allocated before their last-use recycling",

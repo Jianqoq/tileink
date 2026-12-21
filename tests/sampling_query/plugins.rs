@@ -814,3 +814,323 @@ fn ordered_hdr_plugins_and_disabled_path_have_distinct_gpu_work() -> Result<()> 
     assert_eq!(d.read_f32(renderer.ray_output().unwrap())?, bare);
     Ok(())
 }
+
+#[test]
+fn resident_pose_shader_commits_the_whole_batch_or_nothing() -> Result<()> {
+    use tileink::scene3d::{
+        deform::{GpuOutput, Stream, evaluate_gpu},
+        pbr::Attributes,
+    };
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let verts = vertices();
+    let make = || Stream::from_evaluated_vertices(&ctx, &verts);
+    let (a, init) = make()?;
+    init.wait()?;
+    let (b, init) = make()?;
+    init.wait()?;
+    let (wide, init) = Stream::from_vertices(&ctx, &verts)?;
+    init.wait()?;
+    let dest = |stream| GpuOutput {
+        stream,
+        bounds: [[-5.; 3], [5.; 3]],
+    };
+    let none = |_: &mut NativeShaderBatch, _: &[tileink::NativeShaderResource]| unreachable!();
+    assert!(evaluate_gpu(&[], none).is_err());
+    assert!(evaluate_gpu(&[dest(&a), dest(&a)], none).is_err());
+    assert!(evaluate_gpu(&[dest(&wide)], none).is_err());
+    for bounds in [[[0.; 3], [-1.; 3]], [[0.; 3], [f32::NAN; 3]]] {
+        assert!(evaluate_gpu(&[GpuOutput { stream: &a, bounds }], none).is_err());
+    }
+    let source = "
+#ifdef __spirv__
+[[vk::image_format(\"rgba32f\")]]
+#endif
+RWTexture2D<float4> result:register(u0);
+[numthreads(64,1,1)]
+void run(uint2 p:SV_DispatchThreadID) {
+    result[p]=((p.x&1u)==0u)? float4(float(p.x>>1),0,2,1):float4(0,1,0,0);
+}";
+    let kernel = ShaderKernel::new(
+        ShaderSources {
+            hlsl: Some(source.into()),
+            metal: None,
+        },
+        "run",
+        [64, 1, 1],
+        vec![ShaderBinding {
+            slot: 0,
+            name: "result".into(),
+            kind: B::WriteTexture(F::Rgba32Float),
+        }],
+    )?;
+    let pipe = ShaderPipeline::new(
+        vec![ShaderResource::External {
+            index: 0,
+            kind: R::Texture(F::Rgba32Float),
+        }],
+        vec![ShaderPass {
+            kernel,
+            bindings: vec![(0, 0)],
+            dispatch: ShaderDispatch::Groups([8, 1, 1]),
+        }],
+    )?;
+    let outputs = [dest(&a), dest(&b)];
+    assert!(evaluate_gpu(&outputs, |batch, out| batch.record(&pipe, &out[..1])).is_err());
+    assert!(
+        evaluate_gpu(&outputs, |batch, out| {
+            batch.record(&pipe, &out[..1])?;
+            Err(NativeError::Recording("cancelled".into()))
+        })
+        .is_err()
+    );
+    let mut data = verts;
+    let mut attrs = [Attributes::default(); 4];
+    a.snapshot(&mut data, &mut attrs)?;
+    assert_eq!(data.map(|v| v.position), verts.map(|v| v.position));
+    evaluate_gpu(&outputs, |batch, out| {
+        for handle in out {
+            batch.record(&pipe, &[*handle])?;
+        }
+        Ok(())
+    })?
+    .wait()?;
+    for stream in [&a, &b] {
+        assert_eq!(stream.vertex_count(), 4);
+        stream.snapshot(&mut data, &mut attrs)?;
+        for (i, v) in data.iter().enumerate() {
+            assert_eq!(v.position, [i as f32, 0., 2.]);
+            assert_eq!(v.normal, [0., 1., 0.]);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let base = vertices();
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let (pose, upload) = Stream::from_evaluated_vertices(&ctx, &base)?;
+    upload.wait()?;
+    let chain = LodChain::new(&mesh).with_stream(&pose, None)?;
+    let materials = [[0., 1., 0.], [1., 0., 0.]].map(|emissive| pbr::Material {
+        emissive,
+        emissive_strength: 1.,
+        ..Default::default()
+    });
+    let size = [17; 2];
+    let target = ctx.create_texture(17, 17)?;
+    let other = ctx.create_texture(8, 8)?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let view = View::default();
+    assert!(renderer.render_ray_poses(&target, view, &[]).is_err());
+    for mode in [TransportMode::Path, TransportMode::Hybrid] {
+        let settings = pbr::RaySettings {
+            mode,
+            environment: [0.; 3],
+            bounces: 1,
+            ..Default::default()
+        };
+        // All copies share one deforming mesh. Even when the entire population
+        // moves through that pose, only one BLAS needs a refit.
+        let mut instances = [0, 1, 2, 3].map(|i| pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            model: Mat4::from_translation(Vec3::X * (i as f32 * 24.)),
+            motion_id: i + 1,
+        });
+        let mut raster = false;
+        let mut direct = None;
+        for step in 0..7 {
+            if step != 4 {
+                let offset = if matches!(step, 1 | 3 | 4 | 5) {
+                    10.
+                } else {
+                    0.
+                };
+                pose.update_vertices(&base.map(|mut v| {
+                    v.position[0] += offset;
+                    v
+                }))?
+                .wait()?;
+            }
+            if step == 3 {
+                instances[0].model = Mat4::from_translation(Vec3::X * (-10.));
+                instances[0].material = 1;
+            }
+            if step == 5 {
+                renderer.reset_history();
+            }
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: &instances,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let frame = if matches!(step, 0 | 1 | 3) {
+                scene.render_rays(&mut renderer, &target, size, view, settings, &[])?
+            } else {
+                renderer.render_ray_poses(&target, view, &[])?
+            };
+            let has_raster = frame
+                .submissions
+                .iter()
+                .filter_map(tileink::NativeSubmission::pass_info)
+                .any(|pass| pass.0 == "Raster visibility");
+            if step == 0 {
+                raster = has_raster;
+            }
+            // A paused scene can reuse the previous raster attachments.
+            if step != 4 {
+                assert_eq!(raster, has_raster, "{mode:?} {step}");
+            }
+            let selected = renderer.ray_plan().unwrap().direct;
+            assert_eq!(*direct.get_or_insert(selected), selected);
+            frame.wait()?;
+            let snap = renderer.ray_scene().unwrap();
+            let st = snap.stats();
+            assert_eq!(snap.triangle_count(), 8);
+            if matches!(step, 1 | 2 | 5 | 6) {
+                assert_eq!(st.update, Update::Refit);
+                assert_eq!(
+                    (st.mesh_refits, st.mesh_builds, st.instance_writes),
+                    (1, 0, 0)
+                );
+            }
+            if step == 3 {
+                assert_eq!(st.instance_writes, 1);
+            }
+            if step == 4 {
+                assert_eq!(st.update, Update::Unchanged);
+            }
+            if matches!(step, 2 | 4 | 5 | 6) {
+                assert_eq!(st.checked_instances, 0);
+            }
+            let c = d.read_f32(renderer.ray_output().unwrap())?[8 * 17 + 8];
+            assert_eq!(c[1] > 0.9, matches!(step, 0 | 2), "{mode:?} {step} {c:?}");
+            assert_eq!(c[0] > 0.9, matches!(step, 3..=5), "{mode:?} {step} {c:?}");
+        }
+        assert!(renderer.render_ray_poses(&other, view, &[]).is_err());
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        scene
+            .render_rays(&mut renderer, &target, [0; 2], view, settings, &[])?
+            .wait()?;
+        assert!(renderer.render_ray_poses(&target, view, &[]).is_err());
+        scene
+            .render_rays(&mut renderer, &target, size, view, settings, &[])?
+            .wait()?;
+        assert!(
+            scene
+                .render_rays(&mut renderer, &other, size, view, settings, &[])
+                .is_err()
+        );
+        assert!(renderer.render_ray_poses(&target, view, &[]).is_err());
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn resident_pose_groups_preserve_logical_hits_and_split_on_independent_motion() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let base = vertices();
+    let moved = |offset: f32| {
+        base.map(|mut v| {
+            v.position[0] += offset;
+            v.position[2] += 0.5;
+            v
+        })
+    };
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let (back, upload) = Stream::from_evaluated_vertices(&ctx, &base)?;
+    upload.wait()?;
+    let (front, upload) = Stream::from_evaluated_vertices(&ctx, &moved(0.))?;
+    upload.wait()?;
+    let chains = [
+        LodChain::new(&mesh).with_stream(&back, None)?,
+        LodChain::new(&mesh).with_stream(&front, None)?,
+    ];
+    let materials = [[0., 1., 0.], [1., 0., 0.]].map(|emissive| pbr::Material {
+        emissive,
+        emissive_strength: 1.,
+        ..Default::default()
+    });
+    let mut instances = [0, 1, 2, 3].map(|i| pbr::Instance {
+        geometry: &chains[i % 2],
+        material: i % 2,
+        model: Mat4::from_translation(Vec3::X * (24. * (i / 2) as f32)),
+        motion_id: i as u64 + 1,
+    });
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 17)?;
+    let view = View::default();
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Path,
+        bounces: 1,
+        environment: [0.; 3],
+        ..Default::default()
+    };
+    for step in 0..6 {
+        match step {
+            1 | 5 => front.update_vertices(&moved(12.))?.wait()?,
+            2 => front.update_vertices(&moved(0.))?.wait()?,
+            3 => {
+                instances[0].model = Mat4::from_translation(Vec3::X * 12.);
+                instances[1].model = instances[0].model;
+            }
+            4 => instances[1].model = Mat4::IDENTITY,
+            _ => {}
+        }
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let job = if matches!(step, 1 | 2 | 5) {
+            renderer.render_ray_poses(&target, view, &[])?
+        } else {
+            scene.render_rays(&mut renderer, &target, [17; 2], view, settings, &[])?
+        };
+        job.wait()?;
+        let snapshot = renderer.ray_scene().unwrap();
+        assert_eq!(snapshot.triangle_count(), 8);
+        let st = snapshot.stats();
+        match step {
+            0 => assert_eq!((st.mesh_builds, st.instance_writes), (1, 2)),
+            1 | 2 | 5 => assert_eq!((st.mesh_refits, st.instance_writes), (1, 0)),
+            3 => assert_eq!(st.instance_writes, 1),
+            4 => assert_eq!(st.mesh_builds, 2),
+            _ => unreachable!(),
+        }
+        let c = device.read_f32(renderer.ray_output().unwrap())?[8 * 17 + 8];
+        assert_eq!(c[0] > 0.9, matches!(step, 0 | 2 | 4), "step {step}: {c:?}");
+        assert_eq!(c[1] > 0.9, step == 1, "step {step}: {c:?}");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

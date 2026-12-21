@@ -31,8 +31,49 @@ impl Bounds {
         bounds
     }
 
-    // Support of a transformed box along a clip plane. The tolerance scales
-    // with the magnitudes before cancellation. Retain ambiguous edge cases.
+    // For two positions p and q at positive depth, their image displacement
+    // is the 2x3 projection Jacobian at q without its depth divisor, times
+    // (p - q), divided by depth(p). Its norm is convex in q's NDC xy.
+    // The NDC bounding rectangle and the nearest depth bound all pairs.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn posed_scale(self, transform: Mat4, size: [u32; 2]) -> Option<f32> {
+        if self.outside(transform) {
+            return None;
+        }
+        let rows = transform.transpose();
+        let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
+        let near = -self.maximum(-w);
+        let far = self.maximum(w);
+        if near <= 0. || self.maximum(-z) >= 0. || !transform.is_finite() {
+            return Some(f32::INFINITY);
+        }
+        let interval = |axis: Vec4, pixels: u32| {
+            let bound = |edge: Vec4| {
+                let high = self.maximum(edge);
+                high / if high > 0. { near } else { far }
+            };
+            [-bound(-axis), bound(axis)].map(|n| (axis - w * n).truncate() * (0.5 * pixels as f32))
+        };
+        let xs = interval(x, size[0]);
+        let ys = interval(y, size[1]);
+        let mut peak = 0f32;
+        for a in xs {
+            for b in ys {
+                let aa = a.length_squared();
+                let bb = b.length_squared();
+                let ab = a.dot(b);
+                let lambda = (aa + bb + ((aa - bb) * (aa - bb) + 4. * ab * ab).sqrt()) * 0.5;
+                if !lambda.is_finite() {
+                    return Some(f32::INFINITY);
+                }
+                peak = peak.max(lambda);
+            }
+        }
+        Some(peak.sqrt() * (1. + 16. * f32::EPSILON) / near)
+    }
+
+    // Support of a transformed box along a clip plane. Include roundoff
+    // before cancellation to retain ambiguous edge cases.
     fn maximum(self, plane: Vec4) -> f32 {
         let p = plane.truncate();
         let hi = (self.min * p).max(self.max * p);
@@ -163,8 +204,9 @@ impl<'a> LodChain<'a> {
         self
     }
 
-    /// Bind the same GPU pose to every PBR stage. Rest-pose bounds and LOD
-    /// errors do not describe moving joints, so keep full detail for this draw.
+    /// Bind the same GPU pose to every PBR stage. Rigid levels cannot
+    /// describe moving joints. Only pose-specific levels with a known
+    /// motion envelope can be selected for this stream.
     /// # Errors
     /// The stream must match the mesh's vertex count and device.
     pub fn with_stream(

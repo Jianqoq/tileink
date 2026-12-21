@@ -300,7 +300,11 @@ void cluster_counter(uint i : SV_GroupIndex) {
         let bytes = if partitioned {
             32 + n as usize * 104
         } else {
-            self.capacity() * 64
+            self.map
+                .groups
+                .as_ref()
+                .map_or_else(|| self.capacity(), |g| g.count)
+                * 64
         };
         // Full builds write all slots including spare ones. Sparse updates only
         // target an initialized descriptor array belonging to the previous build.

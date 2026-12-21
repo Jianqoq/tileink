@@ -269,6 +269,14 @@ The output consists of three vertically stacked RGBA32F planes.
 
 Multiply by W. For rectangles, triangles and sky, also divide by the conditional density. Discrete directions have a zero density marker. W is the inverse selection probability for an independent BVH draw and the streaming RIS weight for grid proposals. Count blocked and null draws in the budget.
 
+### GPU deformation with fixed topology
+
+Use `deform::evaluate_gpu` to write compact pose streams in one submission. Supply the shader, static inputs and bounds that enclose the animation. Keep vertex order and UVs stable. On DX12 and Vulkan, `Mesh::with_pose_levels` can share a pose across multiple index levels. Rasterization, shadow rays and reflections use the level selected for each placement by projected error. Include offscreen casters. Make the original vertices resident before selecting zero error for full detail.
+
+Submit the scene once with `Scene::render_rays`. For changes limited to poses, the camera or analytic lights, check `Renderer3D::can_render_ray_poses(view)` before calling `render_ray_poses`. Resubmit the scene if a required level is missing or if placements, materials, mesh lights, target size, bounds or settings change.
+
+The Path viewport can combine repeated, adjacent posed parts into one bottom-level BVH while retaining individual materials and poses. All occurrences must share the same part order and matching transforms and query policies. Independent part transforms invalidate the grouping. With a standard TLAS, `BuildPolicy::pose_top_refits` controls the top-level update age independently of bottom-level maintenance. Eligible filtered Local paths can run in one dispatch at one stratified sample per pixel, including fixed base-level texture reads with no emissive surfaces or solid media. In that case `ray_schedule()` reports `Megakernel`.
+
 ### Incremental updates
 
 - After the initial submission, call `cache.gpu_dirty_transforms(&rows, &slots)?` with the full three-plane transform image and a second RGBA32F image. Supply every changed zero-based hit slot in X. Negative values pad the list. The GPU processes duplicates once. A layout rebuild, version wrap or pose update may still read all transforms. Resubmit the scene when topology changes.

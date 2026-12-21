@@ -8,33 +8,35 @@ pub(in crate::native::runtime::dx12) struct Pose {
     pub(in crate::native::runtime::dx12) vertices: ID3D12Resource,
     pub(in crate::native::runtime::dx12) bytes: u32,
     width: u32,
+    pub(super) upload: bool,
     pub(super) previous: bool,
     pub(super) mask: Option<Rc<micromap::Mask>>,
     pub(super) bake: bool,
     image: Rc<Dx12Allocation>,
 }
 impl Pose {
+    pub(super) fn allocate(device: &ID3D12Device, input: &PoseInput) -> Result<ID3D12Resource> {
+        let [width, height] = input.size;
+        buffer::create(
+            device,
+            (width * height * 16) as usize,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_NONE,
+            None,
+        )
+    }
     pub(super) fn new(
-        device: &ID3D12Device,
+        (vertices, upload): (ID3D12Resource, bool),
         input: &PoseInput,
         old: Option<&Self>,
         refresh: bool,
-    ) -> Result<Self> {
+    ) -> Self {
         let [width, height] = input.size;
         let bytes = width * height * 16;
-        let vertices = match old {
-            Some(p) => p.vertices.clone(),
-            None => buffer::create(
-                device,
-                bytes as usize,
-                D3D12_HEAP_TYPE_DEFAULT,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_FLAG_NONE,
-                None,
-            )?,
-        };
         let Allocation::Dx12(image) = &input.image.allocation;
-        Ok(Self {
+        Self {
+            upload,
             image: std::rc::Rc::clone(image),
             bytes,
             width,
@@ -42,9 +44,12 @@ impl Pose {
             previous: old.is_some() && refresh,
             mask: old.and_then(|p| p.mask.clone()),
             bake: false,
-        })
+        }
     }
     pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) {
+        if !self.upload {
+            return;
+        }
         let prev = self.image.state.get();
         let image = &self.image.resource;
         buffer::transition(list, image, prev, D3D12_RESOURCE_STATE_COPY_SOURCE);

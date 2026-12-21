@@ -62,8 +62,17 @@ pub(in crate::native) struct Level {
     dynamic: bool,
     geometry: Geometry,
     count: u32,
+    group: Option<Box<Group>>,
+    scratch: u64,
     micromap: Option<Rc<micromap::Mask>>,
 }
+#[derive(Default)]
+struct Group {
+    parts: Vec<Geometry>,
+    counts: Vec<u32>,
+    ranges: Vec<vk::AccelerationStructureBuildRangeInfoKHR>,
+}
+
 impl Drop for Level {
     fn drop(&mut self) {
         // Cluster BLAS are addressed directly and have no KHR object.
@@ -103,7 +112,7 @@ pub(crate) struct Storage {
 fn info(
     kind: Kind,
     dynamic: bool,
-    g: &Geometry,
+    g: &[Geometry],
 ) -> vk::AccelerationStructureBuildGeometryInfoKHR<'_> {
     // Dynamic top levels are built or refitted every frame. Keep the
     // smaller fast-build layout for them, retaining fast-trace for meshes.
@@ -121,7 +130,7 @@ fn info(
         .ty(kind)
         .flags(flags)
         .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-        .geometries(std::slice::from_ref(g))
+        .geometries(g)
 }
 impl Vulkan {
     pub(in crate::native::runtime) const fn ray_queries(&self) -> bool {
@@ -155,18 +164,20 @@ impl Vulkan {
             self.instance
                 .get_physical_device_properties2(self.physical, &mut limits);
         }
-        if data.count as u64 > properties.max_instance_count {
+        if data.native_count() as u64 > properties.max_instance_count {
             return Err("native ray instance count exceeds device limit".into());
         }
         let mut max_scratch = 0;
-        let prebuild = |kind, geometry: &Geometry, count, dynamic| {
+        let prebuild = |kind, geometry: &[Geometry], counts: &[u32], dynamic| {
             let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-            // SAFETY: each level has exactly one geometry with one primitive count.
+            debug_assert_eq!(geometry.len(), counts.len());
+            // SAFETY: the geometry and primitive count arrays are parallel and
+            // alive until this host-side size query returns.
             unsafe {
                 api.get_acceleration_structure_build_sizes(
                     vk::AccelerationStructureBuildTypeKHR::DEVICE,
                     &info(kind, dynamic, geometry),
-                    &[count],
+                    counts,
                     &mut sizes,
                 );
             }
@@ -191,6 +202,8 @@ impl Vulkan {
                 dynamic,
                 geometry,
                 count,
+                group: None,
+                scratch: 0,
                 micromap: None,
             })
         };
@@ -201,8 +214,21 @@ impl Vulkan {
         }
         let mut compact = Vec::new();
         let mut poses = Vec::new();
+        let mut streams = data.pose_buffers(
+            |slot| Some(Rc::clone(&prior?.poses[slot].as_ref()?.vertices)),
+            |p| {
+                let bytes = u64::from(p.size[1]) * u64::from(p.size[0]) * 16;
+                allocate(
+                    bytes,
+                    U::STORAGE_BUFFER | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+                    M::DEVICE_LOCAL,
+                )
+                .map(Rc::new)
+            },
+        )?;
         let mut bottom = Vec::with_capacity(data.meshes.len());
         let mut build_meshes = Vec::new();
+        let mut group = Group::default();
         for (i, m) in data.meshes.iter().enumerate() {
             let [(vb, _), (ib, offset)] = m.geometry.buffers();
             let limit = u64::from(self.properties.limits.max_storage_buffer_range);
@@ -210,26 +236,11 @@ impl Vulkan {
                 return Err("indexed mesh exceeds storage descriptor range".into());
             }
             let previous = prior.zip(m.previous);
-            let pose = m
-                .pose
-                .as_ref()
-                .map(|p| {
-                    let prev = previous.and_then(|(s, j)| s.poses[j].as_ref());
-                    let bytes = u64::from(p.size[1]) * u64::from(p.size[0]) * 16;
-                    let vertices = match prev {
-                        Some(old) => Rc::clone(&old.vertices),
-                        None => Rc::new(allocate(
-                            bytes,
-                            U::STORAGE_BUFFER | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
-                            M::DEVICE_LOCAL,
-                        )?),
-                    };
-                    Ok::<_, Box<dyn std::error::Error>>(Pose {
-                        vertices,
-                        previous: prev.is_some(),
-                    })
-                })
-                .transpose()?;
+            let pose = streams[i].take().map(|(vertices, upload)| Pose {
+                vertices,
+                upload,
+                previous: previous.is_some(),
+            });
             poses.push(pose);
             if let Some((old, slot)) = previous {
                 if m.refresh {
@@ -243,8 +254,9 @@ impl Vulkan {
                             return Err("cluster rebuild exceeds allocation".into());
                         }
                     } else {
-                        let [_, work] = prebuild(l.kind, &l.geometry, l.count, l.dynamic);
-                        max_scratch = max_scratch.max(work);
+                        // Refit preserves the descriptor layout, including
+                        // the full geometry list of a compound BLAS.
+                        max_scratch = max_scratch.max(l.scratch);
                     }
                     build_meshes.push(i);
                 }
@@ -300,6 +312,8 @@ impl Vulkan {
                     arena,
                     kind: Kind::BOTTOM_LEVEL,
                     dynamic: poses[i].is_some(),
+                    group: None,
+                    scratch: 0,
                     geometry: Geometry::default(),
                     count,
                     micromap,
@@ -347,7 +361,31 @@ impl Vulkan {
                 )
                 .geometry(vk::AccelerationStructureGeometryDataKHR { triangles });
             let dynamic = poses[i].is_some();
-            let [bytes, work] = prebuild(Kind::BOTTOM_LEVEL, &geometry, count, dynamic);
+            let parts = if data.width(i) == 1 {
+                None
+            } else {
+                debug_assert!(dynamic && micromap.is_none());
+                group.parts.push(geometry);
+                group.counts.push(count);
+                group.ranges.push(
+                    vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count),
+                );
+                if group.parts.len() < data.width(bottom.len()) {
+                    continue;
+                }
+                if group.parts.len() as u64 > properties.max_geometry_count
+                    || group.counts.iter().copied().map(u64::from).sum::<u64>()
+                        > properties.max_primitive_count
+                {
+                    return Err("posed geometry group exceeds device limit".into());
+                }
+                Some(Box::new(std::mem::take(&mut group)))
+            };
+            let [bytes, work] = if let Some(g) = &parts {
+                prebuild(Kind::BOTTOM_LEVEL, &g.parts, &g.counts, dynamic)
+            } else {
+                prebuild(Kind::BOTTOM_LEVEL, &[geometry], &[count], dynamic)
+            };
             max_scratch = max_scratch.max(work);
             let arena = allocate(
                 bytes,
@@ -356,7 +394,9 @@ impl Vulkan {
             )?;
             let mut dst = level(Kind::BOTTOM_LEVEL, geometry, count, Rc::new(arena), dynamic)?;
             dst.micromap = micromap;
-            bottom.push(Bottom::new(dst, bytes));
+            dst.group = parts;
+            dst.scratch = work;
+            bottom.resize(i + 1, Bottom::new(dst, bytes));
         }
         let clusters = cluster_plan
             .map(|p| cluster::Ops::new(self, data, p, prior, &bottom, &poses, address))
@@ -384,13 +424,13 @@ impl Vulkan {
         {
             alignment = alignment.max(limits.scratch_alignment);
         }
-        let count = data.count as u32;
+        let count = data.native_count() as u32;
         let standard = data.standard_sizes(|| {
             let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default();
             let g = Geometry::default()
                 .geometry_type(vk::GeometryTypeKHR::INSTANCES)
                 .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
-            prebuild(Kind::TOP_LEVEL, &g, count, false)
+            prebuild(Kind::TOP_LEVEL, &[g], &[count], false)
         });
         let partitioned = data
             .partition
@@ -518,6 +558,7 @@ impl Storage {
                 .poses
                 .iter()
                 .flatten()
+                .filter(|p| seen.insert(Rc::as_ptr(&p.vertices) as usize))
                 .map(|p| p.vertices.capacities[0])
                 .sum::<u64>()
             + self
@@ -577,10 +618,17 @@ impl Storage {
         if let Some(ops) = &self.clusters {
             ops.record(device, cmd, self);
         }
+        // Upload exactly the dirty pose streams. Adjacent dirty members of
+        // the same group share a single native build, even if the first
+        // member did not change.
+        let mut last = None;
         let bottom = self
             .build_meshes
             .iter()
-            .filter(|_| self.clusters.is_none())
+            .filter(|&&slot| {
+                let key = Rc::as_ptr(&self.bottom[slot]);
+                self.clusters.is_none() && last.replace(key) != Some(key)
+            })
             .map(|&slot| {
                 let l = &self.bottom[slot].handle;
                 (
@@ -606,7 +654,11 @@ impl Storage {
             {
                 map.record(device, cmd);
             }
-            let mut job = info(l.kind, l.dynamic, &l.geometry)
+            let geometries = match &l.group {
+                Some(group) => group.parts.as_slice(),
+                None => std::slice::from_ref(&l.geometry),
+            };
+            let mut job = info(l.kind, l.dynamic, geometries)
                 .dst_acceleration_structure(l.handle)
                 .scratch_data(vk::DeviceOrHostAddressKHR {
                     device_address: self.work.scratch,
@@ -618,6 +670,10 @@ impl Storage {
             }
             let range =
                 vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(l.count);
+            let ranges = match &l.group {
+                Some(group) => group.ranges.as_slice(),
+                None => std::slice::from_ref(&range),
+            };
             let fence = vk::MemoryBarrier::default()
                 .src_access_mask(Access::ACCELERATION_STRUCTURE_WRITE_KHR)
                 .dst_access_mask(
@@ -628,7 +684,7 @@ impl Storage {
             // scratch reuse, BLAS references and subsequent compute ray queries.
             unsafe {
                 l.api
-                    .cmd_build_acceleration_structures(cmd, &[job], &[&[range]]);
+                    .cmd_build_acceleration_structures(cmd, &[job], &[ranges]);
                 device.cmd_pipeline_barrier(
                     cmd,
                     Stage::ACCELERATION_STRUCTURE_BUILD_KHR,

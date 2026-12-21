@@ -22,6 +22,9 @@ use tileink::{
     },
 };
 
+#[path = "pose_program.rs"]
+mod pose_program;
+
 #[derive(Deserialize)]
 struct Instance {
     id: u64,
@@ -125,6 +128,8 @@ struct RenderRequest {
     near: f32,
     far: f32,
     objects: Vec<Instance>,
+    #[serde(default)]
+    gpu_poses: Vec<pose_program::Job>,
     lights: Vec<(Lamp, [f32; 3])>,
     images: Vec<Image>,
     sky: [f32; 3],
@@ -158,6 +163,9 @@ struct Asset {
     bind: u64,
     current: u64,
     stream: Option<Stream>,
+    gpu: bool,
+    pose_scale: Option<f32>,
+    compact: bool,
 }
 
 impl Instance {
@@ -255,6 +263,7 @@ struct Session {
     renderer: Renderer3D,
     pose_vertices: Vec<Vec<Vertex>>,
     pose_uploads: VertexUploads,
+    programs: pose_program::Programs,
     meshes: HashMap<u64, Asset>,
     atlas: Option<(Vec<Image>, pbr::Atlas)>,
     sky: Option<(Image, GpuEnvironment)>,
@@ -268,6 +277,7 @@ impl Session {
             renderer: Renderer3D::new(ctx),
             pose_vertices: vec![],
             pose_uploads: VertexUploads::default(),
+            programs: pose_program::Programs::default(),
             meshes: HashMap::new(),
             atlas: None,
             sky: None,
@@ -300,8 +310,26 @@ impl Session {
                 [s.cluster_triangles, s.cluster_vertices, 0, 0]
             }
         };
+        let mut gpu_streams = HashMap::new();
+        if !f.gpu_poses.is_empty() && f.version != 2 {
+            return Err("GPU poses require bridge v2".into());
+        }
+        for job in &f.gpu_poses {
+            if job.lod_scale.is_some_and(|s| !s.is_finite() || s < 1.) {
+                return Err("invalid GPU pose LOD scale".into());
+            }
+            for &id in &job.streams {
+                if gpu_streams.insert(id, job.lod_scale).is_some() {
+                    return Err("multiple GPU pose writers for a stream".into());
+                }
+            }
+        }
         for o in &f.objects {
-            let pose = !f.single_frame && o.pose.is_some();
+            let gpu = !gpu_streams.is_empty() && gpu_streams.contains_key(&o.asset());
+            if gpu && o.pose.is_none() {
+                return Err("GPU pose requires a live stream".into());
+            }
+            let pose = gpu || !f.single_frame && o.pose.is_some();
             if o.topology.is_some() && f.version != 2 {
                 return Err("indexed geometry requires Blender bridge v2".into());
             }
@@ -321,10 +349,20 @@ impl Session {
             }
         }
         let mut changed_layout = false;
+        // A saved Hybrid export may contain a unique leading corner for
+        // every triangle. Path only consumes the vertex attributes. Rebind
+        // when switching back or when a stream starts driving this asset.
+        let compact = |pose: bool, clusters: Option<u64>| {
+            matches!(f.mode, Mode::Path) && !pose && clusters.is_none()
+        };
         self.meshes.retain(|key, asset| {
             live.get(key)
                 .is_some_and(|&(id, pose, topology, clusters)| {
-                    let same_layout = layout(clusters) == asset.layout;
+                    let same_layout = layout(clusters) == asset.layout
+                        && asset.compact == compact(pose, clusters)
+                        && asset.gpu == gpu_streams.contains_key(key)
+                        && asset.pose_scale == gpu_streams.get(key).copied().flatten()
+                        && (!asset.gpu || asset.bind == id);
                     changed_layout |= !same_layout;
                     same_layout
                         && asset.topology == topology
@@ -348,29 +386,38 @@ impl Session {
                 }
             }
             let bytes = fs::read(dir.join(format!("{id}.bin")))?;
-            let vertices = if topology.is_some() {
+            let mut vertices = if topology.is_some() {
                 decode_vertex_stream(&bytes)?
             } else {
                 decode_vertices(&bytes)?
             };
             drop(bytes);
+            let compact = compact(pose, clusters);
             let asset = match self.meshes.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(Asset {
-                    vertex_count: vertices.len(),
                     topology,
                     clusters,
                     layout: layout(clusters),
-                    mesh: if topology.is_some() || spatial || continuous {
-                        let indices = if let Some(layout) = topology {
+                    compact,
+                    mesh: if topology.is_some() || spatial || continuous || compact {
+                        let mut indices = if let Some(layout) = topology {
                             read_words(&dir.join(format!("{layout}.idx")))?
                         } else {
                             (0..u32::try_from(vertices.len())?).collect()
                         };
+                        if compact {
+                            Mesh::deduplicate_static(&mut vertices, &mut indices)?;
+                        }
                         if let Some(token) = clusters {
                             let labels = read_words(&dir.join(format!("{token}.cls")))?;
                             Mesh::with_ray_clusters(ctx, &vertices, &indices, None, &labels)?
-                        } else if continuous {
+                        } else if continuous && let Some(&Some(scale)) = gpu_streams.get(&key) {
+                            let levels = tileink::scene3d::deform::simplify_pose(
+                                &vertices, &indices, scale,
+                            )?;
+                            Mesh::with_pose_levels(ctx, &vertices, &indices, None, &levels)?
+                        } else if continuous && !gpu_streams.contains_key(&key) {
                             Mesh::with_continuous_lod(ctx, &vertices, &indices, None)?
                         } else if spatial {
                             Mesh::with_spatial_ray_clusters(ctx, &vertices, &indices, None)?
@@ -380,9 +427,12 @@ impl Session {
                     } else {
                         create_mesh(ctx, &vertices)?
                     },
+                    vertex_count: vertices.len(),
                     bind: id,
                     current: id,
                     stream: None,
+                    gpu: gpu_streams.contains_key(&key),
+                    pose_scale: gpu_streams.get(&key).copied().flatten(),
                 }),
             };
             if pose {
@@ -419,6 +469,8 @@ impl Session {
                     .current = id;
             }
         }
+        self.programs
+            .dispatch(ctx, dir, &self.meshes, &f.gpu_poses)?;
         if self
             .atlas
             .as_ref()
@@ -565,7 +617,7 @@ impl Session {
             rows.push((obj.id, row));
             let asset = &self.meshes[&obj.asset()];
             let mut chain = LodChain::new(&asset.mesh);
-            if !f.single_frame
+            if (!f.single_frame || asset.gpu)
                 && obj.pose.is_some()
                 && let Some(stream) = &asset.stream
             {
@@ -684,6 +736,7 @@ impl Session {
             "orca_seed_pixels":seeds.map(|(_,_,count)|count),
             "orca_effective_percent":seeds.map(|(_,_,count)|100.*f64::from(count)/f64::from(w*h)),
             "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
+        reply["gpu_pose_programs"] = f.gpu_poses.len().into();
         reply["mega_geometry"] = serde_json::to_value(f.mega)?;
         reply["mega_geometry_usage"] = serde_json::to_value(ctx.mega_geometry_usage())?;
         reply["omm_triangles"] = snapshot.opacity_mapped_triangles().into();

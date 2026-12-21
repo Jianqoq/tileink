@@ -203,6 +203,7 @@ impl Mesh {
                 .min(ctx.mega_geometry_settings().implicit_width()),
             ray_partition: None,
             lod: None,
+            pose_levels: None,
             uv_pattern: 0,
             opacity_faces: None,
             primitive_id: crate::native::runtime::graphics::PrimitiveId::Hardware,

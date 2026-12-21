@@ -10,8 +10,10 @@ use glam::Vec3;
 use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Weak};
 mod pool;
+mod posed;
 mod traversal;
-pub(in crate::native::scene3d) use pool::{Pool, render};
+pub(in crate::native::scene3d) use pool::Pool;
+pub(in crate::native::scene3d) use posed::{Selection, render};
 type Result<T> = std::result::Result<T, NativeError>;
 
 pub(in crate::native::scene3d) struct Source {

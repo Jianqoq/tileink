@@ -6,6 +6,11 @@
 #ifndef TI_INLINE_PATH
 #define TI_INLINE_PATH 0
 #endif
+#if TI_FILTER_OUTPUT && TI_DISTANT_PATH
+#define TI_TRACE_CAMERA 1
+#else
+#define TI_TRACE_CAMERA TI_INLINE_PATH
+#endif
 #define TI_EARLY_ORIGIN (TI_DENSE_LOCAL && TI_STANDALONE && TI_SINGLE_SOLID)
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In dense cutouts most light connections can be blocked. Test
@@ -218,7 +223,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float far_t;
         float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
         view=-normalize(ray);
-#if TI_INLINE_PATH
+#if TI_TRACE_CAMERA
         // This variant has no medium, mesh emitter or ray differential.
         // Keep indices and barycentrics until the material fetch can resolve
         // both geometry and shading attributes from the same triangle.
@@ -226,20 +231,24 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_FILTER_OUTPUT
         TiHit screen=hit;
         bool visible=covered;
-        float3 direction=-view;
+        float3 direction=-view,camera_origin=origin;
 #ifndef __spirv__
-        // The DXIL visibility kernel divides by length while shading uses
-        // normalize. A last-bit difference can cross a cutout or triangle.
-        // Reuse only an identical ray, preserving both original samples.
+        // Match the unfused visibility kernel's projection and division.
+        // Even a last-bit difference can change the triangle at a silhouette.
+        float camera_far=far_t;
+#if TI_DISTANT_PATH
+        direction=ti_filter_camera(float2(p)+u,camera_origin,camera_far);
+#else
         direction=ray/length(ray);
-        if(any(direction!=-view))
-            visible=ti_trace_from(origin,direction,0,far_t,config.z,uint2(~0u,~0u),~0u,screen);
+#endif
+        if(any(direction!=-view) || any(camera_origin!=origin) || camera_far!=far_t)
+            visible=ti_trace_from(camera_origin,direction,0,camera_far,config.z,uint2(~0u,~0u),~0u,screen);
 #endif
         signals.screen=float3(1e8f,1e8f,65504);
         if(visible){
             // Depth belongs to the camera ray. The shading point is later
             // anchored on the triangle for spawning secondary rays.
-            screen.position=origin+direction*screen.t;
+            screen.position=camera_origin+direction*screen.t;
             signals.screen=float3(ti_motion(p,screen),ti_filter_z(asfloat(TI_RAW(25)),float4(screen.position,1)));
         }
 #endif
@@ -341,16 +350,19 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             x.spread=1;
             origin=hit.position;
         }else{
+#if !TI_DISTANT_PATH
             bool registered;
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
             radiance+=emission_weight*beta*le;
+#endif
             float4 m[16],uv;
             // Keep raster positions, including edge fallbacks. A camera
             // query in this pass still needs the same anchor as later hits.
-            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_INLINE_PATH||TI_LOCAL_RESUME||bounce>0u)){valid=false;break;}
-#if !TI_ROUGH_BASE
+            if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_TRACE_CAMERA||TI_LOCAL_RESUME||bounce>0u)){valid=false;break;}
+#if !TI_ROUGH_BASE && !TI_DISTANT_PATH
             departure=0;
 #endif
+#if !TI_DISTANT_PATH
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
             if(TI_FIRST_HIT(bounce))signals.emission=beta*(registered?le:m[2].rgb*m[2].w);
             if((uint(m[1].w)&2u)!=0u){
@@ -358,6 +370,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 if(TI_FIRST_HIT(bounce))signals.emission+=beta*m[0].rgb;
                 break;
             }
+#endif
 #if !TI_TERMINAL_VISIBILITY
             if(bounce>settings.features.y)break;
 #endif
@@ -524,7 +537,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                     sky_mass=c.sky_mass;
                 }
 #else
-                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index);
+                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,departure);
 #endif
             }
 #if TI_DEFER_VISIBILITY
@@ -680,7 +693,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 #if TI_TERMINAL_VISIBILITY
         // Continue to apply closest-ray alpha cutoffs and self-hit rejection.
-        // A miss still needs the original sky and MIS evaluation next iteration.
+        // A miss still needs the original sky and MIS evaluation.
         bool terminal=bounce==settings.features.y;
         found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure,terminal);
         if(found && terminal){
@@ -711,11 +724,24 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
         }
 #endif
+#if TI_DIRECT_ESCAPE
+        // In this surface-only path there is no volume or finite light on
+        // the open segment. Consume the previous vertex's MIS inputs here
+        // instead of carrying them and the missed lanes around the loop.
+        if(!found){
+            signals.segments=float(bounce+2u);
+            if(bounce==0u)signals.distance=65504.0f;
+            if(config.x!=0u)radiance+=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
+                hit.position,ti_proposal_axis(hit,false),sky_mass);
+            break;
+        }
+#else
         receiver=hit.position;
 #if TI_DECODED_AXIS
         receiver_n=receiver_axis;
 #else
         receiver_n=ti_proposal_axis(hit,volume);
+#endif
 #endif
         hit=target;
         view=-x.dir;

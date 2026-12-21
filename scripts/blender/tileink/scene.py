@@ -3,6 +3,8 @@ import hashlib
 import math
 import numpy as np
 
+from . import poses
+
 
 def columns(m):
     return list(sum((tuple(c) for c in m.col), ()))
@@ -29,6 +31,24 @@ def scalar_input(socket, obj, depth=0):
         if a is not None and b is not None:
             return max(0., min(1., a - b)) if node.use_clamp else a - b
     return None
+
+
+def image_pixels(image, *, srgb):
+    """Read Blender storage once, converting RGB only when the destination needs it."""
+    w, h = image.size
+    pixels = np.empty((h, w, 4), "f")
+    image.pixels.foreach_get(pixels.ravel())
+    # Blender exposes sRGB bytes normalized to [0, 1] without decoding them.
+    # Float buffers and non-color data already hold linear values.
+    encoded = not image.is_float and image.colorspace_settings.name == "sRGB"
+    if encoded != srgb:
+        rgb = np.maximum(pixels[:, :, :3], 0)
+        if srgb:
+            rgb = np.minimum(rgb, 1)
+            pixels[:, :, :3] = np.where(rgb < 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+        else:
+            pixels[:, :, :3] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    return pixels
 
 
 def surface_options(obj, inputs, base_texture):
@@ -89,17 +109,27 @@ def uses_uv(mat):
     return bool(tex and tex.type == "TEX_IMAGE" and tex.image)
 
 
-def indexed_corners(corners, loops, uv, smooth):
-    """Keep one leading vertex per face and share the other two when safe."""
-    # Split normals are loop attributes. With point normals, sharing across
-    # loops is safe only if UV bits agree, including at seams.
+def indexed_corners(corners, loops, uv, smooth, *, leading=True):
+    """Share identical point attributes, retaining raster IDs when requested."""
+    # Split normals belong to loops. On a smooth mesh only the corners
+    # whose UV differs from their point's representative need a split.
     owners = corners
     if smooth:
         points = loops[corners]
         representative = np.empty(int(points.max()) + 1, dtype="i")
         representative[points] = corners
-        if np.array_equal(uv[corners].view("u4"), uv[representative[points]].view("u4")):
-            owners = points
+        ref = representative[points]
+        match = (uv[corners].view("u4") == uv[ref].view("u4")).all(axis=1)
+        owners = points if match.all() else np.where(match, ref, corners)
+    if not leading:
+        # Hardware ray queries already return the triangle ID. Preserve
+        # triangle order and winding without duplicating the first corner.
+        lookup = np.full(int(owners.max()) + 1, -1, dtype="i")
+        lookup[owners] = corners
+        live = lookup >= 0
+        gather = lookup[live]
+        lookup[live] = np.arange(len(gather), dtype="i")
+        return gather, lookup[owners].astype("<u4", copy=False)
     first = corners[::3]
     lookup = np.full(int(owners.max()) + 1, -1, dtype="i")
     ordinal = np.arange(len(first), dtype="i")
@@ -173,10 +203,35 @@ def pose_batches(selected, labels, fixed):
         start = end
 
 
-def triangles(obj, graph, mode, cache, groups):
+def packed_layouts(selected, tri, loops, uv):
+    """Pack adjacent Path batches by their indexed size, keeping face order."""
+    gathers, parts = [], []
+    vertices = entries = 0
+    for faces in pose_batches(selected, None, None):
+        corners = tri[faces].ravel()
+        gather, idx = indexed_corners(corners, loops, uv, True, leading=False)
+        # In addition to the stream cap, keep triangle IDs exactly
+        # representable in the ray scene's float metadata.
+        if vertices + len(gather) > POSE_VERTEX_LIMIT or entries + len(idx) > 3 * (1 << 24):
+            yield np.concatenate(gathers), np.concatenate(parts)
+            gathers, parts = [], []
+            vertices = entries = 0
+        if vertices:
+            idx += vertices
+        parts.append(idx)
+        gathers.append(gather)
+        vertices += len(gather)
+        entries += len(idx)
+    if gathers:
+        yield np.concatenate(gathers), np.concatenate(parts)
+
+
+def triangles(obj, graph, mode, cache, groups, program=None):
     scene = graph.scene_eval
+    leading = scene.tileink.mode != "Path"
     source, option = groups
-    mesh = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph) if source == "Mesh" else obj.to_mesh()
+    layers = source == "Mesh" or program is not None
+    mesh = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph) if layers else obj.to_mesh()
     try:
         mesh.calc_loop_triangles()
         labels = face_clusters(mesh, option) if source == "Mesh" else None
@@ -188,28 +243,53 @@ def triangles(obj, graph, mode, cache, groups):
         mesh.loops.foreach_get("vertex_index", loops)
         xyz = np.empty((len(mesh.vertices), 3), "f")
         mesh.vertices.foreach_get("co", xyz.ravel())
-        normals = np.empty((len(loops), 3), "f")
-        mesh.corner_normals.foreach_get("vector", normals.ravel())
+        smooth = mesh.normals_domain == "POINT"
+        normal_source = mesh.vertex_normals if smooth else mesh.corner_normals
+        normals = np.empty((len(normal_source), 3), "f")
+        normal_source.foreach_get("vector", normals.ravel())
         uv = np.zeros((len(loops), 2), "f")
         if mesh.uv_layers.active:
             mesh.uv_layers.active.data.foreach_get("uv", uv.ravel())
         if not all(np.isfinite(field).all() for field in (xyz, normals, uv)):
             raise ValueError(f"Non-finite mesh data in {obj.name}")
         bind = None
-        if (obj.is_deform_modified(scene, mode) or getattr(obj.original.data, "shape_keys", None)
+        if (program is not None or obj.is_deform_modified(scene, mode) or getattr(obj.original.data, "shape_keys", None)
                 or any(m.type in {"OCEAN", "CLOTH", "MESH_SEQUENCE_CACHE", "SOFT_BODY"}
                        for m in obj.modifiers)):
             source_id = getattr(obj.original.data, "session_uid", None)
-            bind = (source_id, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain)
+            bind = (source_id, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain, leading,
+                    program.key if program is not None else None)
         # Gather only the current packet. Creating every expanded corner
         # first would keep an additional full mesh alive during animation.
         def pack(corners):
-            return np.column_stack((xyz[loops[corners]], normals[corners], uv[corners])).astype("<f4", copy=False)
+            points = loops[corners]
+            return np.column_stack((xyz[points], normals[points if smooth else corners],
+                                    uv[corners])).astype("<f4", copy=False)
 
         fixed = option if source == "Fixed" else None
         for slot in np.unique(slots):
             slot = int(slot)
             selected = np.flatnonzero(slots == slot)
+            if (bind is not None and labels is None and not fixed and smooth and not leading
+                    and len(selected) > POSE_VERTEX_LIMIT // 3):
+                # The bind digest includes corner order, material slots and UVs.
+                # Subsequent poses reuse both the grouping and the index files.
+                if ((bind, None, 0), slot) not in cache.layouts:
+                    staged = {}
+                    for part, (gather, indices) in enumerate(packed_layouts(selected, tri, loops, uv)):
+                        layout = cache.allocate()
+                        indices.tofile(cache.root / f"{layout}.idx")
+                        staged[((bind, None, part), slot)] = (layout, gather, len(indices))
+                    cache.layouts.update(staged)
+                part = 0
+                while ((bind, None, part), slot) in cache.layouts:
+                    binding = (bind, None, part)
+                    layout, gather, count = cache.layouts[binding, slot]
+                    if program is not None:
+                        program.output(slot, part, gather, loops[gather])
+                    yield slot, part, pack(gather), binding, layout, count, None
+                    part += 1
+                continue
             batches = pose_batches(selected, labels, fixed) if bind is not None else (selected,)
             for part, faces in enumerate(batches):
                 clusters = None
@@ -225,7 +305,7 @@ def triangles(obj, graph, mode, cache, groups):
                 key = (binding, slot)
                 if key not in cache.layouts:
                     corners = tri[faces].ravel()
-                    gather, indices = indexed_corners(corners, loops, uv, mesh.normals_domain == "POINT")
+                    gather, indices = indexed_corners(corners, loops, uv, smooth, leading=leading)
                     layout = None
                     if len(gather) < len(corners):
                         layout = cache.allocate()
@@ -234,7 +314,11 @@ def triangles(obj, graph, mode, cache, groups):
                         gather = corners
                     cache.layouts[key] = (layout, gather, len(corners))
                 layout, gather, count = cache.layouts[key]
+                if program is not None:
+                    program.output(slot, part, gather, loops[gather])
                 yield slot, part, pack(gather), binding, layout, count, clusters
+        if program is not None:
+            program.finish(mesh)
     finally:
         obj.to_mesh_clear()
 
@@ -269,6 +353,7 @@ class SceneCache:
         self.root = root
         self.counter = 0
         self.geometry = {}
+        self.programs = {}
         self.identities = {}
         self.bindings = {}
         self.layouts = {}
@@ -305,7 +390,7 @@ class SceneCache:
                 self.reset = True
         if dirty:
             self.geometry = {key: parts for key, parts in self.geometry.items()
-                             if dirty.isdisjoint(key)}
+                             if key in self.programs or dirty.isdisjoint(key)}
 
     def material(self, obj, mat, images):
         fallback = list(mat.diffuse_color[:3]) if mat else [0.8] * 3
@@ -334,10 +419,7 @@ class SceneCache:
             key = image.session_uid
             if key not in self.textures:
                 w, h = image.size
-                values = np.empty((h, w, 4), "f")
-                image.pixels.foreach_get(values.ravel())
-                rgb = values[:, :, :3].clip(0, 1)
-                values[:, :, :3] = np.where(rgb < 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+                values = image_pixels(image, srgb=True)
                 index = self.allocate()
                 (values.clip(0, 1) * 255).round().astype("u1").tofile(self.root / f"{index}.rgba")
                 self.textures[key] = dict(id=index, size=[w, h])
@@ -385,8 +467,7 @@ class SceneCache:
         key = (image.session_uid, strength)
         if not self.environment or self.environment[0] != key:
             w, h = image.size
-            pixels = np.empty((h, w, 4), "f")
-            image.pixels.foreach_get(pixels.ravel())
+            pixels = image_pixels(image, srgb=False)
             (pixels[::-1, :, :3].clip(0) * strength).astype("<f4").tofile(self.root / "environment.f32")
             self.environment = key, dict(size=[w, h], id=self.allocate())
         mapping = incoming(source.inputs["Vector"])
@@ -402,6 +483,7 @@ class SceneCache:
         self.warnings.clear()
         identities, bindings, surfaces = {}, {}, {}
         streams, claimed = {}, set()
+        producers, jobs = {}, {}
         mode = "RENDER" if graph.mode == "RENDER" else "PREVIEW"
         for instance in graph.object_instances:
             obj = instance.object
@@ -420,11 +502,22 @@ class SceneCache:
             # Re-evaluating subdivision can vary unused UVs in the final
             # bits. A newly textured slot must request its complete data.
             mapped = tuple(uses_uv(slot.material) for slot in obj.material_slots) if mode == "RENDER" else ()
-            key = (owner, obj.data.original.session_uid, obj.data.session_uid, mapped, groups)
+            source = obj.data.session_uid
+            request = None
+            if poses.active():
+                identity = (owner, source)
+                if identity not in producers:
+                    producers[identity] = poses.resolve(obj, graph)
+                if producers[identity] is not None:
+                    source, request = producers[identity]
+            key = (owner, obj.data.original.session_uid, source, mapped, groups, settings.mode)
             active.add(key)
+            if request is not None:
+                jobs[key] = request
             if key not in self.geometry:
                 parts = []
-                for slot, part, stream, bind, layout, count, clusters in triangles(obj, graph, mode, self, groups):
+                program = poses.Program(self, request) if request is not None else None
+                for slot, part, stream, bind, layout, count, clusters in triangles(obj, graph, mode, self, groups, program):
                     # A fresh render depsgraph can mark every static object
                     # dirty. Reuse only byte-identical exported attributes.
                     asset = None
@@ -441,6 +534,8 @@ class SceneCache:
                             self.static_assets[content] = asset
                     parts.append((slot, part, asset, count, bind, layout, clusters))
                 self.geometry[key] = parts
+                if program is not None:
+                    self.programs[key] = program
             for slot, part, token, count, bind, layout, clusters in self.geometry[key]:
                 # Keep motion identity independent of the evaluated mesh.
                 identity = (owner, slot, part, tuple(instance.persistent_id),
@@ -474,6 +569,8 @@ class SceneCache:
         self.bindings = bindings
         self.identities = identities
         self.geometry = {key: value for key, value in self.geometry.items() if key in active}
+        for orphan in self.programs.keys() - jobs.keys():
+            self.programs.pop(orphan).remove(self.root)
         used = {(bind, slot) for parts in self.geometry.values() for slot, _, _, _, bind, _, _ in parts}
         for key in self.layouts.keys() - used:
             layout, _, _ = self.layouts.pop(key)
@@ -514,6 +611,11 @@ class SceneCache:
                       lod_cache_mib=settings.lod_cache_mib,
                       cache=settings.cache or "Off", filter=settings.filter,
                       **camera, **world, **mega)
+        if jobs:
+            result["gpu_poses"] = [
+                self.programs[key].frame(request, [streams[part[2]] for part in self.geometry[key]])
+                for key, request in jobs.items()
+            ]
         if settings.cache == "Orca":
             result["orca_seed_percent"] = settings.orca_seed_percent
             result["orca_voxel_size"] = settings.orca_voxel_size

@@ -86,6 +86,10 @@ pub struct Mesh {
     // Stable across cuts of a single source, never across unrelated meshes.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     lod: Option<Rc<super::runtime::ray::Lod>>,
+    // Optional index-only levels. Each uses the bind vertex order, even
+    // when its draw references a small subset of the animated stream.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pose_levels: Option<Rc<deform::MeshLevels>>,
 }
 fn triangle_numbers(indices: &[u32]) -> graphics::PrimitiveId {
     use graphics::PrimitiveId;
@@ -220,6 +224,36 @@ impl Mesh {
         indices: &[u32],
     ) -> Result<Self, NativeError> {
         Self::upload(context, vertices, indices, None, ClusterSource::Original)
+    }
+
+    /// Remove unused and bit-identical static vertices before upload. Keeps
+    /// triangle order, winding, UV seams and hard normals. Returns the number
+    /// of removed vertices. Only use for meshes with no external vertex IDs,
+    /// animation, parallel attributes or provoking-vertex requirements.
+    ///
+    /// # Errors
+    /// Rejects invalid vertex data or topology without changing either array.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn deduplicate_static(
+        vertices: &mut Vec<Vertex>,
+        indices: &mut [u32],
+    ) -> Result<usize, NativeError> {
+        Self::validate(vertices, indices)?;
+        let (count, remap) = meshopt::generate_vertex_remap(vertices, Some(indices));
+        let removed = vertices.len() - count;
+        if removed != 0 {
+            let mut packed = vec![vertices[0]; count];
+            for (&v, &index) in vertices.iter().zip(&remap) {
+                if index != u32::MAX {
+                    packed[index as usize] = v;
+                }
+            }
+            for i in indices {
+                *i = remap[*i as usize];
+            }
+            *vertices = packed;
+        }
+        Ok(removed)
     }
 
     /// Upload an immutable mesh with one user-defined cluster label per triangle.
@@ -361,6 +395,8 @@ impl Mesh {
             ray_partition: custom.map(|(layout, _)| layout),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             lod: matches!(groups, ClusterSource::Continuous).then(Rc::default),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            pose_levels: None,
             primitive_id: if attributes.is_none() {
                 triangle_numbers(indices)
             } else {

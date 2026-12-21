@@ -35,6 +35,7 @@ pub(super) struct Layout {
     // Constant cutouts and vertex alpha have no texture descriptors.
     pub opacity: bool,
     pub clustered: bool,
+    pub grouped: bool,
 }
 impl Layout {
     fn append_inputs(self, inputs: &mut Vec<&'static str>, material: bool) {
@@ -55,6 +56,7 @@ impl Layout {
             && self.pages == next.pages
             && self.opacity == next.opacity
             && self.clustered == next.clustered
+            && self.grouped == next.grouped
     }
 }
 mod animate;
@@ -68,6 +70,11 @@ pub use slots::Growth;
 mod compile;
 mod lod;
 mod membership;
+mod pose_groups;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod redirect;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(in crate::native::scene3d) use redirect::PoseSlot;
 mod top;
 mod tracked;
 pub use lod::RayLod;
@@ -156,6 +163,10 @@ pub struct QueryView {
     order: Vec<usize>,
     ids: std::collections::HashSet<u64>,
     references: Vec<usize>,
+    /// Single-use static slots and their TLAS rows in a fixed pose scene.
+    /// Consumed once the asynchronous compact-size report is available.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    static_rows: Vec<(usize, usize)>,
     // Endpoint membership changes always recompile the proposal domain.
     endpoint_meshes: Vec<bool>,
     endpoints: u32,
@@ -214,9 +225,11 @@ impl QueryView {
     }
     #[must_use]
     pub fn triangle_count(&self) -> u64 {
-        self.keys
+        // Membership already maintains this histogram for pose refits.
+        self.inputs
             .iter()
-            .map(|k| u64::from(self.inputs[k.slot].indices / 3))
+            .zip(&self.references)
+            .map(|(mesh, &copies)| u64::from(mesh.indices / 3) * copies as u64)
             .sum()
     }
     #[must_use]
@@ -233,6 +246,7 @@ impl QueryView {
             pages: 0,
             opacity: self.has_coverage(),
             clustered: self.inputs[0].clustered,
+            grouped: self.map.groups.is_some(),
         }
     }
     pub(super) fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {

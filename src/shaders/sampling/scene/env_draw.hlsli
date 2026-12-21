@@ -38,7 +38,15 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
         uint hi=w;
         if(settings.sky_extent.w!=0u){
             uint b=min(settings.sky_extent.w-1u,uint(column*float(settings.sky_extent.w)));
+#if TI_DIRECT_ESCAPE
+            // Keep the packed CDF interval in registers. Dynamic vector
+            // indexing can materialize a local array at each DXIL lookup.
+            float4 cols=TI_LOAD(sky,uint2(w+1u+b/4u,y));
+            float2 pair=(b&2u)?cols.zw:cols.xy;
+            uint span=TI_BITCAST((b&1u)?pair.y:pair.x);
+#else
             uint span=TI_BITCAST(TI_LOAD(sky,uint2(w+1u+b/4u,y))[b%4u]);
+#endif
             x=span&16383u;
             hi=1u+((span>>14u)&16383u);
         }
@@ -62,7 +70,7 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
     dir=ti_sky_rotate(float3(radial*cos(angle),clamp(cosine,-1.0f,1.0f),radial*sin(angle)),settings.sky_rotation.xyz);
     rgb=texel.xyz;
     float importance=row.x>0.0f&&total>0.0f?(dy/total)*(dx/row.x)/solid_angle:0.0f;
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     pdf=total>0.0f?mad(uniform_part,0.25f/pi-importance,importance):0.25f/pi;
 #else
     pdf=total>0.0f?lerp(importance,0.25f/pi,uniform_part):0.25f/pi;

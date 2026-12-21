@@ -84,7 +84,7 @@ float ti_sky_mixture(float3 d,float3 axis,float pdf,bool miss=false){
     if(TI_RAW(17).x==0 || !any(axis!=0))return pdf;
     // The compute producer contracts this cosine differently on a BSDF
     // miss and a direct sky draw. Keep their respective FP32 orders.
-#if TI_LOCAL_RAYGEN && !TI_SIGNALS
+#if TI_ORDERED_MATH && !TI_SIGNALS
     float cosine=miss?ti_rg_incidence(d,axis):dot(d,axis);
 #else
     float cosine=dot(d,axis);
@@ -121,7 +121,7 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
 float ti_daylight_sky_mass(TiHit hit){
     float4 sky=asfloat(TI_RAW(24));
     float sun=ti_node_score(2u,hit.position,hit.normal);
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     float projected=ti_rg_incidence(hit.normal,sky.xyz);
 #else
     float projected=dot(hit.normal,sky.xyz);
@@ -218,11 +218,11 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
        (volume||transmit||dot(h.normal,c.ray.direction)>0))c.weight=weight;
     return c;
 }
-TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index){
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,float3 departure=0){
     TiConnection c=ti_propose(h,volume,transmit,p,depth,index,false);
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
-        c.weight*=ti_light_visibility(h.position,face,c.ray);
+        c.weight*=ti_light_visibility(h.position,face,c.ray,departure);
     }
     return c;
 }

@@ -11,6 +11,25 @@ import tileink
 from tileink import scene as bridge
 
 
+def test_local_seams():
+    # A single UV discontinuity must not force a whole smooth stream to
+    # use its corner count. The second point has distinct signed zero UVs.
+    points = np.array([0, 1, 2, 0, 2, 3, 0, 3, 1], dtype="i")
+    corners = np.arange(len(points), dtype="i")
+    uv = np.zeros((len(points), 2), "f")
+    uv[8, 0] = -0.
+    for leading in (False, True):
+        gather, index = bridge.indexed_corners(corners, points, uv, True, leading=leading)
+        assert index[1] != index[8] and index[2] == index[4] and index[5] == index[7]
+        assert len(gather) == (7 if leading else 5)
+        if leading:
+            np.testing.assert_array_equal(index[::3], np.arange(3))
+        np.testing.assert_array_equal(points[gather][index], points)
+        np.testing.assert_array_equal(uv[gather][index].view("u4"), uv.view("u4"))
+        gather, index = bridge.indexed_corners(corners, points, uv, False, leading=leading)
+        np.testing.assert_array_equal(gather[index], corners)
+
+
 def test_boundaries():
     # Exercise the production boundary without creating millions of triangles.
     limit = bridge.POSE_VERTEX_LIMIT // 3
@@ -20,6 +39,31 @@ def test_boundaries():
     fixed = list(bridge.pose_batches(indices, None, 31))
     assert len(fixed) == 2 and len(fixed[0]) % 31 == 0
     np.testing.assert_array_equal(np.concatenate(fixed), indices)
+
+
+def test_packed_streams():
+    # Many small smooth triangles have fewer unique vertices than corners.
+    # Test both sides of a packet boundary, including noncontiguous slots.
+    old = bridge.POSE_VERTEX_LIMIT
+    bridge.POSE_VERTEX_LIMIT = 12
+    try:
+        tri = np.arange(3 * 24, dtype="i").reshape(-1, 3)
+        loops = np.tile(np.array([0, 1, 2, 0, 2, 3], "i"), 12)
+        uv = np.zeros((len(loops), 2), "f")
+        faces = np.r_[0:10, 14:24]
+        parts = list(bridge.packed_layouts(faces, tri, loops, uv))
+        assert [len(ids) for _, ids in parts] == [36, 24]
+        for split in (False, True):
+            if split:
+                uv[0, 0] = 1.
+            parts = list(bridge.packed_layouts(faces, tri, loops, uv))
+            assert all(0 < len(gather) <= 12 for gather, _ in parts)
+            corners = np.concatenate([gather[ids] for gather, ids in parts])
+            expected = tri[faces].ravel()
+            np.testing.assert_array_equal(loops[corners], loops[expected])
+            np.testing.assert_array_equal(uv[corners], uv[expected])
+    finally:
+        bridge.POSE_VERTEX_LIMIT = old
 
 
 def exported(cache):
@@ -37,7 +81,8 @@ def restore(cache, objects):
             assert len(v) <= bridge.POSE_VERTEX_LIMIT
         if obj['topology']:
             i = np.fromfile(cache.root / f"{obj['topology']}.idx", '<u4')
-            np.testing.assert_array_equal(i[::3], np.arange(len(i) // 3))
+            if bpy.context.scene.tileink.mode == "Hybrid":
+                np.testing.assert_array_equal(i[::3], np.arange(len(i) // 3))
             v = v[i]
         assert len(v) == obj['material']['count']
         result.append(v.reshape(-1, 3, 8))
@@ -104,6 +149,15 @@ def test_parts(root):
         assert 'capacity' in str(exc)
     else:
         raise AssertionError("A custom cluster was silently split")
+    scene.tileink.ray_geometry = "Tileink"
+    scene.tileink.mode = "Path"
+    path = exported(split)
+    assert path["reset"]
+    np.testing.assert_array_equal(restore(split, path["objects"]), moved)
+    scene.tileink.mode = "Hybrid"
+    hybrid = exported(split)
+    assert hybrid["reset"]
+    np.testing.assert_array_equal(restore(split, hybrid["objects"]), moved)
     obj.shape_key_clear()
     split.geometry.clear()
     static = exported(split)['objects']
@@ -117,7 +171,9 @@ if __name__ == '__main__':
     tileink.register()
     try:
         bpy.context.scene.render.engine = 'TILEINK'
+        test_local_seams()
         test_boundaries()
+        test_packed_streams()
         with tempfile.TemporaryDirectory() as folder:
             test_parts(Path(folder))
         print("PASS evaluated pose stream boundaries, clusters and correspondence")

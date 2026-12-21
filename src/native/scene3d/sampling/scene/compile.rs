@@ -1,7 +1,7 @@
 //! Structural compilation preserves surviving hit slots and resident mesh allocations.
 use super::super::super::{Vertex, pbr};
 use super::{
-    EXACT, QueryFlags, QueryView, Result, SamplingDevice,
+    EXACT, QueryCache, QueryFlags, QueryView, Result,
     cache::{Entry, InstanceKey},
     invalid,
     opacity::Opacity,
@@ -13,22 +13,29 @@ use std::{
 };
 
 pub(super) fn compile<'a>(
-    d: &SamplingDevice,
-    reuse: Option<&QueryView>,
+    cache: &QueryCache,
     entries: impl Iterator<Item = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags)>,
     active: usize,
-    policy: super::BuildPolicy,
     opacity: Opacity,
-    geometry_mode: super::RayGeometry,
 ) -> Result<QueryView> {
-    let clustered = geometry_mode == super::RayGeometry::RtxMegaGeometry;
+    let d = &cache.device;
+    let policy = cache.policy;
+    // Structural edits can separate formerly coincident parts. Never
+    // import a compound BLAS as a single mesh, even at equal capacity.
+    let history = cache
+        .view
+        .as_ref()
+        .filter(|v| v.motion.is_none() && v.map.built.get());
+    let reuse = history.filter(|v| v.map.groups.is_none());
+    let clustered = cache.geometry == super::RayGeometry::RtxMegaGeometry;
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let tiles = std::cell::OnceCell::new();
-    let prior = reuse
+    let prior = history
         .into_iter()
         .flat_map(|v| v.inputs.iter().enumerate().map(|(i, g)| (g.identity(), i)))
         .collect::<HashMap<_, _>>();
     let mut build = Build {
+        groups: None,
         resident: false,
         rebuild_meshes: false,
         partition: None,
@@ -39,6 +46,13 @@ pub(super) fn compile<'a>(
         refit: false,
     };
     let mut slots = HashMap::new();
+    // An index buffer shared by several LODs can be a member of different
+    // compound BLAS. Keep one slot per leading cut, sharing the underlying
+    // geometry, pose staging and history in all cases.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let group_cuts = cache.group_poses && reuse.is_none() && !clustered && opacity.rows.is_empty();
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mut lead = None;
     let mut has_pose = false;
     let mut tangent_pose = false;
     let mut keys = Vec::with_capacity(active);
@@ -107,7 +121,21 @@ pub(super) fn compile<'a>(
                 .map_or(std::ptr::null(), |p| Rc::as_ptr(&p.image)),
         );
         let alpha = opacity.index(material);
-        let slot = *slots.entry(key).or_insert_with(|| {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let grouped = group_cuts && mesh.lod.is_some() && pose.is_some() && !policy.endpoints;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let anchor = if grouped
+            && keys
+                .last()
+                .is_some_and(|k: &InstanceKey| k.model == model && k.policy == policy)
+        {
+            lead
+        } else {
+            None
+        };
+        #[cfg(feature = "metal")]
+        let anchor = None::<usize>;
+        let slot = *slots.entry((key, anchor)).or_insert_with(|| {
             let i = build.meshes.len();
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             if clustered {
@@ -152,9 +180,23 @@ pub(super) fn compile<'a>(
                 lod: mesh.lod.clone(),
                 clustered,
                 stride,
-                previous: prior.get(&key).copied(),
+                previous: reuse.and_then(|_| prior.get(&key).copied()),
                 cached: if pose.is_none() {
-                    d.geometry.borrow_mut().get(mesh, &geometry, clustered)
+                    // A new set of compound posed BLAS needs a new top
+                    // layout. Keep the unchanged static BLAS, even when
+                    // larger than the detached geometry cache budget.
+                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                    let pinned = history.filter(|v| v.map.groups.is_some()).and_then(|old| {
+                        let slot = *prior.get(&key)?;
+                        let m = &old.inputs[slot];
+                        (m.pose.is_none()
+                            && m.clustered == clustered
+                            && old.map.groups.as_ref()?.widths[slot] == 1)
+                            .then(|| Rc::clone(&old.map.native.bottom[slot]))
+                    });
+                    #[cfg(feature = "metal")]
+                    let pinned = None;
+                    pinned.or_else(|| d.geometry.borrow_mut().get(mesh, &geometry, clustered))
                 } else {
                     None
                 },
@@ -168,6 +210,10 @@ pub(super) fn compile<'a>(
             });
             i
         });
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            lead = grouped.then_some(anchor.unwrap_or(slot));
+        }
         // A BLAS is shared by every placement with the same immutable
         // geometry and pose. One opaque placement disqualifies the slot.
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -223,6 +269,9 @@ pub(super) fn compile<'a>(
     let (objects, patches, refits, revision) =
         super::slots::prepare(d, reuse, &keys, &mut build, data, policy, &opacity)?;
     super::top::plan(d, policy.tlas, &mut build, &keys, reuse)?;
+    if cache.group_poses && reuse.is_none() && has_pose && !clustered && opacity.rows.is_empty() {
+        build.groups = super::pose_groups::plan(&build, &keys);
+    }
     let map = d
         .context
         .adapter
@@ -243,17 +292,36 @@ pub(super) fn compile<'a>(
         })
         .collect();
     let mut references = vec![0; build.meshes.len()];
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mut static_rows = Vec::new();
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let collect = cache.group_poses && has_pose && !clustered && build.partition.is_none();
     let mut endpoint_meshes = vec![false; build.meshes.len()];
     let mut irregular_masks = 0;
-    for key in &keys {
+    for (index, key) in keys.iter().enumerate() {
+        #[cfg(feature = "metal")]
+        let _ = index;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if collect
+            && references[key.slot] == 0
+            && build.meshes[key.slot].pose.is_none()
+            && build.meshes[key.slot].cached.is_none()
+            && build.meshes[key.slot].previous.is_none()
+        {
+            static_rows.push((key.slot, index));
+        }
         irregular_masks += usize::from(key.irregular_mask(d.context.backend()));
         references[key.slot] += 1;
         endpoint_meshes[key.slot] |= key.policy.endpoints;
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    static_rows.retain(|&(slot, index)| {
+        references[slot] == 1 && (index != 0 || build.groups.is_some() || build.count == keys.len())
+    });
     let linear = order.iter().copied().eq(0..active);
     // Reprojection reads previous local positions, not old triangle IDs.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    let geometry_parent = reuse
+    let geometry_parent = history
         .filter(|old| old.opacity == opacity && same_sources(old, &keys, &build.meshes))
         .map(|old| Rc::downgrade(&old.identity));
     #[cfg(feature = "metal")]
@@ -278,6 +346,8 @@ pub(super) fn compile<'a>(
         },
         linear,
         ids: seen,
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        static_rows,
         references,
         endpoint_meshes,
         identity: Rc::new(()),
@@ -310,12 +380,15 @@ fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> 
         return false;
     }
     let pose_key = |m: &MeshInput| m.pose.as_ref().map(|p| (Rc::as_ptr(&p.image), m.vertices));
-    if !old
-        .inputs
-        .iter()
-        .filter_map(pose_key)
-        .eq(meshes.iter().filter_map(pose_key))
-    {
+    let packed = |inputs: &[MeshInput]| {
+        let mut seen = rustc_hash::FxHashSet::default();
+        inputs
+            .iter()
+            .filter_map(pose_key)
+            .filter(|&id| seen.insert(id))
+            .collect::<Vec<_>>()
+    };
+    if packed(&old.inputs) != packed(meshes) {
         return false;
     }
     old.keys.iter().zip(keys).all(|(a, b)| {

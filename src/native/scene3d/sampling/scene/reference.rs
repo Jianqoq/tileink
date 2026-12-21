@@ -282,7 +282,8 @@ impl GpuReferenceTracer {
         // or in its continuation. No invocation reads another pixel's sums.
         // Both producer types can postpone visibility until the sampled
         // light is known. Only Deferred can sum punctuals at a raster hit.
-        let inline_path = primary.inline_path;
+        let inline_path = primary.source == super::PrimarySource::InlinePath;
+        let surface_path = primary.source == super::PrimarySource::SurfacePath;
         let local_lighting = self.deferred_direct || inline_path;
         let film_single = (film.is_some() && self.optical || local_lighting && self.split)
             && !self.guiding
@@ -391,14 +392,32 @@ impl GpuReferenceTracer {
         // A separately bound, incomplete palette must still report bad rows.
         // At 1 SPP the guides and first indirect distance are already known
         // by the time a filtered Local path reaches its terminal segment.
-        let terminal_visibility = rough_base
-            && local_lighting
-            && (!self.split || filtered_local)
-            && !spatial
+        // Thin glass can change direction or produce a delta event, but
+        // it cannot emit light at the end of the path. For the separate
+        // camera pass the punctual mask is empty, so check all emitters
+        // directly. Keep the general BSDF and the ray's MIS weight.
+        let mapped_path = local
+            && !local_lighting
+            && input.settings.mode == super::TransportMode::Path
+            && options.samples == 1
+            && sampling == super::PathSampling::Stratified
+            && self.caustics == 1
+            && !self.guiding
+            && !photons
+            && input.frame_seeds.is_none()
+            && palette.standard
+            && !palette.has_solids
+            && palette.linear_repeat
+            && lights.distant_only(&set);
+        let terminal_visibility = !spatial
             && palette.dark_emission
             && scene.material_count <= palette.solid_rows.len()
             && set.mesh_ranges.is_empty()
-            && count_lamps == lights.base.active;
+            && (mapped_path
+                || (rough_base
+                    && local_lighting
+                    && (!self.split || filtered_local)
+                    && count_lamps == lights.base.active));
         // A single directional lamp plus the sky has at most one bit in
         // the exact-light mask. Keep both the indexed emitter lookup and
         // the stochastic two-sided proposal for translucent receivers.
@@ -536,6 +555,9 @@ impl GpuReferenceTracer {
             local && features.local_cone() && features.masks == MaskSampling::SingleCutout;
         if local {
             features.plan_filtered_path(layout, input.settings, sampling, self.caustics);
+            // The separate-camera Path kernel has no clustered lamp list.
+            // mapped_path checked all emitters, including those off screen.
+            features.distant |= mapped_path && terminal_visibility && features.filtered_path;
             features.linear_page = context.backend() == crate::NativeBackend::Dx12
                 && local_cutout
                 && features.linear_repeat
@@ -552,7 +574,12 @@ impl GpuReferenceTracer {
             .shared_guides
             .as_ref()
             .filter(|_| features.distance_suffix());
-        let planes = if rr_surface.is_some() {
+        let planes = if surface_path {
+            // The full surface integrator owns the SDK targets directly.
+            // Neither the public atlas nor continuation scratch is needed.
+            features.signals = Signals::SharedDistances;
+            0
+        } else if rr_surface.is_some() {
             features.signals = Signals::SharedDistances;
             // The filter must opt in independently of shared G-buffer
             // targets. Other consumers retain the ordinary optical atlas.
@@ -588,7 +615,7 @@ impl GpuReferenceTracer {
             (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation)
                 && features.accepts_filter(f.method)
         });
-        if inline_path && self.split && filter.is_none() {
+        if primary.source.traces_camera() && self.split && filter.is_none() {
             return Err(invalid(
                 "inline camera requires its matching reconstruction targets",
             ));
@@ -832,15 +859,7 @@ impl GpuReferenceTracer {
                     raw[13 + i] = row.map(f32::to_bits);
                 }
                 if pose.is_some() {
-                    let mut offset = 3 * scene.transform_count() as u32;
-                    for m in &scene.inputs {
-                        raw.push([offset, 0, 0, 0]);
-                        if m.pose.is_some() {
-                            offset = offset
-                                .checked_add(m.vertices)
-                                .ok_or_else(|| invalid("secondary pose table overflow"))?;
-                        }
-                    }
+                    scene.pose_ranges(|range| raw.push(range))?;
                 }
             }
             if surface_motion && raw[12][0] == 0 {
@@ -973,7 +992,9 @@ impl GpuReferenceTracer {
             } else {
                 None
             };
-            let hits = if primary.layout == super::PrimaryLayout::Camera || inline_path {
+            let hits = if primary.layout == super::PrimaryLayout::Camera
+                || primary.source.traces_camera()
+            {
                 // No shader variant in this mode reads primary_hits.
                 // Bind an initialized SRV without allocating another atlas.
                 if input.settings.mode != super::TransportMode::Path

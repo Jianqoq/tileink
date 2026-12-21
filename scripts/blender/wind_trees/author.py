@@ -213,7 +213,8 @@ def build(args):
     stats = []
     target = {}
     first = None
-    plots = [(j, a) for j, a in enumerate(PLOTS) if not args.specimen or a[0] == args.specimen]
+    species = {args.specimen} if args.specimen else {"Oak", "Pine"}
+    plots = [(j, a) for j, a in enumerate(PLOTS) if a[0] in species]
     for j, (kind, x, y) in plots:
         seed = getattr(args, kind.lower() + "_seed")
         if seed is None:
@@ -256,7 +257,7 @@ def build(args):
                 ),
             )
         )
-    scene.camera = camera(views, "01   Clearing", (-0.19, -40.9, 3.37), (-0.32, 0.36, 6.05), 47.0, 2.8)
+    scene.camera = camera(views, "01   Clearing", (-3.962, -34.525, 3.37), (-4.97, 0.38, 6.03), 46.0, 2.8)
     for j, (kind, x, y) in plots:
         camera(
             views,
@@ -279,14 +280,16 @@ def build(args):
     camera(views, "08   Oak  •  trunk", (-10.0, -3.7, 1.18), (-8.74, 0.45, 1.27), 59.0, 7.1)
     camera(views, "09   Oak  •  forks", (-10.42, -3.92, 1.32), (-8.45, 0.51, 3.03), 47.0, 7.1)
     camera(views, "10   Pine  •  bark", (-1.29, -0.29, 1.35), (0.05, 1.06, 1.13), 62.0, 8.9)
-    camera(views, "11   Willow  •  bark", (9.1772, -0.579, 1.194), (8.42, 0.059, 1.085), 29.0, 18.0)
+    if "Willow" in species:
+        camera(views, "11   Willow  •  bark", (9.1772, -0.579, 1.194), (8.42, 0.059, 1.085), 29.0, 18.0)
     camera(views, "12   Fescue", (4.13, -2.41, 0.485), (4.73, -1.26, 0.19), 75.0, 14.5)
     camera(views, "13   Oak  •  bark", (-9.52, -0.94, 1.37), (-8.72, 0.51, 1.32), 83.0, 9.8)
     camera(views, "14   Oak  •  branch union", (-7.59, -2.44, 1.44), (-8.4, 0.30, 2.27), 53.0, 12.0)
     camera(views, "15   Pine  •  lateral shoot", (-1.68, -1.65, 2.75), (0.06, 0.99, 3.86), 45.0, 18.0)
-    camera(views, "16   Willow  •  fork", (7.760524, -0.474202, 1.815490), (8.37, 0.03, 2.298), 20.0)
+    if "Willow" in species:
+        camera(views, "16   Willow  •  fork", (7.760524, -0.474202, 1.815490), (8.37, 0.03, 2.298), 20.0)
     camera(views, "17   Oak  •  lateral wood", (-6.64, -1.95, 2.24), (-7.10, 0.16, 3.30), 58.0, 15.0)
-    camera(views, "18   Clearing  •  side view", (9.51, -37.9, 3.04), (-0.33, 0.40, 5.92), 44.0, 2.8)
+    camera(views, "18   Clearing  •  side view", (5.26, -32.2, 3.1), (-4.97, 0.38, 6.03), 46.0, 2.8)
     if args.specimen:
         scene.camera = next(o for o in views.objects if o.name.startswith("0" + str(plots[0][0] + 2)))
         for obj in list(views.objects):

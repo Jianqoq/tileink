@@ -26,6 +26,32 @@ struct Kernels {
 fn extent(n: u32) -> [u32; 2] {
     [n.clamp(1, 4096), n.div_ceil(4096).max(1)]
 }
+
+// Level changes can split or merge mesh slots. Consecutive end offsets
+// stay monotone for the capture binary search. A second index buffer for
+// the same stream reads the first offset without reserving a second copy.
+impl QueryView {
+    pub(super) fn pose_ranges(&self, mut emit: impl FnMut([u32; 4])) -> Result<u32> {
+        let mut end = 3 * self.transform_count() as u32;
+        let mut offsets = rustc_hash::FxHashMap::default();
+        for m in &self.inputs {
+            let mut offset = end;
+            if let Some(p) = &m.pose {
+                let key = (Rc::as_ptr(&p.image), m.vertices);
+                if let Some(&start) = offsets.get(&key) {
+                    offset = start;
+                } else {
+                    offsets.insert(key, end);
+                    end = end
+                        .checked_add(m.vertices)
+                        .ok_or_else(|| invalid("pose history too large"))?;
+                }
+            }
+            emit([offset, end, m.vertex_stride(), 0]);
+        }
+        Ok(end)
+    }
+}
 impl History {
     pub(in crate::native::scene3d::sampling) fn publish(&mut self, scene: &QueryView) {
         if self.keep_pose
@@ -64,18 +90,9 @@ impl History {
             return Ok(None);
         }
         let start = 3 * scene.transform_count() as u32;
-        let mut end = start;
         let base = raw.len();
         raw.extend_from_slice(&[0; 16]);
-        for m in &scene.inputs {
-            let offset = end;
-            if m.pose.is_some() {
-                end = end
-                    .checked_add(m.vertices)
-                    .ok_or_else(|| invalid("pose history too large"))?;
-            }
-            raw.extend_from_slice(bytemuck::bytes_of(&[offset, end, m.vertex_stride(), 0]));
-        }
+        let end = scene.pose_ranges(|range| raw.extend_from_slice(bytemuck::bytes_of(&range)))?;
         let first = if !self.keep_pose && prior && scene.placements_held() {
             start
         } else {

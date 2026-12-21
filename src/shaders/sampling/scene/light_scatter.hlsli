@@ -62,7 +62,7 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
                 h=ti_visible_normal(v,l.alpha,disk);
                 x.spread=max(l.alpha.x,l.alpha.y);
             }else x.delta=1u;
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
             d=mad(2.0f*ti_rg_incidence(v,h),h,-v);
 #else
             d=reflect(-v,h);

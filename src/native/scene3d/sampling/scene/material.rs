@@ -36,8 +36,7 @@ pub(super) struct Evaluation {
     /// No graph or texture changes the white dielectric tint. Strength
     /// remains per material, as do base color and metalness.
     pub white_specular: bool,
-    /// All constant emission factors are black. Only usable without
-    /// emission maps, unlit shading or programmable materials.
+    /// No hit can contribute local radiance, including unlit base color.
     pub dark_emission: bool,
     pub solid_rows: Vec<bool>,
 }
@@ -97,6 +96,24 @@ fn fixed_base_rejects_mips_transforms_and_other_pages() {
         edited[i][j] = value;
         assert!(!linear_base(&edited));
     }
+}
+
+fn dark_surface(m: &pbr::Material) -> bool {
+    m.workflow != pbr::Workflow::Unlit && m.emissive == [0.; 3] && m.shader.is_none()
+}
+
+#[test]
+fn unlit_bases_and_emitters_are_not_terminal_blockers() {
+    let mut m = pbr::Material {
+        transmission: 1.,
+        ..Default::default()
+    };
+    assert!(dark_surface(&m));
+    m.workflow = pbr::Workflow::Unlit;
+    assert!(!dark_surface(&m));
+    m.workflow = pbr::Workflow::MetallicRoughness;
+    m.emissive = [0., f32::MIN_POSITIVE, 0.];
+    assert!(!dark_surface(&m));
 }
 
 fn rough_reflector(m: &pbr::Material) -> bool {
@@ -270,7 +287,7 @@ impl Evaluation {
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
             white_specular: base_map_only && white_specular,
-            dark_emission: materials.iter().all(|m| m.emissive == [0.; 3]),
+            dark_emission: base_map_only && materials.iter().all(dark_surface),
             base_map_only,
             has_transmission: materials
                 .iter()

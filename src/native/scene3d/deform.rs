@@ -11,9 +11,17 @@ use crate::{
 };
 
 mod envelope;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod levels;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) use levels::MeshLevels;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub use levels::{PoseLevel, PoseSource, PoseView, ResidentPose, simplify_pose};
 mod palette;
+mod procedural;
 mod upload;
 pub use palette::{Binding, evaluate_batch};
+pub use procedural::{GpuOutput, evaluate_gpu};
 pub use upload::VertexUploads;
 
 #[derive(Clone, Copy, Default)]
@@ -55,8 +63,11 @@ pub struct Stream {
 const FULL_WIDTH: u32 = 3 * 256;
 const EVALUATED_WIDTH: u32 = 2 * 256;
 impl Stream {
+    /// Maximum number of vertices in one deformation atlas.
+    pub const MAX_VERTICES: usize = 256 * 16384;
+
     fn allocate(ctx: &NativeContext, count: usize, width: u32) -> Result<Self, NativeError> {
-        if count == 0 || count > 256 * 16384 {
+        if count == 0 || count > Self::MAX_VERTICES {
             return Err(invalid("invalid deformation vertex count"));
         }
         Ok(Self {
@@ -71,6 +82,11 @@ impl Stream {
                 F::Rgba32Float,
             )?,
         })
+    }
+
+    /// The fixed number of vertices in this stream, excluding row padding.
+    pub const fn vertex_count(&self) -> usize {
+        self.count
     }
 
     /// Start a fixed-topology stream from an externally evaluated mesh.

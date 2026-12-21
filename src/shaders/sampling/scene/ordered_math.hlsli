@@ -1,9 +1,7 @@
-// Local's Vulkan ray-generation entry has no callable/hit shaders. The
-// driver may group terms inside OpDot, OpVectorTimesMatrix, FMix and
-// Reflect differently across stages even with NoContraction on the result.
-// Keep the compute path's FP32 rounding at the sites that feed the next
-// bounce. A single ULP can otherwise select a neighboring sky texel.
-#define TI_LOCAL_RAYGEN 1
+// Use an explicit FP32 operation order in the Vulkan ray-generation entry
+// and the DXIL fixed-level Path kernel. Stage-specific contraction of a
+// dot product can otherwise select a neighboring sky texel on a later hit.
+#define TI_ORDERED_MATH 1
 float ti_rg_dot(float2 a,float2 b){
     precise float xy=mad(a.x,b.x,a.y*b.y);
     return xy;
@@ -46,7 +44,7 @@ float2 ti_rg_unit(float2 a){return a*rsqrt(ti_rg_dot(a,a));}
 float3 ti_rg_unit(float3 a){return a*rsqrt(ti_rg_dot(a,a));}
 float4 ti_rg_unit(float4 a){return a*rsqrt(ti_rg_dot(a,a));}
 
-// Scope the common operations to this one generated library. Other
-// kernels, including the compute queue variants, retain native intrinsics.
+// Scope these operations to the generated kernel. Queued compute
+// variants continue to use the ordinary intrinsics.
 #define dot ti_rg_dot
 #define normalize ti_rg_unit

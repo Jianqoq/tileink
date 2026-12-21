@@ -1,4 +1,14 @@
 #define TI_HARDWARE 1
+// A compound instance points to its first logical object. Geometry order
+// matches the material/pose table. CLAS uses geometry IDs for triangles
+// instead and never shares this layout.
+#if TI_POSE_GROUPS
+#define TI_CANDIDATE_OBJECT(q) ((q).CandidateInstanceID() + (q).CandidateGeometryIndex())
+#define TI_COMMITTED_OBJECT(q) ((q).CommittedInstanceID() + (q).CommittedGeometryIndex())
+#else
+#define TI_CANDIDATE_OBJECT(q) (q).CandidateInstanceID()
+#define TI_COMMITTED_OBJECT(q) (q).CommittedInstanceID()
+#endif
 // A CLAS reports its local primitive. The geometry index carries the
 // original triangle base, also for alpha candidates and medium boundaries.
 #if TI_CLUSTERED_BLAS
@@ -54,7 +64,7 @@ void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
 void ti_indexed_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f,out uint3 ids){
     float3 x,y,z;
     float3x4 world=ti_indexed_triangle(obj,prim,x,y,z,ids);
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     a=ti_rg_position(world,x);
     e=ti_rg_mul((float3x3)world,y-x);
     f=ti_rg_mul((float3x3)world,z-x);
@@ -225,7 +235,7 @@ bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 depar
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
-#if (TI_LOCAL_RAYGEN || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX) && TI_DISTANT
+#if (TI_LOCAL_RAYGEN || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX || TI_DISTANT_PATH) && TI_DISTANT
     // The sun/sky path has no mesh emitter at the far end. Never
     // ignore another face just because it belongs to the same instance.
     if(id.x!=from_id.x)return false;
@@ -270,7 +280,7 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
 }
 // The sun/sky continuation has no medium, panel, mesh emitter or ray
 // differential that could consume geometry before material evaluation.
-#define TI_RESOLVE_AT_MATERIAL (TI_LOCAL_CONE && TI_SINGLE_CUTOUT)
+#define TI_RESOLVE_AT_MATERIAL ((TI_LOCAL_CONE && TI_SINGLE_CUTOUT) || TI_DISTANT_PATH)
 void ti_resolve_edges(inout TiHit h,float3 d,bool anchor,float3 a,float3 e,float3 f){
     // Re-anchor at the primitive. o + d*t can lie on the opposite side
     // after a long ray is rounded, especially at a tangent.
@@ -310,8 +320,8 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 // Tileink builds triangle BLASes, including for posed cutouts. The flag
 // only skips procedural AABBs. Proceed still exposes every non-opaque
 // triangle for endpoint and coverage tests. Limit this specialization to
-// the measured DXIL cutout kernels and shared-guide paths.
-#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_SHARED_GUIDES && (!defined(__spirv__) || TI_LOCAL_RAYGEN))
+// the measured DXIL surface kernels and shared-guide paths.
+#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_SHARED_GUIDES && (!defined(__spirv__) || TI_LOCAL_RAYGEN)) || (TI_DISTANT_PATH && !defined(__spirv__))
 #define TI_TRIANGLE_QUERY 1
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
 #else
@@ -334,7 +344,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
 #if !TI_TRIANGLE_QUERY
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
 #endif
-        uint2 id=uint2(q.CandidateInstanceID(),TI_CANDIDATE_TRIANGLE(q));
+        uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
         float2 uv=q.CandidateTriangleBarycentrics();
         // A new camera segment has no departure triangle. Keep all
         // endpoint and folded-edge checks on continuation rays.
@@ -345,11 +355,11 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
-#if TI_LOCAL_RAYGEN
+#if TI_LOCAL_RAYGEN || TI_DISTANT_PATH
     // The terminal visibility query only consumes the hit bit.
     if(any_blocker)return true;
 #endif
-    h.obj=q.CommittedInstanceID();
+    h.obj=TI_COMMITTED_OBJECT(q);
     h.prim=TI_COMMITTED_TRIANGLE(q);
     h.t=q.CommittedRayT();
 #if !defined(TI_PREFIX) || TI_PREFIX!=4
@@ -388,7 +398,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
         if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
 #endif
         {
-            uint2 id=uint2(q.CandidateInstanceID(),TI_CANDIDATE_TRIANGLE(q));
+            uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
             float t=q.CandidateTriangleRayT();
             if(t<=lo||t>=hi)continue;
             float2 uv=q.CandidateTriangleBarycentrics();

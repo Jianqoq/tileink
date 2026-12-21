@@ -1,7 +1,7 @@
 //! Slot edits can reuse a fixed native capacity. Both the native
 //! descriptor changes and the matching shader records travel in the same job.
 use super::{QueryView, Result, SamplingDevice, cache::InstanceKey, invalid};
-use crate::native::runtime::ray::{Acceleration, Build};
+use crate::native::runtime::ray::{Acceleration, Build, PoseInput};
 use glam::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -29,6 +29,26 @@ pub struct SceneStats {
 }
 impl SceneStats {
     pub(super) fn prepared(map: &Acceleration, build: &Build, bytes: usize) -> Self {
+        let mut mesh_builds = 0;
+        let mut mesh_refits = 0;
+        for (i, mesh) in build.meshes.iter().enumerate() {
+            let width = build.width(i);
+            if width == 0 {
+                continue;
+            }
+            let changed = build.meshes[i..i + width].iter().any(|m| m.refresh);
+            if mesh.previous.is_none() {
+                mesh_builds += usize::from(mesh.cached.is_none() || changed);
+            } else if changed && build.refit_meshes() {
+                mesh_refits += 1;
+            } else if changed {
+                mesh_builds += 1;
+            }
+        }
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let writes = map.native.metadata.len();
+        #[cfg(feature = "metal")]
+        let writes = build.instances.len();
         Self {
             checked_instances: 0,
             update: if build.refit {
@@ -36,30 +56,16 @@ impl SceneStats {
             } else {
                 Update::Rebuild
             },
-            mesh_builds: build
-                .meshes
-                .iter()
-                .filter(|x| {
-                    if x.refresh {
-                        x.previous.is_none() || !build.refit_meshes()
-                    } else {
-                        x.previous.is_none() && x.cached.is_none()
-                    }
-                })
-                .count(),
-            mesh_refits: build
-                .meshes
-                .iter()
-                .filter(|x| x.previous.is_some() && x.refresh && build.refit_meshes())
-                .count(),
-            instance_writes: build.instances.len(),
+            mesh_builds,
+            mesh_refits,
+            instance_writes: writes,
             partitions_touched_upper_bound: build
                 .partition
                 .as_ref()
                 .map_or(0, |p| build.instances.len().min(p.count as usize)),
             upload_bytes: bytes
-                + build.instances.len() * 16
-                + usize::from(!build.instances.is_empty()) * 16
+                + writes * 16
+                + usize::from(writes > 0) * 16
                 + usize::from(build.partition.is_some()) * 32,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             scratch_reused: map.native.scratch_reused,
@@ -145,6 +151,15 @@ pub(super) fn validate(model: Mat4) -> Result<()> {
     Ok(())
 }
 impl QueryView {
+    // Ordinary descriptors keep their addresses across pose refits. Partition
+    // bounds and sampled endpoints still require per-instance invalidation.
+    pub(super) fn batch_poses(&self, policy: BuildPolicy) -> bool {
+        policy.pose_top_refits.is_some()
+            && self.map.built.get()
+            && self.map.partition.is_none()
+            && self.endpoints == 0
+    }
+
     /// The BLAS input identity stays stable while pose texels advance.
     /// Keep the old version intact until native allocation succeeds.
     pub(super) fn next_inputs(&self) -> Vec<crate::native::runtime::ray::MeshInput> {
@@ -174,7 +189,15 @@ impl QueryView {
         n: usize,
     ) -> Result<()> {
         let resize = n != self.keys.len();
-        if !resize && edits.is_empty() {
+        let mesh_dirty_flags = self.batch_poses(policy);
+        if !resize
+            && edits.is_empty()
+            && !(mesh_dirty_flags
+                && self
+                    .inputs
+                    .iter()
+                    .any(|m| m.pose.as_ref().is_some_and(PoseInput::changed)))
+        {
             if self.map.built.get() {
                 self.stats = SceneStats::default();
                 self.patches.clear();
@@ -229,13 +252,22 @@ impl QueryView {
         for index in n..self.keys.len() {
             instances.push(super::slots::spare(index, self.keys[0].slot));
         }
-        // Count every affected bound, even when no descriptor was rewritten.
+        // Retained placements use a separate age limit. A forest of copies
+        // should not turn one animated mesh into a full population turnover.
         let affected = edits.len() + self.keys.len().saturating_sub(n);
-        let refit = policy.permits(self.refits, self.turnover, affected, self.keys.len());
+        let (refit, rebuild_meshes) = if poses_only && mesh_dirty_flags {
+            policy.refit_limits(self.refits, true)
+        } else {
+            (
+                policy.permits(self.refits, self.turnover, affected, self.keys.len()),
+                false,
+            )
+        };
         let meshes = self.next_inputs();
         let mut build = Build {
+            groups: self.map.groups.clone(),
             resident: false,
-            rebuild_meshes: false,
+            rebuild_meshes,
             partition: None,
             reuse: Some(self.map.clone()),
             meshes,
@@ -243,6 +275,13 @@ impl QueryView {
             count: self.map.count,
             refit,
         };
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let consumed = retain
+            && !self.static_rows.is_empty()
+            && changed.iter().all(|(i, k)| {
+                self.inputs[k.slot].pose.is_some() && self.inputs[self.keys[*i].slot].pose.is_some()
+            })
+            && self.pack_static_rows(d, &mut build);
         if self.map.partition.is_some() {
             if refit {
                 build.inherit_partitions();
@@ -255,6 +294,16 @@ impl QueryView {
             .adapter
             .acceleration(&build)
             .map_err(crate::NativeError::Recording)?;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if consumed || !poses_only {
+            self.static_rows.clear();
+            if consumed && build.meshes.iter().any(|m| m.compact.is_some()) {
+                d.geometry.borrow_mut().publish(&build, &map, &d.context);
+                for m in &mut build.meshes {
+                    m.compact = None;
+                }
+            }
+        }
         // Permit one-step reuse only for an unchanged proposal domain.
         self.parent = (!resize
             && revision != 0
@@ -263,18 +312,27 @@ impl QueryView {
                 .all(|(i, k)| !k.policy.endpoints && k.policy == self.keys[*i].policy))
         .then(|| std::rc::Rc::downgrade(&self.identity));
         self.geometry_parent = (!resize
-            && edits
-                .iter()
-                .all(|(i, k)| k.id == self.keys[*i].id && k.slot == self.keys[*i].slot))
+            && edits.iter().all(|(i, k)| {
+                let prev = self.keys[*i];
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                let sibling = k.slot != prev.slot && self.same_pose(prev.slot, k.slot);
+                #[cfg(feature = "metal")]
+                let sibling = false;
+                k.id == prev.id && (k.slot == prev.slot || sibling)
+            }))
         .then(|| std::rc::Rc::downgrade(&self.identity));
         self.identity = std::rc::Rc::new(());
         self.host_pose_changes.clear();
-        if poses_only {
+        if poses_only || mesh_dirty_flags && !resize && build.meshes.iter().any(|m| m.refresh) {
             self.host_pose_changes
                 .extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
         if !resize {
             for &(i, key) in changed {
+                if key.slot != self.keys[i].slot {
+                    self.references[self.keys[i].slot] -= 1;
+                    self.references[key.slot] += 1;
+                }
                 self.keys[i] = key;
             }
         }

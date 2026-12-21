@@ -44,7 +44,7 @@ def render(args):
     sc.frame_start = args.first
     sc.frame_end = args.last
     sc.timeline_markers.clear()
-    shots = [(1, 1), (37, 14), (73, 5), (109, 4)]
+    shots = [(1, 1), (37, 14), (73, 5), (109, 3)]
     if args.camera:
         shots = [(1, args.camera)]
     for frame, index in shots:

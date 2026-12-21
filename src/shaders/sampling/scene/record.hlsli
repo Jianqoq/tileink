@@ -18,15 +18,18 @@ void store_record_row(uint addr,uint4 v) {
 void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
                     bool partitioned, uint partition, uint record) {
     uint slot=meta.x & 0xffffff, mask=meta.x >> 24;
+    // Opaque compound BLASes share a compact, one-based record address.
+    // The logical instance ID still selects the transform and hit attributes.
+    bool packed=meta.y!=0u && (meta.y>>31)==0u;
     uint flags=(meta.y >> 31) << 3;
     // Inline DXR queries do not dispatch a hit group. Keep the instance ID
     // intact and carry the cutout UV bits in the hit group contribution.
 #ifdef __spirv__
     const uint corners=0u;
 #else
-    uint corners=meta.y&0xffffffu;
+    uint corners=packed ? 0u : meta.y&0xffffffu;
 #endif
-    uint addr=partitioned ? 32+104*record : slot*64;
+    uint addr=partitioned ? 32+104*record : (packed ? meta.y-1u : slot)*64;
     store_record_row(addr, a);
     store_record_row(addr+16, b);
     store_record_row(addr+32, d);

@@ -23,7 +23,7 @@ try {
     $stage = Join-Path $root "tileink"
     $bin = Join-Path $stage "bin"
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    $sources = @("blender_manifest.toml", "__init__.py", "scene.py", "worker.py")
+    $sources = @("blender_manifest.toml", "__init__.py", "scene.py", "poses.py", "worker.py")
     foreach ($file in $sources) {
         Copy-Item -LiteralPath (Join-Path "scripts/blender/tileink" $file) -Destination $stage
     }

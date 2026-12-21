@@ -36,7 +36,7 @@ float4 ti_base_level(uint row,float2 uv){
     float4 c1=ti_base_texel(uint2(x.y,y.y));
     float4 c2=ti_base_texel(uint2(x.z,y.z));
     float4 c3=ti_base_texel(uint2(x.w,y.w));
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     return ti_rg_lerp(ti_rg_lerp(c0,c1,t.x),ti_rg_lerp(c2,c3,t.x),t.y);
 #else
     return lerp(lerp(c0,c1,t.x),lerp(c2,c3,t.x),t.y);
@@ -60,33 +60,31 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
 #else
     [unroll]for(uint j=0;j<12;j++)values[j]=read_image(0,int2(j,row));
 #endif
-    float4 tex[20];
     bool sg=(uint(values[1].w)&8)!=0;
-    #ifdef CORE_ONLY
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY
+    // A conditional base lookup inside the 20-slot loop can leave a
+    // dynamically indexed 320-byte array in DXIL even with [unroll].
+    // Only the general material path needs per-slot samples.
+#if TI_NO_MAPS
+    float4 base_sample=1;
+#elif TI_LINEAR_REPEAT
+    float4 base_sample=ti_base_level(row,v.uv01.xy);
+#else
+    float4 base_sample=mapped(0,0,0,v,row,0,true);
+#endif
+    float4 mr_sample=1;
+#else
+    float4 tex[20];
+#ifdef CORE_ONLY
     [unroll]for(int j=0;j<3;j++){
 #else
-#if TI_NO_MAPS || TI_BASE_MAP_ONLY
-    [unroll]
-#else
-    [loop]
+    [loop]for(int j=0;j<20;j++){
 #endif
-    for(int j=0;j<20;j++){
-#endif
-#if TI_NO_MAPS
-        // The atlas has no referenced images. Keep graph evaluation,
-        // vertex colors and all constant factors, with identity texels.
-        tex[j]=1;
-#elif TI_LINEAR_REPEAT
-        tex[j]=j==0?ti_base_level(row,v.uv01.xy):1;
-#elif TI_BASE_MAP_ONLY
-        // Only the base map is bound. Keep all scalar lobes, including
-        // diffuse transmission, and sample the same mip and footprint.
-        tex[j]=j==0?mapped(0,0,0,v,row,0,true):1;
-#else
         bool color=j==0||(j==1&&sg)||j==4||j==6||j==10||j==19;
         tex[j]=mapped(0,0,0,v,row,j,color);
-#endif
     }
+    float4 base_sample=tex[0],mr_sample=tex[1];
+#endif
     float3 n=TI_ATTR(0).xyz;
     float4 t=TI_ATTR(1);
 #if TI_NO_MAPS || TI_BASE_MAP_ONLY
@@ -99,13 +97,19 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
 #endif
     if(read_image(0,int2(24,row)).z>0)n=perturb_normal(n,t,tex[2].xyz,values[3].x);
 #endif
-    float4 base=values[0]*TI_ATTR(2)*tex[0];
-    float metal=sg?0:values[1].x*tex[1].b;
-    float rough=sg?1-(1-values[1].y)*tex[1].a:values[1].y*tex[1].g;
+    float4 base=values[0]*TI_ATTR(2)*base_sample;
+    float metal=sg?0:values[1].x*mr_sample.b;
+    float rough=sg?1-(1-values[1].y)*mr_sample.a:values[1].y*mr_sample.g;
     EvaluatedGraph g=eval_graph(0,v,row,base,metal,rough,sg,pos.xyz,n);
     values[0]=g.base;
     values[1].xy=float2(g.metal,g.rough);
 #ifndef CORE_ONLY
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY
+    // Identity samples leave all multipliers intact. Retain the original
+    // interpolation order for the upper thickness bound.
+    values[3].y=1;
+    values[7].w=lerp(values[7].z,values[7].w,1.0f);
+#else
     values[2].xyz*=tex[4].xyz;
     values[3].y=lerp(1,tex[3].x,values[3].y);
     values[4]*=float4(sg?tex[1].rgb:tex[6].rgb,tex[5].a);
@@ -114,11 +118,10 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     values[7].x*=tex[13].r;
     values[7].w=lerp(values[7].z,values[7].w,tex[14].g);
     values[8].x*=tex[12].b;
-#if !TI_NO_MAPS && !TI_BASE_MAP_ONLY
     if(read_image(0,int2(64,row)).z>0)values[8].y+=atan2(tex[12].g*2-1,tex[12].r*2-1);
-#endif
     values[8].zw*=float2(tex[15].r,tex[16].g);
     values[10]*=float4(tex[19].rgb,tex[18].a);
+#endif
 #endif
     values[12]=float4(n,1);
     values[14]=float4(row,slot,TI_ATTR(0).w,1);

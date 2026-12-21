@@ -250,14 +250,46 @@ fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Resu
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    check_filtered_path(&ctx, &d, None)?;
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn fixed_base_fuses_thin_glass_and_replans_for_a_solid() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    check_filtered_path(&ctx, &d, Some(7))?;
+    // A five-texel page cannot use the power-of-two address calculation.
+    check_filtered_path(&ctx, &d, Some(2))?;
+    ctx.check_validation()?;
+    Ok(())
+}
+
+fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8>) -> Result<()> {
+    let mapped = width.is_some();
+    // Odd-sized image on a power-of-two page. The fixed sampler must wrap
+    // the image independently of the page, including across a UV seam.
+    let texels = (0..width.unwrap_or(0))
+        .flat_map(|i| [i * 35, 240 - 25 * i, 20, 255])
+        .collect::<Vec<_>>();
+    let (atlas, upload) = if let Some(w) = width {
+        pbr::Atlas::upload(ctx, [([u32::from(w), 1], texels.as_slice())])?
+    } else {
+        pbr::Atlas::upload(ctx, [])?
+    };
     upload.wait()?;
-    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let quad = vertices().map(|mut v| {
+        v.uv = [v.position[0], v.position[1]];
+        v
+    });
+    let mesh = Mesh::new(ctx, &quad, &[0, 2, 1, 2, 0, 3])?;
     let chain = LodChain::new(&mesh);
-    let mut hits = GpuVisibility::new(&d, [43, 17])?;
+    let mut hits = GpuVisibility::new(d, [43, 17])?;
     hits.enable_secondary_motion();
-    let mut cache = QueryCache::new(&d);
-    let lights = sky(&d, &[])?;
+    let mut cache = QueryCache::new(d);
+    let lights = sky(d, &[])?;
     let mut local = GpuTransport::new(&hits)?;
     let mut control = GpuTransport::new(&hits)?;
     local.schedule = PathSchedule::Local;
@@ -267,8 +299,13 @@ fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Resu
     }
     // The rear plane is only visible in reflection. Changing its medium
     // must re-plan the queue even with identical primary visibility.
-    for (frame, glass) in [false, true, false].into_iter().enumerate() {
-        let materials = [
+    let frames: &[bool] = if width == Some(2) {
+        &[false]
+    } else {
+        &[false, true, false]
+    };
+    for (frame, &glass) in frames.iter().enumerate() {
+        let mut materials = [
             pbr::Material {
                 metallic: 1.,
                 roughness: 0.15,
@@ -279,10 +316,22 @@ fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Resu
                 double_sided: true,
                 roughness: 0.4,
                 thickness: if glass { 1. } else { 0. },
-                transmission: if glass { 1. } else { 0. },
+                transmission: if glass || mapped { 1. } else { 0. },
                 ..Default::default()
             },
         ];
+        if mapped {
+            materials[1].maps[0] = Some(pbr::Map {
+                image: 0,
+                uv: 0,
+                address: [tileink::scene3d::AddressMode::Repeat; 2],
+                nearest: false,
+                minification: pbr::Minification::Linear,
+                offset: [0.; 2],
+                scale: [1.; 2],
+                rotation: 0.,
+            });
+        }
         let instances = [0.25, -0.25].map(|z| pbr::Instance {
             motion_id: if z > 0. { 1 } else { 2 },
             material: usize::from(z < 0.),
@@ -311,18 +360,30 @@ fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Resu
         for t in [&mut local, &mut control] {
             t.render(view, &hits, &lights, settings)?.wait()?;
         }
-        let expected = if glass {
+        let expected = if glass || width == Some(2) {
             PathSchedule::Local
         } else {
             PathSchedule::Megakernel
         };
-        assert_eq!(local.active_schedule(), Some(expected));
-        let a = local.signals(&hits).unwrap();
-        let b = control.signals(&hits).unwrap();
+        assert_eq!(
+            local.active_schedule(),
+            Some(expected),
+            "width {width:?}, thickness {glass}"
+        );
+        let a = local.signals(&hits).ok_or("missing local path signals")?;
+        let b = control
+            .signals(&hits)
+            .ok_or("missing reference path signals")?;
         for (left, right) in [
             (a.radiance, b.radiance),
-            (a.split.unwrap(), b.split.unwrap()),
-            (a.secondary.unwrap(), b.secondary.unwrap()),
+            (
+                a.split.ok_or("missing local split lighting")?,
+                b.split.ok_or("missing reference split lighting")?,
+            ),
+            (
+                a.secondary.ok_or("missing local secondary signals")?,
+                b.secondary.ok_or("missing reference secondary signals")?,
+            ),
         ] {
             let actual = d.read_f32(left)?;
             let reference = d.read_f32(right)?;
@@ -332,7 +393,6 @@ fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Resu
             }
         }
     }
-    ctx.check_validation()?;
     Ok(())
 }
 

@@ -85,6 +85,7 @@ fn wave_bindings_skip_material_and_mesh_slots() {
         pages: 13,
         opacity: true,
         clustered: false,
+        grouped: false,
     };
     let mut names = vec!["opacity_maps", "path_maps"];
     names.extend([
@@ -218,6 +219,8 @@ pub(super) fn configured_kernel<'a>(
     let mut dx = header.to_owned();
     if descriptors.clustered {
         dx.push_str("\n#define TI_CLUSTERED_BLAS 1\n");
+    } else if descriptors.grouped {
+        dx.push_str("\n#define TI_POSE_GROUPS 1\n");
     }
     dx.push('\n');
     let mut metal = format!(

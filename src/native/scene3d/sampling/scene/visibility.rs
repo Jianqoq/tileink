@@ -75,7 +75,7 @@ pub struct GpuVisibility {
     pub(super) raster_bits: Option<u32>,
     // A private Path pass has proved it can produce all requested guides
     // itself. Full remains the requested layout if a later frame needs it.
-    pub(super) inline_path: bool,
+    pub(super) source: PrimarySource,
     pub(super) layout: PrimaryLayout,
     // A temporal consumer must reference the exact predecessor of this frame.
     pub(super) stream: Rc<()>,
@@ -168,7 +168,7 @@ impl GpuVisibility {
             moving: QueryKernel::new(QueryKind::Moving),
             layout,
             raster_bits: None,
-            inline_path: false,
+            source: PrimarySource::Rays,
             hits: texture(
                 d,
                 if public {
@@ -415,6 +415,7 @@ impl GpuVisibility {
         &self,
         scene: &QueryView,
         lights: &super::GpuLights,
+        surface_rr: bool,
     ) -> Result<bool> {
         let Some(m) = &self.material else {
             return Ok(false);
@@ -432,21 +433,24 @@ impl GpuVisibility {
             || scene.extended
             || !m.standard
             || m.has_solids
-            || m.has_glass
-            || !m.rough_base
             || !m.base_map_only
             || !m.linear_repeat
             || !m.dark_emission
             || scene.material_count > m.solid_rows.len()
             || lights.base.active != 1
             || lights.extra.environment.is_none()
-            || !scene.opacity.single_cutout()
+            || (!surface_rr && (m.has_glass || !m.rough_base || !scene.opacity.single_cutout()))
         {
             return Ok(false);
         }
         let set = lights.resolve(scene)?;
         if !lights.distant_only(&set) || set.active != 2 {
             return Ok(false);
+        }
+        if surface_rr {
+            // Thin dielectric sheets can transmit without a medium stack.
+            // The private RR receiver retains the full surface BSDF.
+            return Ok(!scene.has_coverage() && set.mesh_ranges.is_empty());
         }
         // Both primary producers need the same exact level-zero taps.
         // Check their availability before deciding to omit the hit atlas.
@@ -662,9 +666,15 @@ impl GpuVisibility {
 pub(in crate::native::scene3d) enum PrimarySource {
     Rays,
     InlinePath,
+    SurfacePath,
     Raster,
     Inline,
     Filter,
+}
+impl PrimarySource {
+    pub(super) const fn traces_camera(self) -> bool {
+        matches!(self, Self::InlinePath | Self::SurfacePath)
+    }
 }
 
 // Choose one primary producer per live frame. A shared hit atlas is
@@ -696,8 +706,8 @@ impl ViewBuffer {
         jobs: &mut Vec<NativeSubmission>,
         start: std::time::Instant,
     ) -> Result<u64> {
-        hits.inline_path = source == PrimarySource::InlinePath;
-        if hits.layout == PrimaryLayout::Camera || hits.inline_path {
+        hits.source = source;
+        if hits.layout == PrimaryLayout::Camera || source.traces_camera() {
             // The integrator traces the camera ray. Animated meshes still
             // need the predecessor's vertices until guide generation finishes.
             matrices(camera.view_projection, None)?;

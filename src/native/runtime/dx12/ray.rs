@@ -39,7 +39,21 @@ pub(crate) struct Storage {
     pub(in crate::native) top_reused: bool,
     pub(in crate::native::runtime) standard: [u64; 2],
     geometry: Vec<(usize, Geometry)>,
+    groups: Vec<GroupBuild>,
     count: u32,
+}
+struct GroupBuild {
+    first: usize,
+    previous: bool,
+    parts: Vec<Geometry>,
+}
+impl GroupBuild {
+    fn inputs(&self) -> Inputs {
+        let mut inputs = blas(&self.parts[0], true);
+        // D3D12_ELEMENTS_LAYOUT_ARRAY points at the first contiguous descriptor.
+        inputs.NumDescs = self.parts.len() as u32;
+        inputs
+    }
 }
 fn blas(g: &Geometry, posed: bool) -> Inputs {
     Inputs {
@@ -113,23 +127,29 @@ impl Dx12 {
                 .ok_or("RTX scratch size overflow")?;
         }
         let mut geometry = Vec::new();
+        let mut groups = Vec::new();
+        let mut parts = Vec::new();
         let mut compact = Vec::new();
         let mut poses = Vec::new();
+        let mut streams = data.pose_buffers(
+            |slot| Some(prior?.poses[slot].as_ref()?.vertices.clone()),
+            |p| Pose::allocate(device, p),
+        )?;
         let mut bottom = Vec::with_capacity(data.meshes.len());
         for (i, m) in data.meshes.iter().enumerate() {
             let previous = prior.zip(m.previous);
             let mut pose = m
                 .pose
                 .as_ref()
-                .map(|input| {
+                .zip(streams[i].take())
+                .map(|(input, buffer)| {
                     Pose::new(
-                        device,
+                        buffer,
                         input,
                         previous.and_then(|(a, i)| a.poses[i].as_ref()),
                         m.refresh,
                     )
-                })
-                .transpose()?;
+                });
             if previous.is_none()
                 && let Some(p) = &mut pose
                 && let Some(cutout) = m.pose.as_ref().and_then(|input| input.cutout.as_ref())
@@ -146,6 +166,7 @@ impl Dx12 {
             }
             poses.push(pose);
             if let Some((old, slot)) = previous
+                && data.width(i) == 1
                 && !m.refresh
             {
                 if let Some(n) = m.compact {
@@ -215,6 +236,35 @@ impl Dx12 {
                     },
                 },
             };
+            if data.width(i) != 1 {
+                let first = bottom.len();
+                parts.push(g);
+                if parts.len() == data.width(first) {
+                    let group = GroupBuild {
+                        first,
+                        previous: previous.is_some(),
+                        parts: std::mem::take(&mut parts),
+                    };
+                    let dirty = data.meshes[first..=i].iter().any(|m| m.refresh);
+                    let shared = if let Some((old, slot)) = previous {
+                        if dirty {
+                            max_scratch = max_scratch.max(prebuild(&group.inputs())[1]);
+                        }
+                        Rc::clone(&old.bottom[slot])
+                    } else {
+                        let [size, scratch] = prebuild(&group.inputs());
+                        max_scratch = max_scratch.max(scratch);
+                        let handle =
+                            allocate(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
+                        Bottom::new(handle, size)
+                    };
+                    bottom.resize(i + 1, shared);
+                    if !group.previous || dirty {
+                        groups.push(group);
+                    }
+                }
+                continue;
+            }
             let mask = poses[i].as_ref().and_then(|p| p.mask.as_deref());
             let [size, scratch] =
                 micromap::with_geometry(&g, mask, |g| prebuild(&blas(g, poses[i].is_some())));
@@ -231,7 +281,7 @@ impl Dx12 {
         let clusters = cluster_plan
             .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &bottom))
             .transpose()?;
-        let count = data.count as u32;
+        let count = data.native_count() as u32;
         let metadata = data.metadata(|m| partition::address(&bottom[m].handle));
         let previous = data.reusable_top();
         let standard = data.standard_sizes(|| prebuild(&tlas(0, count)));
@@ -297,6 +347,7 @@ impl Dx12 {
                 .collect(),
             work,
             geometry,
+            groups,
             count,
         })
     }
@@ -330,7 +381,10 @@ impl Storage {
                 .poses
                 .iter()
                 .flatten()
-                .map(|p| u64::from(p.bytes) + p.mask.as_ref().map_or(0, |m| m.bytes))
+                .map(|p| {
+                    u64::from(seen.insert(p.vertices.as_raw() as usize)) * u64::from(p.bytes)
+                        + p.mask.as_ref().map_or(0, |m| m.bytes)
+                })
                 .sum::<u64>()
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
@@ -397,11 +451,35 @@ impl Storage {
             ops.start(list, self);
             ops.record(&dxr, self)?;
         }
+        // The first writer can be an ordinary BLAS while a grouped BLAS
+        // uses the same source. Publish all uploads before either build.
+        for group in &self.groups {
+            for pose in self.poses[group.first..group.first + group.parts.len()]
+                .iter()
+                .flatten()
+            {
+                pose.record(list);
+            }
+        }
+        for (slot, _) in &self.geometry {
+            if let Some(p) = &self.poses[*slot] {
+                p.record(list);
+            }
+        }
+        for group in &self.groups {
+            let dst = &self.bottom[group.first].handle;
+            buffer::uav_barrier(list, dst);
+            build(
+                group.inputs(),
+                dst,
+                (group.previous && self.refit.meshes).then_some(dst),
+            );
+            buffer::uav_barrier(list, &self.work.scratch);
+        }
         for (slot, g) in &self.geometry {
             let dst = &self.bottom[*slot].handle;
             let posed = self.poses[*slot].as_ref();
-            if let Some(p) = posed {
-                p.record(list);
+            if posed.is_some() {
                 buffer::uav_barrier(list, dst);
             }
             let mask = posed.and_then(|p| p.mask.as_deref());

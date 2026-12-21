@@ -81,7 +81,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #if TI_REUSE_EDGES
     float3 e=hit.edge0,f=hit.edge1;
     if(rebuild){e=mul(m,x[1]-x[0]);f=mul(m,x[2]-x[0]);}
-#elif TI_LOCAL_RAYGEN
+#elif TI_ORDERED_MATH
     float3 e=ti_rg_mul(m,x[1]-x[0]),f=ti_rg_mul(m,x[2]-x[0]);
 #else
     float3 e=mul(m,x[1]-x[0]),f=mul(m,x[2]-x[0]);
@@ -90,7 +90,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #if TI_RESOLVE_AT_MATERIAL
     // Reuse these three positions, including the current pose, for both
     // the anchored hit and the departure plane used by self-hit rejection.
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     if(rebuild)ti_resolve_edges(hit,-view,true,ti_rg_mul(m,x[0])+t,e,f);
 #else
     float3x4 world=float3x4(float4(m[0],t.x),float4(m[1],t.y),float4(m[2],t.z));
@@ -103,7 +103,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #endif
     float orientation=determinant(m)<0?-1:1;
     float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     float3 raw_n=ti_rg_mul(cofactor,n)*orientation;
 #else
     float3 raw_n=mul(cofactor,n)*orientation;
@@ -111,7 +111,13 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     n=safe_unit(raw_n,g);
     float3 plane=cross(e,f);
 #ifdef TI_PATH_SURFACE
+#if TI_DISTANT_PATH && TI_ORDERED_MATH
+    // Match the rounding of ti_split_edge. The ordered shading normal
+    // can differ at grazing angles and must not reject a folded edge.
+    departure=cross(mul(m,x[1]-x[0]),mul(m,x[2]-x[0]));
+#else
     departure=plane;
+#endif
 #endif
     float facing=dot(plane,g)<0?-1:1;
     float flip=dot(n,g)<0?-1:1;

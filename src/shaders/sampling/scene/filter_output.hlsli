@@ -15,7 +15,7 @@ void ti_filter_primary(uint2 p,TiSignals g){
     surface_f0[p]=float4(g.f0,0);
     rr_depth[p]=z;
     rr_motion[p]=flow;
-    // This specialization excludes glass. The tracked lobe is a reflection.
+    // RR takes the reflection vector even when transmission sets the distance.
     rr_reflection[p]=g.specular_distance>0?ti_filter_flow(g.motion,shift,settings.region.xy):0;
 #else
     // With no secondary optical tracking, NRD always takes surface motion.

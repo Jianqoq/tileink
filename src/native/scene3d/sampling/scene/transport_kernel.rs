@@ -213,7 +213,10 @@ impl Features {
             && !self.spatial
             && self.frame_cache.is_none()
             && self.standard
-            && layout.pages == 0;
+            // Fixed base maps never read ray differentials, including
+            // after a thin dielectric event. Keep all optical guides.
+            && (layout.pages == 0
+                || (self.linear_repeat && self.terminal_visibility && !self.volume));
         self.film_single |= self.filtered_path;
         self.progressive |= self.filtered_path;
     }
@@ -223,6 +226,16 @@ impl Features {
     // pays for itself on paths with changing medium membership.
     const fn fused_surface_path(self) -> bool {
         self.filtered_path && !self.volume
+    }
+
+    // Only this fixed-level surface path has no consumer of the next
+    // hit's geometry before the BSDF, and no light at a finite endpoint.
+    const fn distant_path(self) -> bool {
+        self.fused_surface_path()
+            && self.base_map_only
+            && self.linear_repeat
+            && self.terminal_visibility
+            && self.distant
     }
 
     pub(super) const fn uses_local_queue(self) -> bool {
@@ -270,6 +283,12 @@ impl Features {
     // The built-in encoders require a complete single sample, with a
     // single owner of the primary guides and no other atlas consumers.
     pub(super) fn accepts_filter(self, method: super::RayFilter) -> bool {
+        if self.distant_path() {
+            return self.signals == Signals::SharedDistances
+                && self.optical
+                && !self.uses_local_queue()
+                && matches!(method, super::RayFilter::RayReconstruction(_));
+        }
         (self.raster_ids || self.inline_path)
             && self.single_cutout_path()
             && matches!(
@@ -307,7 +326,7 @@ impl Features {
 
     #[cfg(feature = "vulkan")]
     pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2]) -> Option<[u32; 2]> {
-        if self.single_cutout_path() {
+        if self.single_cutout_path() || self.distant_path() {
             Some([
                 w.checked_next_multiple_of(8)?,
                 h.checked_next_multiple_of(8)?,
@@ -742,8 +761,18 @@ pub(super) fn kernel(
         specialization.push_str("#define TI_FILTERED_PATH 1\n");
     }
     if raygen {
+        specialization.push_str("#define TI_LOCAL_RAYGEN 1\n");
+    }
+    let distant_path = integrate && features.distant_path();
+    if distant_path {
+        specialization.push_str("#define TI_DISTANT_PATH 1\n");
+        if cfg!(feature = "dx12") {
+            specialization.push_str("#define TI_DIRECT_ESCAPE 1\n");
+        }
+    }
+    if raygen || (cfg!(feature = "dx12") && distant_path) {
         specialization.push_str(include_str!(
-            "../../../../shaders/sampling/scene/local_raygen.hlsli"
+            "../../../../shaders/sampling/scene/ordered_math.hlsli"
         ));
     }
     // The DXIL split producer, like RR, publishes the primary guides before
@@ -1018,6 +1047,7 @@ mod tests {
         let layout = Layout {
             meshes: 4,
             clustered: false,
+            grouped: false,
             masks: 1,
             pages: 1,
             opacity: true,
@@ -1058,6 +1088,7 @@ mod tests {
         let layout = Layout {
             meshes: 2,
             clustered: false,
+            grouped: false,
             masks: 0,
             pages: 0,
             opacity: false,
@@ -1086,6 +1117,34 @@ mod tests {
             .unwrap();
         assert!(!surface.uses_local_queue());
         assert_eq!(surface.local_rows, grid[1]);
+        let single_page = Layout { pages: 1, ..layout };
+        let mapped = Features {
+            linear_repeat: true,
+            terminal_visibility: true,
+            base_map_only: true,
+            ..base
+        };
+        let mut fixed_map = plan(mapped, single_page, draw, fixed, 1);
+        fixed_map
+            .plan_local_queue(NativeBackend::Dx12, single_page, grid, 1)
+            .unwrap();
+        assert!(fixed_map.filtered_path && !fixed_map.uses_local_queue());
+        for excluded in [
+            Features {
+                volume: true,
+                ..mapped
+            },
+            Features {
+                linear_repeat: false,
+                ..mapped
+            },
+            Features {
+                terminal_visibility: false,
+                ..mapped
+            },
+        ] {
+            assert!(!plan(excluded, single_page, draw, fixed, 1).filtered_path);
+        }
         let mut glass = plan(
             Features {
                 volume: true,
@@ -1140,6 +1199,214 @@ mod tests {
         ] {
             assert!(!excluded.filtered_path && !excluded.film_single && !excluded.progressive);
         }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn filtered_path_distant_lights_preserve_optical_outputs_without_a_queue() {
+        use super::super::{PathSampling, TransportSettings};
+        use crate::native::runtime::program_shader::{dxc, pipeline};
+        let size = [1919, 1079];
+        let layout = Layout {
+            meshes: 2,
+            clustered: false,
+            grouped: false,
+            masks: 0,
+            pages: 1,
+            opacity: false,
+        };
+        let mut f = Features {
+            adaptive: false,
+            guided: false,
+            photons: false,
+            standard: true,
+            volume: false,
+            distant: true,
+            base_map_only: true,
+            linear_repeat: true,
+            terminal_visibility: true,
+            ..full_features()
+        };
+        f.plan_filtered_path(
+            layout,
+            TransportSettings::default(),
+            PathSampling::Stratified,
+            1,
+        );
+        assert!(f.filtered_path);
+        let backend = if cfg!(feature = "dx12") {
+            NativeBackend::Dx12
+        } else {
+            NativeBackend::Vulkan
+        };
+        f.plan_local_queue(backend, layout, local_grid(size), u32::MAX)
+            .unwrap();
+        assert!(!f.uses_local_queue());
+        #[cfg(feature = "vulkan")]
+        {
+            assert_eq!(f.inline_ray_grid(size), Some([1920, 1080]));
+            assert_eq!(f.inline_ray_grid([u32::MAX, 1]), None);
+            for other in [
+                Features {
+                    distant: false,
+                    ..f
+                },
+                Features {
+                    terminal_visibility: false,
+                    ..f
+                },
+                Features {
+                    linear_repeat: false,
+                    ..f
+                },
+                Features { volume: true, ..f },
+                Features {
+                    filtered_path: false,
+                    ..f
+                },
+            ] {
+                assert_eq!(other.inline_ray_grid(size), None);
+            }
+        }
+        for &ray_generation in if cfg!(feature = "vulkan") {
+            &[false, true][..]
+        } else {
+            &[false][..]
+        } {
+            f.ray_generation = ray_generation;
+            let program = kernel(size, layout, f, Pass::Integrate).unwrap();
+            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+            pipeline::prewarm(&mut batch, &program, false);
+            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                &program.passes[0].kernel.code
+            else {
+                unreachable!()
+            };
+            let src = native.get().unwrap();
+            let has = |name| src.interface_bindings.iter().any(|b| b.name == name);
+            assert!(has("film_signals") && has("prior_pose") && has("secondary_out"));
+            assert!(!has("path_state") && !has("local_counts"));
+            let text = src.text(false).unwrap();
+            assert_eq!(text.contains("DispatchRaysIndex().xy"), ray_generation);
+            assert!(text.contains("#define TI_DISTANT_PATH 1"));
+            assert_eq!(
+                text.contains("#define TI_DIRECT_ESCAPE 1"),
+                backend == NativeBackend::Dx12
+            );
+            let target = if backend == NativeBackend::Dx12 && !ray_generation {
+                "dxil"
+            } else {
+                "spirv"
+            };
+            dxc::compile_batch(&[src], target).unwrap();
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn filtered_path_distant_lights_write_rr_without_an_intermediate_atlas() {
+        use super::super::{PathSampling, RayFilter, RayModel, TransportSettings};
+        use crate::native::runtime::program_shader::{dxc, pipeline};
+        let layout = Layout {
+            meshes: 2,
+            clustered: false,
+            grouped: true,
+            masks: 0,
+            pages: 1,
+            opacity: false,
+        };
+        let mut f = Features {
+            adaptive: false,
+            guided: false,
+            photons: false,
+            standard: true,
+            volume: false,
+            distant: true,
+            base_map_only: true,
+            linear_repeat: true,
+            terminal_visibility: true,
+            ..full_features()
+        };
+        let size = [1919, 1079];
+        let backend = if cfg!(feature = "dx12") {
+            NativeBackend::Dx12
+        } else {
+            NativeBackend::Vulkan
+        };
+        f.plan_filtered_path(
+            layout,
+            TransportSettings::default(),
+            PathSampling::Stratified,
+            1,
+        );
+        f.plan_local_queue(backend, layout, local_grid(size), u32::MAX)
+            .unwrap();
+        let method = RayFilter::RayReconstruction(RayModel::F);
+        assert!(!f.accepts_filter(method));
+        f.signals = Signals::SharedDistances;
+        f.ray_generation = backend == NativeBackend::Vulkan;
+        assert!(f.accepts_filter(method));
+        assert!(!f.accepts_filter(RayFilter::Reblur));
+        for other in [
+            Features {
+                optical: false,
+                ..f
+            },
+            Features { volume: true, ..f },
+            Features {
+                terminal_visibility: false,
+                ..f
+            },
+            Features {
+                filtered_path: false,
+                ..f
+            },
+        ] {
+            assert!(!other.accepts_filter(method));
+        }
+        f.filter = Some(method);
+        let program = kernel(size, layout, f, Pass::Integrate).unwrap();
+        let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+        pipeline::prewarm(&mut batch, &program, false);
+        let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+            &program.passes[0].kernel.code
+        else {
+            unreachable!()
+        };
+        let src = native.get().unwrap();
+        let has = |name| src.interface_bindings.iter().any(|b| b.name == name);
+        for needed in [
+            "prior_pose",
+            "prior_secondary",
+            "optical_guides",
+            "rr_hdr",
+            "rr_depth",
+            "rr_reflection",
+            "rr_motion",
+            "surface_nr",
+            "surface_base",
+            "surface_f0",
+        ] {
+            assert!(has(needed), "missing {needed}");
+        }
+        for unused in [
+            "secondary_out",
+            "feedback_out",
+            "film_signals",
+            "path_state",
+            "local_counts",
+        ] {
+            assert!(!has(unused), "unnecessary {unused}");
+        }
+        dxc::compile_batch(
+            &[src],
+            if backend == NativeBackend::Dx12 {
+                "dxil"
+            } else {
+                "spirv"
+            },
+        )
+        .unwrap();
     }
 
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -1458,6 +1725,7 @@ mod tests {
         let mut layout = Layout {
             meshes: 4,
             clustered: false,
+            grouped: false,
             masks: 0,
             pages: 0,
             opacity: false,
@@ -1660,6 +1928,7 @@ mod tests {
             let layout = Layout {
                 meshes: 4,
                 clustered: false,
+                grouped: false,
                 masks,
                 pages,
                 opacity: masks != 0,

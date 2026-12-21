@@ -49,7 +49,7 @@ float ti_packed_alpha(uint4 rect,float2 uv){
     uint2 q=uint2(int2(floor(p)))&(rect.zw-1u);
     float4 a=TI_REPEAT_PAGE.Load(int3(q,0));
     float2 t=frac(p);
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     precise float x=mad(t.x,a.y-a.x,a.x),y=mad(t.x,a.w-a.z,a.z);
     return mad(t.y,y-x,x);
 #else

@@ -134,7 +134,15 @@ impl QueryView {
                                 .map_or(0, |b| u64::from(b.state.size))
                     }),
                 scratch,
-                bottom: self.map.native.bottom.iter().map(|b| b.bytes).sum(),
+                bottom: self
+                    .map
+                    .native
+                    .bottom
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.map.groups.as_ref().is_none_or(|g| g.widths[*i] != 0))
+                    .map(|(_, b)| b.bytes)
+                    .sum(),
             }
         }
         #[cfg(feature = "metal")]

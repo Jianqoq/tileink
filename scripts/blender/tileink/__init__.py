@@ -7,6 +7,8 @@ import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.app.handlers import persistent
 
+from .poses import (GpuPose as GpuPose, register_pose_provider as register_pose_provider,
+                    unregister_pose_provider as unregister_pose_provider)
 from .scene import SceneCache, columns
 from .worker import Worker
 

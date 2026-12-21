@@ -151,7 +151,18 @@ impl MeshInput {
         )
     }
 }
+/// Adjacent mesh slots become geometries of one bottom level. Material,
+/// motion and instance indices remain logical, only the TLAS is packed.
+pub(in crate::native) struct PoseGroups {
+    /// Number of geometries at a head, one at a singleton, zero at a member.
+    pub widths: Box<[usize]>,
+    /// The same physical record for every member of an instance.
+    pub records: Box<[u32]>,
+    pub count: usize,
+}
+
 pub(in crate::native) struct Build {
+    pub groups: Option<Rc<PoseGroups>>,
     pub reuse: Option<Acceleration>,
     pub(in crate::native) partition: Option<Rc<partition::Groups>>,
     pub meshes: Vec<MeshInput>,
@@ -168,6 +179,47 @@ pub(super) struct Refits {
     pub meshes: bool,
 }
 impl Build {
+    /// Changing an index level changes the BLAS, not its vertex stream.
+    /// Resolve the whole batch before allocating. A later slot can already
+    /// own a retained allocation, even when the first slot is new.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn pose_buffers<T: Clone, E>(
+        &self,
+        retained: impl Fn(usize) -> Option<T>,
+        mut allocate: impl FnMut(&PoseInput) -> Result<T, E>,
+    ) -> Result<Vec<Option<(T, bool)>>, E> {
+        let key = |m: &MeshInput, p: &PoseInput| (Rc::as_ptr(&p.image), p.size, m.clustered);
+        let mut streams = rustc_hash::FxHashMap::default();
+        for m in &self.meshes {
+            if let Some(p) = &m.pose
+                && let Some(buffer) = m.previous.and_then(&retained)
+            {
+                streams.insert(key(m, p), (buffer, false));
+            }
+        }
+        self.meshes
+            .iter()
+            .map(|m| {
+                let Some(p) = &m.pose else { return Ok(None) };
+                let (buffer, written) = match streams.entry(key(m, p)) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => e.insert((allocate(p)?, false)),
+                };
+                let write = !*written && (m.previous.is_none() || m.refresh);
+                *written |= write;
+                Ok(Some((buffer.clone(), write)))
+            })
+            .collect()
+    }
+
+    pub(in crate::native) fn width(&self, slot: usize) -> usize {
+        self.groups.as_ref().map_or(1, |g| g.widths[slot])
+    }
+
+    pub(in crate::native) fn native_count(&self) -> usize {
+        self.groups.as_ref().map_or(self.count, |g| g.count)
+    }
+
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) const fn refits(&self) -> Refits {
         Refits {
@@ -220,6 +272,7 @@ impl Bottom {
 }
 #[derive(Clone)]
 pub(crate) struct Acceleration {
+    pub(in crate::native) groups: Option<Rc<PoseGroups>>,
     pub native: Rc<Native>,
     pub(in crate::native) assignment: Option<super::buffer::Buffer>,
     pub(in crate::native) regroup: bool,
@@ -267,7 +320,7 @@ impl Build {
     ) -> TopPlan {
         let ([top, scratch], records) = match partitioned {
             Some(sizes) => (sizes, 32 + self.writes() as u64 * 104),
-            None => (standard, self.count as u64 * 64),
+            None => (standard, self.native_count() as u64 * 64),
         };
         TopPlan {
             top,
@@ -285,15 +338,24 @@ impl Build {
     pub(super) fn metadata(&self, mut address: impl FnMut(usize) -> u64) -> Vec<[u32; 4]> {
         self.instances
             .iter()
-            .map(|p| {
+            .filter_map(|p| {
+                let binding = if let Some(g) = &self.groups {
+                    // Grouped builds are opaque and have no spare records.
+                    if p.mask == 0 || g.widths[p.mesh] == 0 {
+                        return None;
+                    }
+                    debug_assert!(p.opacity_corners.is_none());
+                    g.records[p.index] + 1
+                } else {
+                    p.opacity_corners.map_or(0, |uv| (1 << 31) | uv)
+                };
                 let va = address(p.mesh);
-
-                [
+                Some([
                     p.index as u32 | (u32::from(p.mask) << 24),
-                    p.opacity_corners.map_or(0, |uv| (1 << 31) | uv),
+                    binding,
                     va as u32,
                     (va >> 32) as u32,
-                ]
+                ])
             })
             .collect()
     }
@@ -302,6 +364,7 @@ impl Build {
 #[test]
 fn fixed_layout_only_reserves_its_own_records_and_shared_blas_scratch() {
     let build = Build {
+        groups: None,
         count: 100,
         resident: true,
         rebuild_meshes: false,

@@ -436,6 +436,7 @@ impl Adapter {
             assignment = Some(buf);
         }
         Ok(super::ray::Acceleration {
+            groups: data.groups.clone(),
             assignment,
             regroup,
             native: Rc::new(native),

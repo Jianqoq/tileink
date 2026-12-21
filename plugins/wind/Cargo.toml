@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "tileink-wind"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["dx12"]
+dx12 = ["tileink/dx12"]
+vulkan = ["tileink/vulkan"]
+
+[dependencies]
+tileink = { path = "../..", default-features = false }
+glam = "0.33"
+rayon = "1.12"
+bytemuck = { version = "1.25.2", features = ["derive"] }

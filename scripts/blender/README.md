@@ -129,6 +129,19 @@ Fixed-topology Blender poses upload two RGBA32F texels per vertex for position a
 
 For diagnostics, launch Blender with `TILEINK_BLENDER_PROFILE=1`. The worker includes `timing` in each reply on timestamp-capable devices. `render_ms` covers the native render call through completion of its submissions, excluding stream transfer, asset upload and output readback. `gpu_ms` sums submission timestamps. `used_bytes` samples the backend's memory report after rendering, before readback. Leave the variable unset for normal rendering.
 
+### GPU deformation providers (0.1.9)
+
+Choose **Original (no LOD)** or zero pixel error for full detail. A GPU pose provider can opt into **Continuous LOD** with `GpuPose(..., lod_scale=scale)`. The finite scale must be at least one and must bound how much the deformation can amplify local simplification error over the animation. Include all poses in the local bounds. Omit the scale when no such bound is known. The mesh then retains its original indices. The worker selects an index level per placement while preserving the provider's original vertex order. Cutouts, blended surfaces, glass, emitters and custom materials retain their original geometry. Explicit ray clusters take precedence over automatic pose simplification.
+
+A trusted add-on can call `tileink.register_pose_provider(provider)` and remove it with `tileink.unregister_pose_provider(provider)`. The callback receives the evaluated object and dependency graph. Return `None` to leave it on ordinary Blender evaluation. A single provider may claim each object by returning `tileink.GpuPose(revision, parameters, bounds, build)`. Never read shader code or executable paths from untrusted scene properties.
+
+- Keep the hashable revision stable across parameter-only changes. Change it whenever the shader, bind point order, topology, UVs, input data, parameter layout or packet mapping changes.
+- Supply 4 to 16,384 finite parameters in multiples of four and conservative local-space minimum and maximum positions. Reuse the same parameter length within a revision.
+- At bind time `build(program, mesh)` receives the evaluated mesh. Use each output's `points` and `corners` to map exported vertices to the source mesh. A vertex can occur in several packet outputs. Copy required data during this call.
+- Use `program.table` for finite RGBA32F data, `program.scratch` for intermediate storage and `program.dispatch` for each trusted HLSL pass. Bind reads in order, then one writable texture. Write every output texel, including padding. Each 512-texel row stores up to 256 vertices in adjacent position and normal texels. Use the same vertex order as the bind mesh.
+
+See [the two-pass example](test_gpu_poses.py) for a complete provider including registration, invalidation and teardown. Automatic export still reads evaluated Blender geometry for objects without a provider. A simulation or Geometry Nodes graph needs its own GPU implementation to use this interface.
+
 ## Regression tests
 
 From a writable repository root, after packaging,

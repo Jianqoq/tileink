@@ -10,7 +10,7 @@ blender --factory-startup -b --disable-autoexec --python-exit-code 1 -P author.p
 blender --factory-startup -b --disable-autoexec --python-exit-code 1 -P author.py -- --specimen Oak --macro --oak-seed 741 --output work/Oak.blend
 ```
 
-Use new output names. Authoring starts with an empty scene and saves a compressed file and a matching JSON file. Default authoring includes three trees and the meadow. `--draft` reduces density for iteration. `--macro` adds fine geometry on the lower trunk and main branch unions. For closeups build one specimen at a time. These assets are heavy. A single detailed trunk can contain over 25 million triangles.
+Use new output names. Authoring starts with an empty scene and saves a compressed file and a matching JSON file. Default authoring includes an oak, a pine and the meadow. `--draft` reduces density for iteration. `--macro` adds fine geometry on the lower trunk and main branch unions. For closeups build one specimen at a time. These assets are heavy. A single detailed trunk can contain over 25 million triangles.
 
 - `--specimen` accepts `Oak`, `Pine` and `Willow`. The seed for each tree can be set via `--oak-seed`, `--pine-seed` or `--willow-seed`. `--seed` sets the starting seed. `--grass-seed` controls the meadow. Seeds range from 0 to 999999.
 - Select **Framework** under **01 SPECIMENS**. The **Habit** modifier adjusts seed, variation, spread and height without changing topology. Regenerate to change the actual branching structure. The **Breeze** modifier controls strength, flexibility, leaf flutter, direction, phase and loop length. Changes propagate to the lateral wood and leaves through property drivers. The default period is 144 frames at 24 fps.

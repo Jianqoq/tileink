@@ -25,6 +25,8 @@ mod light_selection;
 mod lights;
 #[path = "sampling_query/plugins.rs"]
 mod plugins;
+#[path = "sampling_query/pose_lod.rs"]
+mod pose_lod;
 #[path = "sampling_query/transport.rs"]
 mod transport;
 #[path = "sampling_query/visibility.rs"]

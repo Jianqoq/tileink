@@ -12,7 +12,7 @@ float3 ti_prior_point(TiHit hit,bool moved){
     if(!moved)return hit.position;
     uint motion_object;
     float3 x=ti_object_local(hit,TI_RAW(12).z,motion_object);
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     return ti_rg_position(ti_old_model(motion_object),x);
 #else
     return mul(ti_old_model(motion_object),float4(x,1));
@@ -49,7 +49,7 @@ float2 ti_virtual_motion(uint2 p,TiHit primary,TiHit target,float3 view,float3 n
         anchor=prior_hit-2*n*dot(n,prior_hit-plane);
     }
     float4x4 vp=float4x4(asfloat(TI_RAW(13)),asfloat(TI_RAW(14)),asfloat(TI_RAW(15)),asfloat(TI_RAW(16)));
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     float4 clip=ti_rg_project(vp,anchor);
 #else
     float4 clip=mul(vp,float4(anchor,1));
@@ -73,11 +73,12 @@ bool ti_same_path(uint2 p,float2 flow,uint primary,uint target,bool through){
 
 }
 float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
-                     TiMedia media,TiInterface boundary,out float distance,out float identity){
+                     TiMedia media,TiInterface boundary,out float distance,out float identity,
+                     float2 receiver=0){
     distance=65504;
     identity=0;
     float eta=l.thin!=0u?1:l.eta;
-#if TI_LOCAL_RAYGEN
+#if TI_ORDERED_MATH
     // The optical reflection guide rounds both x and z products before
     // accumulating y. A different order can reject a valid previous hit.
     precise float xz=view.x*l.n.x+view.z*l.n.z;
@@ -126,13 +127,17 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
         distance=travel;
         float2 flow=ti_virtual_motion(p,hit,guide,view,l.n,optical,through);
         if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
-#if !TI_FILTER_OUTPUT
+#if !TI_FILTER_OUTPUT || TI_DISTANT_PATH
         if(through && step>0u){
             // Exit direction is invariant for parallel panes. A strongly
             // curved lens violates the virtual plane model. Fall back to
             // receiver motion instead of smearing across unrelated pixels.
             float bend=1-saturate(dot(-view,d));
+#if TI_FILTER_OUTPUT
+            float2 surface=receiver;
+#else
             float2 surface=TI_LOAD(primary_hits,p+uint2(0,2*settings.region.y)).xy;
+#endif
             float mix_amount=smoothstep(0.0005f,0.02f,bend);
             if(mix_amount>0){
                 if(!all(abs(surface)<65504))return 1e8f;
@@ -149,9 +154,19 @@ void ti_secondary(uint2 p,TiHit hit,TiLobes l,float3 view,bool glass,TiMedia med
     float a,b=65504,reflected,transmitted=0;
     float2 r=ti_track_lobe(p,hit,l,view,false,media,boundary,a,reflected);
     float2 t=1e8f;
-    if(glass)t=ti_track_lobe(p,hit,l,view,true,media,boundary,b,transmitted);
+    float2 receiver=0;
+#if TI_FILTER_OUTPUT && TI_DISTANT_PATH
+    receiver=g.screen.xy;
+#endif
+    if(glass)t=ti_track_lobe(p,hit,l,view,true,media,boundary,b,transmitted,receiver);
     bool refracted=glass && b<65504 && ti_interface_f(l,saturate(dot(view,l.n)))<0.5f;
+#if TI_RR_OUTPUT
+    // Mirror motion and surface motion are independent inputs to RR.
+    // A dominant transmitted ray still controls the hit distance.
+    g.motion=r;
+#else
     g.motion=refracted?t:r;
+#endif
     g.specular_distance=refracted?b:a;
     float4 target=float4(float(hit.obj+1u),reflected,transmitted,g.specular_distance);
 #if TI_RR_OUTPUT

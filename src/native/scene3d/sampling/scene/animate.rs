@@ -57,6 +57,7 @@ fn plan(v: &QueryView, settings: super::BuildPolicy, poses: bool) -> Result<Buil
     let reuse = has_table || (poses && same && !partition);
     let (within_refit_limit, rebuild_meshes) = settings.refit_limits(v.refits, poses);
     let mut build = Build {
+        groups: None,
         resident: reuse,
         rebuild_meshes,
         partition: None,
