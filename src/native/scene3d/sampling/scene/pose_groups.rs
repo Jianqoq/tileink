@@ -4,6 +4,14 @@ use super::cache::InstanceKey;
 use crate::native::runtime::ray::{Build, PoseGroups};
 use std::rc::Rc;
 
+impl PoseGroups {
+    // Negative one-based addresses share the virtual-page encoding.
+    // Compound runs cannot contain pages or endpoint proposals.
+    pub(super) fn motion_alias(&self, index: usize) -> f32 {
+        -((self.records[index] + 1) as f32)
+    }
+}
+
 pub(super) fn plan(build: &Build, keys: &[InstanceKey]) -> Option<Rc<PoseGroups>> {
     if build.partition.is_some() || build.meshes.len() < 2 || build.reuse.is_some() {
         return None;

@@ -46,19 +46,39 @@ impl Pose {
             bake: false,
         }
     }
-    pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) {
-        if !self.upload {
-            return;
+    pub(super) fn record_batch<'a>(
+        list: &ID3D12GraphicsCommandList,
+        poses: impl Iterator<Item = &'a Self> + Clone,
+    ) {
+        // Build::pose_buffers assigns one uploader per shared stream within
+        // each build phase. The copies have disjoint destinations, so the
+        // only dependencies are on their producers and the following builds.
+        let uploads = poses.filter(|pose| pose.upload);
+        let mut begin = buffer::Barriers::default();
+        let mut end = buffer::Barriers::default();
+        for pose in uploads.clone() {
+            let image = &pose.image.resource;
+            let prev = pose.image.state.get();
+            let mut source = prev;
+            let mut target = D3D12_RESOURCE_STATE_COMMON;
+            begin.require(image, &mut source, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            begin.require(&pose.vertices, &mut target, D3D12_RESOURCE_STATE_COPY_DEST);
+            end.require(image, &mut source, prev);
+            end.require(
+                &pose.vertices,
+                &mut target,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
         }
-        let prev = self.image.state.get();
+        begin.flush(list);
+        for pose in uploads {
+            pose.copy(list);
+        }
+        end.flush(list);
+    }
+
+    fn copy(&self, list: &ID3D12GraphicsCommandList) {
         let image = &self.image.resource;
-        buffer::transition(list, image, prev, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        buffer::transition(
-            list,
-            &self.vertices,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-        );
         let layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
             Offset: 0,
             Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
@@ -70,16 +90,9 @@ impl Pose {
             },
         };
         // SAFETY: layout exactly matches Stream allocation and the target
-        // size. Restore the persistent image's tracked state before drawing.
+        // size. Both resources are in copy states for the whole batch.
         unsafe {
             super::super::compute_texture::copy(list, image, &self.vertices, layout, 0, false);
         }
-        buffer::transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, prev);
-        buffer::transition(
-            list,
-            &self.vertices,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
     }
 }

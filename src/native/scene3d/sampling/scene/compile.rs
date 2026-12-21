@@ -266,13 +266,26 @@ pub(super) fn compile<'a>(
     if has_pose && let Some(old) = reuse {
         invalidate_changed_cutouts(&mut build, old);
     }
+    // Build the physical placement map before serializing the object table.
+    // Compound runs exclude endpoint proposals and virtual page aliases.
+    if cache.group_poses
+        && reuse.is_none()
+        && has_pose
+        && !clustered
+        && opacity.rows.is_empty()
+        && policy.tlas.mode == super::TlasMode::Standard
+    {
+        build.groups = super::pose_groups::plan(&build, &keys);
+        if let Some(groups) = &build.groups {
+            for (index, row) in data[1..].as_chunks_mut::<5>().0.iter_mut().enumerate() {
+                row[0][2] = groups.motion_alias(index);
+            }
+        }
+    }
     data[0] = [active as f32, endpoints as f32, 0., 0.];
     let (objects, patches, refits, revision) =
         super::slots::prepare(d, reuse, &keys, &mut build, data, policy, &opacity)?;
     super::top::plan(d, policy.tlas, &mut build, &keys, reuse)?;
-    if cache.group_poses && reuse.is_none() && has_pose && !clustered && opacity.rows.is_empty() {
-        build.groups = super::pose_groups::plan(&build, &keys);
-    }
     let map = d
         .context
         .adapter

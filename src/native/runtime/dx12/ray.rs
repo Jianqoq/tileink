@@ -464,19 +464,20 @@ impl Storage {
         }
         // The first writer can be an ordinary BLAS while a grouped BLAS
         // uses the same source. Publish all uploads before either build.
-        for group in &self.groups {
-            for pose in self.poses[group.first..group.first + group.parts.len()]
-                .iter()
-                .flatten()
-            {
-                pose.record(list);
-            }
-        }
-        for (slot, _, _) in &self.geometry {
-            if let Some(p) = &self.poses[*slot] {
-                p.record(list);
-            }
-        }
+        let poses = self
+            .groups
+            .iter()
+            .flat_map(|g| {
+                self.poses[g.first..g.first + g.parts.len()]
+                    .iter()
+                    .flatten()
+            })
+            .chain(
+                self.geometry
+                    .iter()
+                    .filter_map(|(i, _, _)| self.poses[*i].as_ref()),
+            );
+        Pose::record_batch(list, poses);
         // Each ordinary in-place update writes a distinct BLAS. Order
         // prior readers and subsequent TLAS consumers once per batch.
         // Micromap baking and CLAS have their own scratch dependencies.

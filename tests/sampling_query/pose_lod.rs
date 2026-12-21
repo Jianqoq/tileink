@@ -242,6 +242,106 @@ fn pose_lod_splits_and_rejoins_without_reusing_stale_camera_or_bounds() -> Resul
 }
 
 #[test]
+fn pose_lod_motion_survives_compound_placement_split() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (mut verts, indices, levels) = surface();
+    for v in &mut verts {
+        v.position[0] = 0.36 * v.position[0] - 0.5;
+        v.position[1] *= 0.36;
+    }
+    let mesh = Mesh::with_pose_levels(&ctx, &verts, &indices, None, &levels)?;
+    let (left, upload) = Stream::from_lod_vertices(&mesh, &verts)?;
+    upload.wait()?;
+    for v in &mut verts {
+        v.position[0] += 1.;
+    }
+    let (right, upload) = Stream::from_lod_vertices(&mesh, &verts)?;
+    upload.wait()?;
+    let chains = [
+        LodChain::new(&mesh).with_stream(&left, None)?,
+        LodChain::new(&mesh).with_stream(&right, None)?,
+    ];
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let mut visibility = GpuVisibility::new(&d, [32; 2])?;
+    visibility.enable_secondary_motion();
+    let target = ctx.create_texture(32, 32)?;
+    let mut last = [0.; 4];
+    // Two streams use two physical placements. The last part detaches
+    // after both placements move. Reprojection must use their old layout.
+    for (step, offset) in [
+        [0., 0., 0., 0.],
+        [1., 1., -1., -1.],
+        [1., 1., 0., 1.],
+        [0., 0., 0., -1.],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let instances = std::array::from_fn::<_, 4, _>(|i| pbr::Instance {
+            model: Mat4::from_translation(Vec3::new(
+                offset[i] / 32.,
+                if i < 2 { 0.5 } else { -0.5 },
+                0.5,
+            )),
+            geometry: &chains[i % 2],
+            material: 0,
+            motion_id: i as u64 + 1,
+        });
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            instances: &instances,
+            materials: &[pbr::Material {
+                double_sided: true,
+                ..Default::default()
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                [32; 2],
+                View::default(),
+                path(),
+                &[],
+            )?
+            .wait()?;
+        let snapshot = renderer.ray_scene().unwrap();
+        if step == 0 {
+            assert_eq!(snapshot.stats().instance_writes, 2);
+        }
+        if step == 2 {
+            // Rebuilding a conventional TLAS also initializes spare slots.
+            assert_eq!(snapshot.stats().instance_writes, snapshot.capacity());
+        }
+        visibility.run(snapshot, PrimaryCamera::default())?.wait()?;
+        let hits = d.read_f32(visibility.hits())?;
+        for (i, pixel) in [8 * 32 + 8, 8 * 32 + 24, 24 * 32 + 8, 24 * 32 + 24]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(hits[3 * 1024 + pixel][3], 1.);
+            assert_eq!(hits[1024 + pixel][0], i as f32);
+            let velocity = hits[2 * 1024 + pixel];
+            let expected = 0.5 * (last[i] - offset[i]);
+            assert!(
+                (velocity[0] - expected).abs() < 0.0001 && velocity[1].abs() < 0.0001,
+                "step {step} part {i} expected {expected}, got {velocity:?}"
+            );
+        }
+        last = offset;
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn pose_lod_redirects_grouped_placements_in_both_directions() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

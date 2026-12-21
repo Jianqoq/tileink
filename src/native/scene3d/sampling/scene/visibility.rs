@@ -215,7 +215,7 @@ impl GpuVisibility {
     pub fn enable_secondary_motion(&mut self) {
         self.motion.get_or_insert_default().keep_pose = true;
     }
-    pub(super) fn prior_view(&self) -> Option<(PrimaryCamera, Option<&NativeTexture>)> {
+    pub(super) fn prior_view(&self) -> Option<(PrimaryCamera, Option<&super::motion::Snapshot>)> {
         let (camera, changed) = self.prior_camera?;
         let pose = if changed {
             Some(self.motion.as_ref().filter(|m| m.keep_pose)?.retained()?)
@@ -462,7 +462,7 @@ impl GpuVisibility {
         // Inline lighting still needs that pose, so rotate on successful submit.
         motion.keep_pose = true;
         let mut raw = vec![0u8; 9 * 16];
-        let Some(extent) = motion.append_table(scene, &mut raw)? else {
+        let Some(extent) = motion.append_table(scene, None, &mut raw)? else {
             return Ok(None);
         };
         let mut batch = NativeShaderBatch::new(&self.device.context);
@@ -524,7 +524,7 @@ impl GpuVisibility {
         let camera_row = raw.len();
         raw.extend_from_slice(&[0; 16]);
         let capture = if let Some(motion) = &self.motion {
-            motion.append_table(scene, &mut raw)?
+            motion.append_table(scene, prior, &mut raw)?
         } else {
             None
         };
@@ -575,7 +575,7 @@ impl GpuVisibility {
             args.push(b.import_texture(ids)?);
         }
         let kernel = if let Some(image) = prior {
-            args.push(b.import_texture(image)?);
+            args.push(b.import_texture(&image.texture)?);
             &mut self.moving
         } else {
             &mut self.kernel

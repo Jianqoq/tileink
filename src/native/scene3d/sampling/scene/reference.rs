@@ -848,7 +848,7 @@ impl GpuReferenceTracer {
                             && i.wrapping_add(1) == primary.serial
                     }))
             {
-                pose = snapshot;
+                pose = snapshot.map(|s| &s.texture);
                 // Pose-only updates leave every rigid mesh in world space.
                 // The optical pass can use the hit point directly for those.
                 let motion = match pose {
@@ -866,8 +866,8 @@ impl GpuReferenceTracer {
                 {
                     raw[13 + i] = row.map(f32::to_bits);
                 }
-                if pose.is_some() {
-                    scene.pose_ranges(|range| raw.push(range))?;
+                if let Some(previous) = snapshot {
+                    scene.pose_ranges(Some(previous), |range| raw.push(range))?;
                 }
             }
             if surface_motion && raw[12][0] == 0 {

@@ -267,6 +267,66 @@ fn compacted_mesh_survives_scene_changes_and_library_eviction() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "dx12")]
+#[test]
+fn pose_batch_keeps_shared_and_independent_blas_inputs_current() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let at = |z| {
+        vertices().map(|mut v| {
+            v.position[2] = z;
+            v
+        })
+    };
+    let base = vertices();
+    let mesh = Mesh::new(&ctx, &base, QUAD)?;
+    let other = Mesh::new(&ctx, &base, &[0, 1, 3, 1, 2, 3])?;
+    let (thin, _a) = Stream::from_evaluated_vertices(&ctx, &base)?;
+    let (full, _b) = Stream::from_vertices(&ctx, &base)?;
+    let chains = [
+        LodChain::new(&mesh).with_stream(&thin, None)?,
+        LodChain::new(&mesh).with_stream(&full, None)?,
+        LodChain::new(&other).with_stream(&thin, None)?,
+    ];
+    let tex = ctx.create_texture(1, 1)?;
+    let mut scene = Scene3D::new(&ctx);
+    let mut rays = Vec::new();
+    for (i, chain) in chains.iter().enumerate() {
+        let x = i as f32 * 12.;
+        let mut instance = layer(chain, &tex, 1.);
+        instance.model.w_axis.x = x;
+        scene.set(i as u64, instance)?;
+        rays.push([x + 1., 0., 0., 0.]);
+    }
+    rays.extend([[0., 0., 1., 10.]; 3]);
+    let rays = d.upload([3, 2], &rays)?;
+    let mut cache = QueryCache::new(&d);
+    let mut query = GpuQueries::new(&d, [3, 1])?;
+    // Two different index buffers share one position stream. Queue both
+    // strides together, then update each in isolation and finally neither.
+    let mut last = [0., 0.];
+    for next in [[0., 0.], [1., 2.], [1., 3.], [4., 3.], [4., 3.]] {
+        let _thin = (next[0] != last[0])
+            .then(|| thin.update_vertices(&at(next[0])))
+            .transpose()?;
+        let _full = (next[1] != last[1])
+            .then(|| full.update_vertices(&at(next[1])))
+            .transpose()?;
+        let view = scene.queries(&mut cache, flag)?;
+        let _job = query.run(view, &rays, 255)?;
+        let hits = d.read_f32(query.texture())?;
+        for (hit, dz) in hits.iter().zip([next[0], next[1], next[0]]) {
+            assert_eq!(hit[3], 1.);
+            assert_eq!(hit[2], 1. + dz);
+        }
+        last = next;
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[cfg(feature = "vulkan")]
 #[test]
 fn vulkan_pose_writes_blas_rows_only_for_changed_meshes() -> Result<()> {

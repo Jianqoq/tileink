@@ -9,11 +9,19 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
     uint obj=hit.obj,prim=hit.prim;
     float4 info=asfloat(objects.Load4(16+80*obj));
     uint slot=uint(info.x);
-    // Additional pages share one model snapshot with the source instance.
+    // Additional pages and compound BLAS members share a transform.
     motion_object=info.z<0 ? uint(-info.z)-1u : obj;
     uint3 ids=mesh_buffers[NonUniformResourceIndex(3*slot+1)].Load3(12*prim);
     float3 weights=float3(1-hit.uv.x-hit.uv.y,hit.uv);
-    uint offset=TI_RAW(table+slot).x;
+    uint4 range=TI_RAW(table+slot);
+    uint offset=range.x;
+    // Only a transition between different groupings needs a remap.
+    [branch] if(range.w!=0u){
+        uint base=table+range.w;
+        uint2 prefix=TI_RAW(base).xy;
+        offset=offset-prefix.x+prefix.y;
+        motion_object=TI_RAW(base+1u+(obj>>2u))[obj&3u];
+    }
     float3 x=0;
     [unroll] for(uint k=0;k<3;k++){
         float3 vertex;

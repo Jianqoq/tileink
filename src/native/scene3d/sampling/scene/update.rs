@@ -277,7 +277,10 @@ impl QueryView {
                 [
                     key.slot as f32,
                     (input.indices / 3) as f32,
-                    key.endpoint_or_anchor(),
+                    self.map
+                        .groups
+                        .as_ref()
+                        .map_or_else(|| key.endpoint_or_anchor(), |g| g.motion_alias(index)),
                     input.layout(),
                 ],
                 a,

@@ -2,6 +2,7 @@
 //! one copy per triangle or per instance of a skinned mesh. Snapshot after
 //! motion reads, publish the identity only after a successful submission.
 use super::{NativeShaderBatch, NativeShaderResource as Res, QueryView, Result, invalid};
+use crate::native::runtime::ray::PoseGroups;
 use crate::{NativeTexture, ShaderPipeline};
 use std::rc::{Rc, Weak};
 
@@ -16,8 +17,9 @@ pub(in crate::native::scene3d::sampling) struct History {
 
 // A rotating history writes into the image from two captures ago.
 // Each image owns its affine prefix, independently of the pose suffix.
-struct Snapshot {
-    texture: NativeTexture,
+pub(super) struct Snapshot {
+    pub(super) texture: NativeTexture,
+    groups: Option<Rc<PoseGroups>>,
     transforms: Weak<()>,
 }
 
@@ -38,8 +40,30 @@ fn extent(n: u32) -> [u32; 2] {
 // stay monotone for the capture binary search. A second index buffer for
 // the same stream reads the first offset without reserving a second copy.
 impl QueryView {
-    pub(super) fn pose_ranges(&self, mut emit: impl FnMut([u32; 4])) -> Result<u32> {
-        let mut end = 3 * self.transform_count() as u32;
+    fn affine_rows(&self) -> u32 {
+        3 * self
+            .map
+            .groups
+            .as_ref()
+            .map_or_else(|| self.transform_count(), |g| g.count) as u32
+    }
+
+    pub(super) fn pose_ranges(
+        &self,
+        prior: Option<&Snapshot>,
+        mut emit: impl FnMut([u32; 4]),
+    ) -> Result<u32> {
+        let start = self.affine_rows();
+        let mut end = start;
+        // Geometry can remain continuous when a structural edit splits a
+        // group or two LOD cuts share different sets of BLASes. A snapshot
+        // uses the partition from its own submission, even after the edit.
+        let remap = prior.is_some_and(|p| match (&p.groups, &self.map.groups) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && a.records != b.records,
+            _ => true,
+        });
+        let lookup = if remap { self.inputs.len() as u32 } else { 0 };
         let mut offsets = rustc_hash::FxHashMap::default();
         for m in &self.inputs {
             let mut offset = end;
@@ -54,7 +78,20 @@ impl QueryView {
                         .ok_or_else(|| invalid("pose history too large"))?;
                 }
             }
-            emit([offset, end, m.vertex_stride(), 0]);
+            emit([offset, end, m.vertex_stride(), lookup]);
+        }
+        if remap {
+            let old = prior.and_then(|snapshot| snapshot.groups.as_deref());
+            let count = old.map_or_else(|| self.transform_count(), |g| g.count);
+            emit([start, 3 * count as u32, 0, 0]);
+            for (block, chunk) in self.keys.chunks(4).enumerate() {
+                let mut rows = [0; 4];
+                for (i, key) in chunk.iter().enumerate() {
+                    let id = key.anchor.unwrap_or((block * 4 + i) as u32);
+                    rows[i] = old.map_or(id, |g| g.records[id as usize]);
+                }
+                emit(rows);
+            }
         }
         Ok(end)
     }
@@ -70,18 +107,19 @@ impl History {
         }
         if let Some(image) = &mut self.image {
             image.transforms = Weak::clone(&scene.transform_revision);
+            image.groups.clone_from(&scene.map.groups);
         }
         self.previous = Some(id);
     }
-    pub(super) fn retained(&self) -> Option<&NativeTexture> {
-        self.spare.as_ref().map(|s| &s.texture)
+    pub(super) const fn retained(&self) -> Option<&Snapshot> {
+        self.spare.as_ref()
     }
-    pub(super) fn prior(&self, scene: &QueryView, continuous: bool) -> Option<&NativeTexture> {
+    pub(super) fn prior(&self, scene: &QueryView, continuous: bool) -> Option<&Snapshot> {
         // Cuts and skipped snapshots keep the camera-only path. A shared
         // identity has no object motion and needs no pose-table reads.
         let previous = self.previous.as_ref()?;
         if continuous && previous.ptr_eq(scene.geometry_parent.as_ref()?) {
-            self.image.as_ref().map(|s| &s.texture)
+            self.image.as_ref()
         } else {
             None
         }
@@ -91,6 +129,7 @@ impl History {
     pub(super) fn append_table(
         &self,
         scene: &QueryView,
+        prior: Option<&Snapshot>,
         raw: &mut Vec<u8>,
     ) -> Result<Option<[u32; 2]>> {
         if self
@@ -100,10 +139,12 @@ impl History {
         {
             return Ok(None);
         }
-        let start = 3 * scene.transform_count() as u32;
+        let start = scene.affine_rows();
         let base = raw.len();
         raw.extend_from_slice(&[0; 16]);
-        let end = scene.pose_ranges(|range| raw.extend_from_slice(bytemuck::bytes_of(&range)))?;
+        let end = scene.pose_ranges(prior, |range| {
+            raw.extend_from_slice(bytemuck::bytes_of(&range));
+        })?;
         let dst = if self.keep_pose {
             &self.spare
         } else {
@@ -121,7 +162,11 @@ impl History {
             start,
             scene.inputs.len() as u32,
             end,
-            first,
+            if first == 0 {
+                3 * scene.transform_count() as u32
+            } else {
+                0
+            },
         ]));
         Ok(Some([end, first]))
     }
@@ -134,8 +179,14 @@ impl History {
         [end, first]: [u32; 2],
     ) -> Result<()> {
         let layout = scene.descriptors();
-        let grid = extent(end);
-        let tail = extent(end - 3 * scene.transform_count() as u32);
+        let allocation = extent(end);
+        let vertices = end - scene.affine_rows();
+        let grid = extent(
+            vertices
+                .checked_add(3 * scene.transform_count() as u32)
+                .ok_or_else(|| invalid("pose dispatch too large"))?,
+        );
+        let tail = extent(vertices);
 
         let dst_image = if self.keep_pose {
             &mut self.spare
@@ -144,10 +195,11 @@ impl History {
         };
         if dst_image
             .as_ref()
-            .is_none_or(|v| v.texture.size() != (grid[0], grid[1]))
+            .is_none_or(|v| v.texture.size() != (allocation[0], allocation[1]))
         {
             *dst_image = Some(Snapshot {
-                texture: super::super::resident::texture(device, grid)?,
+                texture: super::super::resident::texture(device, allocation)?,
+                groups: None,
                 transforms: Weak::new(),
             });
             if !self.keep_pose {

@@ -294,11 +294,12 @@ impl Storage {
         list: &ID3D12GraphicsCommandList,
     ) {
         if let Some(ops) = &self.clusters {
-            for slot in &ops.plan.slots {
-                if let Some(pose) = &self.poses[slot.index] {
-                    pose.record(list);
-                }
-            }
+            let poses = ops
+                .plan
+                .slots
+                .iter()
+                .filter_map(|slot| self.poses[slot.index].as_ref());
+            Pose::record_batch(list, poses);
         }
     }
     pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Option<Allocation>)> {
