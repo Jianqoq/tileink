@@ -201,7 +201,9 @@ Hybrid 与 Path 可通过 `pbr::RaySettings::tlas` 传入 `TlasPolicy`，与 `ge
 
 两种结构共享 BLAS。增删一批刚体时可以复用空槽，只上传受影响的实例。PTLAS 完整构建时，CPU 根据已有的实例原点沿最宽轴递归切分，每个切点都对齐分区容量。仅在 GPU 上有最新变换时由 GPU 按 Morton 码分组。容量内的增量更新沿用原分区。大量实例同时移动时建议实测两种模式。
 
-Path 视口使用普通 TLAS 且姿态网格分组时，会错开多个动态 BLAS 的周期性重建。每组按实际更新次数单独计数，未变化的组不计次。变动的部件当帧生效。
+DX12 和 Vulkan 的 PBR 视口使用普通 TLAS 时，可以根据形变和 GPU 时间戳维护动态 BLAS。每个符合条件的 BLAS 用 128 个固定角点估算重新划分的收益。可选重建按近期纯增量更新耗时的 P90 调度。超过预算时继续使用新姿态做增量更新，长期满载可能推迟重建。首次构建和拓扑变化仍可能产生耗时尖峰。
+
+未取得可靠反馈或不支持该路径时，Path 视口仍会错开多个动态 BLAS 的周期性重建。每组按实际更新次数单独计数，未变化的组不计次。变动的部件当帧生效。
 
 `cache.policy.growth` 可选 `Growth::Exact`、`Step`、`Balanced`（默认增长 12.5%，向上对齐 4 个槽位）或 `Percent(100)`（翻倍）。`min_capacity` 单独设置最低容量。预留槽引用有效 BLAS 并设置零遮罩，扩容时重建 TLAS。用 `view.capacity()` 和 `view.stats()` 查看容量、更新类型与上传量。GPU 大小报告就绪后可用 `cache.compact_static()?` 安排静态 BLAS 压缩。连续帧中通过上一帧变换和变形顶点计算重投影，储备池仍会复查已选路径。结构变化会重置历史。
 
@@ -367,7 +369,7 @@ DX12 和 Vulkan 都可使用 `SamplingDevice::upload_reusable` 加载需要反�
 
 场景提交成功后，局部空间中只改变骨骼或 Morph 的帧可用 `cache.gpu_poses()?`。GPU 沿用已提交的实例变换，重新计算网格边界、可见性和运动。普通 TLAS 同时复用已有描述，PTLAS 仍要更新受影响的分区。实例移动时使用 `gpu_transforms` 或脏列表，世界坐标重定位使用 `gpu_world_transforms`。跳帧和切镜后会重新写入完整的历史变换。
 
-`BuildPolicy::pose_top_refits` 默认为 `None`，沿用 `max_refits`。只有确认形变长期局限于固定区域时，才建议单独延长顶层更新时间。底层网格的重建周期保持不变。结构始终由调用方选择。
+直接使用 `QueryCache` 时，`BuildPolicy::pose_top_refits` 默认为 `None`，沿用 `max_refits`。只有确认形变长期局限于固定区域时，才建议单独延长顶层更新时间。该选项不影响底层网格的维护。结构始终由调用方选择。
 
 - 逐命令诊断的 `compute_invocations` 包含工作组填充线程。设备未提供统计时该字段为空。构建命令下的 `blas` 与 `tlas` 或 `ptlas` 是子区间，不能再加到总耗时上。
 - 对支持驱动编译统计的 Vulkan 设备，可在创建上下文前设置 `TILEINK_QUERY_EXECUTABLE_STATS=1`。驱动报告的寄存器数只能描述编译结果。采集会改变管线创建行为，复测性能前清除该变量。

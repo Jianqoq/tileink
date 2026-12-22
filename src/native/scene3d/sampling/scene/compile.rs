@@ -346,6 +346,17 @@ pub(super) fn compile<'a>(
         .iter()
         .any(|m| m.stride as usize > size_of::<Vertex>());
     Ok(QueryView {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        maintenance: super::maintenance::Maintenance::new(
+            &build,
+            cache.monitor_poses
+                && has_pose
+                && !clustered
+                && build.partition.is_none()
+                && endpoints == 0
+                && policy.pose_top_refits.is_some()
+                && policy.max_refits > 0,
+        ),
         // Geometry slots keep their vertex layout through refits and pose changes.
         vertex_fetch: if extended || tangent_pose {
             super::VertexFetch::General

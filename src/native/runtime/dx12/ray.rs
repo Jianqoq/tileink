@@ -22,6 +22,7 @@ use windows::{
 type Inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS;
 type Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
 pub(crate) struct Storage {
+    pub(in crate::native) maintenance: std::cell::OnceCell<Rc<super::super::Timer>>,
     pub(super) views: Rc<RefCell<super::compute_tables::GeometryViews>>,
     pub(in crate::native::runtime) has_omm: bool,
     pub(super) poses: Vec<Option<Pose>>,
@@ -321,6 +322,7 @@ impl Dx12 {
             .map(|old| Rc::clone(&old.views))
             .unwrap_or_default();
         Ok(Storage {
+            maintenance: std::cell::OnceCell::new(),
             views,
             clusters,
             has_omm: poses.iter().flatten().any(|p| p.mask.is_some()),
@@ -438,6 +440,9 @@ impl Storage {
         if let Some(t) = timers {
             t.bottom.mark_start(list)?;
         }
+        if let Some(t) = self.maintenance.get() {
+            t.mark_start(list)?;
+        }
         if let Some(ops) = &self.clusters {
             for slot in &ops.plan.slots {
                 if let Some(p) = &self.poses[slot.index] {
@@ -542,6 +547,11 @@ impl Storage {
                 });
                 buffer::uav_barrier(list, &self.work.scratch);
             }
+        }
+        if let Some(t) = self.maintenance.get() {
+            // Unlike the profiler there is no frame-wide resolve pass for
+            // this independent pair. Resolve it before the receipt retires.
+            t.end(list);
         }
         if let Some(t) = timers {
             t.bottom.mark_end(list)?;

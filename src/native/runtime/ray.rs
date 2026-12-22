@@ -220,7 +220,13 @@ impl Build {
         Refits {
             top: self.refit,
             uniform: self.refit && !self.rebuild_meshes,
-            per_mesh: if self.groups.is_some() && self.reuse.is_some() {
+            per_mesh: if self.reuse.is_some()
+                && (self.groups.is_some()
+                    || self
+                        .meshes
+                        .iter()
+                        .any(|m| m.pose.as_ref().is_some_and(|p| p.refit_age.is_some())))
+            {
                 (0..self.meshes.len()).map(|i| self.refit_mesh(i)).collect()
             } else {
                 Box::default()
@@ -229,7 +235,7 @@ impl Build {
     }
 
     pub(in crate::native) fn refit_mesh(&self, slot: usize) -> bool {
-        if self.groups.is_some()
+        if self.reuse.is_some()
             && let Some(age) = self.meshes[slot].pose.as_ref().and_then(|p| p.refit_age)
         {
             return age > 0;

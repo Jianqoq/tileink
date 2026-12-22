@@ -79,6 +79,8 @@ pub struct QueryCache {
     pub(super) edits: Vec<(usize, InstanceKey)>,
     pub(super) geometry: super::RayGeometry,
     pub(in crate::native::scene3d) group_poses: bool,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::scene3d) monitor_poses: bool,
     pub policy: super::BuildPolicy,
     /// Binary visibility threshold for BLEND materials. MASK uses the asset cutoff.
     pub blend_cutoff: f32,
@@ -136,6 +138,8 @@ impl QueryCache {
             edits: vec![],
             geometry: super::RayGeometry::Tileink,
             group_poses: false,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            monitor_poses: false,
             policy: super::BuildPolicy::default(),
             lod: None,
             blend_cutoff: 0.5,

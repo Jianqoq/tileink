@@ -203,7 +203,9 @@ Instance counts, motion and frame times never change the selected layout. Refits
 
 Both modes share BLAS and reuse vacant slots for batch edits. Full PTLAS builds split host placements along the widest axis at whole partition boundaries. GPU-authored transforms use an on-device Morton sort to avoid readback. Updates keep the grouping until the next rebuild. Benchmark both modes when much of the scene moves at once.
 
-When the Path viewport groups pose meshes under a standard TLAS, it staggers periodic rebuilds across dynamic BLAS groups. Each group counts only updates that change one or more of its parts. All pose changes take effect in the current frame.
+On DX12 and Vulkan, PBR viewports with a standard TLAS use deformation and GPU timestamps to schedule dynamic BLAS maintenance. Each eligible BLAS uses 128 fixed indexed corners to estimate the benefit of a new spatial partition. The scheduler budgets optional rebuilds against the 90th percentile of recent refit-only times. If a rebuild would exceed the estimate, the viewport refits with current vertices. Sustained load can delay rebuilds. Initial construction and topology changes can still cause spikes.
+
+When feedback is unavailable or unreliable, the Path viewport retains staggered periodic rebuilds for groups of posed meshes. Each group counts only updates that change one or more of its parts. All pose changes take effect in the current frame.
 
 `cache.policy.growth` accepts `Growth::Exact`, `Step`, `Balanced` (default, 12.5% growth rounded up to four slots), or `Percent(100)` for doubling. Set `min_capacity` independently. Spare slots use a valid BLAS with zero visibility. Growth rebuilds the TLAS. Use `view.capacity()` and `view.stats()` to inspect updates and upload bytes. `cache.compact_static()?` schedules static BLAS copies once GPU size reports are available. Reprojection uses prior transforms and deformed vertices. Reuse still rechecks selected paths. Structural edits invalidate history.
 
@@ -362,7 +364,7 @@ For `query_flight tlas`, set `TILEINK_QUERY_PIPELINE_RECORD` to a writable file 
 
 After submitting a local scene, use `cache.gpu_poses()?` for skeletal or morph changes that leave instance placement unchanged. The GPU keeps the submitted transforms and updates bounds, visibility and motion. Ordinary TLAS builds reuse descriptors. PTLAS updates still write the affected partitions. Use `gpu_transforms` or a dirty list for moving instances and `gpu_world_transforms` for origin changes. Cuts and skipped snapshots force a complete history capture.
 
-`BuildPolicy::pose_top_refits` defaults to `None`, inheriting `max_refits`. Extend the top-level interval only for bounded local animation. Dynamic mesh maintenance retains its original interval. The caller still selects the structure.
+For direct `QueryCache` use, `BuildPolicy::pose_top_refits` defaults to `None`, inheriting `max_refits`. Extend the top-level interval only for bounded local animation. This setting leaves mesh maintenance unchanged. The caller still selects the structure.
 
 - The optional `compute_invocations` counter includes padded workgroup lanes. Build commands report nested `blas` and `tlas` or `ptlas` intervals. These are already included in the total.
 - For Vulkan compiler statistics set `TILEINK_QUERY_EXECUTABLE_STATS=1` before creating a supported device. Register counts describe compiled code. Unset this variable before performance runs.

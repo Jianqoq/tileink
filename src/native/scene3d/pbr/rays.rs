@@ -299,6 +299,10 @@ impl Viewport {
         queries.set_ray_geometry(settings.geometry)?;
         queries.policy.tlas = settings.tlas;
         queries.group_poses = settings.mode == TransportMode::Path;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            queries.monitor_poses = ctx.capabilities().gpu_timestamps;
+        }
         // Keep the same rebuild age as resident GPU poses. A changed
         // deformation is not a set of CPU instance transform edits.
         queries.policy.pose_top_refits = Some(queries.policy.max_refits);
@@ -546,6 +550,8 @@ impl Viewport {
                 jobs.push(j.measured(lighting, start, 0));
             }
             jobs.push(job?.measured(lighting, start, 0));
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            query.probe_poses(&target.context)?;
             let color = self
                 .plugins
                 .submit(&self.hits, &self.transport, camera, jobs)?;

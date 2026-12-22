@@ -69,6 +69,8 @@ mod slots;
 pub use slots::Growth;
 mod compile;
 mod lod;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod maintenance;
 mod membership;
 mod pose_groups;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -143,6 +145,8 @@ enum VertexFetch {
 /// Borrowed result of preparing a render scene. There is no independent
 /// instance setter or geometry upload interface on a query view.
 pub struct QueryView {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    maintenance: maintenance::Maintenance,
     pub(super) map: Acceleration,
     pub(super) identity: Rc<()>,
     // Identifies the last revision that wrote affine rows. A Weak keeps
@@ -294,6 +298,7 @@ impl QueryView {
         if !self.map.built.get() {
             let input = self.prepare(b, NativeShaderResource(table))?;
             let vertices = self.prepare_cluster_vertices(b, map)?;
+            self.maintenance.arm_timer(&self.map);
             b.batch.build_scene(map.0, input.map(|v| v.0), vertices);
         }
         let mut out = vec![map, map, NativeShaderResource(table)];

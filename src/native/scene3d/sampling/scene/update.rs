@@ -185,9 +185,6 @@ fn spread_pose_rebuilds(build: &mut Build, limit: u32) {
         .zip(&build.meshes)
         .filter(|(width, m)| **width != 0 && m.pose.is_some())
         .count();
-    if heads < 2 {
-        return;
-    }
     let mut index = 0;
     for (i, &width) in groups.widths.iter().enumerate() {
         if width == 0 {
@@ -197,7 +194,9 @@ fn spread_pose_rebuilds(build: &mut Build, limit: u32) {
         let dirty = parts.iter().any(|m| m.refresh);
         if let Some(pose) = &mut parts[0].pose {
             if dirty {
-                pose.refit_age = Some(next_age(pose.refit_age, index, heads, limit));
+                // A sole group has no staggered schedule. Do not carry an
+                // adaptive override if its last observation has gone stale.
+                pose.refit_age = (heads > 1).then(|| next_age(pose.refit_age, index, heads, limit));
             }
             index += 1;
         }
@@ -352,6 +351,8 @@ impl QueryView {
         // the last successful frame's maintenance ages untouched.
         if mesh_dirty_flags {
             spread_pose_rebuilds(&mut build, policy.max_refits);
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            self.maintenance.plan(&mut build, policy.max_refits)?;
         }
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let consumed = retain
@@ -420,6 +421,8 @@ impl QueryView {
             }
         }
         self.stats = SceneStats::prepared(&map, &build, rows.len() * 80 + usize::from(resize) * 16);
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        self.maintenance.commit(&build);
         self.inputs = build.meshes;
         for m in &mut self.inputs {
             m.refresh = false;

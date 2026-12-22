@@ -90,6 +90,7 @@ enum Top {
     Partitioned(partition::Ops),
 }
 pub(crate) struct Storage {
+    pub(in crate::native) maintenance: std::cell::OnceCell<Rc<super::super::Timer>>,
     // The tag covers every address and range in the geometry descriptor array.
     // It owns no GPU resources. Poses may refresh their contents in place.
     pub(super) geometry_tag: Rc<()>,
@@ -494,6 +495,7 @@ impl Vulkan {
             .map(|old| Rc::clone(&old.geometry_tag))
             .unwrap_or_default();
         Ok(Storage {
+            maintenance: std::cell::OnceCell::new(),
             geometry_tag,
             clusters,
             poses,
@@ -611,6 +613,9 @@ impl Storage {
         if let Some(t) = timers {
             t.bottom.mark_start(cmd)?;
         }
+        if let Some(t) = self.maintenance.get() {
+            t.mark_start(cmd)?;
+        }
         if let Some(ops) = &self.clusters {
             ops.record(device, cmd, self);
         }
@@ -649,11 +654,14 @@ impl Storage {
             )
             .peekable();
         while let Some((l, previous, offset)) = jobs.next() {
-            if l.kind == Kind::TOP_LEVEL
-                && let Some(t) = timers
-            {
-                t.bottom.mark_end(cmd)?;
-                t.top.mark_start(cmd)?;
+            if l.kind == Kind::TOP_LEVEL {
+                if let Some(t) = self.maintenance.get() {
+                    t.mark_end(cmd)?;
+                }
+                if let Some(t) = timers {
+                    t.bottom.mark_end(cmd)?;
+                    t.top.mark_start(cmd)?;
+                }
             }
             if previous.is_none()
                 && let Some(map) = &l.micromap

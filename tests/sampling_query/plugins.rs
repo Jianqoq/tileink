@@ -1288,6 +1288,91 @@ fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
 }
 
 #[test]
+fn resident_pose_keeps_updating_large_mesh_across_periodic_deadlines() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    if !ctx.capabilities().gpu_timestamps {
+        return Ok(());
+    }
+    // One continuously updated mesh, no siblings or application-supplied
+    // motion hints. Changing positions must be visible even on the old
+    // full-build deadline, independently of the TLAS maintenance clock.
+    let mut grid = Vec::new();
+    let mut indices = Vec::new();
+    for y in 0..32 {
+        for x in 0..32 {
+            let offset = grid.len() as u32;
+            indices.extend(QUAD.iter().map(|i| offset + i));
+            grid.extend(vertices().map(|mut v| {
+                v.position[0] = (v.position[0] + 8. * x as f32) / 32. - 3.9;
+                v.position[1] = (v.position[1] + 8. * y as f32) / 32. - 3.9;
+                v
+            }));
+        }
+    }
+    let mut moved = grid.clone();
+    for v in &mut moved {
+        v.position[0] += 12.;
+    }
+    let mesh = Mesh::new(&ctx, &grid, &indices)?;
+    let (pose, upload) = Stream::from_evaluated_vertices(&ctx, &grid)?;
+    upload.wait()?;
+    let geometry = LodChain::new(&mesh).with_stream(&pose, None)?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(17, 17)?;
+    let view = View::default();
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            emissive: [1., 0., 0.],
+            emissive_strength: 1.,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &geometry,
+            material: 0,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Path,
+        bounces: 1,
+        environment: [0.; 3],
+        ..Default::default()
+    };
+    scene
+        .render_rays(&mut renderer, &target, [17; 2], view, settings, &[])?
+        .wait()?;
+    let limit = BuildPolicy::default().max_refits;
+    for step in 1..=limit + 2 {
+        let visible = step % 2 == 0;
+        pose.update_vertices(if visible { &grid } else { &moved })?
+            .wait()?;
+        renderer.render_ray_poses(&target, view, &[])?.wait()?;
+        let stats = renderer.ray_scene().unwrap().stats();
+        assert_eq!(
+            (stats.mesh_builds, stats.mesh_refits),
+            (0, 1),
+            "step {step}"
+        );
+        if step >= limit {
+            let c = device.read_f32(renderer.ray_output().unwrap())?[8 * 17 + 8];
+            assert_eq!(c[0] > 0.9, visible, "step {step}: {c:?}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn resident_pose_groups_rebuild_separately_and_follow_dirty_siblings() -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, device)) = device()? else {
