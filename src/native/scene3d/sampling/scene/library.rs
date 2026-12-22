@@ -230,7 +230,7 @@ impl QueryCache {
         d.geometry.borrow_mut().publish(&build, &map, &d.context);
         view.stats = super::SceneStats::prepared(&map, &build, 0);
         view.map = map;
-        view.patches.clear();
+        view.pending = super::update::Pending::None;
         view.refits = 0;
         view.turnover = 0;
         Ok(saved)

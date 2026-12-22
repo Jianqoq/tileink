@@ -2,11 +2,11 @@
 //! No scene objects or device-owning wrappers enter the retirement list.
 use super::compute::ResourceId;
 #[cfg(feature = "dx12")]
-pub(crate) use super::dx12::graphics::{Geometry, Pipeline, Surface};
+pub(crate) use super::dx12::graphics::{Geometry, GeometryPool, Pipeline, Surface};
 #[cfg(feature = "metal")]
 pub(crate) use super::metal::graphics::{Geometry, Pipeline, Surface};
 #[cfg(feature = "vulkan")]
-pub(crate) use super::vulkan::graphics::{Geometry, Pipeline, Surface};
+pub(crate) use super::vulkan::graphics::{Geometry, GeometryPool, Pipeline, Surface};
 use std::rc::Rc;
 
 /// How a triangle list can export its primitive number as a flat varying.
@@ -173,6 +173,8 @@ impl From<SurfaceKey> for PipelineKey {
 }
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod compiler;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(crate) mod mesh;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(crate) mod resident;
 

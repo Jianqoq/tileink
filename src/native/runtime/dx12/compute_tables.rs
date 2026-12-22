@@ -363,18 +363,18 @@ impl GeometryViews {
                 for i in 0..count as usize {
                     let index = (i / 3).min(map.meshes.len() - 1);
                     let mesh = &map.meshes[index];
-                    let (buffer, len) = if i % 3 == 2
+                    let (buffer, offset, len) = if i % 3 == 2
                         && let Some(p) = &map.poses[index]
                     {
-                        (p.buffer(), p.bytes)
+                        (p.buffer(), 0, p.bytes)
                     } else {
-                        mesh.buffers()[usize::from(i % 3 == 1)]
+                        mesh.view(i % 3 == 1)
                     };
                     super::compute_bindings::write(
                         device,
                         binding,
                         buffer,
-                        0,
+                        offset,
                         len / 4,
                         D3D12_CPU_DESCRIPTOR_HANDLE {
                             ptr: start.ptr + i * dst.step,

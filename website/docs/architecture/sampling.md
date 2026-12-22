@@ -291,7 +291,11 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 
 使用 Rust 风动插件时，把需要独立控制的树干、枝条和叶片分成不同的 `lod::Surface`，仍可共用一个骨架。插件分别计算形变和简化误差，对具备共同转轴且拓扑独立的窄条或折面进行拟合。相机或误差变化后，用全部视图和实例重新调用 `Model::prepare`。传入零误差视图可恢复原始顶点和法线邻域。
 
-首次调用 `Scene::render_rays`。后续只改变姿态、相机或解析光源时，先检查 `Renderer3D::can_render_ray_poses(view)`，通过后调用 `render_ray_poses`。若目标层级未驻留，或实例变换、材质、网格光、目标尺寸、包围盒或渲染设置改变，重新提交场景。
+首次调用 `Scene::render_rays`。后续只改变姿态、相机或解析光源时，先检查 `Renderer3D::can_render_ray_poses(view)`，通过后调用 `render_ray_poses`。若目标层级未驻留，或形变实例的变换、材质、网格光、目标尺寸、包围盒或渲染设置改变，重新提交场景。
+
+`Renderer3D::render_ray_transforms(&target, view, &lights, &[(index, model)])` 可单独移动刚体。首次用 `Scene::render_rays` 提交无形变流、`max_error_pixels = 0.` 的场景。`index` 从零开始，按最近一次完整提交的 `Scene::instances` 顺序取值。`model` 是完整的局部到世界矩阵。未列出的实例保持上次位置。重复编号、越界、奇异或非仿射矩阵会让整批编辑失败。再次完整提交时以调用方的场景为准。
+
+DX12 与 Vulkan 可以让同批上传的小型固定网格共享显存页。普通 TLAS 的刚体变换复用原有网格地址和材质数据，每批上传 16 字节头部，每个变动实例上传 52 字节，保留 FP32 精度。PTLAS 仍按分区更新。
 
 Path 视口会自动合并符合条件的重复变形部件。它们共享底层 BVH，保留每个部件的材质和姿态。部件需要成组连续出现，变换和查询策略一致。分开运动时会重新构建。普通 TLAS 的上层更新周期可通过 `BuildPolicy::pose_top_refits` 与底层维护分开。1 SPP 分层采样、无发光表面和实体介质、固定基础纹理层等条件成立时，带引导数据的 Local 路径还可融合执行。这时 `ray_schedule()` 会返回 `Megakernel`。
 

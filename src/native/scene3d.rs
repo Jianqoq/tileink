@@ -345,7 +345,7 @@ impl Mesh {
             let upload = if matches!(groups, ClusterSource::SharedPage(..)) {
                 context.adapter.upload_page_geometry(bytes, data)
             } else {
-                context.adapter.upload_geometry(bytes, data)
+                context.adapter.upload_fixed_geometry(bytes, data)
             };
             #[cfg(feature = "metal")]
             let upload = context.adapter.upload_geometry(bytes, data);

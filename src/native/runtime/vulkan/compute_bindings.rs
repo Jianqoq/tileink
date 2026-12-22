@@ -43,17 +43,18 @@ impl Frame {
                         .map(|i| {
                             let index = (i / 3).min(map.meshes.len() - 1);
                             let mesh = &map.meshes[index];
-                            let (arena, offset) = if i % 3 == 2
+                            let (arena, offset, len) = if i % 3 == 2
                                 && let Some(p) = &map.poses[index]
                             {
-                                (p.buffer(), 0)
+                                (p.buffer(), 0, p.buffer().capacities[0])
                             } else {
-                                mesh.buffers()[usize::from(i % 3 == 1)]
+                                let (buffer, start, bytes) = mesh.view(i % 3 == 1);
+                                (buffer, start, u64::from(bytes))
                             };
                             vk::DescriptorBufferInfo::default()
                                 .buffer(arena.buffers[0])
                                 .offset(offset)
-                                .range(arena.capacities[0] - offset)
+                                .range(len)
                         })
                         .collect();
                     device.update_descriptor_sets(

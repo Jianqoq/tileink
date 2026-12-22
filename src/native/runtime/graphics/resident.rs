@@ -9,6 +9,12 @@ use std::{
 pub(crate) struct Pending<T>(Rc<RefCell<Option<T>>>);
 
 impl<T> Pending<T> {
+    /// A recorded copy has already taken the staging resource. Only an
+    /// unsubmitted page (including a rolled-back copy) can accept more bytes.
+    pub(super) fn source(&self) -> Option<std::cell::Ref<'_, T>> {
+        std::cell::Ref::filter_map(self.0.borrow(), Option::as_ref).ok()
+    }
+
     pub(crate) fn new(source: T) -> Self {
         Self(Rc::new(RefCell::new(Some(source))))
     }

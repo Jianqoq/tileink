@@ -175,14 +175,11 @@ impl Ops {
             |i| {
                 let m = &data.meshes[i];
                 let pose = poses[i].as_ref();
-                let vb = pose.map_or_else(|| m.geometry.buffers()[0].0, |p| p.buffer());
+                let (base, indices) = m.geometry.addresses(pose.map(Pose::buffer), address);
                 Source {
                     output: address(&bottom[i].handle),
-                    vertices: bottom[i]
-                        .animation
-                        .as_ref()
-                        .map_or_else(|| address(vb), |a| a.address),
-                    indices: address(m.geometry.buffers()[1].0),
+                    vertices: bottom[i].animation.as_ref().map_or(base, |a| a.address),
+                    indices,
                     stride: m.vertex_stride(),
                     opacity: pose
                         .and_then(|p| p.mask.as_ref())

@@ -376,7 +376,7 @@ pub(super) fn compile<'a>(
         objects,
         inputs,
         stats,
-        patches,
+        pending: super::update::Pending::Rows(patches),
         refits: if build.refit { refits } else { 0 },
         revision,
         order,

@@ -282,9 +282,13 @@ void cluster_counter(uint i : SV_GroupIndex) {
         self.prepare_poses(b)?;
         let records = &self.map.native.metadata;
         let stream = self.motion.as_ref();
+        let moves = match &self.pending {
+            super::update::Pending::Transforms(slots) => Some(slots.as_slice()),
+            _ => None,
+        };
         // An ordinary TLAS can consume the existing descriptors directly.
         // At revision wrap we must still clear per-instance dirty stamps.
-        if (records.is_empty() && stream.is_none())
+        if (records.is_empty() && stream.is_none() && moves.is_none())
             || (self.placements_held()
                 && stream.is_some_and(|s| s.layout.is_none())
                 && self.revision != 0)
@@ -292,7 +296,10 @@ void cluster_counter(uint i : SV_GroupIndex) {
             return Ok(None);
         }
         let partitioned = self.map.partition.is_some();
-        let n = stream.map_or(records.len(), |_| self.capacity()) as u32;
+        let n = moves.map_or_else(
+            || stream.map_or(records.len(), |_| self.capacity()),
+            <[u32]>::len,
+        ) as u32;
         let bytes = if partitioned {
             32 + n as usize * 104
         } else {
@@ -330,9 +337,22 @@ void cluster_counter(uint i : SV_GroupIndex) {
         if stream.is_some_and(|s| s.reuse_dense) {
             return Ok(Some(dst));
         }
-        let mut bytes = Vec::with_capacity(16 + 16 * records.len());
-        bytes.extend_from_slice(bytemuck::bytes_of(&[n, u32::from(partitioned), 0, 0]));
-        bytes.extend_from_slice(bytemuck::cast_slice(records));
+        let bytes = if let Some(slots) = moves {
+            debug_assert!(records.is_empty() && !partitioned && stream.is_none());
+            let mut packet = Vec::with_capacity(super::update::transform_bytes(slots.len()));
+            packet.extend_from_slice(bytemuck::bytes_of(&[n, self.revision, 0, 0]));
+            for &slot in slots {
+                packet.extend_from_slice(bytemuck::bytes_of(&slot));
+                let model = self.keys[slot as usize].model.transpose();
+                packet.extend_from_slice(bytemuck::cast_slice(&model.as_ref()[..12]));
+            }
+            packet
+        } else {
+            let mut packet = Vec::with_capacity(16 + 16 * records.len());
+            packet.extend_from_slice(bytemuck::bytes_of(&[n, u32::from(partitioned), 0, 0]));
+            packet.extend_from_slice(bytemuck::cast_slice(records));
+            packet
+        };
         let packet = if let Some(layout) = stream.and_then(|m| m.layout.as_ref()) {
             let init = if records.is_empty() {
                 vec![]
@@ -368,6 +388,10 @@ void cluster_counter(uint i : SV_GroupIndex) {
         ];
         let mut args = vec![packet, objects, dst];
         let mut source = String::new();
+        if moves.is_some() {
+            slots[1].2 = B::ReadWriteBuffer;
+            source.push_str("#define TRANSFORMS_ONLY 1\n");
+        }
         if partitioned {
             let indices = self.group(b, objects)?;
             source.push_str("#define PARTITIONED 1\n");

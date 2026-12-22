@@ -92,6 +92,28 @@ impl Arena {
         Ok(this)
     }
     /// Staging arenas contain exactly one host-coherent buffer at memory offset zero.
+    pub(super) fn write_geometry(
+        &self,
+        offset: usize,
+        data: &super::super::graphics::mesh::Payload<'_>,
+    ) -> Result<()> {
+        let end = offset
+            .checked_add(data.len)
+            .ok_or("geometry upload overflow")? as u64;
+        if self.capacities.len() != 1 || end > self.capacities[0] {
+            return Err("geometry upload outside staging page".into());
+        }
+        // SAFETY: one host-coherent buffer at offset zero. Map its populated
+        // prefix so the mapping itself meets the device alignment requirement.
+        unsafe {
+            let pointer =
+                self.device
+                    .map_memory(self.memory, 0, end, vk::MemoryMapFlags::empty())?;
+            data.copy_to(pointer.cast::<u8>().add(offset));
+            self.device.unmap_memory(self.memory);
+        }
+        Ok(())
+    }
     pub(super) fn write(&self, upload: &super::upload::Upload<'_>) -> Result<()> {
         // SAFETY: The host-coherent allocation contains the upload length; mapping owns the destination range until the copy is complete.
         unsafe {

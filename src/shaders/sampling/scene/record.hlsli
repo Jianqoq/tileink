@@ -13,6 +13,11 @@ void store_record_row(uint addr,uint4 v) {
     output_records.Store4(addr,v);
 #endif
 }
+void write_transform(uint addr, uint4 a, uint4 b, uint4 d) {
+    store_record_row(addr, a);
+    store_record_row(addr+16, b);
+    store_record_row(addr+32, d);
+}
 // Both host edits and resident updates produce the same native ABI.
 // Each full TLAS slot is 64 bytes, each PTLAS WRITE_INSTANCE is 104 bytes.
 void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
@@ -30,9 +35,7 @@ void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
     uint corners=packed ? 0u : meta.y&0xffffffu;
 #endif
     uint addr=partitioned ? 32+104*record : (packed ? meta.y-1u : slot)*64;
-    store_record_row(addr, a);
-    store_record_row(addr+16, b);
-    store_record_row(addr+32, d);
+    write_transform(addr, a, b, d);
     if(partitioned) {
         store_record_row(addr+48, 0);
         store_pair(addr+64, 0);

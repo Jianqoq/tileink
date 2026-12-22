@@ -1,79 +1,47 @@
 //! The attachment pair stays private to this viewport. Copying its resolved
 //! color keeps imported UAV-only destinations legal and leaves 2D allocations unchanged.
 mod pipeline;
-use super::super::graphics::resident::{Copies, Pending};
 use super::super::graphics::{Pass, WINDOW, WINDOW_BYTES};
+use super::super::graphics::{mesh, resident::Copies};
 use super::{Dx12, Result, buffer, compute_resources::Resources};
 use std::rc::Rc;
 use windows::Win32::Graphics::{
     Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Direct3D12::*, Dxgi::Common::*,
 };
 
-pub(crate) struct Geometry {
-    vertex: Rc<Stream>,
-    index: Stream,
-}
+pub(crate) type Geometry = mesh::Buffers<ID3D12Resource>;
+pub(crate) type GeometryPool = mesh::Pool<ID3D12Resource>;
+
 impl Geometry {
-    pub(in crate::native) fn account(&self, pool: &Rc<super::super::residency::Budget>) {
-        for stream in [self.vertex.as_ref(), &self.index] {
-            stream.reservation.account(pool, u64::from(stream.bytes));
-        }
-    }
-    pub(in crate::native) fn profile_bytes(
-        &self,
-        seen: &mut std::collections::BTreeSet<usize>,
-    ) -> u64 {
-        [self.vertex.as_ref(), &self.index]
-            .into_iter()
-            .filter(|s| seen.insert(std::ptr::from_ref(*s) as usize))
-            .map(|s| u64::from(s.bytes))
-            .sum()
-    }
-    pub(super) fn buffers(&self) -> [(&ID3D12Resource, u32); 2] {
-        [
-            (&self.vertex.buffer, self.vertex.bytes),
-            (&self.index.buffer, self.index.bytes),
-        ]
-    }
-    /// The first draw or AS build consumes the same pending upload.
     pub(super) fn stage(
         &self,
         list: &ID3D12GraphicsCommandList,
         uploads: &mut Copies<ID3D12Resource>,
     ) -> u64 {
         let mut bytes = 0;
-        // Whichever pass first references a shared stream records its copy.
-        // Copies rolls both streams back if command recording is abandoned.
-        for (stream, state) in [
-            (
-                self.vertex.as_ref(),
-                D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-            ),
-            (&self.index, D3D12_RESOURCE_STATE_INDEX_BUFFER),
-        ] {
-            if let Some(src) = uploads.stage(&stream.staging) {
-                bytes += u64::from(stream.bytes);
-                // SAFETY: Matching byte sizes. The pass and upload lease retain both buffers.
+        for page in self.pages() {
+            if let Some(src) = uploads.stage(&page.staging) {
+                let used = page.used();
+                bytes += used;
+                // SAFETY: the first consumer freezes the populated prefix.
+                // The lease holds source and destination until retirement.
                 unsafe {
-                    list.CopyResource(&stream.buffer, src);
+                    list.CopyBufferRegion(&page.buffer, 0, src, 0, used);
                 }
                 buffer::transition(
                     list,
-                    &stream.buffer,
+                    &page.buffer,
                     D3D12_RESOURCE_STATE_COPY_DEST,
-                    state | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                        | D3D12_RESOURCE_STATE_INDEX_BUFFER
+                        | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 );
             }
         }
         bytes
     }
 }
-struct Stream {
-    reservation: super::super::residency::Reservation,
-    staging: Pending<ID3D12Resource>,
-    buffer: ID3D12Resource,
-    bytes: u32,
-}
+
 pub(crate) struct Surface {
     pub(crate) slots: u32,
     extended: bool,
@@ -234,45 +202,58 @@ fn compile(
         idle: std::cell::RefCell::default(),
     })
 }
-impl Dx12 {
-    fn stream(&self, bytes: &[u8]) -> Result<Stream> {
+impl mesh::Device for Dx12 {
+    type Buffer = ID3D12Resource;
+
+    fn alignment(&self) -> usize {
+        D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT as usize
+    }
+
+    fn allocate(&self, bytes: usize) -> Result<(Self::Buffer, Self::Buffer)> {
         let device = &self.gpu.device;
         let staging = buffer::create(
             device,
-            bytes.len(),
+            bytes,
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             D3D12_RESOURCE_FLAG_NONE,
-            Some(bytes),
+            None,
         )?;
-        // CopyResource implicitly promotes a fresh default buffer.
         let buffer = buffer::create(
             device,
-            bytes.len(),
+            bytes,
             D3D12_HEAP_TYPE_DEFAULT,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_FLAG_NONE,
             None,
         )?;
-        Ok(Stream {
-            reservation: super::super::residency::Reservation::default(),
-            staging: Pending::new(staging),
-            buffer,
-            bytes: u32::try_from(bytes.len())?,
-        })
+        Ok((buffer, staging))
     }
-    pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
-        Ok(Geometry {
-            vertex: Rc::new(self.stream(vertices)?),
-            index: self.stream(indices)?,
-        })
+
+    fn write(&self, staging: &Self::Buffer, offset: usize, data: &mesh::Payload<'_>) -> Result<()> {
+        let end = offset
+            .checked_add(data.len)
+            .ok_or("geometry upload overflow")?;
+        // SAFETY: The upload heap has a live device resource for this call.
+        if end as u64 > unsafe { staging.GetDesc() }.Width {
+            return Err("geometry upload outside staging page".into());
+        }
+        let range = D3D12_RANGE {
+            Begin: offset,
+            End: end,
+        };
+        // SAFETY: only a pending upload heap is mapped. The allocator checked
+        // the entire destination range and the list cannot consume it yet.
+        unsafe {
+            let mut pointer = std::ptr::null_mut();
+            staging.Map(0, Some(&D3D12_RANGE::default()), Some(&raw mut pointer))?;
+            data.copy_to(pointer.cast::<u8>().add(offset));
+            staging.Unmap(0, Some(&raw const range));
+        }
+        Ok(())
     }
-    pub(crate) fn upload_indices(&self, source: &Geometry, indices: &[u8]) -> Result<Geometry> {
-        Ok(Geometry {
-            vertex: Rc::clone(&source.vertex),
-            index: self.stream(indices)?,
-        })
-    }
+}
+impl Dx12 {
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
         let device = &self.gpu.device;
         [
@@ -454,13 +435,14 @@ pub(super) fn record(
             for draws in run.meshes() {
                 let draw = &draws[0];
                 let mesh = &draw.geometry;
-                let vertex = Rc::as_ptr(&mesh.vertex);
+                let vertex = mesh.vertex.key();
                 if bound_vertex != Some(vertex) {
                     list.IASetVertexBuffers(
                         0,
                         Some(&[D3D12_VERTEX_BUFFER_VIEW {
-                            BufferLocation: mesh.vertex.buffer.GetGPUVirtualAddress(),
-                            SizeInBytes: mesh.vertex.bytes,
+                            BufferLocation: mesh.vertex.page.buffer.GetGPUVirtualAddress()
+                                + mesh.vertex.offset,
+                            SizeInBytes: mesh.vertex.len,
                             StrideInBytes: if surface.extended || pass.surface_inputs.is_some() {
                                 88
                             } else {
@@ -471,8 +453,9 @@ pub(super) fn record(
                     bound_vertex = Some(vertex);
                 }
                 list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
-                    BufferLocation: mesh.index.buffer.GetGPUVirtualAddress(),
-                    SizeInBytes: mesh.index.bytes,
+                    BufferLocation: mesh.index.page.buffer.GetGPUVirtualAddress()
+                        + mesh.index.offset,
+                    SizeInBytes: mesh.index.len,
                     Format: DXGI_FORMAT_R32_UINT,
                 }));
                 let count = draw

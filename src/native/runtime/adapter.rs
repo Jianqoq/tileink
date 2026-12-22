@@ -26,6 +26,8 @@ pub struct Adapter(Rc<Queue>);
 struct Queue {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     capture: RefCell<Option<super::warmup::Capture>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    geometry: super::graphics::GeometryPool,
     device: RefCell<Device>,
     // Separate from the device borrow so dropping a receipt never enters a
     // backend, including while unwinding an unsuccessful frame recording.
@@ -110,6 +112,8 @@ impl Adapter {
         Self(Rc::new(Queue {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             capture: RefCell::default(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            geometry: super::graphics::GeometryPool::default(),
             device: RefCell::new(device),
             abandoned: RefCell::default(),
         }))
@@ -199,13 +203,37 @@ impl Adapter {
         vertices: &[u8],
         indices: &[u8],
     ) -> Result<super::graphics::Geometry> {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        return self.pack_geometry(None, vertices, indices);
+        #[cfg(feature = "metal")]
+        match &*self.0.device.borrow() {
+            Device::Metal(device) => device.upload_geometry(vertices, indices),
+        }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn upload_fixed_geometry(
+        &self,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<super::graphics::Geometry> {
+        self.pack_geometry(Some(&self.0.geometry), vertices, indices)
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn pack_geometry(
+        &self,
+        pool: Option<&super::graphics::GeometryPool>,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<super::graphics::Geometry> {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.upload_geometry(vertices, indices),
+            Device::Dx12(d) => {
+                super::graphics::Geometry::packed(d.as_ref(), pool, vertices, indices)
+            }
             #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.upload_geometry(vertices, indices),
-            #[cfg(feature = "metal")]
-            Device::Metal(device) => device.upload_geometry(vertices, indices),
+            Device::Vulkan(d) => {
+                super::graphics::Geometry::packed(d.as_ref(), pool, vertices, indices)
+            }
         }
     }
     /// The index layout of a shared page can change while the vertex stream
@@ -218,9 +246,9 @@ impl Adapter {
     ) -> Result<super::graphics::Geometry> {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.upload_geometry(vertices, indices),
+            Device::Dx12(d) => super::graphics::Geometry::split(d.as_ref(), vertices, indices),
             #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.upload_page_geometry(vertices, indices),
+            Device::Vulkan(d) => super::graphics::Geometry::split(d.as_ref(), vertices, indices),
         }
     }
     /// The exact mesh already owns all vertices referenced by the simplifier.
@@ -233,9 +261,9 @@ impl Adapter {
     ) -> Result<super::graphics::Geometry> {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
-            Device::Dx12(device) => device.upload_indices(source, indices),
+            Device::Dx12(d) => source.reindex(d.as_ref(), indices),
             #[cfg(feature = "vulkan")]
-            Device::Vulkan(device) => device.upload_indices(source, indices),
+            Device::Vulkan(d) => source.reindex(d.as_ref(), indices),
         }
     }
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {

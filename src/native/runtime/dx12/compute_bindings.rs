@@ -8,7 +8,7 @@ pub(super) unsafe fn write(
     device: &ID3D12Device,
     binding: &Binding,
     resource: &ID3D12Resource,
-    uniform_offset: u64,
+    byte_offset: u64,
     word_count: u32,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
@@ -77,7 +77,7 @@ pub(super) unsafe fn write(
                 ),
             BindingKind::Uniform => device.CreateConstantBufferView(
                 Some(&D3D12_CONSTANT_BUFFER_VIEW_DESC {
-                    BufferLocation: resource.GetGPUVirtualAddress() + uniform_offset,
+                    BufferLocation: resource.GetGPUVirtualAddress() + byte_offset,
                     SizeInBytes: binding
                         .size
                         .div_ceil(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT)
@@ -93,7 +93,7 @@ pub(super) unsafe fn write(
                     Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                     Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                         Buffer: D3D12_BUFFER_SRV {
-                            FirstElement: 0,
+                            FirstElement: byte_offset / 4,
                             NumElements: word_count,
                             StructureByteStride: 0,
                             Flags: D3D12_BUFFER_SRV_FLAG_RAW,

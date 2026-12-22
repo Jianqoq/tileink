@@ -261,20 +261,14 @@ impl Ops {
             data,
             |i| {
                 let m = &data.meshes[i];
-                let vb = poses[i]
-                    .as_ref()
-                    .map_or_else(|| m.geometry.buffers()[0].0, |p| p.buffer());
+                let (base, indices) = m
+                    .geometry
+                    .addresses(poses[i].as_ref().map(Pose::buffer), &address);
                 let l = &bottom[i].handle;
                 Source {
                     output: address(&l.arena),
-                    vertices: bottom[i]
-                        .animation
-                        .as_ref()
-                        .map_or_else(|| address(vb), |a| a.address),
-                    indices: {
-                        let (ib, offset) = m.geometry.buffers()[1];
-                        address(ib) + offset
-                    },
+                    vertices: bottom[i].animation.as_ref().map_or(base, |a| a.address),
+                    indices,
                     stride: m.vertex_stride(),
                     opacity: l.micromap.as_ref().map(|map| map.addresses()),
                 }

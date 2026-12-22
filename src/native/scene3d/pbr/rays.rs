@@ -229,6 +229,14 @@ impl RaySettings {
         Ok(())
     }
 }
+#[derive(Clone, Copy)]
+enum SceneInput<'a> {
+    Full(&'a Scene<'a>),
+    Poses,
+    // Already validated and prepared against the last full submission.
+    Transforms,
+}
+
 pub(in crate::native::scene3d) struct Viewport {
     settings: RaySettings,
     size: [u32; 2],
@@ -374,12 +382,12 @@ impl Viewport {
     }
     fn render(
         &mut self,
-        scene: Option<&Scene<'_>>,
+        input: SceneInput<'_>,
         target: &NativeTexture,
         view: View,
         sources: &[Light],
     ) -> Result<SceneFrame> {
-        if let Some(scene) = scene {
+        if let SceneInput::Full(scene) = input {
             self.sync(scene, sources)?;
         } else if self.lights.update(sources)? {
             self.reset();
@@ -410,9 +418,15 @@ impl Viewport {
         };
         let start = Instant::now();
         let screen_planes = if self.screen_materials { 13 } else { 0 };
-        let query = match scene {
-            Some(scene) => scene.queries(&mut self.queries, |_| QueryFlags::default())?,
-            None => {
+        let query = match input {
+            SceneInput::Full(scene) => {
+                scene.queries(&mut self.queries, |_| QueryFlags::default())?
+            }
+            SceneInput::Transforms => self
+                .queries
+                .current_view()
+                .ok_or_else(|| invalid("missing prepared ray transforms"))?,
+            SceneInput::Poses => {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 {
                     let changes = match &mut self.selection {
@@ -558,8 +572,8 @@ impl Renderer3D {
     }
 
     /// Whether the previous placement and index selection remains reusable.
-    /// Submit the scene again when this returns false. Material and placement
-    /// edits still require a full submission, regardless of this result.
+    /// Submit the scene again when this returns false. Rigid placement
+    /// edits have their own entry, [`Self::render_ray_transforms`].
     #[must_use]
     pub fn can_render_ray_poses(&self, view: View) -> bool {
         self.rays.as_ref().is_some_and(|v| {
@@ -591,6 +605,37 @@ impl Renderer3D {
         view: View,
         lights: &[Light],
     ) -> Result<SceneFrame> {
+        self.render_resident(target, view, lights, None)
+    }
+
+    /// Render changed rigid placements without walking the entire scene.
+    /// Supply zero-based indices into the last [`Scene::instances`] slice
+    /// and absolute object-to-world matrices. Omitted instances retain their
+    /// last accepted transform. This does not mutate the caller's scene.
+    ///
+    /// Submit [`Scene::render_rays`] first with zero pixel error and no
+    /// deformation streams. Materials, topology, target size and ray settings
+    /// must stay fixed. Camera and analytic lights may change.
+    /// # Errors
+    /// Rejects unknown or duplicate indices, singular or non-affine matrices,
+    /// incompatible layouts and invalid destinations before issuing the frame.
+    pub fn render_ray_transforms(
+        &mut self,
+        target: &NativeTexture,
+        view: View,
+        lights: &[Light],
+        changes: &[(usize, glam::Mat4)],
+    ) -> Result<SceneFrame> {
+        self.render_resident(target, view, lights, Some(changes))
+    }
+
+    fn render_resident(
+        &mut self,
+        target: &NativeTexture,
+        view: View,
+        lights: &[Light],
+        changes: Option<&[(usize, glam::Mat4)]>,
+    ) -> Result<SceneFrame> {
         if !self.can_render_ray_poses(view) {
             return Err(invalid("submit a fixed-layout ray scene first"));
         }
@@ -606,10 +651,20 @@ impl Renderer3D {
         {
             return Err(invalid("invalid resident ray destination"));
         }
+        let input = if let Some(changes) = changes {
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if viewport.selection.is_some() {
+                return Err(invalid("rigid placement edits require a fixed LOD"));
+            }
+            viewport.queries.edit_scene_transforms(changes)?;
+            SceneInput::Transforms
+        } else {
+            SceneInput::Poses
+        };
         if viewport.settings.single_frame {
             viewport.reset();
         }
-        let frame = viewport.render(None, target, view, lights);
+        let frame = viewport.render(input, target, view, lights);
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let frame = frame.map(|mut frame| {
             if let Some(s) = &viewport.selection {
@@ -794,7 +849,7 @@ impl Scene<'_> {
         if settings.single_frame || sampling_changed {
             viewport.reset();
         }
-        viewport.render(Some(self), target, view, lights)
+        viewport.render(SceneInput::Full(self), target, view, lights)
     }
 }
 

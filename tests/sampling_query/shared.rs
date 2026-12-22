@@ -78,6 +78,124 @@ fn first_raster_or_query_use_consumes_one_indexed_upload_and_preserves_both_view
 }
 
 #[test]
+fn resident_rigid_frames_match_full_submissions_after_scene_reordering() -> Result<()> {
+    use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    // The two meshes use different vertex and index ranges of the same page.
+    let quad = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let mut corners = vertices();
+    corners[3].position[0] = 0.;
+    let triangle = Mesh::new(&ctx, &corners, &[0, 1, 3])?;
+    let quad = LodChain::new(&quad);
+    let triangle = LodChain::new(&triangle);
+    let materials =
+        [[1., 0.12, 0.02], [0.02, 0.8, 0.18], [0.02, 0.23, 1.]].map(|emissive| pbr::Material {
+            emissive,
+            emissive_strength: 1.,
+            color: [0., 0., 0., 1.],
+            specular: 0.,
+            metallic: 0.,
+            ..Default::default()
+        });
+    let size = [288, 144];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let view = View::default();
+    let at = |x, y, angle| {
+        Mat4::from_translation(Vec3::new(x, y, 0.))
+            * Mat4::from_rotation_z(angle)
+            * Mat4::from_scale(Vec3::new(0.18, 0.18, 1.))
+    };
+    for mode in [TransportMode::Path, TransportMode::Hybrid] {
+        let mut renderer = Renderer3D::new(&ctx);
+        let settings = pbr::RaySettings {
+            mode,
+            single_frame: true,
+            bounces: 0,
+            environment: [0.; 3],
+            ..Default::default()
+        };
+        let mut instances = [0, 1, 2].map(|i| pbr::Instance {
+            motion_id: [88, 37, 103][i],
+            geometry: if i == 2 { &triangle } else { &quad },
+            material: i,
+            model: at((i as f32 - 1.) * 2., 0., 0.),
+        });
+        let draw = |r: &mut Renderer3D, instances: &[pbr::Instance<'_>]| {
+            pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            }
+            .render_rays(r, &target, size, view, settings, &[])
+        };
+        assert!(
+            renderer
+                .render_ray_transforms(&target, view, &[], &[])
+                .is_err()
+        );
+        draw(&mut renderer, &instances)?.wait()?;
+        let initial = target.readback()?.readback()?.pixels;
+        instances.swap(0, 2);
+        draw(&mut renderer, &instances)?.wait()?;
+        assert_eq!(renderer.ray_scene().unwrap().instance_id(1), Some(88));
+        let a = at(-1.95, 0.49, -0.24);
+        let b = at(1.95, -0.51, 0.28);
+        for invalid in [
+            [(2, a), (2, b)],
+            [(2, a), (3, b)],
+            [(2, a), (0, Mat4::ZERO)],
+        ] {
+            assert!(
+                renderer
+                    .render_ray_transforms(&target, view, &[], &invalid)
+                    .is_err()
+            );
+        }
+        renderer
+            .render_ray_transforms(&target, view, &[], &[(0, b), (2, a)])?
+            .wait()?;
+        let stats = renderer.ray_scene().unwrap().stats();
+        assert_eq!(
+            (
+                stats.checked_instances,
+                stats.instance_writes,
+                stats.mesh_builds
+            ),
+            (2, 2, 0)
+        );
+        assert_eq!(stats.upload_bytes, 16 + 2 * 52);
+        let actual = target.readback()?.readback()?.pixels;
+        assert_ne!(actual, initial);
+        let linear = d.read_f32(renderer.ray_output().unwrap())?;
+        for i in 0..3 {
+            assert!(linear.iter().any(|p| p[i] > 0.75 && p[(i + 1) % 3] < 0.3));
+        }
+        renderer
+            .render_ray_transforms(&target, view, &[], &[(2, a)])?
+            .wait()?;
+        assert_eq!(renderer.ray_scene().unwrap().stats().upload_bytes, 0);
+        assert_eq!(target.readback()?.readback()?.pixels, actual);
+        instances[2].model = a;
+        instances[0].model = b;
+        draw(&mut Renderer3D::new(&ctx), &instances)?.wait()?;
+        let expected = target.readback()?.readback()?.pixels;
+        assert!(
+            actual == expected,
+            "different {mode:?} output after rigid edits"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn changing_mesh_set_reuses_existing_blas_and_preserves_host_ids() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -224,6 +342,76 @@ fn sparse_moves_update_one_tlas_and_preserve_inflight_hits() -> Result<()> {
     let view = source.queries(&mut cache, flag)?;
     assert_eq!(view.stats().upload_bytes, 0);
     assert_eq!(view.stats().update, Update::Unchanged);
+    Ok(())
+}
+
+#[test]
+fn sparse_transform_packet_survives_a_rejected_dispatch_and_a_rebuild() -> Result<()> {
+    const N: usize = 259;
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut cache = QueryCache::new(&device);
+    cache.policy.min_capacity = N + 11;
+    cache.policy.max_refits = 1;
+    let mut source = Scene3D::new(&ctx);
+    let model = |i: usize, z| Mat4::from_translation(Vec3::new(i as f32 * 12., 0., z));
+    let item = |i, z| SceneInstance {
+        model: model(i, z),
+        ..layer(&chain, &tex, z)
+    };
+    let flags = |id: u64| QueryFlags {
+        mask: 1 << (id % 2),
+        endpoints: false,
+    };
+    let mut probes = Vec::new();
+    for i in 0..N {
+        source.set(i as u64, item(i, 6.))?;
+        probes.push([i as f32 * 12. + 1., 0., 0., 0.]);
+    }
+    probes.extend([[0., 0., 1., 10.]; N]);
+    let rays = device.upload([N as u32, 2], &probes)?;
+    let mut query = GpuQueries::new(&device, [N as u32, 1])?;
+    query
+        .run(source.queries(&mut cache, flags)?, &rays, 3)?
+        .wait()?;
+    // 87 noncontiguous edits cross the 64-lane group boundary. A no-op
+    // participates in validation but does not generate a GPU write.
+    for (depth, expected) in [(2., Update::Refit), (4., Update::Rebuild)] {
+        let mut edits = vec![(1, model(1, 6.))];
+        for i in (0..N).step_by(3).rev() {
+            source.set(i as u64, item(i, depth))?;
+            edits.push((i, model(i, depth)));
+        }
+        let count = edits.len() - 1;
+        let snapshot = cache.edit_transforms(edits)?;
+        let stats = snapshot.stats();
+        assert_eq!(stats.checked_instances, count + 1);
+        assert_eq!(stats.update, expected);
+        assert_eq!(stats.instance_writes, count);
+        assert_eq!(stats.upload_bytes, 16 + 52 * count);
+        assert!(query.run(snapshot, &tex, 3).is_err());
+        assert!(cache.edit_transforms([(1, model(1, 1.))]).is_err());
+        // Reacquiring the pending snapshot with matching host data must
+        // keep its upload intact. A second dispatch does not apply it again.
+        let snapshot = source.queries(&mut cache, flags)?;
+        for mask in [3, 1] {
+            query.run(snapshot, &rays, mask)?.wait()?;
+            let hits = device.read_f32(query.texture())?;
+            for (i, hit) in hits[..N].iter().enumerate() {
+                if mask == 1 && i % 2 == 1 {
+                    assert_eq!(*hit, [0.; 4]);
+                } else {
+                    let z = if i % 3 == 0 { depth } else { 6. };
+                    assert_eq!(*hit, [(i + 1) as f32, 1., z, 1.]);
+                }
+            }
+        }
+    }
+    ctx.check_validation()?;
     Ok(())
 }
 

@@ -2,64 +2,43 @@
 //! storage/transfer targets usable without requiring color attachment usage.
 mod attachment;
 mod descriptors;
-use super::super::graphics::resident::{Copies, Pending};
+use super::super::graphics::{mesh, resident::Copies};
 mod pipeline;
 use super::super::graphics::{PBR_SLOTS, Pass, Program, WINDOW, WINDOW_BYTES};
-use super::{Result, Vulkan, compute_memory::Arena, compute_texture::Image, upload::Upload};
+use super::{Result, Vulkan, compute_memory::Arena, compute_texture::Image};
 use ash::vk;
 use attachment::Attachment;
 use std::rc::Rc;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 
-pub(crate) struct Geometry {
-    vertex: Rc<Storage>,
-    index: Rc<Storage>,
-    offset: u64,
-    ray_input: bool,
-}
+pub(crate) type Geometry = mesh::Buffers<Arena>;
+pub(crate) type GeometryPool = mesh::Pool<Arena>;
 impl Geometry {
-    pub(in crate::native) fn account(&self, pool: &Rc<super::super::residency::Budget>) {
-        for stream in [self.vertex.as_ref(), self.index.as_ref()] {
-            stream.reservation.account(pool, stream.arena.capacities[0]);
-        }
-    }
-    pub(in crate::native) fn profile_bytes(
-        &self,
-        seen: &mut std::collections::BTreeSet<usize>,
-    ) -> u64 {
-        [self.vertex.as_ref(), self.index.as_ref()]
-            .into_iter()
-            .filter(|s| seen.insert(std::ptr::from_ref(*s) as usize))
-            .map(|s| s.arena.capacities[0])
-            .sum()
-    }
-    pub(super) fn buffers(&self) -> [(&Arena, u64); 2] {
-        [(&self.vertex.arena, 0), (&self.index.arena, self.offset)]
-    }
     pub(super) fn stage<'a>(
         device: &ash::Device,
         cmd: vk::CommandBuffer,
         meshes: impl Iterator<Item = &'a Self>,
         uploads: &mut Copies<Arena>,
+        shaders: vk::PipelineStageFlags,
     ) -> u64 {
         let mut bytes = 0;
         // SAFETY: staged and resident allocations are retained by the recorded frame.
         unsafe {
             let mut copied = false;
-            let mut ray_input = false;
+            let ray_input = !shaders.is_empty();
             for mesh in meshes {
-                ray_input |= mesh.ray_input;
                 // A normal mesh aliases both streams. Pending consumes the upload once,
                 // even when a page draws before the source mesh has ever been bound.
-                for storage in [&mesh.vertex, &mesh.index] {
+                for storage in mesh.pages() {
                     if let Some(staging) = uploads.stage(&storage.staging) {
-                        bytes += staging.capacities[0];
+                        let used = storage.used();
+                        bytes += used;
                         device.cmd_copy_buffer(
                             cmd,
                             staging.buffers[0],
-                            storage.arena.buffers[0],
-                            &[vk::BufferCopy::default().size(staging.capacities[0])],
+                            storage.buffer.buffers[0],
+                            &[vk::BufferCopy::default().size(used)],
                         );
                         copied = true;
                     }
@@ -71,8 +50,7 @@ impl Geometry {
                     vk::PipelineStageFlags::TRANSFER,
                     vk::PipelineStageFlags::VERTEX_INPUT
                         | if ray_input {
-                            vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR
-                                | vk::PipelineStageFlags::COMPUTE_SHADER
+                            vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR | shaders
                         } else {
                             vk::PipelineStageFlags::empty()
                         },
@@ -96,13 +74,8 @@ impl Geometry {
         bytes
     }
 }
-struct Storage {
-    reservation: super::super::residency::Reservation,
-    staging: Pending<Arena>,
-    arena: Arena,
-}
-
 pub(crate) struct Surface {
+    geometry_shaders: vk::PipelineStageFlags,
     pub(crate) slots: u32,
     samples: vk::SampleCountFlags,
     device: ash::Device,
@@ -189,52 +162,22 @@ fn compile(
     s.handle = pipeline::create(&s, properties, key)?;
     Ok(s)
 }
-impl Vulkan {
-    pub(crate) fn upload_geometry(&self, vertices: &[u8], indices: &[u8]) -> Result<Geometry> {
-        let mut upload = Upload::new();
-        upload.push(vertices, 4)?;
-        let alignment = if self.enabled.ray_queries {
+impl mesh::Device for Vulkan {
+    type Buffer = Arena;
+
+    fn alignment(&self) -> usize {
+        if self.enabled.ray_queries {
             (self.properties.limits.min_storage_buffer_offset_alignment as usize).max(4)
         } else {
             4
-        };
-        let offset = upload.push(indices, alignment)? as u64;
-        let vertex = self.geometry_storage(&upload)?;
-        Ok(Geometry {
-            index: Rc::clone(&vertex),
-            vertex,
-            offset,
-            ray_input: self.enabled.ray_queries,
-        })
+        }
     }
-    pub(in crate::native::runtime) fn upload_page_geometry(
-        &self,
-        vertices: &[u8],
-        indices: &[u8],
-    ) -> Result<Geometry> {
-        self.indexed_geometry(self.geometry_stream(vertices)?, indices)
-    }
-    pub(crate) fn upload_indices(&self, source: &Geometry, indices: &[u8]) -> Result<Geometry> {
-        self.indexed_geometry(Rc::clone(&source.vertex), indices)
-    }
-    fn geometry_stream(&self, bytes: &[u8]) -> Result<Rc<Storage>> {
-        let mut upload = Upload::new();
-        upload.push(bytes, 4)?;
-        self.geometry_storage(&upload)
-    }
-    fn indexed_geometry(&self, vertex: Rc<Storage>, indices: &[u8]) -> Result<Geometry> {
-        Ok(Geometry {
-            vertex,
-            index: self.geometry_stream(indices)?,
-            offset: 0,
-            ray_input: self.enabled.ray_queries,
-        })
-    }
-    fn geometry_storage(&self, upload: &Upload<'_>) -> Result<Rc<Storage>> {
+
+    fn allocate(&self, bytes: usize) -> Result<(Arena, Arena)> {
         let arena = Arena::new(
             &self.device,
             &self.memory,
-            &[upload.len() as u64],
+            &[bytes as u64],
             vk::BufferUsageFlags::INDEX_BUFFER
                 | vk::BufferUsageFlags::VERTEX_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_DST
@@ -250,18 +193,19 @@ impl Vulkan {
         let staging = Arena::new(
             &self.device,
             &self.memory,
-            &[upload.len() as u64],
+            &[bytes as u64],
             vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
-        staging.write(upload)?;
-        Ok(Rc::new(Storage {
-            reservation: super::super::residency::Reservation::default(),
-            arena,
-            staging: Pending::new(staging),
-        }))
+        Ok((arena, staging))
     }
 
+    fn write(&self, staging: &Arena, offset: usize, data: &mesh::Payload<'_>) -> Result<()> {
+        staging.write_geometry(offset, data)
+    }
+}
+
+impl Vulkan {
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
         let color = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
         self.graphics_supported()
@@ -343,7 +287,15 @@ impl Vulkan {
                 None,
             )?
         };
+        let mut geometry_shaders = vk::PipelineStageFlags::empty();
+        if self.enabled.ray_queries {
+            geometry_shaders |= vk::PipelineStageFlags::COMPUTE_SHADER;
+            if self.enabled.ray_generation {
+                geometry_shaders |= vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR;
+            }
+        }
         Ok(Surface {
+            geometry_shaders,
             slots: key.program.slots(),
             samples,
             device: device.clone(),
@@ -432,6 +384,7 @@ pub(super) fn record<'a>(
             cmd,
             pass.draws.iter().map(|d| &*d.geometry),
             &mut uploads,
+            s.geometry_shaders,
         );
         let lease = Lease {
             _uploads: uploads,
@@ -519,15 +472,20 @@ pub(super) fn record<'a>(
             );
             for draws in run.meshes() {
                 let mesh = &draws[0].geometry;
-                let vertex = Rc::as_ptr(&mesh.vertex);
+                let vertex = mesh.vertex.key();
                 if bound_vertex != Some(vertex) {
-                    device.cmd_bind_vertex_buffers(cmd, 0, &mesh.vertex.arena.buffers, &[0]);
+                    device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        &mesh.vertex.page.buffer.buffers,
+                        &[mesh.vertex.offset],
+                    );
                     bound_vertex = Some(vertex);
                 }
                 device.cmd_bind_index_buffer(
                     cmd,
-                    mesh.index.arena.buffers[0],
-                    mesh.offset,
+                    mesh.index.page.buffer.buffers[0],
+                    mesh.index.offset,
                     vk::IndexType::UINT32,
                 );
                 let count = draws[0]
@@ -643,8 +601,12 @@ fn graphics_sets_follow_surface_and_fence_lifetimes() -> Result<()> {
             },
             &Pipelines::default(),
         )?);
-        let geometry =
-            Rc::new(device.upload_geometry(&[0; 96], bytemuck::cast_slice(&[0u32, 1, 2]))?);
+        let geometry = Rc::new(Geometry::packed(
+            &device,
+            None,
+            &[0; 96],
+            bytemuck::cast_slice(&[0u32, 1, 2]),
+        )?);
         let batch = |n, value| -> Result<_> {
             let mut batch = ComputeBatch::new();
             let texture = batch.texture_rgba8([1; 2], vec![value; 4])?;

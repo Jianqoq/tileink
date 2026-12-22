@@ -317,6 +317,7 @@ impl Frame {
                             command,
                             map.native.meshes.iter().map(AsRef::as_ref),
                             &mut this.mesh_copies,
+                            shaders,
                         );
                         if let Some(p) = profile {
                             p.setup.copied_mesh_bytes(bytes);

@@ -145,7 +145,7 @@ pub struct QueryView {
     // Only camera-only reprojection needs these on the GPU.
     host_pose_changes: Vec<u32>,
     objects: crate::native::runtime::buffer::Buffer,
-    patches: Vec<(usize, Vec<u8>)>,
+    pending: update::Pending,
     stats: SceneStats,
     allocation: (Growth, usize, TlasPolicy),
     refits: u32,
@@ -269,13 +269,12 @@ impl QueryView {
             return Err(invalid("pose changed after query preparation"));
         }
         let map = NativeShaderResource(b.batch.acceleration(&self.map));
-        let updates = if self.map.built.get() {
-            vec![]
-        } else {
-            self.patches
+        let updates = match &self.pending {
+            update::Pending::Rows(rows) if !self.map.built.get() => rows
                 .iter()
                 .map(|(offset, v)| (*offset, v.as_slice()))
-                .collect()
+                .collect(),
+            _ => Vec::new(),
         };
         let table = b
             .batch

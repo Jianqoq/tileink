@@ -210,11 +210,10 @@ impl Dx12 {
                 }
                 continue;
             }
-            let [(vb, _), (ib, _)] = m.geometry.buffers();
             let stride = m.vertex_stride();
-            let vb = poses[i].as_ref().map_or(vb, Pose::buffer);
-            // SAFETY: the same immutable streams are retained for both AS and shader reads.
-            let (base, index) = unsafe { (vb.GetGPUVirtualAddress(), ib.GetGPUVirtualAddress()) };
+            let (base, index) = m
+                .geometry
+                .addresses(poses[i].as_ref().map(Pose::buffer), partition::address);
             let g = Geometry {
                 Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
                 Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE

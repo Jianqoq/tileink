@@ -297,7 +297,7 @@ impl QueryCache {
         if !hold || rebase {
             v.transform_revision = Rc::downgrade(&v.identity);
         }
-        v.patches.clear();
+        v.pending = super::update::Pending::None;
         // Poses already have a per-mesh version for BLAS refresh. Fold those
         // flags once instead of marking every instance. Endpoint edits (2)
         // invalidate reuse, which subsumes visibility replay (1). Transform
@@ -310,7 +310,7 @@ impl QueryCache {
                 .map(|(&changed, &endpoint)| changed << u32::from(endpoint))
                 .max()
                 .unwrap_or(0);
-            v.patches.push((12, changes.to_ne_bytes().to_vec()));
+            v.pending = super::update::Pending::Rows(vec![(12, changes.to_ne_bytes().to_vec())]);
             v.stats.upload_bytes += 4;
         }
         Ok(v)

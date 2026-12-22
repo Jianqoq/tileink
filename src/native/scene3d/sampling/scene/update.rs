@@ -4,6 +4,22 @@ use super::{QueryView, Result, SamplingDevice, cache::InstanceKey, invalid};
 use crate::native::runtime::ray::{Acceleration, Build, PoseInput};
 use glam::Mat4;
 
+// Changes belong to the unsubmitted snapshot. Keep only the destinations of
+// rigid moves. The validated matrices already live in QueryView::keys so a
+// cancelled recording can reconstruct the same packet without a second copy.
+pub(super) enum Pending {
+    None,
+    Rows(Vec<(usize, Vec<u8>)>),
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Transforms(Vec<u32>),
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) const fn transform_bytes(n: usize) -> usize {
+    // One uint4 header, one slot and three float4 rows per affine transform.
+    16 + n * 52
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Update {
     #[default]
@@ -238,7 +254,7 @@ impl QueryView {
         {
             if self.map.built.get() {
                 self.stats = SceneStats::default();
-                self.patches.clear();
+                self.pending = Pending::None;
             }
             return Ok(());
         }
@@ -253,6 +269,22 @@ impl QueryView {
         // a per-mesh dirty flag instead of matching per-instance stamps.
         let poses_only = retain && edits.iter().all(|(i, k)| self.keys[*i] == *k);
         let changed = if poses_only { &[][..] } else { edits };
+        // A retained ordinary TLAS has one fixed descriptor per slot. Its
+        // last 16 bytes (ID, mask, flags, address) stay valid across both
+        // refits and rebuilds. A material, mesh or policy edit uses full rows.
+        let moves = cfg!(any(feature = "dx12", feature = "vulkan"))
+            && retain
+            && !changed.is_empty()
+            && self.map.groups.is_none()
+            && self.motion.is_none()
+            && self.inputs.iter().all(|m| m.pose.is_none())
+            && changed.iter().all(|&(i, key)| {
+                key == InstanceKey {
+                    model: key.model,
+                    ..self.keys[i]
+                }
+            });
+        let rows = if moves { &[][..] } else { changed };
         let mut instances = Vec::new();
         if resize {
             let header = [
@@ -263,7 +295,7 @@ impl QueryView {
             ];
             append(&mut patches, 0, &[header]);
         }
-        for &(index, key) in changed {
+        for &(index, key) in rows {
             let [a, b, c, _] = key.model.transpose().to_cols_array_2d();
             if !retain || self.keys[index] != key {
                 if instances.is_empty() {
@@ -307,7 +339,7 @@ impl QueryView {
         let meshes = self.next_inputs();
         let mut build = Build {
             groups: self.map.groups.clone(),
-            resident: false,
+            resident: moves,
             rebuild_meshes,
             partition: None,
             reuse: Some(self.map.clone()),
@@ -350,15 +382,17 @@ impl QueryView {
                 }
             }
         }
-        // Permit one-step reuse only for an unchanged proposal domain.
+        // Only full row replacements can change the placement's geometry or
+        // policy. Rigid moves still invalidate proposals for moved emitters.
         self.parent = (!resize
             && revision != 0
-            && edits
-                .iter()
-                .all(|(i, k)| !k.policy.endpoints && k.policy == self.keys[*i].policy))
+            && ((moves && self.endpoints == 0)
+                || edits
+                    .iter()
+                    .all(|(i, k)| !k.policy.endpoints && k.policy == self.keys[*i].policy)))
         .then(|| std::rc::Rc::downgrade(&self.identity));
         self.geometry_parent = (!resize
-            && edits.iter().all(|(i, k)| {
+            && rows.iter().all(|(i, k)| {
                 let prev = self.keys[*i];
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 let sibling = k.slot != prev.slot && self.same_pose(prev.slot, k.slot);
@@ -377,7 +411,7 @@ impl QueryView {
                 .extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
         if !resize {
-            for &(i, key) in changed {
+            for &(i, key) in rows {
                 if key.slot != self.keys[i].slot {
                     self.references[self.keys[i].slot] -= 1;
                     self.references[key.slot] += 1;
@@ -385,8 +419,7 @@ impl QueryView {
                 self.keys[i] = key;
             }
         }
-        self.stats =
-            SceneStats::prepared(&map, &build, changed.len() * 80 + usize::from(resize) * 16);
+        self.stats = SceneStats::prepared(&map, &build, rows.len() * 80 + usize::from(resize) * 16);
         self.inputs = build.meshes;
         for m in &mut self.inputs {
             m.refresh = false;
@@ -399,7 +432,26 @@ impl QueryView {
         self.map = map;
         self.refits = if refit { self.refits + 1 } else { 0 };
         self.revision = revision;
-        self.patches = patches;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if moves {
+            let mut slots = match std::mem::replace(&mut self.pending, Pending::None) {
+                Pending::Transforms(mut slots) => {
+                    slots.clear();
+                    slots
+                }
+                _ => Vec::new(),
+            };
+            slots.reserve(changed.len());
+            for (i, key) in changed {
+                self.keys[*i].model = key.model;
+                slots.push(*i as u32);
+            }
+            self.stats.instance_writes = slots.len();
+            self.stats.upload_bytes = transform_bytes(slots.len());
+            self.pending = Pending::Transforms(slots);
+            return Ok(());
+        }
+        self.pending = Pending::Rows(patches);
         Ok(())
     }
 }

@@ -228,9 +228,8 @@ impl Vulkan {
         let mut build_meshes = Vec::new();
         let mut group = Group::default();
         for (i, m) in data.meshes.iter().enumerate() {
-            let [(vb, _), (ib, offset)] = m.geometry.buffers();
             let limit = u64::from(self.properties.limits.max_storage_buffer_range);
-            if vb.capacities[0] > limit || ib.capacities[0] - offset > limit {
+            if u64::from(m.geometry.vertex.len) > limit || u64::from(m.geometry.index.len) > limit {
                 return Err("indexed mesh exceeds storage descriptor range".into());
             }
             let previous = prior.zip(m.previous);
@@ -285,7 +284,9 @@ impl Vulkan {
                 return Err("native ray triangle count exceeds device limit".into());
             }
             let stride = m.vertex_stride();
-            let vb = poses[i].as_ref().map_or(vb, Pose::buffer);
+            let (vertex, index) = m
+                .geometry
+                .addresses(poses[i].as_ref().map(Pose::buffer), address);
             let micromap = m
                 .pose
                 .as_ref()
@@ -336,13 +337,13 @@ impl Vulkan {
             let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
                 .vertex_data(vk::DeviceOrHostAddressConstKHR {
-                    device_address: address(vb),
+                    device_address: vertex,
                 })
                 .vertex_stride(u64::from(stride))
                 .max_vertex(m.vertices - 1)
                 .index_type(vk::IndexType::UINT32)
                 .index_data(vk::DeviceOrHostAddressConstKHR {
-                    device_address: address(ib) + offset,
+                    device_address: index,
                 });
             // The level retains the same allocation as long as the cached
             // triangle description may be reused for a pose refit.

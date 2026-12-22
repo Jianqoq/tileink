@@ -117,6 +117,24 @@ impl QueryCache {
         &mut self,
         changes: impl IntoIterator<Item = (usize, glam::Mat4)>,
     ) -> Result<&QueryView> {
+        self.edit_rigid(changes, |_, slot| Some(slot))
+    }
+
+    // Public PBR instance indices are in scene order. They need not be the
+    // hit slots retained across a membership change or a reordered submission.
+    pub(in crate::native::scene3d) fn edit_scene_transforms(
+        &mut self,
+        changes: &[(usize, glam::Mat4)],
+    ) -> Result<()> {
+        self.edit_rigid(changes.iter().copied(), QueryView::slot)?;
+        Ok(())
+    }
+
+    fn edit_rigid(
+        &mut self,
+        changes: impl IntoIterator<Item = (usize, glam::Mat4)>,
+        resolve: impl Fn(&QueryView, usize) -> Option<usize>,
+    ) -> Result<&QueryView> {
         self.policy.validate()?;
         let v = self
             .view
@@ -131,12 +149,14 @@ impl QueryCache {
                             self.policy.tlas,
                         )
                     && v.pages.is_empty()
+                    && v.transform_count() == v.keys.len()
                     && v.inputs.iter().all(|m| m.pose.is_none())
                     && self.lod.is_none()
             })
             .ok_or_else(|| invalid("submit rigid scene before slot edits"))?;
         self.edits.clear();
-        for (slot, model) in changes {
+        for (index, model) in changes {
+            let slot = resolve(v, index).ok_or_else(|| invalid("unknown query slot"))?;
             let mut key = *v
                 .keys
                 .get(slot)
