@@ -81,6 +81,40 @@ fn readback_and_storage_aliases_are_never_packed_as_immutable_constants() -> Res
     Ok(())
 }
 
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn mapped_stream_requires_a_single_read_without_aliases_or_readback() -> Result<()> {
+    let mut batch = batch()?;
+    let (b, _) = batch.passes()[0].bindings[0];
+    let read = crate::native::shaders::Binding {
+        kind: BindingKind::Read,
+        count: 1,
+        ..b
+    };
+    for len in [(64 << 10) - 4, MAX_STREAM + 4] {
+        let id = batch.buffer(vec![0; len])?;
+        batch.passes[0].bindings.push((read, id));
+        assert_eq!(read_stream(&batch), None);
+    }
+    let id = batch.buffer(vec![0; 64 << 10])?;
+    assert_eq!(read_stream(&batch), None);
+    batch.passes[0].bindings.push((read, id));
+    assert_eq!(read_stream(&batch), Some(id.index()));
+    for kind in [BindingKind::Write, BindingKind::Read, BindingKind::Uniform] {
+        batch.passes[1]
+            .bindings
+            .push((crate::native::shaders::Binding { kind, ..read }, id));
+        assert_eq!(read_stream(&batch), None);
+        batch.passes[1].bindings.pop();
+    }
+    batch.passes[0].bindings.last_mut().unwrap().0.kind = BindingKind::Write;
+    assert_eq!(read_stream(&batch), None);
+    batch.passes[0].bindings.last_mut().unwrap().0.kind = BindingKind::Read;
+    batch.readback(id)?;
+    assert_eq!(read_stream(&batch), None);
+    Ok(())
+}
+
 #[test]
 fn empty_unused_and_invalid_uniform_layouts_are_handled() -> Result<()> {
     let mut batch = ComputeBatch::new();

@@ -49,7 +49,7 @@ pub struct Frame {
     pub(super) readback: Option<super::compute_memory::readback::Readback>,
     outputs: Vec<(usize, usize)>,
     readback_size: usize,
-    uniform_offsets: Vec<Option<u64>>,
+    upload_offsets: Vec<Option<u64>>,
 }
 impl Frame {
     pub(super) fn retire_rays(&self) -> Result<()> {
@@ -141,19 +141,19 @@ impl Frame {
             readback: None,
             outputs: Vec::new(),
             readback_size: 0,
-            uniform_offsets: Vec::new(),
+            upload_offsets: Vec::new(),
         };
         let uniforms = crate::native::runtime::compute::uniforms::Uniforms::new(
             batch,
             usize::try_from(limits.min_uniform_buffer_offset_alignment.max(4))?,
         )?;
-        this.uniform_offsets = uniforms.offsets;
+        this.upload_offsets = uniforms.offsets;
         let mut upload = super::upload::Upload::new();
         upload.push(&uniforms.bytes, 1)?;
         let mut source_offsets = Vec::new();
         let mut grids = Vec::new();
         for (index, buffer) in batch.resources().iter().enumerate() {
-            if let Some(offset) = this.uniform_offsets[index] {
+            if let Some(offset) = this.upload_offsets[index] {
                 source_offsets.push(offset);
                 continue;
             }
@@ -204,12 +204,30 @@ impl Frame {
             None
         };
         if upload.len() != 0 {
-            this.upload = Some(super::staging::Staging::prepare(
+            use super::super::compute::uniforms::{MAX_STREAM, read_stream};
+            // The packed buffer already contains constants and grid data.
+            // Bind only an aligned, bounded storage range, never the padding.
+            let stream = if upload.len() <= MAX_STREAM {
+                read_stream(batch).filter(|&i| {
+                    source_offsets[i]
+                        .is_multiple_of(limits.min_storage_buffer_offset_alignment.max(1))
+                })
+            } else {
+                None
+            };
+            let staging = super::staging::Staging::prepare(
                 device,
                 memory,
                 &upload,
                 &mut frame_cache.staging,
-            )?);
+                stream.is_some(),
+            )?;
+            if staging.direct
+                && let Some(i) = stream
+            {
+                this.upload_offsets[i] = Some(source_offsets[i]);
+            }
+            this.upload = Some(staging);
         }
         this.gpu = Some(
             frame_cache.acquire_storage(
@@ -220,7 +238,7 @@ impl Frame {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, b)| {
-                        if this.uniform_offsets[index].is_some() {
+                        if this.upload_offsets[index].is_some() {
                             return None;
                         }
                         matches!(b, Resource::Buffer(_) | Resource::Scratch(_))
@@ -246,7 +264,7 @@ impl Frame {
                     GpuResource::Buffer(allocation.buffers[0])
                 }
                 Resource::Buffer(_) | Resource::Scratch(_) => {
-                    GpuResource::Buffer(if this.uniform_offsets[index].is_some() {
+                    GpuResource::Buffer(if this.upload_offsets[index].is_some() {
                         this.upload.as_ref().expect("Resource planning allocates each buffer and nonempty upload before recording").arena.buffers[0]
                     } else {
                         *buffers.next().expect("Resource planning allocates each buffer and nonempty upload before recording")
@@ -325,7 +343,7 @@ impl Frame {
                     }
                     continue;
                 }
-                if this.uniform_offsets[i].is_some()
+                if this.upload_offsets[i].is_some()
                     || matches!(
                         buffer,
                         Resource::Scratch(_) | Resource::Sampler(_) | Resource::TextureTable(_)

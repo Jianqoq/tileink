@@ -28,6 +28,7 @@ RWByteAddressBuffer world_positions : register(u8);
 #endif
 #ifdef DIRTY
 Texture2D<float4> dirty : register(t7);
+RWByteAddressBuffer changed : register(u9);
 #endif
 #ifdef HISTORY_GATE
 groupshared uint edits;
@@ -60,30 +61,17 @@ void update_slot(uint3 group,uint thread) {
     float id=dirty.Load(int3(i%dw,i/dw,0)).x;
     if(!isfinite(id) || id<0 || id>=float(c.x) || id!=floor(id))return;
     i=uint(id);
-    // Last word is independent of the history revision in .x. Only the
-    // winning lane may access transform rows or append a native PTLAS record.
-    uint stamp;
-#ifdef __spirv__
-    InterlockedExchange(table[5+5*i].w,c.w,stamp);
-#else
-    table.InterlockedExchange(92+80*i,c.w,stamp);
-#endif
-    if(stamp==c.w)return;
+    // The same bit also drives sparse motion capture. Never reuse the
+    // instance's fourth metadata word, which holds the cutout UV pattern.
+    uint claimed,bit=1u<<(i&31u);
+    changed.InterlockedOr(8u*(i>>5u),bit,claimed);
+    if((claimed&bit)!=0u)return;
 #endif
     if(i>=c.x) {
         if(mode==REBUILD && i<c.y) write_spare(packet.Load4(16+16*i),false,0,i);
         return;
     }
     uint base=32+80*i;
-#ifndef DIRTY
-    if(c.w==0) {
-#ifdef __spirv__
-        table[5+5*i].w=0;
-#else
-        table.Store(base+60,0);
-#endif
-    }
-#endif
 #ifdef POSES_ONLY
     if(mode==DENSE){
         // No amplification from reserved capacity. The current table holds

@@ -4,7 +4,7 @@ use super::super::{
     resident,
 };
 use super::reference::ROUTES;
-use super::{Layout, Result};
+use super::{Layout, Result, VertexFetch};
 use crate::ShaderPipeline;
 
 // Keep the medium stack out of programs that cannot
@@ -80,7 +80,7 @@ pub(super) struct Features {
     pub ray_generation: bool,
     pub dense_local: bool,
     pub fixed_level_queue: bool,
-    pub uniform_pose_stride: bool,
+    pub vertex_fetch: VertexFetch,
     pub progressive: bool,
     pub opaque: bool,
     pub diffuse_only_transmission: bool,
@@ -487,7 +487,7 @@ pub(super) fn kernel(
             ray_generation: false,
             dense_local: false,
             fixed_level_queue: false,
-            uniform_pose_stride: false,
+            vertex_fetch: VertexFetch::General,
             opaque: false,
             adaptive: allocate,
             compact: allocate && features.compact,
@@ -521,7 +521,7 @@ pub(super) fn kernel(
         ray_generation,
         dense_local,
         fixed_level_queue,
-        uniform_pose_stride,
+        vertex_fetch,
         progressive,
         opaque,
         diffuse_only_transmission,
@@ -861,13 +861,22 @@ pub(super) fn kernel(
     if diffuse_only_transmission {
         specialization.push_str("#define TI_NO_GLASS 1\n");
     }
-    if uniform_pose_stride {
+    if vertex_fetch != VertexFetch::General {
         specialization.push_str("#define TI_UNIFORM_POSE_STRIDE 1\n");
     }
     if single_sun {
         specialization.push_str("#define TI_SINGLE_SUN 1\n");
     }
-    if single_sun || uniform_pose_stride {
+    if vertex_fetch == VertexFetch::Rigid32
+        && frame_cache.is_none()
+        && restir_pt.is_none()
+        && masks != MaskSampling::SingleCutout
+        && matches!(filter, Some(super::RayFilter::RayReconstruction(_)))
+        && distant_path
+    {
+        specialization.push_str("#define TI_RIGID_VERTEX 1\n");
+    }
+    if single_sun || vertex_fetch != VertexFetch::General {
         specialization.push_str("#define TI_BASIC_VERTEX 1\n");
     }
     if distant {
@@ -1059,7 +1068,7 @@ mod tests {
             ray_generation: false,
             dense_local: false,
             fixed_level_queue: false,
-            uniform_pose_stride: false,
+            vertex_fetch: VertexFetch::General,
             progressive: true,
             opaque: false,
             diffuse_only_transmission: false,
@@ -1622,7 +1631,11 @@ mod tests {
             assert!(!other.accepts_filter(method));
         }
         f.filter = Some(method);
-        f.uniform_pose_stride = true;
+        f.vertex_fetch = if cache.is_none() {
+            VertexFetch::Rigid32
+        } else {
+            VertexFetch::Mixed32
+        };
         let mut sources = vec![];
         for pass in [Pass::Integrate, Pass::FrameSeed] {
             let extent = match (pass, cache) {
@@ -1652,6 +1665,7 @@ mod tests {
                 pass == Pass::FrameSeed
             );
             assert!(text.contains("#define TI_UNIFORM_POSE_STRIDE 1"));
+            assert_eq!(text.contains("#define TI_RIGID_VERTEX 1"), cache.is_none());
             assert!(text.contains("#define TI_BASIC_VERTEX 1"));
             assert!(!text.contains("#define TI_SINGLE_SUN 1"));
             let has = |name| src.interface_bindings.iter().any(|b| b.name == name);

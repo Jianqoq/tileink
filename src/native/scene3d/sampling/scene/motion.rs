@@ -9,6 +9,9 @@ use std::rc::{Rc, Weak};
 #[derive(Default)]
 pub(in crate::native::scene3d::sampling) struct History {
     previous: Option<Weak<()>>,
+    // Source of the last sparse update. A rotating destination is two
+    // captures old, so matching only the most recent revision loses stops.
+    stream_parent: Option<Weak<()>>,
     image: Option<Snapshot>,
     pub(super) keep_pose: bool,
     spare: Option<Snapshot>,
@@ -30,6 +33,13 @@ struct Kernels {
     meshes: u32,
     grid: [u32; 2],
     store: ShaderPipeline,
+    sparse: bool,
+}
+
+pub(super) struct Capture {
+    end: u32,
+    work: u32,
+    sparse: bool,
 }
 // Texels are addressed with a 12-bit column in capture and reprojection.
 // Short images are one row wide, so the same mask applies without padding.
@@ -116,6 +126,7 @@ impl History {
         if self.previous.as_ref().is_some_and(|p| p.ptr_eq(&id)) {
             return;
         }
+        self.stream_parent = scene.sparse_transform_parent().cloned();
         if self.keep_pose {
             std::mem::swap(&mut self.image, &mut self.spare);
         }
@@ -135,6 +146,7 @@ impl History {
     pub(super) fn release_retained(&mut self) {
         self.keep_pose = false;
         self.spare = None;
+        self.stream_parent = None;
     }
     pub(super) const fn retained(&self) -> Option<&Snapshot> {
         self.spare.as_ref()
@@ -149,6 +161,26 @@ impl History {
             None
         }
     }
+    fn can_patch(&self, scene: &QueryView, dst: &Snapshot) -> bool {
+        let Some(parent) = scene.sparse_transform_parent() else {
+            return false;
+        };
+        let [w, h] = extent(scene.affine_rows());
+        if !self.previous.as_ref().is_some_and(|p| p.ptr_eq(parent))
+            || dst.groups.is_some()
+            || dst.texture.size() != (w, h)
+        {
+            return false;
+        }
+        if self.keep_pose {
+            self.stream_parent
+                .as_ref()
+                .is_some_and(|base| dst.transforms.ptr_eq(base))
+        } else {
+            dst.transforms.ptr_eq(parent)
+        }
+    }
+
     // Put offsets beside the camera constants. Both kernels now consume
     // one exact integer table. No dependent texture lookup or unpacking.
     pub(super) fn append_table(
@@ -156,7 +188,7 @@ impl History {
         scene: &QueryView,
         prior: Option<&Snapshot>,
         raw: &mut Vec<u8>,
-    ) -> Result<Option<[u32; 2]>> {
+    ) -> Result<Option<Capture>> {
         if self
             .previous
             .as_ref()
@@ -184,6 +216,23 @@ impl History {
         } else {
             3 * scene.transform_count() as u32
         };
+        // Rigid streams have no vertex suffix. Only preserve a prefix when
+        // the actual destination belongs to this uninterrupted update chain.
+        if transforms != 0 && end == start && dst.as_ref().is_some_and(|d| self.can_patch(scene, d))
+        {
+            let work = transforms / 3;
+            raw[base..base + 16].copy_from_slice(bytemuck::bytes_of(&[
+                start,
+                0,
+                work,
+                u32::from(self.keep_pose),
+            ]));
+            return Ok(Some(Capture {
+                end,
+                work,
+                sparse: true,
+            }));
+        }
         let work = vertices
             .checked_add(transforms)
             .ok_or_else(|| invalid("pose dispatch too large"))?;
@@ -193,7 +242,11 @@ impl History {
             work,
             transforms,
         ]));
-        Ok(Some([end, work]))
+        Ok(Some(Capture {
+            end,
+            work,
+            sparse: false,
+        }))
     }
     pub(super) fn capture(
         &mut self,
@@ -201,7 +254,7 @@ impl History {
         device: &super::SamplingDevice,
         scene: &QueryView,
         [settings, meta, meshes, objects]: [Res; 4],
-        [end, work]: [u32; 2],
+        Capture { end, work, sparse }: Capture,
     ) -> Result<()> {
         if work == 0 {
             return Ok(());
@@ -242,15 +295,20 @@ impl History {
         if self
             .kernels
             .as_ref()
-            .is_none_or(|k| k.meshes < layout.meshes || k.grid != grid)
+            .is_none_or(|k| k.meshes < layout.meshes || k.grid != grid || k.sparse != sparse)
         {
             let code = super::super::resident::prelude(concat!(
                 "\n// TI_SCENE_FUNCTIONS\n",
                 include_str!("../../../../shaders/sampling/scene/capture.hlsli"),
             ));
+            let (input, code) = if sparse {
+                ("worklist", format!("#define TI_CAPTURE_DIRTY 1\n{code}"))
+            } else {
+                ("mesh_buffers", code)
+            };
             let store = super::super::program::indexed_kernel(
                 grid,
-                &["raw_data", "mesh_buffers", "objects"],
+                &["raw_data", input, "objects"],
                 &code,
                 "",
                 "capture(p);}",
@@ -258,6 +316,7 @@ impl History {
             )?;
             self.kernels = Some(Kernels {
                 meshes: layout.meshes,
+                sparse,
                 grid,
                 store,
             });
@@ -266,11 +325,22 @@ impl History {
             .kernels
             .as_ref()
             .ok_or_else(|| invalid("no motion kernel"))?;
-        let dst = if partial {
+        let dst = if partial || sparse {
             b.import_texture(image)?
         } else {
             b.overwrite_texture(image)?
         };
-        b.record(&kernel.store, &[settings, meta, meshes, objects, dst])
+        let input = if sparse {
+            let bits = scene
+                .transform_bits()
+                .ok_or_else(|| invalid("missing transform mask"))?;
+            Res(b
+                .batch
+                .read_buffer(bits)
+                .map_err(crate::NativeError::Recording)?)
+        } else {
+            meshes
+        };
+        b.record(&kernel.store, &[settings, meta, input, objects, dst])
     }
 }

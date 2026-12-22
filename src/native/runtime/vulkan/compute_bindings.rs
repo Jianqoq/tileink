@@ -172,7 +172,7 @@ impl Frame {
                     );
                     (
                         gpu[id.index()].buffer(),
-                        self.uniform_offsets[id.index()].unwrap_or(0),
+                        self.upload_offsets[id.index()].unwrap_or(0),
                         if binding.kind == BindingKind::Uniform {
                             u64::from(binding.size)
                         } else {

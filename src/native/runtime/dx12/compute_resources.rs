@@ -11,7 +11,7 @@ pub(super) struct Resources {
     pub(super) instances: u64,
     staging: Vec<super::buffer_cache::Buffer>,
     storage: Vec<super::buffer_cache::Buffer>,
-    uniform_offsets: Vec<Option<u64>>,
+    upload_offsets: Vec<Option<u64>>,
 }
 
 impl Resources {
@@ -21,17 +21,27 @@ impl Resources {
     )]
     pub fn record(
         device: &ID3D12Device,
-        list: &ID3D12GraphicsCommandList,
+        frame: &mut super::compute::Frame,
         batch: &ComputeBatch,
         staging: &mut super::buffer_cache::Pool,
         storage: &mut super::buffer_cache::Pool,
         pool: &mut super::texture_cache::Pool,
-        textures: &mut Vec<super::texture_cache::Image>,
+        streams: &mut super::staging::Streams,
     ) -> Result<Self> {
-        let uniforms = Uniforms::new(
+        let list = &frame.list;
+        let textures = &mut frame.textures;
+        let mut uniforms = Uniforms::new(
             batch,
             D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize,
         )?;
+        let mut stream_index = None;
+        if let Some(i) = super::super::compute::uniforms::read_stream(batch)
+            && let Some(stream) = streams.prepare(device, batch.resources()[i].bytes())
+        {
+            stream_index = Some(i);
+            frame.stream = Some(stream);
+            uniforms.offsets[i] = Some(0);
+        }
         // Empty / persistent-texture-only batches must not evict the previous
         // frame's upload cache: their next real draw can reuse it unchanged.
         let mut uploads = usize::from(!uniforms.bytes.is_empty())
@@ -71,7 +81,7 @@ impl Resources {
                 instances: 0,
                 staging: uniform.iter().cloned().collect(),
                 storage: Vec::new(),
-                uniform_offsets: uniforms.offsets,
+                upload_offsets: uniforms.offsets,
             };
             if let Some(pass) = &batch.graphics
                 && pass.needs_upload()
@@ -83,7 +93,13 @@ impl Resources {
                 this.staging.push(upload);
             }
             for (index, input) in batch.resources().iter().enumerate() {
-                if this.uniform_offset(index).is_some() {
+                if Some(index) == stream_index
+                    && let Some(stream) = &frame.stream
+                {
+                    this.handles.push(Some(stream.resource.clone()));
+                    continue;
+                }
+                if this.upload_offset(index).is_some() {
                     // Uniforms only assigns offsets into its nonempty arena.
                     let uniform = uniform.as_ref().expect("packed uniform arena");
                     this.handles.push(Some(uniform.resource.clone()));
@@ -180,8 +196,8 @@ impl Resources {
             .as_ref()
             .expect("materialized compute resource")
     }
-    pub fn uniform_offset(&self, index: usize) -> Option<u64> {
-        self.uniform_offsets[index]
+    pub fn upload_offset(&self, index: usize) -> Option<u64> {
+        self.upload_offsets[index]
     }
     pub fn into_owners(
         self,

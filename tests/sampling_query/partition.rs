@@ -391,6 +391,89 @@ fn dirty_slot_stream_deduplicates_and_skips_padding() -> Result<()> {
 }
 
 #[test]
+fn sparse_motion_catches_up_stopped_instances_in_both_history_images() -> Result<()> {
+    let Some((mut ctx, _)) = device()? else {
+        return Ok(());
+    };
+    ctx.set_pass_profiling(true)?;
+    let d = SamplingDevice::new(&ctx);
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let tex = ctx.create_texture(1, 1)?;
+    const COUNT: usize = 33;
+    let mut depths = [0.8; COUNT];
+    depths[32] = 0.25;
+    let scene = layers(&ctx, &chain, &tex, &depths)?;
+    // Slots 0 and 32 share a bit position in different words. Slot 31
+    // exercises the high bit, and slot 32 appears twice.
+    let dirty = d.upload([4, 1], &[[0.; 4], [31.; 4], [32.; 4], [32.; 4]])?;
+    let pad = d.upload([1, 1], &[[-1.; 4]])?;
+    for rotate in [false, true] {
+        let mut cache = QueryCache::new(&d);
+        let mut pass = GpuVisibility::new(&d, [32, 16])?;
+        if rotate {
+            pass.enable_secondary_motion();
+        } else {
+            pass.enable_motion();
+        }
+        pass.run(scene.tracked_queries(&mut cache)?, PrimaryCamera::default())?
+            .wait()?;
+        let mut previous = 0.;
+        for (frame, (x, moved)) in [
+            (0.125, true),
+            (0.125, false),
+            (0.125, false),
+            (-0.125, true),
+            (-0.125, false),
+            (-0.125, false),
+            (0.25, true), // dense producer, followed by two empty dirty lists
+            (0.25, false),
+            (0.25, false),
+            (-0.25, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut rows = vec![[1., 0., 0., 0.]; COUNT];
+            rows[32][3] = x;
+            rows.extend([[0., 1., 0., 0.]; COUNT]);
+            rows.extend(depths.map(|z| [0., 0., 1., z]));
+            let rows = d.upload([COUNT as u32, 3], &rows)?;
+            let view = if frame == 6 {
+                cache.gpu_transforms(&rows)?
+            } else {
+                cache.gpu_dirty_transforms(&rows, if moved { &dirty } else { &pad })?
+            };
+            let profile = pass
+                .run(view, PrimaryCamera::default())?
+                .wait_with_gpu_profile()?
+                .expect("profiled visibility");
+            let v = d.read_f32(pass.hits())?[2 * 512 + 8 * 32 + 16];
+            let expected = 16. * (previous - x);
+            assert!(
+                (v[0] - expected).abs() < 1e-4 && v[1].abs() < 1e-4,
+                "rotate={rotate}, frame={frame}, motion={v:?}, expected={expected}"
+            );
+            if frame == 6 || (rotate && frame == 7) {
+                // Reestablish a dense baseline in every rotating destination.
+                assert!(
+                    profile.passes.iter().any(|p| p.grid == Some([13, 1, 1])),
+                    "missing dense capture at frame {frame}"
+                );
+            } else if frame >= 2 {
+                // Sparse capture tests one mask bit per logical slot.
+                assert!(
+                    profile.passes.iter().any(|p| p.grid == Some([5, 1, 1])),
+                    "missing sparse capture at frame {frame}"
+                );
+            }
+            previous = x;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn large_streamed_batch_stays_incremental() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

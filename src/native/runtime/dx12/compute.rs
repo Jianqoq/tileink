@@ -18,6 +18,7 @@ pub struct Frame {
     mesh_copies: Vec<std::rc::Rc<super::super::graphics::resident::Copies<ID3D12Resource>>>,
     pub(super) rays: Vec<std::rc::Rc<super::ray::Storage>>,
     pub(super) uploads: Vec<super::buffer_cache::Buffer>,
+    pub(super) stream: Option<super::staging::Stream>,
     pub(super) storage: Vec<super::buffer_cache::Buffer>,
     pub(super) tables: Option<super::compute_tables::Tables>,
     dispatch_signature: Option<ID3D12CommandSignature>,
@@ -94,6 +95,7 @@ impl Frame {
                 mesh_copies: vec![],
                 rays: Vec::new(),
                 uploads: Vec::new(),
+                stream: None,
                 storage: Vec::new(),
                 tables: None,
                 dispatch_signature: None,
@@ -126,13 +128,14 @@ impl Frame {
             }
             let gpu = super::compute_resources::Resources::record(
                 device,
-                &frame.list,
+                &mut frame,
                 batch,
                 &mut owners.staging,
                 &mut owners.storage,
                 &mut owners.textures,
-                &mut frame.textures,
+                &mut owners.streams,
             )?;
+            let profile = frame.profile.as_ref();
             let mut states = vec![D3D12_RESOURCE_STATE_COPY_DEST; batch.resources().len()];
             for (index, resource) in batch.resources().iter().enumerate() {
                 if let Resource::Texture(texture) = resource
@@ -275,8 +278,9 @@ impl Frame {
                 frame.list.SetPipelineState(&pipeline.state);
                 required_states.collect(pass, batch.resources());
                 for (id, state) in required_states.iter() {
-                    // Upload heaps stay in GENERIC_READ; packed constants are immutable.
-                    if gpu.uniform_offset(id).is_some() {
+                    // Upload constants are read-only. A streamed buffer promotes from
+                    // COMMON on its sole SRV read and decays when the list completes.
+                    if gpu.upload_offset(id).is_some() {
                         continue;
                     }
                     barriers.require(gpu.get(id), &mut states[id], state);

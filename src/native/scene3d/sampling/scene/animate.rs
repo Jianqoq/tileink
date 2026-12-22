@@ -14,9 +14,16 @@ pub(super) struct Stream {
     // Initial invalid rows have no split world translation yet.
     authored_origin: Option<super::SceneOrigin>,
     pub(super) world_positions: Option<Rc<Buffer>>,
-    dirty: Option<NativeTexture>,
+    dirty: Option<Dirty>,
     header: Vec<u32>,
     pub(super) layout: Option<Rc<Buffer>>,
+}
+struct Dirty {
+    slots: NativeTexture,
+    // One bit per slot for each of the two most recent transform updates.
+    // Bind only on sparse streams, independently of the UV corner metadata.
+    words: Buffer,
+    fresh: bool,
 }
 // ABI shared with animate.hlsl. Only rebuilds repopulate spare records.
 #[repr(u32)]
@@ -28,6 +35,22 @@ enum Operation {
     Dense = 4,
 }
 impl QueryView {
+    pub(super) fn transform_bits(&self) -> Option<&Buffer> {
+        self.motion.as_ref()?.dirty.as_ref().map(|d| &d.words)
+    }
+
+    // A regroup, origin change or revision wrap breaks the mask chain.
+    pub(super) fn sparse_transform_parent(&self) -> Option<&std::rc::Weak<()>> {
+        let stream = self.motion.as_ref()?;
+        stream.dirty.as_ref()?;
+        self.parent.as_ref().filter(|_| {
+            stream.header[3] == self.revision
+                && self.map.groups.is_none()
+                && self.transform_count() == self.keys.len()
+                && self.stats.instance_writes * 2 < self.keys.len()
+        })
+    }
+
     pub(super) fn dense_partition(&self) -> bool {
         self.motion
             .as_ref()
@@ -200,6 +223,26 @@ impl QueryCache {
             .adapter
             .acceleration(&build)
             .map_err(NativeError::Recording)?;
+        let refreshed = build.meshes.iter().any(|m| m.refresh);
+        // A changed skeleton can affect instances absent from a transform list.
+        let dirty =
+            dirty.filter(|_| !rebase && build.refit && v.revision != u32::MAX && !refreshed);
+        let changed = if let Some(slots) = dirty {
+            let prior = v.transform_bits();
+            let words = if let Some(buffer) = prior {
+                buffer.clone()
+            } else {
+                Buffer::new(&v.map.adapter, 8 * v.keys.len().max(1).div_ceil(32))
+                    .map_err(NativeError::Recording)?
+            };
+            Some(Dirty {
+                slots: slots.clone(),
+                words,
+                fresh: prior.is_none(),
+            })
+        } else {
+            None
+        };
         self.cursor = None;
         // Mode selects descriptor writes. Even a full rebuild consumes retained
         // ordinary descriptors when neither transforms nor addresses changed.
@@ -246,21 +289,16 @@ impl QueryCache {
             header.extend(build.meshes.iter().map(|m| u32::from(m.refresh)));
         }
         // The animation header stays on the host when we retain descriptors.
-        // At revision wrap the GPU must still clear dirty stamps.
         let dispatch_bytes = if (hold || reuse_dense) && v.revision != u32::MAX {
             0
         } else {
             4 * header.len()
         };
         v.stats = SceneStats::prepared(&map, &build, dispatch_bytes);
-        let refreshed = build.meshes.iter().any(|m| m.refresh);
         v.inputs = build.meshes;
         for m in &mut v.inputs {
             m.refresh = false;
         }
-        // A changed skeleton can affect instances absent from a transform list.
-        let dirty =
-            dirty.filter(|_| !rebase && build.refit && v.revision != u32::MAX && !refreshed);
         v.stats.instance_writes = if hold || reuse_dense {
             0
         } else if dense {
@@ -284,7 +322,7 @@ impl QueryCache {
             authored_origin,
             rows: rows.cloned(),
             origin,
-            dirty: dirty.cloned(),
+            dirty: changed,
             header,
             layout,
         });
@@ -336,7 +374,7 @@ impl Stream {
                     }
                 },
                 |t| {
-                    let (w, h) = t.size();
+                    let (w, h) = t.slots.size();
                     w * h
                 },
             )
@@ -346,8 +384,8 @@ impl Stream {
             args.push(b.import_texture(rows)?);
         }
         args.extend([objects, packet, assignment, output]);
-        if let Some(t) = &self.dirty {
-            args.push(b.import_texture(t)?);
+        if let Some(dirty) = &self.dirty {
+            args.push(b.import_texture(&dirty.slots)?);
         }
         if let Some(buffer) = &self.world_positions {
             // The first world frame always visits all slots, including
@@ -358,6 +396,17 @@ impl Stream {
                 b.batch.import_buffer(buffer, &[])
             };
             args.push(Res(resource.map_err(NativeError::Recording)?));
+        }
+        if let Some(dirty) = &self.dirty {
+            let mask = if dirty.fresh {
+                b.batch.overwrite_buffer(&dirty.words)
+            } else {
+                b.batch.import_buffer(&dirty.words, &[])
+            };
+            let mask = Res(mask.map_err(NativeError::Recording)?);
+            let size = v.keys.len().max(1).div_ceil(32) as u32;
+            b.record(&advance_mask(size, dirty.fresh)?, &[mask])?;
+            args.push(mask);
         }
         let stream = match (
             self.rows.is_some(),
@@ -373,6 +422,25 @@ impl Stream {
         let pipe = pipeline(groups, v.endpoints != 0, stream)?;
         b.record(&pipe, &args)
     }
+}
+
+fn advance_mask(words: u32, fresh: bool) -> Result<crate::ShaderPipeline> {
+    let source = include_str!("../../../../shaders/sampling/scene/advance_mask.hlsl");
+    super::super::gpu::program(
+        ShaderSources {
+            hlsl: Some(if fresh {
+                format!("#define FIRST_MASK 1\n{source}")
+            } else {
+                source.into()
+            }),
+            metal: None,
+        },
+        "advance_mask",
+        [words.div_ceil(64) * 8, 8],
+        &[R::Buffer],
+        vec![(0, "changed", B::ReadWriteBuffer)],
+    )
+    .map_err(|e| invalid(&e.to_string()))
 }
 
 /// Descriptor variants a caller can request during scene loading.
@@ -430,6 +498,10 @@ fn pipeline(groups: u32, gate: bool, stream: TransformStream) -> Result<crate::S
 
         kinds.push(R::Buffer);
         slots.push((8, "world_positions", B::ReadWriteBuffer));
+    }
+    if dirty {
+        kinds.push(R::Buffer);
+        slots.push((9, "changed", B::ReadWriteBuffer));
     }
     source.push_str(&super::prepare::with_writer(include_str!(
         "../../../../shaders/sampling/scene/animate.hlsl"

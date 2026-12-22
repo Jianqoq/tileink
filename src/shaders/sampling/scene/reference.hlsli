@@ -168,6 +168,14 @@ float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,fl
 float ti_survival(float3 beta){
     return clamp(asfloat(TI_RAW(17).z)*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
 }
+// Zero denotes rejection. The random dimension and compensation are
+// the same whether we decide before or after tracing the first segment.
+float ti_first_receiver(uint2 p,uint index,float3 beta){
+    float survive=ti_survival(beta);
+    uint key=ti_pcg(settings.options.x^0xcf236913u^settings.region.w);
+    key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
+    return ti_unit(key)>=survive?0.f:survive;
+}
 #endif
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
@@ -260,7 +268,10 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         TiHit screen=hit;
         bool visible=covered;
         float3 direction=-view,camera_origin=origin;
-#ifndef __spirv__
+        // In the fused RR pass the guide belongs to the exact primary
+        // sample being shaded. A second projection can pick a different
+        // triangle on a silhouette and would require a second traversal.
+#if !defined(__spirv__) && !TI_FUSED_RR_CAMERA
         // Match the unfused visibility kernel's projection and division.
         // Even a last-bit difference can change the triangle at a silhouette.
         float camera_far=far_t;
@@ -647,6 +658,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 // Keep the draw, density and MIS intact. Only visibility
                 // for an identically zero response can be discarded.
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,false);
+#if TI_KEEP_AXIS
+                receiver_n=c.two_sided?0:hit.normal;
+#endif
                 if(c.weight>0){
                     if(ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w))
                         c.weight*=ti_light_visibility(hit.position,face,c.ray,departure);
@@ -742,7 +756,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             x=ti_guided_sample(proposal,alternate,l,hit.normal,view,pair_u,choices);
             if(TI_FIRST_HIT(bounce))signals.proposal=x.dir;
 #else
-#if (!defined(__spirv__) || TI_LOCAL_RAYGEN) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT && TI_ROUGH_BASE
+#if TI_ROUGH_BASE && (TI_FUSED_RR_CAMERA || ((!defined(__spirv__) || TI_LOCAL_RAYGEN) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT))
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
@@ -832,7 +846,18 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // Continue to apply closest-ray alpha cutoffs and self-hit rejection.
         // A miss still needs the original sky and MIS evaluation.
         bool terminal=bounce==settings.features.y;
-        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure,terminal);
+        bool visibility_only=terminal;
+#if TI_ROULETTE && TI_FUSED_RR_CAMERA
+        // This draw applies only to a non-emitting first hit. A miss
+        // still receives the full sky contribution with the original MIS.
+        bool first_receiver=bounce==0u && x.delta==0u && TI_RAW(4).y!=0u;
+        float survive=first_receiver?ti_first_receiver(p,index,beta):1.f;
+        // Both RR distances are weighted by the corresponding radiance.
+        // With no direct light and no surviving suffix the weights are zero,
+        // so any valid blocker suffices. Keep the full endpoint tests.
+        visibility_only=visibility_only || (survive==0 && !any(radiance!=0) && !any(signals.diffuse!=0));
+#endif
+        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure,visibility_only);
         if(found && terminal){
             signals.segments=float(bounce+2u);
             break;
@@ -841,15 +866,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure);
 #endif
 #if TI_ROULETTE && TI_FILTERED_PATH && TI_SURFACE_ONLY && !TI_LOCAL && !TI_FRAME_CACHE
-        // First indirect receiver. The query already gives us the distance
-        // guide and guarantees a non-emitting surface without a medium.
-        // Keep sky misses in full, including the complementary BSDF MIS.
-        // The survival decision precedes all shading at this vertex.
+#if TI_FUSED_RR_CAMERA
+        if(found && first_receiver){
+#else
         if(bounce==0u && found && x.delta==0u && TI_RAW(4).y!=0u){
-            float survive=ti_survival(beta);
-            uint key=ti_pcg(settings.options.x^0xcf236913u^settings.region.w);
-            key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
-            if(ti_unit(key)>=survive){
+            float survive=ti_first_receiver(p,index,beta);
+#endif
+            if(survive==0){
                 signals.segments=2.f;
                 signals.distance=min(65504.f,target.t);
                 break;
@@ -890,7 +913,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             if(bounce==0u)signals.distance=65504.0f;
             if(config.x!=0u){
                 float3 sky_light=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
+#if TI_KEEP_AXIS
+                    hit.position,receiver_n,sky_mass);
+#else
                     hit.position,ti_proposal_axis(hit,false),sky_mass);
+#endif
                 radiance+=sky_light;
 #if TI_RESTIR_PT
                 if(pt_surface)ti_pt_offer(signals.pt,p,2u*bounce+1u,sky_light,sky_light*fraction,
@@ -903,7 +930,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         receiver=hit.position;
 #if TI_DECODED_AXIS && (TI_DEFERRED || TI_INLINE_PATH)
         receiver_n=receiver_axis;
-#else
+#elif !TI_KEEP_AXIS
         receiver_n=ti_proposal_axis(hit,volume);
 #endif
 #endif

@@ -47,6 +47,7 @@ struct GpuOwners {
     fence: ID3D12Fence,
     pending: Pending<compute::Frame>,
     staging: buffer_cache::Pool,
+    streams: staging::Streams,
     storage: buffer_cache::Pool,
     tables: Vec<compute_tables::Tables>,
     commands: Vec<command_cache::Commands>,
@@ -273,6 +274,9 @@ impl Dx12 {
         };
         // Never recycle on Drop or uncertain submission: only a confirmed fence
         // permits overwriting upload memory that belonged to an earlier frame.
+        if let Some(stream) = work.stream.take() {
+            self.gpu.streams.retire(stream);
+        }
         self.gpu.staging.retire(std::mem::take(&mut work.uploads));
         self.gpu.storage.retire(std::mem::take(&mut work.storage));
         if work.secondary {

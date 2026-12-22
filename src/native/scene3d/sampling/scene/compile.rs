@@ -341,13 +341,20 @@ pub(super) fn compile<'a>(
     #[cfg(feature = "metal")]
     let geometry_parent = None;
     let identity = Rc::new(());
+    let extended = build
+        .meshes
+        .iter()
+        .any(|m| m.stride as usize > size_of::<Vertex>());
     Ok(QueryView {
         // Geometry slots keep their vertex layout through refits and pose changes.
-        compact_poses: has_pose && !tangent_pose,
-        extended: build
-            .meshes
-            .iter()
-            .any(|m| m.stride as usize > size_of::<Vertex>()),
+        vertex_fetch: if extended || tangent_pose {
+            super::VertexFetch::General
+        } else if has_pose {
+            super::VertexFetch::Mixed32
+        } else {
+            super::VertexFetch::Rigid32
+        },
+        extended,
         irregular_masks,
         material_count: usize::MAX,
         motion: None,

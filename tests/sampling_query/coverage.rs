@@ -343,6 +343,67 @@ fn textured_cutout(ctx: &NativeContext) -> Result<(pbr::Atlas, pbr::Material, [V
 }
 
 #[test]
+fn dirty_transforms_preserve_cutout_uv_corners() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, material, surface) = textured_cutout(&ctx)?;
+    let mesh = Mesh::new(&ctx, &surface, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[material],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::Z * 0.25),
+            motion_id: 1,
+            material: 0,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&device);
+    let mut hits = GpuVisibility::new(&device, [37, 13])?;
+    hits.enable_secondary_motion();
+    hits.set_materials(&atlas, scene.materials)?;
+    let mut path = GpuTransport::new(&hits)?;
+    path.schedule = PathSchedule::Local;
+    path.sampling = PathSampling::Stratified;
+    path.split_signals = true;
+    let lights = GpuLights::new(&device, &[Light::lux([0., 0., 1.], [3.; 3])])?;
+    let cfg = TransportSettings {
+        mode: TransportMode::Path,
+        rays: ReferenceSettings {
+            samples: 1,
+            max_bounces: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut draw = |view: &QueryView| -> Result<Vec<[f32; 4]>> {
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        path.render(view, &hits, &lights, cfg)?.wait()?;
+        Ok(device.read_f32(path.signals(&hits).ok_or("missing lighting")?.radiance)?)
+    };
+    let expected = draw(scene.queries(&mut cache, |_| QueryFlags::default())?)?;
+    assert!(expected.iter().any(|v| v[1] > 0.));
+    // Even identical rows enter the duplicate check. The claim must not
+    // overwrite the UV pattern used by the compact Local material fetch.
+    let rows = device.upload(
+        [1, 3],
+        &[[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.25]],
+    )?;
+    let slots = device.upload([2, 1], &[[0.; 4]; 2])?;
+    let actual = draw(cache.gpu_dirty_transforms(&rows, &slots)?)?;
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(*a, b, "texel {i}");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result<()> {
     let Some((ctx, device)) = device()? else {
         return Ok(());

@@ -141,6 +141,7 @@ impl Dx12 {
                     fence,
                     pending: Pending::new(),
                     staging: super::buffer_cache::Pool::default(),
+                    streams: super::staging::Streams::default(),
                     storage: super::buffer_cache::Pool::default(),
                     tables: Vec::new(),
                     commands: Vec::new(),

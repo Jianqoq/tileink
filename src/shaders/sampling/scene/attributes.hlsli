@@ -28,7 +28,11 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     else
 #endif
     tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
+#if TI_RIGID_VERTEX
+    uint stream=slot;
+#else
     uint stream=info.w<0?slot+2:slot;
+#endif
     // Negative layouts carry the bind stride and an optional tangent bit.
 #if TI_UNIFORM_POSE_STRIDE
     const uint vertex_stride=32;
@@ -40,16 +44,28 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     float3 w=float3(1-id.z-id.w,id.zw);
     [unroll] for(uint i=0;i<3;i++){
         uint base=stride*tri[i],v=vertex_stride*tri[i];
+#if TI_RIGID_VERTEX
+        // Two aligned vectors cover the bind position, normal and UV0.
+        // Posed vertices store the normal at a different offset.
+        float4 head=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v));
+        float4 tail=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v+16u));
+        x[i]=head.xyz;
+        float3 ni=float3(head.w,tail.xy);
+#else
 #if TI_REUSE_EDGES
         if(!rebuild)x[i]=0;
         else
 #endif
         x[i]=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v));
         float3 ni=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v+(info.w<0?16:12)));
+#endif
         n+=w[i]*ni;
 #ifdef TI_PATH_SURFACE
         vertex_n[i]=ni;
 #endif
+#if TI_RIGID_VERTEX
+        uv[i]=float4(tail.zw,0,0);
+#else
 #if TI_SINGLE_CUTOUT
         // Reuse coverage's indexed UV0 corners for base color. Unmasked
         // meshes may have arbitrary UVs. An all-zero pattern still carries
@@ -61,6 +77,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
             uv[i]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+24)),0,0);
 #if TI_SINGLE_CUTOUT
         else uv[i]=float4(float2((corners>>uint2(shift,shift+1u))&1u),0,0);
+#endif
 #endif
         other[i]=0;
 #ifndef TI_BASIC_VERTEX

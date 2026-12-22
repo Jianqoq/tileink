@@ -73,7 +73,10 @@ float3 ti_proposal_axis(TiHit h,bool volume){
     if(TI_RAW(17).x==0)return h.normal;
     if(volume)return 0;
     uint row=objects.Load(88+80*h.obj);
-    if(row<TI_ROWS(0).y && (read_image(0,int2(8,row)).z>0 || read_image(0,int2(10,row)).w>0))return 0;
+    #if !TI_FUSED_RR_CAMERA
+    if(row>=TI_ROWS(0).y)return h.normal;
+#endif
+    if(read_image(0,int2(8,row)).z>0 || read_image(0,int2(10,row)).w>0)return 0;
     return h.normal;
 #endif
 }
@@ -131,12 +134,18 @@ float ti_daylight_sky_mass(TiHit hit){
     return 0.025f+0.95f*((sun+diffuse)>0?diffuse/(sun+diffuse):0.5f);
 }
 #endif
+// The same direct-light proposal also weights an escaping BSDF sample.
+// Keep its sidedness even when a per-face material overrides the instance.
+#define TI_KEEP_AXIS (TI_FUSED_RR_CAMERA && TI_STANDARD && TI_SURFACE_ONLY && !TI_DEFERRED && !TI_INLINE_PATH)
 struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
     // Competing direct sky probability on a continuation miss.
     // Zero uses the tree. Negative reserves the connection for the sun.
     float sky_mass;
+#if TI_KEEP_AXIS
+    bool two_sided;
+#endif
     uint id;
 #if TI_RESTIR_PT
     uint key;
@@ -153,6 +162,9 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     float3 axis=(TI_RAW(17).x!=0u && transmit)?0:h.normal;
 #else
     float3 axis=ti_proposal_axis(h,volume);
+#endif
+#if TI_KEEP_AXIS
+    c.two_sided=!any(axis!=0);
 #endif
     uint key=0;
     weight=1;

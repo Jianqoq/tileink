@@ -270,7 +270,13 @@ pub(super) fn allocate(
         )?;
         use crate::native::runtime::allocations::{self, AllocationKind as Kind};
         let resource = resource.ok_or("DX12 Texture creation returned no resource")?;
-        allocations::dx(device, &resource, &desc, Kind::Texture);
+        allocations::dx(
+            device,
+            &resource,
+            &desc,
+            D3D12_HEAP_TYPE_DEFAULT,
+            Kind::Texture,
+        );
         Ok(resource)
     }
 }

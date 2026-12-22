@@ -59,6 +59,49 @@ pub(crate) fn immutable_uniforms(batch: &ComputeBatch) -> impl Iterator<Item = u
         })
 }
 
+// A frame-sized transient stream can be consumed straight from mapped device
+// memory. Bound the resident part of each in-flight batch to one upload page.
+// Tiny data already packs efficiently. Bulk setup data should not pin a large
+// host-visible allocation after the first frame.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(crate) const MAX_STREAM: usize = 8 << 20;
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(crate) fn read_stream(batch: &ComputeBatch) -> Option<usize> {
+    if batch.graphics.is_some()
+        || !batch
+            .commands()
+            .iter()
+            .all(|c| matches!(c, super::Command::Dispatch(_)))
+    {
+        return None;
+    }
+    // Only consider the largest input. Its shader must be the sole consumer.
+    // An alias, CPU readback or AS build needs the normal transitions.
+    let (index, _) = batch
+        .resources()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match r {
+            Resource::Buffer(bytes) if ((64 << 10)..=MAX_STREAM).contains(&bytes.len()) => {
+                Some((i, bytes.len()))
+            }
+            _ => None,
+        })
+        .max_by_key(|&(_, len)| len)?;
+    if batch.outputs().iter().any(|id| id.index() == index) {
+        return None;
+    }
+    let mut uses = batch
+        .passes()
+        .iter()
+        .flat_map(|pass| &pass.bindings)
+        .filter(|(_, id)| id.index() == index);
+    let (binding, _) = uses.next()?;
+    (binding.kind == BindingKind::Read && binding.count == 1 && uses.next().is_none())
+        .then_some(index)
+}
+
 #[cfg(test)]
 #[path = "../tests/uniforms.rs"]
 mod tests;

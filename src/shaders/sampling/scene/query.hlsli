@@ -1,4 +1,5 @@
 #define TI_HARDWARE 1
+#define TI_FUSED_RR_CAMERA (TI_DISTANT_PATH && TI_RR_OUTPUT && !TI_FRAME_CACHE && !TI_RESTIR_PT && !TI_LOCAL)
 // A compound instance points to its first logical object. Geometry order
 // matches the material/pose table. CLAS uses geometry IDs for triangles
 // instead and never shares this layout.
@@ -38,7 +39,9 @@ float3x4 ti_indexed_triangle(uint obj,uint prim,out float3 x,out float3 y,out fl
     uint stride=layout_info.w<0?(layout_info.w<-255?48u:32u):uint(layout_info.w);
 #endif
     ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+#if !TI_RIGID_VERTEX
     if(layout_info.w<0)slot+=2u;
+#endif
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
     x=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x));
     y=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y));
@@ -339,10 +342,9 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
-#if defined(__spirv__) && TI_LOCAL_RAYGEN && TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE)
-    // With only opaque triangles a camera ray has no candidate work.
-    // A separate query gives SPIR-V constant traversal flags. Secondary
-    // rays still visit candidates for exact rejection at the source.
+#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && (TI_LOCAL_RAYGEN || TI_FUSED_RR_CAMERA)
+    // Only camera rays can commit opaque triangles without inspecting
+    // candidates. Keep their traversal flags constant on both backends.
     if(source.x==~0u){
         RayQuery<TI_PRIMITIVE_FLAGS | RAY_FLAG_FORCE_OPAQUE> primary;
         primary.TraceRayInline(scene_as,0u,mask,ray);

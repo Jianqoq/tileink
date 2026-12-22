@@ -160,6 +160,7 @@ pub(super) fn dx(
     device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
     resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    heap_type: windows::Win32::Graphics::Direct3D12::D3D12_HEAP_TYPE,
     kind: AllocationKind,
 ) {
     use windows::{
@@ -194,7 +195,7 @@ pub(super) fn dx(
                 };
                 // SAFETY: node zero belongs to this live device. UMA shares L0.
                 let heap = unsafe { device.GetCustomHeapProperties(0, D3D12_HEAP_TYPE_DEFAULT) };
-                dx_local(kind, heap.MemoryPoolPreference == D3D12_MEMORY_POOL_L0)
+                dx_local(heap_type, heap.MemoryPoolPreference == D3D12_MEMORY_POOL_L0)
             },
             extent,
             buffers,
@@ -230,14 +231,20 @@ pub(super) fn dx(
 #[cfg(all(test, feature = "dx12"))]
 #[test]
 fn unified_memory_places_host_heaps_on_the_local_segment() {
-    for kind in [AllocationKind::Upload, AllocationKind::Readback] {
-        assert!(dx_local(kind, true));
-        assert!(!dx_local(kind, false));
+    use windows::Win32::Graphics::Direct3D12::*;
+    for heap in [D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_TYPE_READBACK] {
+        assert!(dx_local(heap, true));
+        assert!(!dx_local(heap, false));
     }
-    assert!(dx_local(AllocationKind::Acceleration, false));
+    assert!(dx_local(D3D12_HEAP_TYPE_DEFAULT, false));
+    assert!(dx_local(D3D12_HEAP_TYPE_GPU_UPLOAD, false));
 }
 
 #[cfg(feature = "dx12")]
-const fn dx_local(kind: AllocationKind, unified: bool) -> bool {
-    unified || !matches!(kind, AllocationKind::Upload | AllocationKind::Readback)
+const fn dx_local(
+    heap: windows::Win32::Graphics::Direct3D12::D3D12_HEAP_TYPE,
+    unified: bool,
+) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD};
+    unified || !matches!(heap, D3D12_HEAP_TYPE_UPLOAD | D3D12_HEAP_TYPE_READBACK)
 }

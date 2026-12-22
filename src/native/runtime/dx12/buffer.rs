@@ -46,7 +46,7 @@ pub fn create(
         let resource: ID3D12Resource =
             resource.ok_or("DX12 buffer creation returned no resource")?;
         use crate::native::runtime::allocations::{self, AllocationKind as Kind};
-        let kind = if heap == D3D12_HEAP_TYPE_UPLOAD {
+        let kind = if matches!(heap, D3D12_HEAP_TYPE_UPLOAD | D3D12_HEAP_TYPE_GPU_UPLOAD) {
             Kind::Upload
         } else if heap == D3D12_HEAP_TYPE_READBACK {
             Kind::Readback
@@ -55,7 +55,7 @@ pub fn create(
         } else {
             Kind::Buffer
         };
-        allocations::dx(device, &resource, &desc, kind);
+        allocations::dx(device, &resource, &desc, heap, kind);
         if let Some(contents) = contents {
             let mut pointer = std::ptr::null_mut();
             resource.Map(

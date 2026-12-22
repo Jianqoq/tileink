@@ -30,10 +30,14 @@ float3 ti_albedo(float mu,float alpha){
 }
 // Kulla-Conty missing-energy lobe, cosine included. The product of
 // directional losses makes the correction reciprocal. No highlight clamp.
-float3 ti_multiple(float3 e,float mu,float alpha,float3 favg){
+// Both base lobes share the directional albedo, including its LUT taps.
+float ti_multiple_energy(float3 e,float mu,float alpha){
     if(alpha<=0||e.z>=0.99999f)return 0;
     float loss=(1-e.x)*(1-ti_albedo(mu,alpha).x)/(1-e.z);
-    return (0.31830988618f*mu*loss*e.z)*favg*favg/max(1e-6f,1-favg*(1-e.z));
+    return 0.31830988618f*mu*loss*e.z;
+}
+float3 ti_multiple(float energy,float average,float3 favg){
+    return energy*favg*favg/max(1e-6f,1-favg*(1-average));
 }
 #if !TI_SURFACE_ONLY
 // Reciprocal two-sided residual. Divide transmitted radiance by eta^2
@@ -71,8 +75,10 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
             float3 n=l.coat_n,t=ti_axis(n),b=cross(n,t);
             response+=l.coat*ti_reflection_kernel(float3(dot(t,view),dot(b,view),dot(n,view)),
                 float3(dot(t,dir),dot(b,dir),dot(n,dir)),l.coat_alpha.xx,atom);
-            if(!atom && dot(n,dir)>0)
-                response+=l.coat*ti_multiple(ti_albedo(dot(n,view),l.coat_alpha),dot(n,dir),l.coat_alpha,1);
+            if(!atom && dot(n,dir)>0){
+                float3 coat_e=ti_albedo(dot(n,view),l.coat_alpha);
+                response+=l.coat*ti_multiple(ti_multiple_energy(coat_e,dot(n,dir),l.coat_alpha),coat_e.z,1);
+            }
         }
         if(d.z<=0)return response;
         float3 h=normalize(v+d);
@@ -82,8 +88,9 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
         float3 mirror=body*metal*metal_rgb+opaque*spec*ti_glass_fresnel(vh,l.eta,z)+l.glass*f;
         response+=mirror*ti_reflection_kernel(v,d,l.alpha,atom);
         if(!atom){
-            response+=body*metal*ti_multiple(e,d.z,alpha,base+(1-base)/21);
-            response+=opaque*ti_multiple(e,d.z,alpha,avg);
+            float energy=ti_multiple_energy(e,d.z,alpha);
+            response+=body*metal*ti_multiple(energy,e.z,base+(1-base)/21);
+            response+=opaque*ti_multiple(energy,e.z,avg);
             matte=diffuse*(1-back)*d.z*0.31830988618f;
             response+=matte;
             if(l.sheen>0){

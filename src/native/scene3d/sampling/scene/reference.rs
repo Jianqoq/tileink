@@ -475,10 +475,15 @@ impl GpuReferenceTracer {
             fixed_level_queue: false,
             // single_sun excludes extended binds. A uniform stride helps
             // DXIL here but regressed the measured SPIR-V lighting kernels.
-            uniform_pose_stride: single_sun
+            vertex_fetch: if single_sun
                 && local
-                && scene.compact_poses
-                && context.backend() == crate::NativeBackend::Dx12,
+                && scene.vertex_fetch == super::VertexFetch::Mixed32
+                && context.backend() == crate::NativeBackend::Dx12
+            {
+                scene.vertex_fetch
+            } else {
+                super::VertexFetch::General
+            },
             // The producer and resume pass must agree on the permutation.
             progressive: options.samples > 1
                 && matches!(
@@ -645,10 +650,10 @@ impl GpuReferenceTracer {
             ));
         }
         features.filter = filter.map(|f| f.method);
-        // The fused distant Path entry has its own material fetch. It can
-        // use the same fixed stride without requiring a particular light.
         if features.filter.is_some() && features.distant_path() {
-            features.uniform_pose_stride = !scene.extended && scene.compact_poses;
+            features.vertex_fetch = scene.vertex_fetch;
+            // Absence of glass still allows diffuse transmission on sheets.
+            features.diffuse_only_transmission = !palette.has_glass;
         }
         features.tile_record =
             self.restir_pt.is_none() && features.can_pack_tile(context.backend(), scene.keys.len());

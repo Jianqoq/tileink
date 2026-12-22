@@ -25,8 +25,12 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
     float3 x=0;
     [unroll] for(uint k=0;k<3;k++){
         float3 vertex;
+#if TI_RIGID_VERTEX
+        vertex=asfloat(mesh_buffers[NonUniformResourceIndex(3*slot)].Load3(32u*ids[k]));
+#else
         if(info.w<0)vertex=prior(offset+ids[k]).xyz;
         else vertex=asfloat(mesh_buffers[NonUniformResourceIndex(3*slot)].Load3(uint(info.w)*ids[k]));
+#endif
         x+=vertex*weights[k];
     }
     return x;

@@ -163,7 +163,13 @@ fn attachment(
     }
     use crate::native::runtime::allocations::{self, AllocationKind as Kind};
     let resource = resource.ok_or("DX12 Attachment creation returned no resource")?;
-    allocations::dx(device, &resource, &desc, Kind::Attachment);
+    allocations::dx(
+        device,
+        &resource,
+        &desc,
+        D3D12_HEAP_TYPE_DEFAULT,
+        Kind::Attachment,
+    );
     Ok(resource)
 }
 fn compile(

@@ -130,6 +130,16 @@ pub(super) const QUERY: &str = concat!(
     include_str!("../../../shaders/sampling/scene/query.hlsli")
 );
 const EXACT: usize = 1 << 24;
+
+// Fixed fetches require every bind vertex to have the basic layout.
+// A compact pose also occupies 32 bytes but its normal starts at byte 16.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VertexFetch {
+    General,
+    Rigid32,
+    Mixed32,
+}
+
 /// Borrowed result of preparing a render scene. There is no independent
 /// instance setter or geometry upload interface on a query view.
 pub struct QueryView {
@@ -157,8 +167,7 @@ pub struct QueryView {
     meshes: Vec<Rc<graphics::Geometry>>,
     keys: Vec<cache::InstanceKey>,
     extended: bool,
-    // At least one posed mesh and no pose has a tangent texel.
-    compact_poses: bool,
+    vertex_fetch: VertexFetch,
     // Masked instances whose UVs require an indexed vertex fetch.
     irregular_masks: usize,
     // Upper bound validated when binding instance IDs to material rows.

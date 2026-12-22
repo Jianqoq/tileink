@@ -464,10 +464,25 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
 
 #[test]
 fn filtered_path_roulette_preserves_sky_and_compensates_first_receiver() -> Result<()> {
+    check_first_receiver(false)
+}
+
+#[test]
+fn rr_path_roulette_preserves_sky_and_compensates_first_receiver() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    check_first_receiver(true)
+}
+
+fn check_first_receiver(rr: bool) -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    // A level-zero map selects the fused distant-light producer. Keep
+    // albedo identical to the separate guide path by using white texels.
+    let white = [255; 4];
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, rr.then_some(([1, 1], &white[..])))?;
     upload.wait()?;
     let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
     let chain = LodChain::new(&mesh);
@@ -484,15 +499,28 @@ fn filtered_path_roulette_preserves_sky_and_compensates_first_receiver() -> Resu
     let size = [173, 107];
     let target = ctx.create_texture(size[0], size[1])?;
     let render = |ceiling: bool, roulette: bool| -> Result<Vec<f32>> {
+        let mut material = pbr::Material {
+            color: [0.125, 0.08, 0.04, 1.],
+            metallic: 0.,
+            roughness: 0.8,
+            specular: 0.,
+            ..Default::default()
+        };
+        if rr {
+            material.maps[0] = Some(pbr::Map {
+                image: 0,
+                uv: 0,
+                address: [tileink::scene3d::AddressMode::Repeat; 2],
+                nearest: false,
+                minification: pbr::Minification::Linear,
+                offset: [0.; 2],
+                scale: [1.; 2],
+                rotation: 0.,
+            });
+        }
         let scene = pbr::Scene {
             atlas: &atlas,
-            materials: &[pbr::Material {
-                color: [0.125, 0.08, 0.04, 1.],
-                metallic: 0.,
-                roughness: 0.8,
-                specular: 0.,
-                ..Default::default()
-            }],
+            materials: &[material],
             instances: &instances[..if ceiling { 2 } else { 1 }],
             msaa: Msaa::Off,
             max_error_pixels: 0.,
@@ -500,12 +528,15 @@ fn filtered_path_roulette_preserves_sky_and_compensates_first_receiver() -> Resu
         };
         let probe = Probe::default();
         let mut renderer = Renderer3D::new(&ctx);
-        renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+        if !rr {
+            renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+        }
         let settings = pbr::RaySettings {
             mode: TransportMode::Path,
             schedule: PathSchedule::Local,
             sampling: PathSampling::Stratified,
             secondary_motion: Some(true),
+            filter: rr.then_some(RayFilter::RayReconstruction(RayModel::F)),
             environment: if ceiling { [0.; 3] } else { [1.; 3] },
             path_roulette: roulette,
             bounces: 2,
@@ -524,7 +555,15 @@ fn filtered_path_roulette_preserves_sky_and_compensates_first_receiver() -> Resu
                 &[sun],
             )?
             .wait()?;
-        let guides = d.read_f32(&probe.split.take().unwrap())?;
+        let guides = if rr {
+            d.read_f32(
+                renderer
+                    .ray_transport_output()
+                    .ok_or("missing raw path output")?,
+            )?
+        } else {
+            d.read_f32(&probe.split.take().ok_or("missing split filter input")?)?
+        };
         Ok(guides[..(size[0] * size[1]) as usize]
             .iter()
             .map(|p| p[0])
