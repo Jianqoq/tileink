@@ -5,7 +5,7 @@
 // The single-sun proof includes an empty IES table. Drop the ID fetch
 // and profile lookup together in the DXIL Local path. The equivalent
 // SPIR-V variant regressed lighting time in the paired measurement.
-#if !TI_AREA_ONLY && (defined(__spirv__) || !TI_SINGLE_SUN || !TI_LOCAL_CONE)
+#if !(TI_RESTIR_PT && TI_DISTANT) && !TI_AREA_ONLY && (defined(__spirv__) || !TI_SINGLE_SUN || !TI_LOCAL_CONE)
 #define TI_CONNECTION_PROFILE 1
 #endif
 float3 ti_environment(float3 direction){
@@ -58,7 +58,7 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
 }
 // Reuse the decoded thin-sheet flag for light selection and the
 // matching escape weight. A separate shadow queue has no material here.
-#if (defined(__spirv__) || TI_LOCAL_SUN_SPLIT || TI_FILTER_SUFFIX) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY
+#if (TI_RESTIR_PT && TI_DISTANT_PATH && TI_ROUGH_BASE && TI_BASE_MAP_ONLY) || ((defined(__spirv__) || TI_LOCAL_SUN_SPLIT || TI_FILTER_SUFFIX) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY)
 #define TI_DECODED_AXIS 1
 #endif
 // The same proposal axis must be reconstructible in the shadow queue
@@ -138,11 +138,14 @@ struct TiConnection {
     // Zero uses the tree. Negative reserves the connection for the sun.
     float sky_mass;
     uint id;
+#if TI_RESTIR_PT
+    uint key;
+#endif
 };
-TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight=false){
+TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight,uint frame){
     TiConnection c=(TiConnection)0;
     if(settings.region.z==0u)return c;
-    float2 uv=ti_path_sample(p,settings.layout_info.y,depth,index);
+    float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
     float weight;
 #if TI_DECODED_AXIS
     // Only the base color can be textured. The decoded thin-sheet
@@ -184,7 +187,7 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     else
 #endif
     {
-        float2 u=ti_path_sample(p,settings.layout_info.x,depth,index);
+        float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
         if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
     }
 #endif
@@ -203,6 +206,9 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(!sky_remaining)
 #endif
         c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
+#if TI_RESTIR_PT
+    c.key=key;
+#endif
 #if TI_CONNECTION_PROFILE
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
@@ -217,6 +223,9 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&
        (volume||transmit||dot(h.normal,c.ray.direction)>0))c.weight=weight;
     return c;
+}
+TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight=false){
+    return ti_propose_at(h,volume,transmit,p,depth,index,exact,daylight,settings.region.w);
 }
 TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,float3 departure=0){
     TiConnection c=ti_propose(h,volume,transmit,p,depth,index,false);

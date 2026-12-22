@@ -59,6 +59,8 @@ pub struct RaySettings {
     /// Predicted standard error in log2(1 + luminance). Zero disables early stopping.
     pub adaptive_target_error: f32,
     pub cache: RadianceCache,
+    /// `ReSTIR` PT Enhanced for a single stratified Path sample. Disabled by default.
+    pub restir_pt: Option<RestirPtEnhanced>,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
     pub caustic_branches: u32,
@@ -88,6 +90,7 @@ impl Default for RaySettings {
             sampling: PathSampling::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             cache: RadianceCache::Native,
+            restir_pt: None,
             filter: None,
             caustics: false,
             caustic_branches: 2,
@@ -114,6 +117,23 @@ impl RaySettings {
             && self.sampling == PathSampling::Stratified
             && !self.caustics
             && !self.path_guiding
+    }
+
+    /// Whether this view can reuse direct and indirect camera paths.
+    /// The full-coverage cache bypass is normalized before validation.
+    #[must_use]
+    pub fn supports_restir_pt(self) -> bool {
+        self.mode == TransportMode::Path
+            && matches!(
+                self.schedule,
+                PathSchedule::Local | PathSchedule::Megakernel
+            )
+            && self.samples == 1
+            && self.sampling == PathSampling::Stratified
+            && self.joint_mis
+            && !self.caustics
+            && !self.path_guiding
+            && self.cache == RadianceCache::Native
     }
 
     /// Whether compensated termination is enabled for the active lighting
@@ -219,6 +239,14 @@ impl RaySettings {
             || self.mode == TransportMode::Reference
         {
             return Err(invalid("invalid live ray settings"));
+        }
+        if let Some(pt) = self.restir_pt {
+            pt.validate()?;
+            if !self.supports_restir_pt() {
+                return Err(invalid(
+                    "ReSTIR PT requires one stratified, uncached Path sample with joint MIS",
+                ));
+            }
         }
         if matches!(self.cache, RadianceCache::Orca { .. }) && !self.supports_orca() {
             return Err(invalid(
@@ -679,6 +707,17 @@ impl Renderer3D {
         frame
     }
 
+    /// Frame index of the current `ReSTIR` PT history, independent of denoising.
+    /// Individual reprojections can still be rejected on the GPU.
+    #[must_use]
+    pub fn restir_history_index(&self) -> Option<u32> {
+        self.rays
+            .as_ref()
+            .filter(|v| v.ready)?
+            .transport
+            .restir_history_index()
+    }
+
     /// Actual schedule of the current ray output, including depth fallback.
     #[must_use]
     pub fn ray_schedule(&self) -> Option<PathSchedule> {
@@ -697,6 +736,14 @@ impl Renderer3D {
             .filter(|v| v.ready)?
             .queries
             .current_view()
+    }
+
+    /// Linear radiance from the same camera sample before any ray plugin.
+    /// Reading this texture does not retrace paths or advance filter history.
+    /// With no plugins it is the same texture as [`Self::ray_output`].
+    #[must_use]
+    pub fn ray_transport_output(&self) -> Option<&NativeTexture> {
+        self.rays.as_ref().filter(|v| v.ready)?.transport.output()
     }
 
     /// Last submitted scene-linear image, before exposure and tone mapping.
@@ -822,6 +869,7 @@ impl Scene<'_> {
                         // attachments or the plugin chain. Transport selects
                         // the active shader permutation for each dispatch.
                         exposure: v.settings.exposure,
+                        restir_pt: v.settings.restir_pt,
                         path_roulette: v.settings.path_roulette,
                         roulette_threshold: v.settings.roulette_threshold,
                         ..settings
@@ -844,12 +892,81 @@ impl Scene<'_> {
             .as_mut()
             .ok_or_else(|| invalid("missing ray viewport"))?;
         let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
-            || viewport.settings.roulette_threshold != settings.roulette_threshold;
+            || viewport.settings.roulette_threshold != settings.roulette_threshold
+            || viewport.settings.restir_pt != settings.restir_pt;
+        viewport.transport.restir_pt = settings.restir_pt;
+        if viewport.plan.motion != RayMotion::Secondary {
+            let temporal = settings.restir_pt.is_some_and(|pt| pt.max_history > 0);
+            if temporal
+                || viewport
+                    .settings
+                    .restir_pt
+                    .is_some_and(|pt| pt.max_history > 0)
+            {
+                viewport.hits.set_pose_retention(temporal);
+            }
+        }
         viewport.settings = settings;
         if settings.single_frame || sampling_changed {
             viewport.reset();
         }
         viewport.render(SceneInput::Full(self), target, view, lights)
+    }
+}
+
+#[test]
+fn restir_pt_requires_a_well_defined_source_distribution() {
+    let base = RaySettings {
+        restir_pt: Some(RestirPtEnhanced::default()),
+        path_roulette: true,
+        ..Default::default()
+    };
+    for schedule in [PathSchedule::Megakernel, PathSchedule::Local] {
+        RaySettings { schedule, ..base }.validate().unwrap();
+    }
+    for bad in [
+        RaySettings {
+            mode: TransportMode::Hybrid,
+            ..base
+        },
+        RaySettings {
+            schedule: PathSchedule::Wavefront,
+            ..base
+        },
+        RaySettings {
+            sampling: PathSampling::Adaptive,
+            ..base
+        },
+        RaySettings { samples: 2, ..base },
+        RaySettings {
+            joint_mis: false,
+            ..base
+        },
+        RaySettings {
+            caustics: true,
+            ..base
+        },
+        RaySettings {
+            path_guiding: true,
+            ..base
+        },
+        RaySettings {
+            cache: RadianceCache::Orca {
+                seed_percent: 2.,
+                voxel_size: 1.,
+            },
+            ..base
+        },
+    ] {
+        assert!(!bad.supports_restir_pt());
+        assert!(bad.validate().is_err());
+    }
+    for (max_history, spatial_reuse) in [(0, false), (256, true)] {
+        let restir_pt = Some(RestirPtEnhanced {
+            max_history,
+            spatial_reuse,
+        });
+        assert!(RaySettings { restir_pt, ..base }.validate().is_err());
     }
 }
 

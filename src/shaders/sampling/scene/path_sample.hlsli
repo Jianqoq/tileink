@@ -1,4 +1,4 @@
-float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
+float2 ti_path_sample_at(uint2 p,uint domain,uint bounce,uint index,uint frame){
     uint4 opt=settings.options;
 #if TI_PROGRESSIVE
     // The frame is a separate key, independent of the requested budget.
@@ -7,7 +7,6 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     // The single-sample net has log2(1) index bits.
     opt.y=0u;
 #endif
-    uint frame=settings.region.w;
 #if TI_STRATIFIED_SKY
     // Share the Owen scramble inside a 2x2 quad only for continuous
     // primary directions. Camera, light choice and all suffixes keep
@@ -90,7 +89,7 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     // Preserve the original routes for the single-sample kernel,
     // independent paths and the suffix of a blue-noise block.
     if(settings.features.w!=0u && domain!=TI_RAW(0).w){
-        uint k=ti_pcg(address.point_key^settings.region.w);
+        uint k=ti_pcg(address.point_key^frame);
         uint mask=(1u<<opt.y)-1u;
         uint n=(index*(k|1u)+ti_pcg(k))&mask;
         n^=n>>max(1u,opt.y/2u);
@@ -103,4 +102,7 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     return ti_draw(address,index,false TI_STBN_USE).xy;
 #endif
 #endif
+}
+float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
+    return ti_path_sample_at(p,domain,bounce,index,settings.region.w);
 }

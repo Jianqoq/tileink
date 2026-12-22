@@ -54,6 +54,25 @@ enum GraphicsSupport {
 }
 
 impl Vulkan {
+    pub(super) fn supports_compute_shuffle(&self) -> bool {
+        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+        // SAFETY: this physical device belongs to the live instance. The
+        // output chain is stack-owned for the duration of the query.
+        unsafe {
+            self.instance.get_physical_device_properties2(
+                self.physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup),
+            );
+        }
+        subgroup.subgroup_size == 32
+            && subgroup
+                .supported_stages
+                .contains(vk::ShaderStageFlags::COMPUTE)
+            && subgroup
+                .supported_operations
+                .contains(vk::SubgroupFeatureFlags::BALLOT | vk::SubgroupFeatureFlags::SHUFFLE)
+    }
+
     pub(super) fn reconstruction_device(&self) -> super::reconstruction::Device {
         use ash::vk::Handle;
         super::reconstruction::Device {

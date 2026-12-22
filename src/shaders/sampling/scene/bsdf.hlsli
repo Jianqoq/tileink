@@ -96,7 +96,10 @@ float3 ti_local(TiLobes l,float3 v){
 // The filtered SPIR-V compute path rounds the incident cosine in YXZ
 // order. RAW uses the XYZ order of ti_rg_dot. Match the corresponding
 // producer in each stage, including grazing directions.
-#if defined(__spirv__) && (TI_GUIDE_SUFFIX || (TI_ORDERED_MATH && TI_SIGNALS))
+// ReSTIR evaluates the same sample twice in different control flow.
+// A differently contracted view cosine can send its replay to a
+// neighbouring triangle. Share the producer's order before tracing.
+#if defined(__spirv__) && (TI_GUIDE_SUFFIX || (TI_ORDERED_MATH && TI_SIGNALS) || TI_RESTIR_PT)
 float ti_view_cosine(float3 v,float3 n){
     precise float xy=mad(v.y,n.y,v.x*n.x);
     precise float z=xy+v.z*n.z;

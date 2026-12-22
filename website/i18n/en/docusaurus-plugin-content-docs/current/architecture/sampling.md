@@ -119,6 +119,20 @@ Use `budget::History` on the CPU or alternate two `GpuBudget` instances on the G
 
 Rare events can be absent from a short history. Compare adaptive results against fixed counts before using them.
 
+## ReSTIR PT Enhanced
+
+On native DX12 and Vulkan, `pbr::RaySettings::restir_pt` and `GpuTransport::restir_pt` default to `None`. Set either field to `Some(RestirPtEnhanced::default())` for Path with one stratified sample per pixel, joint MIS and Local or Megakernel scheduling. Disable radiance caching, path guiding, caustic splitting, vertex merging and photon estimation. Russian roulette, RR and NRD remain available. Leave this setting at `None` for independent high-sample reference images.
+
+- `spatial_reuse` defaults to true. Each pixel exchanges one selected path with a reciprocal partner in its 8×8 workgroup. The group boundaries shift between frames. Partners share both shift evaluations and never wrap across viewport edges.
+- When `max_history` exceeds 1, a separate pass counts duplicates from the same source pixel and frame in a 17×17 neighborhood. It lowers the confidence of repeated paths in place without allocating another image.
+- `max_history` caps the confidence of a reprojected sample relative to a fresh one. The range is 0 to 255 and the default is 1. Zero releases both history buffers and leaves spatial reuse active. At least one reuse method must be enabled. Temporal storage costs 2 × 64 bytes per pixel, about 253 MiB at native 1080p.
+- A single reservoir covers direct and indirect lighting, including both light samples and BSDF hits on the sky and emitters. Replay rechecks visibility. The original path handles transport beyond a medium boundary. Denoising keeps separate history. Motion, visibility changes and low sample counts can still affect detail.
+- Reconnection uses the first eligible vertex that passes both footprint tests. If there is no earlier pivot, a direct sample keeps the original light or sky direction. The receiving pixel recomputes the proposal probability and visibility.
+- Temporal reuse follows the previous pose and can use the occluder's motion to find newly revealed background. Neighboring triangles can share history if their positions and normals agree. Dynamic RAW views may also need storage for a previous pose. On supported 32-lane waves, spare lanes take inverse replay work without changing the sample budget.
+- Compare the same frame before and after ray plugins with `Renderer3D::ray_transport_output()` and `ray_output()`. Both report linear radiance. The `restir_history_index()` counter restarts at zero and returns `None` without temporal storage. Individual pixels still require valid reprojection.
+
+In Blender choose **Path**, **1 Sample** and **Radiance cache Off**, then check **ReSTIR PT Enhanced**. Incompatible modes suspend reuse and preserve the controls. Check frame time and error before and after filtering. Resampling adds ray queries and the benefit after denoising depends on the scene.
+
 ## ORCA current-frame indirect light cache
 
 `RadianceCache::Native` is the default and appears as Off in the UI. Pass `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` to `GpuTransport::set_cache` or set `pbr::RaySettings::cache`. The percentage controls the seed pixel count. The cell size gives the finest grid spacing in scene units. Every pixel traces a camera ray. Eligible diffuse secondary hits can share indirect light from this frame’s seeds. Misses continue tracing. Sharing can alter indirect detail. Use Off for reference frames.

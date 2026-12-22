@@ -120,6 +120,12 @@ struct FrameProfiling {
     cluster_diagnostics: bool,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathReuse {
+    max_history: u32,
+    spatial_reuse: bool,
+}
+#[derive(Deserialize)]
 struct RenderRequest {
     version: u32,
     size: [u32; 2],
@@ -139,6 +145,7 @@ struct RenderRequest {
     bounces: u32,
     #[serde(default)]
     path_roulette: bool,
+    restir_pt: Option<PathReuse>,
     roulette_threshold: Option<f32>,
     filter: Filter,
     mode: Mode,
@@ -669,6 +676,10 @@ impl Session {
             single_frame: f.single_frame,
             bounces: f.bounces,
             path_roulette: f.path_roulette,
+            restir_pt: f.restir_pt.map(|pt| pbr::RestirPtEnhanced {
+                max_history: pt.max_history,
+                spatial_reuse: pt.spatial_reuse,
+            }),
             roulette_threshold: f
                 .roulette_threshold
                 .unwrap_or(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD),
@@ -748,6 +759,16 @@ impl Session {
             "orca_seed_pixels":seeds.map(|(_,_,count)|count),
             "orca_effective_percent":seeds.map(|(_,_,count)|100.*f64::from(count)/f64::from(w*h)),
             "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
+        reply["restir_pt"] = settings
+            .restir_pt
+            .map(|pt| {
+                serde_json::json!({
+                    "max_history":pt.max_history,
+                    "spatial_reuse":pt.spatial_reuse,
+                    "history_index":self.renderer.restir_history_index(),
+                })
+            })
+            .into();
         reply["gpu_pose_programs"] = f.gpu_poses.len().into();
         reply["mega_geometry"] = serde_json::to_value(f.mega)?;
         reply["mega_geometry_usage"] = serde_json::to_value(ctx.mega_geometry_usage())?;

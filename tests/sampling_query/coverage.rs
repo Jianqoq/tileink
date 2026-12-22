@@ -1088,6 +1088,103 @@ fn local_path_filter_rebinds_camera_and_atlas_across_lighting_changes() -> Resul
 }
 
 #[test]
+fn restir_pt_keeps_resolved_sheet_sun_out_of_the_reservoir() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    // Keep the actual cutout UV corners. An irregular mapping would
+    // select the general material path without a separate sunlight guide.
+    let (atlas, mut sheet, vertices) = textured_cutout(&ctx)?;
+    sheet.diffuse_transmission = 0.5;
+    let mesh = Mesh::new(&ctx, &vertices, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+            material: 0,
+        }],
+        materials: &[sheet],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut rgb = [[0., 0., 0.2]; 32];
+    rgb[0] = [0., 0., 64.];
+    let sky = GpuEnvironment::from_latlong(&device, [1, 32], &rgb)?
+        .rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?;
+    let size = [96, 96];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mut baseline = None;
+    for restir_pt in [None, Some(RestirPtEnhanced::default())] {
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_environment(Some(sky.clone()))?;
+        for frame in 0..2 {
+            let submission = scene.render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                pbr::RaySettings {
+                    mode: TransportMode::Path,
+                    schedule: PathSchedule::Local,
+                    restir_pt,
+                    filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+                    ..Default::default()
+                },
+                &[Light::lux([0., 0., -1.], [4., 0., 0.])],
+            )?;
+            let inline = submission
+                .submissions
+                .iter()
+                .all(|job| job.pass_info().is_none_or(|p| p.0 != "Primary visibility"));
+            // Vulkan implementations without a compatible inline path
+            // never select the separate sheet guide.
+            if !inline && cfg!(feature = "vulkan") {
+                submission.wait()?;
+                ctx.check_validation()?;
+                return Ok(());
+            }
+            assert!(inline);
+            submission.wait()?;
+            assert_eq!(renderer.restir_history_index(), restir_pt.map(|_| frame));
+        }
+        // Check energy before reconstruction. RR treats differences in
+        // variance as a change in the signal, particularly under a bright HDRI.
+        let image = device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
+        let filtered = device.read_f32(renderer.ray_output().ok_or("missing RR output")?)?;
+        let red = image.iter().map(|p| p[0]).sum::<f32>() / image.len() as f32;
+        let blue = image.iter().map(|p| p[2]).sum::<f32>() / image.len() as f32;
+        let composed = filtered.iter().map(|p| p[0]).sum::<f32>() / filtered.len() as f32;
+        // Only the deterministic sun emits red. It is removed before
+        // filtering, then added back once at the original sample.
+        assert!(
+            (red - composed).abs() < 0.01 * red,
+            "composed sunlight {red} -> {composed}"
+        );
+        assert!(
+            red > 0.1 && blue > 0.01,
+            "sheet lost its sun or sky {red} {blue}"
+        );
+        if let Some((r, b)) = baseline {
+            assert!(
+                f32::abs(red - r) < 0.0001 * r,
+                "deterministic sun {r} -> {red}"
+            );
+            assert!(f32::abs(blue - b) < 0.06 * b, "sky energy {b} -> {blue}");
+        }
+        baseline = Some((red, blue));
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn local_path_filter_keeps_opaque_light_samples_when_a_sheet_changes() -> Result<()> {
     if std::env::var_os("TILEINK_DLSS_RR").is_none() {
         return Ok(());

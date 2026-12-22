@@ -132,6 +132,10 @@ impl History {
         }
         self.previous = Some(id);
     }
+    pub(super) fn release_retained(&mut self) {
+        self.keep_pose = false;
+        self.spare = None;
+    }
     pub(super) const fn retained(&self) -> Option<&Snapshot> {
         self.spare.as_ref()
     }

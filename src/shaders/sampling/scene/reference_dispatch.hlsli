@@ -35,11 +35,28 @@ else if(any(p>=settings.region.xy))return;
 if(settings.features.x>0){
     if(!ti_pop(p,lane))return;
 }else if(any(p>=settings.region.xy))return;
+#elif TI_RESTIR_PT
+// One candidate path per pixel. Edge lanes publish an empty reservoir
+// through the same barriers before leaving the workgroup.
+uint2 pt_pair=0;
+#if TI_PT_SPATIAL
+pt_pair=ti_pt_pair(p,settings.region.xy,settings.region.w,settings.options.x);
+#endif
+bool pt_valid=false,pt_pending=false;
+TiSignals pt_signals=(TiSignals)0;
+float3 pt_sample=0;
+if(all(p<settings.region.xy))pt_sample=ti_reference(p,0u,pt_valid,pt_signals,pt_pending);
+pt_sample=ti_pt_exchange(p,pt_signals,pt_sample,pt_valid,pt_pair);
+if(any(p>=settings.region.xy))return;
 #else
 if(any(p>=settings.region.xy))return;
 #endif
 // Only the owner of the completed pixel writes its result.
 #if (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || (TI_STANDALONE && !(TI_DEFERRED && TI_LOCAL))
+#if TI_RESTIR_PT
+bool valid=pt_valid,pending=false;
+float3 sample_rgb=pt_sample;
+#else
 bool valid,pending;
 TiSignals g;
 float3 sample_rgb=ti_reference(p,0u,valid,g,pending
@@ -50,6 +67,7 @@ float3 sample_rgb=ti_reference(p,0u,valid,g,pending
     ,cluster
 #endif
 );
+#endif
 if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
 TI_STORE(p,result);
@@ -154,6 +172,11 @@ uint branch=0;
 #else
 [loop]for(uint i=0;i<count && first+i<budget;){
 #endif
+#if TI_RESTIR_PT
+    bool valid=pt_valid,pending=false;
+    TiSignals g=pt_signals;
+    float3 sample_rgb=pt_sample;
+#else
     bool valid,pending;
     TiSignals g;
     float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending
@@ -164,6 +187,7 @@ uint branch=0;
         ,cluster
 #endif
     );
+#endif
 #if TI_FILM_SINGLE && !TI_LOCAL_RESUME
 #if TI_FILTER_OUTPUT
 #if TI_EARLY_RR_GUIDES

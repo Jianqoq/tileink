@@ -140,6 +140,22 @@ fn run_budget(
             Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
             _ => return Err("invalid live TRACE_SCHEDULE".into()),
         },
+        restir_pt: match env::var("TRACE_RESTIR_PT").as_deref() {
+            Err(_) | Ok("0") => None,
+            Ok("1") => Some(pbr::RestirPtEnhanced {
+                max_history: env::var("TRACE_RESTIR_HISTORY")
+                    .ok()
+                    .map(|v| v.parse())
+                    .transpose()?
+                    .unwrap_or_else(|| pbr::RestirPtEnhanced::default().max_history),
+                spatial_reuse: match env::var("TRACE_RESTIR_SPATIAL").as_deref() {
+                    Err(_) | Ok("1") => true,
+                    Ok("0") => false,
+                    _ => return Err("invalid TRACE_RESTIR_SPATIAL".into()),
+                },
+            }),
+            _ => return Err("invalid TRACE_RESTIR_PT".into()),
+        },
         path_roulette: match env::var("TRACE_ROULETTE").as_deref() {
             Ok("1") => true,
             Err(_) | Ok("0") => false,

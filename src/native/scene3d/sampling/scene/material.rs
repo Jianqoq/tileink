@@ -19,6 +19,7 @@ pub enum MaterialOutput {
     reason = "Volume, transmission, lobe and texture specialization have independent proofs."
 )]
 pub(super) struct Evaluation {
+    pub revision: std::rc::Rc<()>,
     output: Option<MaterialPass>,
     table: Buffer,
     data: Vec<u8>,
@@ -267,6 +268,7 @@ impl Evaluation {
         let dark_emission =
             (images.is_empty() || base_map_only) && materials.iter().all(dark_surface);
         Ok(Self {
+            revision: std::rc::Rc::new(()),
             output,
             linear_repeat,
             linear: std::cell::OnceCell::new(),

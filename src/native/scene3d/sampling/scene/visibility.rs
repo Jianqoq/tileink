@@ -215,6 +215,17 @@ impl GpuVisibility {
     pub fn enable_secondary_motion(&mut self) {
         self.motion.get_or_insert_default().keep_pose = true;
     }
+    // Camera-only Path has no other motion consumer. A primary-only
+    // filter still needs one snapshot after temporal reuse is disabled.
+    pub(in crate::native::scene3d) fn set_pose_retention(&mut self, enabled: bool) {
+        if enabled {
+            self.enable_secondary_motion();
+        } else if self.layout == PrimaryLayout::Camera {
+            self.motion = None;
+        } else if let Some(motion) = &mut self.motion {
+            motion.release_retained();
+        }
+    }
     pub(super) fn prior_view(&self) -> Option<(PrimaryCamera, Option<&super::motion::Snapshot>)> {
         let (camera, changed) = self.prior_camera?;
         let pose = if changed {

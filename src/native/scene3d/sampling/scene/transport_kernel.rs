@@ -69,6 +69,8 @@ pub(super) struct Features {
     pub raster_ids: bool,
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
+    pub restir_pt: Option<super::RestirPtEnhanced>,
+    pub pt_shuffle: bool,
     pub tile_record: bool,
     pub filter: Option<super::RayFilter>,
     pub film: bool,
@@ -246,7 +248,8 @@ impl Features {
     }
 
     pub(super) const fn uses_local_queue(self) -> bool {
-        self.local_rows != 0
+        self.restir_pt.is_none()
+            && self.local_rows != 0
             && (self.queues_cache_misses()
                 || (!self.ray_generation
                     && !self.fused_surface_path()
@@ -352,17 +355,19 @@ impl Features {
         grid: [u32; 2],
         max_bytes: u32,
     ) -> Result<()> {
-        if self.fused_surface_path() {
-            // Retain Local's shader features without requiring scratch
-            // capacity for a continuation that is never produced.
-            self.local_rows = grid[1];
-            return Ok(());
-        }
         // The level-zero sampler never uses a ray cone. Both passes must
         // use the same record layout, including when the viewport changes.
         let fixed =
             self.local_cone() && self.linear_repeat && self.masks == MaskSampling::SingleCutout;
         let vulkan = backend == crate::NativeBackend::Vulkan;
+        if self.fused_surface_path() || self.restir_pt.is_some() {
+            // Fused resampling emits no continuation, but the inline
+            // cutout producer still needs its distance guides and sampler.
+            self.fixed_level_queue =
+                self.restir_pt.is_some() && fixed && (vulkan || self.film_single);
+            self.local_rows = grid[1];
+            return Ok(());
+        }
         // A single color pass can consume the whole viewport. The larger
         // RR record benefits from two balanced bands on DX12 only. Keep
         // the same scratch cap, including padding in the last group.
@@ -505,6 +510,8 @@ pub(super) fn kernel(
         raster_ids,
         inline_path,
         frame_cache,
+        restir_pt,
+        pt_shuffle,
         tile_record,
         filter,
         film,
@@ -615,6 +622,8 @@ pub(super) fn kernel(
         }
         if optical {
             inputs.extend(["prior_pose", "prior_secondary", "secondary_out"]);
+        } else if restir_pt.is_some_and(|pt| pt.max_history > 0) {
+            inputs.push("prior_pose");
         }
     }
     if guided {
@@ -653,6 +662,9 @@ pub(super) fn kernel(
         }
         inputs.push("frame_grid");
     }
+    if restir_pt.is_some_and(|pt| pt.max_history > 0) {
+        inputs.extend(["pt_prior", "pt_output"]);
+    }
     if queued {
         inputs.extend(["path_state", "local_counts"]);
     }
@@ -664,6 +676,20 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if let Some(pt) = restir_pt {
+        use std::fmt::Write as _;
+        writeln!(
+            specialization,
+            "#define TI_RESTIR_PT 1\n#define TI_PT_TEMPORAL {}\n#define TI_PT_SPATIAL {}\n#define TI_PT_UNIT_CONFIDENCE {}",
+            u32::from(pt.max_history > 0),
+            u32::from(pt.spatial_reuse),
+            u32::from(pt.max_history <= 1)
+        )
+        .map_err(|_| super::invalid("path reuse specialization"))?;
+        if pt_shuffle && pt.max_history > 0 && !raygen {
+            specialization.push_str("#define TI_PT_SHUFFLE 1\n");
+        }
+    }
     if let Some(grid) = frame_cache {
         specialization.push_str("#define TI_FRAME_CACHE 1\n");
         if pass == Pass::FrameSeed {
@@ -911,6 +937,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
+                "\n#if TI_RESTIR_PT\n",
+                include_str!("../../../../shaders/sampling/scene/pt_reservoir.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
                 "\n#if TI_FILTER_OUTPUT\n",
                 include_str!("../../../../shaders/sampling/scene/filter_encode.hlsli"),
@@ -936,6 +965,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/frame_cache.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
+                "\n#if TI_RESTIR_PT\n",
+                include_str!("../../../../shaders/sampling/scene/pt_reuse.hlsli"),
+                "\n#endif\n",
                 "\n#endif\n"
             )
         ),
@@ -1008,6 +1040,8 @@ mod tests {
             raster_ids: false,
             inline_path: false,
             frame_cache: None,
+            restir_pt: None,
+            pt_shuffle: false,
             tile_record: false,
             filter: None,
             film: false,
@@ -1095,6 +1129,201 @@ mod tests {
         f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
             .unwrap();
         (layout, f)
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    // Run the actual shader helpers. A constant test camera exposes the
+    // two footprint inequalities without relying on a particular BSDF draw.
+    fn pt_fixture(ctx: &NativeContext, shuffle: bool, body: &str) -> Vec<[f32; 4]> {
+        let d = super::super::super::SamplingDevice::new(ctx);
+        let size = [64, 16];
+        let header = format!(
+            "#define TI_PT_SHUFFLE {}\n{}\n{}",
+            u32::from(shuffle),
+            r"
+            #undef TI_RAW
+            #define TI_RAW(i) uint4((i)==0u,1u,0u,0u)
+            #define TI_TERMINAL_VISIBILITY 1
+            struct TiHit { float3 normal; float t; uint obj,prim; float2 uv; };
+            struct TiScatter { float pdf; uint delta; };
+            struct TiLobes { float2 alpha; };
+            struct TestRay { float3 direction; float density; };
+            struct TiConnection { TestRay ray; uint key; float mass; };
+            // TI_SCENE_FUNCTIONS
+            ",
+            include_str!("../../../../shaders/sampling/scene/pt_reservoir.hlsli"),
+        );
+        let k = resident::build(size, &[], &header, "", body).unwrap();
+        let image = resident::texture(&d, size).unwrap();
+        let mut params = resident::params(size);
+        params[0][2] = 3;
+        resident::step(&d, &k, &params, &[], &image)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let result = d.read_f32(&image).unwrap();
+        ctx.check_validation().unwrap();
+        result
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn restir_pt_pairs_cross_tiles_and_never_wrap_at_the_viewport() {
+        let Some(ctx) = context() else { return };
+        let points = pt_fixture(
+            &ctx,
+            false,
+            r"
+            uint2 q=p;
+            uint2 pair=ti_pt_pair(q,uint2(61,13),19u,42u);
+            TI_STORE(p,float4(q,pair)); }
+        ",
+        );
+        let mut seen = [false; 64 * 16];
+        let mut cross = false;
+        for (i, &[x, y, lane, other]) in points.iter().enumerate() {
+            let id = x as usize + y as usize * 64;
+            assert!(!std::mem::replace(&mut seen[id], true));
+            assert_eq!(lane as usize, (i & 7) + 8 * (i / 64 & 7));
+            let j = (i & !(7 + 7 * 64)) + (other as usize & 7) + (other as usize / 8) * 64;
+            let [u, v, back, peer] = points[j];
+            assert_eq!([back, peer], [other, lane]);
+            assert!((x - u).abs() <= 7. && (y - v).abs() <= 7.);
+            if x < 61. && y < 13. && u < 61. && v < 13. {
+                cross |= (x as usize / 8, y as usize / 8) != (u as usize / 8, v as usize / 8);
+            }
+        }
+        assert!(cross);
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn restir_pt_reconnects_the_first_invertible_edge_or_light() {
+        let Some(ctx) = context() else { return };
+        let results = pt_fixture(
+            &ctx,
+            false,
+            r"
+            TiPtSurface s=(TiPtSurface)0;
+            s.position=float3(0,0,10);
+            s.view=s.normal=float3(0,0,-1);
+            TiHit h=(TiHit)0;
+            h.normal=s.normal; h.t=1; h.obj=4; h.prim=9;
+            TiLobes l=(TiLobes)0; l.alpha=0.5f;
+            TiScatter scatter=(TiScatter)0; scatter.pdf=1;
+            TiPtEdge e=ti_pt_edge(s.normal,l,scatter);
+            TiPtLink a=(TiPtLink)0;
+            float3 plane=s.normal*2;
+            // A unit edge here allows a PDF up to about 3.98 in either direction.
+            a=ti_pt_link(a,s,h,e,4.f,plane,s.view,1);
+            e.pdf=4.f;
+            a=ti_pt_link(a,s,h,e,1.f,plane,s.view,2);
+            scatter.delta=1;
+            a=ti_pt_link(a,s,h,ti_pt_edge(s.normal,l,scatter),1.f,plane,s.view,3);
+            e.pdf=1.f;
+            a=ti_pt_link(a,s,h,e,1.f,plane,s.view,4);
+            h.obj=5;
+            a=ti_pt_link(a,s,h,e,1.f,plane,s.view,5);
+            TiConnection c=(TiConnection)0;
+            c.mass=0.5f;c.key=1u;
+            TiPtLink lamp=ti_pt_light((TiPtLink)0,c);
+            c.key=2u;c.ray.direction=float3(0,-0.8f,0.6f);c.ray.density=0.25f;
+            TiPtLink sky=ti_pt_light((TiPtLink)0,c);
+            a=ti_pt_light(a,c);
+            bool kept=all(ti_pt_dir(sky)==c.ray.direction) && lamp.face.x==1u;
+            TI_STORE(p,p.x==0u?float4(a.depth,a.face.x,a.face.y,a.density):
+                float4(lamp.depth,sky.depth,kept?lamp.density:0,sky.density)); }
+        ",
+        );
+        assert_eq!(results[0], [4., 4., 9., 2.]);
+        assert_eq!(results[1], [63., 62., 0.5, 0.125]);
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn restir_pt_inverse_jobs_return_once_to_their_owner() {
+        let Some(ctx) = context() else { return };
+        if !ctx.adapter.supports_compute_shuffle() {
+            return;
+        }
+        let results = pt_fixture(
+            &ctx,
+            true,
+            r"
+            uint id=ti_pt_index(p)+1u;
+            uint jobs=ti_pcg(id)&7u;
+            // Force both idle workers and saturated producers in one group.
+            if(p.x<8u)jobs=(WaveGetLaneIndex()&1u)!=0u?7u:0u;
+            uint before=jobs;
+            TiPtDraw owner=(TiPtDraw)0;
+            owner.source=id;owner.frame=id+1u;owner.event=id+2u;
+            owner.link.depth=id+3u;owner.link.face=uint2(id+4u,id+5u);
+            owner.link.uv=float2(id+6u,id+7u);owner.link.density=float(id+8u);
+            uint result_lane;
+            uint src=ti_pt_assign(jobs,result_lane);
+            TiPtDraw remote=ti_pt_inverse(owner,src);
+            float sum=remote.source+remote.frame+remote.event+remote.link.depth+
+                remote.link.face.x+remote.link.face.y+remote.link.uv.x+remote.link.uv.y+remote.link.density;
+            float answer=ti_pt_collect((jobs&1u)!=0u?sum:0,result_lane,(before&1u)!=0u);
+            TI_STORE(p,float4(answer,before,jobs,WaveGetLaneCount())); }
+        ",
+        );
+        let mut moved = 0;
+        let mut balance = 0;
+        for (idx, &[sum, before, after, width]) in results.iter().enumerate() {
+            let a = before as i32;
+            let b = after as i32;
+            assert_eq!(a & 6, b & 6);
+            assert_eq!(
+                sum,
+                if a & 1 == 1 {
+                    (9 * (idx + 1) + 36) as f32
+                } else {
+                    0.
+                }
+            );
+            moved += i32::from(a != b);
+            balance += (a & 1) - (b & 1);
+            if width != 32. {
+                assert_eq!(a, b);
+            }
+        }
+        assert_eq!(balance, 0);
+        if results[0][3] == 32. {
+            assert!(moved >= 128);
+        }
+    }
+
+    #[test]
+    fn restir_pt_preserves_inline_cutout_guide_layout_without_scratch() {
+        use super::super::{RayFilter, RayModel, RestirPtEnhanced};
+        let api = if cfg!(feature = "dx12") {
+            NativeBackend::Dx12
+        } else {
+            NativeBackend::Vulkan
+        };
+        let size = [135, 101];
+        for signals in [Signals::SharedDistances, Signals::Split, Signals::Color] {
+            let (layout, mut f) = cutout_fixture(api, signals, size);
+            f.deferred = false;
+            f.punctual = false;
+            f.inline_path = true;
+            f.roulette = true;
+            f.cdf_tree = true;
+            f.stratified_sky = true;
+            f.restir_pt = Some(RestirPtEnhanced::default());
+            f.fixed_level_queue = false;
+            f.local_rows = 0;
+            f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
+                .unwrap();
+            assert!(!f.uses_local_queue());
+            if signals == Signals::SharedDistances {
+                assert!(f.can_split_daylight());
+                assert!(f.accepts_filter(RayFilter::RayReconstruction(RayModel::F)));
+            } else if signals == Signals::Split {
+                assert!(f.accepts_filter(RayFilter::Reblur));
+            }
+        }
     }
 
     #[test]

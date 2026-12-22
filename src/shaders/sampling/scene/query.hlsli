@@ -235,13 +235,20 @@ bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 depar
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
-#if (TI_LOCAL_RAYGEN || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX || TI_DISTANT_PATH) && TI_DISTANT
+#if (TI_LOCAL_RAYGEN || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX || TI_DISTANT_PATH) && TI_DISTANT && !TI_RESTIR_PT
     // The sun/sky path has no mesh emitter at the far end. Never
     // ignore another face just because it belongs to the same instance.
     if(id.x!=from_id.x)return false;
     if(id.y==from_id.y)return true;
     return ti_source_edge(id,from_id.y,delta,origin,departure);
 #else
+#if TI_RESTIR_PT && TI_DISTANT_PATH
+    if(to_id.x==~0u){
+        if(id.x!=from_id.x)return false;
+        if(id.y==from_id.y)return true;
+        return ti_source_edge(id,from_id.y,delta,origin,departure);
+    }
+#endif
     bool from=id.x==from_id.x, to=id.x==to_id.x;
     if(!from && !to)return false;
     if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
@@ -399,7 +406,7 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
-float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,float3 departure=0){
+float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,float3 departure=0,bool scattering=false){
     if(!(dot(v,v)>0.0f))return 0.0f;
     RayDesc ray;
     ray.Origin=a;ray.Direction=v;
@@ -423,7 +430,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
         {
             uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
             float t=q.CandidateTriangleRayT();
-            if(t<=lo||t>=hi)continue;
+            if(!scattering && (t<=lo||t>=hi))continue;
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
 #if TI_BINARY_SEGMENT
@@ -431,7 +438,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #elif TI_SINGLE_CUTOUT
             if(ti_coverage(id.x,id.y,uv,false TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
 #else
-            tr*=1.0f-ti_coverage(id.x,id.y,uv,false);
+            tr*=1.0f-ti_coverage(id.x,id.y,uv,scattering);
             if(tr==0.0f)q.CommitNonOpaqueTriangleHit();
 #endif
         }

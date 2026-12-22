@@ -6,6 +6,10 @@ import numpy as np
 from . import poses
 
 
+def restir_available(settings):
+    return settings.mode == "Path" and settings.samples == 1 and settings.cache == "Off"
+
+
 def roulette_available(settings):
     return settings.bounces >= 2
 
@@ -622,6 +626,11 @@ class SceneCache:
                 self.programs[key].frame(request, [streams[part[2]] for part in self.geometry[key]])
                 for key, request in jobs.items()
             ]
+        if settings.restir_pt and restir_available(settings):
+            if not settings.restir_spatial and not settings.restir_history:
+                raise ValueError("ReSTIR PT needs spatial reuse or a nonzero history limit")
+            result["restir_pt"] = dict(max_history=settings.restir_history,
+                                       spatial_reuse=settings.restir_spatial)
         if settings.cache == "Orca":
             result["orca_seed_percent"] = settings.orca_seed_percent
             result["orca_voxel_size"] = settings.orca_voxel_size

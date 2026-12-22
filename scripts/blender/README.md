@@ -20,6 +20,14 @@ From extension 0.1.3 onward, choose **RR** for the runtime default or **RR (F)**
 
 For fine gaps, rails or bevels in stills and animations, choose **Hybrid**, **Radiance cache → Off** and more than one sample. The first sample uses the shared hit from raster visibility when available, or from the primary ray query. Additional samples test visibility at different positions inside the pixel. This costs extra primary intersections at the same sample count. One sample cannot capture partial coverage within a frame. RR receives combined HDR for pixels with scattered light. Directly visible emission and sky retain measured coverage when no scattering contributes. REBLUR and RELAX can leave grain from other surfaces on narrow edges. In this mode, animation and viewport RR use the same pixel footprint as stills. At 1 SPP, RR uses temporal projection jitter. See [Hybrid coverage and denoising](../../docs/native/hybrid-coverage.md).
 
+### ReSTIR PT Enhanced
+
+From version 0.1.10, choose **Path**, **Samples 1** and **Radiance cache Off**, then enable **ReSTIR PT Enhanced**. The checkbox defaults to off. Blender retains the settings but suspends reuse in other configurations. Spatial reuse pairs pixels in groups whose boundaries shift between frames.
+
+**History weight limit** sets the maximum confidence of a reprojected sample relative to a fresh sample. The default is 1. Higher values add a pass that reduces confidence for repeated paths. Choose 0 for spatial reuse alone and no temporal allocation. Enabling both methods costs about 253 MiB for the two history buffers at 1920 × 1080. Disabling both methods while the master switch is on raises a configuration error.
+
+The worker accepts an optional `restir_pt` object with `spatial_reuse` (boolean) and `max_history` (0–255). Its reply includes the active settings and `history_index` inside that object, or `null` for disabled reuse. The top-level `history_index` still belongs to the filter. A still render starts with a fresh reservoir. Consecutive frames can reuse valid surfaces. Keep independent sampling for high-SPP reference work. See [the native implementation and checks](../../docs/native/restir-pt-enhanced.md).
+
 ### Ray geometry
 
 From 0.1.5, **Render Properties → Tileink → Ray geometry** defaults to **Tileink** (triangle BLAS). **RTX Mega Geometry** uses NVAPI on DX12 and `VK_NV_cluster_acceleration_structure` on Vulkan. Select it only on compatible devices. The worker rejects unsupported requests. The setting changes ray acceleration and preserves the complete Blender mesh, camera resolution, sampling budget and shading. It does not turn on distance simplification. See the [forest comparison](../../docs/native/rtx-mega-geometry.md).

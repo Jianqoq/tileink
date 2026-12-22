@@ -16,6 +16,38 @@ pub enum TransportMode {
     Reference,
 }
 
+/// Joint direct and indirect path resampling. One camera path per
+/// pixel, optional reciprocal spatial pairs and bounded temporal reuse.
+/// Leave `RaySettings::restir_pt` at None for independent paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestirPtEnhanced {
+    /// Maximum confidence of a reprojected reservoir, in [0, 255].
+    /// Zero disables history and its allocations.
+    pub max_history: u32,
+    /// Share a path with a reciprocal partner in the same workgroup.
+    pub spatial_reuse: bool,
+}
+
+impl Default for RestirPtEnhanced {
+    fn default() -> Self {
+        Self {
+            max_history: 1,
+            spatial_reuse: true,
+        }
+    }
+}
+
+impl RestirPtEnhanced {
+    pub(in crate::native::scene3d) fn validate(self) -> Result<()> {
+        if self.max_history > 255 || (self.max_history == 0 && !self.spatial_reuse) {
+            return Err(invalid(
+                "ReSTIR PT requires spatial reuse or 1..=255 history",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TransportSettings {
     pub mode: TransportMode,
@@ -116,6 +148,8 @@ pub enum PathSchedule {
 pub struct GpuTransport {
     pub schedule: PathSchedule,
     cache: super::RadianceCache,
+    /// Optional path reuse for a single stratified Path sample.
+    pub restir_pt: Option<RestirPtEnhanced>,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
@@ -165,6 +199,7 @@ impl GpuTransport {
         Ok(Self {
             schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
+            restir_pt: None,
             caustic_splitting: false,
             photon_radius: 0.,
             vertex_merging: false,
@@ -206,6 +241,28 @@ impl GpuTransport {
         } else {
             self.cache.frame_seeds(primary.extent().1)?
         };
+        if let Some(pt) = self.restir_pt {
+            pt.validate()?;
+            if settings.mode != TransportMode::Path
+                || !matches!(
+                    self.schedule,
+                    PathSchedule::Local | PathSchedule::Megakernel
+                )
+                || settings.rays.samples != 1
+                || self.sampling != PathSampling::Stratified
+                || !self.joint_mis
+                || self.caustic_splitting
+                || self.path_guiding
+                || self.vertex_merging
+                || self.photon_radius > 0.
+                || frame_seeds.is_some()
+            {
+                return Err(invalid(
+                    "ReSTIR PT requires one stratified, uncached Path sample with joint MIS",
+                ));
+            }
+        }
+        self.core.restir_pt = self.restir_pt;
         if frame_seeds.is_some()
             && (settings.mode != TransportMode::Path
                 || self.schedule != super::PathSchedule::Local
@@ -267,6 +324,10 @@ impl GpuTransport {
         hits: &NativeTexture,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
+        if self.restir_pt.is_some() {
+            return Err(invalid("ReSTIR PT requires Path transport"));
+        }
+        self.core.restir_pt = None;
         if self.cache.frame_seeds(primary.extent().1)?.is_some() {
             return Err(invalid("frame cache requires Path transport"));
         }
@@ -344,6 +405,12 @@ impl GpuTransport {
     }
     pub(in crate::native::scene3d) fn accumulation_bytes(&self) -> u64 {
         self.core.accumulation_bytes()
+    }
+    /// Consecutive frames with a previous bank available to the resampler.
+    /// Zero after a reset, None without temporal reuse. Per-pixel validity is checked on GPU.
+    #[must_use]
+    pub fn restir_history_index(&self) -> Option<u32> {
+        self.core.restir_history_index()
     }
     /// Schedule used for the most recently published radiance image.
     #[must_use]

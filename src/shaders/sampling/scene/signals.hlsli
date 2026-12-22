@@ -2,6 +2,9 @@
 // next-event connection and its continuation owns the complementary
 // emitter hit. Volume events count against the same depth limit.
 struct TiSignals {
+#if TI_RESTIR_PT
+    TiPtState pt;
+#endif
 #if TI_FILTER_OUTPUT && !TI_LOCAL_RESUME
     float3 screen;
 #endif

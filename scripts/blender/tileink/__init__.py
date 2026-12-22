@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 
 from .poses import (GpuPose as GpuPose, register_pose_provider as register_pose_provider,
                     unregister_pose_provider as unregister_pose_provider)
-from .scene import SceneCache, columns, roulette_available
+from .scene import SceneCache, columns, restir_available, roulette_available
 from .worker import Worker
 
 
@@ -100,6 +100,18 @@ class Settings(bpy.types.PropertyGroup):
     )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
     bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
+    restir_pt: BoolProperty(
+        name="ReSTIR PT Enhanced", default=False, update=update_settings,
+        description="Reuse direct and indirect light paths. Requires Path, 1 sample and no radiance cache",
+    )
+    restir_spatial: BoolProperty(
+        name="Spatial reuse", default=True, update=update_settings,
+        description="Exchange a selected path between paired pixels",
+    )
+    restir_history: IntProperty(
+        name="History weight limit", default=1, min=0, max=255, update=update_settings,
+        description="Bound the weight of reprojected paths. Zero disables both history buffers",
+    )
     path_roulette: BoolProperty(
         name="Russian roulette", default=False, update=update_settings,
         description="Randomly terminate weak paths after the first indirect hit and reweight survivors. "
@@ -180,6 +192,18 @@ class RenderPanel(bpy.types.Panel):
                 section.label(text="Explicit groups keep original detail", icon="INFO")
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
+        row = self.layout.row()
+        row.enabled = restir_available(settings)
+        row.prop(settings, "restir_pt")
+        if settings.restir_pt:
+            if restir_available(settings):
+                section = self.layout.column(align=True)
+                section.prop(settings, "restir_spatial")
+                section.prop(settings, "restir_history")
+                if not settings.restir_spatial and not settings.restir_history:
+                    section.label(text="Enable spatial reuse or history", icon="ERROR")
+            else:
+                self.layout.label(text="Inactive. Requires Path, 1 SPP, cache Off", icon="INFO")
         row = self.layout.row()
         row.enabled = roulette_available(settings)
         row.prop(settings, "path_roulette")
@@ -282,7 +306,9 @@ class TileinkEngine(bpy.types.RenderEngine):
         size = [max(1, n * r.resolution_percentage // 100) for n in (r.resolution_x, r.resolution_y)]
         try:
             camera = camera_for(scene, depsgraph, size)
-            sequence = self.is_animation and scene.tileink.filter != "Off"
+            settings = scene.tileink
+            temporal = settings.restir_pt and restir_available(settings) and settings.restir_history > 0
+            sequence = self.is_animation and (settings.filter != "Off" or temporal)
             continuous = False
             if sequence:
                 key = (scene.original.session_uid, depsgraph.view_layer.name, scene.tileink.backend)

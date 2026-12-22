@@ -62,6 +62,12 @@ options! {
     Denoise{Off,Reblur,Relax,RR}
     Model{Default,D,E,F}
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathReuse {
+    pub max_history: u8,
+    pub spatial_reuse: bool,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Options {
@@ -91,6 +97,8 @@ pub struct Options {
     pub sampling: Pattern,
     /// Predicted standard error of log2(1 + luminance) after early stopping.
     pub adaptive_target_error: f32,
+    /// Reuse one stratified Path sample. None preserves independent tracing.
+    pub restir_pt: Option<PathReuse>,
     pub cache: Cache,
     pub orca_seed_percent: f32,
     pub orca_voxel_size: f32,
@@ -125,6 +133,7 @@ impl Default for Options {
             bounces: 4,
             sampling: Pattern::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
+            restir_pt: None,
             cache: Cache::Native,
             orca_seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
             orca_voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
@@ -157,6 +166,11 @@ impl Options {
             && self.key >= 0.
             && (-20.0..=20.0).contains(&self.exposure)
             && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
+            && self.restir_pt.is_none_or(|pt| {
+                (pt.spatial_reuse || pt.max_history != 0)
+                    && (self.mode == Mode::Off
+                        || self.settings().is_some_and(RaySettings::supports_restir_pt))
+            })
             && (self.cache == Cache::Native
                 || (self.orca_seed_percent > 0.
                     && self.orca_seed_percent <= 100.
@@ -218,6 +232,10 @@ impl Options {
                 Pattern::Adaptive => PathSampling::Adaptive,
                 Pattern::BlueNoise => PathSampling::BlueNoise,
             },
+            restir_pt: self.restir_pt.map(|p| RestirPtEnhanced {
+                spatial_reuse: p.spatial_reuse,
+                max_history: u32::from(p.max_history),
+            }),
             cache: match self.cache {
                 Cache::Native => RadianceCache::Native,
                 Cache::Orca => RadianceCache::Orca {

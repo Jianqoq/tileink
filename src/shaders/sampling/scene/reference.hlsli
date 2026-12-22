@@ -139,8 +139,9 @@ bool ti_same_surface(uint2 p,TiHit hit){
 // A sheet uses the unused directional-light coordinates to mix the sky
 // CDF into its one continuation. Sample the full BSDF on the other branch
 // and divide by the same mixture on a miss or a hit. No extra ray.
+static const float ti_sheet_sky_mass=0.25f;
 void ti_sheet_scatter(inout TiScatter x,TiLobes l,float3 view,float3 normal,float2 u){
-    const float sky=0.25f;
+    const float sky=ti_sheet_sky_mass;
     if(u.y<sky){
         float3 incoming;
         float pdf;
@@ -182,6 +183,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     TiFrameVertex seed=(TiFrameVertex)0;
 #endif
     signals=(TiSignals)0;
+#if TI_RESTIR_PT
+    float survival=1;
+    TiPtEdge incoming=(TiPtEdge)0;
+    TiPtLink link=(TiPtLink)0;
+    // Only the portion before the first medium boundary can be shifted
+    // without carrying a full volume stack. Its suffix stays on this path.
+    bool pt_surface=true;
+#endif
     valid=true;
     uint4 config=TI_RAW(0);
     bool hybrid=TI_RAW(4).x!=0u;
@@ -268,7 +277,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             // Depth belongs to the camera ray. The shading point is later
             // anchored on the triangle for spawning secondary rays.
             screen.position=camera_origin+direction*screen.t;
-            signals.screen=float3(ti_motion(p,screen),ti_filter_z(asfloat(TI_RAW(25)),float4(screen.position,1)));
+#if TI_PT_TEMPORAL
+            float2 mv=ti_surface_motion(p,screen,signals.pt.prior_position);
+#else
+            float2 mv=ti_motion(p,screen);
+#endif
+            signals.screen=float3(mv,ti_filter_z(asfloat(TI_RAW(25)),float4(screen.position,1)));
         }
 #endif
         if(!covered){
@@ -338,14 +352,34 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_VCM
         emission_weight=ti_camera_share(reserved,bounce>0?bounce-1u:0u);
 #endif
+#if TI_RESTIR_PT
+        float3 endpoint=0;
+#endif
         // Terminal visibility proves the analytic panel list is empty.
         // Specialize the loop only with the fixed level-zero sampler.
 #if !TI_AREA_ONLY && !(TI_TERMINAL_VISIBILITY && TI_LINEAR_REPEAT)
-        if(bounce>0)radiance+=emission_weight*beta*ti_panels(receiver,receiver_n,-view,min(distance,free_path),prev_pdf,atom,v);
+        if(bounce>0){
+            float3 panel=emission_weight*beta*ti_panels(receiver,receiver_n,-view,min(distance,free_path),prev_pdf,atom,v);
+            radiance+=panel;
+#if TI_RESTIR_PT
+            endpoint=panel;
+#endif
+        }
 #endif
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
-            if(config.x!=0u)radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,sky_mass);
+            if(config.x!=0u){
+                float3 sky_light=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,sky_mass);
+                radiance+=sky_light;
+#if TI_RESTIR_PT
+                endpoint+=sky_light;
+#endif
+            }
+#if TI_RESTIR_PT
+            if(pt_surface && bounce>0u)
+                ti_pt_offer(signals.pt,p,2u*bounce-1u,endpoint,endpoint*fraction,survival,
+                            ti_pt_escape(link,-view,prev_pdf,atom));
+#endif
             break;
         }
         sky_mass=0;
@@ -355,6 +389,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float3 receiver_axis=0;
 #endif
         float3 dn[2],departure=0;
+#if TI_RESTIR_PT
+        float3 anchor_plane=0;
+#endif
         TiLobes l=(TiLobes)0;
         float eta=1;
         float2 pair_u=ti_path_sample(p,domains.y,bounce,index);
@@ -390,10 +427,25 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 valid=false;
                 break;
             }
+#if TI_RESTIR_PT
+            anchor_plane=departure;
+#endif
 #if !TI_ROUGH_BASE && !TI_DISTANT_PATH
             departure=0;
 #endif
 #if !TI_DISTANT_PATH
+#if TI_RESTIR_PT
+            // Panels and the mesh or sky hit of the same BSDF draw
+            // are one terminal candidate. Primary emission is deterministic.
+            if(pt_surface && bounce>0u){
+                endpoint+=beta*(registered?le:m[2].rgb*m[2].w);
+                if((uint(m[1].w)&2u)!=0u)endpoint+=beta*m[0].rgb;
+                TiPtLink terminal_link=link;
+                if(TI_RAW(3).z==0u)
+                    terminal_link=ti_pt_link(link,signals.pt.surface,hit,incoming,0.159154943f,anchor_plane,view,bounce);
+                ti_pt_offer(signals.pt,p,2u*bounce-1u,endpoint,endpoint*fraction,survival,terminal_link);
+            }
+#endif
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
             if(TI_FIRST_HIT(bounce))signals.emission=beta*(registered?le:m[2].rgb*m[2].w);
             if((uint(m[1].w)&2u)!=0u){
@@ -409,6 +461,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             m[8].w=0;
 #endif
             TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+#if TI_RESTIR_PT
+            pt_surface=pt_surface && media.depth==0u && boundary.op==0u;
+#endif
             l=ti_material_lobes(m,hit.normal,view,boundary);
 #if TI_FRAME_CACHE
             // Leave the camera response, glossy highlights, transmission
@@ -449,6 +504,18 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             if(TI_FIRST_HIT(bounce)){
                 signals.normal=l.n;
                 signals.roughness=sqrt(sqrt(l.alpha.x*l.alpha.y));
+#if TI_RESTIR_PT
+                if(media.depth==0u && boundary.op==0u){
+                    signals.pt.surface.position=hit.position;
+                    signals.pt.surface.normal=hit.normal;
+                    signals.pt.surface.face=face;
+                    signals.pt.surface.uv=hit.uv;
+                    signals.pt.surface.view=view;
+                    signals.pt.draw.source=ti_pt_index(p);
+                    signals.pt.draw.frame=settings.region.w;
+                    signals.pt.draw.confidence=1;
+                }
+#endif
                 signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
                 float r=(1-l.eta)/(1+l.eta);
 #if TI_SIGNALS
@@ -509,6 +576,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             }
 #endif
             TiConnection c=(TiConnection)0;
+#if TI_RESTIR_PT
+            float nee_pdf=0;
+#endif
             float local_weight=1.0f;
 #if TI_DEFERRED || TI_INLINE_PATH
             bool transmit=l.glass>0||m[10].w>0;
@@ -613,6 +683,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 if(c.ray.density>0 && c.ray.distance_to_light<3e38f)
                     local_weight*=ti_camera_share(reserved,bounce);
 #endif
+#if TI_RESTIR_PT
+                nee_pdf=density;
+#endif
                 float3 li=local_weight*ti_incident(c,density,outgoing);
                 float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
 #if TI_DEFER_VISIBILITY
@@ -645,6 +718,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 #endif
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
+#if TI_RESTIR_PT && !TI_DEFER_VISIBILITY
+                // The resolved sun has a separate RR guide. Resample the
+                // stochastic continuation, never this deterministic term.
+                if(pt_surface && sky_mass>=0){
+                    TiPtLink join=ti_pt_link(link,signals.pt.surface,hit,incoming,nee_pdf,anchor_plane,view,bounce);
+                    ti_pt_offer(signals.pt,p,2u*bounce,contribution,bounce==0u?beta*li*matte:contribution*fraction,survival,ti_pt_light(join,c));
+                }
+#endif
             }
 #if TI_SPATIAL
             if(TI_FIRST_HIT(bounce)){
@@ -685,6 +766,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
             radiance+=nee;
+#if TI_RESTIR_PT
+            if(pt_surface && sky_mass>=0){
+                TiPtLink join=ti_pt_link(link,signals.pt.surface,hit,incoming,nee_pdf,anchor_plane,view,bounce);
+                ti_pt_offer(signals.pt,p,2u*bounce,nee,bounce==0u?signals.diffuse:nee*fraction,survival,ti_pt_light(join,c));
+            }
+#endif
             if(x.pdf<=0)break;
 #else
             if(x.pdf<=0)break;
@@ -697,6 +784,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 fraction=saturate(matte/max(1e-30f,f));
                 primary=radiance;
             }
+#if TI_RESTIR_PT
+            if(pt_surface){
+                link=ti_pt_link(link,signals.pt.surface,hit,incoming,x.delta==0u?x.pdf:-1,anchor_plane,view,bounce);
+                incoming=ti_pt_edge(hit.normal,l,x);
+            }
+#endif
             beta*=f/x.pdf;
             if(x.through!=0u && !ti_cross(media,boundary,hit.obj)){valid=false;break;}
 #if !TI_EARLY_ORIGIN
@@ -717,6 +810,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
             if(ti_unit(ti_pcg(key^bounce))>=p_continue)break;
             beta/=p_continue;
+#if TI_RESTIR_PT
+            survival*=p_continue;
+#endif
         }
 #endif
         TiHit target;
@@ -759,6 +855,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 break;
             }
             beta/=survive;
+#if TI_RESTIR_PT
+            survival*=survive;
+#endif
         }
 #endif
 #if !TI_RESOLVE_AT_MATERIAL
@@ -789,13 +888,20 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         if(!found){
             signals.segments=float(bounce+2u);
             if(bounce==0u)signals.distance=65504.0f;
-            if(config.x!=0u)radiance+=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
-                hit.position,ti_proposal_axis(hit,false),sky_mass);
+            if(config.x!=0u){
+                float3 sky_light=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
+                    hit.position,ti_proposal_axis(hit,false),sky_mass);
+                radiance+=sky_light;
+#if TI_RESTIR_PT
+                if(pt_surface)ti_pt_offer(signals.pt,p,2u*bounce+1u,sky_light,sky_light*fraction,
+                                          survival,ti_pt_escape(link,x.dir,x.pdf,x.delta!=0u));
+#endif
+            }
             break;
         }
 #else
         receiver=hit.position;
-#if TI_DECODED_AXIS
+#if TI_DECODED_AXIS && (TI_DEFERRED || TI_INLINE_PATH)
         receiver_n=receiver_axis;
 #else
         receiver_n=ti_proposal_axis(hit,volume);

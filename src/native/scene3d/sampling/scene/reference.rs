@@ -1,6 +1,7 @@
 //! Independent high-sample estimator. Reuse the sampling implementation,
 //! without temporal lighting caches or a denoiser in reference mode.
 mod frame_cache;
+mod reservoir;
 
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
@@ -37,6 +38,8 @@ pub struct GpuReferenceTracer {
     reset: Option<ShaderPipeline>,
     shadows: Option<ShaderPipeline>,
     frame_grid: Option<frame_cache::Grid>,
+    pub(super) restir_pt: Option<super::RestirPtEnhanced>,
+    reservoirs: Option<reservoir::History>,
     frame_seed: Option<ShaderPipeline>,
     local_resume: Option<(
         ShaderPipeline,
@@ -96,6 +99,8 @@ impl GpuReferenceTracer {
             reset: None,
             shadows: None,
             frame_grid: None,
+            restir_pt: None,
+            reservoirs: None,
             frame_seed: None,
             local_resume: None,
             photons: None,
@@ -161,6 +166,11 @@ impl GpuReferenceTracer {
         self.kernel.as_ref()?.1.filter
     }
 
+    pub(super) fn restir_history_index(&self) -> Option<u32> {
+        self.published?;
+        self.reservoirs.as_ref()?.index()
+    }
+
     pub(super) fn accumulation_bytes(&self) -> u64 {
         // During a transition the two optical history slots can have
         // different heights. The temporary NRD band can also be shorter
@@ -174,6 +184,10 @@ impl GpuReferenceTracer {
             .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
             .sum::<u64>()
             + self.frame_grid.as_ref().map_or(0, frame_cache::Grid::bytes)
+            + self
+                .reservoirs
+                .as_ref()
+                .map_or(0, reservoir::History::bytes)
     }
 
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
@@ -442,6 +456,12 @@ impl GpuReferenceTracer {
             raster_ids: primary.raster_bits.is_some(),
             inline_path,
             frame_cache: input.frame_seeds.map(|s| s.grid(size)),
+            restir_pt: self.restir_pt,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            pt_shuffle: self.restir_pt.is_some_and(|pt| pt.max_history > 0)
+                && context.adapter.supports_compute_shuffle(),
+            #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
+            pt_shuffle: false,
             tile_record: false,
             filter: None,
             film: film.is_some(),
@@ -598,7 +618,9 @@ impl GpuReferenceTracer {
         // Select the entry after the filter has finalized its output layout.
         // Fusing Local never changes which guides the consumer requested.
         #[cfg(feature = "vulkan")]
-        if let Some(grid) = features.inline_ray_grid(size) {
+        if let Some(grid) = features.inline_ray_grid(size)
+            && !self.restir_pt.is_some_and(|pt| pt.spatial_reuse)
+        {
             features.ray_generation = context.adapter.supports_local_ray_generation(grid);
         }
         // In these single-draw kernels every stratified domain uses
@@ -612,7 +634,9 @@ impl GpuReferenceTracer {
             && palette.white_specular
             && (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation);
         let filter = input.filter.filter(|f| {
-            (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation)
+            (context.backend() == crate::NativeBackend::Dx12
+                || features.ray_generation
+                || self.restir_pt.is_some())
                 && features.accepts_filter(f.method)
         });
         if primary.source.traces_camera() && self.split && filter.is_none() {
@@ -626,7 +650,8 @@ impl GpuReferenceTracer {
         if features.filter.is_some() && features.distant_path() {
             features.uniform_pose_stride = !scene.extended && scene.compact_poses;
         }
-        features.tile_record = features.can_pack_tile(context.backend(), scene.keys.len());
+        features.tile_record =
+            self.restir_pt.is_none() && features.can_pack_tile(context.backend(), scene.keys.len());
         // The fused launch was checked at 8x8 granularity. A queue can pad
         // a partial right or bottom tile to 40x40 and exceed the ray limit.
         #[cfg(feature = "vulkan")]
@@ -778,6 +803,36 @@ impl GpuReferenceTracer {
         } else {
             self.frame_grid = None;
         }
+        if self.restir_pt.is_some() {
+            raw[18][2] = scene.keys.len() as u32;
+        }
+        let stamp = if let Some(pt) = self.restir_pt.filter(|pt| pt.max_history > 0) {
+            // The second motion vector projects the previous occluder
+            // with the *current* camera. Row W is already in raw[11].
+            let vp = primary
+                .snapshot()
+                .ok_or_else(|| invalid("missing current projection"))?
+                .0;
+            raw[18][3] = raw.len() as u32;
+            for row in vp.transpose().to_cols_array_2d().iter().take(2) {
+                raw.push(row.map(f32::to_bits));
+            }
+            let stamp =
+                reservoir::Stamp::capture(primary, &set, input.settings, self.roulette_scale)?;
+            let continuous = reservoir::History::prepare(
+                &mut self.reservoirs,
+                &scene.map.adapter,
+                size,
+                pt,
+                &stamp,
+            )?;
+            raw[18][0] = u32::from(continuous);
+            raw[18][1] = pt.max_history;
+            Some(stamp)
+        } else {
+            self.reservoirs = None;
+            None
+        };
         // Uniform for the whole view. Changing the threshold does not
         // require a new shader permutation or an additional binding.
         raw[17][2] = self.roulette_scale.unwrap_or_default().to_bits();
@@ -839,7 +894,7 @@ impl GpuReferenceTracer {
         } else {
             self.secondary = None;
         }
-        let surface_motion = filter.is_some();
+        let surface_motion = filter.is_some() || stamp.is_some();
         if self.optical || surface_motion {
             if let Some((camera, snapshot)) = primary.prior_view()
                 && (!self.optical
@@ -871,6 +926,11 @@ impl GpuReferenceTracer {
                 }
             }
             if surface_motion && raw[12][0] == 0 {
+                // A changing mesh without a retained pose cannot supply
+                // an inverse correspondence, even if frame IDs match.
+                if stamp.is_some() {
+                    raw[18][0] = 0;
+                }
                 let vp = primary
                     .snapshot()
                     .ok_or_else(|| invalid("missing current projection"))?
@@ -1294,6 +1354,13 @@ impl GpuReferenceTracer {
                     if let Some(grid) = &self.frame_grid {
                         args.push(grid.clear(&mut b)?);
                     }
+                    let pt = if let Some(history) = &self.reservoirs {
+                        let banks = history.bind(&mut b)?;
+                        args.extend(banks);
+                        Some((history, banks[1]))
+                    } else {
+                        None
+                    };
                     let queue_at = args.len();
                     args.extend(layers);
                     args.extend_from_slice(&geometry);
@@ -1342,6 +1409,9 @@ impl GpuReferenceTracer {
                     } else {
                         b.record(step, &args)?;
                     }
+                    if let Some((history, next)) = pt {
+                        history.finish(&mut b, next)?;
+                    }
                     // The indirect tail consumes unnormalized sums from the dense prefix.
                     if first + count == limit
                         && let Some([_, launch]) = tail
@@ -1373,6 +1443,9 @@ impl GpuReferenceTracer {
             }
             let last = b.submit()?;
             if first == limit {
+                if let (Some(history), Some(stamp)) = (&mut self.reservoirs, stamp) {
+                    history.publish(stamp, raw[18][0] != 0);
+                }
                 if let Some(images) = &mut self.secondary {
                     images.swap(0, 1);
                     self.predecessor =
