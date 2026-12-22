@@ -916,6 +916,17 @@ impl GpuReferenceTracer {
         lights.append_profiles(&mut raw);
         let mut cfg = lights.lighting_params(size);
         raw[4][0] = u32::from(input.settings.mode == super::TransportMode::Hybrid);
+        // The first receiver may be skipped only if the open segment and
+        // its endpoint have no independent emission. This includes unmapped
+        // materials. The shader separately checks the actual scattering event.
+        raw[4][1] = u32::from(
+            palette.dark_emission
+                && !palette.has_glass
+                && !palette.has_solids
+                && scene.material_count <= palette.solid_rows.len()
+                && set.mesh_ranges.is_empty()
+                && raw[3][2] == 0,
+        );
         let frame = if input.settings.mode == super::TransportMode::Reference {
             0
         } else {

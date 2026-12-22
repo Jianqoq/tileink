@@ -163,6 +163,12 @@ float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,fl
     return beta*ti_environment(dir)*ti_power(pdf,mass*ti_sky_mixture(dir,n,ti_sky_density(dir),true));
 }
 
+#if TI_ROULETTE
+float ti_survival(float3 beta){
+    return clamp(asfloat(TI_RAW(17).z)*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
+}
+#endif
+
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
     ,uint local_address
@@ -471,6 +477,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 #endif
                 signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
+#if TI_RR_OUTPUT && TI_FILTERED_PATH && TI_ROUGH_BASE
+                signals.f0=ti_rr_reflectance(signals.f0,signals.roughness,dot(view,signals.normal));
+#endif
 #if TI_EARLY_RR_GUIDES
                 ti_filter_primary(p,signals);
 #endif
@@ -697,14 +706,13 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
         if(!any(beta>0))break;
 #if TI_ROULETTE
-        // Keep camera and first indirect lighting intact. Only the suffix
-        // is random. Give dim paths a survival floor and compensate once
-        // per surviving segment, before tracing or observing the next hit.
+        // Continuations from shaded indirect vertices get one independent
+        // draw per outgoing segment, before observing its next hit.
         // Do not repeatedly play roulette through a refractive stack.
         // A weak path behind a window can dominate a small visible detail.
         refracted=refracted || (x.through!=0u && l.glass>0);
         if(bounce>=1u && !refracted){
-            float p_continue=clamp(asfloat(TI_RAW(17).z)*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
+            float p_continue=ti_survival(beta);
             uint key=ti_pcg(settings.options.x^0xcef01327u^settings.region.w);
             key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
             if(ti_unit(ti_pcg(key^bounce))>=p_continue)break;
@@ -735,6 +743,23 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
 #else
         found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure);
+#endif
+#if TI_ROULETTE && TI_FILTERED_PATH && TI_SURFACE_ONLY && !TI_LOCAL && !TI_FRAME_CACHE
+        // First indirect receiver. The query already gives us the distance
+        // guide and guarantees a non-emitting surface without a medium.
+        // Keep sky misses in full, including the complementary BSDF MIS.
+        // The survival decision precedes all shading at this vertex.
+        if(bounce==0u && found && x.delta==0u && TI_RAW(4).y!=0u){
+            float survive=ti_survival(beta);
+            uint key=ti_pcg(settings.options.x^0xcf236913u^settings.region.w);
+            key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
+            if(ti_unit(key)>=survive){
+                signals.segments=2.f;
+                signals.distance=min(65504.f,target.t);
+                break;
+            }
+            beta/=survive;
+        }
 #endif
 #if !TI_RESOLVE_AT_MATERIAL
 #if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && (TI_NO_MAPS || TI_ROUGH_BASE)

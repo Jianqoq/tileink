@@ -37,7 +37,7 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 单个内置 RR、REBLUR 或 RELAX 滤镜可以直接接收光照阶段写入的 SDK 输入。适用条件见下文的 Deferred Local 单样本路径。材质着色、辐射累加和运动计算保持 FP32。滤镜仍会执行重建和合成。自定义插件默认使用完整引导数据。只消费命中距离的滤镜仍可通过 `RayPass::surface_targets` 提供三个半精度纹理，按当帧分量图集高度判断是否启用。
 
-每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。Path 和 Deferred Hybrid 可在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，在 Blender 勾选同名开关，或设置 `path_roulette: true`，在第一次间接光照后按路径权重随机终止。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。反弹上限低于 2 或 Hybrid 使用 Integrated 时忽略。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。
+每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。Path 和 Deferred Hybrid 可在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，在 Blender 勾选同名开关，或设置 `path_roulette: true`，按路径权重随机终止。在 1 SPP 的 Path 融合降噪模式下，如果没有发光表面、面光源、介质、镜面透射和缓存，粗糙表面反弹的光线命中下一个表面后，就可以在着色前做第一次轮盘。首表面直接光和这段反弹直接看到的天空完整保留。其他路径沿用着色后的轮盘。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。反弹上限低于 2 或 Hybrid 使用 Integrated 时忽略。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。
 
 **Threshold (%)** 决定哪些间接路径一定继续。Studio 用百分比，默认 25%，对应 Blender 和 Rust 的 `roulette_threshold` 为 `0.25`。例如填 5%（`0.05`）时，吞吐量最大通道达到 0.05 的路径一定继续，0.025 的路径有一半机会继续，最低继续概率为 1/8。降低阈值会保留更多弱路径。
 

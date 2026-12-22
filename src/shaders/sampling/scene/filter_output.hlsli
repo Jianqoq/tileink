@@ -26,6 +26,16 @@ void ti_filter_primary(uint2 p,TiSignals g){
 }
 #endif
 #if TI_RR_OUTPUT
+// Split-sum environment BRDF fit (Lazarov / Karis). The RR reflectance
+// guide is directional. Keep normal-incidence F0 for physical shading
+// and plugins that consume the original material parameters.
+float3 ti_rr_reflectance(float3 f0,float roughness,float noV){
+    float4 r=float4(1,0.0425f,1.04f,-0.04f)
+        +roughness*float4(-1,-0.0275f,-0.572f,0.022f);
+    float a=min(r.x*r.x,exp2(-9.28f*saturate(noV)))*r.x+r.y;
+    float2 ab=r.zw+float2(-1.04f,1.04f)*a;
+    return saturate(f0*ab.x+ab.y*saturate(50.f*f0.g));
+}
 void ti_filter_rr(uint2 p,float4 target,float4 sum,float diffuse,float gloss){
     // Negative ID carries the analytic primary sun, not an optical hit.
     if(target.x<0)sum.rgb-=target.yzw;

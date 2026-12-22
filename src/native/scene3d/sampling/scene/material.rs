@@ -264,6 +264,8 @@ impl Evaluation {
             && linear_repeat
             && images.len() == 1
             && images[0].size[0].is_power_of_two();
+        let dark_emission =
+            (images.is_empty() || base_map_only) && materials.iter().all(dark_surface);
         Ok(Self {
             output,
             linear_repeat,
@@ -287,7 +289,7 @@ impl Evaluation {
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
             white_specular: base_map_only && white_specular,
-            dark_emission: base_map_only && materials.iter().all(dark_surface),
+            dark_emission,
             base_map_only,
             has_transmission: materials
                 .iter()

@@ -463,6 +463,90 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
 }
 
 #[test]
+fn filtered_path_roulette_preserves_sky_and_compensates_first_receiver() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(4.5 * Vec3::Z) * Mat4::from_rotation_y(std::f32::consts::PI),
+    ]
+    .map(|model| pbr::Instance {
+        geometry: &chain,
+        motion_id: if model == Mat4::IDENTITY { 1 } else { 2 },
+        model,
+        material: 0,
+    });
+    let size = [173, 107];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let render = |ceiling: bool, roulette: bool| -> Result<Vec<f32>> {
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material {
+                color: [0.125, 0.08, 0.04, 1.],
+                metallic: 0.,
+                roughness: 0.8,
+                specular: 0.,
+                ..Default::default()
+            }],
+            instances: &instances[..if ceiling { 2 } else { 1 }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let probe = Probe::default();
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Path,
+            schedule: PathSchedule::Local,
+            sampling: PathSampling::Stratified,
+            secondary_motion: Some(true),
+            environment: if ceiling { [0.; 3] } else { [1.; 3] },
+            path_roulette: roulette,
+            bounces: 2,
+            samples: 1,
+            ..Default::default()
+        };
+        // The sun only reaches the downward-facing plane behind the eye.
+        let sun = Light::lux([3., 0., 1.], [10.; 3]);
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                settings,
+                &[sun],
+            )?
+            .wait()?;
+        let guides = d.read_f32(&probe.split.take().unwrap())?;
+        Ok(guides[..(size[0] * size[1]) as usize]
+            .iter()
+            .map(|p| p[0])
+            .collect())
+    };
+    let sky = render(false, false)?;
+    assert!(sky.iter().any(|&x| x > 0.));
+    assert_eq!(sky, render(false, true)?);
+    let full = render(true, false)?;
+    let sampled = render(true, true)?;
+    let sum = |v: &[f32]| v.iter().copied().sum::<f32>();
+    let lit = |v: &[f32]| v.iter().filter(|&&x| x > 0.).count();
+    assert!(lit(&full) > 1000);
+    let fraction = lit(&sampled) as f32 / lit(&full) as f32;
+    assert!((0.4..0.65).contains(&fraction), "survival {fraction}");
+    let ratio = sum(&sampled) / sum(&full);
+    assert!((ratio - 1.).abs() < 0.06, "relative energy {ratio}");
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn frame_cache_preserves_direct_light_and_native_guides() -> Result<()> {
     let Some((ctx, device)) = device()? else {
         return Ok(());
