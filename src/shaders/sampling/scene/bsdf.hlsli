@@ -151,9 +151,16 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     // zero-initialized weight explicit even under strict FP rules.
     l.glass=body*(1-metal)*saturate(m[8].z);
 #endif
-    float opaque=body*(1-metal)*(1-saturate(m[8].z));
     float spec=saturate(m[4].a*max(m[4].r,max(m[4].g,m[4].b)));
-    l.base=body*metal+opaque*clamp(f*spec,0.02f,0.98f);
+    float share=clamp(f*spec,0.02f,0.98f);
+#if TI_DISTANT_PATH && TI_ROUGH_BASE && TI_STANDARD
+    // Estimate the remaining diffuse flux from the decoded base color.
+    // Only the proposal changes. Sampling and MIS both use these weights.
+    float diffuseY=ti_luma(saturate(m[0].rgb));
+    share=clamp(share/(share+(1-share)*diffuseY),0.02f,0.98f);
+#endif
+    float opaque=body*(1-metal)*(1-saturate(m[8].z));
+    l.base=body*metal+opaque*share;
     float scattering=max(0.0f,body-l.glass-l.base);
 #if !TI_STANDARD || TI_BASE_MAP_ONLY
     l.back=scattering*saturate(m[10].w);

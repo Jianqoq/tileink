@@ -185,7 +185,7 @@ Each query cache defaults to `TlasMode::Standard`. To require PTLAS, set `cache.
 
 Instance counts, motion and frame times never change the selected layout. Refits, capacity growth and age-based rebuilds preserve the mode. Only an explicit mode change requests a different layout and requires a full rebuild.
 
-Both modes share BLAS and reuse vacant slots for batch edits. Full PTLAS builds group instances by Morton code. Updates keep the grouping until the next rebuild. Benchmark both modes when much of the scene moves at once.
+Both modes share BLAS and reuse vacant slots for batch edits. Full PTLAS builds split host placements along the widest axis at whole partition boundaries. GPU-authored transforms use an on-device Morton sort to avoid readback. Updates keep the grouping until the next rebuild. Benchmark both modes when much of the scene moves at once.
 
 When the Path viewport groups pose meshes under a standard TLAS, it staggers periodic rebuilds across dynamic BLAS groups. Each group counts only updates that change one or more of its parts. All pose changes take effect in the current frame.
 
