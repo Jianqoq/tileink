@@ -108,7 +108,7 @@ impl Frame {
         let mut shaders = vk::PipelineStageFlags::COMPUTE_SHADER;
         if batch.passes().iter().any(|p| {
             p.native_source.as_ref().is_some_and(|s| {
-                s.vulkan == super::super::program_shader::VulkanProgram::RayGeneration
+                s.execution == super::super::program_shader::KernelExecution::RayGeneration
             })
         }) {
             shaders |= vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR;

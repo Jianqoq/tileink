@@ -1,6 +1,9 @@
 use super::super::compute::Resource;
 use super::compute_texture::{self, Readback};
-use super::{Result, buffer, compute_pipeline::Pipeline};
+use super::{
+    Result, buffer,
+    compute_pipeline::{Pipeline, Program},
+};
 use crate::native::runtime::compute::ComputeBatch;
 use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
@@ -275,7 +278,9 @@ impl Frame {
                     pass.key(),
                 );
                 frame.list.SetComputeRootSignature(&pipeline.signature);
-                frame.list.SetPipelineState(&pipeline.state);
+                if let Program::Compute(state) = &pipeline.program {
+                    frame.list.SetPipelineState(state);
+                }
                 required_states.collect(pass, batch.resources());
                 for (id, state) in required_states.iter() {
                     // Upload constants are read-only. A streamed buffer promotes from
@@ -316,7 +321,12 @@ impl Frame {
                 if let Some(s) = sample {
                     s.begin(&frame.list)?;
                 }
-                if let Some((id, offset)) = pass.dispatch_args {
+                if let Program::RayGeneration(rays) = &pipeline.program {
+                    if pass.dispatch_args.is_some() {
+                        return Err("ray generation requires a direct grid".into());
+                    }
+                    rays.launch(&frame.list, pass.grid)?;
+                } else if let Some((id, offset)) = pass.dispatch_args {
                     let i = id.index();
                     if frame.dispatch_signature.is_none() {
                         let arg = D3D12_INDIRECT_ARGUMENT_DESC {

@@ -2,16 +2,66 @@ use super::abi::{Interface, Kind};
 use std::io;
 
 pub fn validate(text: &str, entry: &str, abi: &Interface) -> io::Result<()> {
-    validate_inner(text, entry, abi, false)
+    validate_inner(text, entry, abi, false, false)
 }
 #[allow(
     dead_code,
     reason = "Shared compiler helpers expose different entry points in standalone tests and backend builds."
 )] // Also reused by the runtime application-shader compiler.
 pub fn validate_user(text: &str, entry: &str, abi: &Interface) -> io::Result<()> {
-    validate_inner(text, entry, abi, true)
+    validate_inner(text, entry, abi, true, false)
 }
-fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> io::Result<()> {
+
+#[allow(
+    dead_code,
+    reason = "Only native runtime libraries contain a ray-generation entry."
+)]
+pub fn validate_ray_generation(text: &str, entry: &str, abi: &Interface) -> io::Result<()> {
+    validate_inner(text, entry, abi, true, true)
+}
+
+// DXC's lib_6_5 dump has no compute EntryFunctionName or NumThreads.
+// Follow the library's actual entry and property references. Other nodes
+// (resource metadata, type annotations) may contain the same integers.
+fn ray_export(lines: &[&str], entry: &str) -> io::Result<()> {
+    let node = |id: &str| {
+        lines
+            .iter()
+            .find_map(|line| {
+                line.strip_prefix(id)?
+                    .strip_prefix(" = !{")?
+                    .strip_suffix('}')
+            })
+            .ok_or_else(|| io::Error::other("missing DXIL library metadata"))
+    };
+    let mut entries = node("!dx.entryPoints")?.split(", ");
+    let global = node(entries.next().unwrap_or_default())?;
+    let export = node(entries.next().unwrap_or_default())?;
+    require(
+        global.starts_with("null, !\"\", ") && entries.next().is_none(),
+        "DXIL library exports",
+    )?;
+    // The pinned DXC exports void entry() using its C++ link name.
+    let name = format!(r#""\01?{entry}@@YAXXZ""#);
+    let props = export
+        .strip_prefix(&format!("void ()* @{name}, !{name}, null, null, "))
+        .ok_or_else(|| io::Error::other("DXIL ray-generation entry"))?;
+    let tags: Vec<_> = node(props)?.split(", ").collect();
+    // DXIL shader property 8 is ShaderKind, value 7 is RayGeneration.
+    let (pairs, remainder) = tags.as_chunks::<2>();
+    require(
+        remainder.is_empty() && pairs.contains(&["i32 8", "i32 7"]),
+        "DXIL ray-generation stage",
+    )
+}
+
+fn validate_inner(
+    text: &str,
+    entry: &str,
+    abi: &Interface,
+    optional: bool,
+    rays: bool,
+) -> io::Result<()> {
     if optional {
         super::abi::validate_user(abi)?;
     } else {
@@ -21,20 +71,25 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
         .lines()
         .map(|l| l.trim_start_matches(';').trim())
         .collect();
-    require(
-        lines.contains(&format!("EntryFunctionName: {entry}").as_str()),
-        "DXIL entry",
-    )?;
-    require(
-        lines.contains(
-            &format!(
-                "NumThreads=({},{},{})",
-                abi.workgroup[0], abi.workgroup[1], abi.workgroup[2]
-            )
-            .as_str(),
-        ),
-        "DXIL workgroup",
-    )?;
+    if rays {
+        require(abi.workgroup == [8, 8, 1], "DXIL ray-generation grid")?;
+        ray_export(&lines, entry)?;
+    } else {
+        require(
+            lines.contains(&format!("EntryFunctionName: {entry}").as_str()),
+            "DXIL entry",
+        )?;
+        require(
+            lines.contains(
+                &format!(
+                    "NumThreads=({},{},{})",
+                    abi.workgroup[0], abi.workgroup[1], abi.workgroup[2]
+                )
+                .as_str(),
+            ),
+            "DXIL workgroup",
+        )?;
+    }
     let start = lines
         .iter()
         .position(|l| *l == "Resource Bindings:")
@@ -60,6 +115,12 @@ fn validate_inner(text: &str, entry: &str, abi: &Interface, optional: bool) -> i
         .into_iter()
         .filter(|(name, _)| !optional || bindings.iter().any(|b| b[0] == *name))
         .collect();
+    if rays {
+        require(
+            expected.iter().any(|(_, r)| r.kind == Kind::Acceleration),
+            "DXIL ray scene",
+        )?;
+    }
     if optional {
         require(
             abi.resources_for(entry)?
@@ -153,4 +214,29 @@ fn require(condition: bool, message: &str) -> io::Result<()> {
     } else {
         Err(io::Error::new(io::ErrorKind::InvalidData, message))
     }
+}
+
+#[test]
+fn ray_generation_follows_the_exported_entry_properties() {
+    let mut lines = [
+        "!dx.entryPoints = !{!37, !39}",
+        r#"!37 = !{null, !"", null, !4, !38}"#,
+        r#"!39 = !{void ()* @"\01?sampling_step@@YAXXZ", !"\01?sampling_step@@YAXXZ", null, null, !40}"#,
+        "!40 = !{i32 8, i32 7, i32 5, !41}",
+        "!42 = !{i32 8, i32 7}",
+    ];
+    ray_export(&lines, "sampling_step").unwrap();
+    assert!(ray_export(&lines, "other").is_err());
+    for invalid in [
+        "!40 = !{i32 8, i32 8}",
+        "!40 = !{i32 1, i32 8, i32 7, i32 0}",
+        "!40 = !{i32 8, i32 7, i32 5}",
+        "!400 = !{i32 8, i32 7}",
+    ] {
+        lines[3] = invalid;
+        assert!(ray_export(&lines, "sampling_step").is_err());
+    }
+    lines[3] = "!40 = !{i32 8, i32 7}";
+    lines[0] = "!dx.entryPoints = !{!37, !39, !39}";
+    assert!(ray_export(&lines, "sampling_step").is_err());
 }

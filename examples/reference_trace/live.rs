@@ -186,6 +186,7 @@ fn run_budget(
         cache,
         filter: match env::var("TRACE_FX").as_deref() {
             Ok("rr") => Some(RayFilter::RayReconstruction(RayModel::Default)),
+            Ok("rr-f") => Some(RayFilter::RayReconstruction(RayModel::F)),
             Ok("relax") => Some(RayFilter::Relax),
             Ok("reblur") => Some(RayFilter::Reblur),
             Err(_) | Ok("off") => None,

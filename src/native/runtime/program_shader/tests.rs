@@ -1,7 +1,7 @@
 use super::*;
 use crate::{ShaderInput, ShaderProgram, ShaderSources};
 
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[test]
 fn shader_objects_and_pipelines_have_distinct_native_cache_entries() {
     use crate::shared::shader::ShaderKernelCode;
@@ -19,27 +19,52 @@ fn shader_objects_and_pipelines_have_distinct_native_cache_entries() {
     };
     let regular = make();
     let mut standalone = make();
-    let ShaderKernelCode::Source { vulkan, .. } = &mut standalone.kernel.code else {
+    let ShaderKernelCode::Source { execution, .. } = &mut standalone.kernel.code else {
         unreachable!()
     };
-    *vulkan = super::VulkanProgram::ShaderObject;
+    *execution = super::KernelExecution::ShaderObject;
     let a = pipeline::source(&regular.kernel);
     let b = pipeline::source(&standalone.kernel);
-    assert_eq!(a.vulkan, super::VulkanProgram::Compute);
-    assert_eq!(b.vulkan, super::VulkanProgram::ShaderObject);
+    assert_eq!(a.execution, super::KernelExecution::Compute);
+    assert_eq!(b.execution, super::KernelExecution::ShaderObject);
     assert_eq!(a.text(false).unwrap(), b.text(false).unwrap());
     assert_ne!(a.key, b.key);
     let mut rays = make();
-    let ShaderKernelCode::Source { vulkan, .. } = &mut rays.kernel.code else {
+    let ShaderKernelCode::Source { execution, .. } = &mut rays.kernel.code else {
         unreachable!()
     };
-    *vulkan = super::VulkanProgram::RayGeneration;
+    *execution = super::KernelExecution::RayGeneration;
     let c = pipeline::source(&rays.kernel);
     assert_eq!(a.text(false).unwrap(), c.text(false).unwrap());
     assert_ne!(c.key, a.key);
     assert_ne!(c.key, b.key);
     // A compute ABI with no scene acceleration binding cannot be relabelled.
     assert!(dxc::flags(&c, "spirv").is_err());
+    assert!(dxc::flags(&c, "dxil").is_err());
+    let mut tagged = preload("ray_launch");
+    let source = std::rc::Rc::get_mut(tagged.native_source.as_mut().unwrap()).unwrap();
+    source.workgroup = [8, 8, 1];
+    source.interface_bindings = [crate::ShaderBinding {
+        name: "scene".into(),
+        kind: crate::ShaderBindingKind::Acceleration,
+        slot: 0,
+    }]
+    .into();
+    for target in ["dxil", "spirv"] {
+        source.execution = super::KernelExecution::Compute;
+        assert_eq!(dxc::flags(source, target).unwrap()[1], "cs_6_5");
+        source.execution = super::KernelExecution::RayGeneration;
+        let flags = dxc::flags(source, target).unwrap();
+        assert_eq!(flags[1], "lib_6_5");
+        assert!(!flags.iter().any(|s| s == "-E"));
+        assert!(flags.iter().any(|s| s == "-Gis"));
+        assert_eq!(
+            flags
+                .iter()
+                .any(|s| s == "-fspv-extension=SPV_KHR_ray_tracing"),
+            target == "spirv"
+        );
+    }
 }
 #[test]
 fn pipeline_cache_population_does_not_change_execution_plan_fingerprint() {
@@ -135,8 +160,7 @@ fn preload(entry: &str) -> super::super::compute::Pass {
     // Missing HLSL ensures that a cached module can never be silently recompiled.
     let source = Rc::new(NativeSource {
         key: format!("program:{entry}"),
-        #[cfg(feature = "vulkan")]
-        vulkan: Default::default(),
+        execution: Default::default(),
         entry: entry.into(),
         bindings: vec![],
         workgroup: [8, 8, 1],

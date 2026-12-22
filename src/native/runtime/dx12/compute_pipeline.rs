@@ -1,17 +1,25 @@
+use super::super::program_shader::KernelExecution;
 use super::{
     Result,
     validation::{Validation, cache_retryable},
 };
 use crate::native::shaders::{BindingKind, ShaderArtifact};
+#[path = "compute_pipeline/raygen.rs"]
+mod raygen;
 use std::{collections::BTreeMap, mem::ManuallyDrop};
 use windows::{
     Win32::Graphics::{Direct3D12::*, Dxgi::*},
     core::Interface,
 };
 #[derive(Clone)]
+pub(super) enum Program {
+    Compute(ID3D12PipelineState),
+    RayGeneration(raygen::Kernel),
+}
+#[derive(Clone)]
 pub struct Pipeline {
     pub signature: ID3D12RootSignature,
-    pub state: ID3D12PipelineState,
+    pub(super) program: Program,
     pub resources: Option<u32>,
     pub samplers: Option<u32>,
     pub grid: Option<u32>,
@@ -37,7 +45,14 @@ pub fn prepare(
     // The debug layer attributes cache rejection by message range. Do not
     // interleave those ranges. Normal creation only shares the D3D12 device.
     super::super::compute::Prepared::install(&pending, pipelines, messages.queue.is_none(), |job| {
-        create(device, identity, messages, &job.artifact(), job.omm)
+        create(
+            device,
+            identity,
+            messages,
+            &job.artifact(),
+            job.omm,
+            job.execution,
+        )
     })
 }
 fn create(
@@ -46,6 +61,7 @@ fn create(
     messages: &Validation,
     shader: &ShaderArtifact<'_>,
     omm: bool,
+    execution: KernelExecution,
 ) -> Result<Pipeline> {
     // SAFETY: Validated reflection bounds descriptor ranges and root slots; shader and descriptor arrays remain live until synchronous pipeline creation returns.
     unsafe {
@@ -167,10 +183,18 @@ fn create(
         } else {
             b"native-compute-buffer-table-v1"
         };
-        let state = cached(identity, messages, shader.cache_key, layout, build)?;
+        let program = match execution {
+            KernelExecution::Compute => {
+                Program::Compute(cached(identity, messages, shader.cache_key, layout, build)?)
+            }
+            KernelExecution::RayGeneration => {
+                Program::RayGeneration(raygen::Kernel::new(device, &signature, shader, omm)?)
+            }
+            KernelExecution::ShaderObject => return Err("Vulkan shader object on DX12".into()),
+        };
         Ok(Pipeline {
             signature,
-            state,
+            program,
             resources,
             samplers,
             grid,

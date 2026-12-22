@@ -17,8 +17,8 @@ pub(crate) fn source(kernel: &ShaderKernel) -> Rc<NativeSource> {
 fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
     let ShaderKernelCode::Source {
         sources,
-        #[cfg(feature = "vulkan")]
-        vulkan,
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        execution,
         ..
     } = &kernel.code
     else {
@@ -26,15 +26,17 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
     };
     let mut hash = Sha256::new();
     hash.update(b"tileink-native-pipeline-v1");
-    #[cfg(feature = "vulkan")]
-    let vulkan = {
-        use super::super::VulkanProgram;
-        match vulkan {
-            VulkanProgram::Compute => (),
-            VulkanProgram::ShaderObject => hash.update(b"vulkan-shader-object"),
-            VulkanProgram::RayGeneration => hash.update(b"vulkan-ray-generation"),
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let execution = {
+        use super::super::KernelExecution;
+        match execution {
+            KernelExecution::Compute => (),
+            KernelExecution::ShaderObject => hash.update(b"vulkan-shader-object"),
+            // Keep the original byte tag so existing Vulkan manifests still
+            // resolve. Device caches and shader binaries also key on the API.
+            KernelExecution::RayGeneration => hash.update(b"vulkan-ray-generation"),
         }
-        *vulkan
+        *execution
     };
     for s in [
         Some(kernel.entry.as_ref()),
@@ -91,8 +93,8 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
         .collect();
     Rc::new(NativeSource {
         key: format!("program:{}", hex::encode(&hash.finalize())),
-        #[cfg(feature = "vulkan")]
-        vulkan,
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        execution,
         entry: std::rc::Rc::clone(&kernel.entry),
         bindings,
         workgroup: kernel.workgroup,

@@ -24,9 +24,9 @@ use std::rc::Rc;
 
 /// Execution belongs to the internal kernel, never to a shader name or a
 /// substring in application-supplied HLSL. Each kind has its own cache key.
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum VulkanProgram {
+pub(crate) enum KernelExecution {
     #[default]
     Compute,
     ShaderObject,
@@ -35,8 +35,8 @@ pub(crate) enum VulkanProgram {
 #[derive(Debug)]
 pub(crate) struct NativeSource {
     pub(crate) key: String,
-    #[cfg(feature = "vulkan")]
-    pub(crate) vulkan: VulkanProgram,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) execution: KernelExecution,
     pub(crate) entry: Rc<str>,
     pub(crate) bindings: Vec<crate::native::shaders::Binding>,
     pub(crate) workgroup: [u32; 3],

@@ -4,7 +4,7 @@ pub(super) mod cache;
 mod executable;
 mod object;
 mod raygen;
-use super::super::program_shader::{VulkanProgram, dxc};
+use super::super::program_shader::{KernelExecution, dxc};
 use crate::native::shaders::BindingKind;
 use ash::khr::pipeline_executable_properties::Device as Probe;
 use ash::vk;
@@ -147,7 +147,7 @@ fn create(
         .bindings
         .iter()
         .any(|b| b.kind == BindingKind::Acceleration);
-    let rays = if prepared.vulkan == VulkanProgram::RayGeneration {
+    let rays = if prepared.execution == KernelExecution::RayGeneration {
         if !ray || artifact.workgroup != [8, 8, 1] {
             return Err("ray generation requires the direct Local layout".into());
         }
@@ -211,7 +211,7 @@ fn create(
             .iter()
             .map(|&b| u32::from_le_bytes(b))
             .collect();
-        if prepared.vulkan == VulkanProgram::ShaderObject
+        if prepared.execution == KernelExecution::ShaderObject
             && let Some(api) = &programs.objects
         {
             // The extension requires word-aligned SPIR-V even though its

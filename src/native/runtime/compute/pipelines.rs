@@ -21,8 +21,7 @@ pub(in crate::native::runtime) fn retain_pipeline<'a, P: Clone>(
 }
 
 pub(in crate::native::runtime) struct Prepared<'a> {
-    #[cfg(feature = "vulkan")]
-    pub(in crate::native::runtime) vulkan: super::super::program_shader::VulkanProgram,
+    pub(in crate::native::runtime) execution: super::super::program_shader::KernelExecution,
     #[cfg(feature = "dx12")]
     pub(in crate::native::runtime) omm: bool,
     pub(in crate::native::runtime) key: &'a str,
@@ -152,11 +151,10 @@ impl ComputeBatch {
                     key: pass.key(),
                     #[cfg(feature = "dx12")]
                     omm: pass.omm_key.is_some(),
-                    #[cfg(feature = "vulkan")]
-                    vulkan: pass
+                    execution: pass
                         .native_source
                         .as_ref()
-                        .map(|s| s.vulkan)
+                        .map(|s| s.execution)
                         .unwrap_or_default(),
                     template,
                     code,

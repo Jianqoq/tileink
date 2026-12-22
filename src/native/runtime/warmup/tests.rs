@@ -58,10 +58,10 @@ fn manifest_is_deduplicated_and_rechecks_source_identity() -> Result<()> {
 fn shader_object_survives_manifest_round_trip() -> Result<()> {
     use crate::shared::shader::ShaderKernelCode;
     let mut kernel = draw_kernel()?;
-    let ShaderKernelCode::Source { vulkan, .. } = &mut kernel.code else {
+    let ShaderKernelCode::Source { execution, .. } = &mut kernel.code else {
         unreachable!()
     };
-    *vulkan = program_shader::VulkanProgram::ShaderObject;
+    *execution = program_shader::KernelExecution::ShaderObject;
     let mut batch = ComputeBatch::new();
     pipeline::preload(&mut batch, &kernel, false);
     let mut capture = Capture::default();
@@ -73,12 +73,12 @@ fn shader_object_survives_manifest_round_trip() -> Result<()> {
         replay.preloads[0]
             .native_source
             .as_ref()
-            .is_some_and(|s| s.vulkan == program_shader::VulkanProgram::ShaderObject)
+            .is_some_and(|s| s.execution == program_shader::KernelExecution::ShaderObject)
     );
     Ok(())
 }
 
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[test]
 fn ray_generation_warmup_requires_a_matching_device_and_layout() -> Result<()> {
     use crate::shared::shader::ShaderKernelCode;
@@ -102,22 +102,34 @@ fn ray_generation_warmup_requires_a_matching_device_and_layout() -> Result<()> {
             },
         ],
     )?;
-    let ShaderKernelCode::Source { vulkan, .. } = &mut kernel.code else {
+    let ShaderKernelCode::Source { execution, .. } = &mut kernel.code else {
         unreachable!()
     };
-    *vulkan = program_shader::VulkanProgram::RayGeneration;
+    *execution = program_shader::KernelExecution::RayGeneration;
     let mut batch = ComputeBatch::new();
     pipeline::preload(&mut batch, &kernel, false);
     let mut capture = Capture::default();
     capture.observe(&batch);
     let mut plan = Manifest::read(&capture.encode("Vulkan")?, "Vulkan")?;
-    plan.check_ray_generation(true)?;
-    assert!(plan.check_ray_generation(false).is_err());
+    plan.check_ray_generation(true, false)?;
+    assert!(plan.check_ray_generation(false, false).is_err());
     let replay = Manifest::batch(plan.kernels.clone())?;
     assert_eq!(batch.preloads[0].key(), replay.preloads[0].key());
+    #[cfg(feature = "dx12")]
+    {
+        let mut masked = plan.clone();
+        let (key, pipeline) = masked.kernels.pop_first().unwrap();
+        let masked_key = format!("omm/{key}");
+        masked.kernels.insert(masked_key.clone(), pipeline);
+        assert!(masked.check_ray_generation(true, false).is_err());
+        masked.check_ray_generation(true, true)?;
+        let replay = Manifest::batch(masked.kernels)?;
+        assert_eq!(replay.preloads[0].key(), masked_key);
+        assert!(replay.preloads[0].omm_key.is_some());
+    }
     let entry = plan.kernels.values_mut().next().unwrap();
     entry.shader_object = true;
-    assert!(plan.check_ray_generation(true).is_err());
+    assert!(plan.check_ray_generation(true, false).is_err());
     assert!(Manifest::batch(plan.kernels).is_err());
     Ok(())
 }

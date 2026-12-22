@@ -362,7 +362,7 @@ impl Vulkan {
         let device = self.device.clone();
         let properties = self.properties;
         let executable = self.executable.clone();
-        plan.check_ray_generation(self.enabled.ray_generation)?;
+        plan.check_ray_generation(self.enabled.ray_generation, false)?;
         let programs = self.programs.clone();
         let modules = compute_pipeline::Modules::default();
         self.warmup

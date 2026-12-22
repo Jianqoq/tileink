@@ -555,9 +555,16 @@ impl Adapter {
         };
         Ok(Self::new_queue(device))
     }
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(in crate::native) fn supports_local_ray_generation(&self, dims: [u32; 2]) -> bool {
-        matches!(&*self.0.device.borrow(), Device::Vulkan(device) if device.supports_local_ray_generation(dims))
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.supports_local_ray_generation(dims),
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.supports_local_ray_generation(dims),
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => false,
+        }
     }
     #[cfg(feature = "vulkan")]
     pub(in crate::native) fn supports_shader_objects(&self) -> bool {

@@ -1,7 +1,7 @@
 //! Capture immutable application kernels, never dispatches or GPU resources.
 //! Only owned descriptors cross the thread boundary. The worker reconstructs
 //! the usual validated preload plan and calls the normal driver cache path.
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 use super::program_shader;
 use super::{
     Result,
@@ -43,10 +43,10 @@ impl Capture {
             .into_iter()
             .map(|(key, src)| {
                 let entry = Kernel {
-                    #[cfg(feature = "vulkan")]
-                    shader_object: src.vulkan == program_shader::VulkanProgram::ShaderObject,
-                    #[cfg(feature = "vulkan")]
-                    ray_generation: src.vulkan == program_shader::VulkanProgram::RayGeneration,
+                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                    shader_object: src.execution == program_shader::KernelExecution::ShaderObject,
+                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                    ray_generation: src.execution == program_shader::KernelExecution::RayGeneration,
                     entry: src.entry.to_string(),
                     workgroup: src.workgroup,
                     sources: ShaderSources {
@@ -71,10 +71,10 @@ impl Capture {
 #[derive(Clone, Serialize, Deserialize)]
 struct Kernel {
     // The original flag stays readable. Absence of both selects compute.
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shader_object: bool,
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ray_generation: bool,
     sources: ShaderSources,
@@ -121,13 +121,21 @@ impl Manifest {
 
     // An old shader-object manifest can use compute pipeline objects. A
     // ray-generation library needs a different entry point and binding table.
-    #[cfg(feature = "vulkan")]
-    pub(super) fn check_ray_generation(&self, supported: bool) -> Result<()> {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn check_ray_generation(&self, supported: bool, omm: bool) -> Result<()> {
         for (key, k) in &self.kernels {
+            if key.starts_with("omm/")
+                && (!omm
+                    || !k
+                        .bindings
+                        .iter()
+                        .any(|b| b.kind == crate::ShaderBindingKind::Acceleration))
+            {
+                return Err("incompatible opacity micromap pipeline manifest".into());
+            }
             if k.ray_generation
                 && (!supported
                     || k.shader_object
-                    || key.starts_with("ptlas/")
                     || k.workgroup != [8, 8, 1]
                     || !k
                         .bindings
@@ -144,20 +152,28 @@ impl Manifest {
         let mut batch = ComputeBatch::new();
         for (key, k) in kernels {
             let kernel = ShaderKernel::new(k.sources, &k.entry, k.workgroup, k.bindings)?;
-            #[cfg(feature = "vulkan")]
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
             let mut kernel = kernel;
-            #[cfg(feature = "vulkan")]
-            if let crate::shared::shader::ShaderKernelCode::Source { vulkan, .. } = &mut kernel.code
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if let crate::shared::shader::ShaderKernelCode::Source { execution, .. } =
+                &mut kernel.code
             {
-                use program_shader::VulkanProgram;
-                *vulkan = match (k.shader_object, k.ray_generation) {
-                    (false, false) => VulkanProgram::Compute,
-                    (true, false) => VulkanProgram::ShaderObject,
-                    (false, true) => VulkanProgram::RayGeneration,
-                    (true, true) => return Err("ambiguous Vulkan kernel type".into()),
+                use program_shader::KernelExecution;
+                *execution = match (k.shader_object, k.ray_generation) {
+                    (false, false) => KernelExecution::Compute,
+                    (true, false) => KernelExecution::ShaderObject,
+                    (false, true) => KernelExecution::RayGeneration,
+                    (true, true) => return Err("ambiguous native kernel type".into()),
                 };
             }
             pipeline::preload(&mut batch, &kernel, key.starts_with("ptlas/"));
+            #[cfg(feature = "dx12")]
+            if key.starts_with("omm/") {
+                let pass = batch.preloads.last_mut().ok_or("missing OMM pipeline")?;
+                // Recompute the key from the validated source. Never trust a
+                // serialized program hash or mix OMM and ordinary state objects.
+                pass.omm_key = Some(format!("omm/{}", pass.key()));
+            }
             if batch.preloads.last().is_none_or(|p| p.key() != key) {
                 return Err("pipeline manifest source or layout changed".into());
             }

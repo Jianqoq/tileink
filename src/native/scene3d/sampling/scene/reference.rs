@@ -622,9 +622,9 @@ impl GpuReferenceTracer {
         };
         // Select the entry after the filter has finalized its output layout.
         // Fusing Local never changes which guides the consumer requested.
-        #[cfg(feature = "vulkan")]
-        if let Some(grid) = features.inline_ray_grid(size)
-            && !self.restir_pt.is_some_and(|pt| pt.spatial_reuse)
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Some(grid) =
+            features.ray_generation_grid(context.backend(), input.filter.map(|f| f.method), size)
         {
             features.ray_generation = context.adapter.supports_local_ray_generation(grid);
         }

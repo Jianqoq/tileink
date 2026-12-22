@@ -334,7 +334,32 @@ impl Features {
             && self.signals == Signals::Color
     }
 
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn ray_generation_grid(
+        self,
+        backend: crate::NativeBackend,
+        method: Option<super::RayFilter>,
+        size: [u32; 2],
+    ) -> Option<[u32; 2]> {
+        if self.restir_pt.is_some_and(|pt| pt.spatial_reuse) {
+            return None;
+        }
+        // DXR shares the single-pass RR entry. Continuation queues and
+        // workgroup-based passes must keep their compute entry points.
+        match backend {
+            crate::NativeBackend::Vulkan => self.inline_ray_grid(size),
+            crate::NativeBackend::Dx12
+                if self.distant_path()
+                    && self.restir_pt.is_none()
+                    && method.is_some_and(|m| self.accepts_filter(m)) =>
+            {
+                self.inline_ray_grid(size)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) fn inline_ray_grid(self, [w, h]: [u32; 2]) -> Option<[u32; 2]> {
         if self.single_cutout_path() || self.distant_path() {
             Some([
@@ -1007,18 +1032,18 @@ pub(super) fn kernel(
         },
         layout,
     )?;
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     if standalone || raygen {
         let mut pipeline = pipeline;
         for step in std::rc::Rc::make_mut(&mut pipeline.passes) {
-            if let crate::shared::shader::ShaderKernelCode::Source { vulkan, .. } =
+            if let crate::shared::shader::ShaderKernelCode::Source { execution, .. } =
                 &mut step.kernel.code
             {
-                use crate::native::runtime::program_shader::VulkanProgram;
-                *vulkan = if raygen {
-                    VulkanProgram::RayGeneration
+                use crate::native::runtime::program_shader::KernelExecution;
+                *execution = if raygen {
+                    KernelExecution::RayGeneration
                 } else {
-                    VulkanProgram::ShaderObject
+                    KernelExecution::ShaderObject
                 };
             }
         }
@@ -1610,7 +1635,18 @@ mod tests {
         let method = RayFilter::RayReconstruction(RayModel::F);
         assert!(!f.accepts_filter(method));
         f.signals = Signals::SharedDistances;
-        f.ray_generation = backend == NativeBackend::Vulkan;
+        for api in [NativeBackend::Dx12, NativeBackend::Vulkan] {
+            assert_eq!(
+                f.ray_generation_grid(api, Some(method), size),
+                Some([1920, 1080])
+            );
+        }
+        assert_eq!(f.ray_generation_grid(NativeBackend::Dx12, None, size), None);
+        assert_eq!(
+            f.ray_generation_grid(NativeBackend::Dx12, Some(RayFilter::Reblur), size),
+            None
+        );
+        f.ray_generation = f.ray_generation_grid(backend, Some(method), size).is_some();
         assert!(f.accepts_filter(method));
         assert!(!f.accepts_filter(RayFilter::Reblur));
         for other in [
@@ -1653,6 +1689,12 @@ mod tests {
             };
             let src = native.get().unwrap();
             let text = src.text(false).unwrap();
+            // The optional cache seed is also a full inline integration.
+            assert!(text.contains("DispatchRaysIndex().xy"));
+            assert_eq!(
+                src.execution,
+                crate::native::runtime::program_shader::KernelExecution::RayGeneration
+            );
             if backend == NativeBackend::Dx12 {
                 assert!(text.contains("#define TI_ORDERED_MATH 1"));
             }
@@ -1987,7 +2029,7 @@ mod tests {
     #[cfg(feature = "vulkan")]
     #[test]
     fn local_ray_generation_preserves_each_output_without_a_queue() {
-        use crate::native::runtime::program_shader::{VulkanProgram, dxc, pipeline};
+        use crate::native::runtime::program_shader::{KernelExecution, dxc, pipeline};
         let size = [1919, 1079];
         for signals in [Signals::Color, Signals::Split, Signals::SharedDistances] {
             let (layout, mut f) = cutout_fixture(NativeBackend::Vulkan, signals, size);
@@ -2008,12 +2050,12 @@ mod tests {
             assert!(f.uses_local_queue());
             let resume = source(Pass::LocalResume, f);
             let producer = source(Pass::Integrate, f);
-            assert_eq!(resume.vulkan, VulkanProgram::Compute);
+            assert_eq!(resume.execution, KernelExecution::Compute);
             f.ray_generation = true;
             assert!(!f.uses_local_queue());
             assert!(kernel(size, layout, f, Pass::LocalResume).is_err());
             let rays = source(Pass::Integrate, f);
-            assert_eq!(rays.vulkan, VulkanProgram::RayGeneration);
+            assert_eq!(rays.execution, KernelExecution::RayGeneration);
             assert_ne!(producer.key, rays.key);
             assert_eq!(producer.workgroup, rays.workgroup);
             let names = |s: &crate::native::runtime::program_shader::NativeSource| {

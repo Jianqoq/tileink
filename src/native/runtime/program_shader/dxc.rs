@@ -51,10 +51,9 @@ pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> 
             flags.push("-fspv-extension=SPV_EXT_descriptor_indexing".into());
         }
     }
-    #[cfg(feature = "vulkan")]
-    if source.vulkan == super::VulkanProgram::RayGeneration {
-        if target != "spirv" || flags[1] != "cs_6_5" || source.workgroup != [8, 8, 1] {
-            return Err("ray generation requires a Vulkan 8x8 ray-query kernel".into());
+    if source.execution == super::KernelExecution::RayGeneration {
+        if flags[1] != "cs_6_5" || source.workgroup != [8, 8, 1] {
+            return Err("ray generation requires an 8x8 ray-query kernel".into());
         }
         // A ray-generation entry is exported from a library, without -E.
         flags[1] = "lib_6_5".into();
@@ -63,12 +62,14 @@ pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> 
             .position(|pair| pair[0] == "-E" && pair[1] == source.entry.as_ref())
             .ok_or("missing compute entry flag")?;
         flags.drain(entry..entry + 2);
-        let env = flags
-            .iter_mut()
-            .find(|x| x.starts_with("-fspv-target-env="))
-            .ok_or("missing Vulkan target")?;
-        *env = "-fspv-target-env=vulkan1.2".into();
-        flags.push("-fspv-extension=SPV_KHR_ray_tracing".into());
+        if target == "spirv" {
+            let env = flags
+                .iter_mut()
+                .find(|x| x.starts_with("-fspv-target-env="))
+                .ok_or("missing Vulkan target")?;
+            *env = "-fspv-target-env=vulkan1.2".into();
+            flags.push("-fspv-extension=SPV_KHR_ray_tracing".into());
+        }
     }
     if target == "dxil" {
         flags.push("-Gis".into());
@@ -82,7 +83,6 @@ struct Job<'a> {
     entry: &'a str,
     flags: Vec<String>,
     interface: abi::Interface,
-    #[cfg(feature = "vulkan")]
     ray_generation: bool,
 }
 
@@ -101,8 +101,7 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
                 text: source.text(false)?,
                 entry: &source.entry,
                 flags: flags(source, target)?,
-                #[cfg(feature = "vulkan")]
-                ray_generation: source.vulkan == super::VulkanProgram::RayGeneration,
+                ray_generation: source.execution == super::KernelExecution::RayGeneration,
                 interface: interface(source),
             })
         })
@@ -144,7 +143,6 @@ fn compile_one(
         entry,
         flags,
         interface,
-        #[cfg(feature = "vulkan")]
         ray_generation,
     } = job;
     let recipe = serde_json::to_vec(
@@ -156,11 +154,16 @@ fn compile_one(
     let validate = |bytes: &[u8]| -> std::io::Result<()> {
         compiler::validate_container(target, bytes)?;
         if target == "spirv" {
-            #[cfg(feature = "vulkan")]
             if *ray_generation {
                 return spirv::validate_ray_generation(bytes, entry, interface);
             }
             spirv::validate_user(bytes, entry, interface)
+        } else if *ray_generation {
+            dxil_reflection::validate_ray_generation(
+                &compiler.reflect_dxil(bytes, &work.0)?,
+                entry,
+                interface,
+            )
         } else {
             dxil_reflection::validate_user(
                 &compiler.reflect_dxil(bytes, &work.0)?,

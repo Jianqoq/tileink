@@ -179,6 +179,7 @@ impl Dx12 {
         &mut self,
         mut plan: super::super::warmup::Manifest,
     ) -> Result<usize> {
+        plan.check_ray_generation(self.ray_queries(), self.opacity_micromaps())?;
         let device = self.gpu.device.clone();
         let identity = self.gpu.cache_identity.clone();
         let messages = self.gpu.messages.clone();
