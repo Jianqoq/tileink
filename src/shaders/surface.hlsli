@@ -121,6 +121,11 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     flags&=255u;
 #endif
     float2 uv=uv_for(params,v,row,slot);
+#if TI_LINEAR_MAPS
+    // Same level and filter on both sides of the magnification boundary.
+    // Retain each map's page, wrap modes, UV transform and color space.
+    return mip_sample(WITH_PAGES pixels,rect,int4(READ(params,int2(19+slot*4,row))),uv,flags,srgb,false);
+#else
     float2 size=float2(rect.zw);
 #ifdef TI_MATERIAL
     float4 shift=READ(params,int2(17+slot*4,row)),cfg=READ(params,int2(18+slot*4,row));
@@ -172,6 +177,7 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
         sum+=v0;
     }
     return sum/float(count);
+#endif
 }
 struct EvaluatedGraph {float4 base;float metal;float rough;};
 EvaluatedGraph eval_graph(SAMPLE_IMAGE params,Varying v,int row,float4 base,float metal,float rough,bool sg,float3 world,float3 n) {

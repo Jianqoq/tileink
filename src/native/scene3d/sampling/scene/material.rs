@@ -30,7 +30,9 @@ pub(super) struct Evaluation {
     pub has_transmission: bool,
     pub has_glass: bool,
     pub standard: bool,
+    pub standard_linear: bool,
     pub base_map_only: bool,
+    pub linear_maps: bool,
     pub linear_repeat: bool,
     /// No texture or material graph can turn the base into a delta.
     /// Only meaningful for standard, surface-only palettes.
@@ -73,6 +75,47 @@ fn linear_base(row: &[[f32; 4]]) -> bool {
     row[16][2] == 0.
         || (repeat_uv(row[16], row[17], row[18])
             && row[18][3] == 256. + 4. + 18. * f32::from(pbr::Minification::Linear as u8))
+}
+
+// Magnification and minification must agree. Even a single texture that
+// needs derivatives on an indirect hit requires the general continuation.
+fn linear_maps(m: &pbr::Material) -> bool {
+    m.shader.is_none()
+        && m.maps
+            .iter()
+            .flatten()
+            .all(|map| !map.nearest && matches!(map.minification, pbr::Minification::Linear))
+}
+
+#[test]
+fn linear_maps_require_matching_filters_on_every_slot() {
+    use crate::scene3d::AddressMode;
+    let mut m = pbr::Material::default();
+    let map = pbr::Map {
+        image: 0,
+        uv: 1,
+        address: [AddressMode::Repeat, AddressMode::Clamp],
+        nearest: false,
+        minification: pbr::Minification::Linear,
+        offset: [0.5, -0.25],
+        scale: [2., 0.5],
+        rotation: 0.25,
+    };
+    m.maps[pbr::Slot::Normal as usize] = Some(map);
+    assert!(linear_maps(&m));
+    let slot = pbr::Slot::Transmission as usize;
+    m.maps[slot] = Some(pbr::Map {
+        nearest: true,
+        ..map
+    });
+    assert!(!linear_maps(&m));
+    m.maps[slot] = Some(pbr::Map {
+        minification: pbr::Minification::LinearMipLinear,
+        ..map
+    });
+    assert!(!linear_maps(&m));
+    m.maps[slot] = Some(map);
+    assert!(linear_maps(&m));
 }
 
 #[test]
@@ -268,6 +311,18 @@ impl Evaluation {
             && images[0].size[0].is_power_of_two();
         let dark_emission =
             (images.is_empty() || base_map_only) && materials.iter().all(dark_surface);
+        let linear_maps = !images.is_empty() && !base_map_only && materials.iter().all(linear_maps);
+        // Maps modulate these lobes but cannot turn on a zero factor.
+        // The linear-map and base-map kernels both retain diffuse transmission.
+        let simple = materials.iter().all(|m| {
+            m.shader.is_none()
+                && m.clearcoat == 0.
+                && m.sheen == [0.; 3]
+                && m.anisotropy == 0.
+                && m.iridescence == 0.
+                && m.scatter_distance == f32::INFINITY
+                && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
+        });
         Ok(Self {
             revision: std::rc::Rc::new(()),
             output,
@@ -278,16 +333,9 @@ impl Evaluation {
             images,
             // Independent of the atlas size. Normal and base color maps,
             // specular/gloss workflow, glass and emission are still evaluated.
-            standard: materials.iter().all(|m| {
-                m.shader.is_none()
-                    && m.clearcoat == 0.
-                    && m.sheen == [0.; 3]
-                    && m.anisotropy == 0.
-                    && m.iridescence == 0.
-                    && (m.diffuse_transmission == 0. || base_map_only)
-                    && m.scatter_distance == f32::INFINITY
-                    && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
-            }),
+            standard: simple
+                && (base_map_only || materials.iter().all(|m| m.diffuse_transmission == 0.)),
+            standard_linear: simple && linear_maps,
             has_solids: materials.iter().any(|m| m.thickness > 0.),
             has_closed_volumes: materials
                 .iter()
@@ -297,6 +345,7 @@ impl Evaluation {
             white_specular: base_map_only && white_specular,
             dark_emission,
             base_map_only,
+            linear_maps,
             has_transmission: materials
                 .iter()
                 .any(|m| m.transmission != 0. || m.diffuse_transmission != 0.),

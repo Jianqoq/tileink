@@ -456,6 +456,17 @@ impl GpuReferenceTracer {
             && set.active == 2
             && lights.extra.environment.is_some();
         let linear_repeat = terminal_visibility && palette.linear_repeat;
+        // An open boundary changes direction and IOR at the hit but never
+        // owns a segment of participating media. Include secondary surfaces
+        // in both proofs, even if the current camera cannot see them.
+        let local_path = local
+            && input.settings.mode == super::TransportMode::Path
+            && self.restir_pt.is_none()
+            && input.frame_seeds.is_none()
+            && !self.guiding
+            && !photons;
+        let linear_maps = local_path && palette.linear_maps;
+        let distant_maps = linear_maps && lights.distant_only(&set);
         let concentrated_sky = lights
             .extra
             .environment
@@ -518,7 +529,7 @@ impl GpuReferenceTracer {
                 && !self.split
                 && self.caustics == 1,
             deferred,
-            distant: distant && (self.split || single_sun),
+            distant: distant_maps || (distant && (self.split || single_sun)),
             single_sun,
             punctual: exact,
             clustered: exact && count_lamps > 8,
@@ -542,9 +553,11 @@ impl GpuReferenceTracer {
                 Signals::Color
             },
             volume: palette.has_solids,
+            open_only: local_path && palette.has_solids && !palette.has_closed_volumes,
             single_solid,
-            standard: specialize && palette.standard,
+            standard: (specialize && palette.standard) || (linear_maps && palette.standard_linear),
             base_map_only: layout.pages > 0 && palette.base_map_only,
+            linear_maps,
             linear_repeat,
             linear_page: false,
             rough_base,
@@ -585,9 +598,11 @@ impl GpuReferenceTracer {
             // The same point lamp can acquire or lose a profile between
             // submissions without changing the light count or its kind.
             ies_profiles: !lights.profiles.is_empty(),
-            area_only: specialize
-                && lights.profiles.is_empty()
-                && (lights.base.active == 0 || (self.split && count_lamps == lights.base.active)),
+            area_only: distant_maps
+                || specialize
+                    && lights.profiles.is_empty()
+                    && (lights.base.active == 0
+                        || (self.split && count_lamps == lights.base.active)),
         };
         let local_cutout =
             local && features.local_cone() && features.masks == MaskSampling::SingleCutout;

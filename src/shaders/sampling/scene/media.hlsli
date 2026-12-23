@@ -30,7 +30,7 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
     t.to_ior=ior;
     t.op=0u;
     t.slot=0u;
-#if !TI_SURFACE_ONLY
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
     if(volume){
 #if TI_SINGLE_SOLID
         if(front)t.op=m.depth==0u?1u:4u;
@@ -66,7 +66,11 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
 // indices. There is no closed region to push, pop or infer by ray parity.
 TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bool volume,float flags){
 #if !TI_SURFACE_ONLY
+#if TI_OPEN_ONLY
+    if(volume){
+#else
     if(volume && (uint(flags)&16u)!=0u){
+#endif
         TiInterface t;
         float outside=ti_current_ior(m);
         t.from_ior=front?outside:ior;
@@ -79,7 +83,7 @@ TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bo
     return ti_boundary(m,object_id,front,ior,volume);
 }
 bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
-#if !TI_SURFACE_ONLY
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
     if(t.op==4u)return false;
     if(t.op==2u){
         m.depth--;

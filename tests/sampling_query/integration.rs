@@ -306,7 +306,7 @@ fn filtered_path_rebinds_the_queue_without_changing_radiance_or_motion() -> Resu
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    check_filtered_path(&ctx, &d, None)?;
+    check_filtered_path(&ctx, &d, None, false)?;
     ctx.check_validation()?;
     Ok(())
 }
@@ -316,9 +316,19 @@ fn fixed_base_fuses_thin_glass_and_replans_for_a_solid() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    check_filtered_path(&ctx, &d, Some(7))?;
+    check_filtered_path(&ctx, &d, Some(7), false)?;
     // A five-texel page cannot use the power-of-two address calculation.
-    check_filtered_path(&ctx, &d, Some(2))?;
+    check_filtered_path(&ctx, &d, Some(2), false)?;
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn mapped_interface_replans_for_closed_media_and_mip_filters() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    check_filtered_path(&ctx, &d, Some(7), true)?;
     ctx.check_validation()?;
     Ok(())
 }
@@ -336,7 +346,12 @@ const fn repeated_color_map() -> pbr::Map {
     }
 }
 
-fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8>) -> Result<()> {
+fn check_filtered_path(
+    ctx: &NativeContext,
+    d: &SamplingDevice,
+    width: Option<u8>,
+    interface: bool,
+) -> Result<()> {
     let mapped = width.is_some();
     // Odd-sized image on a power-of-two page. The fixed sampler must wrap
     // the image independently of the page, including across a UV seam.
@@ -368,7 +383,9 @@ fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8
     }
     // The rear plane is only visible in reflection. Changing its medium
     // must re-plan the queue even with identical primary visibility.
-    let frames: &[bool] = if width == Some(2) {
+    let frames: &[bool] = if interface {
+        &[false, true, false, false]
+    } else if width == Some(2) {
         &[false]
     } else {
         &[false, true, false]
@@ -391,6 +408,20 @@ fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8
         ];
         if mapped {
             materials[1].maps[0] = Some(repeated_color_map());
+        }
+        if interface {
+            // Only the reflected material changes. Reuse the same cache
+            // through open -> closed -> open with mips -> open transitions.
+            let rear = &mut materials[1];
+            rear.open_interface = !glass;
+            rear.thickness = 1.;
+            rear.diffuse_transmission = 0.35;
+            let mut tr = repeated_color_map();
+            tr.offset = [0.125, 0.];
+            if frame == 2 {
+                tr.minification = pbr::Minification::LinearMipLinear;
+            }
+            rear.maps[pbr::Slot::Transmission as usize] = Some(tr);
         }
         let instances = [0.25, -0.25].map(|z| pbr::Instance {
             motion_id: if z > 0. { 1 } else { 2 },
@@ -420,7 +451,7 @@ fn check_filtered_path(ctx: &NativeContext, d: &SamplingDevice, width: Option<u8
         for t in [&mut local, &mut control] {
             t.render(view, &hits, &lights, settings)?.wait()?;
         }
-        let expected = if glass || width == Some(2) {
+        let expected = if interface || glass || width == Some(2) {
             PathSchedule::Local
         } else {
             PathSchedule::Megakernel

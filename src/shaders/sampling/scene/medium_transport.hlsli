@@ -6,7 +6,7 @@ struct TiVolume {
 };
 TiVolume ti_volume(TiMedia media){
     TiVolume v=(TiVolume)0;
-#if !TI_STANDARD
+#if !TI_STANDARD && !TI_OPEN_ONLY
     if(media.depth==0u)return v;
     uint row=objects.Load(88+80*media.ids[media.depth-1u]);
     float4 filter=read_image(0,int2(9,row)),scatter=read_image(0,int2(11,row));
@@ -17,7 +17,7 @@ TiVolume ti_volume(TiMedia media){
     return v;
 }
 float3 ti_beer(TiVolume medium,float distance,bool shadow){
-#if TI_SURFACE_ONLY
+#if TI_SURFACE_ONLY || TI_OPEN_ONLY
     return 1.0f;
 #else
     // A free flight already samples exp(-rate * t). Only deterministic

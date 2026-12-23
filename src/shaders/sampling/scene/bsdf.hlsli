@@ -168,7 +168,7 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     float opaque=body*(1-metal)*(1-saturate(m[8].z));
     l.base=body*metal+opaque*share;
     float scattering=max(0.0f,body-l.glass-l.base);
-#if !TI_STANDARD || TI_BASE_MAP_ONLY
+#if !TI_STANDARD || TI_BASE_MAP_ONLY || TI_LINEAR_MAPS
     l.back=scattering*saturate(m[10].w);
 #endif
     l.diffuse=scattering-l.back;

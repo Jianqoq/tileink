@@ -134,7 +134,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     atom=(hd.w&1u)!=0;
     refracted=(hd.w&2u)!=0;
 #endif
-#if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE
+#if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE || TI_LINEAR_MAPS
 #if TI_TILE_RECORD
     float4 a=asfloat(path_state.Load4(a0+TI_LOCAL_STEP));
     float4 b=asfloat(path_state.Load4(a0+2u*TI_LOCAL_STEP));
@@ -200,7 +200,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     receiver_n=asfloat(path_state.Load3(a0+16));
     a0+=32;
 #endif
-#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE && !TI_LINEAR_MAPS
     frame.dx=asfloat(path_state.Load3(a0));
     frame.dy=asfloat(path_state.Load3(a0+12));
     frame.vx=asfloat(path_state.Load3(a0+24));
@@ -250,7 +250,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     reserved=asfloat(partition.x);prior_connectable=partition.y!=0;
     a0+=16;
 #endif
-#if !TI_SURFACE_ONLY
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
 #if !TI_STANDARD
     origin=asfloat(path_state.Load3(a0));
     a0+=16;
@@ -339,7 +339,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #endif
 #else
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,flags));
-#if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE
+#if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE || TI_LINEAR_MAPS
     path_state.Store4(at+1u*TI_LOCAL_STEP,asuint(float4(hit.uv,segment,view.x)));
     path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(view.yz,beta.xy)));
     path_state.Store4(at+3u*TI_LOCAL_STEP,asuint(float4(beta.z,radiance)));
@@ -362,7 +362,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store3(at+16,asuint(receiver_n));
     at+=32;
 #endif
-#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE && !TI_LINEAR_MAPS
     path_state.Store3(at,asuint(frame.dx));
     path_state.Store3(at+12,asuint(frame.dy));
     path_state.Store3(at+24,asuint(frame.vx));
@@ -404,7 +404,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store2(at,uint2(asuint(reserved),uint(prior_connectable)));
     at+=16;
 #endif
-#if !TI_SURFACE_ONLY
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
 #if !TI_STANDARD
     // Only free flight needs the origin of the preceding segment.
     path_state.Store3(at,asuint(origin));

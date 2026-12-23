@@ -93,9 +93,11 @@ pub(super) struct Features {
     pub guided: bool,
     pub signals: Signals,
     pub volume: bool,
+    pub open_only: bool,
     pub single_solid: bool,
     pub standard: bool,
     pub base_map_only: bool,
+    pub linear_maps: bool,
     pub linear_repeat: bool,
     pub linear_page: bool,
     pub rough_base: bool,
@@ -480,7 +482,7 @@ impl Features {
             }
             return if self.fixed_level_queue { 56 } else { 64 };
         }
-        let medium = if self.volume {
+        let medium = if self.volume && !self.open_only {
             // Standard materials still need IOR history but never free flight.
             let stack = if self.single_solid {
                 16
@@ -493,10 +495,12 @@ impl Features {
         } else {
             0
         };
-        // Rough base textures only need the cone after scattering.
-        // A general mapped hit also carries position, normal and differentials.
+        // Fixed bilinear maps need neither the cone nor differentials.
+        // Reconstruct position and normal from the committed triangle.
         64 + medium
-            + if self.rough_base {
+            + if self.linear_maps {
+                0
+            } else if self.rough_base {
                 16
             } else {
                 80 * u32::from(layout.pages > 0 || !self.standard)
@@ -578,9 +582,11 @@ pub(super) fn kernel(
         guided,
         optical,
         volume,
+        open_only,
         single_solid,
         standard,
         base_map_only,
+        linear_maps,
         linear_repeat,
         linear_page,
         rough_base,
@@ -796,7 +802,13 @@ pub(super) fn kernel(
     if standard {
         specialization.push_str("#define TI_STANDARD 1\n");
     }
-    if standard || base_map_only {
+    if open_only {
+        specialization.push_str("#define TI_OPEN_ONLY 1\n");
+    }
+    if linear_maps {
+        specialization.push_str("#define TI_LINEAR_MAPS 1\n");
+    }
+    if standard || base_map_only || linear_maps {
         specialization.push_str("#define FIXED_MATERIAL 1\n");
     }
     if local && features.local_cone() {
@@ -1131,6 +1143,7 @@ mod tests {
             guided: true,
             signals: Signals::Split,
             volume: true,
+            open_only: false,
             single_solid: false,
             standalone: false,
             fused_entry: None,
@@ -1144,6 +1157,7 @@ mod tests {
             single_sun: false,
             standard: false,
             base_map_only: false,
+            linear_maps: false,
             linear_repeat: false,
             linear_page: false,
             rough_base: false,
@@ -2442,6 +2456,14 @@ mod tests {
         assert_eq!(f.local_stride(layout), 208);
         f.standard = false;
         assert_eq!(f.local_stride(layout), 256);
+        // General Local path with finite lights. Removing a closed medium
+        // and changing the filter are independent changes to the record.
+        f.linear_maps = true;
+        assert_eq!(f.local_stride(layout), 176);
+        f.open_only = true;
+        assert_eq!(f.local_stride(layout), 96);
+        f.linear_maps = false;
+        assert_eq!(f.local_stride(layout), 176);
     }
 
     #[test]

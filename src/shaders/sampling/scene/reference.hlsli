@@ -396,12 +396,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         else signals.other_surface=!ti_same_surface(p,hit);
 #endif
 #endif
-#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT && !TI_LINEAR_MAPS
         // Unmapped and fixed level-zero materials never use the footprint.
         frame=ti_camera_frame(hit.position,view,hit.normal);
         cone=ti_camera_cone(hit.position);
 #endif
-#if !TI_SURFACE_ONLY
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
         if(TI_RAW(4).z!=0u && !ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
 #endif
     }
@@ -433,14 +433,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     [loop]for(uint bounce=start;bounce<=settings.features.y+1u;bounce++){
 #endif
         signals.segments=float(bounce+1u);
-#if TI_SURFACE_ONLY
+#if TI_SURFACE_ONLY || TI_OPEN_ONLY
         TiVolume v=(TiVolume)0;
 #else
         TiVolume v=ti_volume(media);
 #endif
         float distance=found?hit.t:3.402823466e38f;
         float free_path=3.402823466e38f;
-#if TI_SURFACE_ONLY && TI_FUSED_LOCAL
+#if (TI_SURFACE_ONLY && TI_FUSED_LOCAL) || TI_OPEN_ONLY
         // Keep volume scattering and its shadow traversal out of the fused
         // loop. Other schedules retain their shared free-flight arithmetic.
         const bool volume=false;
@@ -958,14 +958,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         }
 #endif
 #if !TI_RESOLVE_AT_MATERIAL
-#if TI_LOCAL && !TI_LOCAL_RESUME && TI_STANDARD && (TI_NO_MAPS || TI_ROUGH_BASE)
-        // The cone advances from hit distance. No differential needs the next normal before the split.
+#if TI_LOCAL && !TI_LOCAL_RESUME && ((TI_STANDARD && (TI_NO_MAPS || TI_ROUGH_BASE)) || TI_LINEAR_MAPS)
+        // No differential needs the next normal before the split.
         if(found && (bounce!=TI_LOCAL_SPLIT || keep_inline))ti_resolve_geometry(target,x.dir,true);
 #else
         if(found)ti_resolve_geometry(target,x.dir,true);
 #endif
 #endif
-#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT
+#if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT && !TI_LINEAR_MAPS
         if(found){
             cone=ti_advance_cone(cone,target.t,x.spread,eta);
 #if TI_ROUGH_BASE

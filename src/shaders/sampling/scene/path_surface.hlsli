@@ -25,7 +25,7 @@ void ti_finish_material(TiHit hit,uint row,float4 attr[9],inout float4 m[16],out
 #if TI_NO_TRANSMISSION || TI_NO_GLASS
     m[8].z=0;
 #endif
-#if !TI_BASE_MAP_ONLY
+#if !TI_BASE_MAP_ONLY && !TI_LINEAR_MAPS
     m[10].w=0;
 #endif
 #endif
