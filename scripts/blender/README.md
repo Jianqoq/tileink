@@ -88,6 +88,8 @@ Install `target/blender-620/tileink-windows-x64.zip` from disk. This version pac
 
 ### Optional NVIDIA filters
 
+At native resolution, Tileink checks the low-frequency brightness of RR output against the same frame's linear HDR samples. The resolve adjusts only statistically supported differences across neighbouring regions. It keeps the camera exposure, sampling budget and history intact. See [radiance reconstruction](../../docs/native/reference-transport.md#rr-重建与平均亮度).
+
 RR tracks smooth dielectric reflections independently of surface motion. At 1 SPP, eligible Deferred Local scenes with a single directional light, a concentrated HDR sky and diffuse thin sheets resolve direct sunlight separately from stochastic radiance. At higher sample counts the existing multisample coverage path stays active. See [the image comparison and limitations](../../docs/native/forest-ptlas-rr.md).
 
 The ZIP contains no vendor bridge DLLs. The extension uses the same native SDK adapters as the renderer. For example, with existing bridges built in this checkout, start Blender from the following environment.

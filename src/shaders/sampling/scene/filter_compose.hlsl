@@ -4,6 +4,24 @@ Texture2D<float4> lobes:register(t1);
 #endif
 Texture2D<float4> tint:register(t2);
 Texture2D<float4> filtered:register(t3);
+#if RR
+Texture2D<float> residual:register(t6);
+float3 ti_reconstruct(int2 p){
+    float3 rgb=filtered[p].rgb;
+    uint w,h;residual.GetDimensions(w,h);
+    float2 uv=(float2(p)+0.5f)/RR_CELL-0.5f;
+    int2 q=int2(floor(uv));
+    float2 f=frac(uv);
+    int2 lo=max(q,0),hi=min(q+1,int2(w,h)-1);
+    float a=lerp(lerp(residual[lo],residual[int2(hi.x,lo.y)],f.x),
+                 lerp(residual[int2(lo.x,hi.y)],residual[hi],f.x),f.y);
+    // Distribute the signed residual in proportion to sqrt(Y). This
+    // preserves chromaticity and black without concentrating all of the
+    // correction on highlights. Never add the noisy per-pixel sample.
+    float y=dot(rgb,float3(.2126,.7152,.0722));
+    return y>0 ? rgb*max(0,1+a*rsqrt(max(y,1e-20f))) : rgb;
+}
+#endif
 #if DAYLIGHT
 cbuffer Film:register(b4){float4 displacement;};
 // Cubic B-spline weights, integrating a quadratic basis over the pixel.
@@ -54,9 +72,9 @@ void compose(uint2 p:SV_DispatchThreadID){
     if(p.x>=w||p.y>=h)return;
     float4 src=combined[p];
 #if DAYLIGHT
-    float3 value=filtered[p].rgb+ti_sunlight(p,int2(w,h));
+    float3 value=ti_reconstruct(p)+ti_sunlight(p,int2(w,h));
 #elif RR
-    float3 value=tint[p].w>0?src.rgb:filtered[p].rgb;
+    float3 value=tint[p].w>0?src.rgb:ti_reconstruct(p);
 #else
     float4 base=tint[p];
 #if DIRECT_NRD

@@ -14,6 +14,8 @@ use crate::{
 use glam::Mat4;
 use std::rc::{Rc, Weak};
 
+mod radiance;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum RayModel {
@@ -171,6 +173,9 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
             // Use the prepared HDR as an identity reconstructor. A single
             // tagged pixel must contribute exactly once, including across
             // its boundary with unmarked pixels and an optical receiver.
+            // The shared producer only binds motion, depth, distances and
+            // HDR. Reuse its RGBA16F color as the mock SDK result and
+            // unused material guides. Slot 8 contains a scalar distance.
             let compose = pipeline(
                 RayFilter::RayReconstruction(RayModel::F),
                 size,
@@ -181,7 +186,9 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
                 b.overwrite_texture(&ctx.create_texture_format(size, 1, false, F::Rgba32Float)?)?;
             b.record(
                 &compose,
-                &[args[3], args[10], args[7], args[7], film, result],
+                &[
+                    args[3], args[10], args[7], args[7], film, result, args[7], args[7],
+                ],
             )?;
             b.batch.readback(result.0).map_err(NativeError::Recording)?;
         }
@@ -583,6 +590,11 @@ impl RayPass for FilterPass {
             &self.compose
         };
         resolve.push(output);
+        if !self.session.nrd() {
+            // Measure the signal actually presented to RR. The combined
+            // image can also contain daylight that bypassed reconstruction.
+            resolve.extend([img[6], img[4]]);
+        }
         b.record(compose, &resolve)?;
         self.history = None;
         self.pending = Some(History {
@@ -650,12 +662,13 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
         )
     };
     let source = format!(
-        "#define DIRECT_NRD {}\n#define DAYLIGHT {}\n#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n{code}",
+        "#define DIRECT_NRD {}\n#define DAYLIGHT {}\n#define SHARED_SURFACE {}\n#define RR {}\n#define RELAX {}\n#define OUTPUT u{write}\n#define RR_CELL {}\n{code}",
         u8::from(direct_nrd),
         u8::from(daylight),
         u8::from(shared),
         u8::from(rr),
-        u8::from(method == RayFilter::Relax)
+        u8::from(method == RayFilter::Relax),
+        radiance::CELL
     );
     let mut resources = Vec::new();
     let mut bindings = Vec::new();
@@ -701,11 +714,21 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
             kind: usage,
         });
     }
-    let slots = bindings
+    let mut slots: Vec<_> = bindings
         .iter()
         .enumerate()
         .map(|(i, b)| (b.slot, i))
         .collect();
+    let mut passes = Vec::new();
+    if rr && compose {
+        let field = radiance::measure([w, h], &mut resources, &mut passes)?;
+        bindings.push(ShaderBinding {
+            slot: 6,
+            name: "residual".into(),
+            kind: B::Texture,
+        });
+        slots.push((6, field));
+    }
     let kernel = ShaderKernel::new(
         ShaderSources {
             hlsl: Some(source),
@@ -716,13 +739,10 @@ fn pipeline(method: RayFilter, [w, h]: [u32; 2], stage: FilterStage) -> Result<S
         bindings,
     )
     .map_err(|e| invalid(&e.to_string()))?;
-    ShaderPipeline::new(
-        resources,
-        vec![ShaderPass {
-            kernel,
-            bindings: slots,
-            dispatch: ShaderDispatch::Groups([w.div_ceil(8), h.div_ceil(8), 1]),
-        }],
-    )
-    .map_err(|e| invalid(&e.to_string()))
+    passes.push(ShaderPass {
+        kernel,
+        bindings: slots,
+        dispatch: ShaderDispatch::Groups([w.div_ceil(8), h.div_ceil(8), 1]),
+    });
+    ShaderPipeline::new(resources, passes).map_err(|e| invalid(&e.to_string()))
 }
