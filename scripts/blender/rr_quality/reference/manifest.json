@@ -1,0 +1,26 @@
+{
+  "blender": "5.3.1",
+  "devices": [
+    "NVIDIA GeForce RTX 4090"
+  ],
+  "engine": "CYCLES",
+  "samples": 4096,
+  "bounces": 6,
+  "filter": "BOX",
+  "size": [
+    1920,
+    1080
+  ],
+  "denoising": false,
+  "adaptive": false,
+  "images": {
+    "wires-24.exr": "ac0e43ee01b12277ac7e583c4de49e3dc94b07e55ca5b41cf84f964d80285b4e",
+    "grove-24.exr": "8b0e6532c229efbc24588b01bbb560abc18649409016a53a727f15e280f0877c",
+    "grove-25.exr": "95f7ef3815b2dfa8c63d921ffc5f5350dfef31727725adf64ea885ab7aec7752",
+    "grove-26.exr": "e240e197f5e2543901f817b7df16772d9e8df269970ff1f71e927095f7678978",
+    "courtyard-23.exr": "ec148b638b60a71ca88064a5fbf6a4db9ec91d5f2df043159da2d4cd668c7b85",
+    "courtyard-24.exr": "ca50237e6b92437a7125af58fd17533d2939ad9f69c9dc3b007ed87c1038bbe6",
+    "studio-24.exr": "bbafcaf59e8cb74ba65e2b8f543b983400f6270e70eed76c55ab327b4f65b687",
+    "thicket-24.exr": "2a18eaf56c856fd8ddddaba01cb545151b5490467e67901ce4762e2f73d39914"
+  }
+}

@@ -1,0 +1,39 @@
+# 3D 渲染实验索引
+
+先查相同算法的结论，再确定要验证的变化。这个索引包含已合入的方案、负结果、对照、诊断和未完成的实验。原始日志中缺失的字段留空。即使临时目录清空，仓库中仍有方案、测量数据和复测理由。
+
+## 怎么查
+
+先按机制查，再按回放、后端和采样预算核对。例子用仓库根目录下的 PowerShell。
+
+```powershell
+rg -in '直接光|可见性|亚像素|RR F' docs/native/experiments -g '*.md'
+Import-Csv docs/native/experiments/riverbend-rr.csv | Where-Object { $_.api -eq 'dx12' -and $_.frames -eq '7-10' } | Sort-Object { [double]$_.canopy_edge_gap_gain_pct } -Descending | Select-Object -First 8
+Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-radiance|cs-optics'
+```
+
+| 已经尝试过的方向 | 依据和复测边界 |
+|---|---|
+| 首交、细叶、RR 亮度、直接光、子像素覆盖 | [山谷细节实验](riverbend.md)、[RR 选灯对照](rr-sampling.md)和[区域误差](riverbend-rr.csv)。先区分额外可见性查询、完整路径数量和历史长度。|
+| Compute、RayGen、代码特化、FP16 | [入口对照](raygen.csv)和[编译变体](runs.csv)。`abcd9c7c` 的旧贴图回放中，Compute 在 DX12 和 Vulkan 分别为 25.02 和 23.06 FPS，RayGen 为 22.26 和 21.33 FPS。重新导出贴图后单独测过半精度。多个环节一起换 FP16 没有整帧收益，累积辐射度还需要覆盖 HDR 范围。换编译器、驱动或缩短跨分支存活的状态后再评估。|
+| SER、局部队列、局部重建、相邻 warp 交错、共享内存分组和补位 | [SER](../path-ser.md)、[分支与访存](../path-warp.md)、[调度明细](warp.csv)、[路径状态重建](../local-reconstruction.md)。比较同一入口的重排净收益，还要比较最快基线。只改善活跃线程数不足以采用。|
+| BLAS 重建、运行时预算、MLP、联合调度、转场与流式加载 | [稳定性](stability.csv)、[调度实验](pipeline.csv)、[转场](streaming.csv)。`742060f9`、`f29c2260`。DX12 常驻数据的重建调度把最慢帧从 55.02 降至 42.86 ms。模型分组中加入 MLP 的 P95 从 51.45 升至 51.67 ms。无预告转场改善不代表匀速镜头也提速。|
+| 几何、分簇、OMM、PTLAS、连续 LOD、空间预测 | [RTX 几何](../rtx-mega-geometry.md)、[流式更新](../rtx-mega-geometry-streaming.md)、[PTLAS](../forest-ptlas-rr.md)、[几何查询记录](geometry.md)。旧版开 LOD 的成绩不能用于原始几何回放。|
+| 采样、缓存、引导、ReSTIR、收敛 | [路径实验](../path-experiments.md)、[引导](../restir-pg.md)、[Enhanced](../restir-pt-enhanced.md)、[目标误差](../adaptive-hdri.md)、[收敛](../sampling-convergence.md)。旧表保留已移除功能的证据，当前接口以源码为准。|
+| Hybrid、G-buffer、降噪、动态网格 | [材质融合](../hybrid-cutout-fusion.md)、[直接光](../hybrid-fused.md)、[RR 运动和覆盖](../hybrid-rr-coverage.md)、[历史](../hybrid-motion.md)、[天空光](../hybrid-sky-motion.md)、[动态更新](../dynamic-scene-pipeline.md)。不能把 Hybrid 结论直接当作 Path 结论。|
+| 两端差距和偶发慢帧 | [Vulkan 寄存器](../vulkan-registers.md)、[周期提交停顿](../vulkan-submit.md)、[中庭](../hybrid-atrium.md)、[流水线](../frame-pipeline.md)。记录硬件、驱动、入口和计时口径后再判断是否同一症状。|
+
+## RR F 复测
+
+[30 帧短测](frames30.csv)记录整帧时间与显存。[静态山谷](riverbend-static.csv)对同一批像素分别用 Tileink 256 SPP 和两套 Cycles 4096 SPP 参考图评分。[多场景对照](rr-gates.csv)逐项保留旧版、长序列、运动保护试验的误差。指标定义和失败条件见 [RR 测试](../../../scripts/blender/rr_quality/README.md)。
+
+## 数据口径
+
+- [runs.csv](runs.csv) 来自本机 `merged-lab` 仍能读取的记录。`id + api + variant` 唯一确定一行。`matrix` 是同一进程里的独立着色器变体，`timing` 是单配置短测，`capture` 用于看图，`mixed` 混合多种变体，`no-score` 没有可采信的测量。后两者不用于速度结论。`cs` 和 `rg` 分别表示 Compute 和 RayGen。
+- `frames` 是统计帧数，`warm` 是排除的帧数。`capture` 只列可用的路径中位时间及显存，不据此折算整帧 FPS。`timing` 与 `matrix` 的 `path_ms` 是阶段均值。`shader_id` 是 HLSL 源文件 SHA-256 的前 16 位，`patch_id` 是有序改动列表的摘要。相同路径着色器可以配不同的抖动、合成器、驱动或相机，不能只按摘要判重。
+- 其它 CSV 分别整理自本机 Canopy、Pipeline Lab、RayGen Revisit、Valley Streaming 和 RayGen Valley 的分组报告。不同表有交集，不可累加为算法数量。历史数据没有完整配置或图像时，只能用于检索线索。
+- 1 SPP 的含义是每像素一条完整路径。任何额外首交、阴影、粗估或重投影成本均单列。相同路径数不保证等成本。平均 FPS 用 1000 除以平均整帧毫秒，帧时间分位数越低越好。
+
+## 每次试验的记录要求
+
+在这里链接专题记录。每项写清算法及参数、对照提交、场景和镜头、显卡和驱动、后端、分辨率、SPP、反弹、几何精度、缓存与轮盘、参考图、计时口径、误差与稳定性、结论和复测条件。对失败项标明失败阶段和原因。对照、调试、纯测量和复现都标明用途。相同条件已有可信结果时直接引用。必须复测时先写清新变量、相反证据或待确认的问题。清理临时文件前先更新索引和数据，避免依赖本地缓存。

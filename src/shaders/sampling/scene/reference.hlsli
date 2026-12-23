@@ -160,7 +160,13 @@ void ti_sheet_scatter(inout TiScatter x,TiLobes l,float3 view,float3 normal,floa
 // same competing sky density and throughput multiplication order.
 float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n,float sky_mass){
     if(atom || sky_mass<0)return beta*ti_environment(dir);
+#if TI_PROJECTED_SKY && TI_KEEP_AXIS
+    // Reuse the precise probability from the originating surface. A new
+    // tree walk would use different weights and break complementary MIS.
+    float mass=sky_mass;
+#else
     float mass=sky_mass>0?sky_mass:ti_source_mass(settings.region.z-1u,receiver,n);
+#endif
     return beta*ti_environment(dir)*ti_power(pdf,mass*ti_sky_mixture(dir,n,ti_sky_density(dir),true));
 }
 
@@ -524,6 +530,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 // ti_proposal_axis reads the true transmission from the
                 // palette. Defer rejection of back faces to ti_lit_side.
                 c=ti_propose(hit,false,true,p,bounce,index,false);
+#if TI_PROJECTED_SKY && TI_KEEP_AXIS
+                sky_mass=c.sky_mass;
+#endif
                 receiver_n=c.two_sided?0:hit.normal;
                 if(c.weight>0){
                     float3 ns=ti_shading_normal(attr[0].xyz,hit.normal,view);
@@ -719,6 +728,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 // Keep the draw, density and MIS intact. Only visibility
                 // for an identically zero response can be discarded.
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,false);
+#if TI_PROJECTED_SKY && TI_KEEP_AXIS
+                sky_mass=c.sky_mass;
+#endif
 #if TI_KEEP_AXIS
                 receiver_n=c.two_sided?0:hit.normal;
 #endif

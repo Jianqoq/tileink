@@ -136,6 +136,18 @@ impl RaySettings {
             && self.cache == RadianceCache::Native
     }
 
+    fn extend_film_cycle(self, filter: Option<RayFilter>) -> bool {
+        self.mode == TransportMode::Path
+            && self.samples == 1
+            && !self.single_frame
+            && self.cache == RadianceCache::Native
+            && self.restir_pt.is_none()
+            && !self.path_guiding
+            && !self.caustics
+            && self.sampling == PathSampling::Stratified
+            && filter == Some(RayFilter::RayReconstruction(RayModel::F))
+    }
+
     /// Whether compensated termination is enabled for the active lighting
     /// mode. Use the `direct` field from [`Renderer3D::ray_plan`] to account
     /// for a Hybrid view falling back to integrated lighting.
@@ -437,7 +449,11 @@ impl Viewport {
         // The first sample owns the G-buffer, motion and any history.
         // Small raw budgets start on the rotated grid used by lighting.
         let film = self.plan.subpixel_visibility;
-        let (matrix, jitter) = if self.plan.jitter {
+        let extend_cycle = self.plan.jitter
+            && config.extend_film_cycle(self.plugins.reconstruction().map(|f| f.method));
+        let (matrix, jitter) = if extend_cycle {
+            aa::progressive_film(vp, self.size, self.index)
+        } else if self.plan.jitter {
             aa::jittered(vp, self.size, self.size, self.index)
         } else if film && !self.plan.split_signals && matches!(config.samples, 2 | 4) {
             let shift = if config.samples == 2 {
@@ -984,6 +1000,60 @@ impl Scene<'_> {
             viewport.reset();
         }
         viewport.render(SceneInput::Full(self), target, view, lights)
+    }
+}
+
+#[test]
+fn rr_film_requires_independent_single_sample_paths() {
+    let rr = Some(RayFilter::RayReconstruction(RayModel::F));
+    let base = RaySettings::default();
+    assert!(base.extend_film_cycle(rr));
+    for filter in [
+        None,
+        Some(RayFilter::Reblur),
+        Some(RayFilter::RayReconstruction(RayModel::Default)),
+    ] {
+        assert!(!base.extend_film_cycle(filter));
+    }
+    for settings in [
+        RaySettings { samples: 4, ..base },
+        RaySettings {
+            single_frame: true,
+            ..base
+        },
+        RaySettings {
+            mode: TransportMode::Hybrid,
+            ..base
+        },
+        RaySettings {
+            mode: TransportMode::Reference,
+            ..base
+        },
+        RaySettings {
+            restir_pt: Some(RestirPtEnhanced::default()),
+            ..base
+        },
+        RaySettings {
+            cache: RadianceCache::Orca {
+                seed_percent: 2.,
+                voxel_size: 1.,
+            },
+            ..base
+        },
+        RaySettings {
+            path_guiding: true,
+            ..base
+        },
+        RaySettings {
+            caustics: true,
+            ..base
+        },
+        RaySettings {
+            sampling: PathSampling::Adaptive,
+            ..base
+        },
+    ] {
+        assert!(!settings.extend_film_cycle(rr));
     }
 }
 

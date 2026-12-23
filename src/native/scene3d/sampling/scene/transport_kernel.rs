@@ -28,6 +28,7 @@ impl Signals {
 pub(super) enum LightSelection {
     Tree,
     Pair,
+    ProjectedSky,
     AtMostOne,
     SkyOnly,
 }
@@ -247,6 +248,24 @@ impl Features {
             && self.linear_repeat
             && self.terminal_visibility
             && self.distant
+    }
+
+    // The fused surface path owns the proposal and the escaping BSDF ray.
+    // With no finite or mesh lights, the other active source must be a sun.
+    pub(super) fn can_project_sky(
+        self,
+        joint_mis: bool,
+        emitters: u32,
+        sky: Option<[u32; 4]>,
+    ) -> bool {
+        self.distant_path()
+            && self.standard
+            && self.frame_cache.is_none()
+            && self.restir_pt.is_none()
+            && self.filter == Some(super::RayFilter::RayReconstruction(super::RayModel::F))
+            && joint_mis
+            && emitters == 2
+            && matches!(sky, Some([1, 1, ..]))
     }
 
     pub(super) const fn uses_local_queue(self) -> bool {
@@ -915,6 +934,9 @@ pub(super) fn kernel(
     }
     if distant {
         specialization.push_str("#define TI_DISTANT 1\n");
+    }
+    if lights == LightSelection::ProjectedSky {
+        specialization.push_str("#define TI_PROJECTED_SKY 1\n");
     }
     if lights == LightSelection::Pair {
         specialization.push_str("#define TI_LIGHT_PAIR 1\n");
@@ -1595,6 +1617,49 @@ mod tests {
 
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]
+    fn filtered_path_projected_sky_requires_matching_proposals() {
+        use super::super::{RayFilter, RayModel};
+        let f = Features {
+            filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+            filtered_path: true,
+            standard: true,
+            volume: false,
+            base_map_only: true,
+            linear_repeat: true,
+            terminal_visibility: true,
+            distant: true,
+            ..full_features()
+        };
+        let uniform = Some([1, 1, 0, 0]);
+        assert!(f.can_project_sky(true, 2, uniform));
+        assert!(!f.can_project_sky(false, 2, uniform));
+        assert!(!f.can_project_sky(true, 1, uniform));
+        assert!(!f.can_project_sky(true, 3, uniform));
+        assert!(!f.can_project_sky(true, 2, None));
+        assert!(!f.can_project_sky(true, 2, Some([2, 1, 0, 0])));
+        assert!(!f.can_project_sky(true, 2, Some([1, 2, 0, 0])));
+        for other in [
+            Features {
+                distant: false,
+                ..f
+            },
+            Features { volume: true, ..f },
+            Features {
+                filtered_path: false,
+                ..f
+            },
+            Features {
+                filter: Some(RayFilter::Reblur),
+                ..f
+            },
+            Features { filter: None, ..f },
+        ] {
+            assert!(!other.can_project_sky(true, 2, uniform));
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
     fn filtered_path_distant_lights_write_rr_without_an_intermediate_atlas() {
         use super::super::radiance::SeedGrid;
         for entry in [PathEntry::default(), PathEntry::RayGeneration] {
@@ -1681,6 +1746,11 @@ mod tests {
             assert!(!other.accepts_filter(method));
         }
         f.filter = Some(method);
+        let projected = f.can_project_sky(true, 2, Some([1, 1, 0, 0]));
+        assert_eq!(projected, cache.is_none());
+        if projected {
+            f.lights = LightSelection::ProjectedSky;
+        }
         f.vertex_fetch = if cache.is_none() {
             VertexFetch::Rigid32
         } else {
@@ -1703,6 +1773,7 @@ mod tests {
             };
             let src = native.get().unwrap();
             let text = src.text(false).unwrap();
+            assert_eq!(text.contains("#define TI_PROJECTED_SKY 1"), projected);
             // The optional cache seed is also a full inline integration.
             use crate::native::runtime::program_shader::KernelExecution;
             let raygen = entry == PathEntry::RayGeneration;

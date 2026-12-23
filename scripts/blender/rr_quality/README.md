@@ -1,0 +1,58 @@
+# RR F detail regressions
+
+[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The reference files are independent of Tileink and require no downloads.
+
+## Run a check
+
+Build the [Blender workers and RR runtime](../README.md#build-and-run) for the code being tested. Use a supported RTX device and the RR bridge with separate surface and reflection motion. In PowerShell from a writable repository root, select only the cases and backends affected by the change.
+
+```powershell
+$env:TILEINK_BLENDER_DX12 = (Resolve-Path target/blender/tileink/bin/dx12.exe).Path
+$env:TILEINK_BLENDER_VULKAN = (Resolve-Path target/blender/tileink/bin/vulkan.exe).Path
+$env:TILEINK_DLSS_RR = (Resolve-Path target/nrd/Release/tileink_rr.dll).Path
+$env:TILEINK_REQUIRE_RAY_QUERY = '1'
+$env:PATH = "$(Resolve-Path target/nrd/Release);$env:PATH"
+& 'F:/Blender/blender.exe' -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_rr_quality.py -- --case grove thicket --backend dx12 --check
+```
+
+Omit the two selection flags only for changes affecting the whole matrix. Each selected backend and case always runs both budgets. Use `--check` for a read-only comparison. Without it, a passing run tightens improved entries in [best.csv](best.csv). Review and commit the change with the renderer improvement. An increase fails the run and leaves all source limits unchanged. Never edit a number upward to admit a regression.
+
+Each run creates a fresh directory under `target/rr-quality`. Use `--output <new-directory>` to choose a different one. The run stores the settings and SHA-256 digests of the workers, explicitly configured RR bridge, reference manifest and limits in `inputs.json`, measurements in `measured.csv`, the per-entry minima in `best.csv` and any regressions in `failures.json`. The optional `--save-images` writes the measured RR frames as linear half-float EXR files. Scoring uses the worker's float output before the file conversion. The comparison needs no extra image history in the renderer. The test process retains the previous error image to score changes between frames.
+
+## Coverage
+
+Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan. Use the original geometry and a standard TLAS. Roulette, radiance caching, ReSTIR PT and upscaling are off. Each configuration starts with fresh RR history and renders 30 consecutive frames. A reset, a material fallback, unexpected settings, invalid pixels, missing keys or an altered reference fails the run. See [frame mapping and pixel rectangles](cases.py).
+
+| Case | Features checked | Scored frames | Cycles poses |
+|---|---|---|---|
+| wires | Sloping 0.35, 0.65, 1.25 and 2.5 pixel lines against wall and sky | 1, 8, 24, 30 | 24 |
+| grove | Layered translucent leaves, tracking and reveal as the foreground moves | 1, 8, 24, 25, 26, 30 | 24, 25, 26 |
+| courtyard | Pan to rest, gold ribs, reflected edges, gaps, contact shadows, beam | 23, 24, 30 | 23, 24 |
+| studio | Glass, polished metal, satin, thin rails and two area lights | 8, 24, 30 | 24 |
+| thicket | 60 trees, 231,840 geometric leaves, 620 alpha-tested ferns and shaded ground | 8, 24, 30 | 24 |
+
+An unchanged pose shares one Cycles file. Every distinct scored view and the preceding poses needed for motion checks have a reference. The fixtures isolate visual symptoms with portable geometry. The [original Riverbend valley comparison](../../../docs/native/experiments/riverbend.md) is a separate full-scene measurement. The target of reducing the canopy detail error by 50% is tracked there independently of these regression limits.
+
+## Limits and units
+
+The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The provisional table contains 444 keys and 1,656 scalar limits. It records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
+
+- `rgb_mae` measures mean absolute channel error.
+- `gradient_mae` measures mean absolute error of horizontal and vertical signed luminance differences within the rectangle. It penalizes both blurred and invented edges.
+- `luma_p99` measures the 99th percentile of absolute luminance error.
+- `delta_mae` measures the absolute change in luminance error from the preceding rendered frame. It uses both matching references, so intended motion cancels. Only the first scored frame of each sequence has a blank entry.
+
+The separate valley metric uses the cosine similarity of gradients. It has different units. A passing suite protects its recorded limits and does not certify a particular percentage improvement in Riverbend.
+
+## Add an artifact
+
+1. Reproduce the reported issue with a small deterministic scene or a new rectangle. Add the builder to [scenes.py](scenes.py) and define score frames, pose mapping and upper-left, half-open regions in [cases.py](cases.py). Preserve all existing regions. Ensure mesh and light order are reproducible. For example, the studio fixes UV sphere ordering before Blender computes smooth normals.
+2. Reuse a matching pose when possible. For a new pose, generate the required reference in a new directory. The command below shows how to regenerate just the thicket for inspection.
+
+```powershell
+& 'F:/Blender/blender.exe' -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/rr_quality/bake.py -- target/rr-quality/new-cycles --case thicket
+```
+
+3. Inspect new EXRs and their settings. Use Cycles OptiX, a box pixel filter, seed 17, 4096 SPP, six bounces, no adaptive termination, clamping, denoising, compositing or motion blur. Keep the new files and their SHA-256 digests with the test. Preserve the existing reference set. Changes to a previously scored view require a distinct case.
+4. Render affected cases on both backends with `--check --save-images`. Missing keys intentionally fail after writing the measurements. Confirm that the original issue is detected and the fix reproduces in a fresh process. Add only the new keys from the accepted, reproducible measurements. Run the same check again and inspect the diff.
+5. For scoring or metadata changes, run `python -B -m unittest discover -s scripts/blender/rr_quality -p test_metrics.py` with NumPy installed.

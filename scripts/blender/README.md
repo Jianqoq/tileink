@@ -88,6 +88,10 @@ Install `target/blender-620/tileink-windows-x64.zip` from disk. This version pac
 
 ### Optional NVIDIA filters
 
+Continuous 1 SPP Path with stratified sampling and RR (F) now cycles through 128 Halton positions at native resolution. This applies with the radiance cache off and without ReSTIR PT, guiding or caustics. The first eight positions match the previous cycle. Only RR retains image history for this change. A single F12 render gains no additional samples.
+
+For eligible fused 1 SPP Path draws with RR (F), joint MIS, one directional light and a constant sky, Tileink adjusts the direct light choice per surface. The BSDF continuation can already reach the sky, so sunlit surfaces can spend more direct samples on the directional light. Environment maps and multiple lamps keep their existing samplers.
+
 At native resolution, Tileink checks the low-frequency brightness of RR output against the same frame's linear HDR samples. The resolve adjusts only statistically supported differences across neighbouring regions. It keeps the camera exposure, sampling budget and history intact. See [radiance reconstruction](../../docs/native/reference-transport.md#rr-重建与平均亮度).
 
 RR tracks smooth dielectric reflections independently of surface motion. At 1 SPP, eligible Deferred Local scenes with a single directional light, a concentrated HDR sky and diffuse thin sheets resolve direct sunlight separately from stochastic radiance. At higher sample counts the existing multisample coverage path stays active. See [the image comparison and limitations](../../docs/native/forest-ptlas-rr.md).
@@ -161,6 +165,8 @@ A trusted add-on can call `tileink.register_pose_provider(provider)` and remove 
 See [the two-pass example](test_gpu_poses.py) for a complete provider including registration, invalidation and teardown. Automatic export still reads evaluated Blender geometry for objects without a provider. A simulation or Geometry Nodes graph needs its own GPU implementation to use this interface.
 
 ## Regression tests
+
+The [RR detail tests](rr_quality/README.md) compare native Path RR F at 1 and 4 SPP against saved 4096 SPP Cycles images. Use the affected scene and backend for a targeted check. Every new RR artifact needs a reproducing view or region.
 
 From a writable repository root, after packaging,
 

@@ -194,7 +194,20 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #endif
     {
         float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
+#if TI_PROJECTED_SKY && TI_KEEP_AXIS
+        // A delta light cannot be reached by a diffuse BSDF trial. Allocate
+        // two trials by projected irradiance, reserving one for continuation.
+        // A zero axis means a two-sided receiver. Retain uniform support.
+        float sun=TI_LOAD(light_tree,ti_node_at(2u,1)).w;
+        if(any(axis!=0))sun*=saturate(dot(axis,-TI_LOAD(emitters,ti_emitter_at(0u,1)).xyz));
+        float sky=TI_LOAD(light_tree,ti_node_at(3u,1)).w*3.14159265359f;
+        float delta=saturate(2.0f*sun/max(1e-12f,sun+sky));
+        c.sky_mass=0.025f+0.95f*(1.0f-delta);
+        key=uint(u.y<c.sky_mass);
+        weight=rcp(key==1u?c.sky_mass:1.0f-c.sky_mass);
+#else
         if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
+#endif
     }
 #endif
 #if TI_SKY_ONLY

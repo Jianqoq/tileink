@@ -1,1 +1,4 @@
 docs/native/css-corner-validation/** -text whitespace=cr-at-eol,-blank-at-eof
+scripts/blender/rr_quality/reference/*.exr binary
+scripts/blender/rr_quality/best.csv text eol=lf
+docs/native/experiments/*.csv text eol=lf

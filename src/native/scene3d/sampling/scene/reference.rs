@@ -667,6 +667,12 @@ impl GpuReferenceTracer {
         }
         features.filter = filter.map(|f| f.method);
         if features.filter.is_some() && features.distant_path() {
+            // Reevaluate the current environment on each submission. Switching
+            // from a constant to a map must also switch both MIS directions.
+            let sky = lights.extra.environment.as_ref().filter(|s| s.active);
+            if features.can_project_sky(self.joint_mis, set.active, sky.map(|s| s.extent)) {
+                features.lights = LightSelection::ProjectedSky;
+            }
             features.vertex_fetch = scene.vertex_fetch;
             // Absence of glass still allows diffuse transmission on sheets.
             features.diffuse_only_transmission = !palette.has_glass;
@@ -1062,7 +1068,10 @@ impl GpuReferenceTracer {
             };
             // Keep the shared binding layout, but don't allocate and dispatch
             // a hierarchy builder when both MIS directions use unit mass.
-            let tree = if matches!(features.lights, LightSelection::Tree | LightSelection::Pair) {
+            let tree = if matches!(
+                features.lights,
+                LightSelection::Tree | LightSelection::Pair | LightSelection::ProjectedSky
+            ) {
                 b.import_texture(set.hierarchy()?)?
             } else {
                 emitters
