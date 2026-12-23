@@ -135,7 +135,8 @@ struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
     // Competing direct sky probability on a continuation miss.
-    // Zero uses the tree. Negative reserves the connection for the sun.
+    // Zero uses the tree except for an explicit projected probability.
+    // Negative reserves the connection for the sun.
     float sky_mass;
 #if TI_KEEP_AXIS
     bool two_sided;
@@ -197,12 +198,15 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #if TI_PROJECTED_SKY && TI_KEEP_AXIS
         // A delta light cannot be reached by a diffuse BSDF trial. Allocate
         // two trials by projected irradiance, reserving one for continuation.
-        // A zero axis means a two-sided receiver. Retain uniform support.
+        // A zero axis means a two-sided receiver.
         float sun=TI_LOAD(light_tree,ti_node_at(2u,1)).w;
         if(any(axis!=0))sun*=saturate(dot(axis,-TI_LOAD(emitters,ti_emitter_at(0u,1)).xyz));
         float sky=TI_LOAD(light_tree,ti_node_at(3u,1)).w*3.14159265359f;
         float delta=saturate(2.0f*sun/max(1e-12f,sun+sky));
-        c.sky_mass=0.025f+0.95f*(1.0f-delta);
+        // The continuation can always sample the sky. When the sun needs
+        // the entire direct draw, its sky competitor therefore has zero
+        // mass. Only the delta light needs a floor at grazing incidence.
+        c.sky_mass=min(0.975f,1.0f-delta);
         key=uint(u.y<c.sky_mass);
         weight=rcp(key==1u?c.sky_mass:1.0f-c.sky_mass);
 #else
@@ -213,6 +217,10 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
     const uint kind=6u;
+#elif TI_PROJECTED_SKY && TI_KEEP_AXIS
+    // The projected proposal has exactly two entries in this order.
+    // Select the sampler without a dependent read of the emitter table.
+    uint kind=key==0u?0u:6u;
 #else
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
 #endif

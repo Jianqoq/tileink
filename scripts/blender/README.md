@@ -90,7 +90,7 @@ Install `target/blender-620/tileink-windows-x64.zip` from disk. This version pac
 
 Continuous 1 SPP Path with stratified sampling and RR (F) now cycles through 128 Halton positions at native resolution. This applies with the radiance cache off and without ReSTIR PT, guiding or caustics. The first eight positions match the previous cycle. Only RR retains image history for this change. A single F12 render gains no additional samples.
 
-For eligible fused 1 SPP Path draws with RR (F), joint MIS, one directional light and a constant sky, Tileink adjusts the direct light choice per surface. The BSDF continuation can already reach the sky, so sunlit surfaces can spend more direct samples on the directional light. Environment maps and multiple lamps keep their existing samplers.
+For eligible fused 1 SPP Path draws with RR (F), joint MIS, one directional light and a constant sky, Tileink adjusts the direct light choice per surface. When projected sunlight matches or exceeds the estimated sky contribution, the direct draw targets the sun. The BSDF continuation still samples the sky. Environment maps and multiple lamps keep their existing samplers.
 
 At native resolution, Tileink checks the low-frequency brightness of RR output against the same frame's linear HDR samples. The resolve adjusts only statistically supported differences across neighbouring regions. It keeps the camera exposure, sampling budget and history intact. See [radiance reconstruction](../../docs/native/reference-transport.md#rr-重建与平均亮度).
 

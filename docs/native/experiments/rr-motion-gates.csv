@@ -1,0 +1,13 @@
+case,variant,api,metrics,better,worse,silhouette_mae_24,silhouette_mae_25,silhouette_mae_26,silhouette_mae_30
+grove,balanced_bare,dx12,92,21,42,0.017724,0.018661,0.019989,0.019801
+grove,cell_bare,dx12,92,29,34,0.019198,0.018095,0.019017,0.018816
+grove,moveonly_bare,dx12,92,12,33,0.019238,0.018097,0.019701,0.01863
+grove,plain_bare,dx12,92,0,0,0.019238,0.018006,0.019374,0.018626
+grove,return_bare,dx12,92,30,33,0.020259,0.018049,0.019374,0.018605
+grove,returnshort_bare,dx12,92,30,34,0.020259,0.018101,0.018114,0.018608
+grove,robust_bare,dx12,92,29,34,0.019596,0.018295,0.019145,0.018632
+grove,sliding_bare,dx12,92,46,18,0.01891,0.017858,0.019572,0.018591
+grove,window_bare,dx12,92,18,46,0.020259,0.018129,0.019724,0.018606
+grove,window_mix,dx12,92,18,46,0.020259,0.018129,0.019724,0.018606
+wires,cell_bare,dx12,135,30,42,,,,
+wires,robust_bare,dx12,135,40,32,,,,

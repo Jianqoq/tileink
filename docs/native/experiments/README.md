@@ -14,7 +14,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
-| 首交、细叶、RR 亮度、直接光、子像素覆盖 | [山谷细节实验](riverbend.md)、[RR 选灯对照](rr-sampling.md)和[区域误差](riverbend-rr.csv)。先区分额外可见性查询、完整路径数量和历史长度。|
+| 首交、细叶、RR 亮度、直接光、子像素覆盖 | [山谷细节实验](riverbend.md)、[RR 选灯对照](rr-sampling.md)、[运动轮廓与采样开销](rr-motion.md)和[区域误差](riverbend-rr.csv)。先区分额外可见性查询、完整路径数量和历史长度。|
 | Compute、RayGen、代码特化、FP16 | [入口对照](raygen.csv)和[编译变体](runs.csv)。`abcd9c7c` 的旧贴图回放中，Compute 在 DX12 和 Vulkan 分别为 25.02 和 23.06 FPS，RayGen 为 22.26 和 21.33 FPS。重新导出贴图后单独测过半精度。多个环节一起换 FP16 没有整帧收益，累积辐射度还需要覆盖 HDR 范围。换编译器、驱动或缩短跨分支存活的状态后再评估。|
 | SER、局部队列、局部重建、相邻 warp 交错、共享内存分组和补位 | [SER](../path-ser.md)、[分支与访存](../path-warp.md)、[调度明细](warp.csv)、[路径状态重建](../local-reconstruction.md)。比较同一入口的重排净收益，还要比较最快基线。只改善活跃线程数不足以采用。|
 | BLAS 重建、运行时预算、MLP、联合调度、转场与流式加载 | [稳定性](stability.csv)、[调度实验](pipeline.csv)、[转场](streaming.csv)。`742060f9`、`f29c2260`。DX12 常驻数据的重建调度把最慢帧从 55.02 降至 42.86 ms。模型分组中加入 MLP 的 P95 从 51.45 升至 51.67 ms。无预告转场改善不代表匀速镜头也提速。|
