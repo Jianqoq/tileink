@@ -923,6 +923,18 @@ fn hybrid_cutouts_match_closest_hits_and_rebind_coverage() -> Result<()> {
 
 #[test]
 fn hybrid_resolves_subpixel_visibility_before_lighting() -> Result<()> {
+    check_subpixel_visibility(TransportMode::Hybrid)
+}
+
+#[test]
+fn path_rr_resolves_subpixel_visibility_before_lighting() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    check_subpixel_visibility(TransportMode::Path)
+}
+
+fn check_subpixel_visibility(mode: TransportMode) -> Result<()> {
     let Some((ctx, device)) = device()? else {
         return Ok(());
     };
@@ -986,7 +998,7 @@ fn hybrid_resolves_subpixel_visibility_before_lighting() -> Result<()> {
                 pbr::RaySettings {
                     samples,
                     bounces: 0,
-                    mode: TransportMode::Hybrid,
+                    mode,
                     direct_lighting,
                     filter,
                     single_frame: filter.is_some()
@@ -1006,6 +1018,23 @@ fn hybrid_resolves_subpixel_visibility_before_lighting() -> Result<()> {
     };
     use PathSchedule::{Local, Megakernel};
     use pbr::DirectLighting::{Deferred, Integrated};
+    if mode == TransportMode::Path {
+        // The strip is narrower than a pixel. The center ray either misses
+        // it completely or sees only red, even with many lighting samples.
+        for (model, schedule) in [(RayModel::F, Local), (RayModel::Default, Megakernel)] {
+            for offset in [0., 0.25] {
+                let filter = RayFilter::RayReconstruction(model);
+                let pixels = draw(64, offset, schedule, Integrated, Some(filter))?;
+                let c = pixels[90 * 321 + 160];
+                assert!(
+                    (c[0] - 0.4).abs() < 0.06 && (c[1] - 0.6).abs() < 0.06,
+                    "lost Path coverage during {model:?} composition: {offset} {c:?}"
+                );
+            }
+        }
+        ctx.check_validation()?;
+        return Ok(());
+    }
     assert_eq!(draw(1, 0.25, Local, Deferred, None)?[110], [0., 1., 0., 1.]);
     for direct in [Deferred, Integrated] {
         for schedule in [Megakernel, Local] {

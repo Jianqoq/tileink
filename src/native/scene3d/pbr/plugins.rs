@@ -37,6 +37,11 @@ pub trait RayPlugin {
     fn needs_split_radiance(&self) -> bool {
         true
     }
+    /// Accept a resolved pixel with center depth and motion instead of a
+    /// jittered projection when Path traces multiple samples per pixel.
+    fn supports_path_coverage(&self) -> bool {
+        false
+    }
     /// Opt into resolved first-hit sunlight for diffuse sheets. Only a
     /// single distance-only filter can request this layout. See
     /// [`TransportSignals::secondary`](crate::scene3d::sampling::scene::TransportSignals::secondary).
@@ -129,6 +134,9 @@ impl RayPlugin for RayFilter {
     fn needs_split_radiance(&self) -> bool {
         !matches!(self, Self::RayReconstruction(_))
     }
+    fn supports_path_coverage(&self) -> bool {
+        matches!(self, Self::RayReconstruction(_))
+    }
     fn separates_sunlight(&self) -> bool {
         matches!(self, Self::RayReconstruction(_))
     }
@@ -162,7 +170,7 @@ pub enum RayMotion {
 pub struct RayPlan {
     pub motion: RayMotion,
     pub jitter: bool,
-    /// Hybrid resolves multiple film locations around a stable pixel center.
+    /// Hybrid and opted-in Path filters resolve multiple film locations.
     /// Sample zero owns the temporal reconstructor's motion and depth guides.
     pub subpixel_visibility: bool,
     pub split_signals: bool,
@@ -176,14 +184,17 @@ impl RayPlan {
         plugins: &[Box<dyn RayPlugin>],
     ) -> Result<Self, NativeError> {
         let mut filter = s.filter.map(|f| f.stage());
-        if let Some(p) = plugins.first()
+        let path_coverage = if let Some(p) = plugins.first()
             && let role @ RayStage::Filter { .. } = p.stage()
         {
             if filter.is_some() {
                 return Err(invalid("two ray filters requested"));
             }
             filter = Some(role);
-        }
+            p.supports_path_coverage()
+        } else {
+            s.filter.is_some_and(|f| f.supports_path_coverage())
+        };
         let temporal = filter.is_some()
             || s.path_guiding
             || (s.sampling == PathSampling::Adaptive
@@ -208,7 +219,9 @@ impl RayPlan {
         } else {
             DirectLighting::Integrated
         };
-        let subpixel_visibility = s.mode == TransportMode::Hybrid && s.samples > 1;
+        let subpixel_visibility = s.samples > 1
+            && (s.mode == TransportMode::Hybrid
+                || (s.mode == TransportMode::Path && path_coverage));
         // A resolved pixel integrates the unshifted footprint. Advertising
         // the first sample's jitter would move that entire integral twice.
         let jitter =
@@ -416,6 +429,36 @@ mod tests {
             );
         }
         ctx.check_validation()
+    }
+
+    #[test]
+    fn path_coverage_keeps_single_sample_jitter_and_respects_filter_registration() {
+        for samples in [1, 2, 4, 40] {
+            let raw = RaySettings {
+                mode: TransportMode::Path,
+                samples,
+                ..RaySettings::default()
+            };
+            let plan = RayPlan::resolve(raw, &[]).unwrap();
+            assert!(!plan.jitter && !plan.subpixel_visibility);
+            for f in [
+                RayFilter::RayReconstruction(RayModel::F),
+                RayFilter::RayReconstruction(RayModel::Default),
+                RayFilter::Reblur,
+                RayFilter::Relax,
+            ] {
+                let settings = RaySettings {
+                    filter: Some(f),
+                    ..raw
+                };
+                let plan = RayPlan::resolve(settings, &[]).unwrap();
+                assert_eq!(plan, RayPlan::resolve(raw, &[Box::new(f)]).unwrap());
+                let rr = matches!(f, RayFilter::RayReconstruction(_));
+                assert_eq!(plan.jitter, rr && samples == 1);
+                assert_eq!(plan.subpixel_visibility, rr && samples > 1);
+                assert_eq!(plan.motion == RayMotion::Secondary, rr);
+            }
+        }
     }
 
     #[test]
