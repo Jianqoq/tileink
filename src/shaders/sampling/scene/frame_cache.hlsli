@@ -113,7 +113,7 @@ bool ti_frame_resolve(TiHit hit,float3 view,TiMedia media,out float3 suffix){
 #if TI_SURFACE_ONLY
     m[8].w=0;
 #endif
-    TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+    TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
     TiLobes l=ti_material_lobes(m,hit.normal,view,boundary);
     if(!ti_frame_diffuse(m,l))return false;
     return ti_frame_lookup(hit.position,l.n,objects.Load(88u+80u*hit.obj),suffix);

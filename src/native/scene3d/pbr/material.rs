@@ -87,6 +87,9 @@ pub struct Material {
     pub film_nm: [f32; 2],
     pub transmission: f32,
     pub thickness: f32,
+    /// A single oriented refractive boundary with no enclosed volume.
+    /// Positive thickness enables refraction. The front faces the exterior.
+    pub open_interface: bool,
     pub attenuation_color: [f32; 3],
     pub attenuation_distance: f32,
     pub dispersion: f32,
@@ -128,6 +131,7 @@ impl Default for Material {
             film_nm: [100., 400.],
             transmission: 0.,
             thickness: 0.,
+            open_interface: false,
             attenuation_color: [1.; 3],
             attenuation_distance: f32::INFINITY,
             dispersion: 0.,
@@ -200,6 +204,10 @@ impl Material {
             ]
             .iter()
             .all(|v| v.is_finite())
+            || (self.open_interface
+                && (self.thickness == 0.
+                    || self.attenuation_distance.is_finite()
+                    || self.scatter_distance.is_finite()))
             || (self.blend && self.cutoff.is_some())
             || self.maps.iter().flatten().any(|m| {
                 m.uv >= 4
@@ -217,7 +225,8 @@ impl Material {
         let flags = u8::from(self.double_sided)
             + 2 * u8::from(self.workflow == Workflow::Unlit)
             + 4 * u8::from(self.blend)
-            + 8 * u8::from(self.workflow == Workflow::SpecularGlossiness);
+            + 8 * u8::from(self.workflow == Workflow::SpecularGlossiness)
+            + 16 * u8::from(self.open_interface);
         let color = |[r, g, b]: [f32; 3], w| [r, g, b, w];
         if let Some(shader) = &self.shader {
             shader.encode(&mut row);
@@ -261,6 +270,11 @@ impl Material {
                 .ok_or_else(|| invalid("surface image outside atlas"))?;
             let at = 16 + slot * 4;
             row[at] = image.base.map(|v| v as f32);
+            if image.mips == [0; 4]
+                && !matches!(m.minification, Minification::Nearest | Minification::Linear)
+            {
+                return Err(invalid("GPU material layers have no mip chain"));
+            }
             row[at + 3] = image.mips.map(|v| v as f32);
             let [u, v] = m.address.map(|a| a as u8);
             let (s, c) = m.rotation.sin_cos();

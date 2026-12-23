@@ -100,7 +100,7 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
 #if TI_SURFACE_ONLY
         m[8].w=0;
 #endif
-        TiInterface boundary=ti_boundary(ti_media(asfloat(TI_RAW(1).x)),h.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+        TiInterface boundary=ti_surface_boundary(ti_media(asfloat(TI_RAW(1).x)),h.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
         if(boundary.op!=0u)return outv;
         TiLobes l=ti_material_lobes(m,h.normal,view,boundary);
         uint2 face=uint2(h.obj,h.prim);

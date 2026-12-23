@@ -1003,6 +1003,8 @@ impl GpuReferenceTracer {
         lights.append_profiles(&mut raw);
         let mut cfg = lights.lighting_params(size);
         raw[4][0] = u32::from(input.settings.mode == super::TransportMode::Hybrid);
+        // The backward containment ray is meaningful only for closed volumes.
+        raw[4][2] = u32::from(palette.has_closed_volumes);
         // The first receiver may be skipped only if the open segment and
         // its endpoint have no independent emission. This includes unmapped
         // materials. The shader separately checks the actual scattering event.

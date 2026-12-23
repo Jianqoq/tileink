@@ -131,6 +131,35 @@ const fn map() -> pbr::Map {
     }
 }
 #[test]
+fn gpu_material_layers_share_live_texels() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let image = f.ctx.create_texture(1, 2)?;
+    assert!(pbr::Atlas::from_gpu_layers(&image, 0).is_err());
+    assert!(pbr::Atlas::from_gpu_layers(&image, 3).is_err());
+    f.atlas = pbr::Atlas::from_gpu_layers(&image, 2)?;
+    let mut m = Material {
+        workflow: pbr::Workflow::Unlit,
+        ..Default::default()
+    };
+    let slot = Slot::Base as usize;
+    m.maps[slot] = Some(map());
+    assert!(f.center(std::slice::from_ref(&m), false).is_err());
+    m.maps[slot] = Some(pbr::Map {
+        image: 1,
+        minification: pbr::Minification::Linear,
+        ..map()
+    });
+    for color in [[0, 255, 0, 255], [0, 0, 255, 255]] {
+        image
+            .upload_rgba8([[255, 0, 0, 255], color].concat())?
+            .wait()?;
+        assert_eq!(f.center(std::slice::from_ref(&m), false)?, color);
+    }
+    f.ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn independent_uv_transform_mask_blend_and_repeat() -> Result<()> {
     let mut f = Fixture::new()?;
     let mut m = Material {

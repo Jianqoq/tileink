@@ -116,8 +116,8 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
                 if(solid){
                     float3 a,e,f;
                     ti_triangle_edges(guide.obj,guide.prim,a,e,f);
-                    TiInterface layer=ti_boundary(media,guide.obj,dot(cross(e,f),d)<0,
-                        max(1.0f,read_image(0,int2(3,row)).z),true);
+                    TiInterface layer=ti_surface_boundary(media,guide.obj,dot(cross(e,f),d)<0,
+                        max(1.0f,read_image(0,int2(3,row)).z),true,mr.w);
                     if(!ti_cross(media,layer,guide.obj))break;
                     float rel=layer.from_ior/layer.to_ior;
                     d=refract(d,guide.normal,rel);

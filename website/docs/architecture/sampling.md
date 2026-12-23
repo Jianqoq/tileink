@@ -386,3 +386,9 @@ DX12 和 Vulkan 都可使用 `SamplingDevice::upload_reusable` 加载需要反�
 - 逐命令诊断的 `compute_invocations` 包含工作组填充线程。设备未提供统计时该字段为空。构建命令下的 `blas` 与 `tlas` 或 `ptlas` 是子区间，不能再加到总耗时上。
 - 对支持驱动编译统计的 Vulkan 设备，可在创建上下文前设置 `TILEINK_QUERY_EXECUTABLE_STATS=1`。驱动报告的寄存器数只能描述编译结果。采集会改变管线创建行为，复测性能前清除该变量。
 - 分别运行两个后端的 `sampling_lab`，再用 `python scripts/query_quality.py target/dx-report target/vk-report` 检查统计和收敛。将两个后端的 Release 示例分别存放，再运行 `python scripts/query_scale.py --dx12 target/dx --vulkan target/vk --output target/scale`。两种测试都仅验证采样相关数据。
+
+## Blender 的 GPU 模拟与材质
+
+Tileink Renderer 0.1.11 允许插件用 `GpuPose.step` 标识模拟步，用 `program.state` 在显存里保留两份交替读写的状态。连续帧在提交后交换读写位置，重复帧复用结果，跳帧会从初始数据重新计算一步。`program.material` 让着色和网格变形读取同一次 GPU 计算生成的材质层。
+
+单独安装 Tileink Fluid 后，选中水面，在 **物理属性 → Tileink Fluid** 选择 SWE + PBF 或窄带 FLIP / APIC。水面需要使用固定拓扑和局部 Z 轴朝上的单层网格。后者在浅水模拟上增加表面粒子带，仍无法模拟翻卷水面、脱离水面的飞沫或封闭气泡。

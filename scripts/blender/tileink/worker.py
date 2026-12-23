@@ -26,13 +26,19 @@ class Worker:
             )
         self.pending = None
 
-    def start(self, request):
+    def start(self, request, *, reuse_unchanged=False):
+        """Allow omitting identical SceneCache object lists, which are immutable after export."""
         if self.pending is not None:
             raise RuntimeError("Request already in flight")
+        objects = request["objects"] if reuse_unchanged and request["version"] == 2 else None
+        if objects and objects == getattr(self, "previous", None):
+            request = dict(request, reuse_objects=True, objects=[])
+        self.previous = objects
         data = json.dumps(request, allow_nan=False, separators=(",", ":"))
         self.child.stdin.write(data.encode() + b"\n")
         self.child.stdin.flush()
         self.pending = request["size"]
+        self.timing_only = request.get("timing_only", False)
 
     def receive(self):
         while line := self.child.stdout.readline():
@@ -41,7 +47,10 @@ class Worker:
                 w, h = self.pending
                 self.pending = None
                 if "error" in reply:
+                    self.previous = None
                     raise RuntimeError(reply["error"])
+                if self.timing_only:
+                    return None, reply
                 frame = np.fromfile(self.root / "linear.rgba", dtype="<f4")
                 return frame.reshape(h, w, 4)[::-1].copy(), reply
         raise RuntimeError(self.log.read_text(errors="replace")[-1024:] or "Tileink stopped")

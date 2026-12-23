@@ -91,6 +91,22 @@ def surface(tree, kind):
     return None
 
 
+def optics(tree, result, obj, warnings):
+    """Homogeneous Beer extinction, in inverse Blender units."""
+    output = next((n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+    volume = incoming(output.inputs["Volume"]) if output else None
+    if volume is None:
+        return
+    if volume.type == "VOLUME_ABSORPTION" and not volume.inputs["Color"].is_linked:
+        density = scalar_input(volume.inputs["Density"], obj)
+        if density is not None:
+            if density > 0:
+                result["attenuation"] = [math.exp(-max(0., 1. - c)) for c in volume.inputs["Color"].default_value[:3]]
+                result["distance"] = 1. / density
+            return
+    warnings.add(f"{obj.name}: unsupported volume shader or varying extinction")
+
+
 def correspondence(mesh, tri, slots, loops, uv):
     """Fingerprint bind data in the exact order used by the triangle stream."""
     digest = hashlib.blake2b(digest_size=32)
@@ -110,11 +126,7 @@ def correspondence(mesh, tri, slots, loops, uv):
 def uses_uv(mat):
     if not mat or not mat.node_tree:
         return False
-    node = surface(mat.node_tree, "OUTPUT_MATERIAL")
-    if not node or node.type != "BSDF_PRINCIPLED":
-        return False
-    tex = incoming(node.inputs["Base Color"])
-    return bool(tex and tex.type == "TEX_IMAGE" and tex.image)
+    return any(n.type == "TEX_IMAGE" and n.image for n in mat.node_tree.nodes)
 
 
 def indexed_corners(corners, loops, uv, smooth, *, leading=True):
@@ -256,7 +268,12 @@ def triangles(obj, graph, mode, cache, groups, program=None):
         normals = np.empty((len(normal_source), 3), "f")
         normal_source.foreach_get("vector", normals.ravel())
         uv = np.zeros((len(loops), 2), "f")
-        if mesh.uv_layers.active:
+        if program is not None and program.coordinates is not None:
+            coords = np.asarray(program.coordinates(mesh, xyz), dtype="f")
+            if coords.shape != (len(xyz), 2):
+                raise ValueError("GPU pose coordinates must be UV pairs per bind point")
+            uv[:] = coords[loops]
+        elif mesh.uv_layers.active:
             mesh.uv_layers.active.data.foreach_get("uv", uv.ravel())
         if not all(np.isfinite(field).all() for field in (xyz, normals, uv)):
             raise ValueError(f"Non-finite mesh data in {obj.name}")
@@ -393,12 +410,58 @@ class SceneCache:
             if change.is_updated_geometry:
                 dirty.add(item.session_uid)
             if item.id_type == "IMAGE":
-                self.textures.pop(item.session_uid, None)
+                self.textures = {k:v for k,v in self.textures.items() if k[0] != item.session_uid}
                 self.environment = None
                 self.reset = True
         if dirty:
             self.geometry = {key: parts for key, parts in self.geometry.items()
                              if key in self.programs or dirty.isdisjoint(key)}
+
+    def image_map(self, node, images, channel):
+        image = node.image
+        key = (image.session_uid, channel)
+        if key not in self.textures:
+            w, h = image.size
+            values = image_pixels(image, srgb=channel == "color")
+            if channel in ("rough", "transmission", "alpha_rough", "alpha_transmission"):
+                # Socket conversion follows Blender linear RGB luminance. Leave
+                # unrelated packed channels at unity so material factors survive.
+                factor = (values[:,:,3].copy() if channel.startswith("alpha_") else
+                          values[:,:,:3] @ np.array([.2126, .7152, .0722], "f"))
+                values.fill(1.)
+                values[:,:,int(channel.endswith("rough"))] = factor
+            index = self.allocate()
+            (values.clip(0, 1)*255).round().astype("u1").tofile(self.root / f"{index}.rgba")
+            self.textures[key] = dict(id=index, size=[w,h])
+        info = self.textures[key]
+        if info not in images:
+            images.append(info)
+        return images.index(info)
+
+    def maps(self, inputs, images, result):
+        handles = [None]*3
+        supported = set()
+        for index, (name, field) in enumerate((("Roughness","rough"), ("Transmission Weight","transmission"))):
+            socket = inputs.get(name)
+            tex = incoming(socket) if socket else None
+            if tex and tex.type == "TEX_IMAGE" and tex.image:
+                prefix = "alpha_" if socket.links[0].from_socket.identifier == "Alpha" else ""
+                handles[index] = self.image_map(tex,images,prefix+field)
+                result[field] = 1.
+                if field == "transmission":
+                    result["glass"] = True
+                supported.add(name)
+        normal = incoming(inputs["Normal"])
+        if normal and normal.type == "NORMAL_MAP" and normal.space == "TANGENT":
+            tex = incoming(normal.inputs["Color"])
+            strength = normal.inputs["Strength"]
+            if tex and tex.type == "TEX_IMAGE" and tex.image and not strength.is_linked:
+                handles[2] = self.image_map(tex,images,"normal")
+                result["normal_scale"] = strength.default_value
+                supported.add("Normal")
+        if supported:
+            result["data_maps"] = handles
+        return supported
 
     def material(self, obj, mat, images):
         fallback = list(mat.diffuse_color[:3]) if mat else [0.8] * 3
@@ -407,6 +470,46 @@ class SceneCache:
         if not mat or not mat.node_tree:
             return result, {}
         node = surface(mat.node_tree, "OUTPUT_MATERIAL")
+        optics(mat.node_tree, result, obj, self.warnings)
+        if node and node.type == "MIX_SHADER":
+            a, b = (incoming(node.inputs[i]) for i in (1, 2))
+            weight = scalar_input(node.inputs[0], obj)
+            if weight is None:
+                self.warnings.add(f"{mat.name}: spatial Mix Shader needs a provider, using first closure")
+                node = a
+            elif weight <= 0 or weight >= 1:
+                node = a if weight <= 0 else b
+            elif all(n and n.type in {"BSDF_PRINCIPLED", "BSDF_GLASS"} for n in (a,b)):
+                first, opts = self.closure(obj, mat, a, images, result.copy())
+                second, other = self.closure(obj, mat, b, images, result.copy())
+                if opts or other or any(k in data for k in ("texture","data_maps") for data in (first,second)):
+                    self.warnings.add(f"{mat.name}: textured Mix Shader requires a provider")
+                    return first, opts
+                self.warnings.add(f"{mat.name}: approximating Mix Shader with one weighted surface")
+                for key in ("rough", "metal", "spec", "transmission", "alpha"):
+                    first[key] += (second[key] - first[key]) * weight
+                first["color"] = [x+(y-x)*weight for x,y in zip(first["color"], second["color"])]
+                first["glass"] = first["transmission"] > 0
+                if second["glass"] and a.type != "BSDF_GLASS":
+                    first["ior"] = second["ior"]
+                return first, opts
+        return self.closure(obj, mat, node, images, result)
+
+    def closure(self, obj, mat, node, images, result):
+        if node and node.type == "BSDF_GLASS":
+            inputs = node.inputs
+            result.update(color=list(inputs["Color"].default_value[:3]), glass=True,
+                          transmission=1., alpha=1., metal=0., ior=max(1., inputs["IOR"].default_value),
+                          rough=inputs["Roughness"].default_value)
+            supported = self.maps(inputs, images, result)
+            tex = incoming(inputs["Color"])
+            if tex and tex.type == "TEX_IMAGE" and tex.image:
+                result.update(texture=self.image_map(tex,images,"color"), color=[1.]*3)
+                supported.add("Color")
+            for socket in inputs:
+                if socket.is_linked and socket.name not in supported:
+                    self.warnings.add(f"{mat.name}: unsupported Glass link on {socket.name}")
+            return result, {}
         if not node or node.type != "BSDF_PRINCIPLED":
             if node and node.type == "EMISSION":
                 result["emission"] = [x * node.inputs["Strength"].default_value
@@ -423,37 +526,40 @@ class SceneCache:
         tex = incoming(inputs["Base Color"])
         color = list(val("Base Color")[:3])
         if tex and tex.type == "TEX_IMAGE" and tex.image:
-            image = tex.image
-            key = image.session_uid
-            if key not in self.textures:
-                w, h = image.size
-                values = image_pixels(image, srgb=True)
-                index = self.allocate()
-                (values.clip(0, 1) * 255).round().astype("u1").tofile(self.root / f"{index}.rgba")
-                self.textures[key] = dict(id=index, size=[w, h])
-            info = self.textures[key]
-            if info not in images:
-                images.append(info)
-            result["texture"] = images.index(info)
+            result["texture"] = self.image_map(tex,images,"color")
             color = [1.] * 3
         options = surface_options(obj, inputs, tex if "texture" in result else None)
+        transmission = scalar_input(inputs["Transmission Weight"], obj)
+        if transmission is None:
+            transmission = val("Transmission Weight")
+        alpha = scalar_input(inputs["Alpha"], obj)
+        alpha = 1. if alpha is None else min(1., max(0., alpha))
+        if alpha < 1.:
+            options["alpha_blend"] = True
+        if inputs.get("Thin Wall") and val("Thin Wall") and transmission > 0:
+            result["thickness"] = 0.
         supported = set()
+        for key in ("Transmission Weight", "Alpha"):
+            if scalar_input(inputs[key], obj) is not None:
+                supported.add(key)
         if "texture" in result:
             supported.add("Base Color")
         if "thin_diffuse" in options:
             supported.add("Subsurface Weight")
         if "alpha_cutoff" in options or "alpha_blend" in options:
             supported.add("Alpha")
-        for socket in inputs:
-            if socket.is_linked and socket.name not in supported:
-                self.warnings.add(f"{mat.name}: unsupported link on {socket.name}")
         emission = [x * val("Emission Strength") for x in val("Emission Color")[:3]]
         result.update(color=color, rough=val("Roughness"), metal=val("Metallic"),
                       spec=val("Specular IOR Level"), emission=emission,
-                      glass=val("Transmission Weight") > 0., ior=max(1., val("IOR")),
+                      glass=transmission > 0., transmission=min(1., max(0., transmission)), alpha=alpha,
+                      ior=max(1., val("IOR")),
                       coat=val("Coat Weight"), coat_roughness=val("Coat Roughness"),
                       sheen=[val("Sheen Weight") * c for c in val("Sheen Tint")[:3]],
                       sheen_roughness=val("Sheen Roughness"))
+        supported.update(self.maps(inputs, images, result))
+        for socket in inputs:
+            if socket.is_linked and socket.name not in supported:
+                self.warnings.add(f"{mat.name}: unsupported link on {socket.name}")
         return result, options
 
     def world(self, world):
@@ -492,6 +598,7 @@ class SceneCache:
         identities, bindings, surfaces = {}, {}, {}
         streams, claimed = {}, set()
         producers, jobs = {}, {}
+        appearances = {}
         mode = "RENDER" if graph.mode == "RENDER" else "PREVIEW"
         for instance in graph.object_instances:
             obj = instance.object
@@ -544,7 +651,27 @@ class SceneCache:
                 self.geometry[key] = parts
                 if program is not None:
                     self.programs[key] = program
+            bound = self.programs.get(key)
+            if (bound and bound.last_step is not None and
+                    request.step not in (bound.last_step, bound.last_step + 1)):
+                self.reset = True
             for slot, part, token, count, bind, layout, clusters in self.geometry[key]:
+                mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
+                # Evaluated IDs can all report session_uid == 0. Use original ID
+                # owners and the actual evaluated material, scoped to this export.
+                material_key = (owner, mat.as_pointer() if mat else None, slot, bound)
+                if material_key not in appearances:
+                    output = (next((n for n in mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+                              if mat and mat.node_tree else None)
+                    if bound and slot in bound.surfaces:
+                        appearances[material_key] = (bound.surfaces[slot], {})
+                    elif output and not output.inputs["Surface"].is_linked and output.inputs["Volume"].is_linked:
+                        self.warnings.add(f"{mat.name}: volume-only geometry omitted, no participating medium export")
+                        appearances[material_key] = None
+                    else:
+                        appearances[material_key] = self.material(obj, mat, images)
+                if appearances[material_key] is None:
+                    continue
                 # Keep motion identity independent of the evaluated mesh.
                 identity = (owner, slot, part, tuple(instance.persistent_id),
                             instance.parent.original.session_uid if instance.parent else 0)
@@ -564,8 +691,9 @@ class SceneCache:
                 bindings[identity] = (bind if pose else token, pose)
                 if previous != bindings[identity]:
                     self.reset = True
-                mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
-                properties, options = self.material(obj, mat, images)
+                properties, options = appearances[material_key]
+                if bound and slot in bound.materials:
+                    options["gpu_material"] = [bound.key, bound.materials[slot]]
                 surfaces[identity] = (properties, options)
                 objects.append(dict(id=identities[identity], geometry=token, pose=pose, topology=layout, clusters=clusters,
                                     material=dict(properties, count=count), model=columns(matrix),

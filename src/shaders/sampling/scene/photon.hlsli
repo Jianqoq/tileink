@@ -67,7 +67,7 @@ float4 ti_emit_photon(uint2 p){
         float4 m[16],coord;
         float3 dn[2];
         if(!ti_path_material(hit,-d,0,(TiFootprint)0,dn,m,coord))break;
-        TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+        TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
         TiLobes l=ti_material_lobes(m,hit.normal,-d,boundary);
 #if TI_VCM
         if((uint(m[1].w)&2u)!=0u)break;

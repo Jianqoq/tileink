@@ -94,6 +94,15 @@ impl SamplingDevice {
         }
         gpu::read(self, image)
     }
+    /// Packed RGBA32F transfer for binary consumers without a second frame copy.
+    /// # Errors
+    /// Wrong format or failed device readback.
+    pub fn read_f32_bytes(&self, image: &NativeTexture) -> Result<Vec<u8>> {
+        if image.format != F::Rgba32Float {
+            return Err(invalid("expected RGBA32F sampling input"));
+        }
+        gpu::read_bytes(self, image)
+    }
 }
 pub(super) fn texture(d: &SamplingDevice, size: [u32; 2]) -> Result<NativeTexture> {
     d.context

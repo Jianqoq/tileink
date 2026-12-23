@@ -153,6 +153,8 @@ Fixed-topology Blender poses upload two RGBA32F texels per vertex for position a
 
 For diagnostics, launch Blender with `TILEINK_BLENDER_PROFILE=1`. The worker includes `timing` in each reply on timestamp-capable devices. `render_ms` covers the native render call through completion of its submissions, excluding stream transfer, asset upload and output readback. `gpu_ms` sums submission timestamps. `used_bytes` samples the backend's memory report after rendering, before readback. Leave the variable unset for normal rendering.
 
+When bridge v2 resubmits an unchanged object list, the worker reuses the resident ray scene. It still evaluates GPU producers, updates acceleration structures and renders the current camera and lights. Changes to placements, image bindings, producer bounds, render settings or an incompatible LOD selection require a full scene submission. A timeline rewind that recreates GPU material pages also invalidates the old bindings. With `cluster_diagnostics` enabled the reply reports `resident_scene`. This reuse does not skip Blender dependency graph evaluation, Python export or display transfer. Timing-only replay excludes image readback and is not a viewport FPS measurement.
+
 ### GPU deformation providers (0.1.9)
 
 Choose **Original (no LOD)** or zero pixel error for full detail. A GPU pose provider can opt into **Continuous LOD** with `GpuPose(..., lod_scale=scale)`. The finite scale must be at least one and must bound how much the deformation can amplify local simplification error over the animation. Include all poses in the local bounds. Omit the scale when no such bound is known. The mesh then retains its original indices. The worker selects an index level per placement while preserving the provider's original vertex order. Cutouts, blended surfaces, glass, emitters and custom materials retain their original geometry. Explicit ray clusters take precedence over automatic pose simplification.
@@ -165,6 +167,14 @@ A trusted add-on can call `tileink.register_pose_provider(provider)` and remove 
 - Use `program.table` for finite RGBA32F data, `program.scratch` for intermediate storage and `program.dispatch` for each trusted HLSL pass. Bind reads in order, then one writable texture. Write every output texel, including padding. Each 512-texel row stores up to 256 vertices in adjacent position and normal texels. Use the same vertex order as the bind mesh.
 
 See [the two-pass example](test_gpu_poses.py) for a complete provider including registration, invalidation and teardown. Automatic export still reads evaluated Blender geometry for objects without a provider. A simulation or Geometry Nodes graph needs its own GPU implementation to use this interface.
+
+### Stateful providers and GPU materials (0.1.11)
+
+A provider can set `GpuPose(..., step=scene.frame_current, coordinates=bind_uv)`. The optional `bind_uv(mesh, xyz)` returns one finite UV pair per bind point. Use `program.state(initial)` for a persistent pair of RGBA32F textures. Read the first handle and write the second. The worker swaps them after submission. A repeated step with the same streams reuses the results. Seeking, changing the bind revision or restarting the worker starts the simulation from its initial data. Change the revision to invalidate a previously simulated step.
+
+Use `program.material(slot, width, height, base=0, surface=1, transmission=1, normal=2, factors=...)` to bind a stacked RGBA8 image. Indices are dense and start at zero. Base RGB uses sRGB encoding. Roughness uses linear green, metalness blue, transmission red and tangent normals encoded RGB. Factors still multiply the sampled channels. Write every layer in the producer. A later pass can read this image in the same GPU submission. The native equivalent is `Atlas::from_gpu_layers`.
+
+[Tileink Fluid](../../plugins/fluid/README.md) is an independent example. Install both extensions, select the river and use **Physics → Tileink Fluid**. Play consecutive frames for the simulation. Solver settings and HLSL belong to the extension. The renderer only sees a compute program, texture layers and vertex streams.
 
 ## Regression tests
 

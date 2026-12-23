@@ -402,7 +402,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         cone=ti_camera_cone(hit.position);
 #endif
 #if !TI_SURFACE_ONLY
-        if(!ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
+        if(TI_RAW(4).z!=0u && !ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
 #endif
     }
 #endif
@@ -587,7 +587,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_SURFACE_ONLY
             m[8].w=0;
 #endif
-            TiInterface boundary=ti_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0);
+            TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
 #if TI_RESTIR_PT
             pt_surface=pt_surface && media.depth==0u && boundary.op==0u;
 #endif

@@ -26,6 +26,7 @@ pub(super) struct Evaluation {
     images: Vec<NativeTexture>,
     linear: std::cell::OnceCell<Option<linear::Page>>,
     pub has_solids: bool,
+    pub has_closed_volumes: bool,
     pub has_transmission: bool,
     pub has_glass: bool,
     pub standard: bool,
@@ -288,6 +289,9 @@ impl Evaluation {
                     && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
             }),
             has_solids: materials.iter().any(|m| m.thickness > 0.),
+            has_closed_volumes: materials
+                .iter()
+                .any(|m| m.thickness > 0. && !m.open_interface),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
             white_specular: base_map_only && white_specular,

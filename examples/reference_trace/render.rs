@@ -20,8 +20,17 @@ struct Surface {
     metal: f32,
     spec: f32,
     glass: bool,
+    transmission: Option<f32>,
+    thickness: Option<f32>,
+    #[serde(default)]
+    open_interface: bool,
+    alpha: Option<f32>,
     ior: Option<f32>,
     texture: Option<usize>,
+    // Surface (G roughness, B metal), transmission (R), tangent normal.
+    #[serde(default)]
+    data_maps: [Option<usize>; 3],
+    normal_scale: Option<f32>,
     #[serde(default)]
     coat: f32,
     #[serde(default)]
@@ -102,19 +111,30 @@ impl Surface {
             anisotropy: self.anisotropy,
             attenuation_color: self.attenuation.unwrap_or([1.; 3]),
             attenuation_distance: self.distance.unwrap_or(f32::INFINITY),
-            color: Vec3::from(self.color).extend(1.).to_array(),
+            color: Vec3::from(self.color)
+                .extend(self.alpha.unwrap_or(1.))
+                .to_array(),
             roughness: self.rough,
             metallic: self.metal,
             specular: self.spec,
             ior: self.ior.unwrap_or(1.5),
-            transmission: f32::from(self.glass),
-            thickness: f32::from(self.glass),
+            transmission: self.transmission.unwrap_or_else(|| f32::from(self.glass)),
+            thickness: self.thickness.unwrap_or_else(|| f32::from(self.glass)),
+            open_interface: self.open_interface,
+            normal_scale: self.normal_scale.unwrap_or(1.),
             emissive: self.emission.map(|x| x / strength),
             emissive_strength: strength,
             ..Default::default()
         };
-        if let Some(image) = self.texture {
-            mat.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+        let [surface, transmission, normal] = self.data_maps;
+        for (slot, image) in [
+            (pbr::Slot::Base, self.texture),
+            (pbr::Slot::Surface, surface),
+            (pbr::Slot::Transmission, transmission),
+            (pbr::Slot::Normal, normal),
+        ] {
+            let Some(image) = image else { continue };
+            mat.maps[slot as usize] = Some(pbr::Map {
                 image,
                 uv: 0,
                 address: [tileink::scene3d::AddressMode::Repeat; 2],

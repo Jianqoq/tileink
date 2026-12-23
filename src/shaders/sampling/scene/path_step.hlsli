@@ -24,7 +24,7 @@ if(!ti_path_material(hit,state.view,state.cone.x,state.footprint,dn,m,uv))status
 else if(bounce==0u && m[8].w>0 && !ti_interior(state.media,hit.position,state.view,uint2(hit.obj,hit.prim)))status=6u;
 else{
     next.media=state.media;
-    boundary=ti_boundary(state.media,hit.obj,m[14].z>0,max(m[3].z,1.0f),m[8].w>0);
+    boundary=ti_surface_boundary(state.media,hit.obj,m[14].z>0,max(m[3].z,1.0f),m[8].w>0,m[1].w);
     TiLobes l=ti_material_lobes(m,hit.normal,state.view,boundary);
     pick=ti_sample_bsdf(l,hit.normal,state.view,ti_path_random(p,domains.y),ti_path_random(p,domains.x));
     reverse_pdf=ti_reverse(m,boundary,hit.normal,state.view,pick);

@@ -51,12 +51,23 @@ impl Arena {
                     .checked_add(requirements.size)
                     .ok_or("native Vulkan arena size overflow")?;
             }
+            // CPU reads of a large image on write-combined upload memory
+            // are very slow. Prefer cached memory only on readback arenas,
+            // retaining the coherent fallback when no cached type fits.
+            let readback = usage == vk::BufferUsageFlags::TRANSFER_DST
+                && flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
             let index = (0..properties.memory_type_count)
-                .find(|i| {
+                .filter(|i| {
                     bits & (1 << i) != 0
                         && properties.memory_types[*i as usize]
                             .property_flags
                             .contains(flags)
+                })
+                .min_by_key(|&i| {
+                    readback
+                        && !properties.memory_types[i as usize]
+                            .property_flags
+                            .contains(vk::MemoryPropertyFlags::HOST_CACHED)
                 })
                 .ok_or("native Vulkan memory type unavailable")?;
             let mut address = vk::MemoryAllocateFlagsInfo::default()

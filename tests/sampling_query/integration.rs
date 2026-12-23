@@ -149,10 +149,21 @@ fn measure(
     slab: bool,
     samples: u32,
 ) -> Result<Vec<[f32; 4]>> {
+    let mesh = receiver_mesh(ctx, slab)?;
+    measure_mesh(ctx, d, material, lights, &mesh, samples)
+}
+
+fn measure_mesh(
+    ctx: &NativeContext,
+    d: &SamplingDevice,
+    material: pbr::Material,
+    lights: &GpuLights,
+    mesh: &Mesh,
+    samples: u32,
+) -> Result<Vec<[f32; 4]>> {
     let (atlas, upload) = pbr::Atlas::upload(ctx, [])?;
     upload.wait()?;
-    let mesh = receiver_mesh(ctx, slab)?;
-    let chain = LodChain::new(&mesh);
+    let chain = LodChain::new(mesh);
     let materials = [material];
     let objects = [pbr::Instance {
         motion_id: 1,
@@ -192,6 +203,47 @@ fn measure(
             .all(|p| p[3] == 1. && p[..3].iter().all(|v| v.is_finite() && *v >= 0.))
     );
     Ok(result)
+}
+
+#[test]
+fn open_interfaces_refract_without_entering_the_same_volume_twice() -> Result<()> {
+    let surface = pbr::Material {
+        metallic: 0.,
+        roughness: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        open_interface: true,
+        ior: 1.333,
+        double_sided: true,
+        ..Default::default()
+    };
+    assert!(
+        pbr::Material {
+            attenuation_distance: 1.,
+            ..surface.clone()
+        }
+        .validate()
+        .is_err()
+    );
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // Two disconnected front faces in one mesh. A closed-volume stack
+    // would reject the second crossing and drop the whole path.
+    let mut points = vertices().to_vec();
+    points.extend(vertices().map(|mut p| {
+        p.position[2] = 0.5;
+        p
+    }));
+    let mesh = Mesh::new(&ctx, &points, &[0, 2, 1, 2, 0, 3, 4, 6, 5, 6, 4, 7])?;
+    let light = sky(&d, &[])?;
+    let pixels = measure_mesh(&ctx, &d, surface, &light, &mesh, 64)?;
+    // Two single interfaces apply the radiance Jacobian twice. A
+    // straight-through thin sheet would produce unit radiance instead.
+    let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
+    assert!((0.25..0.45).contains(&mean), "two interfaces {mean}");
+    ctx.check_validation()?;
+    Ok(())
 }
 
 #[test]

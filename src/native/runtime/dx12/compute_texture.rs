@@ -78,6 +78,13 @@ impl Readback {
         let Some(layout) = &self.layout else {
             return Ok(bytes);
         };
+        if let [layer] = layout.footprints.as_slice()
+            && layer.Offset == 0
+            && layer.Footprint.RowPitch as usize == layout.row_bytes
+            && layout.rows * layout.row_bytes == bytes.len()
+        {
+            return Ok(bytes);
+        }
         let mut packed = vec![0; layout.footprints.len() * layout.rows * layout.row_bytes];
         for (source, destination) in layout.rows() {
             packed[destination..destination + layout.row_bytes]

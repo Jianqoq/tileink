@@ -7,7 +7,7 @@ use super::{
 };
 use std::{
     collections::HashMap,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Read, Seek, Write},
     path::Path,
 };
 use tileink::{
@@ -36,6 +36,7 @@ struct Instance {
     pose: Option<u64>,
     model: [f32; 16],
     material: Surface,
+    gpu_material: Option<[u64; 2]>,
     // Optical properties can vary by object even when the mesh and
     // Blender material slots are shared. Some(0) is still a thin sheet.
     thin_diffuse: Option<f32>,
@@ -126,6 +127,10 @@ struct PathReuse {
     spatial_reuse: bool,
 }
 #[derive(Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent options in the Blender wire protocol"
+)]
 struct RenderRequest {
     version: u32,
     size: [u32; 2],
@@ -134,6 +139,8 @@ struct RenderRequest {
     near: f32,
     far: f32,
     objects: Vec<Instance>,
+    #[serde(default)]
+    reuse_objects: bool,
     #[serde(default)]
     gpu_poses: Vec<pose_program::Job>,
     lights: Vec<(Lamp, [f32; 3])>,
@@ -194,6 +201,12 @@ impl Instance {
             metal,
             spec,
             glass,
+            transmission,
+            thickness,
+            open_interface,
+            alpha,
+            normal_scale,
+            data_maps,
             ior,
             texture,
             coat,
@@ -219,10 +232,21 @@ impl Instance {
                 anisotropy,
             ]
             .map(f32::to_bits),
-            [ior, distance, self.thin_diffuse, self.alpha_cutoff].map(|v| v.map(f32::to_bits)),
+            [
+                ior,
+                distance,
+                self.thin_diffuse,
+                self.alpha_cutoff,
+                transmission,
+                thickness,
+                alpha,
+                normal_scale,
+            ]
+            .map(|v| v.map(f32::to_bits)),
+            self.gpu_material,
             attenuation.map(|v| v.map(f32::to_bits)),
             glass,
-            texture,
+            (texture, data_maps, open_interface),
             self.alpha_blend,
         )
     }
@@ -233,6 +257,7 @@ impl Instance {
         m.cutoff = self.alpha_cutoff;
         m.blend = self.alpha_blend;
         m.double_sided = self.material.emission != [0.; 3]
+            || m.open_interface
             || self.thin_diffuse.is_some()
             || m.cutoff.is_some()
             || m.blend;
@@ -269,7 +294,26 @@ fn read_pose(path: &Path, count: usize, dst: &mut Vec<Vertex>) -> Result<()> {
     Ok(())
 }
 
+// The v2 object list already fixes placements, material slots and topology.
+// Camera, analytic lights and producer parameters may change independently.
+#[derive(PartialEq)]
+struct RayLayout {
+    settings: pbr::RaySettings,
+    size: [u32; 2],
+    filter: Filter,
+    mega: MegaGeometrySettings,
+    lod_error: f32,
+    lod_cache_mib: Option<u32>,
+    bounds: Vec<(u64, [[f32; 3]; 2])>,
+}
+
 struct Session {
+    resident: Option<RayLayout>,
+    output: Option<fs::File>,
+    previous: Vec<Instance>,
+    sources: Vec<usize>,
+    geometry_rows: Vec<usize>,
+    material_sources: Vec<usize>,
     renderer: Renderer3D,
     pose_vertices: Vec<Vec<Vertex>>,
     pose_uploads: VertexUploads,
@@ -284,6 +328,12 @@ struct Session {
 impl Session {
     fn new(ctx: &NativeContext) -> Self {
         Self {
+            resident: None,
+            output: None,
+            previous: Vec::new(),
+            sources: vec![],
+            geometry_rows: vec![],
+            material_sources: vec![],
             renderer: Renderer3D::new(ctx),
             pose_vertices: vec![],
             pose_uploads: VertexUploads::default(),
@@ -334,7 +384,10 @@ impl Session {
                 }
             }
         }
-        for o in &f.objects {
+        // A frozen object list has already been checked for aliases. Still
+        // re-evaluate layout, pose ownership and residency per unique source.
+        for &index in &self.sources {
+            let o = &f.objects[index];
             let gpu = !gpu_streams.is_empty() && gpu_streams.contains_key(&o.asset());
             if gpu && o.pose.is_none() {
                 return Err("GPU pose requires a live stream".into());
@@ -462,8 +515,12 @@ impl Session {
         // GPU outputs and pending host poses have disjoint stream owners.
         // Start GPU evaluation while the host reads and packs its vertices.
         // The same queue orders both submissions before the scene build.
-        self.programs
-            .dispatch(ctx, dir, &self.meshes, &f.gpu_poses)?;
+        if self
+            .programs
+            .dispatch(ctx, dir, &self.meshes, &f.gpu_poses)?
+        {
+            self.resident = None;
+        }
         if !pending.is_empty() {
             // Read each shared pose once. Commit the identity changes together
             // only after the native queue accepts every updated stream.
@@ -503,6 +560,7 @@ impl Session {
             )?;
             job.wait()?;
             self.atlas = Some((f.images.clone(), atlas));
+            self.resident = None;
         }
         if self.sky.as_ref().map(|(i, _)| i) != f.environment.as_ref() {
             self.sky = if let Some(i) = &f.environment {
@@ -533,9 +591,18 @@ impl Session {
         &mut self,
         ctx: &NativeContext,
         dir: &Path,
-        f: RenderRequest,
+        mut f: RenderRequest,
         profile: bool,
     ) -> Result<serde_json::Value> {
+        if f.reuse_objects {
+            if !f.objects.is_empty() || f.version != 2 {
+                return Err("invalid resident object request".into());
+            }
+            f.objects = std::mem::take(&mut self.previous);
+        } else {
+            self.previous.clear();
+            self.resident = None;
+        }
         let [w, h] = f.size;
         if !matches!(f.version, 1 | 2)
             || w == 0
@@ -594,6 +661,37 @@ impl Session {
             None
         };
         ctx.set_mega_geometry_settings(f.mega)?;
+        if !f.reuse_objects {
+            let mut unique = HashMap::new();
+            let mut palette = HashMap::new();
+            let mut rows = Vec::with_capacity(f.objects.len());
+            self.sources.clear();
+            self.geometry_rows.clear();
+            self.material_sources.clear();
+            for (index, obj) in f.objects.iter().enumerate() {
+                let source = (
+                    obj.asset(),
+                    obj.pose.is_some(),
+                    obj.geometry,
+                    obj.topology,
+                    obj.clusters,
+                );
+                let chain = unique.entry(source).or_insert_with(|| {
+                    self.sources.push(index);
+                    self.sources.len() - 1
+                });
+                self.geometry_rows.push(*chain);
+                let row = palette.entry(obj.material_key()).or_insert_with(|| {
+                    self.material_sources.push(index);
+                    self.material_sources.len() - 1
+                });
+                rows.push((obj.id, *row));
+            }
+            if !f.single_frame && self.material_rows != rows {
+                self.renderer.reset_history();
+            }
+            self.material_rows = rows;
+        }
         let uploaded = self.assets(ctx, dir, &f)?;
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
             self.target = Some(ctx.create_texture(w, h)?);
@@ -614,20 +712,30 @@ impl Session {
             )?;
             self.filter = f.filter;
         }
-        let mut palette = HashMap::new();
-        let mut rows = Vec::with_capacity(f.objects.len());
         let mut materials = Vec::new();
-        let mut chains = Vec::with_capacity(f.objects.len());
-        for obj in &f.objects {
-            if obj.material.texture.is_some_and(|i| i >= f.images.len()) {
+        let mut segments = Vec::new();
+        for &source in &self.material_sources {
+            let obj = &f.objects[source];
+            if obj
+                .material
+                .texture
+                .into_iter()
+                .chain(obj.material.data_maps.into_iter().flatten())
+                .any(|i| i >= f.images.len())
+            {
                 return Err("missing image".into());
             }
-            let row = *palette.entry(obj.material_key()).or_insert_with(|| {
-                let index = materials.len();
-                materials.push(obj.appearance());
-                index
-            });
-            rows.push((obj.id, row));
+            let index = materials.len();
+            let mut material = obj.appearance();
+            if let Some(key) = obj.gpu_material {
+                let page = self.programs.bind(key, &mut material)?;
+                segments.push((index..index + 1, page));
+            }
+            materials.push(material);
+        }
+        let mut chains = Vec::with_capacity(self.sources.len());
+        for &source in &self.sources {
+            let obj = &f.objects[source];
             let asset = &self.meshes[&obj.asset()];
             let mut chain = LodChain::new(&asset.mesh);
             if (!f.single_frame || asset.gpu)
@@ -638,32 +746,9 @@ impl Session {
             }
             chains.push(chain);
         }
-        // Reassigning an instance from A to B can leave the packed
-        // palette [A, B] byte-identical. Invalidate history in that case too.
-        if !f.single_frame && (f.reset || self.material_rows != rows) {
+        if !f.single_frame && f.reset {
             self.renderer.reset_history();
         }
-        self.material_rows = rows;
-        let instances: Vec<_> = f
-            .objects
-            .iter()
-            .zip(&chains)
-            .zip(&self.material_rows)
-            .map(|((o, geometry), &(_, material))| pbr::Instance {
-                geometry,
-                material,
-                model: Mat4::from_cols_array(&o.model),
-                motion_id: o.id,
-            })
-            .collect();
-        let scene = pbr::Scene {
-            instances: &instances,
-            materials: &materials,
-            atlas: &self.atlas.as_ref().ok_or("missing atlas")?.1,
-            msaa: Msaa::Off,
-            max_error_pixels: lod_error,
-            max_transparent_layers: 1,
-        };
         let lamps: Vec<_> = f
             .lights
             .into_iter()
@@ -699,15 +784,55 @@ impl Session {
             near: f.near,
             far: f.far,
         };
-        let start = profile.then(std::time::Instant::now);
-        let result = scene.render_rays(
-            &mut self.renderer,
-            self.target.as_ref().ok_or("missing target")?,
-            f.size,
-            camera,
+        let layout = RayLayout {
             settings,
-            &lamps,
-        )?;
+            size: f.size,
+            filter: f.filter,
+            mega: f.mega,
+            lod_error,
+            lod_cache_mib: f.lod_cache_mib,
+            bounds: f
+                .gpu_poses
+                .iter()
+                .flat_map(|job| job.streams.iter().map(|&id| (id, job.bounds)))
+                .collect(),
+        };
+        let reuse_scene = f.reuse_objects
+            && uploaded == 0
+            && self.resident.as_ref() == Some(&layout)
+            && self.renderer.can_render_ray_poses(camera);
+        let target = self.target.as_ref().ok_or("missing target")?;
+        let start = profile.then(std::time::Instant::now);
+        let result = if reuse_scene {
+            self.renderer.render_ray_poses(target, camera, &lamps)?
+        } else {
+            let instances: Vec<_> = f
+                .objects
+                .iter()
+                .zip(&self.geometry_rows)
+                .zip(&self.material_rows)
+                .map(|((o, &chain), &(_, material))| pbr::Instance {
+                    geometry: &chains[chain],
+                    material,
+                    model: Mat4::from_cols_array(&o.model),
+                    motion_id: o.id,
+                })
+                .collect();
+            let scene = pbr::Scene {
+                instances: &instances,
+                materials: &materials,
+                atlas: &self
+                    .atlas
+                    .as_ref()
+                    .ok_or("missing atlas")?
+                    .1
+                    .with_segments(segments)?,
+                msaa: Msaa::Off,
+                max_error_pixels: lod_error,
+                max_transparent_layers: 1,
+            };
+            scene.render_rays(&mut self.renderer, target, f.size, camera, settings, &lamps)?
+        };
         let timing = if let Some(start) = start {
             let mut gpu_ms = 0.;
             let mut stages = std::collections::BTreeMap::<_, f64>::new();
@@ -717,7 +842,15 @@ impl Session {
                 gpu_ms += elapsed;
                 *stages.entry(name).or_default() += elapsed;
             }
+            let producer = self
+                .programs
+                .submission
+                .take()
+                .map(super::bench::elapsed)
+                .transpose()?
+                .unwrap_or_default();
             Some(serde_json::json!({
+                "producer_ms": producer,
                 "render_ms": start.elapsed().as_secs_f64() * 1000.,
                 "gpu_ms": gpu_ms,
                 "stages_ms": stages,
@@ -730,15 +863,43 @@ impl Session {
             None
         };
         if !f.profiling.timing_only {
-            let linear = SamplingDevice::new(ctx)
-                .read_f32(self.renderer.ray_output().ok_or("missing ray output")?)?;
-            if linear
-                .iter()
-                .any(|pixel| pixel[3] != 1. || !pixel.iter().all(|x| x.is_finite()))
-            {
-                return Err("non-finite or incomplete radiance".into());
+            let bytes = SamplingDevice::new(ctx)
+                .read_f32_bytes(self.renderer.ray_output().ok_or("missing ray output")?)?;
+            let (linear, tail) = bytes.as_chunks::<16>();
+            if !tail.is_empty() || linear.len() != (w as usize) * (h as usize) {
+                return Err("invalid frame byte count".into());
             }
-            fs::write(dir.join("linear.rgba"), bytemuck::cast_slice(&linear))?;
+            if let Some(index) = linear.iter().position(|bytes| {
+                let pixel: [f32; 4] = bytemuck::pod_read_unaligned(bytes);
+                pixel[3] != 1. || !pixel.iter().all(|x| x.is_finite())
+            }) {
+                let width = f.size[0] as usize;
+                return Err(format!(
+                    "non-finite or incomplete radiance at ({}, {}): {:?}",
+                    index % width,
+                    index / width,
+                    bytemuck::pod_read_unaligned::<[f32; 4]>(&linear[index])
+                )
+                .into());
+            }
+            // The response synchronizes a single reader. Keep the same
+            // exchange file and its allocated pages across frames.
+            if self.output.is_none() {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create(true).truncate(false);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    options.attributes(0x100); // FILE_ATTRIBUTE_TEMPORARY
+                }
+                self.output = Some(options.open(dir.join("linear.rgba"))?);
+            }
+            let output = self.output.as_mut().ok_or("missing frame exchange file")?;
+            output.rewind()?;
+            output.write_all(&bytes)?;
+            if output.metadata()?.len() != bytes.len() as u64 {
+                output.set_len(bytes.len() as u64)?;
+            }
         }
         let plan = self.renderer.ray_plan().ok_or("missing frame plan")?;
         let snapshot = self.renderer.ray_scene().ok_or("missing ray scene")?;
@@ -779,6 +940,7 @@ impl Session {
             _ => serde_json::Value::Null,
         };
         if f.profiling.cluster_diagnostics {
+            reply["resident_scene"] = reuse_scene.into();
             let stats = snapshot.stats();
             let bytes = snapshot.acceleration_bytes();
             reply["top_bytes"] = bytes.top.into();
@@ -799,6 +961,8 @@ impl Session {
         if let Some(timing) = timing {
             reply["timing"] = timing;
         }
+        self.resident = Some(layout);
+        self.previous = f.objects;
         Ok(reply)
     }
 }

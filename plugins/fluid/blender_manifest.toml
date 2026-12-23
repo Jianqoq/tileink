@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+id = "tileink_fluid"
+version = "0.1.0"
+name = "Tileink Fluid"
+tagline = "Simulate rivers on the GPU with the Tileink renderer"
+maintainer = "Tileink contributors"
+type = "add-on"
+tags = ["Physics", "Render"]
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["windows-x64"]
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", "tests/", "README.md"]

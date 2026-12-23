@@ -56,7 +56,7 @@ float3 ti_connect_vertex(TiHit h,TiLobes l,float4 m[16],float3 view,uint bounce,
     float3 dn[2];
     if(!ti_path_material(y,v,0,(TiFootprint)0,dn,material,uv))return 0;
     TiMedia air=ti_media(asfloat(TI_RAW(1).x));
-    TiInterface boundary=ti_boundary(air,y.obj,material[14].z>0,max(1.0f,material[3].z),material[8].w>0);
+    TiInterface boundary=ti_surface_boundary(air,y.obj,material[14].z>0,max(1.0f,material[3].z),material[8].w>0,material[1].w);
     TiLobes other=ti_material_lobes(material,y.normal,v,boundary);
     float visible=ti_transmittance(h.position,delta,0,1,uint2(h.obj,h.prim),uint2(y.obj,y.prim),255u);
     if(visible==0)return 0;

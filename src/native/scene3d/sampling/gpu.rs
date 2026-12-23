@@ -165,21 +165,30 @@ pub(super) fn read(
     device: &SamplingDevice,
     texture: &NativeTexture,
 ) -> Result<Vec<[f32; 4]>, NativeError> {
-    let mut batch = ComputeBatch::new();
-    let image = batch
-        .import_texture(texture)
-        .map_err(NativeError::Recording)?;
-    batch.readback(image).map_err(NativeError::Recording)?;
-    let results = device.context.submit_compute(&batch)?.readback()?;
-    let bytes = results
-        .first()
-        .ok_or_else(|| invalid("missing sample grid"))?;
+    let bytes = read_bytes(device, texture)?;
     Ok(bytes
         .as_chunks::<16>()
         .0
         .iter()
         .map(|b| bytemuck::pod_read_unaligned(b))
         .collect())
+}
+
+pub(super) fn read_bytes(
+    device: &SamplingDevice,
+    texture: &NativeTexture,
+) -> Result<Vec<u8>, NativeError> {
+    let mut batch = ComputeBatch::new();
+    let image = batch
+        .import_texture(texture)
+        .map_err(NativeError::Recording)?;
+    batch.readback(image).map_err(NativeError::Recording)?;
+    device
+        .context
+        .submit_compute(&batch)?
+        .readback()?
+        .pop()
+        .ok_or_else(|| invalid("missing sample grid"))
 }
 
 const PARAMS: &str = "struct TiParams {uint4 region;uint4 stream;uint4 address;uint4 extra;};\n";

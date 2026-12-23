@@ -162,6 +162,40 @@ impl AtlasImage<'_> {
     }
 }
 impl Atlas {
+    /// Mount equal-height, vertically stacked GPU images without a CPU copy.
+    /// Color layers contain sRGB bytes, data layers linear UNORM. The producer
+    /// must submit writes on this device before the consuming render.
+    ///
+    /// # Errors
+    /// Requires a single 2D RGBA8 texture with an integral number of rows per layer.
+    pub fn from_gpu_layers(image: &NativeTexture, layers: u32) -> Result<Self, NativeError> {
+        let [w, height] = image.size;
+        if image.format != crate::ShaderTextureFormat::Rgba8Unorm
+            || image.array
+            || image.layers != 1
+            || layers == 0
+            || !height.is_multiple_of(layers)
+        {
+            return Err(invalid("invalid GPU material layers"));
+        }
+        let h = height / layers;
+        let rects = (0..layers)
+            .map(|i| Image {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                alpha_bounds: None,
+                base: [0, i * h, w, h],
+                mips: [0; 4],
+            })
+            .collect();
+        Ok(Self {
+            image: image.clone(),
+            rects,
+            segments: vec![],
+            indices: None,
+            pages: vec![],
+        })
+    }
+
     /// Route material ranges to independently uploaded atlases. A streamed
     /// model keeps local image indices and shares the root depth and surface passes.
     /// # Errors

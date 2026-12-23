@@ -62,6 +62,22 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
 #endif
     return t;
 }
+// An oriented open interface refracts once. Its back face swaps the two
+// indices. There is no closed region to push, pop or infer by ray parity.
+TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bool volume,float flags){
+#if !TI_SURFACE_ONLY
+    if(volume && (uint(flags)&16u)!=0u){
+        TiInterface t;
+        float outside=ti_current_ior(m);
+        t.from_ior=front?outside:ior;
+        t.to_ior=front?ior:outside;
+        t.op=3u;
+        t.slot=0u;
+        return t;
+    }
+#endif
+    return ti_boundary(m,object_id,front,ior,volume);
+}
 bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
 #if !TI_SURFACE_ONLY
     if(t.op==4u)return false;
@@ -155,6 +171,7 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
             uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
             uint row=objects.Load(88+80*id.x);
             if(row>=TI_ROWS(0).y||read_image(0,int2(8,row)).w<=0)continue;
+            if((uint(read_image(0,int2(1,row)).w)&16u)!=0u)continue;
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,face,view*q.CandidateTriangleRayT(),position,uint2(~0u,~0u),0,position))continue;
             if(ti_coverage(id.x,id.y,uv,true)>0)q.CommitNonOpaqueTriangleHit();

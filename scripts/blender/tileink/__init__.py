@@ -296,7 +296,7 @@ class TileinkEngine(bpy.types.RenderEngine):
         request["single_frame"] = single_frame
         for message in sorted(self.cache.warnings):
             self.report({"WARNING"}, message)
-        self.worker.start(request)
+        self.worker.start(request, reuse_unchanged=True)
         # Only pipe I/O and NumPy in the background. Never pass bpy data.
         self.pending = self.pool.submit(self.worker.receive)
 
@@ -310,13 +310,14 @@ class TileinkEngine(bpy.types.RenderEngine):
             temporal = settings.restir_pt and restir_available(settings) and settings.restir_history > 0
             sequence = self.is_animation and (settings.filter != "Off" or temporal)
             continuous = False
-            if sequence:
+            if self.is_animation:
                 key = (scene.original.session_uid, depsgraph.view_layer.name, scene.tileink.backend)
                 previous = _animation_sessions.pop(key, None)
                 if previous:
                     self.close()
                     self.worker, self.cache, self.pool, stamp = previous
                     continuous = stamp == (scene.frame_current, scene.camera.original.session_uid)
+                    sequence |= any(p.last_step is not None for p in self.cache.programs.values())
             self.ensure(depsgraph)
             self.cache.invalidate(depsgraph)
             if not continuous:
@@ -338,7 +339,7 @@ class TileinkEngine(bpy.types.RenderEngine):
                 raise
             self.end_result(result)
             self.update_progress(1.)
-            if sequence:
+            if self.is_animation and (sequence or any(p.last_step is not None for p in self.cache.programs.values())):
                 stamp = (scene.frame_current + 1, scene.camera.original.session_uid)
                 _animation_sessions[key] = self.worker, self.cache, self.pool, stamp
                 self.worker = self.cache = self.pool = None

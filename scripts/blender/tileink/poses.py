@@ -23,6 +23,8 @@ class GpuPose:
     bounds: tuple
     build: Callable
     lod_scale: float | None = None
+    step: int | None = None
+    coordinates: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,12 @@ class Program:
         self._pose = pose
         self._arrays = []
         self._passes = []
+        self._feedback = []
+        self._maps = {}
+        self.materials = {}
+        self.surfaces = {}
+        self.coordinates = pose.coordinates
+        self.last_step = None
         self.outputs = []
         self.key = cache.allocate()
         self.words = len(pose.parameters)
@@ -112,6 +120,30 @@ class Program:
         """Allocate a transient RGBA32F image shared across passes."""
         return self._array(width, height)
 
+    def state(self, initial):
+        """Return (read, write) handles. Swap them only after a submitted step."""
+        if self._pose.step is None:
+            raise ValueError("Persistent state needs an integer step")
+        front = self.table(initial)
+        back = self._array(*self._arrays[-1])
+        self._feedback.append((front, back))
+        return front, back
+
+    def material(self, slot, width, height, *, base=None, surface=None, transmission=None, normal=None,
+                 factors=None):
+        """Allocate stacked RGBA8 layers. Indices select layers, factors still multiply maps."""
+        channels = (base, surface, transmission, normal)
+        layers = {i for i in channels if i is not None}
+        if (not layers or any(type(i) is not int for i in layers) or layers != set(range(len(layers)))
+                or slot in self.materials or not any(o.slot == slot for o in self.outputs)):
+            raise ValueError("Expected a bound slot and dense zero-based material layers")
+        handle = self._array(width, height * len(layers))
+        self._maps[handle] = channels
+        self.materials[slot] = handle
+        if factors is not None:
+            self.surfaces[slot] = dict(factors)
+        return handle
+
     def dispatch(self, source, entry, threads, groups, reads, write):
         """Bind (name, handle) reads in slot order followed by one writable image."""
         self._passes.append(dict(hlsl=source, entry=entry, threads=threads, groups=groups,
@@ -122,12 +154,12 @@ class Program:
             raise ValueError("A GPU pose requires nonempty bind geometry")
         self._pose.build(self, mesh)
         description = dict(outputs=[len(o.points) for o in self.outputs], words=self.words,
-                           arrays=self._arrays, passes=self._passes)
+                           arrays=self._arrays, passes=self._passes, feedback=self._feedback, maps=self._maps)
         (self._cache.root / f"{self.key}.pose").write_text(json.dumps(description), encoding="utf8")
         # Nothing from evaluated Blender data may survive this bind.
         self.outputs.clear()
         self._passes.clear()
-        self._pose = self._cache = None
+        self._pose = self._cache = self.coordinates = None
 
     def frame(self, pose, streams):
         params = tuple(float(v) for v in pose.parameters)
@@ -137,6 +169,11 @@ class Program:
                 and all(math.isfinite(x) for x in (*params, *lo, *hi))):
             raise ValueError("Expected aligned GPU pose parameters and finite ordered bounds")
         job = dict(program=self.key, streams=streams, parameters=params, bounds=(lo, hi))
+        if self._feedback:
+            if type(pose.step) is not int:
+                raise ValueError("Persistent state needs an integer step")
+            job["step"] = pose.step
+            self.last_step = pose.step
         if pose.lod_scale is not None:
             job["lod_scale"] = float(pose.lod_scale)
         return job
