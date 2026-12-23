@@ -124,6 +124,29 @@ pub enum PathSampling {
     /// Owen nets with a spatiotemporal blue-noise digital shift for early vertices.
     BlueNoise,
 }
+/// Launch preference for a fused Local path. Both entries use inline ray
+/// queries, identical sampling and the same denoiser targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathEntry {
+    /// Does not require a ray-tracing pipeline or a shader binding table.
+    #[default]
+    Compute,
+    /// Request a ray-generation dispatch for compatible kernels. Unsupported
+    /// devices, workgroup algorithms and oversized grids stay on compute.
+    RayGeneration,
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+impl PathEntry {
+    pub(super) fn resolve(self, supports_rays: impl FnOnce() -> bool) -> Self {
+        if self == Self::RayGeneration && supports_rays() {
+            self
+        } else {
+            Self::Compute
+        }
+    }
+}
+
 /// All schedules use identical camera samples and scattering equations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PathSchedule {
@@ -133,8 +156,8 @@ pub enum PathSchedule {
     /// Trades auxiliary GPU memory for denser continuation waves. Depths
     /// below two have no eligible suffix and use the megakernel. Compatible
     /// single-sample filtered surface paths can run in one compute dispatch.
-    /// Vulkan can also fuse cutout paths in ray generation. Both fused
-    /// schedules report `Megakernel` through `active_schedule`.
+    /// Vulkan can also fuse cutout paths. Fused schedules report
+    /// `Megakernel` through `active_schedule`, independently of the entry.
     Local,
     /// Compact surviving paths and launch the next bounce indirectly.
     Wavefront,
@@ -182,6 +205,18 @@ pub struct GpuTransport {
 }
 impl GpuTransport {
     pub const DEFAULT_ADAPTIVE_TARGET_ERROR: f32 = 0.01;
+
+    /// Prefer an entry for the next compatible dispatch. Does not change
+    /// sampling or discard scene resources or temporal history.
+    pub const fn set_path_entry(&mut self, entry: PathEntry) {
+        self.core.path_entry = entry;
+    }
+
+    /// Entry used for the most recently published radiance image.
+    #[must_use]
+    pub fn active_entry(&self) -> Option<PathEntry> {
+        self.core.active_entry()
+    }
 
     /// Opt in to timing multi-submit renders. Waiting on the last submission
     /// covers earlier work, but its timestamp range does not include it.

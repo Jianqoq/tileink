@@ -1341,9 +1341,18 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
             continue;
         }
         let mut renderer = Renderer3D::new(&ctx);
+        assert_eq!(renderer.ray_entry(), None);
         // Lighting changes switch the same viewport between compact and
         // public guides. Each second frame must use the previous object pose.
-        for count in [1, 2, 1] {
+        for (count, entry) in [
+            (1, PathEntry::Compute),
+            (2, PathEntry::RayGeneration),
+            (1, PathEntry::Compute),
+        ] {
+            let previous = renderer.ray_entry();
+            renderer.set_path_entry(entry);
+            // The setting affects the next render, not the published image.
+            assert_eq!(renderer.ray_entry(), previous);
             for pose in 0..2 {
                 let scene = pbr::Scene {
                     atlas: &atlas,
@@ -1402,6 +1411,15 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
                 assert!(has("Ray filter"));
                 frame.wait()?;
                 assert_eq!(renderer.ray_history_index(), Some(pose));
+                // A two-sun Path pass may still support the requested entry.
+                // A resumed queue and an explicit Compute choice must not use it.
+                if entry == PathEntry::Compute
+                    || renderer.ray_schedule() == Some(PathSchedule::Local)
+                {
+                    assert_eq!(renderer.ray_entry(), Some(PathEntry::Compute));
+                } else {
+                    assert!(renderer.ray_entry().is_some());
+                }
                 let pixels = device.read_f32(
                     renderer
                         .ray_output()

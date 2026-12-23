@@ -38,9 +38,9 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
         uint hi=w;
         if(settings.sky_extent.w!=0u){
             uint b=min(settings.sky_extent.w-1u,uint(column*float(settings.sky_extent.w)));
-#if TI_DIRECT_ESCAPE
+#if TI_DISTANT_PATH
             // Keep the packed CDF interval in registers. Dynamic vector
-            // indexing can materialize a local array at each DXIL lookup.
+            // indexing can materialize a local array at each lookup.
             float4 cols=TI_LOAD(sky,uint2(w+1u+b/4u,y));
             float2 pair=(b&2u)?cols.zw:cols.xy;
             uint span=TI_BITCAST((b&1u)?pair.y:pair.x);

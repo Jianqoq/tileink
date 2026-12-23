@@ -19,7 +19,7 @@
 // sheets. In dense cutouts most light connections can be blocked. Test
 // visibility before evaluating the direct BSDF and MIS in these kernels.
 #if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
-#if !defined(__spirv__) || TI_LOCAL_RAYGEN || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
+#if !defined(__spirv__) || TI_FUSED_LOCAL || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
 // The DXIL Path suffix already holds the filter output state. Computing
 // its response first releases the material before shadow traversal.
 #if !(TI_INLINE_PATH && TI_RR_OUTPUT && TI_FILTER_SUFFIX && !defined(__spirv__))
@@ -48,7 +48,7 @@ bool ti_lit_side(float3 normal,float3 shading,float3 dir,float back){
 // Match the compute resolver's length and division, including at
 // triangle boundaries. normalize(ray) uses a different rounding.
 float ti_camera_length(float3 ray){
-#if TI_INLINE_PRIMARY && TI_LOCAL_RAYGEN
+#if TI_INLINE_PRIMARY && TI_FUSED_LOCAL
     return sqrt(ti_rg_dot(ray,ray));
 #else
     return length(ray);
@@ -177,6 +177,67 @@ float ti_first_receiver(uint2 p,uint index,float3 beta){
     return ti_unit(key)>=survive?0.f:survive;
 }
 #endif
+
+// Finish the camera guides before carrying any loop state through the
+// reflection query. On DXIL this shortens the lifetime of the path state.
+// Only a base-color map is possible here, so the visibility test needs
+// the interpolated normal and sheet weight, but no texture lookup.
+#if TI_FUSED_LOCAL && TI_KEEP_AXIS && TI_EARLY_RR_GUIDES && !defined(__spirv__) && !TI_DECODED_AXIS
+#define TI_EARLY_CONNECTION 1
+#endif
+
+void ti_primary_guides(uint2 p,uint index,TiHit hit,float3 view,float4 m[16],TiLobes l,
+                       TiMedia media,TiInterface boundary,inout TiSignals signals){
+    uint2 face=uint2(hit.obj,hit.prim);
+    signals.normal=l.n;
+    signals.roughness=sqrt(sqrt(l.alpha.x*l.alpha.y));
+#if TI_RESTIR_PT
+    if(media.depth==0u && boundary.op==0u){
+        signals.pt.surface.position=hit.position;
+        signals.pt.surface.normal=hit.normal;
+        signals.pt.surface.face=face;
+        signals.pt.surface.uv=hit.uv;
+        signals.pt.surface.view=view;
+        signals.pt.draw.source=ti_pt_index(p);
+        signals.pt.draw.frame=settings.region.w;
+        signals.pt.draw.confidence=1;
+    }
+#endif
+    signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
+    float r=(1-l.eta)/(1+l.eta);
+#if TI_SIGNALS
+    // The stochastic continuation can be diffuse even when a
+    // glossy dielectric has a visible reflection. Follow its
+    // virtual target once, independently of the sampled path.
+#if TI_OPTICAL
+    bool reflective=m[1].x>0 || m[8].z>0 ||
+        (l.eta!=1 && any(m[4].rgb*m[4].w>0));
+    if(index==0u && signals.roughness<0.3f && reflective){
+        ti_secondary(p,hit,l,view,m[8].z>0.5f && m[1].x<0.5f,media,boundary,signals);
+    }
+#else
+    if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
+        bool through=m[8].z>0.5f && m[1].x<0.5f;
+        float3 dir=l.thin!=0u?-view:refract(-view,l.n,l.eta);
+        through=through && dot(dir,dir)>0 && dot(dir,hit.normal)<0;
+        if(!through)dir=reflect(-view,l.n);
+        TiHit guide;
+        float3 from=ti_depart(hit,through,m[8].w>0);
+        signals.specular_distance=ti_closest_from(from,dir,0,65504,255u,face,guide)?min(guide.t,65504.0f):65504.0f;
+#if !TI_FILTER_OUTPUT
+        signals.motion=TI_LOAD(primary_hits,p+uint2(0,2u*settings.region.y)).xy;
+#endif
+    }
+#endif
+#endif
+    signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
+#if TI_RR_OUTPUT && TI_FILTERED_PATH && TI_ROUGH_BASE
+    signals.f0=ti_rr_reflectance(signals.f0,signals.roughness,dot(view,signals.normal));
+#endif
+#if TI_EARLY_RR_GUIDES
+    ti_filter_primary(p,signals);
+#endif
+}
 
 float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
@@ -339,6 +400,25 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
     }
 #endif
+#if TI_EARLY_CONNECTION
+    {
+        // Keep the hit from the camera query unchanged for the main loop.
+        // Recompute the first surface there instead of keeping its entire
+        // material live across the optical flow queries.
+        TiHit first=hit;
+        float4 m[16],uv;
+        float3 dn[2],departure;
+        if(!ti_path_material(first,view,cone.x,frame,dn,m,uv,departure,true)){
+            ti_filter_primary(p,signals);
+            valid=false;
+            return 0;
+        }
+        m[8].w=0;
+        TiInterface boundary=ti_boundary(media,first.obj,false,max(1.0f,m[3].z),false);
+        TiLobes l=ti_material_lobes(m,first.normal,view,boundary);
+        ti_primary_guides(p,index,first,view,m,l,media,boundary,signals);
+    }
+#endif
     uint3 domains=asuint(settings.gates.xyz);
 #if TI_PRIMARY_QUEUE && !TI_LOCAL_RESUME
     do{
@@ -354,8 +434,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
         float distance=found?hit.t:3.402823466e38f;
         float free_path=3.402823466e38f;
+#if TI_SURFACE_ONLY && TI_FUSED_LOCAL
+        // Keep volume scattering and its shadow traversal out of the fused
+        // loop. Other schedules retain their shared free-flight arithmetic.
+        const bool volume=false;
+#else
         if(v.rate>0)free_path=-log(max(1e-10f,1-ti_path_sample(p,TI_RAW(3).x,bounce,bounce==1u?index&0x3fffffffu:index).x))/v.rate;
         bool volume=free_path<distance;
+#endif
 #if !TI_GUIDE_SUFFIX
         if(bounce==1u)signals.distance=min(65504.0f,min(free_path,distance));
 #endif
@@ -429,6 +515,26 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             radiance+=emission_weight*beta*le;
 #endif
             float4 m[16],uv;
+#if TI_EARLY_CONNECTION
+            float4 attr[9];
+            uint row=objects.Load(88+80*hit.obj);
+            ti_attributes(hit,true,view,cone.x,frame,dn,departure,attr);
+            TiConnection c=(TiConnection)0;
+            if(settings.region.z!=0u){
+                // ti_proposal_axis reads the true transmission from the
+                // palette. Defer rejection of back faces to ti_lit_side.
+                c=ti_propose(hit,false,true,p,bounce,index,false);
+                receiver_n=c.two_sided?0:hit.normal;
+                if(c.weight>0){
+                    float3 ns=ti_shading_normal(attr[0].xyz,hit.normal,view);
+                    if(ti_lit_side(hit.normal,ns,c.ray.direction,read_image(0,int2(10,row)).w))
+                        c.weight*=ti_light_visibility(hit.position,face,c.ray,departure);
+                    else c.weight=0;
+                }
+            }
+            [unroll]for(uint j=0;j<16;j++)m[j]=0;
+            ti_finish_material(hit,row,attr,m,uv);
+#else
             // Keep raster positions, including edge fallbacks. A camera
             // query in this pass still needs the same anchor as later hits.
             if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_TRACE_CAMERA||TI_LOCAL_RESUME||bounce>0u)){
@@ -438,6 +544,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 valid=false;
                 break;
             }
+#endif
 #if TI_RESTIR_PT
             anchor_plane=departure;
 #endif
@@ -512,56 +619,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 signals.split=true;
 #endif
             float3 matte;
-            if(TI_FIRST_HIT(bounce)){
-                signals.normal=l.n;
-                signals.roughness=sqrt(sqrt(l.alpha.x*l.alpha.y));
-#if TI_RESTIR_PT
-                if(media.depth==0u && boundary.op==0u){
-                    signals.pt.surface.position=hit.position;
-                    signals.pt.surface.normal=hit.normal;
-                    signals.pt.surface.face=face;
-                    signals.pt.surface.uv=hit.uv;
-                    signals.pt.surface.view=view;
-                    signals.pt.draw.source=ti_pt_index(p);
-                    signals.pt.draw.frame=settings.region.w;
-                    signals.pt.draw.confidence=1;
-                }
+#if !TI_EARLY_CONNECTION
+            if(TI_FIRST_HIT(bounce))ti_primary_guides(p,index,hit,view,m,l,media,boundary,signals);
 #endif
-                signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
-                float r=(1-l.eta)/(1+l.eta);
-#if TI_SIGNALS
-                // The stochastic continuation can be diffuse even when a
-                // glossy dielectric has a visible reflection. Follow its
-                // virtual target once, independently of the sampled path.
-#if TI_OPTICAL
-                bool reflective=m[1].x>0 || m[8].z>0 ||
-                    (l.eta!=1 && any(m[4].rgb*m[4].w>0));
-                if(index==0u && signals.roughness<0.3f && reflective){
-                    ti_secondary(p,hit,l,view,m[8].z>0.5f && m[1].x<0.5f,media,boundary,signals);
-                }
-#else
-                if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
-                    bool through=m[8].z>0.5f && m[1].x<0.5f;
-                    float3 dir=l.thin!=0u?-view:refract(-view,l.n,l.eta);
-                    through=through && dot(dir,dir)>0 && dot(dir,hit.normal)<0;
-                    if(!through)dir=reflect(-view,l.n);
-                    TiHit guide;
-                    float3 from=ti_depart(hit,through,m[8].w>0);
-                    signals.specular_distance=ti_closest_from(from,dir,0,65504,255u,face,guide)?min(guide.t,65504.0f):65504.0f;
-#if !TI_FILTER_OUTPUT
-                    signals.motion=TI_LOAD(primary_hits,p+uint2(0,2u*settings.region.y)).xy;
-#endif
-                }
-#endif
-#endif
-                signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
-#if TI_RR_OUTPUT && TI_FILTERED_PATH && TI_ROUGH_BASE
-                signals.f0=ti_rr_reflectance(signals.f0,signals.roughness,dot(view,signals.normal));
-#endif
-#if TI_EARLY_RR_GUIDES
-                ti_filter_primary(p,signals);
-#endif
-            }
 #if TI_GUIDING || TI_PHOTONS
             float4 proposal=0,alternate=0;
             // World-space photons also guide receivers behind transparent
@@ -586,11 +646,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*via_matte;
             }
 #endif
+            float local_weight=1.0f;
+#if !TI_EARLY_CONNECTION
             TiConnection c=(TiConnection)0;
 #if TI_RESTIR_PT
             float nee_pdf=0;
 #endif
-            float local_weight=1.0f;
 #if TI_DEFERRED || TI_INLINE_PATH
             bool transmit=l.glass>0||m[10].w>0;
 #if TI_DECODED_AXIS
@@ -670,6 +731,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,departure);
 #endif
             }
+#endif
 #if TI_DEFER_VISIBILITY
             float3 nee=0;
 #endif
@@ -756,7 +818,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
             x=ti_guided_sample(proposal,alternate,l,hit.normal,view,pair_u,choices);
             if(TI_FIRST_HIT(bounce))signals.proposal=x.dir;
 #else
-#if TI_ROUGH_BASE && (TI_FUSED_RR_CAMERA || ((!defined(__spirv__) || TI_LOCAL_RAYGEN) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT))
+#if TI_ROUGH_BASE && (TI_FUSED_RR_CAMERA || ((!defined(__spirv__) || TI_FUSED_LOCAL) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT))
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);

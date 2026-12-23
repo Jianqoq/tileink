@@ -771,6 +771,25 @@ impl Renderer3D {
             .restir_history_index()
     }
 
+    /// Choose the preferred entry for fused Local paths, including resident
+    /// pose updates. The default is [`PathEntry::Compute`].
+    pub fn set_path_entry(&mut self, entry: PathEntry) {
+        self.path_entry = entry;
+        if let Some(viewport) = self.rays.as_mut() {
+            viewport.transport.set_path_entry(entry);
+        }
+    }
+
+    /// Actual entry of the last completed ray output, including fallback.
+    #[must_use]
+    pub fn ray_entry(&self) -> Option<PathEntry> {
+        self.rays
+            .as_ref()
+            .filter(|v| v.ready)?
+            .transport
+            .active_entry()
+    }
+
     /// Actual schedule of the current ray output, including depth fallback.
     #[must_use]
     pub fn ray_schedule(&self) -> Option<PathSchedule> {
@@ -947,6 +966,7 @@ impl Scene<'_> {
         let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
             || viewport.settings.roulette_threshold != settings.roulette_threshold
             || viewport.settings.restir_pt != settings.restir_pt;
+        viewport.transport.set_path_entry(renderer.path_entry);
         viewport.transport.restir_pt = settings.restir_pt;
         if viewport.plan.motion != RayMotion::Secondary {
             let temporal = settings.restir_pt.is_some_and(|pt| pt.max_history > 0);

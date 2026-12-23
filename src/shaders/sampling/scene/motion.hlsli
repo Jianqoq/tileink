@@ -20,7 +20,9 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
         uint base=table+range.w;
         uint2 prefix=TI_RAW(base).xy;
         offset=offset-prefix.x+prefix.y;
-        motion_object=TI_RAW(base+1u+(obj>>2u))[obj&3u];
+        // Packed scalar indices follow one uint4 header. Avoid spilling a
+        // temporary uint4 just to select one dynamic component.
+        motion_object=TI_RAW_WORD(base+1u,obj);
     }
     float3 x=0;
     [unroll] for(uint k=0;k<3;k++){

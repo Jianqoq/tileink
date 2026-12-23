@@ -35,6 +35,8 @@ pub struct GpuReferenceTracer {
     pub(super) chunks: Option<Vec<NativeSubmission>>,
     /// Schedule for the next render. The default is Megakernel.
     pub schedule: super::PathSchedule,
+    /// Preferred entry for compatible Local dispatches.
+    pub path_entry: super::PathEntry,
     reset: Option<ShaderPipeline>,
     shadows: Option<ShaderPipeline>,
     frame_grid: Option<frame_cache::Grid>,
@@ -96,6 +98,7 @@ impl GpuReferenceTracer {
             adaptive_target_error: super::GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             chunks: None,
             schedule: super::PathSchedule::default(),
+            path_entry: super::PathEntry::default(),
             reset: None,
             shadows: None,
             frame_grid: None,
@@ -159,6 +162,13 @@ impl GpuReferenceTracer {
         } else {
             PathSchedule::Megakernel
         })
+    }
+
+    /// Entry of the last published integration, regardless of pending preferences.
+    #[must_use]
+    pub fn active_entry(&self) -> Option<super::PathEntry> {
+        self.published?;
+        Some(self.kernel.as_ref()?.1.fused_entry.unwrap_or_default())
     }
 
     pub(super) fn direct_filter(&self) -> Option<super::RayFilter> {
@@ -470,7 +480,7 @@ impl GpuReferenceTracer {
             film_single,
             filtered_path: false,
             standalone,
-            ray_generation: false,
+            fused_entry: None,
             dense_local,
             fixed_level_queue: false,
             // single_sun excludes extended binds. A uniform stride helps
@@ -572,6 +582,9 @@ impl GpuReferenceTracer {
                 && local
                 && set.active > 1
                 && concentrated_sky,
+            // The same point lamp can acquire or lose a profile between
+            // submissions without changing the light count or its kind.
+            ies_profiles: !lights.profiles.is_empty(),
             area_only: specialize
                 && lights.profiles.is_empty()
                 && (lights.base.active == 0 || (self.split && count_lamps == lights.base.active)),
@@ -623,24 +636,27 @@ impl GpuReferenceTracer {
         // Select the entry after the filter has finalized its output layout.
         // Fusing Local never changes which guides the consumer requested.
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        if let Some(grid) =
-            features.ray_generation_grid(context.backend(), input.filter.map(|f| f.method), size)
         {
-            features.ray_generation = context.adapter.supports_local_ray_generation(grid);
+            features.fused_entry = features
+                .fused_grid(context.backend(), input.filter.map(|f| f.method), size)
+                .map(|grid| {
+                    self.path_entry
+                        .resolve(|| context.adapter.supports_local_ray_generation(grid))
+                });
         }
         // In these single-draw kernels every stratified domain uses
         // index zero of the per-pixel, per-bounce scrambled Owen net.
         features.progressive |= local_cutout
-            && (features.local_single || features.ray_generation)
+            && (features.local_single || features.fused_entry.is_some())
             && sampling == super::PathSampling::Stratified;
         // Scalar dielectric energy benefits DXIL and the fused SPIR-V
-        // entry. Keep full RGB for tinted palettes and Vulkan compute.
+        // entry. Keep full RGB for tinted palettes and queued Vulkan paths.
         features.white_specular = local_cutout
             && palette.white_specular
-            && (context.backend() == crate::NativeBackend::Dx12 || features.ray_generation);
+            && (context.backend() == crate::NativeBackend::Dx12 || features.fused_entry.is_some());
         let filter = input.filter.filter(|f| {
             (context.backend() == crate::NativeBackend::Dx12
-                || features.ray_generation
+                || features.fused_entry.is_some()
                 || self.restir_pt.is_some())
                 && features.accepts_filter(f.method)
         });
@@ -660,13 +676,13 @@ impl GpuReferenceTracer {
         // The fused launch was checked at 8x8 granularity. A queue can pad
         // a partial right or bottom tile to 40x40 and exceed the ray limit.
         #[cfg(feature = "vulkan")]
-        if features.ray_generation
+        if features.fused_entry == Some(super::PathEntry::RayGeneration)
             && features.uses_local_queue()
             && !context
                 .adapter
                 .supports_local_ray_generation(features.local_size(size))
         {
-            features.tile_record = false;
+            features.fused_entry = Some(super::PathEntry::Compute);
         }
         // Direct RR and the single-dispatch NRD path need no separate
         // guide atlas. DX12 NRD only needs two FP32 distances until

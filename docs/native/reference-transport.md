@@ -14,6 +14,8 @@
 
 三个模式均可选 [Local 调度](local-coverage.md)。在 `GpuTransport` 或 `GpuReferenceTracer` 设置 `schedule = PathSchedule::Local`，通过 `active_schedule()` 检查输出。反弹上限低于 2 时使用 Megakernel。Local 在每个条带上依次发射首段和后续路径，每次处理一个样本。一般每次提交至多 16 个样本。使用稀疏追加队列的自适应分配会把分配和追加留在同一提交内，最多 32 个名义样本。焦散分支不重复入队，顶点合并保留原先每四个样本一组的光子图种子。
 
+融合的 Local 路径默认使用 `PathEntry::Compute`。通过 `GpuTransport::set_path_entry(PathEntry::RayGeneration)` 或 `GpuReferenceTracer::path_entry` 请求 RayGen。需要光追管线支持且尺寸符合限制，不兼容时保留 Compute。两个入口执行相同的内联查询与采样。调用 `active_entry()` 检查已发布图像的实际入口，尚无输出时返回 `None`。入口偏好变更不会重置降噪历史。
+
 独立调用 `GpuVisibility::run` 使用硬件射线查询。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。
 
 [原生视口 Hybrid](hybrid-gbuffer.md) 在 `Scene::render_rays` 内用索引绘制生成紧凑可见性，再解析到同一个 `GpuVisibility`，可以直接供选灯和光传输使用。它与独立 PBR 视口各自持有附件。

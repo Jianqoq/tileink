@@ -129,8 +129,8 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     float3 plane=cross(e,f);
 #ifdef TI_PATH_SURFACE
 #if TI_DISTANT_PATH && TI_ORDERED_MATH
-    // Match the rounding of ti_split_edge. The ordered shading normal
-    // can differ at grazing angles and must not reject a folded edge.
+    // This is the early plane rejection test only. ti_split_edge
+    // recomputes both face orientations from their local vertices.
     departure=cross(mul(m,x[1]-x[0]),mul(m,x[2]-x[0]));
 #else
     departure=plane;

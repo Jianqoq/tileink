@@ -131,6 +131,16 @@ fn live_environment_rotation_invalidates_output_and_survives_resize() -> Result<
     Ok(())
 }
 
+fn receiver_mesh(ctx: &NativeContext, slab: bool) -> Result<Mesh> {
+    let mut v = vertices().to_vec();
+    v.extend(vertices().map(|mut p| {
+        p.position[2] = 0.5;
+        p
+    }));
+    let idx = [0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4];
+    Ok(Mesh::new(ctx, &v, &idx[..if slab { 12 } else { 6 }])?)
+}
+
 fn measure(
     ctx: &NativeContext,
     d: &SamplingDevice,
@@ -141,13 +151,7 @@ fn measure(
 ) -> Result<Vec<[f32; 4]>> {
     let (atlas, upload) = pbr::Atlas::upload(ctx, [])?;
     upload.wait()?;
-    let mut v = vertices().to_vec();
-    v.extend(vertices().map(|mut p| {
-        p.position[2] = 0.5;
-        p
-    }));
-    let idx = [0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4];
-    let mesh = Mesh::new(ctx, &v, &idx[..if slab { 12 } else { 6 }])?;
+    let mesh = receiver_mesh(ctx, slab)?;
     let chain = LodChain::new(&mesh);
     let materials = [material];
     let objects = [pbr::Instance {
@@ -1234,6 +1238,109 @@ fn free_flight_extinction_matches_analytic_slab_and_scattering_returns_light() -
     let next = measure(&ctx, &d, glass, &lamps, true, 256)?;
     assert!(mean(&next, 0) > mean(&next, 1) && mean(&next, 1) > mean(&next, 2));
     assert!((mean(&next, 2) - mean(&first, 0)).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn transport_reselects_profiles_and_media_without_recreating_the_tracer() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mesh = receiver_mesh(&ctx, true)?;
+    let chain = LodChain::new(&mesh);
+    let matte = pbr::Material {
+        metallic: 0.,
+        specular: 0.,
+        ..Default::default()
+    };
+    let scene = pbr::Scene {
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            material: 0,
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::Z * 0.25),
+        }],
+        materials: std::slice::from_ref(&matte),
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [9, 7])?;
+    let mut tracer = GpuReferenceTracer::new(&hits)?;
+    tracer.schedule = PathSchedule::Local;
+    let mut render = |m: &pbr::Material, lights: &GpuLights| -> Result<_> {
+        hits.set_materials(&atlas, std::slice::from_ref(m))?;
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        tracer
+            .render(
+                view,
+                &hits,
+                lights,
+                ReferenceSettings {
+                    samples: 1,
+                    ..Default::default()
+                },
+            )?
+            .wait()?;
+        assert_eq!(tracer.active_entry(), Some(PathEntry::Compute));
+        Ok(d.read_f32(tracer.output().unwrap())?)
+    };
+    // No change to emitter kind, count, material or binding layout.
+    let mut lights = GpuLights::new(
+        &d,
+        &[Light::new(
+            LightKind::Point {
+                position: [0., 0., -0.75],
+            },
+            [1.; 3],
+        )],
+    )?;
+    let plain = render(&matte, &lights)?;
+    let profile = IesProfile::parse(
+        "IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 3 1 1 2 0 0 0 1 1 1\n0 90 180 0 100 100 200",
+        [0., 0., 1.],
+        [1., 0., 0.],
+    )?;
+    lights.set_ies(0, Some(profile))?;
+    let profiled = render(&matte, &lights)?;
+    assert!(
+        plain
+            .iter()
+            .zip(&profiled)
+            .all(|(a, b)| a[0] > 0. && (b[0] * 2. - a[0]).abs() < 1e-6)
+    );
+    lights.set_ies(0, None)?;
+    assert_eq!(render(&matte, &lights)?, plain);
+
+    // Only the material row changes. The entry and exit are half a metre apart.
+    let sky = sky(&d, &[])?;
+    let mut glass = pbr::Material {
+        metallic: 0.,
+        roughness: 0.,
+        transmission: 1.,
+        ior: 1.,
+        attenuation_distance: 1.,
+        attenuation_color: [0.25, 1., 1.],
+        ..Default::default()
+    };
+    let thin = render(&glass, &sky)?;
+    glass.thickness = 1.;
+    let solid = render(&glass, &sky)?;
+    assert!(
+        thin.iter()
+            .zip(&solid)
+            .all(|(a, b)| (a[0] - 1.).abs() < 1e-5
+                && (b[0] - 0.5).abs() < 1e-5
+                && (b[1] - 1.).abs() < 1e-5)
+    );
+    glass.thickness = 0.;
+    assert_eq!(render(&glass, &sky)?, thin);
+    ctx.check_validation()?;
     Ok(())
 }
 

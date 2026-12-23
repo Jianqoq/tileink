@@ -8,21 +8,8 @@ float2 ti_advance_cone(float2 cone,float distance,float spread,float refraction)
     cone.y=min(2.0f,cone.y*refraction+spread);
     return float2(cone.x+distance*cone.y,cone.y);
 }
-// Explicit missing-row failure. Never read an unrelated screen-space texel
-// when the ray goes off screen or crosses a second object.
-bool ti_path_material(inout TiHit hit,float3 view,float diameter,TiFootprint footprint,out float3 dn[2],out float4 m[16],out float4 uv,out float3 departure,bool rebuild=false){
-    departure=0;
-    dn[0]=dn[1]=0;
-    [unroll]for(uint i=0;i<16;i++)m[i]=0;
-    uv=0;
-    uint row=objects.Load(88+80*hit.obj);
-#if !(TI_TERMINAL_VISIBILITY && (TI_LINEAR_PAGE || TI_FUSED_RR_CAMERA))
-    // QueryCache validates every index. Terminal visibility also proves
-    // the bound palette covers the scene, including indirect hits.
-    if(row>=TI_ROWS(0).y)return false;
-#endif
-    float4 attr[9];
-    ti_attributes(hit,rebuild,view,diameter,footprint,dn,departure,attr);
+// Evaluate into the caller's zeroed slots, keeping unused channels zero.
+void ti_finish_material(TiHit hit,uint row,float4 attr[9],inout float4 m[16],out float4 uv){
     uv=attr[3];
     ti_evaluate(0,hit.obj,row,float4(hit.position,1),attr,m);
 #if TI_STANDARD
@@ -42,6 +29,25 @@ bool ti_path_material(inout TiHit hit,float3 view,float diameter,TiFootprint foo
     m[10].w=0;
 #endif
 #endif
+}
+// Explicit missing-row failure. Never read an unrelated screen-space texel
+// when the ray goes off screen or crosses a second object.
+bool ti_path_material(inout TiHit hit,float3 view,float diameter,TiFootprint footprint,out float3 dn[2],out float4 m[16],out float4 uv,out float3 departure,bool rebuild=false){
+    departure=0;
+    dn[0]=dn[1]=0;
+    [unroll]for(uint i=0;i<16;i++)m[i]=0;
+    uint row=objects.Load(88+80*hit.obj);
+#if !(TI_TERMINAL_VISIBILITY && (TI_LINEAR_PAGE || TI_FUSED_RR_CAMERA))
+    // QueryCache validates every index. Terminal visibility also proves
+    // the bound palette covers the scene, including indirect hits.
+    if(row>=TI_ROWS(0).y){
+        uv=0;
+        return false;
+    }
+#endif
+    float4 attr[9];
+    ti_attributes(hit,rebuild,view,diameter,footprint,dn,departure,attr);
+    ti_finish_material(hit,row,attr,m,uv);
     return true;
 }
 

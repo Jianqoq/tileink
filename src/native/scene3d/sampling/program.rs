@@ -319,7 +319,12 @@ pub(super) fn configured_kernel<'a>(
         ),
         // One invocation owns a full pixel path, independent of wave order.
         Launch::RayGeneration => {
-            "[shader(\"raygeneration\")] void sampling_step(){\nuint2 p=DispatchRaysIndex().xy;\n"
+            // SV_GroupIndex for the logical 8x8 block, independent of wave order.
+            concat!(
+                "[shader(\"raygeneration\")] void sampling_step(){\n",
+                "uint2 p=DispatchRaysIndex().xy;\n",
+                "uint lane=(p.x&7u)+8u*(p.y&7u);\n",
+            )
         }
     });
     metal.push_str(

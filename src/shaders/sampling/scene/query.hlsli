@@ -215,19 +215,27 @@ bool ti_off_plane(float3 n,float3 delta,float3 origin){
     float3 error=max(1.0f,abs(origin))*9.53674316e-7f;
     return abs(dot(n,delta))>dot(abs(n),error);
 }
+#if TI_FUSED_LOCAL && TI_DISTANT_PATH && TI_ORDERED_MATH
+#define ti_plane_edges ti_rg_plane
+#else
+float3 ti_plane_edges(float3x3 m,float3 x,float3 y,float3 z){
+    return cross(mul(m,y-x),mul(m,z-x));
+}
+#endif
 bool ti_split_edge(uint2 id,uint source,float3 delta,float3 origin){
     float3 a,b,c,x,y,z;
     float3x3 m=(float3x3)ti_local_triangle(id.x,source,x,y,z);
-    float3 n=cross(mul(m,y-x),mul(m,z-x));
+    float3 n=ti_plane_edges(m,x,y,z);
     if(ti_off_plane(n,delta,origin))return false;
     ti_local_triangle(id.x,id.y,a,b,c);
     uint matching=uint(all(a==x)||all(a==y)||all(a==z))+
                 uint(all(b==x)||all(b==y)||all(b==z))+
                 uint(all(c==x)||all(c==y)||all(c==z));
     if(matching==0u)return false;
-    float3 dest=cross(mul(m,b-a),mul(m,c-a));
+    float3 dest=ti_plane_edges(m,a,b,c);
     return (dot(n,delta)>0)==(dot(dest,delta)>0);
 }
+#undef ti_plane_edges
 // A zero departure plane means the caller did not already compute it.
 // Always check shared positions and folds when the plane cannot exclude contact.
 bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 departure){
@@ -238,7 +246,7 @@ bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 depar
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
-#if (TI_LOCAL_RAYGEN || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX || TI_DISTANT_PATH) && TI_DISTANT && !TI_RESTIR_PT
+#if (TI_FUSED_LOCAL || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX || TI_DISTANT_PATH) && TI_DISTANT && !TI_RESTIR_PT
     // The sun/sky path has no mesh emitter at the far end. Never
     // ignore another face just because it belongs to the same instance.
     if(id.x!=from_id.x)return false;
@@ -331,7 +339,7 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 // only skips procedural AABBs. Proceed still exposes every non-opaque
 // triangle for endpoint and coverage tests. Limit this specialization to
 // the measured DXIL surface kernels and shared-guide paths.
-#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_SHARED_GUIDES && (!defined(__spirv__) || TI_LOCAL_RAYGEN)) || (TI_DISTANT_PATH && !defined(__spirv__))
+#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_SHARED_GUIDES && (!defined(__spirv__) || TI_FUSED_LOCAL)) || (TI_DISTANT_PATH && !defined(__spirv__))
 #define TI_TRIANGLE_QUERY 1
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
 #else
@@ -342,7 +350,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
-#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && (TI_LOCAL_RAYGEN || TI_FUSED_RR_CAMERA)
+#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && (TI_FUSED_LOCAL || TI_FUSED_RR_CAMERA)
     // Only camera rays can commit opaque triangles without inspecting
     // candidates. Keep their traversal flags constant on both backends.
     if(source.x==~0u){
@@ -380,7 +388,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
-#if TI_LOCAL_RAYGEN || TI_DISTANT_PATH
+#if TI_FUSED_LOCAL || TI_DISTANT_PATH
     // The terminal visibility query only consumes the hit bit.
     if(any_blocker)return true;
 #endif

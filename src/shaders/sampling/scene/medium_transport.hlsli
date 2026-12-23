@@ -17,9 +17,13 @@ TiVolume ti_volume(TiMedia media){
     return v;
 }
 float3 ti_beer(TiVolume medium,float distance,bool shadow){
+#if TI_SURFACE_ONLY
+    return 1.0f;
+#else
     // A free flight already samples exp(-rate * t). Only deterministic
     // next-event connections need this factor in addition to absorption.
     return exp(-(medium.absorption+(shadow?medium.rate:0))*distance);
+#endif
 }
 float3 ti_phase_direction(float2 u){
     float z=1-2*u.x,s,c;

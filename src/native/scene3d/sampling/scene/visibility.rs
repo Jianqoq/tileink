@@ -426,16 +426,12 @@ impl GpuVisibility {
             return Ok(false);
         };
         let context = &self.device.context;
-        let supported = match context.backend() {
-            crate::NativeBackend::Dx12 => true,
-            #[cfg(feature = "vulkan")]
-            crate::NativeBackend::Vulkan => context
-                .adapter
-                .supports_local_ray_generation(self.size.map(|v| v.next_multiple_of(8))),
-            _ => false,
-        };
-        if !supported
-            || scene.extended
+        // The fused inline kernel uses ray queries. A ray-tracing pipeline
+        // is needed only for an explicitly requested ray-generation entry.
+        if !matches!(
+            context.backend(),
+            crate::NativeBackend::Dx12 | crate::NativeBackend::Vulkan
+        ) || scene.extended
             || !m.standard
             || m.has_solids
             || !m.base_map_only

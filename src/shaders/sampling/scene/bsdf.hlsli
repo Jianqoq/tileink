@@ -119,10 +119,13 @@ float ti_interface_f(TiLobes l,float cosine){
     if(l.film.x>0 && z>0)f=lerp(f,ti_film(cosine,l.eta,l.film.y,l.film.w),l.film.x);
     return l.thin!=0u?2*f/(1+f):f;
 }
+float3 ti_shading_normal(float3 n,float3 g,float3 view){
+    return dot(n,view)>0 && dot(n,g)>0?normalize(n):g;
+}
 TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary){
     TiLobes l=(TiLobes)0;
-    l.n=dot(m[12].xyz,view)>0 && dot(m[12].xyz,g)>0?normalize(m[12].xyz):g;
-    l.coat_n=dot(m[13].xyz,view)>0 && dot(m[13].xyz,g)>0?normalize(m[13].xyz):g;
+    l.n=ti_shading_normal(m[12].xyz,g,view);
+    l.coat_n=ti_shading_normal(m[13].xyz,g,view);
     float3 axis=m[15].xyz-l.n*dot(l.n,m[15].xyz);
     axis=dot(axis,axis)>1e-10f?normalize(axis):ti_axis(l.n);
     float s,c;

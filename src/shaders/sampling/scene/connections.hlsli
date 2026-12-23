@@ -2,12 +2,6 @@
 // an emitter for next-event estimation only. A BSDF ray sees every emitter,
 // even when the light tree drew another leaf. Joint MIS includes the
 // same BVH leaf probability in both weights, never in radiance itself.
-// The single-sun proof includes an empty IES table. Drop the ID fetch
-// and profile lookup together in the DXIL Local path. The equivalent
-// SPIR-V variant regressed lighting time in the paired measurement.
-#if !(TI_RESTIR_PT && TI_DISTANT) && !TI_AREA_ONLY && (defined(__spirv__) || !TI_SINGLE_SUN || !TI_LOCAL_CONE)
-#define TI_CONNECTION_PROFILE 1
-#endif
 float3 ti_environment(float3 direction){
     if(TI_RAW(0).x==0u)return 0;
     return TI_LOAD(sky,ti_sky_pixel(direction,settings.sky_extent.x,settings.sky_extent.y)).rgb;

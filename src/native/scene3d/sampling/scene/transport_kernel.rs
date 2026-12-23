@@ -4,7 +4,7 @@ use super::super::{
     resident,
 };
 use super::reference::ROUTES;
-use super::{Layout, Result, VertexFetch};
+use super::{Layout, PathEntry, Result, VertexFetch};
 use crate::ShaderPipeline;
 
 // Keep the medium stack out of programs that cannot
@@ -77,7 +77,8 @@ pub(super) struct Features {
     pub film_single: bool,
     pub filtered_path: bool,
     pub standalone: bool,
-    pub ray_generation: bool,
+    // Some selects the fused shader body independently of how it is launched.
+    pub fused_entry: Option<PathEntry>,
     pub dense_local: bool,
     pub fixed_level_queue: bool,
     pub vertex_fetch: VertexFetch,
@@ -101,6 +102,7 @@ pub(super) struct Features {
     pub terminal_visibility: bool,
     pub masks: MaskSampling,
     pub area_only: bool,
+    pub ies_profiles: bool,
     pub cdf_tree: bool,
     pub stratified_sky: bool,
     pub daylight: bool,
@@ -251,7 +253,7 @@ impl Features {
         self.restir_pt.is_none()
             && self.local_rows != 0
             && (self.queues_cache_misses()
-                || (!self.ray_generation
+                || (self.fused_entry.is_none()
                     && !self.fused_surface_path()
                     && self.frame_cache.is_none()))
     }
@@ -335,7 +337,7 @@ impl Features {
     }
 
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(super) fn ray_generation_grid(
+    pub(super) fn fused_grid(
         self,
         backend: crate::NativeBackend,
         method: Option<super::RayFilter>,
@@ -509,7 +511,7 @@ pub(super) fn kernel(
         Features {
             standalone: false,
             filtered_path: false,
-            ray_generation: false,
+            fused_entry: None,
             dense_local: false,
             fixed_level_queue: false,
             vertex_fetch: VertexFetch::General,
@@ -543,7 +545,7 @@ pub(super) fn kernel(
         film_single,
         filtered_path,
         standalone,
-        ray_generation,
+        fused_entry,
         dense_local,
         fixed_level_queue,
         vertex_fetch,
@@ -567,6 +569,7 @@ pub(super) fn kernel(
         terminal_visibility,
         masks,
         area_only,
+        ies_profiles,
         cdf_tree,
         stratified_sky,
         daylight,
@@ -592,7 +595,8 @@ pub(super) fn kernel(
     let frame_cache = frame_cache.filter(|_| pass != Pass::LocalResume);
     let queued = features.uses_local_queue() && pass != Pass::FrameSeed;
     let miss_queue = queued && features.queues_cache_misses();
-    let raygen = ray_generation && (integrate || miss_queue);
+    let fused = fused_entry.is_some() && (integrate || miss_queue);
+    let raygen = fused && fused_entry == Some(PathEntry::RayGeneration);
     if pass == Pass::LocalResume && !queued {
         return Err(super::invalid("Local resume requires a continuation queue"));
     }
@@ -818,20 +822,22 @@ pub(super) fn kernel(
     if filtered_path {
         specialization.push_str("#define TI_FILTERED_PATH 1\n");
     }
-    if raygen {
-        specialization.push_str("#define TI_LOCAL_RAYGEN 1\n");
+    if fused {
+        specialization.push_str("#define TI_FUSED_LOCAL 1\n");
     }
     let distant_path = integrate && features.distant_path();
     if distant_path {
         specialization.push_str("#define TI_DISTANT_PATH 1\n");
-        if cfg!(feature = "dx12") {
+        // The fused RR camera already owns both MIS inputs. Carrying the
+        // miss around its loop avoids duplicating the sky evaluation.
+        if cfg!(feature = "dx12") && !fused {
             specialization.push_str("#define TI_DIRECT_ESCAPE 1\n");
         }
     }
     // The separate-camera compute entry exposes the same linear signals
     // as the general integrator. It needs the same dot and lerp order.
     // Only the fused filter owns the camera and its full FP32 math path.
-    if raygen || (cfg!(feature = "dx12") && distant_path && filter.is_some()) {
+    if fused || (cfg!(feature = "dx12") && distant_path && filter.is_some()) {
         specialization.push_str(include_str!(
             "../../../../shaders/sampling/scene/ordered_math.hlsli"
         ));
@@ -904,6 +910,9 @@ pub(super) fn kernel(
     if single_sun || vertex_fetch != VertexFetch::General {
         specialization.push_str("#define TI_BASIC_VERTEX 1\n");
     }
+    if ies_profiles {
+        specialization.push_str("#define TI_CONNECTION_PROFILE 1\n");
+    }
     if distant {
         specialization.push_str("#define TI_DISTANT 1\n");
     }
@@ -969,7 +978,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/allocation.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/response.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/medium_transport.hlsli"),
+                "\n#if TI_CONNECTION_PROFILE\n",
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
                 "\n#if TI_RESTIR_PT\n",
                 include_str!("../../../../shaders/sampling/scene/pt_reservoir.hlsli"),
@@ -1090,7 +1101,7 @@ mod tests {
             volume: true,
             single_solid: false,
             standalone: false,
-            ray_generation: false,
+            fused_entry: None,
             dense_local: false,
             fixed_level_queue: false,
             vertex_fetch: VertexFetch::General,
@@ -1108,6 +1119,7 @@ mod tests {
             terminal_visibility: false,
             masks: MaskSampling::General,
             area_only: false,
+            ies_profiles: false,
             cdf_tree: false,
             stratified_sky: false,
             daylight: false,
@@ -1551,7 +1563,7 @@ mod tests {
         } else {
             &[false][..]
         } {
-            f.ray_generation = ray_generation;
+            f.fused_entry = ray_generation.then_some(PathEntry::RayGeneration);
             let program = kernel(size, layout, f, Pass::Integrate).unwrap();
             let mut batch = crate::native::runtime::compute::ComputeBatch::new();
             pipeline::prewarm(&mut batch, &program, false);
@@ -1585,15 +1597,20 @@ mod tests {
     #[test]
     fn filtered_path_distant_lights_write_rr_without_an_intermediate_atlas() {
         use super::super::radiance::SeedGrid;
-        check_surface_rr(None);
-        check_surface_rr(Some(SeedGrid {
-            extent: [480, 270],
-            cell: None,
-        }));
+        for entry in [PathEntry::default(), PathEntry::RayGeneration] {
+            check_surface_rr(None, entry);
+            check_surface_rr(
+                Some(SeedGrid {
+                    extent: [480, 270],
+                    cell: None,
+                }),
+                entry,
+            );
+        }
     }
 
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    fn check_surface_rr(cache: Option<super::super::radiance::SeedGrid>) {
+    fn check_surface_rr(cache: Option<super::super::radiance::SeedGrid>, entry: PathEntry) {
         use super::super::{PathSampling, RayFilter, RayModel, TransportSettings};
         use crate::native::runtime::program_shader::{dxc, pipeline};
         let layout = Layout {
@@ -1636,17 +1653,14 @@ mod tests {
         assert!(!f.accepts_filter(method));
         f.signals = Signals::SharedDistances;
         for api in [NativeBackend::Dx12, NativeBackend::Vulkan] {
-            assert_eq!(
-                f.ray_generation_grid(api, Some(method), size),
-                Some([1920, 1080])
-            );
+            assert_eq!(f.fused_grid(api, Some(method), size), Some([1920, 1080]));
         }
-        assert_eq!(f.ray_generation_grid(NativeBackend::Dx12, None, size), None);
+        assert_eq!(f.fused_grid(NativeBackend::Dx12, None, size), None);
         assert_eq!(
-            f.ray_generation_grid(NativeBackend::Dx12, Some(RayFilter::Reblur), size),
+            f.fused_grid(NativeBackend::Dx12, Some(RayFilter::Reblur), size),
             None
         );
-        f.ray_generation = f.ray_generation_grid(backend, Some(method), size).is_some();
+        f.fused_entry = f.fused_grid(backend, Some(method), size).map(|_| entry);
         assert!(f.accepts_filter(method));
         assert!(!f.accepts_filter(RayFilter::Reblur));
         for other in [
@@ -1690,14 +1704,21 @@ mod tests {
             let src = native.get().unwrap();
             let text = src.text(false).unwrap();
             // The optional cache seed is also a full inline integration.
-            assert!(text.contains("DispatchRaysIndex().xy"));
+            use crate::native::runtime::program_shader::KernelExecution;
+            let raygen = entry == PathEntry::RayGeneration;
+            assert_eq!(text.contains("SV_DispatchThreadID"), !raygen);
+            assert_eq!(text.contains("DispatchRaysIndex"), raygen);
+            assert!(text.contains("#define TI_FUSED_LOCAL 1"));
+            assert!(text.contains("#define TI_ORDERED_MATH 1"));
+            assert!(!text.contains("#define TI_CONNECTION_PROFILE 1"));
             assert_eq!(
                 src.execution,
-                crate::native::runtime::program_shader::KernelExecution::RayGeneration
+                if raygen {
+                    KernelExecution::RayGeneration
+                } else {
+                    KernelExecution::Compute
+                }
             );
-            if backend == NativeBackend::Dx12 {
-                assert!(text.contains("#define TI_ORDERED_MATH 1"));
-            }
             assert_eq!(
                 text.contains("#define TI_ROULETTE 1"),
                 f.roulette && pass != Pass::FrameSeed
@@ -1768,7 +1789,7 @@ mod tests {
         let (layout, mut f) = cutout_fixture(api, Signals::SharedDistances, size);
         f.deferred = false;
         f.inline_path = true;
-        f.ray_generation = api == NativeBackend::Vulkan;
+        f.fused_entry = (api == NativeBackend::Vulkan).then_some(PathEntry::default());
         f.filter = Some(RayFilter::RayReconstruction(RayModel::F));
         f.cdf_tree = true;
         f.stratified_sky = true;
@@ -2026,9 +2047,60 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn filtered_path_keeps_fold_direction_at_both_ends_of_a_sliver() -> Result<()> {
+        use super::super::super::SamplingDevice;
+        use crate::NativeShaderBatch;
+        let ctx = context().unwrap();
+        let device = SamplingDevice::new(&ctx);
+        let size = [1, 1];
+        let kernel = resident::build(
+            size,
+            &[],
+            include_str!("../../../../shaders/sampling/scene/ordered_math.hlsli"),
+            "",
+            r"
+            if(any(p>=settings.region.xy))return;
+            // Subtracting x from both tips rounds both edges to (-1,-1,0).
+            // The short edge retains the orientation, including reversed winding.
+            float3 x=float3(settings.region.xx,0), y=float3(1e-8f,0,0), z=y.yxz;
+            float3x3 m=float3x3(1,0,0,0,1,0,0,0,1);
+            TI_STORE(p,float4(ti_rg_plane(m,x,y,z).z,ti_rg_plane(m,y,z,x).z,
+                              ti_rg_plane(m,z,x,y).z,ti_rg_plane(m,x,z,y).z));
+        }",
+        )?;
+        let image = resident::texture(&device, size)?;
+        let mut batch = NativeShaderBatch::new(&ctx);
+        let params = batch.buffer(bytemuck::bytes_of(&resident::params(size)).to_vec())?;
+        let output = batch.overwrite_texture(&image)?;
+        batch.record(&kernel, &[params, output])?;
+        batch.submit()?.wait()?;
+        let [a, b, c, d] = device.read_f32(&image)?[0];
+        assert!(a < 0. && b < 0. && c < 0. && d > 0., "{a} {b} {c} {d}");
+        Ok(())
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn local_entry_uses_compute_without_testing_ray_pipeline_support() {
+        assert_eq!(
+            PathEntry::default().resolve(|| panic!("compute should not probe raygen")),
+            PathEntry::Compute
+        );
+        assert_eq!(
+            PathEntry::RayGeneration.resolve(|| false),
+            PathEntry::Compute
+        );
+        assert_eq!(
+            PathEntry::RayGeneration.resolve(|| true),
+            PathEntry::RayGeneration
+        );
+    }
+
     #[cfg(feature = "vulkan")]
     #[test]
-    fn local_ray_generation_preserves_each_output_without_a_queue() {
+    fn local_fusion_preserves_each_output_without_a_queue() {
         use crate::native::runtime::program_shader::{KernelExecution, dxc, pipeline};
         let size = [1919, 1079];
         for signals in [Signals::Color, Signals::Split, Signals::SharedDistances] {
@@ -2051,7 +2123,17 @@ mod tests {
             let resume = source(Pass::LocalResume, f);
             let producer = source(Pass::Integrate, f);
             assert_eq!(resume.execution, KernelExecution::Compute);
-            f.ray_generation = true;
+            f.fused_entry = Some(PathEntry::default());
+            assert!(!f.uses_local_queue());
+            let compute = source(Pass::Integrate, f);
+            assert_eq!(compute.execution, KernelExecution::Compute);
+            assert!(
+                compute
+                    .text(false)
+                    .unwrap()
+                    .contains("#define TI_FUSED_LOCAL 1")
+            );
+            f.fused_entry = Some(PathEntry::RayGeneration);
             assert!(!f.uses_local_queue());
             assert!(kernel(size, layout, f, Pass::LocalResume).is_err());
             let rays = source(Pass::Integrate, f);
@@ -2069,12 +2151,14 @@ mod tests {
             expected.retain(|(name, _)| !matches!(name.as_str(), "path_state" | "local_counts"));
             assert_eq!(expected.len() + 2, before);
             assert_eq!(names(&rays), expected);
+            assert_eq!(names(&compute), expected);
+            assert_ne!(compute.key, rays.key);
             let text = rays.text(false).unwrap();
             assert!(text.contains("DispatchRaysIndex().xy"));
             assert!(!text.contains("MaybeReorderThread"));
             // Compile the generated entry and reflect the buffer ABI. No GPU
             // or RT pipeline support is needed to test this contract.
-            dxc::compile_batch(&[&rays], "spirv").unwrap();
+            dxc::compile_batch(&[&compute, &rays], "spirv").unwrap();
         }
     }
 

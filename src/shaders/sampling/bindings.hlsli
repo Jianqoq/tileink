@@ -3,6 +3,7 @@
 #define TI_LOAD(tex,at) tex.read(uint2(at))
 #define TI_STORE(at,v) dst.write(v,uint2(at))
 #define TI_RAW(i) raw_data[i]
+#define TI_RAW_WORD(base,j) raw_data[(base)+((j)>>2u)][(j)&3u]
 #define TI_F4 as_type<float4>
 #define TI_BARRIER threadgroup_barrier(mem_flags::mem_threadgroup)
 #else
@@ -10,6 +11,7 @@
 #define TI_LOAD(tex,at) tex.Load(int3(at,0))
 #define TI_STORE(at,v) dst[at]=v
 #define TI_RAW(i) raw_data.Load4(16u*(i))
+#define TI_RAW_WORD(base,j) raw_data.Load(16u*(base)+4u*(j))
 #define TI_F4 asfloat
 #define TI_BARRIER GroupMemoryBarrierWithGroupSync()
 #endif

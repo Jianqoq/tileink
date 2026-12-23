@@ -111,8 +111,8 @@ mod filter;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
 pub(in crate::native::scene3d) use filter::{FilterInputs, FilterPass};
 pub use transport::{
-    GpuTransport, PathSampling, PathSchedule, RestirPtEnhanced, TransportMode, TransportSettings,
-    TransportSignals,
+    GpuTransport, PathEntry, PathSampling, PathSchedule, RestirPtEnhanced, TransportMode,
+    TransportSettings, TransportSignals,
 };
 mod allocation;
 mod energy;

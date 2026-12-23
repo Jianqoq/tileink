@@ -21,11 +21,6 @@ const bool tail=false;
 #endif
 #if TI_LOCAL_RESUME
 uint local_address;
-#if TI_LOCAL_RAYGEN
-// A ray-generation launch has no SV_GroupIndex. Use the logical
-// 8x8 block index, independent of how the driver grouped invocations.
-uint lane=(p.x&7u)+8u*(p.y&7u);
-#endif
 if(!ti_local_pop(p,lane,local_address))return;
 #elif TI_COMPACT
 bool tail=(settings.features.x>>31)!=0u;

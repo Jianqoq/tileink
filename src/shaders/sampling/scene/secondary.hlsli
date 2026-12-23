@@ -107,7 +107,12 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
             if(row>=TI_ROWS(0).y)break;
             float4 tr=read_image(0,int2(8,row)),mr=read_image(0,int2(1,row));
             if(tr.z>0.5f && mr.x<0.5f && mr.y<0.3f){
+#if TI_SURFACE_ONLY
+                // A transmitting sheet never enters the medium stack.
+                solid=false;
+#else
                 solid=tr.w>0;
+#endif
                 if(solid){
                     float3 a,e,f;
                     ti_triangle_edges(guide.obj,guide.prim,a,e,f);
