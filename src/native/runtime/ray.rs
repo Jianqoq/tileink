@@ -24,6 +24,9 @@ pub(in crate::native) struct PoseInput {
     /// Follows pose updates even when the geometry slot survives a refit.
     pub bounds: Rc<Cell<Option<[glam::Vec3; 2]>>>,
     pub version: u64,
+    /// A dormant cut can lag behind the shared vertex stream. Its BLAS
+    /// must catch up on activation even if the producer has since stopped.
+    pub pending_refit: bool,
     /// Refit age of a physical group head. Independent of the TLAS clock.
     pub refit_age: Option<u32>,
     pub size: [u32; 2],

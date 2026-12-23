@@ -54,7 +54,6 @@ pub struct Model {
     bounds: [Vec3; 2],
     sources: Vec<Prepared>,
     resident: Vec<ResidentRig>,
-    bounded: bool,
 }
 
 pub(super) fn amplitudes(w: Wind) -> [f32; 2] {
@@ -324,101 +323,7 @@ impl Local {
     }
 }
 
-impl Prepared {
-    fn layered(
-        mut source: Source,
-        transmission: Vec<Option<f32>>,
-    ) -> Result<(Self, [Vec3; 2]), NativeError> {
-        let bounds = source.bounds()?;
-        if transmission.len() != source.surfaces.len()
-            || transmission
-                .iter()
-                .flatten()
-                .any(|t| !(0.0..=1.0).contains(t))
-        {
-            return Err(invalid("invalid layered surface weights"));
-        }
-        let mut degree = vec![0; source.points.len()];
-        for &i in source.faces.as_flattened() {
-            degree[i as usize] += 1;
-        }
-        let mut maps = Vec::new();
-        let mut surfaces = Vec::new();
-        for (mut s, weight) in std::mem::take(&mut source.surfaces)
-            .into_iter()
-            .zip(transmission)
-        {
-            if !s.indices.len().is_multiple_of(3)
-                || s.indices.len() > u32::MAX as usize
-                || s.indices.iter().any(|&i| i as usize >= s.map.len())
-            {
-                return Err(invalid("invalid sheet topology"));
-            }
-            for (v, &i) in s.vertices.iter_mut().zip(&s.map) {
-                v.position = source.points[i as usize].position;
-            }
-            let levels = weight.map_or_else(Vec::new, |t| {
-                blades::layers::levels(&source, &s, &degree, t)
-            });
-            surfaces.push(PoseSource::new(s.vertices, s.indices, levels)?);
-            maps.push(s.map);
-        }
-        Ok((
-            Self {
-                points: source.points,
-                faces: source.faces,
-                maps,
-                surfaces,
-                amplitudes: amplitudes(source.maximum),
-                auxiliary: false,
-            },
-            bounds,
-        ))
-    }
-}
-
 impl Model {
-    /// Build a wind hierarchy with explicit thin-diffuse transmission per packet.
-    /// Supply the same weight as the ray material. Use None for all other
-    /// packets, including alpha masks, emissive, solid and custom materials.
-    /// The optical fit is approximate. A zero-pixel view keeps the original.
-    /// Call [`Self::prepare`] before binding as the view or placements change.
-    /// # Errors
-    /// Rejects malformed sources, missing weights and transmission outside [0,1].
-    pub fn layered(
-        ctx: &NativeContext,
-        inputs: Vec<(Source, Vec<Option<f32>>)>,
-    ) -> Result<Self, NativeError> {
-        if inputs.is_empty() {
-            return Err(invalid("missing wind source"));
-        }
-        let mut bounds = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        let mut sources = Vec::new();
-        for (input, weights) in inputs {
-            let (prepared, [lo, hi]) = Prepared::layered(input, weights)?;
-            bounds[0] = bounds[0].min(lo);
-            bounds[1] = bounds[1].max(hi);
-            sources.push(prepared);
-        }
-        Ok(Self {
-            context: ctx.clone(),
-            bounds,
-            sources,
-            resident: Vec::new(),
-            bounded: true,
-        })
-    }
-
-    /// Limit each packet's resident triangles to its original count. Enabled
-    /// by default for [`Self::layered`]. Disable before preparing to allow
-    /// simultaneous full and reduced BLAS. Changing policy drops residency.
-    pub fn set_bounded_residency(&mut self, enabled: bool) {
-        if self.bounded != enabled {
-            self.evict();
-            self.bounded = enabled;
-        }
-    }
-
     /// Build the hierarchy from source meshes. No named species, artist LODs
     /// or camera paths are required. Alpha-masked, transmissive boundary,
     /// emissive or custom surfaces require full residency.
@@ -454,7 +359,6 @@ impl Model {
             bounds,
             sources,
             resident: Vec::new(),
-            bounded: false,
         })
     }
 
@@ -491,7 +395,7 @@ impl Model {
             self.resident = self
                 .sources
                 .iter()
-                .map(|s| s.upload(&self.context, budget, self.bounds, self.bounded))
+                .map(|s| s.upload(&self.context, budget, self.bounds))
                 .collect::<Result<_, _>>()?;
         }
         Ok(&self.resident)
@@ -509,18 +413,11 @@ impl Prepared {
         ctx: &NativeContext,
         budget: f32,
         bounds: [Vec3; 2],
-        bounded: bool,
     ) -> Result<ResidentRig, NativeError> {
         let packets = self
             .surfaces
             .iter()
-            .map(|p| {
-                if bounded {
-                    p.upload_bounded(ctx, budget)
-                } else {
-                    p.upload(ctx, budget)
-                }
-            })
+            .map(|p| p.upload(ctx, budget))
             .collect::<Result<Vec<_>, _>>()?;
         let mut maps = packets
             .iter()

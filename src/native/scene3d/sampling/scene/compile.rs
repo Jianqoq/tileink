@@ -70,6 +70,12 @@ pub(super) fn compile<'a>(
         // rigid pages. Keep this order even if the page population changes.
         ordered.sort_unstable_by_key(|(i, _)| *i);
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let siblings = if group_cuts && !paged && policy.tlas.mode == super::TlasMode::Standard {
+        super::pose_groups::overlap::anchors(&ordered)
+    } else {
+        Vec::new()
+    };
     for (ordinal, ((id, chain, model, material), mesh, policy)) in ordered {
         order[ordinal] = keys.len();
         if !seen.insert(id) {
@@ -88,6 +94,7 @@ pub(super) fn compile<'a>(
             source: Rc::clone(&s.storage),
             bounds: Rc::clone(&s.bounds),
             version: s.storage.version.get(),
+            pending_refit: false,
             refit_age: None,
             size: s.storage.size,
         });
@@ -125,7 +132,7 @@ pub(super) fn compile<'a>(
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let grouped = group_cuts && mesh.lod.is_some() && pose.is_some() && !policy.endpoints;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        let anchor = if grouped
+        let leading_cut = if grouped
             && keys
                 .last()
                 .is_some_and(|k: &InstanceKey| k.model == model && k.policy == policy)
@@ -136,6 +143,11 @@ pub(super) fn compile<'a>(
         };
         #[cfg(feature = "metal")]
         let anchor = None::<usize>;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let anchor = (
+            leading_cut,
+            siblings.get(keys.len()).copied().unwrap_or_default(),
+        );
         let slot = *slots.entry((key, anchor)).or_insert_with(|| {
             let i = build.meshes.len();
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -213,7 +225,7 @@ pub(super) fn compile<'a>(
         });
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         {
-            lead = grouped.then_some(anchor.unwrap_or(slot));
+            lead = grouped.then_some(leading_cut.unwrap_or(slot));
         }
         // A BLAS is shared by every placement with the same immutable
         // geometry and pose. One opaque placement disqualifies the slot.

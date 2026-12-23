@@ -4,7 +4,6 @@
 use super::{Hierarchy, Motion, Point, PoseLevel, Source, Surface, Vec3, Vertex, amplitudes};
 use std::ops::Range;
 
-pub(super) mod layers;
 mod profile;
 #[cfg(test)]
 mod tests;

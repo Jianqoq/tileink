@@ -21,19 +21,20 @@ impl QueryView {
         }
         let key = self.keys.get(row)?;
         let input = &self.inputs[key.slot];
+        let width = self.map.groups.as_ref().map_or(1, |g| g.widths[key.slot]);
         if key.id != id
             || key.anchor.is_some()
             || key.alpha != 0
             || input.pose.is_none()
             || input.clustered
-            || input.lod.is_none()
+            || (input.lod.is_none() && width == 1)
         {
             return None;
         }
         Some(PoseSlot {
             index: key.slot,
             uv: key.uv_pattern,
-            width: self.map.groups.as_ref().map_or(1, |g| g.widths[key.slot]),
+            width,
         })
     }
 
@@ -46,10 +47,12 @@ impl QueryView {
                 .as_ref()
                 .zip(b.pose.as_ref())
                 .is_some_and(|(p, q)| Rc::ptr_eq(&p.source, &q.source))
-            && a.lod
-                .as_ref()
-                .zip(b.lod.as_ref())
-                .is_some_and(|(p, q)| Rc::ptr_eq(&p.origin, &q.origin))
+            && match (&a.lod, &b.lod) {
+                (Some(p), Some(q)) => Rc::ptr_eq(&p.origin, &q.origin),
+                // Exact siblings are duplicated only as physical BLAS members.
+                (None, None) => Rc::ptr_eq(&a.geometry, &b.geometry),
+                _ => false,
+            }
     }
 }
 

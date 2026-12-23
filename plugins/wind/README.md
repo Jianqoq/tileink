@@ -39,24 +39,7 @@ Call `model.prepare(&views, &placements)` before binding. Pass every placement i
 
 The Rust crate owns this residency policy. Blender pose providers can opt into the renderer's shared index levels independently through `GpuPose.lod_scale`.
 
-## Animated layered sheets
-
-Use `Model::layered` to opt into the coverage fit. The input pairs each rig with one optional thin-diffuse weight per surface, in source order. For example, a rig containing a trunk and a sheet packet uses the following setup.
-
-```rust
-let mut model = Model::layered(&ctx, vec![(source, vec![None, Some(transmission)])])?;
-let projection = PoseView::new(view, size, pixels)?;
-let live = model.prepare(&[projection], &placements)?;
-let rig = &live[0];
-let outputs = rig.packets.iter().map(|p| &p.stream).collect::<Vec<_>>();
-let work = evaluate(&[Binding { rig: &rig.rig, wind, outputs: &outputs }])?;
-```
-
-Use the same `pixels` for `Scene::max_error_pixels`. Bind each packet's mesh and stream as described above. For film renders, set both tolerances to zero and call `prepare` before submitting the scene. A stock `Rig::new` is still the simplest choice for a session that always needs full detail. Check `can_render_ray_poses` on a camera move. A new residency window or a cut requiring a different compound BLAS needs a full scene submission. The renderer can reuse a mixed compound when the selected cuts stay unchanged.
-
-By default, `Model::layered` uses `PoseSource::upload_bounded`. Each packet retains its finest required cut, then consecutive coarser cuts while their combined index count fits the original mesh. This limits triangles, not driver memory in bytes. If a near placement requires the full mesh, all copies of that packet share it. The window stays resident until a finer cut is required or you call `evict()`. Evict at a streaming boundary or after a film pass to reclaim detail no longer needed. Call `model.set_bounded_residency(false)` before `prepare` if full and coarse levels must coexist. This may add BLAS memory and update work. Changing the policy invalidates the resident window. Existing `Model::new` users retain their previous residency policy.
-
-The fit estimates coverage and diffuse throughput in 13 directions, jointly for spatially adjacent strips. It preserves the original point IDs, UVs and normal fans on retained rows. No triangle joins two blades. The shared motion envelope bounds displacement. The visibility estimate assumes independent layers and is approximate when leaves overlap or rotate. Pass `None` for every packet that must stay exact, including masked, emissive, refractive and custom surfaces. Rebuild the model if transmission or bind data change. The [moving valley comparison](../../docs/native/experiments/foliage-wind.md) reports timing separately from asset preparation.
+Use `Model::new` for all wind rigs. The renderer selects from the same pose levels for ordinary triangle BLAS and RTX Mega Geometry. Set both the view tolerance and the scene's `max_error_pixels` to zero for original geometry. Switching the acceleration structure alone does not change the tolerance.
 
 ## Verify
 

@@ -114,10 +114,27 @@ impl Travel {
                 continue;
             };
             let transform = first.model;
+            // A variable cut can share a compound BLAS with invariant
+            // siblings immediately before it. Redirect the whole record,
+            // but only the variable packets participate in projection.
+            let first_lod = row;
+            let mut slot = query.pose_slot(row, first.motion_id)?;
+            while slot.width == 0 {
+                let sibling = &scene.instances[row.checked_sub(1)?];
+                if sibling.model != transform || sibling.geometry.original.pose_levels.is_some() {
+                    // A separate motion envelope must keep its own selection.
+                    // complete_remap will reject changes to a partial compound.
+                    break;
+                }
+                row -= 1;
+                slot = query.pose_slot(row, sibling.motion_id)?;
+            }
             key.clear();
             slots.clear();
             for (offset, i) in scene.instances[row..].iter().enumerate() {
-                if i.model != transform || envelope(i, scene) != Some(bounds) {
+                if row + offset > first_lod
+                    && (i.model != transform || envelope(i, scene) != Some(bounds))
+                {
                     break;
                 }
                 let g = i.geometry;
@@ -127,14 +144,12 @@ impl Travel {
                 ));
                 slots.push(query.pose_slot(row + offset, i.motion_id)?);
             }
+            let end = row + slots.len();
             let template = if let Some(&id) = lookup.get(&key) {
                 id
             } else {
                 let id = templates.len();
-                templates.push(Template::new(
-                    &scene.instances[row..row + slots.len()],
-                    bounds,
-                )?);
+                templates.push(Template::new(&scene.instances[first_lod..end], bounds)?);
                 lookup.insert(key.clone(), id);
                 id
             };
@@ -152,7 +167,7 @@ impl Travel {
                 template,
                 current,
             });
-            row += slots.len();
+            row = end;
         }
         if placements.is_empty() {
             return None;

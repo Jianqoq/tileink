@@ -1,5 +1,7 @@
 //! A repeated object may be split into one posed mesh per material. Keep
 //! those identities in the scene table, but traverse a single instance BVH.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) mod overlap;
 use super::cache::InstanceKey;
 use crate::native::runtime::ray::{Build, PoseGroups};
 use std::rc::Rc;

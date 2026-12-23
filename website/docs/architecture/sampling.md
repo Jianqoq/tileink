@@ -311,6 +311,8 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 
 使用 Rust 风动插件时，把需要独立控制的树干、枝条和叶片分成不同的 `lod::Surface`，仍可共用一个骨架。插件分别计算形变和简化误差，对具备共同转轴且拓扑独立的窄条或折面进行拟合。相机或误差变化后，用全部视图和实例重新调用 `Model::prepare`。传入零误差视图可恢复原始顶点和法线邻域。
 
+`Model::new` 生成的风动层级由通用几何系统选择。选择「连续 LOD」并给出正误差时，具有可用层级的实例可分别选级。普通三角形 BLAS 和 RTX Mega Geometry 都使用该选择。影视渲染时，把 `PoseView` 的误差与场景 `max_error_pixels` 都设为零，重新调用 `prepare` 并绑定原始网格。
+
 首次调用 `Scene::render_rays`。后续只改变姿态、相机或解析光源时，先检查 `Renderer3D::can_render_ray_poses(view)`，通过后调用 `render_ray_poses`。若目标层级未驻留，或形变实例的变换、材质、网格光、目标尺寸、包围盒或渲染设置改变，重新提交场景。
 
 `Renderer3D::render_ray_transforms(&target, view, &lights, &[(index, model)])` 可单独移动刚体。首次用 `Scene::render_rays` 提交无形变流、`max_error_pixels = 0.` 的场景。`index` 从零开始，按最近一次完整提交的 `Scene::instances` 顺序取值。`model` 是完整的局部到世界矩阵。未列出的实例保持上次位置。重复编号、越界、奇异或非仿射矩阵会让整批编辑失败。再次完整提交时以调用方的场景为准。

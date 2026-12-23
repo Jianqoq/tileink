@@ -125,38 +125,13 @@ impl PoseSource {
     /// # Errors
     /// Rejects invalid limits, invalid cuts or GPU allocation failures.
     pub fn upload(&self, ctx: &NativeContext, allowance: f32) -> Result<ResidentPose, NativeError> {
-        self.upload_window(ctx, allowance, false)
-    }
-
-    /// Limit the sum of resident index counts to that of the full mesh.
-    /// A mandatory full-detail cut leaves no room for a second BLAS.
-    /// Coarser placements may use finer geometry until the next upload.
-    /// This caps triangle inputs, not driver-specific build or scratch bytes.
-    /// # Errors
-    /// Same validation and allocation errors as [`Self::upload`].
-    pub fn upload_bounded(
-        &self,
-        ctx: &NativeContext,
-        allowance: f32,
-    ) -> Result<ResidentPose, NativeError> {
-        self.upload_window(ctx, allowance, true)
-    }
-
-    fn upload_window(
-        &self,
-        ctx: &NativeContext,
-        allowance: f32,
-        bounded: bool,
-    ) -> Result<ResidentPose, NativeError> {
         if !(allowance >= 0. && allowance.is_finite()) {
             return Err(invalid("invalid pose residency error"));
         }
         let k = self.levels.partition_point(|l| l.error <= allowance);
         let mut rebind_at = f32::INFINITY;
         let (vertices, source_vertices, mesh, floor) = if k == 0 {
-            let (v, levels) = if bounded {
-                (&self.vertices[..self.original_vertices], &self.levels[..0])
-            } else if allowance == 0. || self.vertices.len() > Stream::MAX_VERTICES {
+            let (v, levels) = if allowance == 0. || self.vertices.len() > Stream::MAX_VERTICES {
                 if let Some(first) = self
                     .levels
                     .first()
@@ -186,22 +161,6 @@ impl PoseSource {
             )
         } else {
             let mut levels = &self.levels[k - 1..];
-            if bounded {
-                // Keep a contiguous window. Its finest cut is mandatory.
-                // Only a new residency request can move the window back.
-                let mut left = self.indices.len();
-                let count = levels
-                    .iter()
-                    .take_while(|l| {
-                        let Some(n) = left.checked_sub(l.indices.len()) else {
-                            return false;
-                        };
-                        left = n;
-                        true
-                    })
-                    .count();
-                levels = &levels[..count];
-            }
             // Keep vertex order stable. A coarser level can require a vertex
             // omitted by the resident base, so take the union of every cut.
             let mut ids = vec![u32::MAX; self.vertices.len()];

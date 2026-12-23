@@ -9,7 +9,7 @@ use crate::native::runtime::{
     ray::{Build, Placement},
 };
 use std::collections::HashMap;
-type Record<'a> = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags);
+pub(super) type Record<'a> = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags);
 type Table = (Buffer, Vec<(usize, Vec<u8>)>, u32, u32);
 
 // Keep survivors in their old slots, filling holes with tail moves or newcomers.

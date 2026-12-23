@@ -219,11 +219,48 @@ impl QueryView {
         let mut meshes = self.inputs.clone();
         for m in &mut meshes {
             if let Some(p) = &mut m.pose {
-                m.refresh = p.changed();
+                m.refresh = p.changed() || p.pending_refit;
+                p.pending_refit = false;
                 p.version = p.source.version.get();
             }
         }
         meshes
+    }
+
+    // Only the last reference matters. Look at the incoming redirects as
+    // well, since the last user of one cut may be the first user of another.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn defer_idle_cuts(&self, build: &mut Build, rows: &[(usize, InstanceKey)]) {
+        if build.groups.is_none() || !build.meshes.iter().any(|m| m.lod.is_some()) {
+            return;
+        }
+        let mut uses = std::borrow::Cow::Borrowed(&self.references);
+        for &(index, key) in rows {
+            let old = self.keys[index].slot;
+            if old != key.slot {
+                let counts = uses.to_mut();
+                counts[old] -= 1;
+                counts[key.slot] += 1;
+            }
+        }
+        for i in 0..build.meshes.len() {
+            let width = build.width(i);
+            if width == 0 || uses[i] != 0 {
+                continue;
+            }
+            let members = &mut build.meshes[i..i + width];
+            if members.iter().any(|m| m.lod.is_some()) && uses[i..i + width].iter().all(|&n| n == 0)
+            {
+                for mesh in members {
+                    if mesh.refresh
+                        && let Some(p) = &mut mesh.pose
+                    {
+                        mesh.refresh = false;
+                        p.pending_refit = true;
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn patch(
@@ -370,6 +407,10 @@ impl QueryView {
             count: self.map.count,
             refit,
         };
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if mesh_dirty_flags && retain && !replace && self.motion.is_none() {
+            self.defer_idle_cuts(&mut build, rows);
+        }
         // Work on the draft inputs. A failed native allocation must leave
         // the last successful frame's maintenance ages untouched.
         if mesh_dirty_flags {
