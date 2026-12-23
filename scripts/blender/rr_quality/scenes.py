@@ -1,9 +1,10 @@
 """Deterministic Blender scenes shared by Cycles and the live Tileink bridge."""
 import math
+from pathlib import Path
 from random import Random
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 import cases
 
@@ -254,6 +255,17 @@ BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thick
 
 
 def create(name):
+    if name == "automotive":
+        # Append a self-contained scene without opening another main file
+        # or resetting the registered Tileink extension and its workers.
+        path = Path(__file__).with_name("automotive.blend")
+        with bpy.data.libraries.load(str(path), link=False) as (_, dest):
+            dest.scenes = ["Automotive"]
+        scene = dest.scenes[0]
+        bpy.context.window.scene = scene
+        scene.camera["reference_matrix"] = [list(row) for row in scene.camera.matrix_world]
+        bpy.context.view_layer.update()
+        return scene
     scene = bpy.context.scene
     for obj in list(scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -271,6 +283,12 @@ def pose(name, frame):
     # Frame 24 is the canonical pose. A pan ends there, then the camera
     # stops. The front layer in the grove subsequently reveals the rear.
     offset = cases.pose_id(name, frame) - 24
+    if name == "automotive":
+        # Orbit the origin until the reference pose, then keep the
+        # camera fixed. Only the first settled frame and frame 30 score.
+        camera = bpy.context.scene.camera
+        angle = math.radians(.15 * min(frame-24, 0))
+        camera.matrix_world = Matrix.Rotation(angle, 4, 'Z') @ Matrix(camera["reference_matrix"])
     if name == "courtyard":
         bpy.context.scene.camera.location.x = offset*.018
     if name == "grove":

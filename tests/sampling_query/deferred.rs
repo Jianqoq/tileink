@@ -579,6 +579,17 @@ fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
     // For a non-transmissive control, fold the same white sky path with
     // two smooth mirrors. Near-normal incidence keeps the first tint exact.
     let instances = pair(Mat4::from_translation(-0.25 * Vec3::Z));
+    let [first, second] = pair(Mat4::from_translation(-0.25 * Vec3::Z));
+    let stack = [
+        first,
+        second,
+        pbr::Instance {
+            motion_id: 3,
+            model: Mat4::from_translation(-0.5 * Vec3::Z) * Mat4::from_rotation_y(PI / 3.),
+            material: 2,
+            geometry: &chain,
+        },
+    ];
     let mirrors = pair(Mat4::from_translation(4. * Vec3::Z) * Mat4::from_rotation_y(PI / 3.));
     let pane = pbr::Material {
         metallic: 0.,
@@ -594,7 +605,9 @@ fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
             let scene = pbr::Scene {
                 atlas: &atlas,
                 materials,
-                instances: if materials[0].transmission > 0. {
+                instances: if materials.len() == 3 {
+                    &stack
+                } else if materials[0].transmission > 0. {
                     &instances
                 } else {
                     &mirrors
@@ -630,7 +643,7 @@ fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
                 .any(|j| matches!(j.pass_info(), Some(("Hybrid lighting", ..))));
             frame.wait()?;
             // Editing just the cutoff or switch must keep the resident BLAS.
-            let layout = (bounces, materials[0].transmission > 0.);
+            let layout = (bounces, materials[0].transmission > 0., materials.len());
             if last_layout.replace(layout) == Some(layout) {
                 let resident = renderer
                     .ray_scene()
@@ -702,14 +715,33 @@ fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
         assert!((mean - tint).abs() < 0.004, "{mean} vs {tint}");
     }
     if mode == TransportMode::Path {
-        cutoff.set(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD);
-        // The second event is a mirror, not another refraction. The
-        // exemption from the first pane must survive a queue boundary.
+        cutoff.set(0.25);
+        // A mirror after one or two panes gets p = 0.125 / 0.25. The
+        // single-pane path crosses the tinted pane again on its return.
+        // That transmission must not trigger a second roulette decision.
         let window = [panes[0].clone(), metal[1].clone()];
-        let full = draw(&window, false, 3)?;
-        assert!(full.iter().all(|v| v[0] > 0. && v[0] < 0.125));
-        assert_eq!(draw(&window, true, 3)?, full);
-        assert_eq!(draw(&window, false, 3)?, full);
+        let layers = [panes[0].clone(), panes[1].clone(), metal[1].clone()];
+        for materials in [&window[..], &layers[..]] {
+            let full = draw(materials, false, 3)?;
+            assert!(full.iter().all(|v| v[0] > 0. && v[0] <= 0.12501));
+            let samples = draw(materials, true, 3)?;
+            let mut alive = 0;
+            for (sample, expected) in samples.iter().zip(&full) {
+                assert_eq!(sample[3], 1.);
+                let survived = sample[0] > 0.;
+                alive += usize::from(survived);
+                let weight = if survived { 2. } else { 0. };
+                for c in 0..3 {
+                    assert!(
+                        (sample[c] - expected[c] * weight).abs() < 1e-5,
+                        "{sample:?} vs {expected:?}"
+                    );
+                }
+            }
+            let fraction = alive as f32 / full.len() as f32;
+            assert!((fraction - 0.5).abs() < 0.025, "{schedule:?} {fraction}");
+            assert_eq!(draw(materials, false, 3)?, full);
+        }
         ctx.check_validation()?;
         return Ok(());
     }

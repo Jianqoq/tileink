@@ -1,8 +1,11 @@
 """Coordinates are half-open rectangles from the upper left, at native 1080p."""
+from pathlib import Path
+
 SIZE = (1920, 1080)
 BOUNCES = 6
 RUN_FRAMES = 30
 CYCLES_SPP = 4096
+REFERENCE_OVERRIDES = {"automotive": {"samples": 8192, "seed": 42, "depth": "32"}}
 SAMPLES = (1, 4)
 BACKENDS = ("dx12", "vulkan")
 
@@ -21,10 +24,20 @@ FRAMES = {
     "courtyard": (23, 24, RUN_FRAMES),
     "studio": (8, 24, RUN_FRAMES),
     "thicket": (8, 24, RUN_FRAMES),
+    "automotive": (24, RUN_FRAMES),
 }
 POSES = {name: {f: pose_id(name, f) for f in frames} for name, frames in FRAMES.items()}
 
 REGIONS = {
+    "automotive": dict(windshield=(944, 528, 1248, 624),
+                       seat_through_glass=(959, 540, 1023, 620),
+                       upper_windshield=(1098, 463, 1170, 479),
+                       front_joint=(1180, 526, 1300, 622),
+                       rear_joint_left=(561, 447, 597, 463),
+                       rear_joint_right=(782, 409, 809, 425),
+                       rear_flat=(630, 432, 735, 450),
+                       side_window=(600, 519, 699, 566),
+                       mirror_housing=(644, 577, 832, 663)),
     "wires": {f"{side}_{label}": (x, y, x+852, y+232)
               for side, x in (("sky", 55), ("wall", 1018))
               for label, y in zip(("035", "065", "125", "250"), (43, 295, 547, 799))},
@@ -42,3 +55,19 @@ REGIONS = {
 
 def ref_name(name, frame):
     return f"{name}-{POSES[name][frame]:02d}.exr"
+
+
+def select_cases(selection=None, *, baking=False, folder=Path(__file__).resolve().parent):
+    """An absent local fixture is optional only for an implicit selection."""
+    names = list(POSES if selection is None else selection)
+    if "automotive" not in names:
+        return names
+    files = [folder / "automotive.blend"]
+    if not baking:
+        files.append(folder / "reference" / ref_name("automotive", 24))
+    missing = [p for p in files if not p.is_file()]
+    if missing:
+        if selection is not None or len(missing) != len(files):
+            raise FileNotFoundError("Local automotive fixture missing: " + ", ".join(map(str, missing)))
+        names.remove("automotive")
+    return names

@@ -543,6 +543,13 @@ impl GpuReferenceTracer {
             sorted,
             guided: self.guiding,
             optical: self.optical,
+            rr_glass: self.optical
+                && palette.has_closed_volumes
+                && palette.has_glass
+                && matches!(
+                    input.filter.map(|f| f.method),
+                    Some(super::RayFilter::RayReconstruction(_))
+                ),
             signals: if self.split && film.is_some() {
                 Signals::Coverage
             } else if distances {
@@ -626,7 +633,9 @@ impl GpuReferenceTracer {
         let rr_surface = self
             .shared_guides
             .as_ref()
-            .filter(|_| features.distance_suffix());
+            // A separate glass preparation pass needs both virtual depth
+            // and specular distance. The one-plane form has just one slot.
+            .filter(|_| features.distance_suffix() && !features.rr_glass);
         let planes = if surface_path {
             // The full surface integrator owns the SDK targets directly.
             // Neither the public atlas nor continuation scratch is needed.
@@ -826,7 +835,10 @@ impl GpuReferenceTracer {
                 raw.push(sky.sky_projection());
             }
         }
-        if let Some(f) = filter {
+        if let Some(f) = input
+            .filter
+            .filter(|_| filter.is_some() || features.rr_glass)
+        {
             // Row 24 is reserved for a stratified daylight projection.
             raw.resize(25, [0; 4]);
             raw.push(f.view_z.map(f32::to_bits));

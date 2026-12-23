@@ -37,7 +37,7 @@ transport.render(scene, &primary, &lights, settings)?.wait()?;
 
 单个内置 RR、REBLUR 或 RELAX 滤镜可以直接接收光照阶段写入的 SDK 输入。适用条件见下文的 Deferred Local 单样本路径。材质着色、辐射累加和运动计算保持 FP32。滤镜仍会执行重建和合成。自定义插件默认使用完整引导数据。只消费命中距离的滤镜仍可通过 `RayPass::surface_targets` 提供三个半精度纹理，按当帧分量图集高度判断是否启用。
 
-每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。Path 和 Deferred Hybrid 可在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，在 Blender 勾选同名开关，或设置 `path_roulette: true`，按路径权重随机终止。在 1 SPP 的 Path 融合降噪模式下，如果没有发光表面、面光源、介质、镜面透射和缓存，粗糙表面反弹的光线命中下一个表面后，就可以在着色前做第一次轮盘。首表面直接光和这段反弹直接看到的天空完整保留。其他路径沿用着色后的轮盘。继续的路径按概率倒数补偿。玻璃透射后的路径不再参与轮盘，但仍受反弹上限约束。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。反弹上限低于 2 或 Hybrid 使用 Integrated 时忽略。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。
+每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。Path 和 Deferred Hybrid 可在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，在 Blender 勾选同名开关，或设置 `path_roulette: true`，按路径权重随机终止。在 1 SPP 的 Path 融合降噪模式下，如果没有发光表面、面光源、介质、镜面透射和缓存，粗糙表面反弹的光线命中下一个表面后，就可以在着色前做第一次轮盘。首表面直接光和这段反弹直接看到的天空完整保留。其他路径沿用着色后的轮盘。继续的路径按概率倒数补偿。只有当前采到的玻璃或水面透射跳过本次轮盘。连续透射逐次保护，后续反射或漫反射恢复正常判断。反弹上限不变。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。反弹上限低于 2 或 Hybrid 使用 Integrated 时忽略。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。
 
 **Threshold (%)** 决定哪些间接路径一定继续。Studio 用百分比，默认 25%，对应 Blender 和 Rust 的 `roulette_threshold` 为 `0.25`。例如填 5%（`0.05`）时，吞吐量最大通道达到 0.05 的路径一定继续，0.025 的路径有一半机会继续，最低继续概率为 1/8。降低阈值会保留更多弱路径。
 
@@ -74,6 +74,8 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 在 DX12 或 Vulkan 上先提交主可见性、材质和光源，再调用 `GpuReferenceTracer::new(&primary)` 与 `render(scene, &primary, &lights, settings)`。等待末次提交后读取 `output()` 的浮点线性 RGB。Alpha 为有效样本比例，低于 1 时不能用作参考。每次调用从零开始，支持最多 32 次次级命中。
 
 仓库根目录运行 `python scripts/reference/run.py --blender blender` 可生成原始模型、Cycles 对照、两端 EXR、PNG 和误差报告。`--scene` 支持 workshop、automotive、interior、machine、glass。默认三帧，使用 OptiX。可加 `--cpu` 让 Cycles 在 CPU 上运行。Tileink 的路径仍在 GPU 上计算。
+
+在薄且近似平行的封闭玻璃上，透射占主导时，RR 可以用玻璃后物体的虚像深度和运动，同时保留独立的反射运动。反射与透射共享一张 HDR 输入，强倒影仍可能遮住暗处的细节。厚透镜与开放水面保留原有引导。
 
 ## 用地址取样
 

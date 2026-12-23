@@ -8,3 +8,6 @@ __pycache__/
 /website/build
 /website/.docusaurus
 /nrc_session_log.txt
+# Local automotive scene and Cycles reference
+/scripts/blender/rr_quality/automotive.blend*
+/scripts/blender/rr_quality/reference/automotive-*.exr

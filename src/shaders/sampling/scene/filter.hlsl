@@ -108,8 +108,17 @@ void prepare(uint2 p:SV_DispatchThreadID){
 #endif
     float2 mv=visibility[p+2*step_y].xy;
 #if RR
-    // A rejected reflection must never invalidate the primary surface.
-    // optics.xy is the mirror path even when transmission dominates.
+#if !SHARED_SURFACE
+    // Only a resolved closed dielectric publishes a virtual depth.
+    // Its motion may still reject history on disocclusion.
+    if(shift.w>0 && specular.w>0){
+        float virtual_z=optics[p+step_y].w;
+        if(virtual_z<0){
+            z=-virtual_z;
+            mv=optics[p].zw;
+        }
+    }
+#endif
     motion_out[p]=ti_filter_flow(mv,shift.xy,uint2(w,h));
     // An untraced lobe has no reflected object. Only a traced optical
     // path can carry a rejection, even when its hit distance is finite.

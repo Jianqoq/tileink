@@ -1,6 +1,6 @@
 # RR F detail regressions
 
-[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The reference files are independent of Tileink and require no downloads.
+[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The bundled references are independent of Tileink. Automotive glass uses an optional local scene and reference.
 
 ## Run a check
 
@@ -30,12 +30,19 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | courtyard | Pan to rest, gold ribs, reflected edges, gaps, contact shadows, beam | 23, 24, 30 | 23, 24 |
 | studio | Glass, polished metal, satin, thin rails and two area lights | 8, 24, 30 | 24 |
 | thicket | 60 trees, 231,840 geometric leaves, 620 alpha-tested ferns and shaded ground | 8, 24, 30 | 24 |
+| automotive | Front and rear glass, reflected wall joints, neighboring flat glass, side window and mirror housing | 24, 30 | 24 |
+
+### Automotive glass
+
+Keep `automotive.blend` and `reference/automotive-24.exr` locally in this directory. Both files are ignored by Git. The default run includes this case if both are installed and reports its omission if neither is present. A partial installation fails the default run. An explicit `--case automotive --backend dx12 vulkan --check` requires both files. The manifest and score limits remain versioned. The camera orbits 0.15° per frame to the original 55 mm view. Frame 24 checks the arrival and frame 30 checks the settled image. Both use the same Cycles 8192 SPP reference, seed 42, 32-bit linear RGBA. The other cases keep their original 4096 SPP references. The case adds 80 keys and 280 independent limits. The seat viewed through the glass and the upper windshield highlight have separate error limits. Compare the narrow wall reflections alongside the flat glass to catch invented streaks. Only the painted back of the side mirror faces the camera.
+
+The car geometry comes from [CarConcept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept), © 2024 Darmstadt Graphics Group GmbH, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The test scales, rotates and grounds it, closes the glass surfaces and assigns constant materials without logo textures. The packed [Courtyard](https://polyhaven.com/a/courtyard) environment by Greg Zaal, Poly Haven, is CC0. The test uses the Blender distribution of this environment. These assets retain their own licenses.
 
 An unchanged pose shares one Cycles file. Every distinct scored view and the preceding poses needed for motion checks have a reference. The fixtures isolate visual symptoms with portable geometry. The [original Riverbend valley comparison](../../../docs/native/experiments/riverbend.md) is a separate full-scene measurement. The target of reducing the canopy detail error by 50% is tracked there independently of these regression limits.
 
 ## Limits and units
 
-The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The provisional table contains 444 keys and 1,656 scalar limits. It records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
+The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The original five cases contain 444 keys and 1,656 scalar limits. Including automotive glass brings the table to 524 keys and 1,936 scalar limits. The table records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
 
 - `rgb_mae` measures mean absolute channel error.
 - `gradient_mae` measures mean absolute error of horizontal and vertical signed luminance differences within the rectangle. It penalizes both blurred and invented edges.
@@ -53,6 +60,6 @@ The separate valley metric uses the cosine similarity of gradients. It has diffe
 & 'F:/Blender/blender.exe' -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/rr_quality/bake.py -- target/rr-quality/new-cycles --case thicket
 ```
 
-3. Inspect new EXRs and their settings. Use Cycles OptiX, a box pixel filter, seed 17, 4096 SPP, six bounces, no adaptive termination, clamping, denoising, compositing or motion blur. Keep the new files and their SHA-256 digests with the test. Preserve the existing reference set. Changes to a previously scored view require a distinct case.
+3. Inspect new EXRs and their settings. Use Cycles OptiX, a box pixel filter, six bounces, no adaptive termination, clamping, denoising, compositing or motion blur. The defaults are seed 17 and 4096 SPP. Record any higher-sample fixtures in `REFERENCE_OVERRIDES` and the manifest. Keep the reference files locally and version their SHA-256 digests. Do not upload models or images. Preserve the existing reference set. Changes to a previously scored view require a distinct case.
 4. Render affected cases on both backends with `--check --save-images`. Missing keys intentionally fail after writing the measurements. Confirm that the original issue is detected and the fix reproduces in a fresh process. Add only the new keys from the accepted, reproducible measurements. Run the same check again and inspect the diff.
 5. For scoring or metadata changes, run `python -B -m unittest discover -s scripts/blender/rr_quality -p test_metrics.py` with NumPy installed.

@@ -24,6 +24,9 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
     float tail=l.tail.x;
     if(!rough_only && choices.x<tail){
         x.through=uint(choices.y>=l.tail.y);
+#if TI_ROULETTE
+        x.glass_transmission=x.through!=0u;
+#endif
         x.dir=normalize(l.t*disk.x+l.b*disk.y+l.n*((x.through!=0u?-1:1)*sqrt(saturate(1-u.x))));
         if(dot(x.dir,g)*(x.through==0u?1:-1)<=0)return (TiScatter)0;
         x.spread=1;
@@ -71,6 +74,9 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
                 float f=l.eta==1?0:ti_interface_f(l,l.thin!=0u?v.z:dot(v,h));
                 if(choices.y>=f){
                     x.through=1u;
+#if TI_ROULETTE
+                    x.glass_transmission=true;
+#endif
                     if(l.thin!=0u||l.eta==1){
                         d=-v;
                         x.delta=1u;

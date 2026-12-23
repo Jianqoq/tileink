@@ -90,6 +90,7 @@ pub(super) struct Features {
     pub compact: bool,
     pub blue: bool,
     pub optical: bool,
+    pub rr_glass: bool,
     pub guided: bool,
     pub signals: Signals,
     pub volume: bool,
@@ -164,8 +165,8 @@ impl Features {
     }
 
     const fn fixed_local(self) -> bool {
-        // The short record has no refraction flag. On the inline cutout
-        // path all transmission is diffuse, so that flag is always false.
+        // Only the inline diffuse cutout variant uses the short roulette
+        // record. Keep the other transport variants on their existing ABI.
         let no_refraction =
             self.inline_path && self.rough_base && self.diffuse_only_transmission && !self.volume;
         self.fixed_level_queue
@@ -581,6 +582,7 @@ pub(super) fn kernel(
         signals,
         guided,
         optical,
+        rr_glass,
         volume,
         open_only,
         single_solid,
@@ -730,6 +732,9 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if optical && rr_glass {
+        specialization.push_str("#define TI_RR_GLASS 1\n");
+    }
     if let Some(pt) = restir_pt {
         use std::fmt::Write as _;
         writeln!(
@@ -1087,8 +1092,13 @@ pub(super) fn kernel(
         },
         layout,
     )?;
+    // On Vulkan the integrated single-volume megakernel can fault as a
+    // shader object after a palette change. Use a compute pipeline for
+    // the same SPIR-V. Local and Deferred use different entry bodies.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    if standalone || raygen {
+    let shader_object = standalone && (local || deferred || !single_solid);
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if shader_object || raygen {
         let mut pipeline = pipeline;
         for step in std::rc::Rc::make_mut(&mut pipeline.passes) {
             if let crate::shared::shader::ShaderKernelCode::Source { execution, .. } =
@@ -1140,6 +1150,7 @@ mod tests {
             compact: false,
             blue: false,
             optical: true,
+            rr_glass: false,
             guided: true,
             signals: Signals::Split,
             volume: true,

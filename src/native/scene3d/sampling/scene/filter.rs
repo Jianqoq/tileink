@@ -121,7 +121,6 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
     // carries primary sheet illumination. Blue must not become a distance.
     motion[6] = [-1., 0.25, 0.5, 0.75];
     motion[7][0] = 1.;
-    let optics = device.upload([4, 2], &motion)?;
     // The distance-only producer omits RGB lighting, not either motion
     // vector. The third pixel falls back to the measured glossy distance.
     for i in 0..4 {
@@ -142,6 +141,14 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
             FilterStage::Prepare
         };
         let kernel = pipeline(RayFilter::RayReconstruction(RayModel::F), size, stage)?;
+        // A moving target behind glass must drive both depth and motion,
+        // including when the independent reflection was disoccluded.
+        let mut optical = motion;
+        if height != 1 {
+            optical[0][2..].copy_from_slice(&[0.75, -0.375]);
+            optical[4] = [1., 2., 3., -7.];
+        }
+        let optics = device.upload([4, 2], &optical)?;
         let lobes = device.upload([4, height], values)?;
         let mut b = NativeShaderBatch::new(&ctx);
         let params = [[0.0f32, 0., 1., 0.], [0.25, -0.125, mode, 1.]];
@@ -161,9 +168,9 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
         b.record(&kernel, &args)?;
         // The shared pipeline binds just the six remaining RR outputs.
         for slot in if height == 1 {
-            [4, 9, 6, 8]
+            [4, 9, 6, 8, 5]
         } else {
-            [4, 12, 9, 11]
+            [4, 12, 9, 11, 6]
         } {
             b.batch
                 .readback(args[slot].0)
@@ -194,9 +201,16 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
         }
         let data = b.submit()?.readback()?;
         // Half-float pairs after jitter removal and conversion to normalized UV.
-        // Every primary is (+.125,+.125). Reflections are respectively
+        // Surface motion is (+.125,+.125). Reflections are respectively
         // rejected, valid (-.25,+.5), untraced and missed.
-        assert_eq!(data[0], bytemuck::bytes_of(&[0x3000u16; 8]));
+        let mut flows = [0x3000u16; 8];
+        let mut depths = [1.0f32; 4];
+        if height != 1 {
+            flows[..2].copy_from_slice(&[0x3400, 0xb800]); // (+.25,-.5)
+            depths[0] = 7.;
+        }
+        assert_eq!(data[0], bytemuck::bytes_of(&flows));
+        assert_eq!(data[4], bytemuck::bytes_of(&depths));
         assert_eq!(
             data[1],
             bytemuck::bytes_of(&[0x4000u16, 0x4000, 0xb400, 0x3800, 0, 0, 0x4000, 0x4000])
@@ -206,7 +220,7 @@ fn rr_separates_reflection_rejection_from_receiver_motion() -> Result<()> {
         if height == 1 {
             // Cubic B-spline integrated at a quarter-pixel shift. The
             // coefficients sum to 384/384, including the dark background.
-            for (i, value) in data[4].chunks_exact(16).enumerate() {
+            for (i, value) in data[5].chunks_exact(16).enumerate() {
                 let rgba: [f32; 4] = bytemuck::pod_read_unaligned(value);
                 let k = [1., 121., 235., 27.][i] / 384. - f32::from(i == 2);
                 for (v, sun) in rgba.into_iter().zip([0.25, 0.5, 0.75, 0.]) {

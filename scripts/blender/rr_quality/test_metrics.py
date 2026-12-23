@@ -25,17 +25,41 @@ class QualityTests(unittest.TestCase):
 
     def test_references_match_every_distinct_pose(self):
         folder = Path(__file__).parent / "reference"
-        images = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["images"]
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["overrides"], cases.REFERENCE_OVERRIDES)
+        self.assertEqual(manifest["overrides"]["automotive"]["samples"], 8192)
+        images = manifest["images"]
         expected = {cases.ref_name(name, frame)
                     for name, poses in cases.POSES.items() for frame in poses}
         self.assertEqual(images.keys(), expected)
-        self.assertEqual({p.name for p in folder.glob("*.exr")}, expected)
-        for name, digest in images.items():
-            self.assertEqual(hashlib.sha256((folder / name).read_bytes()).hexdigest(), digest)
+        installed = {cases.ref_name(name, frame)
+                     for name in cases.select_cases() for frame in cases.POSES[name]}
+        self.assertEqual({p.name for p in folder.glob("*.exr")}, installed)
+        for name in installed:
+            self.assertEqual(hashlib.sha256((folder / name).read_bytes()).hexdigest(), images[name])
         for name, poses in cases.POSES.items():
             for frame in poses:
                 if frame != min(poses):
                     self.assertIn(cases.pose_id(name, frame-1), poses.values())
+
+    def test_local_automotive_requires_both_files_when_selected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.assertEqual(cases.select_cases(folder=folder), [n for n in cases.POSES if n != "automotive"])
+            with self.assertRaises(FileNotFoundError):
+                cases.select_cases(["automotive"], folder=folder)
+            scene = folder / "automotive.blend"
+            scene.touch()
+            self.assertIn("automotive", cases.select_cases(folder=folder, baking=True))
+            with self.assertRaises(FileNotFoundError):
+                cases.select_cases(folder=folder)
+            (folder / "reference").mkdir()
+            (folder / "reference" / cases.ref_name("automotive", 24)).touch()
+            self.assertIn("automotive", cases.select_cases(folder=folder))
+            scene.unlink()
+            with self.assertRaises(FileNotFoundError):
+                cases.select_cases(folder=folder)
+            self.assertEqual(cases.select_cases(["studio"], folder=folder), ["studio"])
 
     def test_frozen_limits_cover_all_backends_and_survive_subset_updates(self):
         path = Path(__file__).parent / "best.csv"

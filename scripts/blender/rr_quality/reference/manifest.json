@@ -5,6 +5,13 @@
   ],
   "engine": "CYCLES",
   "samples": 4096,
+  "overrides": {
+    "automotive": {
+      "samples": 8192,
+      "seed": 42,
+      "depth": "32"
+    }
+  },
   "bounces": 6,
   "filter": "BOX",
   "size": [
@@ -14,6 +21,7 @@
   "denoising": false,
   "adaptive": false,
   "images": {
+    "automotive-24.exr": "bdabdef6f4f7cfe33ca4ac9859dadfb64c8e37160842879eeba66ca0c544737d",
     "wires-24.exr": "ac0e43ee01b12277ac7e583c4de49e3dc94b07e55ca5b41cf84f964d80285b4e",
     "grove-24.exr": "8b0e6532c229efbc24588b01bbb560abc18649409016a53a727f15e280f0877c",
     "grove-25.exr": "95f7ef3815b2dfa8c63d921ffc5f5350dfef31727725adf64ea885ab7aec7752",

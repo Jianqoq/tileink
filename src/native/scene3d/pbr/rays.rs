@@ -41,7 +41,8 @@ pub struct RaySettings {
     pub indirect_denoise: [f32; 3],
     /// Opt into compensated Russian roulette for Path or Deferred Hybrid.
     /// Starts after the first indirect hit, preserves camera SPP and the
-    /// bounce limit, and can increase noise. Disabled by default.
+    /// bounce limit, and can increase noise. Each glass transmission is
+    /// protected only for its own segment. Disabled by default.
     /// ORCA seeds always trace independently to the configured limit.
     pub path_roulette: bool,
     /// Path throughput at which continuation becomes certain when

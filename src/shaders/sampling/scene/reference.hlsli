@@ -147,6 +147,9 @@ void ti_sheet_scatter(inout TiScatter x,TiLobes l,float3 view,float3 normal,floa
         float pdf;
         ti_sky_sample(float2(u.x,u.y/sky),x.dir,incoming,pdf);
         x.through=uint(dot(normal,x.dir)<0);
+#if TI_ROULETTE
+        x.glass_transmission=false;
+#endif
         x.spread=1;
         x.delta=0;
         x.pdf=(1-sky)*ti_bsdf_pdf(l,view,x.dir,normal)+sky*pdf;
@@ -277,9 +280,6 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     float prev_pdf=1,sky_mass=0;
     float3 receiver=0,receiver_n=0;
     bool atom=true,found=true;
-#if TI_ROULETTE || TI_LOCAL || TI_WAVEFRONT
-    bool refracted=false;
-#endif
 #if TI_VCM
     float reserved=0;
     bool prior_connectable=false;
@@ -287,7 +287,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     uint start=0;
 #if TI_LOCAL_RESUME
     start=TI_LOCAL_SPLIT+1u;
-    ti_local_load(local_address,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
+    ti_local_load(local_address,hit,view,beta,radiance,cone,atom,receiver,receiver_n,
         prev_pdf,frame,origin,media,
         signals,primary,fraction
 #if TI_VCM
@@ -299,7 +299,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     start=settings.features.x;
     uint id=p.x+p.y*settings.region.x;
     if(start>0){
-        ti_resume(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,refracted,media,receiver,receiver_n,
+        ti_resume(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
             cone,frame,signals,primary,fraction);
     }else
 #endif
@@ -889,10 +889,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #if TI_ROULETTE
         // Continuations from shaded indirect vertices get one independent
         // draw per outgoing segment, before observing its next hit.
-        // Do not repeatedly play roulette through a refractive stack.
-        // A weak path behind a window can dominate a small visible detail.
-        refracted=refracted || (x.through!=0u && l.glass>0);
-        if(bounce>=1u && !refracted){
+        // Protect each transmission through a stack independently. The
+        // next scatter makes a new decision, including after a queue cut.
+        if(bounce>=1u && !x.glass_transmission){
             float p_continue=ti_survival(beta);
             uint key=ti_pcg(settings.options.x^0xcef01327u^settings.region.w);
             key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
@@ -1027,7 +1026,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 #endif
         if(bounce==TI_LOCAL_SPLIT && found && !keep_inline){
-            ti_local_save(p,hit,view,beta,radiance,cone,atom,refracted,receiver,receiver_n,
+            ti_local_save(p,hit,view,beta,radiance,cone,atom,receiver,receiver_n,
                 prev_pdf,frame,origin,media,
                 signals,primary,fraction
 #if TI_VCM
@@ -1042,7 +1041,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // Sort only populated first extensions. Misses (including paths
         // inside a medium) finish locally. The sparse tail stays in registers.
         if(!TI_SORTED || (bounce==0 && found && settings.features.y>0)){
-        ti_suspend(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,refracted,media,receiver,receiver_n,
+        ti_suspend(id,hit,found,origin,view,beta,radiance,prev_pdf,atom,media,receiver,receiver_n,
             cone,frame,signals,primary,fraction);
         pending=true;
         return 0;

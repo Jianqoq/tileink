@@ -3,6 +3,11 @@ struct TiScatter {
     float3 dir;
     float pdf,spread;
     uint delta,through;
+#if TI_ROULETTE
+    // Diffuse backlighting can also cross the surface. Only a sampled
+    // dielectric transmission is exempt from this segment's roulette.
+    bool glass_transmission;
+#endif
 };
 float3 ti_visible_normal(float3 v,float2 alpha,float2 disk){
     float3 vh=normalize(float3(v.xy*alpha,v.z));

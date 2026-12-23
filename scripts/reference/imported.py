@@ -66,7 +66,7 @@ def close_sheet(ob):
     raise ValueError(f'cannot construct nonintersecting solid glass for {ob.name}')
 
 
-def place(root, name, span, center, angle=0):
+def place(root, name, span, center, angle=0, *, ground=False):
     path = root / (name+'.glb')
     sources[name] = sha256(path.read_bytes()).hexdigest()
     before = set(bpy.data.objects)
@@ -82,7 +82,10 @@ def place(root, name, span, center, angle=0):
     bounds = [pose @ Vector(corner) for ob, pose in zip(shapes, poses) for corner in ob.bound_box]
     lo, hi = [Vector([op(col) for col in zip(*bounds)]) for op in (min, max)]
     pivot = (lo+hi)/2
-    pivot.z = lo.z
+    # Rotated local bounds can extend below every point of a wheel.
+    # Move the assembly as a rigid unit, keeping its scale and XY framing.
+    pivot.z = min((pose @ v.co).z for ob, pose in zip(shapes, poses)
+                  for v in ob.data.vertices) if ground else lo.z
     transform = Matrix.Translation(Vector(center)) @ Matrix.Scale(span/max(hi-lo), 4) @ Matrix.Translation(-pivot)
     converted = {}
     for ob, pose in zip(shapes, poses):
@@ -129,6 +132,6 @@ def assemble(root, scene):
     elif scene == 'machine':
         place(root, 'ChronographWatch', .397, (0, 0, .001), 35)
     elif scene == 'automotive':
-        place(root, 'CarConcept', .637, (0, 0, .001), 90)
+        place(root, 'CarConcept', .637, (0, 0, 0), 90, ground=True)
     else:
         raise ValueError(scene)

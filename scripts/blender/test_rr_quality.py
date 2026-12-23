@@ -116,12 +116,15 @@ def run_case(name, api, spp, refs, capture):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", nargs="+", choices=cases.POSES, default=list(cases.POSES))
+    parser.add_argument("--case", nargs="+", choices=cases.POSES)
     parser.add_argument("--backend", nargs="+", choices=cases.BACKENDS, default=cases.BACKENDS)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--save-images", action="store_true", help="Save measured RR frames as EXR")
     parser.add_argument("--check", action="store_true", help="Compare without tightening source limits")
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
+    args.case = cases.select_cases(args.case)
+    if "automotive" not in args.case and "--case" not in sys.argv:
+        print("Local automotive inputs absent, running the bundled cases only.", flush=True)
     if len(set(args.case)) != len(args.case) or len(set(args.backend)) != len(args.backend):
         parser.error("Repeated cases or backends would overwrite an earlier result")
     directory = ROOT.parents[1] / "target/rr-quality"
@@ -131,6 +134,7 @@ def main():
     manifest = json.loads((REF / "manifest.json").read_text(encoding="utf-8"))
     files = {cases.ref_name(s, f) for s, frames in cases.POSES.items() for f in frames}
     if (manifest["images"].keys() != files or manifest["size"] != list(cases.SIZE)
+            or manifest.get("overrides", {}) != cases.REFERENCE_OVERRIDES
             or manifest["samples"] != cases.CYCLES_SPP or manifest["bounces"] != cases.BOUNCES
             or manifest["engine"] != "CYCLES" or manifest["denoising"] or manifest["adaptive"]
             or manifest["filter"] != "BOX"):

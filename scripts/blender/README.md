@@ -96,6 +96,8 @@ At native resolution, Tileink checks the low-frequency brightness of RR output a
 
 RR tracks smooth dielectric reflections independently of surface motion. At 1 SPP, eligible Deferred Local scenes with a single directional light, a concentrated HDR sky and diffuse thin sheets resolve direct sunlight separately from stochastic radiance. At higher sample counts the existing multisample coverage path stays active. See [the image comparison and limitations](../../docs/native/forest-ptlas-rr.md).
 
+RR can follow objects seen through thin closed panes. It pairs their apparent depth with their motion and keeps independent reflection motion. Both contributions share a single HDR input, so strong reflections may obscure a dim interior. See the [moving windshield comparison](../../docs/native/experiments/riverbend-water.md).
+
 The ZIP contains no vendor bridge DLLs. The extension uses the same native SDK adapters as the renderer. For example, with existing bridges built in this checkout, start Blender from the following environment.
 
 ```powershell
@@ -105,7 +107,7 @@ $env:PATH = "$(Resolve-Path target/nrd/Release);$env:PATH"
 & "F:/Blender/blender.exe"
 ```
 
-**Russian roulette** defaults to off. With Path or Deferred Hybrid and at least two bounces, it can terminate weak paths after the first indirect hit. Surviving paths receive reciprocal probability weights. Paths transmitted through glass remain exempt. Camera samples and the bounce limit stay fixed, but noise can increase. Path can use ORCA and roulette together. Seed pixels skip roulette. A cache hit supplies the remaining indirect light. Other paths still use the selected threshold. The worker accepts `path_roulette` (optional, default `false`) and returns the effective flag in its reply. Integrated Hybrid ignores the request.
+**Russian roulette** defaults to off. With Path or Deferred Hybrid and at least two bounces, it can terminate weak paths after the first indirect hit. Surviving paths receive reciprocal probability weights. Each glass or water transmission skips roulette for that event. Later reflection and diffuse events use the normal probability again. Camera samples and the bounce limit stay fixed, but noise can increase. Path can use ORCA and roulette together. Seed pixels skip roulette. A cache hit supplies the remaining indirect light. Other paths still use the selected threshold. The worker accepts `path_roulette` (optional, default `false`) and returns the effective flag in its reply. Integrated Hybrid ignores the request.
 
 For fused, filtered 1 SPP Path with rough non-emitting surfaces, no area lights, specular transmission, media or cache, the first survival test occurs after finding the indirect receiver and before shading it. Primary direct lighting and BSDF paths reaching the sky on this segment retain their full contribution. Other paths keep the post-shading decision.
 
@@ -178,7 +180,7 @@ Use `program.material(slot, width, height, base=0, surface=1, transmission=1, no
 
 ## Regression tests
 
-The [RR detail tests](rr_quality/README.md) compare native Path RR F at 1 and 4 SPP against saved 4096 SPP Cycles images. Use the affected scene and backend for a targeted check. Every new RR artifact needs a reproducing view or region.
+The [RR detail tests](rr_quality/README.md) compare native Path RR F at 1 and 4 SPP against saved Cycles images. The local automotive fixture uses 8192 SPP. The bundled cases use 4096 SPP. Use the affected scene and backend for a targeted check. Every new RR artifact needs a reproducing view or region.
 
 From a writable repository root, after packaging,
 

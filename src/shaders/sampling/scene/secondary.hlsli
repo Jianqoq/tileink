@@ -74,9 +74,13 @@ bool ti_same_path(uint2 p,float2 flow,uint primary,uint target,bool through){
 }
 float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
                      TiMedia media,TiInterface boundary,out float distance,out float identity,
+                     out float3 target_normal,out float apparent,out bool thin_exit,
                      float2 receiver=0){
     distance=65504;
     identity=0;
+    target_normal=0;
+    apparent=0;
+    thin_exit=false;
     float eta=l.thin!=0u?1:l.eta;
 #if TI_ORDERED_MATH
     // The optical reflection guide rounds both x and z products before
@@ -119,6 +123,10 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
                     TiInterface layer=ti_surface_boundary(media,guide.obj,dot(cross(e,f),d)<0,
                         max(1.0f,read_image(0,int2(3,row)).z),true,mr.w);
                     if(!ti_cross(media,layer,guide.obj))break;
+                    // The reflected path does not depend on finding a
+                    // receiver behind the pane or on the exit direction.
+                    if(step==0u && media.depth==0u)
+                        thin_exit=abs(travel-optical)<=ti_camera_cone(hit.position).x;
                     float rel=layer.from_ior/layer.to_ior;
                     d=refract(d,guide.normal,rel);
                     if(dot(d,guide.normal)>=0)break;
@@ -130,6 +138,15 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
         }
         identity=float(guide.obj+1u);
         distance=travel;
+        target_normal=guide.normal;
+        // Only substitute a virtual plane after leaving the stack. If
+        // refraction displaced depth by more than a pixel footprint or
+        // bent the exit ray, a lens needs the original receiver guides.
+        // This decision must also be valid on cuts and disocclusions.
+        float bend=1-saturate(dot(-view,d));
+        if(through && step>0u && media.depth==0u && bend<=0.0005f
+           && abs(travel-optical)<=ti_camera_cone(hit.position).x)
+            apparent=optical;
         float2 flow=ti_virtual_motion(p,hit,guide,view,l.n,optical,through);
         if(!ti_same_path(p,flow,hit.obj,guide.obj,through))return 1e8f;
 #if !TI_FILTER_OUTPUT || TI_DISTANT_PATH
@@ -137,7 +154,6 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
             // Exit direction is invariant for parallel panes. A strongly
             // curved lens violates the virtual plane model. Fall back to
             // receiver motion instead of smearing across unrelated pixels.
-            float bend=1-saturate(dot(-view,d));
 #if TI_FILTER_OUTPUT
             float2 surface=receiver;
 #else
@@ -157,23 +173,51 @@ float2 ti_track_lobe(uint2 p,TiHit hit,TiLobes l,float3 view,bool through,
 }
 void ti_secondary(uint2 p,TiHit hit,TiLobes l,float3 view,bool glass,TiMedia media,TiInterface boundary,inout TiSignals g){
     float a,b=65504,reflected,transmitted=0;
-    float2 r=ti_track_lobe(p,hit,l,view,false,media,boundary,a,reflected);
+    float3 mirror_n,behind_n;
+    float mirror_depth,behind_depth=0;
+    bool unused,thin_exit=false;
+    float2 r=ti_track_lobe(p,hit,l,view,false,media,boundary,a,reflected,mirror_n,mirror_depth,unused);
     float2 t=1e8f;
     float2 receiver=0;
 #if TI_FILTER_OUTPUT && TI_DISTANT_PATH
     receiver=g.screen.xy;
 #endif
-    if(glass)t=ti_track_lobe(p,hit,l,view,true,media,boundary,b,transmitted,receiver);
-    bool refracted=glass && b<65504 && ti_interface_f(l,saturate(dot(view,l.n)))<0.5f;
+    if(glass)t=ti_track_lobe(p,hit,l,view,true,media,boundary,b,transmitted,behind_n,behind_depth,thin_exit,receiver);
+    float fresnel=glass?ti_interface_f(l,saturate(dot(view,l.n))):1;
+    bool refracted=glass && b<65504 && fresnel<0.5f;
 #if TI_RR_OUTPUT
-    // Mirror motion and surface motion are independent inputs to RR.
-    // A dominant transmitted ray still controls the hit distance.
     g.motion=r;
 #else
     g.motion=refracted?t:r;
 #endif
     g.specular_distance=refracted?b:a;
     float4 target=float4(float(hit.obj+1u),reflected,transmitted,g.specular_distance);
+#if TI_RR_GLASS
+    // A grazing pane can be dominated by reflection. Its reflected
+    // creases are independent of the choice of receiver motion.
+    bool mirror=thin_exit && reflected>0 && 3*fresnel>=1;
+    if((mirror || behind_depth>0) && boundary.op==1u && reflected>0 && fresnel>0){
+        g.normal=reflect(mirror_n,l.n);
+        g.specular_distance=a;
+        target.w=a;
+    }
+    // Include both interfaces of a near-parallel pane when choosing the
+    // motion and depth pair. The internal reflection series sums to
+    // 2F/(1+F) for parallel lossless glass.
+    if(boundary.op==1u && (mirror || behind_depth>0)){
+        float depth=mirror?a:behind_depth;
+        float2 flow=mirror?r:t;
+        float z=min(65504.f,abs(dot(asfloat(TI_RAW(25)),float4(hit.position-view*depth,1))));
+#if TI_RR_OUTPUT
+        g.screen=float3(flow,z);
+#else
+        t=flow;
+        // The full RR atlas already stores specular distance. Its private
+        // optics.w can carry negative virtual view depth without a new UAV.
+        target.w=-z;
+#endif
+    }
+#endif
 #if TI_RR_OUTPUT
     g.optical_target=target;
 #else

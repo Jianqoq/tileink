@@ -113,7 +113,7 @@ bool ti_local_pop(inout uint2 p,uint lane,out uint address){
     return true;
 }
 void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out float3 radiance,
-    out float2 cone,out bool atom,out bool refracted,out float3 receiver,out float3 receiver_n,
+    out float2 cone,out bool atom,out float3 receiver,out float3 receiver_n,
     out float prev_pdf,out TiFootprint frame,out float3 origin,inout TiMedia media,
     inout TiSignals g,inout float3 primary,inout float3 fraction
 #if TI_VCM
@@ -129,10 +129,8 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
 #endif
 #if TI_LOCAL_CONE
     atom=false;
-    refracted=false;
 #else
     atom=(hd.w&1u)!=0;
-    refracted=(hd.w&2u)!=0;
 #endif
 #if (TI_STANDARD && TI_NO_MAPS) || TI_ROUGH_BASE || TI_LINEAR_MAPS
 #if TI_TILE_RECORD
@@ -274,7 +272,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
 #else
 // A lane can reserve at most one record. Preserve all floating-point bits.
 void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
-    float2 cone,bool atom,bool refracted,float3 receiver,float3 receiver_n,
+    float2 cone,bool atom,float3 receiver,float3 receiver_n,
     float prev_pdf,TiFootprint frame,float3 origin,TiMedia media,
     TiSignals g,float3 primary,float3 fraction
 #if TI_VCM
@@ -295,7 +293,6 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #elif !TI_LOCAL_SHORT && !TI_PRIMARY_QUEUE
     float segment=hit.t;
     uint flags=(media.depth<<2)|uint(atom);
-    flags|=uint(refracted)<<1;
     // Bits 2..5 hold the depth of the eight-entry medium stack.
 #if TI_SPATIAL
     flags|=uint(g.transmitted)<<7;

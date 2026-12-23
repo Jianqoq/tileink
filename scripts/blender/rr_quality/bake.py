@@ -27,6 +27,9 @@ def bake(output, names):
                     samples=cases.CYCLES_SPP, bounces=cases.BOUNCES, filter="BOX",
                     size=cases.SIZE, denoising=False, adaptive=False, images={})
     for name in names:
+        overrides = cases.REFERENCE_OVERRIDES.get(name, {})
+        if overrides:
+            manifest.setdefault("overrides", {})[name] = overrides
         poses = cases.POSES[name]
         scene = scenes.create(name)
         render, cycles = scene.render, scene.cycles
@@ -35,16 +38,16 @@ def bake(output, names):
         render.resolution_percentage = 100
         render.use_motion_blur = render.use_compositing = render.use_simplify = False
         cycles.device = "GPU"
-        cycles.samples = cases.CYCLES_SPP
+        cycles.samples = overrides.get("samples", cases.CYCLES_SPP)
         cycles.use_adaptive_sampling = cycles.use_denoising = False
         cycles.pixel_filter_type = "BOX"
-        cycles.seed, cycles.use_animated_seed = 17, False
+        cycles.seed, cycles.use_animated_seed = overrides.get("seed", 17), False
         cycles.max_bounces = cases.BOUNCES
         cycles.diffuse_bounces = cycles.glossy_bounces = cycles.transmission_bounces = cases.BOUNCES
         cycles.sample_clamp_direct = cycles.sample_clamp_indirect = 0.
         fmt = render.image_settings
         fmt.file_format, fmt.color_mode = "OPEN_EXR", "RGB"
-        fmt.color_depth, fmt.exr_codec = "16", "ZIP"
+        fmt.color_depth, fmt.exr_codec = overrides.get("depth", "16"), "ZIP"
         for frame in sorted(set(poses.values())):
             scenes.pose(name, frame)
             file = output / cases.ref_name(name, frame)
@@ -59,6 +62,6 @@ def bake(output, names):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--case", nargs="+", choices=cases.POSES, default=list(cases.POSES))
+    parser.add_argument("--case", nargs="+", choices=cases.POSES)
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:])
-    bake(args.output.resolve(), dict.fromkeys(args.case))
+    bake(args.output.resolve(), dict.fromkeys(cases.select_cases(args.case, baking=True)))
