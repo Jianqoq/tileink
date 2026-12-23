@@ -1,3 +1,17 @@
+#if TI_DENSE_RR_COMPUTE && !defined(__spirv__)
+// Visit adjacent columns of 16 workgroups for traversal locality. Permute
+// whole 8x8 groups before bounds checks so padding moves with the edge pixels.
+// The final short band keeps its original row order.
+{
+    uint2 groups=(settings.region.xy+7u)>>3u;
+    uint2 group=p>>3u;
+    uint band=group.y&~15u;
+    if(band+16u<=groups.y){
+        uint index=(group.y&15u)*groups.x+group.x;
+        p=(uint2(index>>4u,band+(index&15u))<<3u)+(p&7u);
+    }
+}
+#endif
 #if TI_LOCAL
 p.y+=asuint(settings.gates.z);
 #endif

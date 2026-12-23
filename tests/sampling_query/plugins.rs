@@ -496,7 +496,8 @@ fn check_first_receiver(rr: bool) -> Result<()> {
         model,
         material: 0,
     });
-    let size = [173, 107];
+    // Exercise one complete RR camera band, a short band and both padded edges.
+    let size = if rr { [173, 139] } else { [173, 107] };
     let target = ctx.create_texture(size[0], size[1])?;
     let render = |ceiling: bool, roulette: bool| -> Result<Vec<f32>> {
         let mut material = pbr::Material {
@@ -564,10 +565,13 @@ fn check_first_receiver(rr: bool) -> Result<()> {
         } else {
             d.read_f32(&probe.split.take().ok_or("missing split filter input")?)?
         };
-        Ok(guides[..(size[0] * size[1]) as usize]
-            .iter()
-            .map(|p| p[0])
-            .collect())
+        let pixels = &guides[..(size[0] * size[1]) as usize];
+        if rr && !ceiling {
+            for (i, p) in pixels.iter().enumerate() {
+                assert_eq!(p[3], 1., "missing camera sample at pixel {i}");
+            }
+        }
+        Ok(pixels.iter().map(|p| p[0]).collect())
     };
     let sky = render(false, false)?;
     assert!(sky.iter().any(|&x| x > 0.));

@@ -373,7 +373,13 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
 #endif
     uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
     q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
+#if TI_DENSE_RR_COMPUTE && defined(__spirv__)
+    // DXIL already separates the initial query from the loop back edge.
+    // Give SPIR-V the same fast exit when there is no candidate to inspect.
+    if(q.Proceed())do{
+#else
     while(q.Proceed()){
+#endif
 #if !TI_TRIANGLE_QUERY
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
 #endif
@@ -387,6 +393,9 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         }
         if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
+#if TI_DENSE_RR_COMPUTE && defined(__spirv__)
+    while(q.Proceed());
+#endif
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
 #if TI_FUSED_LOCAL || TI_DISTANT_PATH
     // The terminal visibility query only consumes the hit bit.

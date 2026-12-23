@@ -883,6 +883,16 @@ pub(super) fn kernel(
         match method {
             super::RayFilter::RayReconstruction(_) => {
                 specialization.push_str("#define TI_RR_OUTPUT 1\n");
+                // Only the full-frame camera dispatch owns a dense grid of 8x8 groups.
+                if fused
+                    && !raygen
+                    && distant_path
+                    && !queued
+                    && frame_cache.is_none()
+                    && restir_pt.is_none()
+                {
+                    specialization.push_str("#define TI_DENSE_RR_COMPUTE 1\n");
+                }
             }
             super::RayFilter::Reblur => specialization.push_str("#define TI_NRD_OUTPUT 1\n"),
             super::RayFilter::Relax => {
@@ -1780,6 +1790,10 @@ mod tests {
             assert_eq!(text.contains("SV_DispatchThreadID"), !raygen);
             assert_eq!(text.contains("DispatchRaysIndex"), raygen);
             assert!(text.contains("#define TI_FUSED_LOCAL 1"));
+            assert_eq!(
+                text.contains("#define TI_DENSE_RR_COMPUTE 1"),
+                !raygen && cache.is_none()
+            );
             assert!(text.contains("#define TI_ORDERED_MATH 1"));
             assert!(!text.contains("#define TI_CONNECTION_PROFILE 1"));
             assert_eq!(
