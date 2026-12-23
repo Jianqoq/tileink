@@ -1,7 +1,7 @@
 //! Slot edits can reuse a fixed native capacity. Both the native
 //! descriptor changes and the matching shader records travel in the same job.
 use super::{QueryView, Result, SamplingDevice, cache::InstanceKey, invalid};
-use crate::native::runtime::ray::{Acceleration, Build, PoseInput};
+use crate::native::runtime::ray::{Acceleration, Build, MeshInput, PoseInput};
 use glam::Mat4;
 
 // Changes belong to the unsubmitted snapshot. Keep only the destinations of
@@ -241,6 +241,19 @@ impl QueryView {
         policy: BuildPolicy,
         n: usize,
     ) -> Result<()> {
+        self.update_rows(d, edits, policy, n, &[])
+    }
+
+    /// A mesh replacement changes the address in the native record even
+    /// when all scalar fields of the corresponding instance key are equal.
+    pub(super) fn update_rows(
+        &mut self,
+        d: &SamplingDevice,
+        edits: &[(usize, InstanceKey)],
+        policy: BuildPolicy,
+        n: usize,
+        replacements: &[(usize, MeshInput)],
+    ) -> Result<()> {
         let resize = n != self.keys.len();
         let mesh_dirty_flags = self.batch_poses(policy);
         if !resize
@@ -266,13 +279,15 @@ impl QueryView {
         // Changes to a shared pose do not modify a single instance row.
         // Full motion reads the saved vertices. Camera-only visibility reads
         // a per-mesh dirty flag instead of matching per-instance stamps.
-        let poses_only = retain && edits.iter().all(|(i, k)| self.keys[*i] == *k);
+        let replace = !replacements.is_empty();
+        let poses_only = !replace && retain && edits.iter().all(|(i, k)| self.keys[*i] == *k);
         let changed = if poses_only { &[][..] } else { edits };
         // A retained ordinary TLAS has one fixed descriptor per slot. Its
         // last 16 bytes (ID, mask, flags, address) stay valid across both
         // refits and rebuilds. A material, mesh or policy edit uses full rows.
         let moves = cfg!(any(feature = "dx12", feature = "vulkan"))
             && retain
+            && !replace
             && !changed.is_empty()
             && self.map.groups.is_none()
             && self.motion.is_none()
@@ -294,16 +309,20 @@ impl QueryView {
             ];
             append(&mut patches, 0, &[header]);
         }
+        let mut meshes = self.next_inputs();
+        for (slot, input) in replacements {
+            meshes[*slot] = input.clone();
+        }
         for &(index, key) in rows {
             let [a, b, c, _] = key.model.transpose().to_cols_array_2d();
-            if !retain || self.keys[index] != key {
+            if replace || !retain || self.keys[index] != key {
                 if instances.is_empty() {
                     instances.reserve(edits.len());
                 }
                 instances.push(key.placement(index));
             }
             let offset = 16 + index * 80;
-            let input = &self.inputs[key.slot];
+            let input = &meshes[key.slot];
             let row = [
                 [
                     key.slot as f32,
@@ -324,6 +343,11 @@ impl QueryView {
         for index in n..self.keys.len() {
             instances.push(super::slots::spare(index, self.keys[0].slot));
         }
+        // Masked reserve slots alias the first BLAS. Repoint them as well
+        // before the previous allocation is allowed to retire.
+        if replace && self.map.groups.is_none() && rows.first().is_some_and(|(i, _)| *i == 0) {
+            instances.extend(super::slots::padding(&self.keys, self.capacity()));
+        }
         // Retained placements use a separate age limit. A forest of copies
         // should not turn one animated mesh into a full population turnover.
         let affected = edits.len() + self.keys.len().saturating_sub(n);
@@ -335,7 +359,6 @@ impl QueryView {
                 false,
             )
         };
-        let meshes = self.next_inputs();
         let mut build = Build {
             groups: self.map.groups.clone(),
             resident: moves,
@@ -376,7 +399,7 @@ impl QueryView {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         if consumed || !poses_only {
             self.static_rows.clear();
-            if consumed && build.meshes.iter().any(|m| m.compact.is_some()) {
+            if replace || (consumed && build.meshes.iter().any(|m| m.compact.is_some())) {
                 d.geometry.borrow_mut().publish(&build, &map, &d.context);
                 for m in &mut build.meshes {
                     m.compact = None;
@@ -385,14 +408,16 @@ impl QueryView {
         }
         // Only full row replacements can change the placement's geometry or
         // policy. Rigid moves still invalidate proposals for moved emitters.
-        self.parent = (!resize
+        self.parent = (!replace
+            && !resize
             && revision != 0
             && ((moves && self.endpoints == 0)
                 || edits
                     .iter()
                     .all(|(i, k)| !k.policy.endpoints && k.policy == self.keys[*i].policy)))
         .then(|| std::rc::Rc::downgrade(&self.identity));
-        self.geometry_parent = (!resize
+        self.geometry_parent = (!replace
+            && !resize
             && rows.iter().all(|(i, k)| {
                 let prev = self.keys[*i];
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -423,6 +448,13 @@ impl QueryView {
         self.stats = SceneStats::prepared(&map, &build, rows.len() * 80 + usize::from(resize) * 16);
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         self.maintenance.commit(&build);
+        // Commit only after the backend accepted the complete allocation.
+        // An allocation failure must leave descriptors and cached meshes paired.
+        for (slot, input) in replacements {
+            self.meshes[*slot] = std::rc::Rc::clone(&input.geometry);
+            build.meshes[*slot].previous = Some(*slot);
+            build.meshes[*slot].cached = None;
+        }
         self.inputs = build.meshes;
         for m in &mut self.inputs {
             m.refresh = false;

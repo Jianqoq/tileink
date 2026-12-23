@@ -150,6 +150,27 @@ impl QueryCache {
         self.view.as_ref()
     }
 
+    /// Prime an immutable page on the same queue. A private one-entry view
+    /// publishes only the BLAS through the mesh's lease, never the live TLAS,
+    /// placement table, history or skinning state.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::scene3d) fn prime_page(
+        device: &SamplingDevice,
+        mesh: &super::super::super::Mesh,
+    ) -> Result<crate::NativeSubmission> {
+        let chain = LodChain::new(mesh);
+        let mut cache = Self::new(device);
+        let view = cache.prepare(
+            std::iter::once((0, &chain, Mat4::IDENTITY, 0)),
+            Opacity::default(),
+            1,
+            |_| QueryFlags::default(),
+        )?;
+        let mut batch = crate::NativeShaderBatch::new(&device.context);
+        view.bind(&mut batch)?;
+        batch.submit()
+    }
+
     // A viewport only has CPU-authored placements. Keep the query in that
     // mode so Hybrid can still rasterize its first hit, and ordinary edits
     // can resume without losing the previous pose or rebuilding the scene.

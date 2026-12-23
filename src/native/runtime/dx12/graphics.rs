@@ -11,6 +11,9 @@ use windows::Win32::Graphics::{
 
 pub(crate) type Geometry = mesh::Buffers<ID3D12Resource>;
 pub(crate) type GeometryPool = mesh::Pool<ID3D12Resource>;
+pub(crate) type Transfer = mesh::Transfer<ID3D12Resource>;
+pub(crate) type Filled = mesh::Filled<ID3D12Resource>;
+pub(crate) type UploadCache = super::super::graphics::resident::Reuse<ID3D12Resource>;
 
 impl Geometry {
     pub(super) fn stage(
@@ -208,35 +211,35 @@ fn compile(
         idle: std::cell::RefCell::default(),
     })
 }
-impl mesh::Device for Dx12 {
+impl mesh::TransferDevice for Dx12 {
     type Buffer = ID3D12Resource;
 
     fn alignment(&self) -> usize {
         D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT as usize
     }
 
-    fn allocate(&self, bytes: usize) -> Result<(Self::Buffer, Self::Buffer)> {
-        let device = &self.gpu.device;
-        let staging = buffer::create(
-            device,
+    fn host(&self, bytes: usize) -> Result<Self::Buffer> {
+        buffer::create(
+            &self.gpu.device,
             bytes,
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             D3D12_RESOURCE_FLAG_NONE,
             None,
-        )?;
-        let buffer = buffer::create(
-            device,
+        )
+    }
+    fn local(&self, bytes: usize) -> Result<Self::Buffer> {
+        buffer::create(
+            &self.gpu.device,
             bytes,
             D3D12_HEAP_TYPE_DEFAULT,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_FLAG_NONE,
             None,
-        )?;
-        Ok((buffer, staging))
+        )
     }
 
-    fn write(&self, staging: &Self::Buffer, offset: usize, data: &mesh::Payload<'_>) -> Result<()> {
+    fn write_host(staging: &Self::Buffer, offset: usize, data: &mesh::Payload<'_>) -> Result<()> {
         let end = offset
             .checked_add(data.len)
             .ok_or("geometry upload overflow")?;

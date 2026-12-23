@@ -240,6 +240,38 @@ impl Adapter {
             }
         }
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn reserve_upload(
+        &self,
+        cache: &RefCell<super::graphics::UploadCache>,
+        vertices: usize,
+        indices: usize,
+    ) -> Result<(super::graphics::Transfer, bool)> {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => {
+                super::graphics::Transfer::reserve(d.as_ref(), cache, vertices, indices)
+            }
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => {
+                super::graphics::Transfer::reserve(d.as_ref(), cache, vertices, indices)
+            }
+        }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn finish_upload(
+        &self,
+        cache: &Rc<RefCell<super::graphics::UploadCache>>,
+        upload: super::graphics::Filled,
+    ) -> Result<super::graphics::Geometry> {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(d) => upload.finish(d.as_ref(), cache),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => upload.finish(d.as_ref(), cache),
+        }
+    }
+
     /// The index layout of a shared page can change while the vertex stream
     /// survives. Give each its own lifetime even on combined-buffer backends.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]

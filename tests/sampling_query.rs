@@ -218,6 +218,8 @@ fn enclosure<'a>(
 
 #[path = "sampling_query/shared.rs"]
 mod shared;
+#[path = "sampling_query/streaming.rs"]
+mod streaming;
 
 #[path = "sampling_query/preparation.rs"]
 mod preparation;

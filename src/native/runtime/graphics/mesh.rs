@@ -26,6 +26,116 @@ pub(crate) trait Device {
     fn write(&self, staging: &Self::Buffer, offset: usize, data: &Payload<'_>) -> Result<()>;
 }
 
+// The renderer owns allocation. Only a fresh, unmapped staging buffer and
+// its stateless writer can cross to a decoding worker.
+pub(crate) trait TransferDevice {
+    type Buffer;
+    fn alignment(&self) -> usize;
+    fn local(&self, bytes: usize) -> Result<Self::Buffer>;
+    fn host(&self, bytes: usize) -> Result<Self::Buffer>;
+    fn write_host(staging: &Self::Buffer, offset: usize, data: &Payload<'_>) -> Result<()>;
+}
+
+impl<D: TransferDevice> Device for D {
+    type Buffer = D::Buffer;
+    fn alignment(&self) -> usize {
+        TransferDevice::alignment(self)
+    }
+    fn allocate(&self, bytes: usize) -> Result<(Self::Buffer, Self::Buffer)> {
+        Ok((self.local(bytes)?, self.host(bytes)?))
+    }
+    fn write(&self, staging: &Self::Buffer, offset: usize, data: &Payload<'_>) -> Result<()> {
+        Self::write_host(staging, offset, data)
+    }
+}
+
+pub(crate) struct Transfer<B> {
+    staging: B,
+    align: usize,
+    size: usize,
+    writer: fn(&B, usize, &Payload<'_>) -> Result<()>,
+}
+
+pub(crate) struct Filled<B> {
+    staging: B,
+    size: usize,
+    vertex: u32,
+    index: u32,
+    offset: u64,
+}
+
+impl<B> Transfer<B> {
+    pub(crate) fn reserve<D: TransferDevice<Buffer = B>>(
+        d: &D,
+        free: &RefCell<super::resident::Reuse<B>>,
+        vertices: usize,
+        indices: usize,
+    ) -> Result<(Self, bool)> {
+        let align = d.alignment();
+        let size = vertices
+            .checked_next_multiple_of(align)
+            .and_then(|v| v.checked_add(indices))
+            .ok_or("mesh upload overflow")?;
+        let (staging, reused) = if let Some(b) = free.borrow_mut().take(size) {
+            (b, true)
+        } else {
+            (d.host(size)?, false)
+        };
+        Ok((
+            Self {
+                staging,
+                size,
+                align,
+                writer: D::write_host,
+            },
+            reused,
+        ))
+    }
+
+    pub(crate) fn write(self, vertices: &[u8], indices: &[u8]) -> Result<Filled<B>> {
+        let payload = Payload::new(vertices, indices, self.align)?;
+        if payload.len != self.size || indices.is_empty() {
+            return Err("mesh transfer size mismatch".into());
+        }
+        (self.writer)(&self.staging, 0, &payload)?;
+        Ok(Filled {
+            staging: self.staging,
+            size: self.size,
+            vertex: vertices.len() as u32,
+            index: indices.len() as u32,
+            offset: payload.split as u64,
+        })
+    }
+}
+
+impl<B> Filled<B> {
+    pub(crate) fn finish(
+        self,
+        d: &impl TransferDevice<Buffer = B>,
+        pool: &Rc<RefCell<super::resident::Reuse<B>>>,
+    ) -> Result<Buffers<B>> {
+        let page = Rc::new(Page {
+            buffer: d.local(self.size)?,
+            staging: Pending::reusable(self.staging, self.size, pool),
+            capacity: self.size,
+            used: Cell::new(self.size),
+            reservation: Reservation::default(),
+        });
+        Ok(Buffers {
+            vertex: Span {
+                page: Rc::clone(&page),
+                offset: 0,
+                len: self.vertex,
+            },
+            index: Span {
+                page,
+                offset: self.offset,
+                len: self.index,
+            },
+        })
+    }
+}
+
 /// Gaps before a vertex or index view belong to the allocation, never to an SRV.
 pub(crate) struct Payload<'a> {
     first: &'a [u8],

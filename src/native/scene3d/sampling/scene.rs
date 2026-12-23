@@ -76,6 +76,8 @@ mod pose_groups;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod redirect;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod replace;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(in crate::native::scene3d) use redirect::PoseSlot;
 mod top;
 mod tracked;

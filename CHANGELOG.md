@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added [on-demand geometry streaming](docs/native/live-rays.md#按需加载刚体网格) and sparse rigid mesh replacement for resident DX12 and Vulkan ray scenes. Optional prefetch uses retired CPU and GPU timings. Required geometry remains at full resolution.
 - Validate output bounds and feedback before materializing a retained scene. A rejected request preserves an unchanged scene. Pending edits on the active scene force a redraw before scroll reuse resumes.
 - Explicitly round source-over to the RGBA8 grid before storing the result. This removes one-byte conversion differences between the built-in filter, the shader graph example and the graph compositor.
 - Fixed Vulkan queue selection on devices listing a compute-only family before a combined graphics and compute family. Host-imported queues keep their original family.

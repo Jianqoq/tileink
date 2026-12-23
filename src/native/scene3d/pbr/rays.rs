@@ -262,7 +262,15 @@ enum SceneInput<'a> {
     Full(&'a Scene<'a>),
     Poses,
     // Already validated and prepared against the last full submission.
-    Transforms,
+    Prepared,
+}
+
+#[derive(Clone, Copy)]
+enum ResidentEdits<'a> {
+    Poses,
+    Transforms(&'a [(usize, glam::Mat4)]),
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    Meshes(&'a [(usize, &'a super::super::Mesh)]),
 }
 
 pub(in crate::native::scene3d) struct Viewport {
@@ -454,10 +462,10 @@ impl Viewport {
             SceneInput::Full(scene) => {
                 scene.queries(&mut self.queries, |_| QueryFlags::default())?
             }
-            SceneInput::Transforms => self
+            SceneInput::Prepared => self
                 .queries
                 .current_view()
-                .ok_or_else(|| invalid("missing prepared ray transforms"))?,
+                .ok_or_else(|| invalid("missing prepared ray scene"))?,
             SceneInput::Poses => {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 {
@@ -639,7 +647,7 @@ impl Renderer3D {
         view: View,
         lights: &[Light],
     ) -> Result<SceneFrame> {
-        self.render_resident(target, view, lights, None)
+        self.render_resident(target, view, lights, ResidentEdits::Poses)
     }
 
     /// Render changed rigid placements without walking the entire scene.
@@ -660,7 +668,35 @@ impl Renderer3D {
         lights: &[Light],
         changes: &[(usize, glam::Mat4)],
     ) -> Result<SceneFrame> {
-        self.render_resident(target, view, lights, Some(changes))
+        self.render_resident(target, view, lights, ResidentEdits::Transforms(changes))
+    }
+
+    /// Replace individual rigid meshes in the last fixed-layout ray scene.
+    /// Each index refers to the original scene's instance slice. The material,
+    /// transform and motion ID stay unchanged. Other meshes may animate.
+    /// The renderer retains the submitted buffers through GPU completion.
+    ///
+    /// Use a full scene submission for shared mesh slots, LOD or layout changes,
+    /// masked surfaces, motion aliases, mesh emitters or partitioned acceleration.
+    /// Reset history separately on a camera cut.
+    ///
+    /// # Errors
+    /// Rejects duplicate or missing placements, incompatible meshes, devices
+    /// and destinations, or a scene that cannot support sparse replacement.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn render_ray_meshes(
+        &mut self,
+        target: &NativeTexture,
+        view: View,
+        lights: &[Light],
+        changes: &[(usize, &super::super::Mesh)],
+    ) -> Result<SceneFrame> {
+        let edits = if changes.is_empty() {
+            ResidentEdits::Poses
+        } else {
+            ResidentEdits::Meshes(changes)
+        };
+        self.render_resident(target, view, lights, edits)
     }
 
     fn render_resident(
@@ -668,7 +704,7 @@ impl Renderer3D {
         target: &NativeTexture,
         view: View,
         lights: &[Light],
-        changes: Option<&[(usize, glam::Mat4)]>,
+        edits: ResidentEdits<'_>,
     ) -> Result<SceneFrame> {
         if !self.can_render_ray_poses(view) {
             return Err(invalid("submit a fixed-layout ray scene first"));
@@ -685,15 +721,26 @@ impl Renderer3D {
         {
             return Err(invalid("invalid resident ray destination"));
         }
-        let input = if let Some(changes) = changes {
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            if viewport.selection.is_some() {
-                return Err(invalid("rigid placement edits require a fixed LOD"));
+        let input = match edits {
+            ResidentEdits::Poses => SceneInput::Poses,
+            ResidentEdits::Transforms(changes) => {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                if viewport.selection.is_some() {
+                    return Err(invalid("rigid placement edits require a fixed LOD"));
+                }
+                viewport.queries.edit_scene_transforms(changes)?;
+                SceneInput::Prepared
             }
-            viewport.queries.edit_scene_transforms(changes)?;
-            SceneInput::Transforms
-        } else {
-            SceneInput::Poses
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            ResidentEdits::Meshes(changes) => {
+                if viewport.selection.is_some() || !viewport.mesh_lights.is_empty() {
+                    return Err(invalid(
+                        "mesh replacements require fixed LOD and no mesh emitters",
+                    ));
+                }
+                viewport.queries.replace_meshes(changes)?;
+                SceneInput::Prepared
+            }
         };
         if viewport.settings.single_frame {
             viewport.reset();

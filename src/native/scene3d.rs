@@ -8,6 +8,8 @@ pub use glam::{Mat4, Vec3};
 use std::rc::Rc;
 
 mod aa;
+mod mesh_layout;
+use mesh_layout::MeshLayout;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) mod mega;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -28,6 +30,8 @@ enum ClusterSource<'a> {
 pub mod curves;
 mod resolution;
 pub mod sampling;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub mod streaming;
 mod supersample;
 pub use resolution::SuperResolution;
 pub use supersample::Supersampling;
@@ -162,7 +166,7 @@ impl Mesh {
         vertices: &[Vertex],
         indices: &[u32],
         allow_faces: bool,
-    ) -> (u32, Option<Rc<[u8]>>) {
+    ) -> (u32, Option<Box<[u8]>>) {
         let mut pattern = 1 << 24;
         let mut faces = Vec::new();
         let triangles = indices.as_chunks::<3>().0;
@@ -196,17 +200,16 @@ impl Mesh {
             (0, Some(faces.into()))
         }
     }
+    fn valid_vertex(v: &Vertex) -> bool {
+        Vec3::from(v.position).is_finite()
+            && Vec3::from(v.normal).try_normalize().is_some()
+            && v.uv.iter().all(|v| v.is_finite())
+    }
+
     fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), NativeError> {
-        if indices.is_empty()
-            || !indices.len().is_multiple_of(3)
-            || std::mem::size_of_val(vertices) > u32::MAX as usize
-            || std::mem::size_of_val(indices) > u32::MAX as usize
+        if !MeshLayout::valid_size(vertices.len(), indices.len())
             || indices.iter().any(|&i| i as usize >= vertices.len())
-            || vertices.iter().any(|v| {
-                !Vec3::from(v.position).is_finite()
-                    || Vec3::from(v.normal).try_normalize().is_none()
-                    || !v.uv.iter().all(|v| v.is_finite())
-            })
+            || !vertices.iter().all(Self::valid_vertex)
         {
             return Err(invalid(
                 "mesh requires finite vertices, normals and valid triangle indices",
@@ -286,34 +289,27 @@ impl Mesh {
         attributes: Option<&[pbr::Attributes]>,
         groups: ClusterSource<'_>,
     ) -> Result<Self, NativeError> {
-        Self::validate(vertices, indices)?;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let allow_faces = context.adapter.opacity_micromaps();
         #[cfg(feature = "metal")]
         let allow_faces = false;
-        let (uv_pattern, opacity_faces) = if attributes.is_none() {
-            Self::opacity_layout(vertices, indices, allow_faces)
-        } else {
-            (0, None)
-        };
-        #[cfg(feature = "metal")]
-        let _ = opacity_faces;
+        let layout = MeshLayout::inspect(vertices, indices, attributes.is_some(), allow_faces)?;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let settings = context.mega_geometry_settings();
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let custom = {
             use super::runtime::ray::cluster::Partition;
             match groups {
-                ClusterSource::Labels(ids) | ClusterSource::SharedPage(Some(ids), _) => {
-                    Some(Partition::create(indices, ids, opacity_faces.as_deref()))
-                }
+                ClusterSource::Labels(ids) | ClusterSource::SharedPage(Some(ids), _) => Some(
+                    Partition::create(indices, ids, layout.opacity_faces.as_deref()),
+                ),
                 ClusterSource::Spatial | ClusterSource::Continuous
                     if indices.len() > settings.implicit_width() as usize * 3 =>
                 {
                     Some(Partition::create(
                         indices,
                         &ray_clusters::spatial(vertices, indices, settings)?,
-                        opacity_faces.as_deref(),
+                        layout.opacity_faces.as_deref(),
                     ))
                 }
                 _ => None,
@@ -376,37 +372,18 @@ impl Mesh {
         {
             g.account(&context.mega_geometry.geometry);
         }
-        Ok(Self {
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            pages: None,
-            geometry,
-            context: context.clone(),
-            count: indices.len() as u32,
-            bounds: visibility::Bounds::from_indexed(vertices, indices),
-            vertices: vertices.len(),
-            usable_faces: Self::usable_faces(vertices, indices),
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            cluster_width: if custom.is_none() {
-                ray_clusters::choose(vertices, indices).min(settings.implicit_width())
-            } else {
-                super::runtime::ray::cluster::TRIANGLES
-            },
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            ray_partition: custom.map(|(layout, _)| layout),
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            lod: matches!(groups, ClusterSource::Continuous).then(Rc::default),
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            pose_levels: None,
-            primitive_id: if attributes.is_none() {
-                triangle_numbers(indices)
-            } else {
-                graphics::PrimitiveId::Hardware
-            },
-            uv_pattern,
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            opacity_faces,
-            extended: attributes.is_some(),
-        })
+        let mesh = layout.finish(context, geometry);
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let mesh = {
+            let mut mesh = mesh;
+            if let Some((partition, _)) = custom {
+                mesh.ray_partition = Some(partition);
+                mesh.cluster_width = super::runtime::ray::cluster::TRIANGLES;
+            }
+            mesh.lod = matches!(groups, ClusterSource::Continuous).then(Rc::default);
+            mesh
+        };
+        Ok(mesh)
     }
 }
 

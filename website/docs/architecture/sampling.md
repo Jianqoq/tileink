@@ -311,6 +311,12 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 
 `Renderer3D::render_ray_transforms(&target, view, &lights, &[(index, model)])` 可单独移动刚体。首次用 `Scene::render_rays` 提交无形变流、`max_error_pixels = 0.` 的场景。`index` 从零开始，按最近一次完整提交的 `Scene::instances` 顺序取值。`model` 是完整的局部到世界矩阵。未列出的实例保持上次位置。重复编号、越界、奇异或非仿射矩阵会让整批编辑失败。再次完整提交时以调用方的场景为准。
 
+在 DX12 和 Vulkan 上，`Renderer3D::render_ray_meshes` 可以只替换几个刚体网格。先以 `max_error_pixels = 0.` 和普通 TLAS 提交完整场景。每个替换项是最近一次完整提交中的实例下标和 `&Mesh`。保留变换、材质、运动 ID 和其他实例的动画。只支持独占的普通固定网格槽位，使用标准 `Vertex`，不能有 Alpha 裁剪、变形、运动别名或成组 BLAS。场景有网格光源、虚拟分页或分区加速结构时，请重新提交完整场景。
+
+`scene3d::streaming::GeometryStream` 可在相同条件下按需载入网格。保留跨帧的 `MeshPage` 句柄，调用 `Renderer3D::render_streamed_rays` 时给出本帧所有在用的流式槽位。调用方确定需要哪些网格，包括参与遮挡、反射和间接照明的物体。未命中时会等待完整资源，读取或校验失败会返回错误。可选的 `prefetch` 提示只影响准备时机。
+
+`StreamBudget` 分别控制工作线程、主机暂存和设备缓存。启用 GPU 时间戳并正常回收帧后，调度器按已完成帧的 CPU、GPU 耗时和实际传输成本安排提前上传。缺少计时或余量时，预取只准备主机数据。缓存优先释放未使用的旧页，并计入网格所持的 BLAS。当前必需资源可能超过目标，队列中尚未完成的工作仍保留自己的引用。
+
 DX12 与 Vulkan 可以让同批上传的小型固定网格共享显存页。普通 TLAS 的刚体变换复用原有网格地址和材质数据，每批上传 16 字节头部，每个变动实例上传 52 字节，保留 FP32 精度。PTLAS 仍按分区更新。
 
 Path 视口会自动合并符合条件的重复变形部件。它们共享底层 BVH，保留每个部件的材质和姿态。部件需要成组连续出现，变换和查询策略一致。分开运动时会重新构建。普通 TLAS 的上层更新周期可通过 `BuildPolicy::pose_top_refits` 与底层维护分开。1 SPP 分层采样、无发光表面和实体介质、固定基础纹理层等条件成立时，带引导数据的 Local 路径还可融合执行。这时 `ray_schedule()` 会返回 `Megakernel`。

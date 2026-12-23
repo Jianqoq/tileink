@@ -14,6 +14,9 @@ const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 
 pub(crate) type Geometry = mesh::Buffers<Arena>;
 pub(crate) type GeometryPool = mesh::Pool<Arena>;
+pub(crate) type Transfer = mesh::Transfer<Arena>;
+pub(crate) type Filled = mesh::Filled<Arena>;
+pub(crate) type UploadCache = super::super::graphics::resident::Reuse<Arena>;
 impl Geometry {
     pub(super) fn stage<'a>(
         device: &ash::Device,
@@ -162,7 +165,7 @@ fn compile(
     s.handle = pipeline::create(&s, properties, key)?;
     Ok(s)
 }
-impl mesh::Device for Vulkan {
+impl mesh::TransferDevice for Vulkan {
     type Buffer = Arena;
 
     fn alignment(&self) -> usize {
@@ -173,8 +176,8 @@ impl mesh::Device for Vulkan {
         }
     }
 
-    fn allocate(&self, bytes: usize) -> Result<(Arena, Arena)> {
-        let arena = Arena::new(
+    fn local(&self, bytes: usize) -> Result<Arena> {
+        Arena::new(
             &self.device,
             &self.memory,
             &[bytes as u64],
@@ -189,18 +192,19 @@ impl mesh::Device for Vulkan {
                     vk::BufferUsageFlags::empty()
                 },
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )?;
-        let staging = Arena::new(
+        )
+    }
+    fn host(&self, bytes: usize) -> Result<Arena> {
+        Arena::new(
             &self.device,
             &self.memory,
             &[bytes as u64],
             vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        )?;
-        Ok((arena, staging))
+        )
     }
 
-    fn write(&self, staging: &Arena, offset: usize, data: &mesh::Payload<'_>) -> Result<()> {
+    fn write_host(staging: &Arena, offset: usize, data: &mesh::Payload<'_>) -> Result<()> {
         staging.write_geometry(offset, data)
     }
 }

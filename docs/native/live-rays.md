@@ -36,6 +36,41 @@
 
 `Renderer3D::render_ray_transforms(&target, view, &lights, &[(index, model)])` 可单独移动刚体。首次用 `Scene::render_rays` 提交无形变流、`max_error_pixels = 0.` 的场景。`index` 从零开始，按最近一次完整提交的 `Scene::instances` 顺序取值。`model` 是完整的局部到世界矩阵。未列出的实例保持上次位置。重复编号、越界、奇异或非仿射矩阵会让整批编辑失败。再次完整提交时以调用方的场景为准。
 
+### 按需加载刚体网格
+
+在 DX12 和 Vulkan 上，`Renderer3D::render_ray_meshes` 可以只替换几个刚体网格。先以 `max_error_pixels = 0.` 和普通 TLAS 提交完整场景。每个替换项是最近一次完整提交中的实例下标和 `&Mesh`。保留变换、材质、运动 ID 和其他实例的动画。只支持独占的普通固定网格槽位，使用标准 `Vertex`，不能有 Alpha 裁剪、变形、运动别名或成组 BLAS。场景有网格光源、虚拟分页或分区加速结构时，请重新提交完整场景。
+
+`scene3d::streaming::GeometryStream` 可在相同条件下按需载入网格。保留跨帧的 `MeshPage` 句柄，调用 `Renderer3D::render_streamed_rays` 时给出本帧所有在用的流式槽位。调用方确定需要哪些网格，包括参与遮挡、反射和间接照明的物体。未命中时会等待完整资源，读取或校验失败会返回错误。可选的 `prefetch` 提示只影响准备时机。
+
+`StreamBudget` 分别控制工作线程、主机暂存和设备缓存。启用 GPU 时间戳并正常回收帧后，调度器按已完成帧的 CPU、GPU 耗时和实际传输成本安排提前上传。缺少计时或余量时，预取只准备主机数据。缓存优先释放未使用的旧页，并计入网格所持的 BLAS。当前必需资源可能超过目标，队列中尚未完成的工作仍保留自己的引用。
+
+```rust
+use tileink::scene3d::streaming::{GeometryStream, MeshPage, StreamBudget};
+
+// 在创建 Renderer3D 之前启用设备支持的时间戳。
+if context.capabilities().gpu_timestamps {
+    context.set_gpu_timing(true)?;
+}
+let mut stream = GeometryStream::new(&context, StreamBudget {
+    device_bytes: device_cache_bytes,
+    host_bytes: host_cache_bytes,
+    workers: reader_threads,
+    frame_time: None,
+})?;
+let page = MeshPage::from_files(vertex_count, index_count, vertex_path, index_path)?;
+
+// 已用 Scene::render_rays 提交初始场景。每帧按需更新绑定。
+let frame = renderer.render_streamed_rays(&target, view, &lights, &mut stream, &[(slot, &page)])?;
+frame.wait()?;
+let usage = stream.stats();
+```
+
+`MeshPage::from_files` 读取本机字节序的 `Vertex` 和 `u32` 数组，长度必须与声明一致。生成或解压网格可以用 `MeshPage::new` 传入可重复执行的填充函数。单个句柄对应不可变内容。修改文件或几何时要换新句柄，克隆句柄可共享同一份资源。需要从首帧开始使用流式资源时，先调用 `stream.require(&[&page])`，再通过 `stream.mesh(&page)` 获取首次提交使用的网格。
+
+从调用 `stream.prefetch(&next, n)` 后的第一次渲染开始计数，预计最迟第 `n` 次提交需要它。取消提示用 `cancel_prefetch()`。已发出的读取和 GPU 任务会正常结束，销毁流之前会等待读取回调返回。未列出的实例保留上次网格，不能通过省略绑定隐藏物体。相机硬切沿用 `renderer.reset_history()`。
+
+`frame_time` 是可选工作的时间上限，不能用它强制限制当前帧。调度器从最近的完成记录估计正常帧尾部用时，排除按需加载的慢帧，分别检查 CPU 和 GPU 的近期耗时。一个可选上传尚未回收时不再启动下一个。缓存统计是逻辑字节数，实际驱动占用可用 `NativeContext::memory_usage()` 另行查询。
+
 DX12 和 Vulkan 在同一设备上把分批创建的小型固定网格放入共享缓冲。光栅绑定、材质读取、BLAS 与 CLAS 构建分别使用各网格的字节偏移和实际范围。首次使用共享页时会上传整页已写入的部分，后续分配使用新页。流式 LOD 可以单独释放索引。统计显存时，共享页只计一次，包含为后续网格预留的空间。
 
 PBR 视口对普通 TLAS 的纯姿态更新按网格跟踪。直接使用 `QueryCache` 时，可以通过 `BuildPolicy::pose_top_refits` 单独指定上层年龄，默认 `None` 保留普通实例变更策略。该选项不改变底层的更新周期。PTLAS 和需要重采样端点的内容保留逐实例更新。
