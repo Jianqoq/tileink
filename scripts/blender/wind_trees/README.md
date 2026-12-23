@@ -36,3 +36,18 @@ To exercise the renderer's native pose path on an isolated specimen, build and u
 The [Poly Haven asset license](https://polyhaven.com/license) covers [Jolcham Oak Bark 01](https://polyhaven.com/a/jolcham_oak_bark_01) and [Bark Willow 02](https://polyhaven.com/a/bark_willow_02) by Charlotte Baglioni, [Knotted Pine Bark](https://polyhaven.com/a/knotted_pine_bark) by Dimitrios Savva and the optional [Lythwood Field](https://polyhaven.com/a/lythwood_field) world. `maps.py` verifies file size and SHA-256 against `maps.json`. It downloads missing files only with `--fetch`.
 
 The oak, willow and pine forms are original procedural studies. Useful visual references include the [branch collar and bark ridge](https://yardandgarden.extension.iastate.edu/faq/where-should-pruning-cut-be-made-when-removing-branch) and the NC State pages for [oak](https://plants.ces.ncsu.edu/plants/quercus-robur/), [willow](https://plants.ces.ncsu.edu/plants/salix-babylonica/) and [pine](https://plants.ces.ncsu.edu/plants/pinus-sylvestris/).
+
+## Optional layered foliage experiment
+
+[bake_layered.py](bake_layered.py) prepares another **frozen** Tileink replay manifest alongside the original. It requires Python 3.11+ and NumPy. Use a separate exported asset directory, outside the Blender add-on's live cache. The command creates new vertex, index and placement files in that directory. It will not replace existing files. To use the original geometry, render the original manifest or omit the pixel budget.
+
+```powershell
+python bake_layered.py frozen.json layered.json --assets ./assets --sheet 42 --sheet 51 --cell 0.25 --pixels 0.5
+python test_layered_foliage.py
+```
+
+Replace the example sheet numbers with **geometry IDs** from the exported JSON. Use packed indexed, two-sided thin surfaces with a single diffuse transmission weight and opaque triangle coverage. Select all parts of the canopy that should participate. The adapter accepts a perspective view with column-major matrices, a vertical field of view in radians, and optional replay placement tables. It rejects active pose streams, custom clusters, cutouts, blended surfaces and emissive or glass sheets. It does not change the Blender UI or the runtime LOD selector.
+
+`--cell` is the nominal sheet diameter in local mesh units. The example value assumes metre-scale assets. `--pixels` limits its estimated screen size. A smaller budget retains more originals. The estimate uses the camera distance to a conservative object sphere. It does not bound the image error of silhouettes, reflections or shadows. All rays use the same selected instance geometry. The choice stays fixed during playback. Rebuild for substantially different views. See the [Riverbend measurements](../../../docs/native/experiments/layered-foliage.md) for tradeoffs.
+
+For animated point rigs, the [wind plugin](../../../plugins/wind/README.md#animated-layered-sheets) accepts a thin-diffuse weight per eligible packet and selects cuts at runtime. Keep the original bind data and submit the GPU wind controls. The static bake above remains a separate experiment.

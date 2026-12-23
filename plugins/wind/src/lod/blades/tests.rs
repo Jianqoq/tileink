@@ -277,3 +277,89 @@ fn folded_strips_keep_animated_endpoints_and_restore_exact_normals()
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn layered_respects_packet_eligibility_and_motion_domains() {
+    use super::super::Prepared;
+    let build = |weights| Prepared::layered(sample(&[(3, 12), (2, 8)]), weights);
+    assert!(build(vec![]).is_err());
+    assert!(build(vec![Some(f32::NAN)]).is_err());
+    assert!(build(vec![Some(1.1)]).is_err());
+    let (untouched, _) = build(vec![None]).unwrap();
+    assert_eq!(untouched.surfaces[0].level_count(), 1);
+    let (model, _) = build(vec![Some(0.3)]).unwrap();
+    let mesh = &model.surfaces[0];
+    assert!(mesh.level_count() > 1);
+    assert_eq!(mesh.triangle_count(0.), model.faces.len());
+    assert!(mesh.triangle_count(100.) < model.faces.len());
+
+    let mut rig = sample(&[(3, 12)]);
+    rig.points[4].axis = [1., 0., 0.];
+    let (model, _) = Prepared::layered(rig, vec![Some(0.3)]).unwrap();
+    assert_eq!(model.surfaces[0].level_count(), 1);
+    let mut bad = sample(&[(3, 12)]);
+    bad.surfaces[0].indices[0] = u32::MAX;
+    assert!(Prepared::layered(bad, vec![Some(0.1)]).is_err());
+}
+
+#[test]
+fn layered_wind_reuses_real_vertices_and_restores_film() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{Binding, evaluate, lod::Model};
+    use glam::Mat4;
+    use tileink::{
+        NativeBackend, NativeContext, NativeContextOptions,
+        scene3d::{View, deform::PoseView, pbr::Attributes},
+    };
+    let backend = if cfg!(feature = "dx12") {
+        NativeBackend::Dx12
+    } else {
+        NativeBackend::Vulkan
+    };
+    let ctx = NativeContext::new(backend, &NativeContextOptions::default())?;
+    let src = sample(&[(3, 12), (3, 10), (2, 10)]);
+    let wind = src.maximum;
+    let n = src.points.len();
+    let mut model = Model::layered(&ctx, vec![(src, vec![Some(0.4)])])?;
+    let placement = Mat4::from_translation(Vec3::NEG_Z * 100.);
+    for cycles in [0.07, 0.53] {
+        let mut read = |px| -> Result<_, Box<dyn std::error::Error>> {
+            let rig = &model.prepare(
+                &[PoseView::new(View::default(), [128, 128], px)?],
+                &[placement],
+            )?[0];
+            let packet = &rig.packets[0];
+            evaluate(&[Binding {
+                rig: &rig.rig,
+                wind: Wind { cycles, ..wind },
+                outputs: &[&packet.stream],
+            }])?
+            .wait()?;
+            let ids = packet.source_vertices().to_vec();
+            let mut out = vec![
+                Vertex {
+                    position: [0.; 3],
+                    normal: [0.; 3],
+                    uv: [0.; 2]
+                };
+                ids.len()
+            ];
+            packet
+                .stream
+                .snapshot(&mut out, &mut vec![Attributes::default(); ids.len()])?;
+            Ok((ids, out))
+        };
+        let (ids, coarse) = read(1.)?;
+        assert!(ids.len() < n);
+        let (all, full) = read(0.)?;
+        assert_eq!(all.len(), n);
+        for (&i, vertex) in ids.iter().zip(coarse) {
+            let source = &full[i as usize];
+            assert_eq!(vertex.position, source.position);
+            assert_eq!(vertex.normal, source.normal);
+            assert_eq!(vertex.uv, source.uv);
+        }
+        model.evict();
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

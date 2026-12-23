@@ -42,10 +42,14 @@ impl Selection {
                 bounds.push((Rc::clone(&stream.bounds), stream.bounds.get()?));
             }
         }
-        if bounds.is_empty() {
-            return None;
-        }
-        let travel = query.and_then(|q| travel::Travel::capture(scene, camera, size, q));
+        // A positive tolerance can still leave only exact packets resident.
+        // Rigid/host LODs were rejected above, so with no selectable streams
+        // no camera move can change a cut until the caller rebinds a mesh.
+        let travel = if bounds.is_empty() {
+            None
+        } else {
+            query.and_then(|q| travel::Travel::capture(scene, camera, size, q))
+        };
         Some(Self {
             camera,
             travel,
@@ -54,15 +58,16 @@ impl Selection {
         })
     }
     pub(in crate::native::scene3d) fn valid(&self, view: View) -> bool {
-        self.bounds.iter().all(|(state, b)| state.get() == Some(*b))
-            && (travel::same_view(view, self.camera)
-                || self.travel.as_ref().is_some_and(|p| p.prepare(view)))
+        self.bounds.is_empty()
+            || (self.bounds.iter().all(|(state, b)| state.get() == Some(*b))
+                && (travel::same_view(view, self.camera)
+                    || self.travel.as_ref().is_some_and(|p| p.prepare(view))))
     }
     pub(in crate::native::scene3d) fn advance(
         &mut self,
         view: View,
     ) -> Option<Vec<(usize, PoseSlot)>> {
-        if travel::same_view(view, self.camera) {
+        if self.bounds.is_empty() || travel::same_view(view, self.camera) {
             return Some(Vec::new());
         }
         let travel = self.travel.as_mut()?;

@@ -127,18 +127,6 @@ impl Travel {
                 ));
                 slots.push(query.pose_slot(row + offset, i.motion_id)?);
             }
-            // Never remap just part of a compound acceleration structure.
-            let mut end = 0;
-            while end < slots.len() {
-                let width = slots[end].width;
-                if width == 0 {
-                    return None;
-                }
-                end += width;
-            }
-            if end != slots.len() {
-                return None;
-            }
             let template = if let Some(&id) = lookup.get(&key) {
                 id
             } else {
@@ -202,8 +190,10 @@ impl Travel {
                 if level != p.current {
                     let before = &t.cuts[p.current].slots;
                     let after = &t.cuts[level].slots;
-                    if after.is_empty() || before.iter().zip(after).any(|(a, b)| a.width != b.width)
-                    {
+                    if !complete_remap(
+                        before.iter().map(|s| s.width),
+                        after.iter().map(|s| s.width),
+                    ) {
                         return false;
                     }
                 }
@@ -235,5 +225,45 @@ impl Travel {
             p.current = level;
         }
         changes
+    }
+}
+
+// A placement can cover only the tail of a compound BLAS (for example
+// foliage sharing a build with a rigidly detailed trunk). This is safe
+// until its selected cut actually changes. Require complete, compatible
+// groups on both sides before redirecting any slots.
+fn complete_remap(
+    old: impl ExactSizeIterator<Item = usize>,
+    new: impl ExactSizeIterator<Item = usize>,
+) -> bool {
+    if old.len() == 0 || old.len() != new.len() {
+        return false;
+    }
+    let mut remaining = 0;
+    for (a, b) in old.zip(new) {
+        if a != b || (remaining == 0) != (a != 0) {
+            return false;
+        }
+        if remaining == 0 {
+            remaining = a;
+        }
+        remaining -= 1;
+    }
+    remaining == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirects_only_whole_compound_runs() {
+        let accepts =
+            |a: &[usize], b: &[usize]| complete_remap(a.iter().copied(), b.iter().copied());
+        assert!(accepts(&[2, 0, 1], &[2, 0, 1]));
+        assert!(!accepts(&[0], &[0]));
+        assert!(!accepts(&[2], &[2]));
+        assert!(!accepts(&[2, 0], &[1, 1]));
+        assert!(!accepts(&[1], &[]));
     }
 }

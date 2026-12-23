@@ -664,3 +664,122 @@ fn pose_lod_compaction_keeps_static_hits_across_group_rebuilds() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn pose_lod_compound_tail_keeps_same_cut_camera_resident() -> Result<()> {
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let (v, t, levels) = surface();
+    let trunk = Mesh::new(&ctx, &v, &t)?;
+    let leaves = Mesh::with_pose_levels(&ctx, &v, &t, None, &levels)?;
+    let (a, u) = Stream::from_lod_vertices(&trunk, &v)?;
+    u.wait()?;
+    let (b, u) = Stream::from_lod_vertices(&leaves, &v)?;
+    u.wait()?;
+    let chains = [
+        LodChain::new(&trunk).with_stream(&a, None)?,
+        LodChain::new(&leaves).with_stream(&b, None)?,
+    ];
+    let instances = std::array::from_fn::<_, 4, _>(|i| pbr::Instance {
+        model: Mat4::from_translation(Vec3::X * (i / 2) as f32),
+        geometry: &chains[i % 2],
+        material: 0,
+        motion_id: i as u64 + 1,
+    });
+    let (atlas, u) = pbr::Atlas::upload(&ctx, [])?;
+    u.wait()?;
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material::default()],
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 1.,
+        max_transparent_layers: 1,
+    };
+    let eye = View::default();
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(64, 64)?;
+    scene
+        .render_rays(&mut renderer, &target, [64; 2], eye, path(), &[])?
+        .wait()?;
+    assert_eq!(renderer.ray_scene().unwrap().stats().mesh_builds, 1);
+    let moved = View {
+        camera: Mat4::from_translation(Vec3::X * 0.001),
+        ..eye
+    };
+    assert!(renderer.can_render_ray_poses(moved));
+    renderer.render_ray_poses(&target, moved, &[])?.wait()?;
+    assert_eq!(renderer.ray_scene().unwrap().stats().checked_instances, 0);
+    let far = View {
+        camera: Mat4::from_translation(-Vec3::Z * 55.),
+        ..eye
+    };
+    assert!(!renderer.can_render_ray_poses(far));
+    scene
+        .render_rays(&mut renderer, &target, [64; 2], far, path(), &[])?
+        .wait()?;
+    assert_eq!(renderer.ray_scene().unwrap().triangle_count(), 10);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn pose_lod_bounded_window_keeps_mandatory_cut_and_only_fitting_levels() -> Result<()> {
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let (v, t, mut levels) = surface();
+    levels.insert(
+        0,
+        PoseLevel {
+            indices: vec![0, 1, 4, 1, 2, 4, 2, 0, 4],
+            error: 0.04,
+        },
+    );
+    let source = PoseSource::new(v, t, levels)?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let target = ctx.create_texture(64, 64)?;
+    // A far instance asks for the coarsest resident cut. Full detail
+    // exhausts the budget, 3 + 2 exceeds it, and 2 + 1 fits.
+    for (allowance, expected) in [(0., 4), (0.05, 3), (0.1, 1)] {
+        let packet = source.upload_bounded(&ctx, allowance)?;
+        let chain = LodChain::new(&packet.mesh).with_stream(&packet.stream, None)?;
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material::default()],
+            instances: &[pbr::Instance {
+                model: Mat4::from_translation(Vec3::NEG_Z * 55.),
+                geometry: &chain,
+                material: 0,
+                motion_id: 1,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 1.,
+            max_transparent_layers: 1,
+        };
+        let mut renderer = Renderer3D::new(&ctx);
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                [64; 2],
+                View::default(),
+                path(),
+                &[],
+            )?
+            .wait()?;
+        assert_eq!(renderer.ray_scene().unwrap().triangle_count(), expected);
+        if allowance == 0. {
+            let moved = View {
+                vertical_fov: 0.42,
+                ..View::default()
+            };
+            assert!(renderer.can_render_ray_poses(moved));
+            renderer.render_ray_poses(&target, moved, &[])?.wait()?;
+            assert_eq!(renderer.ray_scene().unwrap().stats().checked_instances, 0);
+        }
+    }
+    Ok(())
+}
