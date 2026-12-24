@@ -197,8 +197,7 @@ void ti_at_begin(uint2 p,TiHit h){
     }
     float current=dot(asfloat(TI_RAW(11)),float4(h.position,1));
     nee_output.Store2(ti_at_pixel(p),uint2(h.obj+1u,asuint(current)));
-    nee_output.Store(ti_at_pixel(p)+16u,tile);
-    ti_at_load(tile);
+    ti_at_start(tile,h.position);
 }
 #endif
 float3 ti_reference(
@@ -241,7 +240,7 @@ float3 ti_reference(
     uint start=0;
 #if TI_NEE_AT
 #if TI_LOCAL_RESUME
-    ti_at_load(nee_output.Load(ti_at_pixel(p)+16u));
+    ti_at_resume(p);
 #else
     nee_output.Store4(ti_at_pixel(p),0);
 #endif
@@ -429,6 +428,9 @@ float3 ti_reference(
             hit.position=origin-view*free_path;
             hit.normal=view;
             face=uint2(~0u,~0u);
+#if TI_NEE_AT
+            ti_at_vertex(bounce,true);
+#endif
             TiConnection c=ti_connect(hit,true,true,p,bounce,index);
             x.pdf=0.079577471546f;
             if(c.weight>0){
@@ -574,6 +576,10 @@ float3 ti_reference(
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*via_matte;
             }
 #endif
+#if TI_NEE_AT
+            ti_at_vertex(bounce,false);
+            TiAtGuide lightGuide=ti_at_guide(hit.position,l);
+#endif
             float local_weight=1.0f;
             TiConnection c=(TiConnection)0;
 #if TI_RESTIR_PT
@@ -674,6 +680,8 @@ float3 ti_reference(
                 float density=ti_bsdf_pdf(l,view,d,hit.normal);
 #if TI_GUIDING || TI_PHOTONS
                 density=ti_guided_pdf(proposal,alternate,d,density);
+#elif TI_NEE_AT
+                density=ti_at_pdf(lightGuide,d,density);
 #endif
 #if TI_VCM
                 if(c.ray.density>0 && c.ray.distance_to_light<3e38f)
@@ -744,7 +752,14 @@ float3 ti_reference(
                 choices.y=0.5f*(float((rank>>bounce)&1u)+choices.y);
             }
             float correction;
+#if TI_NEE_AT
+            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,balanced,correction);
+#else
             x=ti_sample_lobe(l,hit.normal,view,pair_u,choices,false,balanced,correction);
+#endif
+#elif TI_NEE_AT
+            float unused;
+            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,false,unused);
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
 #endif
@@ -907,6 +922,10 @@ float3 ti_reference(
         receiver_n=ti_proposal_axis(hit,volume);
 #endif
 #endif
+#if TI_NEE_AT
+        // Some schedules postpone hit interpolation until after the split.
+        if(found)ti_at_scatter(target.t,x.spread,ti_camera_cone(origin+x.dir*target.t).x);
+#endif
         hit=target;
         view=-x.dir;
         prev_pdf=x.pdf;
@@ -919,6 +938,9 @@ float3 ti_reference(
         if(bounce==TI_LOCAL_SPLIT && found && !keep_inline){
 #if TI_RTXPT
             if(index==0u)ti_rr_suspend(p,signals);
+#endif
+#if TI_NEE_AT
+            ti_at_suspend(p);
 #endif
             ti_local_save(p,hit,view,beta,radiance,cone,atom,receiver,receiver_n,
                 prev_pdf,frame,origin,media,

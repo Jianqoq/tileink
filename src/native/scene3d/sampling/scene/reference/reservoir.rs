@@ -68,10 +68,15 @@ impl Stamp {
     }
 
     pub(super) fn follows(&self, prior: &Self) -> bool {
+        self.follows_camera(prior) && self.lights.ptr_eq(&prior.lights)
+    }
+
+    // NEE proposals are re-evaluated at current light slots. Unlike path
+    // reservoirs, they do not require an unchanged illumination table.
+    pub(super) fn follows_camera(&self, prior: &Self) -> bool {
         self.serial == prior.serial.wrapping_add(1)
             && self.frame == prior.frame.wrapping_add(1)
             && self.stream.ptr_eq(&prior.stream)
-            && self.lights.ptr_eq(&prior.lights)
             && self.palette.ptr_eq(&prior.palette)
             && self.path == prior.path
     }

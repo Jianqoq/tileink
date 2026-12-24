@@ -399,10 +399,22 @@ impl Viewport {
             }
         }
         self.lights.set_material_lights(mesh, mapped)?;
-        if changed || relit {
+        if changed {
             self.reset();
+        } else if relit {
+            self.relight();
         }
         Ok(())
+    }
+    fn relight(&mut self) {
+        if self.settings.nee_at {
+            // Invalidate accumulated color but retain camera correspondence
+            // for the proposal table. A change of capacity resets that table.
+            self.plugins.reset();
+            self.ready = false;
+        } else {
+            self.reset();
+        }
     }
     fn render(
         &mut self,
@@ -414,7 +426,7 @@ impl Viewport {
         if let SceneInput::Full(scene) = input {
             self.sync(scene, sources)?;
         } else if self.lights.update(sources)? {
-            self.reset();
+            self.relight();
         }
         let vp = view.matrices(self.size)?;
         let config = self.settings;

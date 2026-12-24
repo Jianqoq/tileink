@@ -23,6 +23,8 @@ FRAMES = {
     "grove": (1, 8, 24, 25, 26, RUN_FRAMES),
     "courtyard": (23, 24, RUN_FRAMES),
     "studio": (8, 24, RUN_FRAMES),
+    "sign": (8, 24, RUN_FRAMES),
+    "covered": (8, 24, RUN_FRAMES),
     "thicket": (8, 24, RUN_FRAMES),
     "automotive": (24, RUN_FRAMES),
 }
@@ -46,11 +48,17 @@ REGIONS = {
     "courtyard": dict(metal=(722, 325, 1198, 742), shadows=(330, 620, 770, 1002),
                       contact=(840, 698, 1364, 846), beam=(170, 249, 604, 530),
                       reflection=(642, 890, 1275, 1078), slats=(685, 117, 1212, 294)),
+    "sign": dict(lamp=(942, 446, 978, 468), pool=(951, 494, 969, 510),
+                 falloff=(912, 474, 1008, 544), unlit_side=(1028, 494, 1046, 510)),
     "studio": dict(glass=(115, 334, 651, 906), chrome=(687, 335, 1232, 905),
                    satin=(1266, 335, 1811, 904), rails=(82, 40, 1811, 240)),
     "thicket": dict(gaps=(100, 48, 1820, 355), backlit=(132, 330, 844, 856),
                     shade=(1033, 387, 1765, 922), ground=(425, 917, 1496, 1065)),
 }
+
+
+REGIONS["covered"] = dict(REGIONS["sign"], cover=(943, 459, 977, 468))
+LIGHT_CASES = ("sign", "covered")
 
 
 def ref_name(name, frame):
@@ -60,6 +68,13 @@ def ref_name(name, frame):
 def select_cases(selection=None, *, baking=False, folder=Path(__file__).resolve().parent):
     """An absent local fixture is optional only for an implicit selection."""
     names = list(POSES if selection is None else selection)
+    for name in LIGHT_CASES:
+        if name in names and not baking:
+            path = folder / "reference" / ref_name(name, 24)
+            if not path.is_file():
+                if selection is not None:
+                    raise FileNotFoundError(f"Local small-light reference missing: {path}")
+                names.remove(name)
     if "automotive" not in names:
         return names
     files = [folder / "automotive.blend"]

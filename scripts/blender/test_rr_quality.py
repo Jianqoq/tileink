@@ -71,6 +71,7 @@ def run_case(name, api, spp, refs, capture):
     options.backend, options.mode, options.filter = api, "Path", "RR_RTXPT_F"
     options.bounces, options.samples = cases.BOUNCES, spp
     options.path_roulette = options.restir_pt = False
+    options.nee_at = name in cases.LIGHT_CASES and spp == 1
     options.cache, options.lod_mode = "Off", "Original"
     options.ray_geometry, options.tlas_mode = "Tileink", "Standard"
     poses = cases.POSES[name]
@@ -98,6 +99,10 @@ def run_case(name, api, spp, refs, capture):
                     or info["lod_instances"] or info["ray_clusters"] or info["lod_pages"]
                     or any(info["mega_geometry_usage"].values()) or not info["plugins"]):
                 raise RuntimeError(f"Expected continuous RR F in {name} frame {frame}: {info}")
+            if name in cases.LIGHT_CASES:
+                expected = frame - 1 if spp == 1 else None
+                if info.get("nee_at_history_index") != expected:
+                    raise RuntimeError(f"Unexpected NEE-AT history on frame {frame}: {info}")
             image = pixels[::-1, :, :3]
             if frame in poses:
                 errors, previous = metrics.measure(image, refs[poses[frame]],
@@ -123,8 +128,9 @@ def main():
     parser.add_argument("--check", action="store_true", help="Compare without tightening source limits")
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
     args.case = cases.select_cases(args.case)
-    if "automotive" not in args.case and "--case" not in sys.argv:
-        print("Local automotive inputs absent, running the bundled cases only.", flush=True)
+    if "--case" not in sys.argv:
+        for name in cases.POSES.keys() - set(args.case):
+            print(f"Skipping {name}: local fixture missing.", flush=True)
     if len(set(args.case)) != len(args.case) or len(set(args.backend)) != len(args.backend):
         parser.error("Repeated cases or backends would overwrite an earlier result")
     directory = ROOT.parents[1] / "target/rr-quality"

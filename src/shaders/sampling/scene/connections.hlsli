@@ -192,14 +192,16 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
     float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
 #if TI_NEE_AT
-    // Stratify over the two lookup tables. Candidates share one visibility
+    // Stratify over the active distributions. Candidates share one visibility
     // query. The reservoir changes only the contribution multiplier, never
     // the proposal mass used by the complementary BSDF estimator.
     TiConnection selected=(TiConnection)0;
     float sum=0, chosen=0;
     uint seed=ti_pcg(ti_at_pixel(p)^ti_pcg(frame)^ti_pcg(depth+0xb5297a4du));
-    [loop]for(uint j=0u;j<4u;++j){
-        float2 choice=float2((float(j)+u.x)*0.25f,frac(u.y+float(j)*0.61803399f));
+    uint draws=depth>0u && ti_at_slots==0u?2u:4u;
+    float invDraws=rcp(float(draws));
+    [loop]for(uint j=0u;j<draws;++j){
+        float2 choice=float2(min(0.99999994f,(float(j)+u.x)*invDraws),frac(u.y+float(j)*0.61803399f));
         float2 surface=frac(uv+float(j)*float2(0.75487767f,0.56984029f));
         TiConnection candidate=ti_candidate(h,volume,transmit,choice,surface,exact);
         if(candidate.weight<=0)continue;
@@ -216,7 +218,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
             selected=candidate;
         }
     }
-    if(chosen>0)selected.weight*=0.25f*sum/chosen;
+    if(chosen>0)selected.weight*=invDraws*sum/chosen;
     return selected;
 #else
     return ti_candidate(h,volume,transmit,u,uv,exact);

@@ -68,3 +68,53 @@ TiScatter ti_guided_sample(float4 a,float4 b,TiLobes l,float3 g,float3 view,floa
     return x;
 }
 #endif
+
+// A finite emitter behind glass has zero straight shadow visibility. Use
+// the early proposal to guide the existing continuous scatter instead.
+// Never add its energy here. The sampled path still traces every interface.
+#if TI_NEE_AT
+struct TiAtGuide {
+    float3 axis;
+    float cap;
+    float mix;
+};
+TiAtGuide ti_at_guide(float3 position,TiLobes l){
+    TiAtGuide g=(TiAtGuide)0;
+    if(ti_at_seed==0u || TI_RAW(18).y==0u || l.diffuse<=0.0f || l.glass>0 || l.back>0)return g;
+    float4 patch=asfloat(nee_output.Load4(ti_at_shapes()+16u*(ti_at_seed-1u)));
+    float3 d=patch.xyz-position;
+    float d2=dot(d,d);
+    if(!(d2>patch.w && patch.w>0))return g;
+    float sin2=patch.w/d2;
+    g.axis=d*rsqrt(d2);
+    if(dot(l.n,g.axis)<=0)return g;
+    g.cap=max(1e-5f,sin2/(1+sqrt(saturate(1-sin2))));
+    g.mix=0.35f*l.diffuse;
+    return g;
+}
+float ti_at_pdf(TiAtGuide g,float3 d,float pdf){
+    if(g.mix<=0)return pdf;
+    float q=dot(d,g.axis)>=1-g.cap?0.15915494309f/g.cap:0;
+    return lerp(pdf,q,g.mix);
+}
+TiScatter ti_at_sample(TiAtGuide guide,TiLobes l,float3 normal,float3 view,float2 u,float2 choices,
+                       bool balanced,out float correction){
+    correction=1;
+    TiScatter x=(TiScatter)0;
+    if(choices.x<guide.mix){
+        float z=1-u.x*guide.cap,s,c;
+        sincos(6.28318530718f*u.y,s,c);
+        float3 t=ti_axis(guide.axis);
+        x.dir=normalize(z*guide.axis+sqrt(saturate(1-z*z))*(t*c+cross(guide.axis,t)*s));
+        if(dot(x.dir,normal)<=0)return (TiScatter)0;
+        x.spread=1;
+        x.pdf=ti_bsdf_pdf(l,view,x.dir,normal);
+    }else{
+        choices.x=(choices.x-guide.mix)/(1-guide.mix);
+        x=ti_sample_lobe(l,normal,view,u,choices,false,balanced,correction);
+        if(x.pdf<=0)return x;
+    }
+    x.pdf=x.delta!=0u?x.pdf*(1-guide.mix):ti_at_pdf(guide,x.dir,x.pdf);
+    return x;
+}
+#endif

@@ -11,3 +11,6 @@ __pycache__/
 # Local automotive scene and Cycles reference
 /scripts/blender/rr_quality/automotive.blend*
 /scripts/blender/rr_quality/reference/automotive-*.exr
+# Local Cycles reference for small mesh lights
+/scripts/blender/rr_quality/reference/sign-*.exr
+/scripts/blender/rr_quality/reference/covered-*.exr

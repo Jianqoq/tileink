@@ -14,7 +14,11 @@ void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_G
         records.InterlockedAdd(ti_at_bins()+4u*v.x,1u);
         records.InterlockedAdd(ti_at_bins(),1u);
     }
-    ids[lane]=v.x;
+    // Local tables use the same frame's run membership as their counts.
+    // Keep per-primitive global votes so a later split loses no identities.
+    uint leader=0;
+    if(v.x!=0u)leader=1u+ti_at_leader(v.x-1u,records.Load(ti_at_counts()+4u*v.x));
+    ids[lane]=leader;
     mass[lane]=asfloat(v.y);
     GroupMemoryBarrierWithGroupSync();
     [unroll]for(uint k=1;k<64u;k*=2u){

@@ -251,7 +251,47 @@ def thicket():
     uv.data.foreach_set("uv", np.tile(np.array([0, 0, 1, 0, 1, 1, 0, 1], "f"), len(faces)))
 
 
-BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket)
+def sign():
+    # A small, many-triangle downlight illuminates a matte sign at grazing
+    # incidence. Nearby bright panels compete for samples. Keep the visible
+    # emitter and the light pool on the non-emissive wall in separate ROIs.
+    camera((0, -10, 0), (0, 0, 0))
+    bpy.context.scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = .015
+    paint = material("Paint", (.029, .064, .036), rough=.46)
+    paint.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = .05
+    box(paint, (0, .05, 0), (5.2, .1, 1.6))
+    lamp = material("Downlight", (.01, .01, .01))
+    shader = lamp.node_tree.nodes["Principled BSDF"].inputs
+    shader["Emission Color"].default_value = (1., 1., 1., 1.)
+    shader["Emission Strength"].default_value = 40.
+    verts, faces = [], []
+    for center in (-1.8, -.9, 0., .9, 1.8):
+        start = len(verts)
+        for j in range(9):
+            v = .01 * (j - 4)
+            for i in range(9):
+                verts.append((center + .013 * (i - 4), -.09 - v, .44 - .22 * v))
+                if i < 8 and j < 8:
+                    n = start + j * 9 + i
+                    faces.extend([(n, n + 1, n + 10), (n, n + 10, n + 9)])
+    mesh("Lamps", verts, faces, lamp)
+    # Bright shop windows on either side of the board face the viewer.
+    for x in (-3.8, 3.8):
+        mesh("Window", [(x + u, 0., v) for u, v in
+                        ((-1., -1.5), (1., -1.5), (1., 1.5), (-1., 1.5))], [(0, 1, 2, 3)], lamp)
+
+
+def covered():
+    # The luminaires stay visible to the camera. A clear closed cover
+    # intercepts the path from each luminous patch to the painted wall.
+    sign()
+    cover = material("Protective glass", (1., 1., 1.), rough=0., glass=1.)
+    for x in (-1.8, -.9, 0., .9, 1.8):
+        box(cover, (x, -.106, .405), (.22, .21, .002))
+
+
+BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
+             sign=sign, covered=covered)
 
 
 def create(name):

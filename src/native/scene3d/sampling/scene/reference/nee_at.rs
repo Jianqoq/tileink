@@ -13,9 +13,9 @@ fn bank_bytes([w, h]: [u32; 2], lights: u32, limit: u32) -> Result<u32> {
     let n = u64::from(lights);
     let proxies = (n * 16).min(3 * 1024 * 1024);
     let bytes = pixels
-        .saturating_mul(20)
+        .saturating_mul(24)
         .saturating_add(tiles.saturating_mul(512))
-        .saturating_add(4 * (n * 3 + 2 + n.div_ceil(64) + proxies));
+        .saturating_add(4 * (n * 8 + 2 + n.div_ceil(64) + proxies + (4 * n).min(262_144)));
     if pixels == 0 || !(2..=1_048_576).contains(&lights) || bytes > u64::from(limit) {
         return Err(invalid("NEE-AT exceeds device buffer capacity"));
     }
@@ -25,15 +25,20 @@ fn bank_bytes([w, h]: [u32; 2], lights: u32, limit: u32) -> Result<u32> {
 fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
     let mut kinds = vec![R::Buffer, R::Buffer];
     let mut bindings = vec![
-        (0, "limits", B::Uniform(32)),
+        (0, "limits", B::Uniform(48)),
         (1, "records", B::ReadWriteBuffer),
     ];
     if entry == "nee_counts" {
         kinds.extend([
             R::Buffer,
             R::Texture(crate::ShaderTextureFormat::Rgba32Float),
+            R::Texture(crate::ShaderTextureFormat::Rgba32Float),
         ]);
-        bindings.extend([(2, "history", B::ReadBuffer), (3, "hierarchy", B::Texture)]);
+        bindings.extend([
+            (2, "history", B::ReadBuffer),
+            (3, "hierarchy", B::Texture),
+            (4, "sources", B::Texture),
+        ]);
     }
     let body = if entry == "nee_reduce" {
         include_str!("../../../../../shaders/sampling/scene/nee_reduce.hlsli")
@@ -46,7 +51,8 @@ fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
         "
 cbuffer limits:register(b0) {{
     uint2 extent; uint lights; uint frame;
-    uint base; uint continuous; uint2 padding;
+    uint base; uint continuous; float pixel; uint perspective;
+    float4 eye;
 }};
 #define AT_SIZE extent
 #define AT_LIGHTS lights
@@ -71,6 +77,7 @@ cbuffer limits:register(b0) {{
 pub(super) struct History {
     size: [u32; 2],
     lights: u32,
+    clear: ShaderPipeline,
     counts: ShaderPipeline,
     offsets: ShaderPipeline,
     fill: ShaderPipeline,
@@ -93,7 +100,7 @@ impl History {
             .as_ref()
             .filter(|h| h.size == size && h.lights == lights)
         {
-            return Ok(h.last.as_ref().is_some_and(|s| stamp.follows(s)));
+            return Ok(h.last.as_ref().is_some_and(|s| stamp.follows_camera(s)));
         }
         let bytes = bank_bytes(size, lights, adapter.limits().storage_buffer_bytes)?;
         let allocate = || Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording);
@@ -101,6 +108,10 @@ impl History {
             size,
             lights,
             bytes,
+            clear: kernel(
+                [1024, (lights * 4).min(262_144).div_ceil(1024)],
+                "nee_clear",
+            )?,
             counts: kernel([1024, lights.div_ceil(1024)], "nee_counts")?,
             offsets: kernel([1, 1], "nee_offsets")?,
             fill: kernel([1024, lights.div_ceil(1024)], "nee_fill")?,
@@ -119,9 +130,9 @@ impl History {
     pub fn bind(
         &self,
         b: &mut NativeShaderBatch,
-        tree: NativeShaderResource,
+        [emitters, tree]: [NativeShaderResource; 2],
         frame: u32,
-        continuous: u32,
+        raw: &[[u32; 4]],
     ) -> Result<([NativeShaderResource; 2], NativeShaderResource)> {
         let prior = if self.last.is_some() {
             NativeShaderResource(
@@ -145,13 +156,18 @@ impl History {
                 self.lights,
                 frame,
                 self.lights.next_power_of_two(),
-                continuous,
-                0,
+                raw[18][0],
+                raw[6][0],
+                raw[6][1],
+                raw[2][0],
+                raw[2][1],
+                raw[2][2],
                 0,
             ])
             .to_vec(),
         )?;
-        b.record(&self.counts, &[config, next, prior, tree])?;
+        b.record(&self.clear, &[config, next])?;
+        b.record(&self.counts, &[config, next, prior, tree, emitters])?;
         b.record(&self.offsets, &[config, next])?;
         b.record(&self.fill, &[config, next])?;
         Ok(([prior, next], config))
@@ -184,8 +200,8 @@ impl History {
 
 #[test]
 fn nee_at_storage_includes_partial_tiles_and_null_bin() {
-    assert_eq!(bank_bytes([17, 9], 3, 6372).unwrap(), 6372);
-    assert!(bank_bytes([17, 9], 3, 6371).is_err());
+    assert_eq!(bank_bytes([17, 9], 3, 7092).unwrap(), 7092);
+    assert!(bank_bytes([17, 9], 3, 7091).is_err());
     assert!(bank_bytes([u32::MAX; 2], 2, u32::MAX).is_err());
     assert!(bank_bytes([0, 1], 1, u32::MAX).is_err());
 }

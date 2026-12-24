@@ -866,6 +866,7 @@ impl GpuReferenceTracer {
                 &s,
             )?;
             raw[18][0] = u32::from(continuous);
+            raw[18][1] = u32::from(palette.has_glass && options.max_bounces >= 2);
             Some(s)
         } else {
             self.feedback = None;
@@ -1297,7 +1298,8 @@ impl GpuReferenceTracer {
                         None
                     };
                     let feedback = if let Some(history) = &self.feedback {
-                        let (banks, config) = history.bind(&mut b, tree, frame, raw[18][0])?;
+                        let (banks, config) =
+                            history.bind(&mut b, [emitters, tree], frame, &raw)?;
                         args.extend(banks);
                         Some((history, banks[1], config))
                     } else {

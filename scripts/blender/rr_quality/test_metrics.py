@@ -42,10 +42,21 @@ class QualityTests(unittest.TestCase):
                 if frame != min(poses):
                     self.assertIn(cases.pose_id(name, frame-1), poses.values())
 
+    def test_sign_requires_local_reference_except_during_baking(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.assertNotIn("sign", cases.select_cases(folder=folder))
+            self.assertEqual(cases.select_cases(["sign"], folder=folder, baking=True), ["sign"])
+            with self.assertRaises(FileNotFoundError):
+                cases.select_cases(["sign"], folder=folder)
+            (folder / "reference").mkdir()
+            (folder / "reference" / cases.ref_name("sign", 24)).touch()
+            self.assertIn("sign", cases.select_cases(folder=folder))
+
     def test_local_automotive_requires_both_files_when_selected(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            self.assertEqual(cases.select_cases(folder=folder), [n for n in cases.POSES if n != "automotive"])
+            self.assertEqual(cases.select_cases(folder=folder), [n for n in cases.POSES if n not in ("automotive", *cases.LIGHT_CASES)])
             with self.assertRaises(FileNotFoundError):
                 cases.select_cases(["automotive"], folder=folder)
             scene = folder / "automotive.blend"

@@ -14,6 +14,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
+| 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
 | NEE-AT、带贴图的自发光三角形、候选灯重采样 | [Bistro 双后端](nee-at.md)。双层表只抽一个候选时收益有限。四候选共享一次阴影查询改善了全图和霓虹灯附近的误差。|
 | 开放水面的折射、材质和后续反弹 | [完整山谷急流与汽车](riverbend-water.md)。分开核对介质栈、纹理微分、材质分支、RR 辅助追踪和透射事件轮盘。|
 | 玻璃倒影与 RR 引导 | [车窗引导实验](rr-automotive.csv)。薄玻璃出射、反射与透射主导层、虚像深度、运动、法线与七张输入的对照。|
