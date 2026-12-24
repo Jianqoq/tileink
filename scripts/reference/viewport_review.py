@@ -17,14 +17,14 @@ from native_scenes import SCENES, SIZES
 def indexed(rows, case):
     expected = {(f'{scene}-{h}', api, str(spp))
                 for scene in SCENES for h in SIZES for api in ('dx12', 'vulkan')
-                for spp in ([1, 4] if case == 'hybrid' else [1])}
+                for spp in ([1, 4] if case == 'path' else [1])}
     result = {}
     for r in rows:
         key = (r['scene'], r['api'], r['spp'])
         if key not in expected:
             raise ValueError(f'duplicate or unexpected case {key}')
         expected.remove(key)
-        if r['mode'] != ('path' if case == 'path' else 'hybrid'):
+        if r['mode'] != 'path':
             raise ValueError(f'wrong transport in {key}')
         for field in ('median', 'fps', 'peak_bytes', 'p95', 'p99', 'energy', 'rmse', 'transport_ms'):
             if not 0 < float(r[field]) < math.inf:
@@ -77,7 +77,7 @@ def pairs(root, case, repeat):
         if case == 'pan':
             shifted, moved_count = delta([p.with_name(f'{api}-{spp}-1.rgb') for p in paths], pixels)
             for phase, path in zip(('before', 'after'), paths):
-                fixed = root/f'hybrid-{phase}'/scene/path.name
+                fixed = root/f'path-{phase}'/scene/path.name
                 if not filecmp.cmp(path, fixed, shallow=False):
                     raise ValueError(f'wrong held pose {path}')
         for phase, row in [('after', new), ('before', old)]:
@@ -99,7 +99,7 @@ def build(root, repeat):
     import images
     rows = []
     folders = set()
-    for case in ('hybrid', 'path', 'pan'):
+    for case in ('path', 'pan'):
         print('Validating', case, flush=True)
         for r in pairs(root, case, repeat):
             rows.append(r)
@@ -116,7 +116,7 @@ def build(root, repeat):
     static = [r for r in rows if r['stage'] != 'pan']
     page = Path(__file__).with_name('native_review.html').read_text(encoding='utf-8')
     data = json.dumps(static, allow_nan=False).replace('<', r'\u003c')
-    page = page.replace('measurements.csv', 'viewport.csv').replace('原生光追对照', 'Hybrid 与 Path 帧对照')
+    page = page.replace('measurements.csv', 'viewport.csv').replace('原生光追对照', 'Path 帧对照')
     page = page.replace('旋转序列的指标覆盖全部角度，选择角度只切换预览。', '预览为固定机位。完整 CSV 另含相机平移测试。')
     (root/'viewport.html').write_text(page.replace('/*DATA*/', data), encoding='utf-8')
 

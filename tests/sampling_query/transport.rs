@@ -447,45 +447,6 @@ fn indirect_light_reaches_the_camera_only_after_a_mirror_bounce() -> Result<()> 
             }
         }
     }
-    let mut transport = GpuTransport::new(&hits)?;
-    let mut settings = TransportSettings {
-        mode: TransportMode::Hybrid,
-        ..Default::default()
-    };
-    settings.rays.max_bounces = 1;
-    transport.render(view, &hits, &lamps, settings)?.wait()?;
-    let guides = transport
-        .signals(&hits)
-        .ok_or("missing current primary guides")?;
-    assert_eq!(guides.visibility.size(), hits.hits().size());
-    assert_eq!(guides.radiance.size(), (96, 96));
-    let pixels = d.read_f32(transport.output().unwrap())?;
-    let avg = pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
-    assert!((avg - 0.75).abs() < 0.001, "{avg}");
-    transport
-        .render_raster(view, &hits, &lamps, hits.hits(), settings)?
-        .wait()?;
-    assert_eq!(pixels, d.read_f32(transport.output().unwrap())?);
-    assert!(transport.signals(&hits).is_none());
-    transport.set_cache(RadianceCache::Orca {
-        seed_percent: 6.25,
-        voxel_size: 0.125,
-    });
-    assert!(
-        transport
-            .render_raster(view, &hits, &lamps, hits.hits(), settings)
-            .is_err()
-    );
-    transport.set_cache(RadianceCache::Orca {
-        seed_percent: 100.,
-        voxel_size: 0.125,
-    });
-    transport
-        .render_raster(view, &hits, &lamps, hits.hits(), settings)?
-        .wait()?;
-    assert_eq!(pixels, d.read_f32(transport.output().unwrap())?);
-    hits.run(view, PrimaryCamera::default())?.wait()?;
-    assert!(transport.signals(&hits).is_none());
     Ok(())
 }
 

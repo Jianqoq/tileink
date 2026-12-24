@@ -75,6 +75,15 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     float4 mr_sample=1;
 #else
     float4 tex[20];
+#if TI_CORE_MAPS
+    // Absent descriptors return the neutral multiplier. The palette
+    // proof includes both faces and rejects custom material graphs.
+    [unroll]for(int j=0;j<20;j++)tex[j]=1;
+    tex[0]=mapped(0,0,0,v,row,0,true);
+    tex[1]=mapped(0,0,0,v,row,1,sg);
+    tex[2]=mapped(0,0,0,v,row,2,false);
+    tex[4]=mapped(0,0,0,v,row,4,true);
+#else
 #ifdef CORE_ONLY
     [unroll]for(int j=0;j<3;j++){
 #else
@@ -83,6 +92,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
         bool color=j==0||(j==1&&sg)||j==4||j==6||j==10||j==19;
         tex[j]=mapped(0,0,0,v,row,j,color);
     }
+#endif
     float4 base_sample=tex[0],mr_sample=tex[1];
 #endif
     float3 n=TI_ATTR(0).xyz;
@@ -100,6 +110,31 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     float4 base=values[0]*TI_ATTR(2)*base_sample;
     float metal=sg?0:values[1].x*mr_sample.b;
     float rough=sg?1-(1-values[1].y)*mr_sample.a:values[1].y*mr_sample.g;
+    // Reconstruct the metallic mixture after filtering both color inputs.
+    // Missing textures use one, so a constant specular color is sufficient.
+    if(sg){
+#ifdef CORE_ONLY
+        float3 factor=read_image(0,int2(4,row)).rgb;
+#else
+        float3 factor=values[4].rgb;
+#endif
+        float3 f0=saturate(factor*mr_sample.rgb);
+        float3 diffuse=saturate(base.rgb);
+        const float3 weights=float3(0.299f,0.587f,0.114f);
+        float specEnergy=sqrt(dot(f0*f0,weights));
+        float scale=(1-max(f0.r,max(f0.g,f0.b)))/0.96f;
+        float b=sqrt(dot(diffuse*diffuse,weights))*scale+specEnergy-0.08f;
+        float disc=max(0.0f,b*b+0.16f*(specEnergy-0.04f));
+        metal=specEnergy<0.04f?0:saturate((sqrt(disc)-b)*12.5f);
+        float dielectric=1-metal;
+        float3 fromDiffuse=diffuse*(scale/max(dielectric,1e-6f));
+        float3 fromSpecular=f0-0.04f*dielectric/max(metal,1e-6f);
+        base.rgb=saturate(lerp(fromDiffuse,fromSpecular,metal*metal));
+#ifndef CORE_ONLY
+        // Specular color has already been consumed by the conversion.
+        values[4].rgb=1;
+#endif
+    }
     EvaluatedGraph g=eval_graph(0,v,row,base,metal,rough,sg,pos.xyz,n);
     values[0]=g.base;
     values[1].xy=float2(g.metal,g.rough);
@@ -112,7 +147,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
 #else
     values[2].xyz*=tex[4].xyz;
     values[3].y=lerp(1,tex[3].x,values[3].y);
-    values[4]*=float4(sg?tex[1].rgb:tex[6].rgb,tex[5].a);
+    values[4]*=float4(sg?float3(1,1,1):tex[6].rgb,tex[5].a);
     values[5]*=float4(tex[7].r,tex[8].g,1,tex[17].r);
     values[6]*=float4(tex[10].rgb,tex[11].a);
     values[7].x*=tex[13].r;

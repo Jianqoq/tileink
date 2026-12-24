@@ -33,7 +33,7 @@ def verify(addons, backend, species, out):
         sc.render.engine = "TILEINK"
         settings.backend = backend
         settings.filter = "Off"
-        settings.mode = "Path"
+
         settings.samples = 1
         settings.bounces = 6
         settings.ray_geometry = "Tileink"

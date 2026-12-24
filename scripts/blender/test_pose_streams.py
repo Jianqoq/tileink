@@ -18,16 +18,13 @@ def test_local_seams():
     corners = np.arange(len(points), dtype="i")
     uv = np.zeros((len(points), 2), "f")
     uv[8, 0] = -0.
-    for leading in (False, True):
-        gather, index = bridge.indexed_corners(corners, points, uv, True, leading=leading)
-        assert index[1] != index[8] and index[2] == index[4] and index[5] == index[7]
-        assert len(gather) == (7 if leading else 5)
-        if leading:
-            np.testing.assert_array_equal(index[::3], np.arange(3))
-        np.testing.assert_array_equal(points[gather][index], points)
-        np.testing.assert_array_equal(uv[gather][index].view("u4"), uv.view("u4"))
-        gather, index = bridge.indexed_corners(corners, points, uv, False, leading=leading)
-        np.testing.assert_array_equal(gather[index], corners)
+    gather, index = bridge.indexed_corners(corners, points, uv, True)
+    assert index[1] != index[8] and index[2] == index[4] and index[5] == index[7]
+    assert len(gather) == 5
+    np.testing.assert_array_equal(points[gather][index], points)
+    np.testing.assert_array_equal(uv[gather][index].view("u4"), uv.view("u4"))
+    gather, index = bridge.indexed_corners(corners, points, uv, False)
+    np.testing.assert_array_equal(gather[index], corners)
 
 
 def test_boundaries():
@@ -81,8 +78,6 @@ def restore(cache, objects):
             assert len(v) <= bridge.POSE_VERTEX_LIMIT
         if obj['topology']:
             i = np.fromfile(cache.root / f"{obj['topology']}.idx", '<u4')
-            if bpy.context.scene.tileink.mode == "Hybrid":
-                np.testing.assert_array_equal(i[::3], np.arange(len(i) // 3))
             v = v[i]
         assert len(v) == obj['material']['count']
         result.append(v.reshape(-1, 3, 8))
@@ -150,14 +145,10 @@ def test_parts(root):
     else:
         raise AssertionError("A custom cluster was silently split")
     scene.tileink.ray_geometry = "Tileink"
-    scene.tileink.mode = "Path"
+
     path = exported(split)
     assert path["reset"]
     np.testing.assert_array_equal(restore(split, path["objects"]), moved)
-    scene.tileink.mode = "Hybrid"
-    hybrid = exported(split)
-    assert hybrid["reset"]
-    np.testing.assert_array_equal(restore(split, hybrid["objects"]), moved)
     obj.shape_key_clear()
     split.geometry.clear()
     static = exported(split)['objects']

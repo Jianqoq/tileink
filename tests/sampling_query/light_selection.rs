@@ -42,7 +42,7 @@ fn with_receivers(
 }
 
 #[test]
-fn bvh_follows_receiver_position_and_returns_mixture_weight() -> Result<()> {
+fn nee_at_follows_receiver_position_and_returns_mixture_weight() -> Result<()> {
     with_receivers(|d, scene, hits, mut samples, n| {
         let lights = GpuLights::new(d, &[at([-0.75, 0., 0.]), at([0.75, 0., 0.])])?;
         samples.run(scene, hits, &lights, draw()?)?.wait()?;
@@ -162,7 +162,7 @@ fn regir_corrects_repeated_candidates_and_invalidates_on_frame_and_light_changes
 }
 
 #[test]
-fn bvh_sort_preserves_live_indices_across_pages_and_refits() -> Result<()> {
+fn nee_at_preserves_live_indices_across_pages_and_refits() -> Result<()> {
     with_receivers(|d, scene, hits, mut samples, n| {
         let mut list = vec![at([0.; 3]); 1024];
         list[83].emission = [0.; 3];
@@ -259,7 +259,7 @@ fn regir_slots_follow_cell_boundaries_and_preserve_directional_indices() -> Resu
                 ..sun
             },
         ])?;
-        for choice in [LightSelection::LightBvh, LightSelection::ReGir(grid)] {
+        for choice in [LightSelection::NeeAt, LightSelection::ReGir(grid)] {
             samples.selection = choice;
             samples.run(scene, hits, &lights, draw()?)?.wait()?;
             let image = d.read_f32(samples.output().unwrap())?;
@@ -321,7 +321,15 @@ fn regir_clipmap_reuses_world_cells_and_drops_obsolete_lamps() -> Result<()> {
             if frame == 4 {
                 assert!(image[n..2 * n].iter().all(|v| v[3] == 1.));
             } else {
-                assert!(image[2 * n..].iter().any(|v| (v[0] - 2.).abs() < 1e-4));
+                // Co-located emitters have identical falloff. Both NEE-AT and
+                // the cell target assign 1:3 odds, so *every* corrected draw
+                // must return total power, including previously cached slots.
+                let sources = &image[n..2 * n];
+                assert!(sources.iter().any(|v| v[3] == 2.));
+                assert!(sources.iter().any(|v| v[3] == 1.));
+                for (source, proposal) in sources.iter().zip(&image[2 * n..]) {
+                    assert!((source[0] * proposal[0] - 4.).abs() < 1e-4);
+                }
             }
         }
         samples.selection = LightSelection::ReGirClipmap(LightClipmap { levels: 0, ..clip });

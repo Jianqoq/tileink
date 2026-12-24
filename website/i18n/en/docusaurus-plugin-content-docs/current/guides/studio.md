@@ -49,7 +49,6 @@ The renderer can spill exact geometry and refinement pages to disk using `Mesh::
 
 Profiler rows such as `Visibility + depth` include geometry visibility and the next camera pass in a single submission. Add the two corresponding rows when comparing older recordings. Instances of the same mesh share a page request bitset while selecting detail independently. Meshes with room only for roots or with every page resident need no request readback.
 
-
 Open **Render → Output → Sampling…** and choose Scene or Game. **Custom** offers native FSR, DLAA, MSAA, SSAA and Off according to the device and installed providers. Native FSR and DLAA reconstruct at output resolution.
 
 Choose native antialiasing or FSR / DLSS upscaling in **Render → Output → Sampling…**. Availability depends on the device and installed runtime.
@@ -99,6 +98,10 @@ cargo run --release --example scene_player -- target/scene-player/Demo
 
 Omit the scene path to open a file picker. The default uses DX12, Path, 1 SPP and six bounces. For Vulkan add `--no-default-features --features vulkan` before `--example`. With a local RR bridge configured, append `--rr` after the scene path for RR F. Hold the right mouse button to look around, use WASD to move and Q/E to change height. Home restores the starting view, F1 toggles the FPS display and F12 saves a clean frame.
 
+For a Blender scene preserving imported glTF UVs and names, append `--rtxpt-scene "D:/Assets/demo.scene.json"` to the export command. Set `RTXPTModel` on each material and supply its original `RTXPTMaterial` name if renamed. The exporter checks scene overrides before the adjacent `Materials` library. Matched materials use the original BC7 mip chains and front-facing emission. Unmatched materials retain their Blender inputs. Matching SampleGame collections preserve their initial pose, light states, emitter radii and spot falloff. The player loops stepped emission keys while props and analytic controllers remain at their initial state.
+
+The player and Blender worker choose the closest mip level for each tangent-space normal map using the ray footprint. Each level uses bilinear filtering. Close views retain full resolution. Lighting and RR guides use the same filtered normal, including in existing scene exports.
+
 ## Render in Blender
 
 Connect the Color output of an Image Texture directly to the Emission Color input on Principled BSDF or the Color input on an Emission shader. Use default UVs, flat projection and repeat addressing. Strength scales the linear color. Textured emitters participate in direct-light sampling. Both direct samples and ray hits read the emission color at the corresponding UVs.
@@ -109,9 +112,9 @@ Blender runs generators, modifiers and simulations. Tileink reads evaluated mesh
 
 Tileink uploads large animated meshes in batches of up to 1,398,101 triangles per material slot. Each batch preserves complete triangles, corner normals and UVs. Fixed and custom clusters stay together. Stable vertex correspondence lets the bridge reuse each batch's pose identity on the following frame. Total memory still depends on the entire scene.
 
-For foliage, connect an image's Color to Principled Base Color and route its Alpha through Math → Round to Alpha for a 0.5 cutout. Enabling Thin Wall maps Subsurface Weight to thin diffuse transmission. The two controls work independently. Hybrid discards holes before writing depth and can keep Deferred lighting when raster visibility is available. A direct Alpha link uses the ray tracer's closest-hit cutoff (default 0.5) and continuous attenuation on shadow rays. Camera rays do not composite a stack of partially transparent surfaces. Starting with extension 0.1.4, masked foliage and fixed-topology wind animation can share raster hits and Deferred lighting with RR. Shadows, reflections, refraction and indirect lighting still use ray tracing.
+For foliage, connect an image's Color to Principled Base Color and route its Alpha through Math → Round to Alpha for a 0.5 cutout. Enabling Thin Wall maps Subsurface Weight to thin diffuse transmission. The two controls work independently. A direct Alpha link uses the ray tracer's closest-hit cutoff (default 0.5) and continuous attenuation on shadow rays. Camera rays do not composite a stack of partially transparent surfaces. Shadows, reflections, refraction and indirect lighting still use ray tracing.
 
-In Studio, turn on Hybrid or Path for the scene or game camera. Under **Ray geometry**, choose Tileink (the default) or RTX Mega Geometry. The Blender extension exposes the same setting from 0.1.5. RTX mode requires an NVIDIA device and driver with cluster acceleration structure support. Performance depends on the scene. Changing modes rebuilds ray geometry and starts a fresh denoising history.
+In Studio, turn on Path for the scene or game camera. Under **Ray geometry**, choose Tileink (the default) or RTX Mega Geometry. The Blender extension exposes the same setting from 0.1.5. RTX mode requires an NVIDIA device and driver with cluster acceleration structure support. Performance depends on the scene. Changing modes rebuilds ray geometry and starts a fresh denoising history.
 
 Choose **Top level** independently in Studio or Blender 0.1.7 and later. **TLAS** is the default. Try **PTLAS** on supported devices when a large instance set changes in only a few regions per frame. An unsupported selection reports an error. Switching rebuilds the view and starts a new history. Both modes use the same geometry and animation. PTLAS never merges branch motion or freezes distant plants.
 
@@ -152,6 +155,5 @@ Adjust **Fog density** under **Scene effects** or **Game effects**. The weather 
 ## Ocean and shoreline interaction
 
 Enable **Ocean surface** under **Render → Water**. The default uses FFT waves. **Wave trains (experimental)** combines local waves and gives a different surface even with the same wind and time. **Contact spray** controls airborne droplets. Turning it off keeps foam and hull pressure active.
-
 
 In Breakwater, hold W to reach the pier. Press E to moor, then Space to wade. Walk with W or S and press Space to return to the pier. Fit the contacts and wake origin when changing the hull. Supply bathymetry for new shores. The model importer cannot infer draft and water depth.

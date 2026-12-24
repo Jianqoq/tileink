@@ -32,7 +32,6 @@ def main():
     parser.add_argument('library', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('binaries', type=Path)
-    parser.add_argument('--mode', choices=['hybrid', 'path'], default='hybrid')
     parser.add_argument('--apis', nargs='+', choices=['dx12', 'vulkan'], default=['dx12', 'vulkan'])
     parser.add_argument('--scenes', nargs='+', choices=SCENES, default=list(SCENES))
     parser.add_argument('--heights', nargs='+', type=int, choices=SIZES, default=list(SIZES))
@@ -67,7 +66,7 @@ def main():
                             # Keep only timings and receipts from repeated runs.
                             dst = Path(scratch)/folder.name
                         run(args.binaries.resolve()/f'{api}.exe', source, 'live', dst,
-                            TRACE_MODE=args.mode, TRACE_LINEAR='1', TRACE_SPP=str(n),
+                            TRACE_MODE='path', TRACE_LINEAR='1', TRACE_SPP=str(n),
                             TRACE_FRAMES=str(args.frames))
                         with (dst/f'{api}.csv').open(newline='') as stream:
                             [timing] = csv.DictReader(stream)
@@ -82,10 +81,8 @@ def main():
                             first_ms = elapsed
                             first_error = quality['rmse']
                         row = dict(scene=folder.name, width=meta['width'], height=height,
-                                   cycles_spp=meta['samples'], api=api, mode=args.mode, **timing,
+                                   cycles_spp=meta['samples'], api=api, mode='path', **timing,
                                    visibility_ms=passes.get('Primary visibility', 0),
-                                   raster_ms=passes.get('Raster visibility', 0),
-                                   resolve_ms=passes.get('G-buffer resolve', 0),
                                    transport_ms=passes['Ray transport'], display_ms=passes['Ray display'],
                                    rmse=quality['rmse'], mae=quality['mae'], p99_error=quality['p99'],
                                    energy=quality['energy_ratio'],

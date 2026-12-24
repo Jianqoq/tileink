@@ -61,6 +61,28 @@ fn light_segments_use_existing_hits_masks_and_finite_endpoints() -> Result<()> {
         assert_eq!(visible[0], [0., 0., -1., 0.25]);
         assert_eq!(visible[1], [2., 1., 0., 1.]);
         assert_eq!(visible[2], [1., 0., 1., 1.]);
+        // The plane at z=.25 lies inside a lamp centered at .24 with
+        // radius .10. Its near surface is visible, its center is not.
+        let globe = Light {
+            radius: 0.1,
+            ..point(0.24)
+        };
+        let finite = run(&[globe], 255)?;
+        assert!(finite[2][1] > 0. && finite[2][3] == 1.);
+        let [x, y, z, distance] = finite[0];
+        let end = glam::Vec3::new(x, y, z) * distance + glam::Vec3::Z * (0.75 - 0.24);
+        assert!((end.length() - globe.radius).abs() < 1e-5);
+        assert_eq!(run(&[point(0.24)], 255)?[2][3], 0.);
+        assert_eq!(
+            run(
+                &[Light {
+                    radius: 0.1,
+                    ..point(0.)
+                }],
+                255
+            )?[2][3],
+            0.
+        );
         let blocked = run(&[point(0.)], 255)?;
         assert_eq!(blocked[2], [1., 0., 1., 0.]);
         assert_eq!(run(&[point(0.)], 1)?[2], visible[2]);
@@ -101,6 +123,13 @@ fn light_segments_use_existing_hits_masks_and_finite_endpoints() -> Result<()> {
         assert_eq!(run(&[beam(1.)], 2)?[2], [1., 0., 0., 0.]);
         let middle = 0.2_f32.cos().midpoint(0.8_f32.cos()).acos();
         assert!((run(&[beam(middle)], 1)?[2][2] - 0.25).abs() < 1e-5);
+        let smooth = Light {
+            smooth_spot: Some([1., 0.001]),
+            ..beam(0.)
+        };
+        let t = 1. - 0.8_f32.cos();
+        assert!((run(&[smooth], 1)?[2][2] - t * t * (3. - 2. * t)).abs() < 1e-5);
+        assert!(lights.update(&[beam(middle)])?);
         assert!(!lights.update(&[beam(middle)])?);
         assert!(lights.update(&[point(f32::NAN)]).is_err());
         assert!(!lights.update(&[beam(middle)])?);
@@ -132,7 +161,7 @@ fn light_segments_use_existing_hits_masks_and_finite_endpoints() -> Result<()> {
 }
 
 #[test]
-fn light_bvh_draws_keep_original_indices_and_selection_mass() -> Result<()> {
+fn nee_at_draws_keep_original_indices_and_selection_mass() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -287,8 +316,44 @@ fn light_visibility_multiplies_transparent_blockers_and_rejects_stale_hits() -> 
     sampler.run(view, &hits, &lights, draw()?)?.wait()?;
     let output = d.read_f32(sampler.output().unwrap())?;
     assert_eq!(output[2], [1., 0., 1., 0.375]);
-    let edited = scene.queries(&mut cache, |_| QueryFlags::default())?;
-    assert!(sampler.run(edited, &hits, &lights, draw()?).is_err());
+    // The cover stays visible to camera rays. The other blocker still
+    // attenuates direct illumination, and toggling the flag invalidates hits.
+    let mut changed = materials.clone();
+    changed[1].exclude_from_nee = true;
+    let edited = pbr::Scene {
+        materials: &changed,
+        ..scene
+    };
+    let view = edited.queries(&mut cache, |id| QueryFlags {
+        mask: 1 << id,
+        endpoints: false,
+    })?;
+    assert!(sampler.run(view, &hits, &lights, draw()?).is_err());
+    hits.run(
+        view,
+        PrimaryCamera {
+            mask: 4,
+            ..Default::default()
+        },
+    )?
+    .wait()?;
+    sampler.run(view, &hits, &lights, draw()?)?.wait()?;
+    assert_eq!(
+        d.read_f32(sampler.output().unwrap())?[2],
+        [1., 0., 1., 0.75]
+    );
+    hits.run(
+        view,
+        PrimaryCamera {
+            mask: 2,
+            ..Default::default()
+        },
+    )?
+    .wait()?;
+    sampler.run(view, &hits, &lights, draw()?)?.wait()?;
+    assert_eq!(d.read_f32(sampler.output().unwrap())?[2][3], 0.75);
+    let restored = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    assert!(sampler.run(restored, &hits, &lights, draw()?).is_err());
     Ok(())
 }
 

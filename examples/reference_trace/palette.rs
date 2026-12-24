@@ -165,10 +165,12 @@ mod tests {
             Image {
                 id: 0,
                 size: [3, 3],
+                bc7_levels: 0,
             },
             Image {
                 id: 1,
                 size: [3, 3],
+                bc7_levels: 0,
             },
         ];
         let mut sources = [0, 1];

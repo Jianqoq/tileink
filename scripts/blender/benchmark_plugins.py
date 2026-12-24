@@ -30,8 +30,8 @@ def write(file, rows):
 
 def run(scene, api, fx, binary, source, work, frames, capture, fixed_spp=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TRACE_")}
-    env.update(TRACE_SCHEDULE="local", TRACE_FRAMES=str(frames), TRACE_MODE="hybrid",
-               TRACE_ROULETTE="0", TRACE_DIRECT="deferred", TRACE_MOTION="full",
+    env.update(TRACE_SCHEDULE="local", TRACE_FRAMES=str(frames), TRACE_MODE="path",
+               TRACE_ROULETTE="0", TRACE_MOTION="full",
                TRACE_MOVE_PREFIX="" if scene == "atrium" else "Asset ", TRACE_SPP="1",
                TRACE_TIMINGS_ONLY="1", TRACE_FX=fx)
     if capture:
@@ -100,14 +100,12 @@ def main():
                         help="Use a static camera and capture the last frame at this SPP")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--timing-only", action="store_true")
-    parser.add_argument("--filtered-deferred", action="store_true",
-                        help="Require a filtered Integrated baseline and raster Deferred candidate")
     args = parser.parse_args()
     if args.fixed_spp is not None and not 1 <= args.fixed_spp <= 65536:
         parser.error("--fixed-spp must be in 1..65536")
     if args.frames < (1 if args.fixed_spp else 120) or args.repeat < 1:
         parser.error("Use at least one frame (120 for motion) and one pair")
-    if args.timing_only and (args.filtered_deferred or args.fixed_spp):
+    if args.timing_only and args.fixed_spp:
         parser.error("Stage validation and static sweeps require capture")
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
@@ -132,15 +130,7 @@ def main():
                 name = paths[idx].name
                 pair[idx] = dict(meta, build=name, order=order + 1, **result)
                 write(out / f"{tag}-{name}.csv", times)
-            if args.filtered_deferred and fx != "off" and not args.timing_only:
-                old = pair[0]["stages"].split("|")
-                new = pair[1]["stages"].split("|")
-                assert "Ray transport" in old and "Hybrid lighting" not in old, old
-                assert new[:2] == ["Raster visibility", "G-buffer resolve"], new
-                assert new[-2:] == ["RTXPT Ray Reconstruction", "Ray display"], new
-                assert new[2:-2] and set(new[2:-2]) == {"Hybrid lighting"}, new
-            else:
-                assert pair[0]["stages"] == pair[1]["stages"]
+            assert pair[0]["stages"] == pair[1]["stages"]
             rows.extend([pair[0], pair[1]])
             if not args.timing_only:
                 phases = [args.frames - 1] if args.fixed_spp else [0, 30, 60, 90]

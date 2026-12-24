@@ -12,17 +12,11 @@ RR receives surface motion and reflection motion separately. Smooth interfaces c
 
 Enable `RaySettings::path_guiding` in the live viewport or use `TRACE_GUIDING=on` with `reference_trace live`. Guiding samples directions from the previous frame in world space. Keep the radiance cache off when guiding.
 
-Create one `scene::GpuTransport` per view after setting up primary visibility. Hybrid consumes primary hits and traces secondary rays. Path traces the camera rays. Reference starts from a fresh jittered film. Use `render_raster` to supply a matching external visibility atlas in Hybrid mode.
-
-The live `pbr::Scene::render_rays` viewport rasterizes pixel-center instance and primitive IDs for Hybrid. Its resolved hits feed the downstream passes. An unchanged camera, scene and history generation can reuse those hits when motion is unnecessary. Cutouts and blended coverage use the same closest-hit threshold, base color texture, vertex alpha and material alpha as the ray tracer before writing depth. Shadow segments accumulate continuous transmittance through blended layers. RR reuse the resolved hits and lighting guides. Fixed-topology deformation shares the current pose with the acceleration structure. Offscreen instances still cast shadows and appear in reflections. Mixed vertex layouts, GPU-authored instance transforms, missing primitive IDs or IDs that exceed the packing limit use ray queries. Solid medium boundaries use precise per-pixel queries. Path skips the separate center pass when it has no temporal dependencies.
-
-Select Direct lighting → Deferred on a Hybrid camera in Studio or set `direct_lighting: pbr::DirectLighting::Deferred` in `pbr::RaySettings`. First-hit lighting and scattering share material evaluation and trace visibility rays without a full-screen direct-light texture. For up to 64 active analytic lights, clusters with up to eight relevant directional, point or spot lights evaluate them individually. Larger sets retain light-tree sampling. Panels, meshes and the sky keep their stochastic estimators. With mixed emitters, thin diffuse transmission uses two-sided light-tree sampling. When exact lighting leaves only the environment on other surfaces, the remaining draw samples it directly.
-
-Fixed-budget Hybrid views with raster visibility can combine Deferred with RR. Megakernel supports 1–4 SPP. Local with a filter supports higher counts. Sample zero uses the raster hit and each further sample tests its own subpixel location. Split lighting signals use a single direct draw from the light tree for mixed lighting.
+Create one `scene::GpuTransport` per view. Live Path and offline Reference trace camera rays. Independent raster rendering remains available. Migrate legacy Hybrid requests to Path explicitly.
 
 The built-in RR uses combined HDR, reverse-Z depth, both motion vectors, both albedos and packed normal/roughness. External plugins can request split lighting separately.
 
-Each view shares one `bounces` limit across reflection, refraction and GI after the camera hit. It defaults to 4. Deferred Hybrid specializes shading using the entire scene, including offscreen objects visible in mirrors. Path and Deferred Hybrid can probabilistically terminate weak paths after the first indirect hit. Choose **Russian roulette** under **Indirect paths** in Studio, enable **Russian roulette** in Blender, or set `path_roulette: true`. Surviving paths receive reciprocal probability weights. Each sampled transmission through glass or water skips roulette for that event. Roulette resumes on the next reflection or diffuse scatter. The bounce limit stays the same. Camera SPP stays fixed, though individual frames can be noisier. This option defaults to off and has no effect below two bounces or in Hybrid with Integrated lighting. Path can use ORCA and roulette together. Seed pixels skip roulette. A cache hit supplies the remaining indirect light. Other paths still use the selected threshold.
+Each view shares one `bounces` limit across reflection, refraction and GI after the camera hit. It defaults to 4. Path can probabilistically terminate weak paths after the first indirect hit. Choose **Russian roulette** under **Indirect paths** in Studio, enable **Russian roulette** in Blender, or set `path_roulette: true`. Surviving paths receive reciprocal probability weights. Each sampled transmission through glass or water skips roulette for that event. Roulette resumes on the next reflection or diffuse scatter. The bounce limit stays the same. Camera SPP stays fixed, though individual frames can be noisier. This option defaults to off and has no effect below two bounces. Path can use ORCA and roulette together. Seed pixels skip roulette. A cache hit supplies the remaining indirect light. Other paths still use the selected threshold.
 
 For fused, filtered 1 SPP Path with rough non-emitting surfaces, no area lights, specular transmission, media or cache, the first survival test occurs after finding the indirect receiver and before shading it. Primary direct lighting and BSDF paths reaching the sky on this segment retain their full contribution. Other paths keep the post-shading decision.
 
@@ -30,10 +24,9 @@ For fused, filtered 1 SPP Path with rough non-emitting surfaces, no area lights,
 
 Select Local under **Ray tracing → Path schedule** for the Scene or Game camera in Studio. Set `schedule` to `PathSchedule::Local` on `pbr::RaySettings`, `GpuTransport` or `GpuReferenceTracer`. Bevy projects use `rays::Options::local_paths` with `wavefront` disabled. Megakernel remains the default. Read `Renderer3D::ray_schedule()` or the underlying tracer's `active_schedule()` to check which schedule produced the image. Depth limits below two leave no eligible continuation and use Megakernel.
 
-Local works with Hybrid (Integrated or Deferred), Path and offline Reference. It packs surviving paths within 40×40 pixel regions, usually after the second indirect hit. With roulette off, Vulkan waits until the third indirect hit for standard materials without maps or solid media under environment lighting alone. Bands and samples share one full-precision path buffer. Samples accumulate in order, split caustic branches finish together and clustered lighting runs in screen order. Adaptive sampling, guiding, caching and denoisers keep their own eligibility rules. Scheduling leaves the direct lighting setting, sample budget and roulette policy intact.
+Local works with Path and offline Reference. It packs surviving paths within 40×40 pixel regions, usually after the second indirect hit. With roulette off, Vulkan waits until the third indirect hit for standard materials without maps or solid media under environment lighting alone. Bands and samples share one full-precision path buffer. Samples accumulate in order, split caustic branches finish together and clustered lighting runs in screen order. Adaptive sampling, guiding, caching and denoisers keep their own eligibility rules. Scheduling leaves the direct lighting setting, sample budget and roulette policy intact.
 
-
-Both Hybrid Deferred and eligible Path configurations can specialize Local for a single directional light and the environment at 1 SPP with roulette off. The scene must use rough standard materials, fixed-level base color sampling and regular binary cutouts, with no specular transmission or volume media. Diffuse transmission through thin sheets remains available. Opaque surfaces keep an independent sampling dimension for light selection. The renderer rechecks eligibility when lights, materials or output requirements change.
+Eligible Path configurations can specialize Local for a single directional light and the environment at 1 SPP with roulette off. The scene must use rough standard materials, fixed-level base color sampling and regular binary cutouts, with no specular transmission or volume media. Diffuse transmission through thin sheets remains available. Opaque surfaces keep an independent sampling dimension for light selection. The renderer rechecks eligibility when lights, materials or output requirements change.
 
 DX12 and Vulkan use `PathEntry::Compute` by default for fused Local paths. Eligible single-sample Path renders perform the camera query, all bounces and RR guide output in one dispatch. Both entries use inline ray queries. Removing the queue can still increase driver-reported device memory.
 
@@ -41,13 +34,9 @@ Call `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` to request RayGen.
 
 The current material palette and lights determine the shader variant. Volume work is omitted only when the entire palette needs no solid medium stack. Profile lookups are omitted when no IES profiles are bound. A change to the materials or profiles selects the corresponding variant on the next render.
 
-When lighting is the only consumer of the raster hit, it resolves instance and triangle IDs during material decoding. Ambiguous raster edges still use hardware intersection.
-
 DX12 keeps separate dispatches. Eligible RAW paths pack the tile-relative pixel position and the instance slot into one word without rounding. More than 2²⁰ slots require the general record.
 
 Local uses scene-wide checks to decide which fields to save. For standard materials without maps, the committed instance, triangle, barycentrics and distance let the next pass restore the hit without tracing the ray again. Under environment lighting alone a queued hit can omit the previous receiver. Nested standard glass retains the ordered instance stack and recovers indices of refraction from the material table. Texture footprints, shader graphs and free flight retain the full state they need.
-
-`indirect_denoise` controls spatial filter strengths from 0 to 1 for diffuse GI, reflection and refraction, in that order. All three use the full camera sample budget. The filter defaults to off. These controls require Deferred Hybrid with raw output, Megakernel or Local, and a fixed 1–4 SPP. Adaptive allocation, guiding, caustic splitting and unsupported raster scenes use Integrated. Combining nonzero spatial strengths with an SDK denoiser selects Integrated with SDK denoising.
 
 ```rust
 use tileink::scene3d::sampling::scene::{
@@ -55,7 +44,7 @@ use tileink::scene3d::sampling::scene::{
 };
 let mut transport = GpuTransport::new(&primary)?;
 let mut settings = TransportSettings {
-    mode: TransportMode::Hybrid,
+    mode: TransportMode::Path,
     ..Default::default()
 };
 settings.rays.max_bounces = 3;
@@ -67,8 +56,6 @@ Keep the instance between frames and advance visibility and `settings.frame` tog
 Use `Light::lumens` for point, spot and rectangular lights, or `Light::lux` for directional emitters. Point sources accept Type C IES profiles with TILT=NONE. Decode Radiance RGBE panoramas with `GpuEnvironment::from_hdr`.
 
 `PathSampling::Stratified` scrambles a separate 2D Sobol sequence for each use, including camera jitter, light selection, lobe selection and scattering direction. With the same seed, pixel, frame and path settings, raising the budget from 128 to 144 SPP preserves the first 128 draws. Each render still computes the full budget. A few bright paths can increase the error in an individual image.
-
-With stratified sampling and a denoiser that uses separate lighting signals, Hybrid Deferred on the Local schedule assigns more samples to narrow HDRI highlights when they concentrate much of the environment energy. At the first hit, each 2 × 2 pixel group stratifies light and scattering directions separately. Alternating latitude samples along both axes reduces errors that line up in columns along moving shadow edges. Light selection still uses the full environment power. Sample and bounce budgets stay fixed.
 
 With `PathSampling::Adaptive`, set `adaptive_target_error` on `GpuTransport` or `pbr::RaySettings`. The default of 0.01 targets the predicted standard error of `log2(1 + Y)` after reducing samples, where Y is linear luminance. Zero disables early stopping. Budgets of 1 or 2 SPP use all stratified samples. Larger budgets require reliable history to drop paths. The fourth component of `allocation_history()` records the actual count. The method returns `None` when allocation is inactive. Short histories can miss rare highlights.
 
@@ -140,13 +127,15 @@ In automatic mode, `RaySettings::exposure` is exposure compensation. After recon
 
 ## NEE-AT light sampling
 
-On DX12 and Vulkan, enable `pbr::RaySettings::nee_at`, `GpuTransport::nee_at` or Bevy's `rays::Options::nee_at`. All default to off. Use Path, a single stratified sample, joint MIS and the Local or Megakernel schedule. RR and path roulette are compatible. Disable ReSTIR PT, radiance caches, path guiding, caustic splitting, vertex merging and photon estimation. Blender exposes **NEE-AT** under the same conditions. The scene player accepts `--nee-at` and `--no-nee-at`.
+`pbr::Material::exclude_from_nee` defaults to false. Opting in passes direct light through a cover while keeping camera and continuation visibility. This artistic control can bias lighting.
 
-The global table combines current power with feedback. Nearby emissive triangles of comparable power can share a sampling entry. Each group retains global support. Sampling resolves the original triangle, texture and visibility. Changed lights get a power boost in the proposal distribution. A current-frame spatial grid supplies nearby candidates even for newly visible surfaces.
+NEE-AT selects lights on DX12 and Vulkan. Forward draws and reverse MIS use matching discrete probabilities from current light power. One light takes unit probability. A pair can use exact local scores. ReSTIR PT, ORCA, adaptive, guided, wavefront and offline paths use proposals independent of previous feedback.
 
-An 8×8 tile contributes reprojected preferences after object and depth checks. Its share falls as the ray spreads. Four candidates compete for at most one visibility query at the first surface. Secondary bounces without local support use two. In scenes with transmission, a nearby emitter can guide the first diffuse continuation through real interfaces. Direct and BSDF estimates use matching proposal probabilities. Only sampling preferences persist. `nee_at_history_index()` returns zero on a reset and `None` when off or when fewer than two lights are active.
+Stratified Path with joint MIS and no cache, resampling, guiding or caustic branching enables local feedback on Local and Megakernel schedules. All samples share the current table. Feedback advances once per frame. Nearby triangles of comparable power and consistent orientation can share a sampling entry. Sampling resolves the original triangle, texture and visibility. Edits respond to current power.
 
-Both samplers support emissive textures on PBR materials. Four subtriangle centroids estimate each triangle's power. Direct samples and ray hits evaluate the texture at the actual interpolated UVs.
+Each 8×8 tile stores 64 pixel votes and 64 stratified samples from nearby 2×2 neighborhoods. The frequency of each light in the 128 entries determines its local probability. Reprojection requires matching object and depth. Surface candidates use the directional BSDF density and peak color channel. Mesh emitters compete using a power estimate. Only the selected sample resolves its emission texture and opacity. Five candidates compete for at most one visibility query per direct estimate. A valid tile supplies three local draws alongside two global draws. At the first surface a nearby world-space light can take one of the local slots. Without valid history this spatial candidate remains available and the other draws use the global distribution. Wide cones and volume events use only global draws. In scenes with transmission, a nearby emitter can guide the first diffuse continuation through real interfaces. Direct and BSDF estimates use matching proposal probabilities. Only sampling preferences persist. `nee_at_history_index()` returns zero on a reset and `None` without feedback or when fewer than two lights are active.
+
+All modes support emissive textures on PBR materials. Four subtriangle centroids estimate each triangle's power. Direct samples and ray hits evaluate the texture at the actual interpolated UVs.
 
 ## ReSTIR PT Enhanced
 
@@ -224,7 +213,7 @@ In Path mode with a standard TLAS, material parts that move together can share o
 
 Once a standard TLAS has been built, pose changes alone preserve both the instance descriptors and shader instance table. In this case `SceneStats::upload_bytes` can be zero. It excludes separately submitted vertex uploads. Changed meshes still update bounds and acceleration structures, and temporal reprojection can still use previous vertices.
 
-Hybrid and Path accept a `TlasPolicy` in `pbr::RaySettings::tlas` independently of `geometry` and mesh detail. Inspect `tlas_mode()`, `partition_count()` and `acceleration_bytes()` on the snapshot returned by `renderer.ray_scene()`. The `stats().partitions_touched_upper_bound` field bounds the number of partitions touched. Partitioning can avoid work in unchanged regions and can also affect traversal. Measure build time, lighting and the whole frame separately.
+Path accepts a `TlasPolicy` in `pbr::RaySettings::tlas` independently of `geometry` and mesh detail. Inspect `tlas_mode()`, `partition_count()` and `acceleration_bytes()` on the snapshot returned by `renderer.ray_scene()`. The `stats().partitions_touched_upper_bound` field bounds the number of partitions touched. Partitioning can avoid work in unchanged regions and can also affect traversal. Measure build time, lighting and the whole frame separately.
 
 Each query cache defaults to `TlasMode::Standard`. To require PTLAS, set `cache.policy.tlas.mode = TlasMode::Partitioned` during loading. Check `device.supports_partitioned_queries()` first. Unsupported devices and excess partition counts return an error. The default group size is 256. Use `view.tlas_mode()`, `view.stats().partitions_touched_upper_bound` and `view.acceleration_bytes().total()` to inspect the layout, update scope and memory.
 
@@ -285,9 +274,9 @@ let _draw = draws.run(view, &primary, &lights, LightDraw {
 let candidates = draws.output();
 ```
 
-- `LightSelection::LightBvh` is the default. Each receiver traverses a hierarchy of light bounds and power estimates. Individual importance multipliers affect selection only.
+- `LightSelection::NeeAt` uses the current NEE-AT distribution by default. Importance multipliers affect selection only.
 - `LightSelection::ReGir(LightGrid::default())` shares a bank of resampled candidates in each cell of a fixed world grid. The origin specifies the minimum corner.
-- `LightSelection::ReGirClipmap(LightClipmap::default())` follows the camera with four nested grids. Each successive level doubles the cell size. Newly exposed cells refresh immediately. Other slots rotate over `refresh_period` frames. A light list change refreshes the entire grid. Both grid modes use the BVH beyond the outer bounds.
+- `LightSelection::ReGirClipmap(LightClipmap::default())` follows the camera with four nested grids. Each successive level doubles the cell size. Newly exposed cells refresh immediately. Other slots rotate over `refresh_period` frames. A light list change refreshes the entire grid. Both grid modes draw candidates from NEE-AT and use it directly beyond the outer bounds.
 
 For several draw requests on the same primary hits use `GpuLightBatch`. Requests with the same `LightRequest` selection, index and mask share a result.
 
@@ -320,7 +309,7 @@ The output consists of three vertically stacked RGBA32F planes.
 | 1 | Emission | One-based light ID in analytic, mesh instance and sky order. Zero marks a null sample |
 | 2 | Correction weight W, conditional solid-angle density and cone falloff | Current transmittance |
 
-Multiply by W. For rectangles, triangles and sky, also divide by the conditional density. Discrete directions have a zero density marker. W is the inverse selection probability for an independent BVH draw and the streaming RIS weight for grid proposals. Count blocked and null draws in the budget.
+Multiply by W. For rectangles, triangles and sky, also divide by the conditional density. Discrete directions have a zero density marker. W is the inverse selection probability for an independent NEE-AT draw and the streaming RIS weight for grid proposals. Count blocked and null draws in the budget.
 
 ### GPU deformation with fixed topology
 

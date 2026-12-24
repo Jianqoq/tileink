@@ -373,7 +373,7 @@ impl QueryView {
                 a,
                 b,
                 c,
-                key.metadata(revision),
+                key.metadata(revision, &self.opacity),
             ];
             append(&mut patches, offset, &row);
         }

@@ -28,7 +28,7 @@ uint ti_light_select(float3 position,float3 n,float2 u,out float weight){
     }else
 #endif
     {
-        key=ti_light_bvh(position,n,u,weight);
+        key=ti_select_source(position,n,u,weight);
     }
 
     return key;
@@ -38,7 +38,7 @@ float4 ti_propose(uint2 p,float3 position,float3 n,uint index){
     float weight;
     uint key=ti_light_select(position,n,ti_light_random(p,settings.layout_info.x,index),weight);
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
-    float2 uv=kind>=3u ? ti_light_random(p,settings.layout_info.y,index):float2(0.5f,0.5f);
+    float2 uv=kind!=0u ? ti_light_random(p,settings.layout_info.y,index):float2(0.5f,0.5f);
     return float4(float(key+1u),uv,weight);
 }
 

@@ -43,7 +43,7 @@ pub struct GpuReferenceTracer {
     frame_grid: Option<frame_cache::Grid>,
     pub(super) restir_pt: Option<super::RestirPtEnhanced>,
     reservoirs: Option<reservoir::History>,
-    pub(super) nee_at: bool,
+    pub(super) nee_feedback: bool,
     feedback: Option<nee_at::History>,
     frame_seed: Option<ShaderPipeline>,
     local_resume: Option<(
@@ -54,11 +54,8 @@ pub struct GpuReferenceTracer {
     pub(super) photon_radius: f32,
     pub(super) vertex_merging: bool,
     pub(super) direct: Option<NativeTexture>,
-    pub(super) deferred_direct: bool,
-    pub(super) hybrid_film: Option<[f32; 2]>,
+    pub(super) subpixel: bool,
     pub(super) roulette_scale: Option<f32>,
-    pub(super) indirect_denoise: [f32; 3],
-    pub(super) indirect: Option<(NativeTexture, ShaderPipeline)>,
     pub(super) sampling: super::PathSampling,
     pub(super) adaptive_target_error: f32,
     device: SamplingDevice,
@@ -104,7 +101,7 @@ impl GpuReferenceTracer {
             frame_grid: None,
             restir_pt: None,
             reservoirs: None,
-            nee_at: false,
+            nee_feedback: false,
             feedback: None,
             frame_seed: None,
             local_resume: None,
@@ -112,11 +109,8 @@ impl GpuReferenceTracer {
             photon_radius: 0.,
             vertex_merging: false,
             direct: None,
-            deferred_direct: false,
-            hybrid_film: None,
+            subpixel: false,
             roulette_scale: None,
-            indirect_denoise: [0.; 3],
-            indirect: None,
             device: device.clone(),
             size,
             kernel: None,
@@ -181,7 +175,6 @@ impl GpuReferenceTracer {
         self.images
             .iter()
             .chain(self.direct.iter())
-            .chain(self.indirect.iter().map(|(image, _)| image))
             .chain(self.guides.iter().flatten())
             .chain(self.rtxpt_atlas.iter())
             .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
@@ -222,7 +215,6 @@ impl GpuReferenceTracer {
                     ..Default::default()
                 },
                 frame_seeds: None,
-                raster: None,
             },
         )
     }
@@ -231,7 +223,7 @@ impl GpuReferenceTracer {
         scene: &QueryView,
         primary: &GpuVisibility,
         lights: &GpuLights,
-        input: super::transport::Inputs<'_>,
+        input: super::transport::Inputs,
     ) -> Result<NativeSubmission> {
         if let Some(chunks) = &mut self.chunks {
             chunks.clear();
@@ -289,21 +281,17 @@ impl GpuReferenceTracer {
         let palette = primary.palette()?;
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
-        let film = self.hybrid_film;
 
-        // Local produces each pixel exactly once per sample, either inline
-        // or in its continuation. No invocation reads another pixel's sums.
-        // Both producer types can postpone visibility until the sampled
-        // light is known. Only Deferred can sum punctuals at a raster hit.
         let inline_path = primary.source == super::PrimarySource::InlinePath;
         let guided_output = self.split || self.rtxpt;
-        let local_lighting = self.deferred_direct || inline_path;
-        let film_single = (film.is_some() && self.rtxpt || local_lighting && guided_output)
+        let local_lighting = inline_path;
+        let film_single = local_lighting
+            && guided_output
             && !self.guiding
             && local
             && self.caustics == 1
             && sampling != super::PathSampling::Adaptive;
-        let filtered_local = guided_output && film_single && film.is_none() && options.samples == 1;
+        let filtered_local = guided_output && film_single && options.samples == 1;
         let sorted = self.schedule == super::PathSchedule::Sorted;
         if !matches!(self.caustics, 1 | 2 | 4) {
             return Err(invalid("caustic branches must be 1, 2 or 4"));
@@ -330,24 +318,6 @@ impl GpuReferenceTracer {
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
         let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
         let set = lights.resolve_material(scene, Some(palette))?;
-        let deferred = self.deferred_direct;
-        // Deferred Hybrid handles the complete first surface in screen order.
-        // General wavefront and adaptive queues cannot resume its lobe sums
-        // or reuse another pixel's cluster mask.
-        if deferred
-            && (wave
-                || compact
-                || adaptive
-                || (guided_output && self.indirect_denoise != [0.; 3])
-                || self.guiding
-                || photons
-                || (options.samples > 4
-                    && !(guided_output && self.schedule == super::PathSchedule::Local))
-                || self.caustics != 1)
-        {
-            return Err(invalid("incompatible fused Hybrid configuration"));
-        }
-        let spatial = deferred && self.indirect_denoise != [0.; 3];
         let mut lamps = [0u32; 2];
         if local_lighting && lights.base.active <= 64 {
             for (i, lamp) in lights
@@ -362,15 +332,8 @@ impl GpuReferenceTracer {
             }
         }
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
-        // A mixed light set would trace both a punctual shadow and a sky
-        // shadow for every film sample. Preserve one NEE draw per path.
-        let exact = deferred && count_lamps != 0 && !(guided_output && count_lamps < set.active);
-        // Both Local passes use the same scene proofs as Deferred. They
-        // determine which fields can be reconstructed from the committed
-        // triangle and the immutable material table at the queue boundary.
         let single_path = options.samples == 1
             && self.caustics == 1
-            && !spatial
             && !guided_output
             && !wave
             && !self.guiding
@@ -381,7 +344,7 @@ impl GpuReferenceTracer {
         let standalone = single_path && context.adapter.supports_shader_objects();
         #[cfg(not(feature = "vulkan"))]
         let standalone = false;
-        let specialize = deferred || local || standalone;
+        let specialize = local || standalone;
         let single_solid = specialize
             && palette.has_solids
             && scene
@@ -391,14 +354,6 @@ impl GpuReferenceTracer {
                 .take(2)
                 .count()
                 == 1;
-        // Producer and resume must agree on where a dense path is cut.
-        // The Vulkan single-volume shader can use the same cut as DX12.
-        let dense_local = single_path
-            && local
-            && deferred
-            && self.roulette_scale.is_none()
-            && options.max_bounces >= 3
-            && (context.backend() == crate::NativeBackend::Dx12 || (standalone && single_solid));
         let rough_base = local && palette.standard && palette.rough_base && !palette.has_solids;
         // After the last scatter the only possible radiance is a sky miss.
         // A separately bound, incomplete palette must still report bad rows.
@@ -421,8 +376,7 @@ impl GpuReferenceTracer {
             && !palette.has_solids
             && palette.linear_repeat
             && lights.distant_only(&set);
-        let terminal_visibility = !spatial
-            && palette.dark_emission
+        let terminal_visibility = palette.dark_emission
             && scene.material_count <= palette.solid_rows.len()
             && set.mesh_ranges.is_empty()
             && (mapped_path
@@ -462,25 +416,22 @@ impl GpuReferenceTracer {
             .is_some_and(|sky| sky.cosine_mix == 0.);
         let mut features = Features {
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
-            raster_ids: primary.raster_bits.is_some(),
             inline_path,
             frame_cache: input.frame_seeds.map(|s| s.grid(size)),
             restir_pt: self.restir_pt,
-            nee_at: self.nee_at && set.active > 1,
+            nee_feedback: self.nee_feedback && set.active > 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             pt_shuffle: self.restir_pt.is_some_and(|pt| pt.max_history > 0)
                 && context.adapter.supports_compute_shuffle(),
             #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
             pt_shuffle: false,
             tile_record: false,
-            film: film.is_some(),
             // Each dispatch covers exactly one sample, with no adaptive tail
             // or caustic branches. Both Local kernels use the same index.
             film_single,
             filtered_path: false,
             standalone,
             fused_entry: None,
-            dense_local,
             fixed_level_queue: false,
             // single_sun excludes extended binds. A uniform stride helps
             // DXIL here but regressed the measured SPIR-V lighting kernels.
@@ -501,7 +452,7 @@ impl GpuReferenceTracer {
                 ),
             // Thin sheets can transmit without owning a volume. Check
             // the entire palette, including secondary-only surfaces.
-            opaque: (standalone || dense_local) && !palette.has_transmission && !palette.has_solids,
+            opaque: standalone && !palette.has_transmission && !palette.has_solids,
             // Thin diffuse sheets can require two-sided light sampling even
             // when no surface in the palette supports glossy transmission.
             diffuse_only_transmission: local_lighting
@@ -511,17 +462,9 @@ impl GpuReferenceTracer {
                 && !palette.has_glass
                 && !palette.has_solids,
             local_rows: 0,
-            local_single: local
-                && options.samples == 1
-                && !spatial
-                && !guided_output
-                && self.caustics == 1,
-            deferred,
+            local_single: local && options.samples == 1 && !guided_output && self.caustics == 1,
             distant: distant_maps || (distant && (guided_output || single_sun)),
             single_sun,
-            punctual: exact,
-            clustered: exact && count_lamps > 8,
-            spatial,
             adaptive,
             compact,
             photons,
@@ -540,9 +483,7 @@ impl GpuReferenceTracer {
                 && self.caustics == 1
                 && self.restir_pt.is_none()
                 && input.frame_seeds.is_none(),
-            signals: if self.split && film.is_some() {
-                Signals::Coverage
-            } else if self.split {
+            signals: if self.split {
                 Signals::Split
             } else {
                 Signals::Color
@@ -553,6 +494,7 @@ impl GpuReferenceTracer {
             standard: (specialize && palette.standard) || (linear_maps && palette.standard_linear),
             base_map_only: layout.pages > 0 && palette.base_map_only,
             linear_maps,
+            core_maps: local_path && palette.core_maps,
             linear_repeat,
             linear_page: false,
             rough_base,
@@ -560,26 +502,14 @@ impl GpuReferenceTracer {
             terminal_visibility,
             masks: MaskSampling::for_scene(scene, local, linear_repeat),
             roulette: self.roulette_scale.is_some() && options.max_bounces >= 2,
-            // Resolution counts every emitting mesh triangle and the environment,
-            // including emitters that are invisible to the raster camera.
-            lights: if local_lighting
-                && (guided_output || single_sun)
-                && set.active == 2
-                && set.mesh_ranges.is_empty()
-            {
-                LightSelection::Pair
-            } else if !specialize || set.active > 1 {
-                LightSelection::Tree
+            // Include mesh emitters and the environment, even outside the camera frustum.
+            lights: if !specialize || set.active > 1 {
+                LightSelection::NeeAt
             } else if set.active == 1 && lights.extra.environment.is_some() {
                 LightSelection::SkyOnly
             } else {
                 LightSelection::AtMostOne
             },
-            stratified_sky: film_single
-                && guided_output
-                && deferred
-                && concentrated_sky
-                && sampling == super::PathSampling::Stratified,
             // A sky with zero cosine weight can use the same draw as any leaf.
             cdf_tree: (single_path || guided_output)
                 && local_lighting
@@ -651,7 +581,7 @@ impl GpuReferenceTracer {
         // Only external consumers of separated lighting need this atlas.
         let guide_height = if self.split {
             size[1]
-                .checked_mul(if film.is_some() { 7 } else { 6 })
+                .checked_mul(6)
                 .ok_or_else(|| invalid("guide extent"))?
         } else {
             0
@@ -718,23 +648,6 @@ impl GpuReferenceTracer {
             self.photons = emission;
             self.kernel = Some((layout, features, step));
         }
-        if spatial && self.indirect.is_none() {
-            let height = size[1]
-                .checked_mul(3)
-                .ok_or_else(|| invalid("indirect atlas extent"))?;
-            self.indirect = Some((
-                resident::texture(device, [size[0], height])?,
-                resident::build(
-                    size,
-                    &["primary_hits", "layers", "unfiltered"],
-                    "",
-                    "",
-                    include_str!("../../../../shaders/sampling/scene/indirect_filter.hlsli"),
-                )?,
-            ));
-        } else if !spatial {
-            self.indirect = None;
-        }
         if sorted && self.direct.is_none() {
             self.direct = Some(resident::texture(device, size)?);
         } else if !sorted {
@@ -746,15 +659,8 @@ impl GpuReferenceTracer {
             .ok_or_else(|| invalid("missing reference shader"))?
             .2;
         let [reverse, mask] = primary.camera_flags()?;
-        let mut raw = vec![[0u32; 4]; 23 + usize::from(deferred)];
-        if deferred {
-            raw[23] = [
-                lamps[0],
-                lamps[1],
-                count_lamps,
-                primary.raster_bits.unwrap_or(0),
-            ];
-        }
+        let mut raw = vec![[0u32; 4]; 23];
+        raw[4][0] = u32::from(self.subpixel);
         if features.rtxpt {
             // Use the same reversed projection for the guide and for NGX.
             let vp = primary
@@ -768,12 +674,6 @@ impl GpuReferenceTracer {
             };
             raw.resize(24, [0; 4]);
             raw.push(depth.to_array().map(f32::to_bits));
-        }
-        if let Some([x, y]) = film {
-            // Projection displacement, in pixels. Undo it for samples
-            // whose positions are specified in the unshifted film.
-            raw[22][3] = raw.len() as u32;
-            raw.push([x.to_bits(), y.to_bits(), 0, 0]);
         }
         if let Some(seeds) = input.frame_seeds {
             let grid =
@@ -838,11 +738,9 @@ impl GpuReferenceTracer {
                 self.adaptive = Some(super::allocation::History::new(primary)?);
             }
             raw[22][0] = u32::from(
-                input.raster.is_none()
-                    && self
-                        .adaptive
-                        .as_ref()
-                        .is_some_and(|h| h.moments.valid(primary, &set)),
+                self.adaptive
+                    .as_ref()
+                    .is_some_and(|h| h.moments.valid(primary, &set)),
             );
         } else {
             self.adaptive = None;
@@ -856,7 +754,7 @@ impl GpuReferenceTracer {
         } else {
             self.rtxpt_atlas = None;
         }
-        let feedback_stamp = if features.nee_at {
+        let feedback_stamp = if features.nee_feedback {
             let s = reservoir::Stamp::capture(primary, &set, input.settings, self.roulette_scale)?;
             let continuous = nee_at::History::prepare(
                 &mut self.feedback,
@@ -934,7 +832,7 @@ impl GpuReferenceTracer {
             raw.extend_from_slice(super::energy::glass());
         }
         raw[1][2] = raw.len() as u32;
-        raw[1][3] = set.mesh_ranges.len() as u32;
+        raw[1][3] = set.mesh_pages;
         raw.extend_from_slice(&set.mesh_ranges);
         raw[3][0] = Domain::User as u32;
         raw[3][1] = raw.len() as u32;
@@ -951,7 +849,6 @@ impl GpuReferenceTracer {
         raw[3][2] = raw.len() as u32 - raw[3][1];
         lights.append_profiles(&mut raw);
         let mut cfg = lights.lighting_params(size);
-        raw[4][0] = u32::from(input.settings.mode == super::TransportMode::Hybrid);
         // The backward containment ray is meaningful only for closed volumes.
         raw[4][2] = u32::from(palette.has_closed_volumes);
         // The first receiver may be skipped only if the open segment and
@@ -994,13 +891,13 @@ impl GpuReferenceTracer {
             Domain::LightChoice as u32,
             Domain::LightSurface as u32,
             255,
-            set.leaf_base(),
+            set.table_capacity(),
         ];
         self.published = None;
         // One sample per pixel owns the local slot. Accumulate in sample
         // order between passes, never allocate one queue per SPP.
         let paths_per_step = if wave || local { 1 } else { 4 };
-        if spatial || limit > paths_per_step {
+        if limit > paths_per_step {
             if self.images.len() == 1 {
                 self.images.push(resident::texture(device, size)?);
             }
@@ -1013,20 +910,20 @@ impl GpuReferenceTracer {
             let mut b = NativeShaderBatch::new(context);
             let emitters = b.import_texture(&set.data)?;
             let sky = if let Some(env) = &lights.extra.environment {
-                b.import_texture(env.distribution(features.stratified_sky)?)?
+                b.import_texture(env.distribution(false)?)?
             } else {
                 emitters
             };
             // Keep the shared binding layout, but don't allocate and dispatch
-            // a hierarchy builder when both MIS directions use unit mass.
-            let tree = if matches!(features.lights, LightSelection::Tree | LightSelection::Pair) {
-                b.import_texture(set.hierarchy()?)?
+            // a distribution builder when both MIS directions use unit mass.
+            let distribution = if features.lights == LightSelection::NeeAt {
+                b.import_texture(set.light_table()?)?
             } else {
                 emitters
             };
             let shared = [
                 emitters,
-                tree,
+                distribution,
                 sky,
                 b.buffer(bytemuck::cast_slice(&raw).to_vec())?,
             ];
@@ -1058,7 +955,6 @@ impl GpuReferenceTracer {
                     || guided_output
                     || self.guiding
                     || adaptive
-                    || input.raster.is_some()
                 {
                     return Err(invalid(
                         "primary visibility required for transport features",
@@ -1066,7 +962,7 @@ impl GpuReferenceTracer {
                 }
                 sky
             } else {
-                b.import_texture(input.raster.unwrap_or_else(|| primary.hits()))?
+                b.import_texture(primary.hits())?
             };
             // Bound command memory while preserving the sample sum between
             // dispatches. The first pass does not depend on uninitialized data.
@@ -1166,11 +1062,6 @@ impl GpuReferenceTracer {
                 .as_ref()
                 .map(|d| b.overwrite_texture(d))
                 .transpose()?;
-            let layers = self
-                .indirect
-                .as_ref()
-                .map(|(t, _)| b.overwrite_texture(t))
-                .transpose()?;
             let queue = if wave {
                 Some(super::wavefront::Queue::new(&mut b, size, stride)?)
             } else {
@@ -1186,6 +1077,15 @@ impl GpuReferenceTracer {
                         .map_err(crate::NativeError::Recording)
                 })
                 .transpose()?;
+            // All SPP dispatches read the same immutable proposal. The last
+            // ordered sample owns the per-pixel feedback record. Publish once.
+            let feedback = if let Some(history) = &self.feedback {
+                let (banks, config) =
+                    history.bind(&mut b, [emitters, distribution], frame, &raw)?;
+                Some((history, banks, config))
+            } else {
+                None
+            };
             let mut photon_inputs = None;
             for _ in 0..if wave && !sorted {
                 (64 / (options.max_bounces + 2)).max(1)
@@ -1297,16 +1197,10 @@ impl GpuReferenceTracer {
                     } else {
                         None
                     };
-                    let feedback = if let Some(history) = &self.feedback {
-                        let (banks, config) =
-                            history.bind(&mut b, [emitters, tree], frame, &raw)?;
+                    if let Some((_, banks, _)) = feedback {
                         args.extend(banks);
-                        Some((history, banks[1], config))
-                    } else {
-                        None
-                    };
+                    }
                     let queue_at = args.len();
-                    args.extend(layers);
                     args.extend_from_slice(&geometry);
                     args.push(images[slot]);
                     // Complete all seeds before starting any band. The same
@@ -1339,8 +1233,10 @@ impl GpuReferenceTracer {
                     } else {
                         b.record(step, &args)?;
                     }
-                    if let Some((history, next, config)) = feedback {
-                        history.finish(&mut b, next, config)?;
+                    if first + count == limit
+                        && let Some((history, banks, config)) = feedback
+                    {
+                        history.finish(&mut b, banks[1], config)?;
                     }
                     if let Some((history, next)) = pt {
                         history.finish(&mut b, next)?;
@@ -1365,15 +1261,6 @@ impl GpuReferenceTracer {
                     break;
                 }
             }
-            if let (Some(layers), Some((_, filter))) = (layers, &self.indirect) {
-                // The completed samples wrote the direct term and three indirect
-                // signals. Reuse the normal accumulation pair for composition.
-                let mut params = resident::params(size);
-                params[1][..3].copy_from_slice(&self.indirect_denoise.map(f32::to_bits));
-                let config = b.buffer(bytemuck::bytes_of(&params).to_vec())?;
-                b.record(filter, &[config, hits, layers, prev, images[slot]])?;
-                slot = 1 - slot;
-            }
             let last = b.submit()?;
             if first == limit {
                 if let (Some(history), Some(s)) = (&mut self.feedback, feedback_stamp) {
@@ -1387,8 +1274,7 @@ impl GpuReferenceTracer {
                         Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
                 }
                 if let Some(h) = &mut self.adaptive {
-                    h.moments
-                        .publish(input.raster.is_none().then_some(primary), &set);
+                    h.moments.publish(Some(primary), &set);
                 }
                 if let Some(f) = &mut self.field {
                     f.publish(primary, &set);

@@ -6,8 +6,21 @@ import numpy as np
 from . import poses
 
 
+def principled_reflection(ior, level, transmissive):
+    """Match Principled's normal-incidence F0 for the opaque dielectric lobe."""
+    # A transmitting surface needs its actual IOR for refraction and medium
+    # transitions. Its opaque fraction can only use the native unit weight.
+    scale = max(0., 2. * level)
+    if transmissive or scale == 1. or scale == 0.:
+        return ior, min(1., scale)
+    # Invert the dielectric F0 function so grazing reflection is preserved.
+    # Avoid an infinite IOR when an artistic level pushes F0 up to one.
+    root = min(1. - 1e-4, (ior - 1.) / (ior + 1.) * math.sqrt(scale))
+    return (1. + root) / (1. - root), 1.
+
+
 def restir_available(settings):
-    return settings.mode == "Path" and settings.samples == 1 and settings.cache == "Off"
+    return settings.samples == 1 and settings.cache == "Off"
 
 
 def roulette_available(settings):
@@ -129,8 +142,8 @@ def uses_uv(mat):
     return any(n.type == "TEX_IMAGE" and n.image for n in mat.node_tree.nodes)
 
 
-def indexed_corners(corners, loops, uv, smooth, *, leading=True):
-    """Share identical point attributes, retaining raster IDs when requested."""
+def indexed_corners(corners, loops, uv, smooth):
+    """Share identical point attributes, preserving triangle order."""
     # Split normals belong to loops. On a smooth mesh only the corners
     # whose UV differs from their point's representative need a split.
     owners = corners
@@ -141,26 +154,14 @@ def indexed_corners(corners, loops, uv, smooth, *, leading=True):
         ref = representative[points]
         match = (uv[corners].view("u4") == uv[ref].view("u4")).all(axis=1)
         owners = points if match.all() else np.where(match, ref, corners)
-    if not leading:
-        # Hardware ray queries already return the triangle ID. Preserve
-        # triangle order and winding without duplicating the first corner.
-        lookup = np.full(int(owners.max()) + 1, -1, dtype="i")
-        lookup[owners] = corners
-        live = lookup >= 0
-        gather = lookup[live]
-        lookup[live] = np.arange(len(gather), dtype="i")
-        return gather, lookup[owners].astype("<u4", copy=False)
-    first = corners[::3]
+    # Hardware ray queries already return the triangle ID. Preserve
+    # triangle order and winding without duplicating the first corner.
     lookup = np.full(int(owners.max()) + 1, -1, dtype="i")
-    ordinal = np.arange(len(first), dtype="i")
-    lookup[owners[::3]] = ordinal
-    missing = np.flatnonzero(lookup[owners] < 0)
-    extra, pos = np.unique(owners[missing], return_index=True)
-    lookup[extra] = len(first) + np.arange(len(extra), dtype="i")
-    indices = lookup[owners]
-    indices[::3] = ordinal
-    gather = np.concatenate((first, corners[missing[pos]]))
-    return gather, indices.astype("<u4", copy=False)
+    lookup[owners] = corners
+    live = lookup >= 0
+    gather = lookup[live]
+    lookup[live] = np.arange(len(gather), dtype="i")
+    return gather, lookup[owners].astype("<u4", copy=False)
 
 
 def cluster_source(settings):
@@ -229,7 +230,7 @@ def packed_layouts(selected, tri, loops, uv):
     vertices = entries = 0
     for faces in pose_batches(selected, None, None):
         corners = tri[faces].ravel()
-        gather, idx = indexed_corners(corners, loops, uv, True, leading=False)
+        gather, idx = indexed_corners(corners, loops, uv, True)
         # In addition to the stream cap, keep triangle IDs exactly
         # representable in the ray scene's float metadata.
         if vertices + len(gather) > POSE_VERTEX_LIMIT or entries + len(idx) > 3 * (1 << 24):
@@ -248,7 +249,6 @@ def packed_layouts(selected, tri, loops, uv):
 
 def triangles(obj, graph, mode, cache, groups, program=None):
     scene = graph.scene_eval
-    leading = scene.tileink.mode != "Path"
     source, option = groups
     layers = source == "Mesh" or program is not None
     mesh = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph) if layers else obj.to_mesh()
@@ -282,7 +282,7 @@ def triangles(obj, graph, mode, cache, groups, program=None):
                 or any(m.type in {"OCEAN", "CLOTH", "MESH_SEQUENCE_CACHE", "SOFT_BODY"}
                        for m in obj.modifiers)):
             source_id = getattr(obj.original.data, "session_uid", None)
-            bind = (source_id, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain, leading,
+            bind = (source_id, correspondence(mesh, tri, slots, loops, uv), mesh.normals_domain,
                     program.key if program is not None else None)
         # Gather only the current packet. Creating every expanded corner
         # first would keep an additional full mesh alive during animation.
@@ -295,7 +295,7 @@ def triangles(obj, graph, mode, cache, groups, program=None):
         for slot in np.unique(slots):
             slot = int(slot)
             selected = np.flatnonzero(slots == slot)
-            if (bind is not None and labels is None and not fixed and smooth and not leading
+            if (bind is not None and labels is None and not fixed and smooth
                     and len(selected) > POSE_VERTEX_LIMIT // 3):
                 # The bind digest includes corner order, material slots and UVs.
                 # Subsequent poses reuse both the grouping and the index files.
@@ -330,7 +330,7 @@ def triangles(obj, graph, mode, cache, groups, program=None):
                 key = (binding, slot)
                 if key not in cache.layouts:
                     corners = tri[faces].ravel()
-                    gather, indices = indexed_corners(corners, loops, uv, smooth, leading=leading)
+                    gather, indices = indexed_corners(corners, loops, uv, smooth)
                     layout = None
                     if len(gather) < len(corners):
                         layout = cache.allocate()
@@ -374,6 +374,8 @@ def lamp(obj, matrix):
 
 
 class SceneCache:
+    lamp = staticmethod(lamp)
+
     def __init__(self, root):
         self.root = root
         self.counter = 0
@@ -486,7 +488,7 @@ class SceneCache:
     def material(self, obj, mat, images):
         fallback = list(mat.diffuse_color[:3]) if mat else [0.8] * 3
         result = dict(color=fallback, metal=mat.metallic if mat else 0.,
-                      rough=mat.roughness if mat else .5, spec=.5, glass=False)
+                      rough=mat.roughness if mat else .5, spec=1., glass=False)
         if not mat or not mat.node_tree:
             return result, {}
         node = surface(mat.node_tree, "OUTPUT_MATERIAL")
@@ -571,14 +573,21 @@ class SceneCache:
         if "alpha_cutoff" in options or "alpha_blend" in options:
             supported.add("Alpha")
         supported.update(self.emission(inputs["Emission Color"], inputs["Emission Strength"], obj, images, result))
+        level = scalar_input(inputs["Specular IOR Level"], obj)
+        if level is None:
+            level = val("Specular IOR Level")
+        else:
+            supported.add("Specular IOR Level")
         result.update(color=color, rough=val("Roughness"), metal=val("Metallic"),
-                      spec=val("Specular IOR Level"),
                       glass=transmission > 0., transmission=min(1., max(0., transmission)), alpha=alpha,
                       ior=max(1., val("IOR")),
                       coat=val("Coat Weight"), coat_roughness=val("Coat Roughness"),
                       sheen=[val("Sheen Weight") * c for c in val("Sheen Tint")[:3]],
                       sheen_roughness=val("Sheen Roughness"))
         supported.update(self.maps(inputs, images, result))
+        maps = result.get("data_maps", (None, None, None))
+        result["ior"], result["spec"] = principled_reflection(
+            result["ior"], level, result["glass"] or maps[1] is not None)
         for socket in inputs:
             if socket.is_linked and socket.name not in supported:
                 self.warnings.add(f"{mat.name}: unsupported link on {socket.name}")
@@ -628,7 +637,7 @@ class SceneCache:
                 continue
             matrix = instance.matrix_world
             if obj.type == "LIGHT":
-                lights.append(lamp(obj, matrix))
+                lights.append(self.lamp(obj, matrix))
                 continue
             if obj.type not in {"MESH", "CURVE", "FONT", "SURFACE"}:
                 continue
@@ -647,7 +656,7 @@ class SceneCache:
                     producers[identity] = poses.resolve(obj, graph)
                 if producers[identity] is not None:
                     source, request = producers[identity]
-            key = (owner, obj.data.original.session_uid, source, mapped, groups, settings.mode)
+            key = (owner, obj.data.original.session_uid, source, mapped, groups)
             active.add(key)
             if request is not None:
                 jobs[key] = request
@@ -696,7 +705,10 @@ class SceneCache:
                     if guides and appearances[material_key] is not None:
                         props, opts = appearances[material_key]
                         guide = dict(dominant=guides.dominant, block_motion=guides.block_motion, exclude=guides.exclude)
-                        appearances[material_key] = (dict(props, rtxpt=guide), opts)
+                        props = dict(props, rtxpt=guide)
+                        if guides.exclude_from_nee:
+                            props["exclude_from_nee"] = True
+                        appearances[material_key] = (props, opts)
                 if appearances[material_key] is None:
                     continue
                 # Keep motion identity independent of the evaluated mesh.
@@ -771,7 +783,7 @@ class SceneCache:
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
                       path_roulette=settings.path_roulette and roulette_available(settings),
                       roulette_threshold=settings.roulette_threshold,
-                      mode=settings.mode, ray_geometry=settings.ray_geometry, tlas_mode=settings.tlas_mode,
+                      mode="Path", ray_geometry=settings.ray_geometry, tlas_mode=settings.tlas_mode,
                       lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
                       lod_cache_mib=settings.lod_cache_mib,
                       cache=settings.cache or "Off", filter=settings.filter or "Off",
@@ -781,10 +793,6 @@ class SceneCache:
                 self.programs[key].frame(request, [streams[part[2]] for part in self.geometry[key]])
                 for key, request in jobs.items()
             ]
-        if settings.nee_at and restir_available(settings):
-            if settings.restir_pt:
-                raise ValueError("Choose either NEE-AT or ReSTIR PT")
-            result["nee_at"] = True
         if settings.restir_pt and restir_available(settings):
             if not settings.restir_spatial and not settings.restir_history:
                 raise ValueError("ReSTIR PT needs spatial reuse or a nonzero history limit")

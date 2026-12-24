@@ -12,7 +12,7 @@ import tileink
 
 def check(backend):
     settings = bpy.context.scene.tileink
-    settings.backend, settings.mode, settings.filter = backend, "Path", "Off"
+    settings.backend, settings.filter = backend, "Off"
     settings.bounces, settings.samples, settings.cache = 2, 1, "Off"
     settings.path_roulette = True
     settings.restir_pt = False
@@ -60,9 +60,7 @@ def check(backend):
         render(None)
         settings.samples = 2
         assert "restir_pt" not in export()
-        settings.samples, settings.mode = 1, "Hybrid"
-        assert "restir_pt" not in export()
-        settings.mode, settings.cache = "Path", "Orca"
+        settings.samples, settings.cache = 1, "Orca"
         assert "restir_pt" not in export()
         settings.cache, settings.restir_pt = "Off", False
         restored, _ = render(None, reset=True)

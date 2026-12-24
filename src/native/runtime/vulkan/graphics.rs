@@ -4,7 +4,7 @@ mod attachment;
 mod descriptors;
 use super::super::graphics::{mesh, resident::Copies};
 mod pipeline;
-use super::super::graphics::{PBR_SLOTS, Pass, Program, WINDOW, WINDOW_BYTES};
+use super::super::graphics::{PBR_SLOTS, Pass, WINDOW, WINDOW_BYTES};
 use super::{Result, Vulkan, compute_memory::Arena, compute_texture::Image};
 use ash::vk;
 use attachment::Attachment;
@@ -135,16 +135,7 @@ fn compile(
             .binding(if pbr { PBR_SLOTS } else { 7 })
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
             .descriptor_count(1)
-            .stage_flags(
-                if matches!(
-                    program,
-                    Program::Cutout | Program::CutoutExtended | Program::CutoutSequential
-                ) {
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT
-                } else {
-                    vk::ShaderStageFlags::VERTEX
-                },
-            ),
+            .stage_flags(vk::ShaderStageFlags::VERTEX),
     );
     // SAFETY: The viewport owns the attachments and all partial handles.
     // Layout and constant size correspond to the two embedded shader stages.

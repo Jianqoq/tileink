@@ -50,11 +50,7 @@ impl Panel {
         self.ray_choices(
             game,
             r.mode,
-            &[
-                ("Off", Mode::Off),
-                ("Hybrid", Mode::Hybrid),
-                ("Path", Mode::Path),
-            ],
+            &[("Off", Mode::Off), ("Path", Mode::Path)],
             |q, m| q.mode = m,
         )?;
         if r.mode == Mode::Off {
@@ -120,21 +116,7 @@ impl Panel {
             ],
             |q, choice| (q.local_paths, q.wavefront) = choice,
         )?;
-        let deferred = r.settings().is_some_and(|v| v.supports_deferred_direct());
-        if r.mode == Mode::Hybrid {
-            self.group(if deferred {
-                "Direct lighting"
-            } else {
-                "Direct lighting  ·  Integrated fallback"
-            })?;
-            self.ray_choices(
-                game,
-                r.deferred_direct,
-                &[("Integrated", false), ("Deferred", true)],
-                |q, v| q.deferred_direct = v,
-            )?;
-        }
-        if r.bounces >= 2 && (r.mode == Mode::Path || (deferred && r.deferred_direct)) {
+        if r.bounces >= 2 && r.mode == Mode::Path {
             self.group("Indirect paths")?;
             self.ray_choices(
                 game,
@@ -152,17 +134,6 @@ impl Panel {
                         options(s, game).roulette_threshold = v / 100.;
                     },
                 )?;
-            }
-        }
-        if deferred && r.deferred_direct {
-            self.group("Spatial denoising  ·  strength")?;
-            for (i, label) in ["GI filter", "Reflection filter", "Refraction filter"]
-                .into_iter()
-                .enumerate()
-            {
-                self.slider(label, r.indirect_denoise[i], [0., 1.], move |s, v| {
-                    options(s, game).indirect_denoise[i] = v;
-                })?;
             }
         }
         let mut filters = vec![("Raw", Denoise::Off)];

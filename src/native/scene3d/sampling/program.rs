@@ -48,7 +48,7 @@ impl<'a> From<&'a str> for Launch<'a> {
 }
 
 // Declare the rotation and sky table layout together. Other sky
-// consumers (e.g. the light tree build) don't sample directions.
+// consumers (e.g. the NEE-AT table build) don't sample directions.
 pub(super) fn lighting_kernel<'a>(
     size: [u32; 2],
     inputs: &[&'static str],
@@ -84,6 +84,7 @@ fn wave_bindings_skip_material_and_mesh_slots() {
         masks: 1,
         pages: 13,
         opacity: true,
+        nee_exclusions: false,
         clustered: false,
         grouped: false,
     };
@@ -267,6 +268,9 @@ pub(super) fn configured_kernel<'a>(
     }
     if descriptors.meshes != 0 && !descriptors.opacity {
         dx.push_str("#define TI_OPAQUE_SCENE 1\n");
+    }
+    if descriptors.nee_exclusions {
+        dx.push_str("#define TI_NEE_EXCLUSIONS 1\n");
     }
     dx.push_str(functions);
     dx.push('\n');

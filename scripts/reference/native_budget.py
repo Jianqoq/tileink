@@ -1,4 +1,4 @@
-"""Paired live Hybrid tests at native resolution, constant camera SPP and lighting."""
+"""Paired live Path tests at native resolution, constant camera SPP and lighting."""
 import argparse
 import csv
 import json
@@ -8,11 +8,25 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from compare import frames, metric
-from direct_sweep import measure
+from benchmark import run
+
+
 from native_scenes import SCENES, SIZES
 from native_sweep import reference
 from viewport_sweep import pan_input
 
+
+def measure(binary, source, dst, api, spp, count, **controls):
+    run(binary, source, 'live', dst, TRACE_MODE='path',
+        TRACE_LINEAR='1', TRACE_SPP=str(spp), TRACE_FRAMES=str(count), **controls)
+    with (dst/f'{api}.csv').open(newline='') as f:
+        [row] = csv.DictReader(f)
+    with (dst/f'{api}-{spp}-passes.csv').open(newline='') as f:
+        passes = {r['pass']: float(r['mean_ms']) for r in csv.DictReader(f)}
+    if int(row['frames']) != count or int(row['spp']) != spp or passes['Ray transport'] <= 0:
+        raise ValueError(f'unexpected submission sequence {passes}')
+    return dict(**row, visibility_ms=passes.get('Primary visibility', 0),
+                transport_ms=passes['Ray transport'], display_ms=passes['Ray display'])
 
 def display(rgb):
     """Match ray_output.hlsl at EV 0 before RGBA8 quantization."""
@@ -77,7 +91,7 @@ def compare(library, baseline, current, output, scenes, heights, count, depths, 
                             rows, shots = {}, {}
                             for order, (mode, build) in enumerate(configs):
                                 dest = src/mode
-                                timing = measure(build/f'{api}.exe', src, dest, api, 'fused', 1,
+                                timing = measure(build/f'{api}.exe', src, dest, api, 1,
                                                  count, TRACE_ROULETTE=str(int(mode.endswith('roulette'))))
                                 if paired:
                                     timing.update(frame_metrics(dest/f'{api}-1-frames.csv', count))
@@ -140,7 +154,7 @@ def confirm(library, current, output, scenes, heights, count, profiles, repeats)
                                 apis.reverse()
                             for api in apis:
                                 timing = measure(current/f'{api}.exe', src, src/'take', api,
-                                                 'fused', 1, count,
+                                                 1, count,
                                                  TRACE_ROULETTE=str(int(mode == 'roulette')))
                                 rgb = frames(src/'take', meta, f'{api}-1')
                                 error = metric(ref, rgb)

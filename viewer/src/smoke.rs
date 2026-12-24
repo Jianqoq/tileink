@@ -429,8 +429,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
     if std::env::args_os().any(|a| a == "--ray-test") {
         for (button, check, name) in [
             ("Render", "Ray tracing…", ""),
-            ("Ray tracing…", "Hybrid", ""),
-            ("Hybrid", "Path", "hybrid-rays"),
+            ("Ray tracing…", "Path", ""),
             ("Path", "RR", "path-rays"),
             ("RR", "Auto", "rr-rays"),
             ("Game camera", "Off", "game-rays"),

@@ -26,7 +26,7 @@ def setup(scene, mode="SWE_PBF"):
     scene.render.resolution_percentage = 100
     scene.render.resolution_x = 1920
     scene.render.resolution_y = 1080
-    scene.tileink.mode = "Path"
+
     scene.tileink.samples = 1
     scene.tileink.bounces = 6
     scene.tileink.filter = "RR_RTXPT_F"

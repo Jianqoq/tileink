@@ -4,7 +4,7 @@ use super::super::{program::indexed_kernel, resident};
 use super::{
     GpuLights, QueryView, Result, invalid,
     light::LightSet,
-    light_tree::{ADDRESS, BLOCK},
+    light_distribution::{ADDRESS, BLOCK},
 };
 use crate::{NativeShaderBatch, NativeTexture};
 use std::{
@@ -21,12 +21,41 @@ pub struct MeshLight {
     pub two_sided: bool,
 }
 
+// A BSDF hit provides the TLAS slot and a validated primitive index. Index
+// 64 slots per row, then rank the bit in its 32-slot half to retrieve the
+// emitter range. Non-emitting objects need at most one load, even when the
+// same mesh is instanced as many different lights.
+fn mesh_hit_index(ranges: &[[u32; 4]]) -> Vec<[u32; 4]> {
+    let mut sources: Vec<_> = ranges
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| pair[0])
+        .collect();
+    sources.sort_unstable_by_key(|r| r[2]);
+    let Some(last) = sources.last() else {
+        return Vec::new();
+    };
+    let pages = last[2] as usize / 64 + 1;
+    let mut rows = vec![[0; 4]; pages + sources.len()];
+    for (index, [first, end, slot, _]) in sources.into_iter().enumerate() {
+        let page = &mut rows[slot as usize / 64];
+        let half = (slot as usize / 32) & 1;
+        if page[half] == 0 {
+            page[2 + half] = (pages + index) as u32;
+        }
+        page[half] |= 1 << (slot & 31);
+        rows[pages + index] = [first, end - first, 0, 0];
+    }
+    rows
+}
+
 // The cache key, grid and history belong to a specific light set. Only
-// the emitter and hierarchy allocations survive an edit of equal size.
+// the emitter and distribution allocations survive an edit of equal size.
 struct Storage {
     count: u32,
     data: NativeTexture,
-    tree: Option<NativeTexture>,
+    distribution: Option<NativeTexture>,
 }
 
 fn reclaim((_, set): (Weak<()>, Rc<LightSet>)) -> Option<Storage> {
@@ -36,7 +65,7 @@ fn reclaim((_, set): (Weak<()>, Rc<LightSet>)) -> Option<Storage> {
     Some(Storage {
         count: set.active,
         data: set.data,
-        tree: set.tree.into_inner(),
+        distribution: set.distribution.into_inner(),
     })
 }
 
@@ -58,7 +87,7 @@ impl Sources {
 
 impl GpuLights {
     /// Append one logical source per mesh in slice order. Subtriangles
-    /// share that public ID, but are distinct samples inside the light tree.
+    /// share that public ID, but are distinct samples inside the light distribution.
     /// # Errors
     /// Invalid radiance or duplicate instance.
     pub fn set_mesh_lights(&mut self, meshes: &[MeshLight]) -> Result<()> {
@@ -135,7 +164,7 @@ impl GpuLights {
             let first = count;
             count += scene.inputs[mesh].indices / 3;
             if count as usize > BLOCK * BLOCK {
-                return Err(invalid("mesh light tree capacity exceeded"));
+                return Err(invalid("mesh light distribution capacity exceeded"));
             }
             ranges.push([
                 first,
@@ -167,8 +196,8 @@ impl GpuLights {
             .and_then(reclaim)
             .or_else(|| self.extra.spare.take())
             .filter(|set| set.count == count);
-        let (output, old_tree) = if let Some(set) = old {
-            (set.data, set.tree)
+        let (output, old_distribution) = if let Some(set) = old {
+            (set.data, set.distribution)
         } else {
             (resident::texture(device, [extent[0], extent[1] * 5])?, None)
         };
@@ -180,6 +209,7 @@ impl GpuLights {
             cfg[1][2] = sky.mean.to_bits();
             cfg[1][1] = (self.source.len() + self.extra.meshes.len() + 1) as u32;
         }
+        let mesh_ranges = mesh_hit_index(&ranges);
         if ranges.is_empty() {
             ranges.push([0; 4]);
         }
@@ -220,28 +250,19 @@ impl GpuLights {
         args.push(b.overwrite_texture(&output)?);
         b.record(&kernel, &args)?;
 
-        let mut mesh_ranges: Vec<_> = ranges
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| {
-                let [first, end, slot, _] = pair[0];
-                [slot, first, end - first, 0]
-            })
-            .collect();
-        mesh_ranges.sort_unstable_by_key(|r| r[0]);
         let set = LightSet {
+            mesh_pages: mesh_ranges.len() as u32 - cfg[1][0],
             mesh_ranges,
             device: device.clone(),
             data: output,
             active: count,
-            tree: OnceCell::new(),
+            distribution: OnceCell::new(),
             grid: std::cell::RefCell::default(),
             builds: std::cell::Cell::default(),
         };
-        if let Some(tree) = old_tree {
-            super::light_tree::record(&set, &mut b, &tree, &[])?;
-            set.tree.get_or_init(|| tree);
+        if let Some(distribution) = old_distribution {
+            super::light_distribution::record(&set, &mut b, &distribution, &[])?;
+            set.distribution.get_or_init(|| distribution);
         }
         let _job = b.submit()?;
         let set = Rc::new(set);
@@ -299,8 +320,8 @@ fn edited_meshes_reuse_storage_but_never_history_or_stale_power() -> Result<()> 
     lights.set_mesh_lights(&[lamp])?;
     let first = lights.resolve(view)?;
     let data = Rc::downgrade(&first.data.state);
-    let tree = Rc::downgrade(&first.hierarchy()?.state);
-    let power = device.read_f32(first.hierarchy()?)?;
+    let distribution = Rc::downgrade(&first.light_table()?.state);
+    let power = device.read_f32(first.light_table()?)?;
     let history = Rc::downgrade(&first);
     drop(first);
     lamp.emission = [5.; 3];
@@ -308,9 +329,9 @@ fn edited_meshes_reuse_storage_but_never_history_or_stale_power() -> Result<()> 
     assert!(history.upgrade().is_none());
     let second = lights.resolve(view)?;
     assert!(data.ptr_eq(&Rc::downgrade(&second.data.state)));
-    assert!(tree.ptr_eq(&Rc::downgrade(&second.hierarchy()?.state)));
+    assert!(distribution.ptr_eq(&Rc::downgrade(&second.light_table()?.state)));
     assert_eq!(device.read_f32(&second.data)?[0], [5.; 4]);
-    assert_ne!(device.read_f32(second.hierarchy()?)?, power);
+    assert_ne!(device.read_f32(second.light_table()?)?, power);
     drop(second);
 
     let mut moved = instances();
@@ -335,4 +356,33 @@ fn edited_meshes_reuse_storage_but_never_history_or_stale_power() -> Result<()> 
     ])?;
     assert_eq!(lights.resolve(view)?.data.size(), (2, 5));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mesh_hit_index;
+
+    #[test]
+    fn mesh_hit_index_skips_unlit_slots_across_pages() {
+        assert!(mesh_hit_index(&[]).is_empty());
+        let ranges = [129, 64, 31, 63, 0]
+            .into_iter()
+            .flat_map(|slot| [[slot + 5, slot + 8, slot, 1], [u32::MAX; 4]])
+            .collect::<Vec<_>>();
+        let rows = mesh_hit_index(&ranges);
+        assert_eq!(rows.len(), 8);
+        for slot in 0..192u32 {
+            let page = rows[slot as usize >> 6];
+            let half = (slot as usize >> 5) & 1;
+            let mask = page[half];
+            let bit = 1 << (slot & 31);
+            if mask & bit == 0 {
+                assert!(!matches!(slot, 0 | 31 | 63 | 64 | 129));
+            } else {
+                assert!(matches!(slot, 0 | 31 | 63 | 64 | 129));
+                let i = page[half + 2] + (mask & (bit - 1)).count_ones();
+                assert_eq!(rows[i as usize], [slot + 5, 3, 0, 0]);
+            }
+        }
+    }
 }

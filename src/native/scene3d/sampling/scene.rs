@@ -12,7 +12,7 @@ mod environment;
 mod light;
 mod photometry;
 pub use photometry::IesProfile;
-mod light_tree;
+mod light_distribution;
 pub use environment::GpuEnvironment;
 mod mesh_light;
 pub use light::{GpuLights, Light, LightKind};
@@ -28,12 +28,17 @@ mod alpha_pack;
 mod cache;
 mod opacity;
 #[derive(Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent shader capabilities"
+)]
 pub(super) struct Layout {
     pub meshes: u32,
     pub masks: u32,
     pub pages: u32,
     // Constant cutouts and vertex alpha have no texture descriptors.
     pub opacity: bool,
+    pub nee_exclusions: bool,
     pub clustered: bool,
     pub grouped: bool,
 }
@@ -55,6 +60,7 @@ impl Layout {
             && self.masks == next.masks
             && self.pages == next.pages
             && self.opacity == next.opacity
+            && self.nee_exclusions == next.nee_exclusions
             && self.clustered == next.clustered
             && self.grouped == next.grouped
     }
@@ -93,13 +99,9 @@ pub use origin::SceneOrigin;
 mod motion;
 mod surface;
 pub use diagnostic::DebugView;
-#[cfg(any(feature = "dx12", feature = "vulkan"))]
-mod raster;
 pub(super) mod visibility;
-#[cfg(any(feature = "dx12", feature = "vulkan"))]
-use raster::Raster;
 pub use visibility::{GpuVisibility, PrimaryCamera};
-pub(in crate::native::scene3d) use visibility::{PrimaryLayout, PrimarySource, ViewBuffer};
+pub(in crate::native::scene3d) use visibility::{PrimaryLayout, PrimarySource};
 mod paths;
 mod photons;
 mod radiance;
@@ -264,6 +266,7 @@ impl QueryView {
             masks: self.opacity.images.len() as u32,
             pages: 0,
             opacity: self.has_coverage(),
+            nee_exclusions: !self.opacity.excluded.is_empty(),
             clustered: self.inputs[0].clustered,
             grouped: self.map.groups.is_some(),
         }
@@ -332,7 +335,7 @@ enum QueryKind {
 /// kernels separate avoids rebinding history on cuts or on static frames.
 struct QueryKernel {
     kind: QueryKind,
-    cached: Option<(Layout, bool, ShaderPipeline)>,
+    cached: Option<(Layout, ShaderPipeline)>,
 }
 impl QueryKernel {
     const fn new(kind: QueryKind) -> Self {
@@ -340,17 +343,11 @@ impl QueryKernel {
     }
 
     fn get(&mut self, scene: &QueryView, size: [u32; 2]) -> Result<&ShaderPipeline> {
-        self.program(scene, size, false)
-    }
-    fn program(
-        &mut self,
-        scene: &QueryView,
-        size: [u32; 2],
-        raster: bool,
-    ) -> Result<&ShaderPipeline> {
-        if self.cached.as_ref().is_none_or(|(n, was_raster, _)| {
-            *was_raster != raster || !n.supports(scene.descriptors())
-        }) {
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|(n, _)| !n.supports(scene.descriptors()))
+        {
             let n = scene.descriptors();
             let (input, extra, body) =
                 if matches!(self.kind, QueryKind::Primary(_) | QueryKind::Moving) {
@@ -372,18 +369,12 @@ impl QueryKernel {
             } else {
                 ""
             };
-            let resolve = if raster {
-                include_str!("../../../shaders/sampling/scene/raster.hlsli")
-            } else {
-                ""
-            };
             let layout = if matches!(self.kind, QueryKind::Primary(PrimaryLayout::Surface)) {
                 "#define TI_SURFACE_HITS 1\n"
             } else {
                 ""
             };
-            let header =
-                super::resident::prelude(&format!("{layout}{QUERY}\n{motion}\n{resolve}\n{extra}"));
+            let header = super::resident::prelude(&format!("{layout}{QUERY}\n{motion}\n{extra}"));
             let mut inputs = vec![input];
             let queued_body;
             let body = if matches!(self.kind, QueryKind::Queued) {
@@ -400,18 +391,15 @@ impl QueryKernel {
             if n.masks > 0 {
                 inputs.push("opacity_maps");
             }
-            if raster {
-                inputs.push("raster_ids");
-            }
             if moving {
                 inputs.push("prior_pose");
             }
             let program = super::program::indexed_kernel(size, &inputs, &header, "", body, n)?;
-            self.cached = Some((n, raster, program));
+            self.cached = Some((n, program));
         }
         self.cached
             .as_ref()
-            .map(|v| &v.2)
+            .map(|v| &v.1)
             .ok_or_else(|| invalid("missing query program"))
     }
 }

@@ -16,6 +16,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 |---|---|
 | 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
 | 自动曝光、Hable、Bistro 外景偏暗 | [同一帧 HDR 与两后端显示对照](bistro-display.md)。缩图测光与 Hable 一起使用后，中位亮度与 RTXPT 相差不到 0.3 级，灯下招牌仍偏暗。|
+| NEE-AT 全路径、共享灯罩材质、选灯成本 | [Bistro 直接光与遮挡](bistro-nee-at.md)。含关灯、灯罩、RTXPT 局部表读回、灯簇朝向、五候选选灯对照、灯具法线贴图选级、RR 引导隔离，以及原始 BC7、灯具半径、阳台高光和拱廊墙面对照。额外保存发光三角形 UV 没有提速。|
 | NEE-AT、带贴图的自发光三角形、候选灯重采样 | [Bistro 双后端](nee-at.md)。双层表只抽一个候选时收益有限。四候选共享一次阴影查询改善了全图和霓虹灯附近的误差。|
 | 开放水面的折射、材质和后续反弹 | [完整山谷急流与汽车](riverbend-water.md)。分开核对介质栈、纹理微分、材质分支、RR 辅助追踪和透射事件轮盘。|
 | 玻璃倒影与 RR 引导 | [车窗引导实验](rr-automotive.csv)。薄玻璃出射、反射与透射主导层、虚像深度、运动、法线与七张输入的对照。|

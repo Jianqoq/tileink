@@ -9,6 +9,7 @@ pub(super) struct Opacity {
     pub rows: Vec<[f32; 4]>,
     pub images: Vec<NativeTexture>,
     indices: Vec<u32>,
+    pub excluded: Vec<bool>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     alpha_bounds: Option<Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
     // Derived from the immutable source image and rectangle. A changed
@@ -17,7 +18,8 @@ pub(super) struct Opacity {
 }
 impl PartialEq for Opacity {
     fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows
+        self.excluded == other.excluded
+            && self.rows == other.rows
             && self.images.len() == other.images.len()
             && self
                 .images
@@ -106,6 +108,10 @@ impl Opacity {
         }
         let mut out = Self::default();
         for (i, m) in scene.materials.iter().enumerate() {
+            if m.exclude_from_nee {
+                out.excluded.resize(i + 1, false);
+                out.excluded[i] = true;
+            }
             let Some(cutoff) = m.cutoff.or_else(|| m.blend.then_some(blend)) else {
                 continue;
             };

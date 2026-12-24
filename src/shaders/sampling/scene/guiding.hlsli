@@ -72,7 +72,7 @@ TiScatter ti_guided_sample(float4 a,float4 b,TiLobes l,float3 g,float3 view,floa
 // A finite emitter behind glass has zero straight shadow visibility. Use
 // the early proposal to guide the existing continuous scatter instead.
 // Never add its energy here. The sampled path still traces every interface.
-#if TI_NEE_AT
+#if TI_NEE_FEEDBACK
 struct TiAtGuide {
     float3 axis;
     float cap;

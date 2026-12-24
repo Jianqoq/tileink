@@ -104,8 +104,15 @@ impl RtxptGuides {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent surface and shadow properties"
+)]
 pub struct Material {
     pub rtxpt: RtxptGuides,
+    /// Ignore this surface only for direct-light visibility queries.
+    /// Opt-in artistic approximation for covers. It can bias glass lighting.
+    pub exclude_from_nee: bool,
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
@@ -113,10 +120,15 @@ pub struct Material {
     pub blend: bool,
     pub double_sided: bool,
     pub workflow: Workflow,
+    /// Log2 LOD offset for minifying mipmapped material textures. Zero preserves the geometric footprint.
+    pub texture_lod_bias: f32,
     pub normal_scale: f32,
     pub occlusion: f32,
     pub emissive: [f32; 3],
     pub emissive_strength: f32,
+    /// Restrict path-traced emission to the front hemisphere, including
+    /// for double-sided sheets. Does not cull the back of the surface.
+    pub front_emission_only: bool,
     pub ior: f32,
     pub specular: f32,
     pub specular_color: [f32; 3],
@@ -151,6 +163,7 @@ impl Default for Material {
     fn default() -> Self {
         Self {
             rtxpt: RtxptGuides::default(),
+            exclude_from_nee: false,
             color: [1.; 4],
             metallic: 1.,
             roughness: 1.,
@@ -158,10 +171,12 @@ impl Default for Material {
             blend: false,
             double_sided: false,
             workflow: Workflow::MetallicRoughness,
+            texture_lod_bias: 0.,
             normal_scale: 1.,
             occlusion: 1.,
             emissive: [0.; 3],
             emissive_strength: 1.,
+            front_emission_only: false,
             ior: 1.5,
             specular: 1.,
             specular_color: [1.; 3],
@@ -242,6 +257,7 @@ impl Material {
             || (self.ior != 0. && self.ior < 1.)
             || !(self.attenuation_distance > 0. && self.scatter_distance > 0.)
             || ![
+                self.texture_lod_bias,
                 self.normal_scale,
                 self.coat_normal_scale,
                 self.rotation,
@@ -353,6 +369,10 @@ impl Material {
             4.
         };
         row[12][1] = ((base + 2. * maps as f32 + lobes as f32 + row[12][0]) / 32.).min(1.);
+        row[12][2] = self.texture_lod_bias;
+        // Sidedness is consumed when registering mesh lights. Include it
+        // in palette identity so a live edit invalidates accumulated color.
+        row[12][3] = f32::from(self.front_emission_only);
         Ok(row)
     }
 }

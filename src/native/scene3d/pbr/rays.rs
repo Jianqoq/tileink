@@ -14,15 +14,6 @@ use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
 pub use output::{RayDisplay, RayToneMap};
 type Result<T> = std::result::Result<T, NativeError>;
 
-/// Ownership of first-surface lighting. Secondary hits always use ray transport.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DirectLighting {
-    #[default]
-    Integrated,
-    /// Fuse raster-receiver lighting with scattering and trace shadow rays.
-    Deferred,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -30,17 +21,11 @@ pub enum DirectLighting {
 )]
 pub struct RaySettings {
     pub mode: TransportMode,
-    /// Native ray acceleration structures. Both modes keep the scene’s selected triangle detail.
+    /// Native ray acceleration structures. Both modes keep the scene鈥檚 selected triangle detail.
     pub geometry: RayGeometry,
     /// Independent of the bottom-level geometry. Partitioned requires native PTLAS support.
     pub tlas: TlasPolicy,
-    /// Opt into G-buffer lighting with ray-traced shadows for Hybrid.
-    /// Incompatible features retain the integrated estimator.
-    pub direct_lighting: DirectLighting,
-    /// Independent edge-aware strengths for diffuse GI, reflection and
-    /// transmission, from 0 to 1. All use the complete camera sample budget.
-    pub indirect_denoise: [f32; 3],
-    /// Opt into compensated Russian roulette for Path or Deferred Hybrid.
+    /// Opt into compensated Russian roulette for Path.
     /// Starts after the first indirect hit, preserves camera SPP and the
     /// bounce limit, and can increase noise. Each glass transmission is
     /// protected only for its own segment. Disabled by default.
@@ -52,8 +37,7 @@ pub struct RaySettings {
     pub roulette_threshold: f32,
     /// Paths per pixel. See `RayPlan::subpixel_visibility` for the film pattern.
     pub samples: u32,
-    /// Restart temporal history for an independent image. Hybrid film
-    /// coverage is identical for stills and continuous frames.
+    /// Restart temporal history for an independent image.
     pub single_frame: bool,
     pub bounces: u32,
     pub schedule: PathSchedule,
@@ -63,9 +47,6 @@ pub struct RaySettings {
     pub cache: RadianceCache,
     /// `ReSTIR` PT Enhanced for a single stratified Path sample. Disabled by default.
     pub restir_pt: Option<RestirPtEnhanced>,
-    /// Learn direct-light probabilities from the previous frame (one-sample Path).
-    /// Does not reuse radiance, visibility or complete paths.
-    pub nee_at: bool,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
     pub caustic_branches: u32,
@@ -82,8 +63,6 @@ impl Default for RaySettings {
             mode: TransportMode::Path,
             geometry: RayGeometry::Tileink,
             tlas: TlasPolicy::default(),
-            direct_lighting: DirectLighting::Integrated,
-            indirect_denoise: [0.; 3],
             path_roulette: false,
             roulette_threshold: Self::DEFAULT_ROULETTE_THRESHOLD,
             samples: 1,
@@ -94,7 +73,6 @@ impl Default for RaySettings {
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             cache: RadianceCache::Native,
             restir_pt: None,
-            nee_at: false,
             filter: None,
             caustics: false,
             caustic_branches: 2,
@@ -126,12 +104,12 @@ impl RaySettings {
     /// The full-coverage cache bypass is normalized before validation.
     #[must_use]
     pub fn supports_restir_pt(self) -> bool {
-        !self.nee_at && self.independent_sample()
+        self.samples == 1 && self.independent_sample()
     }
 
     /// Can the current transport produce one feedback record per pixel?
     #[must_use]
-    pub fn supports_nee_at(self) -> bool {
+    pub fn uses_nee_feedback(self) -> bool {
         self.restir_pt.is_none() && self.independent_sample()
     }
 
@@ -141,7 +119,6 @@ impl RaySettings {
                 self.schedule,
                 PathSchedule::Local | PathSchedule::Megakernel
             )
-            && self.samples == 1
             && self.sampling == PathSampling::Stratified
             && self.joint_mis
             && !self.caustics
@@ -149,82 +126,32 @@ impl RaySettings {
             && self.cache == RadianceCache::Native
     }
 
-    /// Whether compensated termination is enabled for the active lighting
-    /// mode. Use the `direct` field from [`Renderer3D::ray_plan`] to account
-    /// for a Hybrid view falling back to integrated lighting.
     #[must_use]
-    pub fn uses_path_roulette(self, direct: DirectLighting) -> bool {
-        self.path_roulette
+    pub fn uses_path_roulette(self) -> bool {
+        self.path_roulette && self.bounces >= 2 && self.mode == TransportMode::Path
+    }
+    fn primary_source(self, plan: RayPlan, _lights: usize) -> PrimarySource {
+        let raw = plan.passes == 0 && plan.motion == RayMotion::None;
+        // Only the private viewport can let a single Local invocation own
+        // the camera sample. External passes can read neighbouring
+        // pixels, so they retain their ordinary visibility.
+        if self.mode == TransportMode::Path
+            && raw
+            && self.schedule == PathSchedule::Local
+            && self.samples == 1
             && self.bounces >= 2
-            && (self.mode == TransportMode::Path
-                || (self.mode == TransportMode::Hybrid && direct == DirectLighting::Deferred))
-    }
-
-    /// Whether this configuration can shade a raster receiver separately.
-    /// The actual scene must also support raster visibility.
-    #[must_use]
-    pub fn supports_deferred_direct(self) -> bool {
-        self.supports_deferred_filter(self.filter.is_some())
-    }
-
-    pub(super) fn supports_deferred_filter(self, filtered: bool) -> bool {
-        self.mode == TransportMode::Hybrid
-            // Local reconstruction runs bounded one-sample dispatches.
-            && ((1..=4).contains(&self.samples)
-                || (filtered && self.schedule == PathSchedule::Local && self.samples > 4))
-            && matches!(self.schedule, PathSchedule::Megakernel | PathSchedule::Local)
-            && (!filtered || self.indirect_denoise == [0.; 3])
+            && self.sampling == PathSampling::Stratified
             && !self.path_guiding
             && !self.caustics
-            && !(self.sampling == PathSampling::Adaptive
-                && self.samples >= 3
-                && self.adaptive_target_error > 0.)
-    }
-
-    // Only a single owner can replace the public hit atlas. Clustered
-    // lighting and custom plugins may read neighbouring receivers.
-    fn primary_source(self, plan: RayPlan, lights: usize) -> PrimarySource {
-        let raw = plan.passes == 0 && plan.motion == RayMotion::None;
-        if self.mode != TransportMode::Hybrid {
-            // Only the private viewport can let a single Local invocation own
-            // the camera sample. External passes can read neighbouring
-            // pixels, so they retain their ordinary visibility.
-            return if self.mode == TransportMode::Path
-                && raw
-                && self.schedule == PathSchedule::Local
-                && self.samples == 1
-                && self.bounces >= 2
-                && self.sampling == PathSampling::Stratified
-                && !self.path_guiding
-                && !self.caustics
-            {
-                PrimarySource::InlinePath
-            } else {
-                PrimarySource::Rays
-            };
-        }
-        if plan.direct != DirectLighting::Deferred
-            || self.samples != 1
-            || self.schedule != PathSchedule::Local
-            || self.bounces < 2
-            || self.indirect_denoise != [0.; 3]
-            || lights > 8
         {
-            return PrimarySource::Raster;
-        }
-        if raw {
-            PrimarySource::Inline
+            PrimarySource::InlinePath
         } else {
-            PrimarySource::Raster
+            PrimarySource::Rays
         }
     }
 
     fn validate(self) -> Result<()> {
         if !(1..=65536).contains(&self.samples)
-            || !self
-                .indirect_denoise
-                .iter()
-                .all(|x| (0.0..=1.0).contains(x))
             || !self.roulette_threshold.is_normal()
             || !(0.0..=1.0).contains(&self.roulette_threshold)
             || !self.adaptive_target_error.is_finite()
@@ -236,11 +163,6 @@ impl RaySettings {
             || self.mode == TransportMode::Reference
         {
             return Err(invalid("invalid live ray settings"));
-        }
-        if self.nee_at && !self.supports_nee_at() {
-            return Err(invalid(
-                "NEE-AT requires independent, uncached 1 SPP Path with joint MIS",
-            ));
         }
         if let Some(pt) = self.restir_pt {
             pt.validate()?;
@@ -279,14 +201,12 @@ pub(in crate::native::scene3d) struct Viewport {
     settings: RaySettings,
     size: [u32; 2],
     queries: QueryCache,
-    receivers: ViewBuffer,
     mesh_lights: Vec<MeshLight>,
     hits: GpuVisibility,
     lights: GpuLights,
     transport: GpuTransport,
     plugins: Chain,
     plan: RayPlan,
-    active_direct: DirectLighting,
     screen_materials: bool,
     display: output::Display,
     index: u32,
@@ -322,11 +242,6 @@ impl Viewport {
         // consumers. Only the private RAW viewport may omit motion.
         let layout = match (settings.mode, plan.motion) {
             (TransportMode::Path, RayMotion::None) => PrimaryLayout::Camera,
-            (TransportMode::Hybrid, RayMotion::None)
-                if plan.passes == 0 && settings.indirect_denoise == [0.; 3] =>
-            {
-                PrimaryLayout::Surface
-            }
             _ => PrimaryLayout::Full,
         };
         let mut hits = GpuVisibility::for_view(&device, size, layout)?;
@@ -352,12 +267,10 @@ impl Viewport {
         lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
             queries,
-            receivers: ViewBuffer::default(),
             mesh_lights: Vec::new(),
             lights,
             plugins: chain,
             plan,
-            active_direct: DirectLighting::Integrated,
             // Only an explicit plugin request needs the full screen atlas.
             screen_materials: plan.motion != RayMotion::None
                 && plugins.iter().any(|p| p.needs_screen_materials()),
@@ -396,7 +309,7 @@ impl Viewport {
                 mesh.push(MeshLight {
                     instance: item.motion_id,
                     emission: m.emissive.map(|c| c * m.emissive_strength),
-                    two_sided: m.double_sided,
+                    two_sided: m.double_sided && !m.front_emission_only,
                 });
             }
         }
@@ -409,7 +322,7 @@ impl Viewport {
         Ok(())
     }
     fn relight(&mut self) {
-        if self.settings.nee_at {
+        if self.settings.uses_nee_feedback() {
             // Invalidate accumulated color but retain camera correspondence
             // for the proposal table. A change of capacity resets that table.
             self.plugins.reset();
@@ -432,22 +345,12 @@ impl Viewport {
         }
         let vp = view.matrices(self.size)?;
         let config = self.settings;
-        // The first sample owns the G-buffer, motion and any history.
-        // Small raw budgets start on the rotated grid used by lighting.
-        let film = self.plan.subpixel_visibility;
+        self.transport.set_subpixel(self.plan.subpixel_visibility);
         let (matrix, jitter) = if self.plan.jitter {
             aa::jittered(vp, self.size, self.size, self.index)
-        } else if film && self.plan.passes == 0 && matches!(config.samples, 2 | 4) {
-            let shift = if config.samples == 2 {
-                [0.25, 0.25]
-            } else {
-                [0.125, 0.375]
-            };
-            (aa::shifted(vp, self.size, shift), shift)
         } else {
             (vp, [0.; 2])
         };
-        self.transport.set_hybrid_film(film.then_some(jitter));
         let camera = FilterCamera {
             view: view.camera,
             projection: vp * view.camera.inverse(),
@@ -492,22 +395,11 @@ impl Viewport {
             {
                 source = PrimarySource::Rays;
             }
-            receiver_bytes =
-                self.receivers
-                    .submit(&mut self.hits, query, primary, source, jobs, start)?;
+            receiver_bytes = self.hits.submit(query, primary, source, jobs, start)?;
             let start = Instant::now();
-            let deferred =
-                self.plan.direct == DirectLighting::Deferred && self.receivers.rasterized();
-            self.active_direct = if deferred {
-                DirectLighting::Deferred
-            } else {
-                DirectLighting::Integrated
-            };
-            self.transport.set_lighting_options(
-                deferred,
-                config.indirect_denoise,
+            self.transport.set_roulette(
                 config
-                    .uses_path_roulette(self.active_direct)
+                    .uses_path_roulette()
                     .then(|| config.roulette_threshold.recip()),
             );
             let job = self.transport.render(
@@ -524,11 +416,7 @@ impl Viewport {
                     },
                 },
             );
-            let lighting = if deferred {
-                "Hybrid lighting"
-            } else {
-                "Ray transport"
-            };
+            let lighting = "Ray transport";
             for j in self.transport.drain_chunks() {
                 jobs.push(j.measured(lighting, start, 0));
             }
@@ -840,10 +728,7 @@ impl Renderer3D {
     #[must_use]
     pub fn ray_plan(&self) -> Option<RayPlan> {
         let v = self.rays.as_ref().filter(|v| v.ready)?;
-        Some(RayPlan {
-            direct: v.active_direct,
-            ..v.plan
-        })
+        Some(v.plan)
     }
 }
 impl Scene<'_> {
@@ -928,7 +813,7 @@ impl Scene<'_> {
         // inactive, so native settings and temporal history still apply.
         let mut settings = settings;
         settings.cache = settings.cache.for_view(size)?;
-        if !settings.uses_path_roulette(settings.direct_lighting) {
+        if !settings.uses_path_roulette() {
             // Inactive controls must not invalidate a view's temporal history.
             settings.path_roulette = false;
             settings.roulette_threshold = RaySettings::DEFAULT_ROULETTE_THRESHOLD;
@@ -970,12 +855,11 @@ impl Scene<'_> {
             || viewport.settings.restir_pt != settings.restir_pt;
         viewport.transport.set_path_entry(renderer.path_entry);
         viewport.transport.restir_pt = settings.restir_pt;
-        viewport.transport.nee_at = settings.nee_at;
         if viewport.plan.motion != RayMotion::Secondary {
-            let temporal =
-                settings.nee_at || settings.restir_pt.is_some_and(|pt| pt.max_history > 0);
+            let temporal = settings.uses_nee_feedback()
+                || settings.restir_pt.is_some_and(|pt| pt.max_history > 0);
             if temporal
-                || viewport.settings.nee_at
+                || viewport.settings.uses_nee_feedback()
                 || viewport
                     .settings
                     .restir_pt
@@ -993,19 +877,11 @@ impl Scene<'_> {
 }
 
 #[test]
-fn nee_at_requires_an_independent_feedback_record() {
-    let s = RaySettings {
-        nee_at: true,
-        ..Default::default()
-    };
-    assert!(s.supports_nee_at());
-    assert!(s.validate().is_ok());
-    for bad in [
-        RaySettings { samples: 2, ..s },
-        RaySettings {
-            mode: TransportMode::Hybrid,
-            ..s
-        },
+fn nee_at_falls_back_to_frame_distribution_for_shared_records() {
+    let s = RaySettings::default();
+    assert!(s.uses_nee_feedback());
+    assert!(RaySettings { samples: 4, ..s }.uses_nee_feedback());
+    for shared in [
         RaySettings {
             joint_mis: false,
             ..s
@@ -1015,8 +891,8 @@ fn nee_at_requires_an_independent_feedback_record() {
             ..s
         },
     ] {
-        assert!(!bad.supports_nee_at());
-        assert!(bad.validate().is_err());
+        assert!(!shared.uses_nee_feedback());
+        assert!(shared.validate().is_ok());
     }
 }
 
@@ -1032,7 +908,7 @@ fn restir_pt_requires_a_well_defined_source_distribution() {
     }
     for bad in [
         RaySettings {
-            mode: TransportMode::Hybrid,
+            mode: TransportMode::Reference,
             ..base
         },
         RaySettings {
@@ -1079,12 +955,12 @@ fn restir_pt_requires_a_well_defined_source_distribution() {
 #[test]
 fn path_roulette_requires_an_eligible_suffix() {
     let mut s = RaySettings::default();
-    assert!(!s.uses_path_roulette(DirectLighting::Integrated));
+    assert!(!s.uses_path_roulette());
     s.path_roulette = true;
     s.bounces = 1;
-    assert!(!s.uses_path_roulette(DirectLighting::Integrated));
+    assert!(!s.uses_path_roulette());
     s.bounces = 2;
-    assert!(s.uses_path_roulette(DirectLighting::Integrated));
+    assert!(s.uses_path_roulette());
     assert_eq!(s.roulette_threshold, 0.25);
     for threshold in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::from_bits(1), 1.01] {
         s.roulette_threshold = threshold;
@@ -1094,11 +970,8 @@ fn path_roulette_requires_an_eligible_suffix() {
         s.roulette_threshold = threshold;
         assert!(s.validate().is_ok());
     }
-    s.mode = TransportMode::Hybrid;
-    assert!(!s.uses_path_roulette(DirectLighting::Integrated));
-    assert!(s.uses_path_roulette(DirectLighting::Deferred));
     s.mode = TransportMode::Reference;
-    assert!(!s.uses_path_roulette(DirectLighting::Deferred));
+    assert!(!s.uses_path_roulette());
 }
 
 #[test]
@@ -1110,7 +983,6 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
     };
     let choose = |s: RaySettings| {
         let plan = RayPlan::resolve(s, &[]).unwrap();
-        assert_eq!(plan.direct, DirectLighting::Integrated);
         s.primary_source(plan, 1)
     };
     let rr = RaySettings {

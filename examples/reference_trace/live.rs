@@ -168,20 +168,9 @@ fn run_budget(
             .unwrap_or(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD),
         environment: export.sky,
         mode: match env::var("TRACE_MODE").as_deref() {
-            Ok("hybrid") => TransportMode::Hybrid,
             Err(_) | Ok("path") => TransportMode::Path,
             _ => return Err("invalid TRACE_MODE".into()),
         },
-        direct_lighting: match env::var("TRACE_DIRECT").as_deref() {
-            Ok("deferred") => pbr::DirectLighting::Deferred,
-            Err(_) | Ok("integrated") => pbr::DirectLighting::Integrated,
-            _ => return Err("invalid TRACE_DIRECT".into()),
-        },
-        indirect_denoise: env::var("TRACE_INDIRECT_DENOISE")
-            .ok()
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?
-            .unwrap_or_default(),
         path_guiding: env::var("TRACE_GUIDING").as_deref() == Ok("on"),
         cache,
         filter: match env::var("TRACE_FX").as_deref() {
@@ -303,7 +292,7 @@ fn run_budget(
                 initial_passes.push(name);
             }
             let duration = bench::elapsed(job)?;
-            if matches!(name, "Hybrid lighting" | "Ray transport") {
+            if name == "Ray transport" {
                 lighting += duration;
             }
             if measured {

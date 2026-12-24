@@ -21,7 +21,10 @@ float4 ti_emit_photon(uint2 p){
 #if TI_VCM
     seed=ti_pcg(seed^ti_pcg(settings.options.w));
 #endif
-    uint key=min(count-1u,uint(ti_photon_pair(seed).x*count));
+    float xi=ti_photon_pair(seed).x;
+    float inverseMass=1;
+    uint key=0;
+    if(count>1u)key=ti_static_draw(light_distribution,count,xi,inverseMass);
     float4 le=TI_LOAD(emitters,ti_emitter_at(key,0));
     if(le.w<3||le.w>5)return 0;
     float3 origin=TI_LOAD(emitters,ti_emitter_at(key,1)).xyz;
@@ -48,12 +51,12 @@ float4 ti_emit_photon(uint2 p){
     }
     float3 flux=le.xyz*area;
 #if TI_VCM
-    // Uniform emitter, area and cosine emission. The projected
+    // NEE-AT emitter, area and cosine emission. The projected
     // emission and directional cosine density cancel to pi.
     if(le.w!=3)flux*=ti_coverage(face.x,face.y,uv,false);
     uint depths=settings.features.y+1;
     uint stop=min(depths-1u,uint(ti_photon_pair(seed).x*depths));
-    flux*=3.14159265f*float(count)*float(depths);
+    flux*=3.14159265f*inverseMass*float(depths);
 #else
     uint stop=min(settings.features.y,6u);
 #endif

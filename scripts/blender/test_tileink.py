@@ -77,10 +77,8 @@ def exercise(api, sdk):
             assert info["history_index"] == history, info
         assert info["plugins"] == int(method != "Off")
         assert info["rr_preset_hint"] == {"RR_RTXPT": "Default", "RR_RTXPT_F": "F"}.get(method)
-        assert info["subpixel"] == (samples > 1 and request["cache"] == "Off")
-        integrated = request["cache"] == "Off" and method == "Off" and samples > 4
-        expected = "Integrated" if integrated else "Deferred"
-        assert info["direct"] == expected, info
+        assert info["subpixel"] == (samples > 1 and method != "Off" and request["cache"] == "Off")
+        assert info["nee_at"]
         assert np.isfinite(pixels).all() and pixels[:, :, :3].mean() > 0
         assert (pixels[:, :, 3] == 1.).all()
         return request, pixels

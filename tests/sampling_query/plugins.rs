@@ -216,8 +216,8 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
         renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
         renderer.set_ray_environment(Some(sky.clone()))?;
         let settings = pbr::RaySettings {
-            mode: TransportMode::Hybrid,
-            direct_lighting: pbr::DirectLighting::Deferred,
+            mode: TransportMode::Path,
+
             schedule: PathSchedule::Local,
             samples: 1,
             bounces: 6,
@@ -272,79 +272,6 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
 }
 
 #[test]
-fn filtered_stratified_sky_reduces_variance_without_losing_background_energy() -> Result<()> {
-    let Some((ctx, d)) = device()? else {
-        return Ok(());
-    };
-    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
-    upload.wait()?;
-    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
-    let chain = LodChain::new(&mesh);
-    let scene = pbr::Scene {
-        atlas: &atlas,
-        materials: &[pbr::Material {
-            color: [1.; 4],
-            metallic: 0.,
-            specular: 0.,
-            ..Default::default()
-        }],
-        instances: &[pbr::Instance {
-            geometry: &chain,
-            motion_id: 1,
-            model: Mat4::IDENTITY,
-            material: 0,
-        }],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    // Rotate a small polar emitter onto the receiver. Its projected
-    // area is sin(theta)^2. The unit background must survive compensation.
-    let mut rgb = [[1.; 3]; 32];
-    rgb[0] = [1024.; 3];
-    let sky = GpuEnvironment::from_latlong(&d, [1, 32], &rgb)?
-        .rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?;
-    let expected = 1. + 1023. * (std::f32::consts::PI / 32.).sin().powi(2);
-    let size = [96, 96];
-    let target = ctx.create_texture(size[0], size[1])?;
-    let measure = |sampling, samples| -> Result<_> {
-        let probe = Probe::default();
-        let mut renderer = Renderer3D::new(&ctx);
-        renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
-        renderer.set_ray_environment(Some(sky.clone()))?;
-        let settings = pbr::RaySettings {
-            mode: TransportMode::Hybrid,
-            direct_lighting: pbr::DirectLighting::Deferred,
-            schedule: PathSchedule::Local,
-            sampling,
-            samples,
-            bounces: 6,
-            path_roulette: false,
-            ..Default::default()
-        };
-        scene
-            .render_rays(&mut renderer, &target, size, View::default(), settings, &[])?
-            .wait()?;
-        let signals = d.read_f32(&probe.split.take().unwrap())?;
-        let plane = &signals[..(size[0] * size[1]) as usize];
-        let mean = plane.iter().map(|p| p[1]).sum::<f32>() / plane.len() as f32;
-        assert!(
-            (mean / expected - 1.).abs() < 0.035,
-            "{sampling:?}: {mean} vs {expected}"
-        );
-        Ok(plane.iter().map(|p| (p[1] - expected).powi(2)).sum::<f32>() / plane.len() as f32)
-    };
-    let before = measure(PathSampling::Independent, 1)?;
-    let after = measure(PathSampling::Stratified, 1)?;
-    assert!(after < before * 0.5, "MSE {before} -> {after}");
-    // The progressive shader must still advance the index within a frame.
-    assert!(measure(PathSampling::Stratified, 4)? < after);
-    assert_eq!(before, measure(PathSampling::Independent, 1)?);
-    ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
 fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -377,18 +304,14 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
     let target = ctx.create_texture(size[0], size[1])?;
     for samples in [1, 40] {
         let mut reference = None;
-        for direct_lighting in [
-            pbr::DirectLighting::Integrated,
-            pbr::DirectLighting::Deferred,
-        ] {
+        for schedule in [PathSchedule::Megakernel, PathSchedule::Local] {
             let probe = Probe::default();
             let mut renderer = Renderer3D::new(&ctx);
             renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
             renderer.set_ray_environment(Some(sky.clone()))?;
             let settings = pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting,
-                schedule: PathSchedule::Local,
+                mode: TransportMode::Path,
+                schedule,
                 samples,
                 bounces: 0,
                 ..Default::default()
@@ -414,7 +337,7 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
             if samples == 1 {
                 assert!(
                     direct.iter().any(|p| p[0] == 0. && p[1] > 0.),
-                    "{direct_lighting:?} added the sun to every sampled sky path"
+                    "{schedule:?} added the sun to every sampled sky path"
                 );
             }
             if let Some(expected) = reference.replace(direct.clone()) {
@@ -600,7 +523,7 @@ fn frame_cache_preserves_direct_light_and_native_guides() -> Result<()> {
             samples: 1,
             bounces: 2,
             cache,
-            direct_lighting: pbr::DirectLighting::Integrated,
+
             environment: [0.; 3],
             ..Default::default()
         };
@@ -681,22 +604,14 @@ fn posed_primary_draws_follow_refits_and_clear_an_empty_view() -> Result<()> {
             [17, 17],
             View::default(),
             pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting: pbr::DirectLighting::Deferred,
+                mode: TransportMode::Path,
+
                 environment: [0.; 3],
                 ..Default::default()
             },
             &[],
         )?;
         let visible = offset == 0.;
-        let raster = frame
-            .submissions
-            .iter()
-            .filter_map(tileink::NativeSubmission::pass_info)
-            .find(|pass| pass.0 == "Raster visibility");
-        if cfg!(feature = "dx12") || raster.is_some() {
-            assert_eq!(raster.unwrap().3, usize::from(visible));
-        }
         frame.wait()?;
         let image = d.read_f32(renderer.ray_output().unwrap())?;
         assert_eq!(image[8 * 17 + 8][1] > 0.9, visible);
@@ -706,7 +621,7 @@ fn posed_primary_draws_follow_refits_and_clear_an_empty_view() -> Result<()> {
 }
 
 #[test]
-fn deferred_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()> {
+fn path_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -769,8 +684,8 @@ fn deferred_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()
         };
         for samples in [1, 40] {
             let settings = pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting: pbr::DirectLighting::Deferred,
+                mode: TransportMode::Path,
+
                 schedule: PathSchedule::Local,
                 samples,
                 environment: [0.; 3],
@@ -787,12 +702,6 @@ fn deferred_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()
                     std::slice::from_ref(&sun),
                 )?
                 .wait()?;
-            if cfg!(feature = "dx12") {
-                assert_eq!(
-                    renderer.ray_plan().unwrap().direct,
-                    pbr::DirectLighting::Deferred
-                );
-            }
             let guides = d.read_f32(&probe.split.take().unwrap())?;
             let color = d.read_f32(renderer.ray_output().unwrap())?;
             let i = 8 * 33 + 16;
@@ -848,8 +757,8 @@ fn ordered_hdr_plugins_and_disabled_path_have_distinct_gpu_work() -> Result<()> 
             [17, 13],
             View::default(),
             pbr::RaySettings {
-                mode: TransportMode::Hybrid,
-                direct_lighting: pbr::DirectLighting::Deferred,
+                mode: TransportMode::Path,
+
                 bounces: 0,
                 environment: [0.; 3],
                 ..Default::default()
@@ -1118,7 +1027,7 @@ void run(uint i : SV_DispatchThreadID) {
 }
 
 #[test]
-fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
+fn resident_pose_refits_follow_layout_edits() -> Result<()> {
     use tileink::scene3d::deform::Stream;
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -1141,7 +1050,8 @@ fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
     let mut renderer = Renderer3D::new(&ctx);
     let view = View::default();
     assert!(renderer.render_ray_poses(&target, view, &[]).is_err());
-    for mode in [TransportMode::Path, TransportMode::Hybrid] {
+    {
+        let mode = TransportMode::Path;
         let settings = pbr::RaySettings {
             mode,
             environment: [0.; 3],
@@ -1156,8 +1066,6 @@ fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
             model: Mat4::from_translation(Vec3::X * (i as f32 * 24.)),
             motion_id: i + 1,
         });
-        let mut raster = false;
-        let mut direct = None;
         for step in 0..7 {
             if step != 4 {
                 let offset = if matches!(step, 1 | 3 | 4 | 5) {
@@ -1191,20 +1099,6 @@ fn resident_pose_refits_keep_raster_and_follow_layout_edits() -> Result<()> {
             } else {
                 renderer.render_ray_poses(&target, view, &[])?
             };
-            let has_raster = frame
-                .submissions
-                .iter()
-                .filter_map(tileink::NativeSubmission::pass_info)
-                .any(|pass| pass.0 == "Raster visibility");
-            if step == 0 {
-                raster = has_raster;
-            }
-            // A paused scene can reuse the previous raster attachments.
-            if step != 4 {
-                assert_eq!(raster, has_raster, "{mode:?} {step}");
-            }
-            let selected = renderer.ray_plan().unwrap().direct;
-            assert_eq!(*direct.get_or_insert(selected), selected);
             frame.wait()?;
             let snap = renderer.ray_scene().unwrap();
             let st = snap.stats();

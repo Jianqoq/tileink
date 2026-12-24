@@ -36,16 +36,16 @@ fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
         ]);
         bindings.extend([
             (2, "history", B::ReadBuffer),
-            (3, "hierarchy", B::Texture),
+            (3, "distribution", B::Texture),
             (4, "sources", B::Texture),
         ]);
     }
-    let body = if entry == "nee_reduce" {
+    let body = if matches!(entry, "nee_neighborhood" | "nee_reduce") {
         include_str!("../../../../../shaders/sampling/scene/nee_reduce.hlsli")
     } else {
         include_str!("../../../../../shaders/sampling/scene/nee_build.hlsli")
     };
-    let address = super::super::light_tree::ADDRESS;
+    let address = super::super::light_distribution::ADDRESS;
     let layout = include_str!("../../../../../shaders/sampling/scene/nee_layout.hlsli");
     let src = format!(
         "
@@ -81,6 +81,7 @@ pub(super) struct History {
     counts: ShaderPipeline,
     offsets: ShaderPipeline,
     fill: ShaderPipeline,
+    neighborhood: ShaderPipeline,
     reduce: ShaderPipeline,
     banks: [Buffer; 2],
     last: Option<Stamp>,
@@ -115,6 +116,7 @@ impl History {
             counts: kernel([1024, lights.div_ceil(1024)], "nee_counts")?,
             offsets: kernel([1, 1], "nee_offsets")?,
             fill: kernel([1024, lights.div_ceil(1024)], "nee_fill")?,
+            neighborhood: kernel(size.map(|d| d.div_ceil(2)), "nee_neighborhood")?,
             reduce: kernel(size.map(|d| d + 7), "nee_reduce")?,
             banks: [allocate()?, allocate()?],
             last: None,
@@ -130,7 +132,7 @@ impl History {
     pub fn bind(
         &self,
         b: &mut NativeShaderBatch,
-        [emitters, tree]: [NativeShaderResource; 2],
+        [emitters, distribution]: [NativeShaderResource; 2],
         frame: u32,
         raw: &[[u32; 4]],
     ) -> Result<([NativeShaderResource; 2], NativeShaderResource)> {
@@ -167,7 +169,7 @@ impl History {
             .to_vec(),
         )?;
         b.record(&self.clear, &[config, next])?;
-        b.record(&self.counts, &[config, next, prior, tree, emitters])?;
+        b.record(&self.counts, &[config, next, prior, distribution, emitters])?;
         b.record(&self.offsets, &[config, next])?;
         b.record(&self.fill, &[config, next])?;
         Ok(([prior, next], config))
@@ -179,6 +181,7 @@ impl History {
         next: NativeShaderResource,
         config: NativeShaderResource,
     ) -> Result<()> {
+        b.record(&self.neighborhood, &[config, next])?;
         b.record(&self.reduce, &[config, next])?;
         Ok(())
     }
@@ -204,4 +207,75 @@ fn nee_at_storage_includes_partial_tiles_and_null_bin() {
     assert!(bank_bytes([17, 9], 3, 7091).is_err());
     assert!(bank_bytes([u32::MAX; 2], 2, u32::MAX).is_err());
     assert!(bank_bytes([0, 1], 1, u32::MAX).is_err());
+}
+
+#[test]
+fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<()> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let device = super::SamplingDevice::new(&ctx);
+    if !device.supports_ray_queries() {
+        return Ok(());
+    }
+    // Same power, bounds and owner. Only the last face points backwards.
+    let mut emitters = [[0.; 4]; 20];
+    let mut flux = [[0.; 4]; 12];
+    flux[0][0] = 4.;
+    for i in 0..4 {
+        emitters[i] = [1., 1., 1., 4.];
+        emitters[4 + i] = [0., 0., 2., 0.];
+        emitters[8 + i][0] = 1.;
+        emitters[12 + i][1] = if i == 3 { -1. } else { 1. };
+        flux[8 + i][0] = 1.;
+    }
+    let sources = device.upload([4, 5], &emitters)?;
+    let distribution = device.upload([4, 3], &flux)?;
+    let mut batch = NativeShaderBatch::new(&ctx);
+    let src = batch.import_texture(&sources)?;
+    let dist = batch.import_texture(&distribution)?;
+    let config = batch.buffer(
+        bytemuck::cast_slice(&[8u32, 8, 4, 0, 4, 0, 0.01f32.to_bits(), 1, 0, 0, 0, 0]).to_vec(),
+    )?;
+    let prior = batch.buffer(vec![0; 16])?;
+    let mut bank = vec![0u32; bank_bytes([8, 8], 4, u32::MAX)? as usize / 4];
+    for i in 0..64 {
+        bank[6 * i + 2] = 1 + (i % 4) as u32;
+        bank[6 * i + 3] = if i == 0 { 60000f32 } else { 1. }.to_bits();
+    }
+    let next = batch.buffer(bytemuck::cast_slice(&bank).to_vec())?;
+    batch.record(
+        &kernel([8, 8], "nee_counts")?,
+        &[config, next, prior, dist, src],
+    )?;
+    for entry in ["nee_offsets", "nee_fill", "nee_neighborhood", "nee_reduce"] {
+        batch.record(&kernel([8, 8], entry)?, &[config, next])?;
+    }
+    batch
+        .batch
+        .readback(next.0)
+        .map_err(NativeError::Recording)?;
+    let data = ctx.submit_compute(&batch.batch)?.readback()?;
+    let words: &[u32] = bytemuck::cast_slice(&data[0]);
+    let tiles = 64 * 6;
+    let bins = tiles + 4 * 128;
+    assert_eq!(&words[bins..bins + 5], &[64, 16, 16, 16, 16]);
+    let runs = &words[bins + 6..bins + 10];
+    assert_eq!(
+        runs.iter().map(|n| n >> 24).collect::<Vec<_>>(),
+        [1, 1, 0, 0]
+    );
+    let list = &words[tiles..tiles + 128];
+    assert!(list.is_sorted());
+    // A single bright vote must not suppress the entire receiver tile.
+    for key in [1, 3, 4] {
+        assert!(list.iter().any(|entry| entry >> 8 == key));
+    }
+    for group in list.chunk_by(|a, b| a >> 8 == b >> 8) {
+        assert!(matches!(group[0] >> 8, 1 | 3 | 4));
+        assert!(
+            group
+                .iter()
+                .all(|entry| (entry & 255) as usize == group.len())
+        );
+    }
+    Ok(())
 }

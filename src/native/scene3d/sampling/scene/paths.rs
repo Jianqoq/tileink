@@ -59,12 +59,13 @@ pub struct GpuPathSampler {
 pub(super) const PATH_LIBRARY: &str = concat!(
     include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
     include_str!("../../../../shaders/sampling/scene/emitter_map.hlsli"),
-    "\n#if TI_NEE_AT\n#define AT_SIZE settings.region.xy\n#define AT_LIGHTS settings.region.z\n",
+    "\n#if TI_NEE_FEEDBACK\n#define AT_SIZE settings.region.xy\n#define AT_LIGHTS settings.region.z\n",
     include_str!("../../../../shaders/sampling/scene/nee_layout.hlsli"),
     include_str!("../../../../shaders/sampling/scene/nee_at.hlsli"),
     "\n#endif\n",
     include_str!("../../../../shaders/sampling/scene/light_segment.hlsli"),
-    include_str!("../../../../shaders/sampling/scene/light_bvh.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/nee_global.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/nee_select.hlsli"),
     include_str!("../../../../shaders/sampling/scene/media.hlsli"),
     include_str!("../../../../shaders/sampling/scene/bsdf.hlsli"),
     include_str!("../../../../shaders/sampling/scene/light_scatter.hlsli"),
@@ -76,7 +77,7 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
     let mut inputs = vec![
         "receivers",
         "emitters",
-        "light_tree",
+        "light_distribution",
         "sky",
         "raw_data",
         "worklist",
@@ -94,7 +95,7 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
             "#define TI_PATH_WAVE 1\n#define TI_PREFIX 4\n{}\n{}\n{}\n{PATH_LIBRARY}\n{}",
             super::QUERY,
             super::material::PATH_SURFACE,
-            super::light_tree::ADDRESS,
+            super::light_distribution::ADDRESS,
             concat!(
                 include_str!("../../../../shaders/sampling/scene/pixel_queue.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/path_queue.hlsli")
@@ -254,7 +255,7 @@ impl GpuPathSampler {
             Domain::LightChoice as u32,
             Domain::LightSurface as u32,
             u32::from(draw.mask),
-            set.leaf_base(),
+            set.table_capacity(),
         ];
         let rr = budget.roulette.unwrap_or(Roulette {
             start: 8,
@@ -275,7 +276,7 @@ impl GpuPathSampler {
         let shared = [
             b.import_texture(primary.hits())?,
             data,
-            b.import_texture(set.hierarchy()?)?,
+            b.import_texture(set.light_table()?)?,
             sky,
             raw,
         ];

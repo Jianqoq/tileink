@@ -126,6 +126,10 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     // Retain each map's page, wrap modes, UV transform and color space.
     return mip_sample(WITH_PAGES pixels,rect,int4(READ(params,int2(19+slot*4,row))),uv,flags,srgb,false);
 #else
+#if TI_CORE_MAPS
+    // The compact palette admits only bilinear or nearest-level bilinear.
+    if(slot==4 || flags/18!=3)return mip_sample(WITH_PAGES pixels,rect,int4(READ(params,int2(19+slot*4,row))),uv,flags,srgb,false);
+#endif
     float2 size=float2(rect.zw);
 #ifdef TI_MATERIAL
     float4 shift=READ(params,int2(17+slot*4,row)),cfg=READ(params,int2(18+slot*4,row));
@@ -145,7 +149,11 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     float d=sqrt(max(0.0f,(a-c)*(a-c)+4.0f*b*b));
     float major2=0.5f*(a+c+d);
     int4 meta=int4(READ(params,int2(19+slot*4,row)));
+#if TI_CORE_MAPS
+    const uint mode=3; // LinearMipNearest, proven above. No trilinear taps.
+#else
     uint mode=flags/18;
+#endif
     if(major2<=1.0f||mode<2||max(rect.z,rect.w)==1) {
         bool nearest=major2<=1.0f?(flags/9)%2==1:mode%2==0;
         return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,nearest);
@@ -160,7 +168,8 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
 #ifdef HAS_BLOCKS
     if(rect.x>=16384)last=float(meta.w);
 #endif
-    lod=min(lod,last);
+    // Bias changes the mip only. Retain the geometric anisotropy and tap offsets.
+    lod=clamp(lod+READ(params,int2(12,row)).z,0.0f,last);
     uint lo=uint(mode<4?floor(lod+0.5f):floor(lod));
     float4 sum=float4(0,0,0,0);
     bool trilinear=mode>=4&&float(lo)<last;

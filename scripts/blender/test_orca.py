@@ -17,7 +17,7 @@ import tileink
 def exercise(backend):
     settings = bpy.context.scene.tileink
     settings.backend = backend
-    settings.mode = "Path"
+
     settings.samples = 1
     settings.bounces = 6
     settings.filter = "Off"

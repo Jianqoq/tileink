@@ -86,30 +86,28 @@ def test_worker(api):
     try:
         tileink.register_pose_provider(provider)
         try:
-            for mode in ("Path", "Hybrid"):
-                scene.tileink.mode = mode
-                delta = 0.
-                first = export(cache)
-                assert first["reset"]
-                program, = first["gpu_poses"]
-                assert len(program["streams"]) == 2
-                initial = render(first, True)
-                assert initial["gpu_pose_programs"] == 1
-                old = {p.name: p.stat().st_mtime_ns for p in cache.root.iterdir()
-                       if p.suffix in (".bin", ".idx", ".table", ".pose")}
-                delta = 12.
-                second = export(cache)
-                assert not second["reset"]
-                assert second["gpu_poses"][0]["program"] == program["program"]
-                assert old == {p.name: p.stat().st_mtime_ns for p in cache.root.iterdir()
-                               if p.suffix in (".bin", ".idx", ".table", ".pose")}
-                info = render(second, False)
-                assert info["uploaded"] == 0 and info["mesh_refits"] == 2, info
-                assert info["direct"] == initial["direct"]
-                version += 1
-                third = export(cache)
-                assert third["reset"] and third["gpu_poses"][0]["program"] != program["program"]
-                render(dict(third, single_frame=True), False)
+            delta = 0.
+            first = export(cache)
+            assert first["reset"]
+            program, = first["gpu_poses"]
+            assert len(program["streams"]) == 2
+            initial = render(first, True)
+            assert initial["gpu_pose_programs"] == 1
+            old = {p.name: p.stat().st_mtime_ns for p in cache.root.iterdir()
+                   if p.suffix in (".bin", ".idx", ".table", ".pose")}
+            delta = 12.
+            second = export(cache)
+            assert not second["reset"]
+            assert second["gpu_poses"][0]["program"] == program["program"]
+            assert old == {p.name: p.stat().st_mtime_ns for p in cache.root.iterdir()
+                           if p.suffix in (".bin", ".idx", ".table", ".pose")}
+            info = render(second, False)
+            assert info["uploaded"] == 0 and info["mesh_refits"] == 2, info
+            assert info["nee_at"] and initial["nee_at"]
+            version += 1
+            third = export(cache)
+            assert third["reset"] and third["gpu_poses"][0]["program"] != program["program"]
+            render(dict(third, single_frame=True), False)
             scene.tileink.lod_mode = "Continuous"
             # Unknown deformations and emitters must retain original topology.
             assert render(export(cache), False)["lod_instances"] == 0
@@ -135,7 +133,7 @@ def test_worker(api):
                 cube.data = grid
                 version += 1
                 delta = 0.
-                scene.tileink.mode = "Path"
+
                 request = export(cache)
                 assert request["gpu_poses"][0]["lod_scale"] == 1.
                 worker.start(request)

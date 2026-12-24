@@ -3,11 +3,20 @@ struct TiEmitterRay {
     float3 direction;
     float distance_to_light;
     float density;
+    bool direct_only;
     float cone;
     uint2 endpoint;
     float3 emission;
 };
-TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool evaluate=true){
+void ti_mesh_endpoint(uint key,float2 bary,inout TiEmitterRay r){
+    float4 source=TI_LOAD(emitters,ti_emitter_at(key,4));
+    r.endpoint=uint2(source.yz);
+    r.emission*=ti_coverage(r.endpoint.x,r.endpoint.y,bary,false);
+#if TI_INTEGRATE
+    r.emission*=ti_emitter_modulation(source,bary);
+#endif
+}
+TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool evaluate=true,bool estimate=false){
     TiEmitterRay r=(TiEmitterRay)0;
     r.endpoint=uint2(~0u,~0u);
     r.emission=TI_LOAD(emitters,ti_emitter_at(key,0)).xyz;
@@ -41,14 +50,12 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
             float2 bary=t*float2(1.0f-unit.y,unit.y);
             delta+=b.xyz*(bary.x-1.0f/3.0f)+edge_v*(bary.y-1.0f/3.0f);
             area_vector*=0.5f;
-            if(evaluate){
-                float4 source=TI_LOAD(emitters,ti_emitter_at(key,4));
-                r.endpoint=uint2(source.yz);
-                r.emission*=ti_coverage(r.endpoint.x,r.endpoint.y,bary,false);
-#if TI_INTEGRATE
-                r.emission*=ti_emitter_modulation(source,bary);
-#endif
-            }
+            if(estimate){
+                // Before selection these two lanes hold barycentrics. Resolve
+                // the real endpoint before exposing the ray to visibility.
+                r.endpoint=asuint(bary);
+                r.emission*=max(0.015625f,TI_LOAD(emitters,ti_emitter_at(key,3)).w);
+            }else if(evaluate)ti_mesh_endpoint(key,bary,r);
         }
     }
     float r2=dot(delta,delta);
@@ -56,9 +63,39 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     r.distance_to_light=sqrt(r2);
     r.direction=delta/r.distance_to_light;
     r.cone=1.0f;
+    float3 shape=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
+    if(kind==1u || kind==2u){
+        float radius=shape.x;
+        if(radius>0){
+            // Sample the visible spherical cap in solid angle. Evaluate the
+            // tiny difference 1-cos(thetaMax) without cancellation, even for
+            // a millimetre-scale fixture viewed from across a street.
+            float radius2=radius*radius;
+            if(r2<=radius2){r.distance_to_light=0;return r;}
+            float ratio=radius2/r2;
+            float cap=ratio/(1+sqrt(saturate(1-ratio)));
+            float2 xi=saturate(uv+0.5f);
+            float h=cap*xi.x, cosTheta=1-h, sin2=h*(2-h);
+            float3 w=r.direction;
+            float3 axis=abs(w.z)<0.9f?float3(0,0,1):float3(0,1,0);
+            float3 u=normalize(cross(axis,w));
+            float s,c;
+            sincos(6.28318530718f*xi.y,s,c);
+            r.direction=cosTheta*w+sqrt(sin2)*(c*u+s*cross(w,u));
+            // Near intersection. Do not send the visibility ray through
+            // the source to its center, where a housing could occlude it.
+            float chord=sqrt(max(0.0f,radius2-r2*sin2));
+            r.distance_to_light=(r2-radius2)/(sqrt(r2)*cosTheta+chord);
+            r.emission/=3.14159265359f*radius2;
+            r.density=rcp(6.28318530718f*cap);
+            r.direct_only=true;
+            if(!isfinite(r.density))r.distance_to_light=0;
+        }
+    }
     if(kind==2u){
-        float ramp=saturate((dot(-r.direction,b.xyz)-b.w)/(a.w-b.w));
-        r.cone=ramp*ramp;
+        float x=dot(-r.direction,b.xyz)-b.w;
+        float ramp=saturate(x/(shape.y>0?shape.y:a.w-b.w));
+        r.cone=shape.y>0?max(shape.z,ramp*ramp*(3-2*ramp)):ramp*ramp;
     }else if(kind>=3u){
         float projected=dot(area_vector,-r.direction);
         if(kind==5u)projected=abs(projected);
@@ -71,7 +108,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
 float ti_light_visibility(float3 position, uint2 face, TiEmitterRay r,float3 departure=0){
     uint mask=settings.layout_info.z;
     if(mask==0u)return 1.0f;
-    return ti_transmittance(position,r.direction,0.0f,r.distance_to_light,face,r.endpoint,mask,departure);
+    return ti_transmittance(position,r.direction,0.0f,r.distance_to_light,face,r.endpoint,mask,departure,false,true);
 }
 float2 ti_light_random(uint2 p,uint domain,uint index){
     uint4 opt=settings.options;

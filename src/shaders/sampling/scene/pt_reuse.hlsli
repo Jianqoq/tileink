@@ -108,7 +108,6 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
         // Past a surface pivot we replay the source dimensions.
         // Otherwise the terminal light is the stored pivot itself.
         bool nee=b==depth && !escape;
-        float sky_mass=0;
 #if TI_DECODED_AXIS
         float3 receiver=(TI_RAW(17).x!=0u && (l.glass>0 || m[10].w>0))?0:h.normal;
 #else
@@ -123,7 +122,7 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
             if(r.link.depth>=ti_pt_infinity)
                 c=ti_pt_reconnect_light(r.link,h,src,b,r.frame,receiver);
             else
-                c=ti_propose_at(h,false,l.glass>0||m[10].w>0,src,b,0u,false,false,r.frame);
+                c=ti_propose_at(h,false,l.glass>0||m[10].w>0,src,b,0u,r.frame,l,view);
             if(!(c.weight>0))return outv;
             x.dir=c.ray.direction;
         }else if(distant){
@@ -180,7 +179,7 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
             uint mask=nee?settings.layout_info.z:255u;
             uint2 endpoint=nee?c.ray.endpoint:(connect?r.link.face:uint2(~0u,~0u));
             float visible=1;
-            if(mask!=0u)visible=ti_transmittance(nee?h.position:origin,x.dir,0,distance,face,endpoint,mask,departure,!nee);
+            if(mask!=0u)visible=ti_transmittance(nee?h.position:origin,x.dir,0,distance,face,endpoint,mask,departure,!nee,nee);
             if(!(visible>0))return outv;
             if(nee){
                 c.weight*=visible;
@@ -190,7 +189,7 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
             if(b==depth){
                 if(TI_RAW(0).x==0u)return outv;
                 beta*=response/x.pdf;
-                outv.value.rgb=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,h.position,receiver,sky_mass);
+                outv.value.rgb=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,h.position,receiver);
                 break;
             }
         }
@@ -207,7 +206,7 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
 #endif
             if(!found){
                 if(TI_RAW(0).x!=0u)
-                    outv.value.rgb+=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,h.position,axis,sky_mass);
+                    outv.value.rgb+=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,h.position,axis);
                 break;
             }
             outv.value.rgb+=beta*ti_mesh_emission(target,x.dir,x.pdf,x.delta!=0u,h.position,axis,registered);

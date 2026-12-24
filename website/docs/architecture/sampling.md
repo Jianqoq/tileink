@@ -10,7 +10,7 @@ title: 独立采样
 
 RR 使用 RTXPT 引导。表面运动和镜面反射运动单独传递，平滑界面可以提供透射路径的信息。
 
-`scene::GpuTransport` 共用混合、实时路径与参考积分。每个视口保留一份实例。下例使用已经提交的主命中，最多追踪三次次级命中。
+每个视口保留一份 `scene::GpuTransport`。实时 Path 与离线 Reference 都从相机发射光线。独立光栅渲染仍可用。旧版 Hybrid 请求需要显式迁移到 Path。
 
 ```rust
 use tileink::scene3d::sampling::scene::{
@@ -18,35 +18,28 @@ use tileink::scene3d::sampling::scene::{
 };
 let mut transport = GpuTransport::new(&primary)?;
 let mut settings = TransportSettings {
-    mode: TransportMode::Hybrid,
+    mode: TransportMode::Path,
     ..Default::default()
 };
 settings.rays.max_bounces = 3;
 transport.render(scene, &primary, &lights, settings)?.wait()?;
 ```
 
-跨帧保留实例，每帧更新可见性和 `settings.frame`。Hybrid 使用主命中，也可用 `render_raster` 提供匹配的外部图集。Path 从相机发射射线，在首命中生成所需引导数据。`signals(&primary)` 提供匹配的信号，输出辐射度保留原始采样结果。
+跨帧保留实例，每帧更新可见性和 `settings.frame`。Reference 使用独立采样位置，不累积跨帧历史。
 
 原生视口可开启 `RaySettings::path_guiding`。运行 `reference_trace live` 时可设置 `TRACE_GUIDING=on`。引导使用上一帧的世界空间方向分布，与当帧辐射缓存分开选择。
 
-原生视口的 `pbr::Scene::render_rays` 自动为 Hybrid 光栅化像素中心的实例和图元，再解析为后续阶段共用的主命中。相机、场景和历史代数不变且无需运动数据时，会复用解析结果。Alpha 裁剪和混合覆盖会在写深度前按首命中阈值筛选，和光追使用相同的基础色贴图、顶点及材质透明度。混合覆盖的阴影仍按每层透明度衰减。RR 复用主命中和光照阶段的引导数据。固定拓扑的变形网格与光追加速结构共用当前姿态，视锥外的实例仍会投射阴影并出现在反射中。混用顶点布局、由 GPU 生成实例变换、缺少图元编号或编号超出打包范围时，保留硬件射线查询。实体介质边界逐像素精确查询。没有时序依赖的 Path 省去单独的中心可见性阶段。
-
-在 Studio 的 Hybrid 相机选择 Direct lighting → Deferred，或设置 `pbr::RaySettings::direct_lighting` 为 `pbr::DirectLighting::Deferred`，可将首表面直接光与散射合并。有效解析光源不超过 64 盏时，方向光、点光和聚光在局部最多 8 盏时逐灯计算，超过局部上限用光源树采样。面光、发光网格和环境继续采样。有多种光源的场景里，漫透射薄片用双面光源树选灯。其他表面逐灯计算后若只剩环境光，直接对环境采样。阴影用射线查询。融合路径无需直接光全屏图。
-
-固定预算且支持光栅可见性时，Hybrid 可将 Deferred 与 RR 组合使用。Megakernel 支持 1–4 SPP，Local 配合降噪支持更高采样数。首样本复用光栅命中，其他样本分别测试亚像素位置。混合光源下，分离光照分量的路径通过光源树抽取一个直接光样本。
-
 内置 RR 只接收一份合并的 HDR 图像以及反向 Z 深度、两种运动、两种反照率和法线与粗糙度。第三方滤镜可独立请求分离光照。
 
-每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Deferred Hybrid 会根据全场景的材质和灯光跳过无效计算，镜头外的物体仍参与反射。Path 和 Deferred Hybrid 可在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，在 Blender 勾选同名开关，或设置 `path_roulette: true`，按路径权重随机终止。在 1 SPP 的 Path 融合降噪模式下，如果没有发光表面、面光源、介质、镜面透射和缓存，粗糙表面反弹的光线命中下一个表面后，就可以在着色前做第一次轮盘。首表面直接光和这段反弹直接看到的天空完整保留。其他路径沿用着色后的轮盘。继续的路径按概率倒数补偿。只有当前采到的玻璃或水面透射跳过本次轮盘。连续透射逐次保护，后续反射或漫反射恢复正常判断。反弹上限不变。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。反弹上限低于 2 或 Hybrid 使用 Integrated 时忽略。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。
+每个视口的 `bounces` 是首表面之后的交互上限，反射、折射和 GI 共用，默认 4。Path 可在 Studio 的 **Indirect paths** 中选择 **Russian roulette**，在 Blender 勾选同名开关，或设置 `path_roulette: true`，按路径权重随机终止。在 1 SPP 的 Path 融合降噪模式下，如果没有发光表面、面光源、介质、镜面透射和缓存，粗糙表面反弹的光线命中下一个表面后，就可以在着色前做第一次轮盘。首表面直接光和这段反弹直接看到的天空完整保留。其他路径沿用着色后的轮盘。继续的路径按概率倒数补偿。只有当前采到的玻璃或水面透射跳过本次轮盘。连续透射逐次保护，后续反射或漫反射恢复正常判断。反弹上限不变。此选项不改变相机 SPP，可能增加单帧噪声，默认关闭。反弹上限低于 2 时忽略。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。
 
 **Threshold (%)** 决定哪些间接路径一定继续。Studio 用百分比，默认 25%，对应 Blender 和 Rust 的 `roulette_threshold` 为 `0.25`。例如填 5%（`0.05`）时，吞吐量最大通道达到 0.05 的路径一定继续，0.025 的路径有一半机会继续，最低继续概率为 1/8。降低阈值会保留更多弱路径。
 
 在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。
 
-Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
+Local 适用于 Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
 
-
-单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的另一类场景。Hybrid Deferred 和符合条件的 Path 都支持 1 SPP、关闭轮盘的标准粗糙材质，无镜面透射和体介质。叶片仍可双面漫透射。不透明表面保留独立的光源选择采样维度。增加光源、更换材质或改变输出要求时会重新判断。
+单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的另一类场景。符合条件的 Path 支持 1 SPP、关闭轮盘的标准粗糙材质，无镜面透射和体介质。叶片仍可双面漫透射。不透明表面保留独立的光源选择采样维度。增加光源、更换材质或改变输出要求时会重新判断。
 
 DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。符合条件的单样本 Path 可以在一次调度中完成相机求交、各次反弹和 RR 引导输出。各路径仍用硬件内联光追。省去队列后，驱动报告的显存用量仍可能增加。
 
@@ -54,19 +47,13 @@ DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。�
 
 着色器根据当前材质表和光源选择变体。只有确认整个材质表无需实体介质栈时才省去体积计算，只有没有 IES 配光时才省去配光表查询。更改材质或配光会在下一次渲染时重新选择。
 
-当视口只需要首个光栅命中时，光照阶段从实例和三角形编号重建表面，随即解码材质。光栅边界存在歧义时仍使用硬件求交。
-
 DX12 保留分段调度。符合条件的 RAW 路径将区域内像素位置和实例槽无损合并，最多支持 2²⁰ 个实例槽，超出时使用常规记录。
 
 Local 根据整个场景决定保存哪些路径状态。标准无贴图材质只需保存已命中的实例、三角形、重心坐标和距离，恢复时直接重建几何，无需重复追踪。纯环境光下已命中的路径可省去上一个接收点的信息。多层标准玻璃保留有序的实例栈，从材质表恢复折射率。需要贴图足迹、材质图或介质自由程时仍保存对应的完整状态。
 
-`indirect_denoise` 按 GI、反射、折射分别设置空间降噪强度（0 到 1），默认全部关闭。三个分量共用相机完整采样预算。仅适用于固定 1 到 4 SPP、Raw、Megakernel 或 Local 的 Deferred Hybrid。实际自适应分配、路径引导、焦散分支或不支持光栅可见性的场景沿用 Integrated。若同时请求非零空间降噪强度和 SDK 降噪，使用 Integrated 和 SDK 降噪。
-
 点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
 
 `PathSampling::Stratified` 对相机、选灯、散射分量和方向等用途分别扰动二维 Sobol 序列。固定种子、像素、帧号和路径配置时，从 128 增加到 144 SPP 会沿用前 128 个样本的取样值。每次渲染仍从头计算。单张图的误差可能因少数高亮路径而波动。
-
-在 Hybrid Deferred 的 Local 路径上，使用分层采样和分离光照信号的降噪器时，如果 HDRI 的能量集中在很小的区域，环境光采样会把更多样本分给这些高亮区域。首个交点的光源方向和散射方向分别在 2 × 2 像素内分层。环境光的纬度采样沿横纵两个方向交错，减少相机移动时沿像素列聚集的阴影误差。选灯仍使用完整的环境光功率，采样数和反弹次数不变。
 
 路径传输选择 `PathSampling::Adaptive` 时，可在 `GpuTransport` 或 `pbr::RaySettings` 设置 `adaptive_target_error`。默认值 0.01 约束预计保留样本的 `log2(1 + Y)` 标准误差，Y 是线性亮度。0 禁用提前停止。1、2 SPP 固定使用完整分层预算，3 SPP 起只在历史可靠时减少路径。诊断纹理 `allocation_history()` 的第四分量记录实际配额，未启用分配时返回 `None`。历史预测可能遗漏罕见高光。
 
@@ -138,13 +125,15 @@ settings.exposure = 0.6;
 
 ## NEE-AT 直接光选灯
 
-DX12 和 Vulkan 的 `pbr::RaySettings::nee_at`、`GpuTransport::nee_at` 以及 Bevy 的 `rays::Options::nee_at` 默认关闭。开启时使用 Path、1 SPP、分层采样、联合 MIS 和 Local 或 Megakernel。可搭配 RR 和路径轮盘。请关闭 ReSTIR PT、辐射缓存、路径引导、焦散分裂、顶点合并和光子估计。Blender 可在相同条件下勾选 **NEE-AT**。场景播放器接受 `--nee-at` 和 `--no-nee-at`。
+`pbr::Material::exclude_from_nee` 默认关闭。明确开启后，直接光阴影射线略过该表面，相机和后续反弹仍可见。用于匹配指定灯罩的美术设置，可能引入能量偏差。
 
-全局表结合当前功率和上一帧的反馈。紧邻且能量相近的发光三角形可共享选灯项，每组保留全局采样机会。选中一组后仍按真实三角形、纹理和遮挡求值。同一视图中灯位或功率改变时，更新后的灯优先按当前功率取样。新出现的表面也能通过本帧空间网格找到附近的灯。
+直接光统一采用 NEE-AT。DX12 和 Vulkan 在当前帧按光源功率分配整数区间，正向抽取和反向 MIS 查询使用相同的离散概率。只剩一个光源时直接选择。两灯场景无需历史也可按着色点计算局部概率。ReSTIR PT、ORCA、自适应、引导、波前队列和离线 Reference 等路径使用不依赖反馈的提议分布。
 
-物体和深度检查通过后可使用重投影的 8×8 局部表。光线扩散时逐步降低局部占比。首交评估四个候选，失去局部支持的后续反弹评估两个，每次最多检查一次阴影。存在折射材质时，附近面光源还可引导首个漫反射方向，光路仍实际经过玻璃。直接光和反弹命中共享采样概率。历史只影响选灯。`nee_at_history_index()` 返回可用的连续反馈帧数，重置时为 0，关闭或不足两个光源时为 `None`。
+分层采样、联合 MIS、不使用缓存、重采样、引导和焦散分支的 Path 在 Local 和 Megakernel 下自动使用局部反馈。多 SPP 共用一张当帧表，每帧更新一次反馈。位置紧邻、能量相近且朝向一致的发光三角形可共享选灯项。选中一组后仍按真实三角形、纹理和遮挡求值。灯位或功率改变后会重新按当前功率分配采样机会。
 
-PBR 的自发光贴图在两种选灯方式下都进入直接光采样。三角形内四个等面积区域的中心用于估算功率，照明时按实际采样点插值 UV 并读取贴图。底层显式 `MeshLight` 仍使用调用方提供的恒定辐亮度。
+每个 8×8 区块存储 128 个选灯条目，64 个来自区块内像素，另外 64 个从周边的 2×2 邻域反馈中分层抽取。相同条目的出现次数决定局部概率。物体和深度检查通过后才会读取重投影的局部表。表面候选按 BSDF 的方向概率密度和最亮颜色通道加权。发光网格先用预估功率参与竞争，选中后再读取实际发光纹理和透明度。每次从五个候选中选择一个检查遮挡。局部表有效时抽取三个局部和两个全局候选。首交若能在世界空间网格找到邻近光源，会预留一个局部名额给它。历史失效时，网格仍可提供这一个候选，其余来自全局表。光锥过宽或发生体积散射后只用全局表。存在折射材质时，附近面光源还可引导首个漫反射方向，光路仍实际经过玻璃。直接光和反弹命中共享采样概率。历史只影响选灯。`nee_at_history_index()` 返回可用的连续反馈帧数，重置时为 0，无反馈或不足两个光源时为 `None`。
+
+PBR 的自发光贴图在所有模式下都进入直接光采样。三角形内四个等面积区域的中心用于估算功率，照明时按实际采样点插值 UV 并读取贴图。底层显式 `MeshLight` 仍使用调用方提供的恒定辐亮度。
 
 ## ReSTIR PT Enhanced
 
@@ -222,7 +211,7 @@ Path 使用普通 TLAS 时，同一实例上共同运动的多个材质部件可
 
 普通 TLAS 构建完成后，如果只更新姿态，实例变换、材质和可见性等都没变，场景会同时复用实例描述符和着色器实例表。此时 `SceneStats::upload_bytes` 可以为零。这个计数不包含单独提交的顶点数据。变化的网格仍会更新包围盒和加速结构，时序重投影仍可读取上一帧顶点。
 
-Hybrid 与 Path 可通过 `pbr::RaySettings::tlas` 传入 `TlasPolicy`，与 `geometry` 及几何精度独立。`renderer.ray_scene()` 返回的快照可以查询 `tlas_mode()`、`partition_count()` 和 `acceleration_bytes()`。`stats().partitions_touched_upper_bound` 为更新分区数量的上界。顶层分区可减少未变化区域的更新，但仍会影响光线遍历成本。对比时应把构建、光照和整帧分开计时。
+Path 可通过 `pbr::RaySettings::tlas` 传入 `TlasPolicy`，与 `geometry` 及几何精度独立。`renderer.ray_scene()` 返回的快照可以查询 `tlas_mode()`、`partition_count()` 和 `acceleration_bytes()`。`stats().partitions_touched_upper_bound` 为更新分区数量的上界。顶层分区可减少未变化区域的更新，但仍会影响光线遍历成本。对比时应把构建、光照和整帧分开计时。
 
 每个查询缓存通过 `cache.policy.tlas.mode` 选择顶层结构，默认 `TlasMode::Standard`。需要 PTLAS 时显式指定 `TlasMode::Partitioned`，分组容量 `group_size` 默认为 256。可用 `device.supports_partitioned_queries()` 检查能力，设备不支持或分区数超限会返回错误。通过 `view.tlas_mode()`、`view.stats().partitions_touched_upper_bound` 和 `view.acceleration_bytes().total()` 检查模式、更新范围及显存。
 
@@ -285,11 +274,11 @@ let candidates = draws.output();
 
 | 选灯方式 | 行为 |
 | --- | --- |
-| `LightSelection::LightBvh` | 默认方式。按当前命中的位置和法线逐层遍历光源树 |
+| `LightSelection::NeeAt` | 默认使用当前帧的 NEE-AT 分布，重要性乘数只影响选灯概率 |
 | `LightSelection::ReGir(LightGrid::default())` | 在固定世界网格预选候选灯，`origin` 是网格最小角 |
 | `LightSelection::ReGirClipmap(LightClipmap::default())` | 跟随相机，对齐世界格点。默认 4 层，层间格宽翻倍 |
 
-ReGIR 每格保留 `slots` 个样本，每个样本从 `candidates` 次抽取中重采样而来。格内允许重复选中同一盏灯。两种网格均在覆盖范围外回退到光源树。多层网格支持 1 到 12 层，`refresh_period` 表示轮换所有槽位需要的帧数，不能超过槽位数。新进入的格子或灯表发生变化时立即刷新。纹理宽度是 X 格数乘槽位数，高度是 Y 格数乘 Z 格数乘层数，均需在设备限制内。
+ReGIR 每格保留 `slots` 个样本，每个样本从 `candidates` 次抽取中重采样而来。格内允许重复选中同一盏灯。格内候选与格外采样均来自 NEE-AT。多层网格支持 1 到 12 层，`refresh_period` 表示轮换所有槽位需要的帧数，不能超过槽位数。新进入的格子或灯表发生变化时立即刷新。纹理宽度是 X 格数乘槽位数，高度是 Y 格数乘 Z 格数乘层数，均需在设备限制内。
 
 要从同一次主命中抽取多组光源，可创建 `GpuLightBatch`。`LightRequest` 的选灯方式、索引和掩码全部相同的请求共用结果。
 
@@ -324,7 +313,7 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 | 1 | 线性发光 RGB | 从 1 开始的灯号。依次是解析灯、网格实例、天空，0 表示空样本 |
 | 2 | 选灯校正权重 W、条件立体角密度、聚光锥衰减 | 整条路径的透过率。掩码为 0 时跳过遮挡查询 |
 
-独立 BVH 抽样时 W 是选中概率的倒数。ReGIR 提供经过重采样的校正权重。后续估计要乘以 W，矩形、网格三角形和天空还要除以条件立体角密度。其他灯的密度字段为 0。空样本和被遮挡的样本都要计入抽取次数。
+独立 NEE-AT 抽样时 W 是选中概率的倒数。ReGIR 提供经过重采样的校正权重。后续估计要乘以 W，矩形、网格三角形和天空还要除以条件立体角密度。其他灯的密度字段为 0。空样本和被遮挡的样本都要计入抽取次数。
 
 ### 固定拓扑的 GPU 变形
 

@@ -99,11 +99,14 @@ fn restir_pt_retains_both_mis_techniques_and_rejects_stale_history() -> Result<(
         .wait()?;
         Ok(d.read_f32(path.output().ok_or("missing path image")?)?)
     };
-    let base = capture(None, 3, 0)?;
+    let independent = capture(None, 3, 0)?;
     let temporal = Some(RestirPtEnhanced {
         max_history: 8,
         spatial_reuse: false,
     });
+    // Use the identical stateless NEE proposal for the reset comparison.
+    // Independent paths additionally resample receiver-local candidates.
+    let base = capture(temporal, 3, 0)?;
     for f in 0..3 {
         capture(temporal, f, 1)?;
     }
@@ -131,6 +134,7 @@ fn restir_pt_retains_both_mis_techniques_and_rejects_stale_history() -> Result<(
     let combined = capture(pt, 5, 4)?;
     for channel in 0..3 {
         let (mean, variance) = moments(&base, channel);
+        assert!((moments(&independent, channel).0 - mean).abs() < 0.09 * mean);
         assert!(
             mean > 0.8,
             "missing original emitter channel {channel}: {mean}"

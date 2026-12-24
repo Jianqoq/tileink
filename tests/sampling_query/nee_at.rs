@@ -53,7 +53,6 @@ fn nee_at_reprojects_feedback_and_resets_on_cuts() -> Result<()> {
             },
         )?
         .wait()?;
-        path.nee_at = true;
         path.render(
             view,
             &hits,
@@ -134,11 +133,12 @@ fn nee_at_textured_emitter_lights_an_off_axis_receiver() -> Result<()> {
     let size = [35, 33];
     let target = ctx.create_texture(size[0], size[1])?;
     let mut renderer = Renderer3D::new(&ctx);
-    let mut render = |offset: f32, enabled: bool| -> Result<_> {
+    let mut render = |offset: f32, samples: u32, front_emission_only: bool| -> Result<_> {
         let mut light = pbr::Material {
             emissive: [1.; 3],
             emissive_strength: 10.,
             double_sided: true,
+            front_emission_only,
             ..Default::default()
         };
         light.maps[pbr::Slot::Emissive as usize] = Some(pbr::Map {
@@ -176,7 +176,7 @@ fn nee_at_textured_emitter_lights_an_off_axis_receiver() -> Result<()> {
                 View::default(),
                 pbr::RaySettings {
                     schedule: PathSchedule::Local,
-                    nee_at: enabled,
+                    samples,
                     bounces: 0,
                     environment: [0.; 3],
                     ..Default::default()
@@ -193,8 +193,11 @@ fn nee_at_textured_emitter_lights_an_off_axis_receiver() -> Result<()> {
         }
         Ok(sum)
     };
-    let red = render(0., false)?;
-    let green = render(0.5, true)?;
+    let red = render(0., 4, false)?;
+    // The receiver sees only the back of the panel. Changing the
+    // hemisphere must invalidate previous samples even with the same UVs.
+    assert_eq!(render(0., 4, true)?, [0.; 3]);
+    let green = render(0.5, 4, false)?;
     assert!(red[0] > 1. && red[1] == 0. && red[2] == 0., "{red:?}");
     assert!(
         green[1] > 1. && green[0] == 0. && green[2] == 0.,
@@ -274,7 +277,7 @@ fn nee_at_tessellation_and_relighting_preserve_energy() -> Result<()> {
     let size = [97, 81];
     let target = ctx.create_texture(size[0], size[1])?;
     let mut renderer = Renderer3D::new(&ctx);
-    let mut render = |enabled, emission, age| -> Result<_> {
+    let mut render = |samples, emission, age| -> Result<_> {
         scene
             .render_rays(
                 &mut renderer,
@@ -283,7 +286,7 @@ fn nee_at_tessellation_and_relighting_preserve_energy() -> Result<()> {
                 View::default(),
                 pbr::RaySettings {
                     schedule: PathSchedule::Local,
-                    nee_at: enabled,
+                    samples,
                     bounces: 1,
                     environment: [0.; 3],
                     ..Default::default()
@@ -302,11 +305,11 @@ fn nee_at_tessellation_and_relighting_preserve_energy() -> Result<()> {
         Ok(sum)
     };
     let green = [0., 1., 0.];
-    let base = render(false, green, None)?;
+    let base = render(4, green, Some(0))?;
     assert!(base[0] > 1. && base[1] > 1., "{base:?}");
-    let first = render(true, green, Some(0))?;
-    let prior = render(true, green, Some(1))?;
-    let blue = render(true, [0., 0., 1.], Some(2))?;
+    let first = render(1, green, Some(0))?;
+    let prior = render(1, green, Some(1))?;
+    let blue = render(1, [0., 0., 1.], Some(2))?;
     assert_eq!(blue[1], 0.);
     for c in [first, prior, blue] {
         assert!(

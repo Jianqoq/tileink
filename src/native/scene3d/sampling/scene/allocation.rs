@@ -35,7 +35,6 @@ fn tail_bytes([w, h]: [u32; 2], signals: Signals) -> Result<usize> {
     let stride = match signals {
         Signals::Color => 16,
         Signals::Split => 48,
-        Signals::Coverage => 64,
     };
     let row = w
         .checked_mul(4)
@@ -61,11 +60,7 @@ mod tests {
     use super::*;
     #[test]
     fn sparse_payload_covers_pairs_but_not_unmatched_pixels() {
-        for (mode, bytes) in [
-            (Signals::Color, 16),
-            (Signals::Split, 48),
-            (Signals::Coverage, 64),
-        ] {
+        for (mode, bytes) in [(Signals::Color, 16), (Signals::Split, 48)] {
             assert_eq!(tail_bytes([5, 3], mode).unwrap(), 16 + 4 * 15 + 6 * bytes);
             assert_eq!(tail_bytes([1, 9], mode).unwrap(), 16 + 4 * 9);
             assert!(tail_bytes([u32::MAX, 1], mode).is_err());

@@ -3,10 +3,7 @@
 use bevy_ecs::prelude::Component;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
-use tileink::scene3d::{
-    pbr::{DirectLighting, RaySettings},
-    sampling::scene::*,
-};
+use tileink::scene3d::{pbr::RaySettings, sampling::scene::*};
 
 #[derive(Component, Clone, Copy, Debug)]
 #[require(bevy_transform::components::Transform)]
@@ -54,7 +51,7 @@ macro_rules! options {
     )+};
 }
 options! {
-    Mode{Off,Hybrid,Path}
+Mode{Off,Path}
     GeometryMode{Tileink,RtxMegaGeometry}
     TopLevel{Standard,Partitioned}
     Pattern{Independent,Stratified,Adaptive,BlueNoise}
@@ -78,13 +75,9 @@ pub struct Options {
     pub continuous_lod: bool,
     pub lod_error_pixels: f32,
     pub lod_cache_mib: u32,
-    pub deferred_direct: bool,
-    /// Opt-in compensated path termination in Path and Deferred Hybrid.
     pub path_roulette: bool,
     /// Strongest throughput channel that guarantees continuation.
     pub roulette_threshold: f32,
-    /// Spatial strength for diffuse GI, reflection and transmission.
-    pub indirect_denoise: [f32; 3],
     /// Local and Wavefront are mutually exclusive schedules.
     pub local_paths: bool,
     pub wavefront: bool,
@@ -98,8 +91,6 @@ pub struct Options {
     pub adaptive_target_error: f32,
     /// Reuse one stratified Path sample. None preserves independent tracing.
     pub restir_pt: Option<PathReuse>,
-    /// Learn per-view direct-light probabilities from visible contributions.
-    pub nee_at: bool,
     pub cache: Cache,
     pub orca_seed_percent: f32,
     pub orca_voxel_size: f32,
@@ -120,10 +111,8 @@ impl Default for Options {
             continuous_lod: false,
             lod_error_pixels: 0.25,
             lod_cache_mib: 64,
-            deferred_direct: false,
             path_roulette: false,
             roulette_threshold: RaySettings::DEFAULT_ROULETTE_THRESHOLD,
-            indirect_denoise: [0.; 3],
             path_guiding: false,
             joint_mis: true,
             caustic_branches: 2,
@@ -134,7 +123,6 @@ impl Default for Options {
             sampling: Pattern::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             restir_pt: None,
-            nee_at: false,
             cache: Cache::Native,
             orca_seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
             orca_voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
@@ -153,10 +141,6 @@ impl Options {
             && (!self.continuous_lod
                 || (self.lod_error_pixels.is_finite() && self.lod_error_pixels >= 0.))
             && (1..=65536).contains(&self.samples)
-            && self
-                .indirect_denoise
-                .iter()
-                .all(|x| (0.0..=1.0).contains(x))
             && self.roulette_threshold.is_normal()
             && (0.0..=1.0).contains(&self.roulette_threshold)
             && self.adaptive_target_error.is_finite()
@@ -167,9 +151,6 @@ impl Options {
             && self.key >= 0.
             && (-20.0..=20.0).contains(&self.exposure)
             && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
-            && (!self.nee_at
-                || self.mode == Mode::Off
-                || self.settings().is_some_and(RaySettings::supports_nee_at))
             && self.restir_pt.is_none_or(|pt| {
                 (pt.spatial_reuse || pt.max_history != 0)
                     && (self.mode == Mode::Off
@@ -201,12 +182,6 @@ impl Options {
             mode: match self.mode {
                 Mode::Off => return None,
                 Mode::Path => TransportMode::Path,
-                Mode::Hybrid => TransportMode::Hybrid,
-            },
-            direct_lighting: if self.deferred_direct {
-                DirectLighting::Deferred
-            } else {
-                DirectLighting::Integrated
             },
             schedule: if self.local_paths {
                 PathSchedule::Local
@@ -218,7 +193,6 @@ impl Options {
             // A live view owns temporal history across consecutive renders.
             single_frame: false,
             samples: self.samples,
-            indirect_denoise: self.indirect_denoise,
             path_roulette: self.path_roulette,
             roulette_threshold: self.roulette_threshold,
             adaptive_target_error: self.adaptive_target_error,
@@ -235,7 +209,6 @@ impl Options {
                 Pattern::Adaptive => PathSampling::Adaptive,
                 Pattern::BlueNoise => PathSampling::BlueNoise,
             },
-            nee_at: self.nee_at,
             restir_pt: self.restir_pt.map(|p| RestirPtEnhanced {
                 spatial_reuse: p.spatial_reuse,
                 max_history: u32::from(p.max_history),
@@ -265,7 +238,7 @@ mod tests {
     use super::*;
     #[test]
     fn ray_geometry_defaults_and_round_trips() {
-        let mut options: Options = serde_json::from_str(r#"{"mode":"Hybrid"}"#).unwrap();
+        let mut options: Options = serde_json::from_str(r#"{"mode":"Path"}"#).unwrap();
         assert_eq!(options.settings().unwrap().geometry, RayGeometry::Tileink);
         assert_eq!(options.settings().unwrap().tlas, TlasPolicy::default());
         assert!(!options.continuous_lod);
@@ -297,17 +270,15 @@ mod tests {
         );
     }
     #[test]
-    fn realtime_rr_keeps_temporal_history_in_both_camera_modes() {
-        for mode in [Mode::Hybrid, Mode::Path] {
-            let options = Options {
-                mode,
-                denoise: Denoise::RR,
-                ..Options::default()
-            };
-            let settings = options.settings().unwrap();
-            assert!(!settings.single_frame);
-            assert!(matches!(settings.filter, Some(RayFilter::Rtxpt(_))));
-        }
+    fn realtime_rr_keeps_temporal_history_on_path_camera() {
+        let options = Options {
+            mode: Mode::Path,
+            denoise: Denoise::RR,
+            ..Options::default()
+        };
+        let settings = options.settings().unwrap();
+        assert!(!settings.single_frame);
+        assert!(matches!(settings.filter, Some(RayFilter::Rtxpt(_))));
     }
 
     #[test]
@@ -377,56 +348,17 @@ mod tests {
     }
     #[test]
     fn local_schedule_round_trips_and_old_projects_keep_their_schedule() {
-        let mut v: Options = serde_json::from_str(r#"{"mode":"Hybrid"}"#).unwrap();
+        let mut v: Options = serde_json::from_str(r#"{"mode":"Path"}"#).unwrap();
         assert_eq!(v.settings().unwrap().schedule, PathSchedule::Megakernel);
         v = serde_json::from_str(r#"{"mode":"Path","wavefront":true}"#).unwrap();
         assert_eq!(v.settings().unwrap().schedule, PathSchedule::Wavefront);
         v.local_paths = true;
         assert!(!v.valid());
         v.wavefront = false;
-        for mode in [Mode::Path, Mode::Hybrid] {
-            v.mode = mode;
-            let saved: Options = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
-            assert!(saved.valid());
-            assert_eq!(saved.settings().unwrap().schedule, PathSchedule::Local);
-        }
-    }
-
-    #[test]
-    fn hybrid_lighting_is_opt_in_and_respects_the_transport_budget() {
-        let mut v = Options {
-            mode: Mode::Hybrid,
-            ..Default::default()
-        };
-        assert_eq!(
-            v.settings().unwrap().direct_lighting,
-            DirectLighting::Integrated
-        );
-        v.deferred_direct = true;
-        assert!(!v.settings().unwrap().path_roulette);
-        assert_eq!(
-            v.roulette_threshold,
-            RaySettings::DEFAULT_ROULETTE_THRESHOLD
-        );
-        v.path_roulette = true;
-        v.roulette_threshold = 0.;
-        assert!(!v.valid());
-        v.roulette_threshold = 0.03125;
+        v.mode = Mode::Path;
         let saved: Options = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
-        assert!(saved.settings().unwrap().path_roulette);
-        assert_eq!(saved.settings().unwrap().roulette_threshold, 0.03125);
-        assert_eq!(
-            v.settings().unwrap().direct_lighting,
-            DirectLighting::Deferred
-        );
-        assert!(v.settings().unwrap().supports_deferred_direct());
-        v.indirect_denoise = [1., 0.25, 0.];
-        assert_eq!(v.settings().unwrap().indirect_denoise, v.indirect_denoise);
-        v.indirect_denoise[2] = f32::NAN;
-        assert!(!v.valid());
-        v.indirect_denoise[2] = 0.;
-        v.samples = 5;
-        assert!(!v.settings().unwrap().supports_deferred_direct());
+        assert!(saved.valid());
+        assert_eq!(saved.settings().unwrap().schedule, PathSchedule::Local);
     }
 
     #[test]

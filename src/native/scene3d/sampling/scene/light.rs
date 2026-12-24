@@ -1,6 +1,6 @@
 //! Analytic emitters have no triangles. Moving a lamp changes the
 //! proposal distribution but must not invalidate BLAS, TLAS or hits.
-use super::light_tree::{self, BLOCK};
+use super::light_distribution::{self, BLOCK};
 use super::mesh_light::Sources;
 use super::{Result, SamplingDevice, invalid};
 use crate::NativeTexture;
@@ -41,6 +41,14 @@ pub struct Light {
     pub emission: [f32; 3],
     /// Positive proposal multiplier. It never scales the emitted RGB.
     pub importance: f32,
+    /// World-space radius of a point or spot emitter. Zero is a delta.
+    /// Emission remains radiant intensity. Analytic spheres are sampled
+    /// by direct lighting only and are not camera-visible geometry.
+    pub radius: f32,
+    /// Optional smoothstep spotlight ramp in cosine space. The two values
+    /// are the width from the outer cosine and a minimum intensity fraction.
+    /// None retains the quadratic inner/outer cone response.
+    pub smooth_spot: Option<[f32; 2]>,
 }
 
 impl Light {
@@ -50,6 +58,8 @@ impl Light {
             kind,
             emission,
             importance: 1.,
+            radius: 0.,
+            smooth_spot: None,
         }
     }
 
@@ -73,7 +83,26 @@ impl Light {
         };
         let mut a = [0.; 4];
         let mut b = [0.; 4];
-        let mut c = [0., 0., 0., self.importance];
+        if self.radius != 0.
+            && (!matches!(self.kind, LightKind::Point { .. } | LightKind::Spot { .. })
+                || self.radius < 0.
+                || !(self.radius * self.radius).is_normal()
+                || !(rgb / (std::f32::consts::PI * self.radius * self.radius)).is_finite())
+        {
+            return Err(invalid("invalid point or spot radius"));
+        }
+        let mut c = [self.radius, 0., 0., self.importance];
+        if let Some([width, floor]) = self.smooth_spot {
+            if !(matches!(self.kind, LightKind::Spot { .. })
+                && 0. < width
+                && width <= 2.
+                && (0. ..=1.).contains(&floor))
+            {
+                return Err(invalid("invalid spotlight profile"));
+            }
+            c[1] = width;
+            c[2] = floor;
+        }
         let kind = match self.kind {
             LightKind::Directional { direction } => {
                 a[..3].copy_from_slice(&unit(direction)?.to_array());
@@ -127,7 +156,7 @@ impl Light {
     }
 }
 
-/// Share one light list and its GPU hierarchy between views. The input order is preserved,
+/// Share one light list and its GPU distribution between views. The input order is preserved,
 /// including zero-emission entries. Empty and all-black lists yield no draws.
 pub struct GpuLights {
     pub(super) profiles: std::collections::BTreeMap<usize, super::IesProfile>,
@@ -137,11 +166,12 @@ pub struct GpuLights {
 }
 
 pub(super) struct LightSet {
-    /// Sorted (instance, first emitter key, triangle count) for BSDF hits.
+    /// Instance masks and compact emitter ranges for BSDF hits.
     pub mesh_ranges: Vec<[u32; 4]>,
+    pub mesh_pages: u32,
     pub device: SamplingDevice,
     pub data: NativeTexture,
-    pub tree: OnceCell<NativeTexture>,
+    pub distribution: OnceCell<NativeTexture>,
     pub active: u32,
     pub grid: std::cell::RefCell<Option<super::light_selection::GridCache>>,
     pub builds: std::cell::Cell<u64>,
@@ -160,7 +190,7 @@ impl GpuLights {
     /// Invalid light, over 2^20 sources or upload failure.
     pub fn new(device: &SamplingDevice, lights: &[Light]) -> Result<Self> {
         if lights.len() > BLOCK * BLOCK {
-            return Err(invalid("light hierarchy exceeds 2^20 entries"));
+            return Err(invalid("light distribution exceeds 2^20 entries"));
         }
         let active = lights.iter().filter(|l| l.emission != [0.; 3]).count();
         let width = active.clamp(1, BLOCK);
@@ -183,9 +213,10 @@ impl GpuLights {
         Ok(Self {
             base: Rc::new(LightSet {
                 mesh_ranges: Vec::new(),
+                mesh_pages: 0,
                 device: device.clone(),
                 data,
-                tree: OnceCell::new(),
+                distribution: OnceCell::new(),
                 grid: std::cell::RefCell::default(),
                 builds: std::cell::Cell::default(),
                 active: active as u32,
@@ -197,16 +228,17 @@ impl GpuLights {
     }
 }
 impl GpuLights {
-    // A combined light table has its own hierarchy. Keep only the input
+    // A combined light table has its own distribution. Keep only the input
     // texels of the analytic table, invalidating weak history identities.
     pub(super) fn release_analytic_cache(&mut self) {
-        if self.base.tree.get().is_some() || self.base.grid.borrow().is_some() {
+        if self.base.distribution.get().is_some() || self.base.grid.borrow().is_some() {
             self.base = Rc::new(LightSet {
                 mesh_ranges: Vec::new(),
+                mesh_pages: 0,
                 device: self.base.device.clone(),
                 data: self.base.data.clone(),
                 active: self.base.active,
-                tree: OnceCell::new(),
+                distribution: OnceCell::new(),
                 grid: std::cell::RefCell::default(),
                 builds: std::cell::Cell::default(),
             });
@@ -214,20 +246,20 @@ impl GpuLights {
     }
 }
 impl LightSet {
-    pub(super) fn leaf_base(&self) -> u32 {
+    pub(super) fn table_capacity(&self) -> u32 {
         self.active.max(1).next_power_of_two()
     }
-    pub(super) fn hierarchy(&self) -> Result<&NativeTexture> {
-        if let Some(tree) = self.tree.get() {
-            return Ok(tree);
+    pub(super) fn light_table(&self) -> Result<&NativeTexture> {
+        if let Some(distribution) = self.distribution.get() {
+            return Ok(distribution);
         }
-        let tree = light_tree::build(self, None, &[])?;
-        Ok(self.tree.get_or_init(|| tree))
+        let distribution = light_distribution::build(self, None, &[])?;
+        Ok(self.distribution.get_or_init(|| distribution))
     }
 }
 impl GpuLights {
     /// Reuse unchanged lists. Build replacements before publishing so a
-    /// failed edit leaves the previous list and hierarchy paired.
+    /// failed edit leaves the previous list and distribution paired.
     /// # Errors
     /// Same as [`Self::new`].
     pub fn update(&mut self, lights: &[Light]) -> Result<bool> {
@@ -235,14 +267,14 @@ impl GpuLights {
             return Ok(false);
         }
         let next = Self::new(&self.base.device, lights)?;
-        if let Some(old) = self.base.tree.get()
-            && self.base.leaf_base() == next.base.leaf_base()
+        if let Some(old) = self.base.distribution.get()
+            && self.base.table_capacity() == next.base.table_capacity()
         {
             let live = |l: &&Light| l.emission != [0.; 3];
             let mut before = self.source.iter().filter(live);
             let mut after = lights.iter().filter(live);
             let mut dirty = Vec::new();
-            for block in 0..(next.base.leaf_base() as usize).div_ceil(BLOCK) {
+            for block in 0..(next.base.table_capacity() as usize).div_ceil(BLOCK) {
                 let mut changed = false;
                 for _ in 0..BLOCK {
                     changed |= before.next() != after.next();
@@ -251,12 +283,12 @@ impl GpuLights {
                     dirty.push(block);
                 }
             }
-            let tree = if dirty.is_empty() {
+            let distribution = if dirty.is_empty() {
                 old.clone()
             } else {
-                light_tree::build(&next.base, Some(old), &dirty)?
+                light_distribution::build(&next.base, Some(old), &dirty)?
             };
-            next.base.tree.get_or_init(|| tree);
+            next.base.distribution.get_or_init(|| distribution);
         }
         self.base = next.base;
         self.source = next.source;
@@ -294,6 +326,14 @@ mod tests {
             assert!(
                 Light {
                     emission: [1., bad, 1.],
+                    ..valid
+                }
+                .pack()
+                .is_err()
+            );
+            assert!(
+                Light {
+                    radius: bad,
                     ..valid
                 }
                 .pack()

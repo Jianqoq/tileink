@@ -25,6 +25,9 @@ FRAMES = {
     "studio": (8, 24, RUN_FRAMES),
     "sign": (8, 24, RUN_FRAMES),
     "covered": (8, 24, RUN_FRAMES),
+    "housing": (8, 24, RUN_FRAMES),
+    "fixture_side": (8, 24, RUN_FRAMES),
+    "fixture_normal": (8, 24, RUN_FRAMES),
     "thicket": (8, 24, RUN_FRAMES),
     "automotive": (24, RUN_FRAMES),
 }
@@ -50,6 +53,10 @@ REGIONS = {
                       reflection=(642, 890, 1275, 1078), slats=(685, 117, 1212, 294)),
     "sign": dict(lamp=(942, 446, 978, 468), pool=(951, 494, 969, 510),
                  falloff=(912, 474, 1008, 544), unlit_side=(1028, 494, 1046, 510)),
+    "fixture_side": dict(side=(967, 513, 975, 528), support=(978, 519, 988, 523),
+                          panel=(948, 517, 960, 525), wall=(997, 513, 1009, 528)),
+    "housing": dict(umbra=(983, 514, 993, 522), lit_paint=(983, 501, 993, 509),
+                    shadow_edge=(978, 504, 1016, 532), bracket=(947, 508, 973, 525)),
     "studio": dict(glass=(115, 334, 651, 906), chrome=(687, 335, 1232, 905),
                    satin=(1266, 335, 1811, 904), rails=(82, 40, 1811, 240)),
     "thicket": dict(gaps=(100, 48, 1820, 355), backlit=(132, 330, 844, 856),
@@ -58,7 +65,8 @@ REGIONS = {
 
 
 REGIONS["covered"] = dict(REGIONS["sign"], cover=(943, 459, 977, 468))
-LIGHT_CASES = ("sign", "covered")
+REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
+LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal")
 
 
 def ref_name(name, frame):

@@ -271,7 +271,7 @@ pub(super) fn compile<'a>(
             a,
             b,
             c,
-            keys[index].metadata(0),
+            keys[index].metadata(0, &opacity),
         ]);
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]

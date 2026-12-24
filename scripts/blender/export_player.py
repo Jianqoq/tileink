@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import tempfile
 
 import bpy
 
@@ -35,6 +36,128 @@ def mark_open_sheets(scene):
                 mesh.free()
 
 
+def apply_material_overrides(materials, directories):
+    """Apply explicit ray visibility and reconstructed dielectric IOR from RTXPT assets."""
+    files = {}
+    for directory in directories:
+        if not directory.is_dir():
+            raise ValueError(f"Missing RTXPT material directory: {directory}")
+        for path in directory.glob("*.material.json"):
+            files[path.name.casefold()] = path
+    matched = excluded = 0
+    for mat in materials:
+        name = mat.get("RTXPTMaterial", mat.name)
+        model = mat.get("RTXPTModel")
+        filename = f"{model}.{name}" if model else name
+        path = files.get((filename + ".material.json").casefold())
+        if not path:
+            continue
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        # Specular/gloss is converted to base color and metalness by the
+        # asset pipeline. The dielectric reflection of the resulting opaque
+        # material uses IoR. Reapplying its old gloss-workflow F0 here would
+        # attenuate the very same reflection a second time.
+        if data.get("UseSpecularGlossModel") and "IoR" in data and mat.node_tree:
+            ior = data["IoR"]
+            if type(ior) not in (int, float) or not math.isfinite(ior) or not 1 <= ior <= 1000:
+                raise ValueError(f"Invalid IoR in {path}")
+            for node in mat.node_tree.nodes:
+                if node.type != "BSDF_PRINCIPLED":
+                    continue
+                inputs = node.inputs
+                if any(inputs[k].is_linked for k in ("IOR", "Specular IOR Level", "Transmission Weight")):
+                    continue
+                if not inputs["Transmission Weight"].default_value:
+                    inputs["IOR"].default_value = ior
+                    inputs["Specular IOR Level"].default_value = .5
+        if "ExcludeFromNEE" not in data:
+            continue
+        flag = data["ExcludeFromNEE"]
+        if not isinstance(flag, bool):
+            raise ValueError(f"Invalid ExcludeFromNEE in {path}")
+        mat.tileink_guides.exclude_from_nee = flag
+        matched += 1
+        excluded += int(flag)
+    print(f"Matched {matched} RTXPT material policies, {excluded} excluded from direct shadow rays")
+
+
+class SourceMaterials(tileink.SceneCache):
+    """Keep the original model and slot name through evaluated mesh splitting."""
+
+    def lamp(self, obj, matrix):
+        kind, emission = super().lamp(obj, matrix)
+        if obj.type == 'LIGHT' and obj.data.type in {'SPOT', 'POINT'}:
+            # SampleGame derives the analytic sphere radius from the mean
+            # length of the light transform axes, in world units.
+            if obj.original.name in self.light_nodes:
+                if not self.light_nodes[obj.original.name]:
+                    emission = [0., 0., 0.]
+                params = next(iter(kind.values()))
+                params['radius'] = sum(abs(v) for v in matrix.to_scale()) / 3.
+                if 'Spot' in kind:
+                    params['smooth_spot'] = [1. - params['inner']/params['outer'], 1e-4]
+        return kind, emission
+
+    def material(self, obj, mat, images):
+        result = super().material(obj, mat, images)
+        if result is not None and mat is not None:
+            result[0]["source_material"] = (mat.get("RTXPTModel", ""), mat.get("RTXPTMaterial", mat.name))
+        return result
+
+
+def prepare_props(scene_file):
+    """Use the untagged initial pose of imported SampleGame collections."""
+    from mathutils import Matrix, Quaternion, Vector
+    root = scene_file.parent / "SampleGame" / scene_file.stem
+    from rtxpt_materials import initial_light_states
+    lights = {}
+    # glTF Y-up to Blender Z-up. The collection root is the prop transform,
+    # separate from the model transform in the original scene.
+    up = Matrix.Rotation(math.pi / 2, 4, 'X')
+    for path in (root / "props").glob("*.prop.json"):
+        name = path.name[:-len(".prop.json")]
+        collection = bpy.data.collections.get(name)
+        if not collection:
+            continue
+        prop = json.loads(path.read_text(encoding="utf-8-sig"))
+        if prop.get("showOnlyIfTagged"):
+            collection.hide_viewport = True
+            collection.hide_render = True
+            continue
+        model = prop.get("modelName", "")
+        if Path(model).name != model or "/" in model or chr(92) in model:
+            raise ValueError("Invalid model name")
+        model_path = root / "models" / (model + ".model.json")
+        if model_path.is_file():
+            data = json.loads(model_path.read_text(encoding="utf-8-sig"))
+            states = initial_light_states(data, prop)
+            for lamp in collection.objects:
+                if lamp.type != "LIGHT" or not lamp.parent:
+                    continue
+                key = lamp.parent.name
+                if key not in states and key.rpartition('.')[2].isdigit():
+                    key = key.rpartition('.')[0]
+                if key in states:
+                    lights[lamp.name] = states[key]
+        keys = prop.get("animation", [])
+        start = prop.get("startPose", {})
+        obj = collection.objects.get(name)
+        if not obj or not keys or keys[0].get("keytime") != 0 or not start:
+            continue
+
+        def pose(key):
+            x, y, z, w = key.get('rotation', [0., 0., 0., 1.])
+            scale = key.get('scaling', 1.)
+            return Matrix.LocRotScale(Vector(key['translation']), Quaternion((w, x, y, z)).normalized(),
+                                       Vector(scale if isinstance(scale, list) else [scale]*3))
+
+        # Preserve the model-to-prop transform already applied by Blender.
+        delta = up @ pose(keys[0]) @ pose(start).inverted() @ up.inverted()
+        obj.matrix_world = delta @ obj.matrix_world
+    bpy.context.view_layer.update()
+    return lights
+
+
 def export(args):
     dst = args.folder.resolve()
     if args.max_texture_edge < 0:
@@ -52,22 +175,43 @@ def export(args):
             if max(w, h) > args.max_texture_edge:
                 scale = args.max_texture_edge / max(w, h)
                 image.scale(max(1, round(w*scale)), max(1, round(h*scale)))
+    if args.rtxpt_materials:
+        apply_material_overrides(bpy.data.materials, args.rtxpt_materials)
     if args.open_sheets:
         mark_open_sheets(scene)
     dst.mkdir(parents=True, exist_ok=True)
-    scene.tileink.mode = "Path"
+
     scene.tileink.samples = 1
-    scene.tileink.bounces = 6
+    scene.tileink.bounces = args.max_bounces
     scene.tileink.filter = "RR_RTXPT_F" if args.rr else "Off"
-    scene.tileink.path_roulette = scene.tileink.restir_pt = False
-    scene.tileink.nee_at = args.nee_at
+    scene.tileink.path_roulette = args.roulette
+    scene.tileink.restir_pt = False
     scene.tileink.cache = 'Off'
     scene.tileink.ray_geometry, scene.tileink.tlas_mode = 'Tileink', 'Standard'
     scene.tileink.lod_mode = 'Original'
-    graph = bpy.context.evaluated_depsgraph_get()
-    cache = tileink.SceneCache(dst)
     size = [scene.render.resolution_x, scene.render.resolution_y]
-    frame = cache.export(graph, tileink.camera_for(graph.scene_eval, graph, size), size)
+
+    def capture(cache):
+        graph = bpy.context.evaluated_depsgraph_get()
+        return cache.export(graph, tileink.camera_for(graph.scene_eval, graph, size), size)
+
+    if args.rtxpt_scene:
+        from rtxpt_materials import import_scene, package_files
+        # Blender and the source library may supply different versions of
+        # the same asset. Only publish buffers referenced by the final frame.
+        with tempfile.TemporaryDirectory(dir=dst) as temp:
+            stage = Path(temp)
+            cache = SourceMaterials(stage)
+            cache.light_nodes = prepare_props(args.rtxpt_scene)
+            frame = capture(cache)
+            if frame.get("gpu_poses"):
+                raise ValueError("Bake simulation geometry before exporting a static scene")
+            import_scene(frame, stage, args.rtxpt_scene)
+            for path in list(package_files(stage, frame)):
+                path.rename(dst / path.name)
+    else:
+        cache = tileink.SceneCache(dst)
+        frame = capture(cache)
     frame["display_exposure"] = args.exposure
     if args.exposure is None:
         frame["display_exposure"] = scene.view_settings.exposure if args.auto_exposure is None else 0.
@@ -90,8 +234,14 @@ if __name__ == "__main__":
                         help="Meter in the native player with these stop limits")
     parser.add_argument("--exposure", type=float,
                         help="Fixed exposure or automatic exposure compensation in stops")
-    parser.add_argument("--nee-at", action="store_true", help="Use two-level adaptive light sampling")
+    parser.add_argument("--max-bounces", type=int, choices=range(33), default=6, metavar="0..32")
+    parser.add_argument("--roulette", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--rr", action="store_true", help="Default to RR preset F instead of RAW")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--rtxpt-scene", type=Path,
+                         help="Import source materials, BC7 mip chains and stepped emission from local scene JSON")
+    sources.add_argument("--rtxpt-materials", type=Path, action="append",
+                        help="Import ExcludeFromNEE and reconstructed SpecGloss dielectric IOR. Repeat for scene overrides")
     parser.add_argument("--open-sheets", action="store_true", help="Mark glass on open meshes as thin-walled")
     parser.add_argument("--max-texture-edge", type=int, default=0, help="Limit LDR texture dimensions in memory")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])

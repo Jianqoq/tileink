@@ -25,7 +25,6 @@ def update_settings(settings, _context):
 
 class Settings(bpy.types.PropertyGroup):
     backend: EnumProperty(update=update_settings, name="Backend", items=[("dx12", "DX12", ""), ("vulkan", "Vulkan", "")])
-    mode: EnumProperty(update=update_settings, name="Transport", items=choices("Hybrid", "Path"))
     ray_geometry: EnumProperty(
         name="Ray geometry", update=update_settings, default="Tileink",
         items=[
@@ -99,11 +98,7 @@ class Settings(bpy.types.PropertyGroup):
         description="Vertex and index residency target. Required geometry can exceed this limit",
     )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
-    bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
-    nee_at: BoolProperty(
-        name="NEE-AT", default=False, update=update_settings,
-        description="Learn which lights contribute globally and near each pixel. Requires independent Path, one sample and no radiance cache",
-    )
+    bounces: IntProperty(update=update_settings, name="Max bounces", default=6, min=0, max=32)
     restir_pt: BoolProperty(
         name="ReSTIR PT Enhanced", default=False, update=update_settings,
         description="Reuse direct and indirect light paths. Requires Path, 1 sample and no radiance cache",
@@ -119,7 +114,7 @@ class Settings(bpy.types.PropertyGroup):
     path_roulette: BoolProperty(
         name="Russian roulette", default=False, update=update_settings,
         description="Randomly terminate weak paths after the first indirect hit and reweight survivors. "
-                    "Can increase noise. Requires Path or Deferred Hybrid and 2+ bounces. ORCA seeds skip roulette",
+                    "Can increase noise. Requires Path and 2+ bounces. ORCA seeds skip roulette",
     )
     roulette_threshold: FloatProperty(
         name="Survival threshold", default=0.25, min=0.0001, max=1.0, precision=6,
@@ -162,10 +157,15 @@ class MaterialGuides(bpy.types.PropertyGroup):
     block_motion: EnumProperty(name="Block motion at surface", items=choices("Off", "AutoLow", "AutoHigh", "Full"),
                                update=update_settings)
     exclude: BoolProperty(name="Exclude from path decomposition", update=update_settings)
+    exclude_from_nee: BoolProperty(
+        name="Ignore for direct light shadows",
+        description="Let direct light bypass this cover. Can add energy, including through opaque surfaces",
+        default=False, update=update_settings,
+    )
 
 
 class GuidePanel(bpy.types.Panel):
-    bl_label = "Tileink · RTXPT guides"
+    bl_label = "Tileink · Direct light and RTXPT guides"
     bl_idname = "MATERIAL_PT_tileink_guides"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
@@ -173,11 +173,13 @@ class GuidePanel(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return (context.engine == "TILEINK" and context.material is not None
-                and context.scene.tileink.filter.startswith("RR_RTXPT"))
+        return context.engine == "TILEINK" and context.material is not None
 
     def draw(self, context):
         guides = context.material.tileink_guides
+        self.layout.prop(guides, "exclude_from_nee")
+        if not context.scene.tileink.filter.startswith("RR_RTXPT"):
+            return
         self.layout.prop(guides, "exclude")
         column = self.layout.column()
         column.enabled = not guides.exclude
@@ -198,7 +200,7 @@ class RenderPanel(bpy.types.Panel):
 
     def draw(self, context):
         settings = context.scene.tileink
-        for key in ("backend", "mode", "ray_geometry"):
+        for key in ("backend", "ray_geometry"):
             self.layout.prop(settings, key)
         if settings.ray_geometry == "RtxMegaGeometry":
             self.layout.prop(settings, "cluster_source")
@@ -228,10 +230,7 @@ class RenderPanel(bpy.types.Panel):
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
         row = self.layout.row()
-        row.enabled = restir_available(settings) and not settings.restir_pt
-        row.prop(settings, "nee_at")
-        row = self.layout.row()
-        row.enabled = restir_available(settings) and not settings.nee_at
+        row.enabled = restir_available(settings)
         row.prop(settings, "restir_pt")
         if settings.restir_pt:
             if restir_available(settings):
@@ -251,7 +250,7 @@ class RenderPanel(bpy.types.Panel):
             self.layout.prop(settings, "orca_seed_percent")
             if settings.orca_seed_percent < 100.0:
                 self.layout.prop(settings, "orca_voxel_size")
-                if settings.mode != "Path" or settings.samples != 1 or settings.bounces < 2:
+                if settings.samples != 1 or settings.bounces < 2:
                     self.layout.label(text="Requires Path, 1 SPP, 2+ bounces", icon="ERROR")
             else:
                 self.layout.label(text="Full paths, cache bypassed")
@@ -346,7 +345,7 @@ class TileinkEngine(bpy.types.RenderEngine):
             camera = camera_for(scene, depsgraph, size)
             settings = scene.tileink
             temporal = restir_available(settings) and (
-                settings.nee_at or (settings.restir_pt and settings.restir_history > 0)
+                    not settings.restir_pt or settings.restir_history > 0
             )
             sequence = self.is_animation and (settings.filter != "Off" or temporal)
             continuous = False

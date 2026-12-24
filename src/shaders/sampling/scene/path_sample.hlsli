@@ -3,31 +3,12 @@ float2 ti_path_sample_at(uint2 p,uint domain,uint bounce,uint index,uint frame){
 #if TI_PROGRESSIVE
     // The frame is a separate key, independent of the requested budget.
     opt.y=0u;
-#elif (TI_STANDALONE && !TI_LOCAL && (!TI_DEFERRED || TI_SINGLE_SOLID)) || (TI_DENSE_LOCAL && (TI_SURFACE_ONLY || TI_SINGLE_SOLID))
+#elif TI_STANDALONE && !TI_LOCAL
     // The single-sample net has log2(1) index bits.
     opt.y=0u;
 #endif
-#if TI_STRATIFIED_SKY
-    // Share the Owen scramble inside a 2x2 quad only for continuous
-    // primary directions. Camera, light choice and all suffixes keep
-    // independent per-pixel keys. Use different axes for light and BSDF.
-    bool light=domain==settings.layout_info.y;
-    if(bounce==0u && (light || domain==TI_BITCAST(settings.gates.y))){
-        // Sobol index shifts 9 and 14 span four quadrants per frame and
-        // all 16 cells of a 4x4 net over four aligned frames. Duplicate
-        // the rank bits at 16 and 24 to separate temporal subsequences
-        // without changing the leading two bits of either coordinate.
-        const uint x=0x01010009u,y=0x0202000eu;
-        // The marginal CDF uses the second Sobol coordinate. Alternate its
-        // leading bit along BOTH axes, so adjacent rows or columns cannot
-        // select the same latitude half together.
-        frame^=(p.x&1u)*(light?y:x);
-        frame^=(p.y&1u)*(light?(x^y):y);
-        p>>=1u;
-    }
-#endif
     TiAddress address=ti_address(opt.x,p,frame,opt.y,domain,bounce,0u,opt.z);
-#if (TI_PROGRESSIVE && (TI_LOCAL_SINGLE || TI_FUSED_LOCAL || TI_FILTERED_PATH)) || (TI_STRATIFIED_SKY && !TI_PROGRESSIVE)
+#if (TI_PROGRESSIVE && (TI_LOCAL_SINGLE || TI_FUSED_LOCAL || TI_FILTERED_PATH))
     // At 1 SPP the frame occupies the whole index. Camera already
     // uses Owen-Sobol and the stratified path selects it for every
     // other domain. Keep the per-pixel and per-bounce scramble.
@@ -35,7 +16,7 @@ float2 ti_path_sample_at(uint2 p,uint domain,uint bounce,uint index,uint frame){
     return ti_draw(address,0u,false TI_STBN_USE).xy;
 #else
 #if TI_INTEGRATE
-#if TI_DEFERRED || TI_FILM_SINGLE
+#if TI_FILM_SINGLE
     // Dense, single-branch dispatch. All indices are in the base net.
     const uint branch=0u;
 #else

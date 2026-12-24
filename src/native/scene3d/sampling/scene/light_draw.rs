@@ -84,7 +84,7 @@ impl GpuLightSampler {
             Domain::LightChoice as u32,
             Domain::LightSurface as u32,
             u32::from(draw.mask),
-            lights.leaf_base(),
+            lights.table_capacity(),
         ];
         let cells = if let Some(g) = self.selection.plan(primary)? {
             cfg[2..4].copy_from_slice(&g.constants());
@@ -103,7 +103,7 @@ impl GpuLightSampler {
             b.buffer(bytemuck::bytes_of(&cfg).to_vec())?,
             b.import_texture(primary.hits())?,
             b.import_texture(&lights.data)?,
-            b.import_texture(lights.hierarchy()?)?,
+            b.import_texture(lights.light_table()?)?,
         ];
         args.push(if let Some(env) = environment {
             b.import_texture(env.distribution(false)?)?
@@ -135,7 +135,7 @@ impl GpuLightSampler {
     /// 1. Unmodified linear emission and one-based index in the input list.
     /// 2. Selection weight W, conditional density per steradian (zero for
     ///    delta lights), cone factor and segment transmittance. Multiply
-    ///    by W, which is 1/PMF for independent BVH draws and a
+    ///    by W, which is 1/PMF for independent NEE-AT draws and a
     ///    streaming RIS weight for `ReGIR`. A zero mask disables blockers.
     ///
     /// An all-zero record is a null draw, including back-facing panels.

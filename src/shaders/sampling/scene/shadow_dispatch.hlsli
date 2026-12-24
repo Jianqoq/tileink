@@ -10,7 +10,7 @@ h.normal=asfloat(n.xyz);h.prim=n.w;
 uint passes=1u+TI_RAW(5).w;
 uint sample_id=settings.options.w/passes|((settings.options.w%passes)<<30u);
 
-TiConnection c=ti_connect(h,false,true,pixel,settings.features.x,sample_id);
+TiConnection c=ti_connect(h,false,true,pixel,settings.features.x,sample_id,(TiLobes)0,0);
 addr+=TI_RAW(3).w-32u;
 path_state.Store4(addr,asuint(float4(c.ray.direction,c.ray.distance_to_light)));
 TI_STORE(pixel,float4(c.ray.emission,c.ray.cone));

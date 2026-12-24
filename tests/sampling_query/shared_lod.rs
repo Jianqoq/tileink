@@ -180,8 +180,8 @@ fn shared_detail_preserves_secondary_hits_and_obeys_residency() -> Result<()> {
         let mut renderer = Renderer3D::new(&ctx);
         let settings = pbr::RaySettings {
             geometry,
-            mode: TransportMode::Hybrid,
-            direct_lighting: pbr::DirectLighting::Deferred,
+            mode: TransportMode::Path,
+
             bounces: 2,
             ..Default::default()
         };
@@ -301,8 +301,8 @@ fn posed_lod_unions_instance_requirements_and_rejects_broken_welds() -> Result<(
     let target = ctx.create_texture(size[0], size[1])?;
     let settings = pbr::RaySettings {
         geometry: RayGeometry::RtxMegaGeometry,
-        mode: TransportMode::Hybrid,
-        direct_lighting: pbr::DirectLighting::Deferred,
+        mode: TransportMode::Path,
+
         bounces: 2,
         ..Default::default()
     };
@@ -401,8 +401,8 @@ fn changing_page_count_preserves_source_motion_but_new_mesh_resets() -> Result<(
     let target = ctx.create_texture(size[0], size[1])?;
     let settings = pbr::RaySettings {
         geometry: RayGeometry::RtxMegaGeometry,
-        mode: TransportMode::Hybrid,
-        direct_lighting: pbr::DirectLighting::Deferred,
+        mode: TransportMode::Path,
+
         bounces: 2,
         ..Default::default()
     };

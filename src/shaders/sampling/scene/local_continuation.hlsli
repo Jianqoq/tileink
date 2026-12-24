@@ -2,18 +2,13 @@
 // In the sky-only surface kernel, the producer runs faster with
 // the general sample loop. Without roulette, more paths survive the second
 // hit, so defer compaction by one hit. Both passes must agree on the cut.
-#if (defined(__spirv__) || TI_DENSE_LOCAL) && TI_SURFACE_ONLY && TI_STANDARD && TI_NO_MAPS && TI_SKY_ONLY && TI_AREA_ONLY
+#if (defined(__spirv__)) && TI_SURFACE_ONLY && TI_STANDARD && TI_NO_MAPS && TI_SKY_ONLY && TI_AREA_ONLY
 #define TI_LOCAL_LOOP (!TI_LOCAL_RESUME)
 #if !TI_ROULETTE
 #define TI_LOCAL_SPLIT 2u
 #endif
 #else
 #define TI_LOCAL_LOOP 0
-#if TI_DENSE_LOCAL && (TI_SURFACE_ONLY || TI_SINGLE_SOLID)
-// Keep coherent short paths together for one more hit. A nested stack
-// instead benefits from the earlier cut at lower live-state pressure.
-#define TI_LOCAL_SPLIT 2u
-#endif
 #endif
 // DXIL benefits from a single primary event before compaction. The
 // SPIR-V producer keeps the first indirect event with the primary.
@@ -217,23 +212,12 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     float4 matte=asfloat(path_state.Load4(a0));
     g.diffuse=matte.xyz;g.distance=matte.w;
     g.emission=asfloat(path_state.Load3(a0+16));
-#if TI_COVERAGE
-    g.other_surface=path_state.Load(a0+28)!=0;
-#endif
     primary=asfloat(path_state.Load3(a0+32));
     fraction=asfloat(path_state.Load3(a0+48));
     a0+=64;
 #elif TI_SIGNALS || TI_GUIDING
     ti_load_guides(a0,g,primary,fraction);
     a0+=112+16*TI_GUIDING;
-#endif
-#if TI_SPATIAL
-    float4 n=asfloat(path_state.Load4(a0)),albedo=asfloat(path_state.Load4(a0+16));
-    g.normal=n.xyz;g.roughness=n.w;g.albedo=albedo.xyz;g.glass=albedo.w;
-    g.transmitted=(hd.w&128u)!=0;
-    primary=asfloat(path_state.Load3(a0+32));
-    fraction=asfloat(path_state.Load3(a0+48));
-    a0+=64;
 #endif
 #if TI_VCM
     uint2 partition=path_state.Load2(a0);
@@ -286,9 +270,6 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     float segment=hit.t;
     uint flags=(media.depth<<2)|uint(atom);
     // Bits 2..5 hold the depth of the eight-entry medium stack.
-#if TI_SPATIAL
-    flags|=uint(g.transmitted)<<7;
-#endif
 #endif
     uint tile=ti_local_tile(p);
 #if TI_ORDERED_MATH
@@ -363,24 +344,13 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     // Sample zero publishes the immutable guides before compacting.
     // Only the in-progress radiance split crosses the queue boundary.
     path_state.Store4(at,asuint(float4(g.diffuse,g.distance)));
-#if TI_COVERAGE
-    path_state.Store4(at+16,uint4(asuint(g.emission),uint(g.other_surface)));
-#else
     path_state.Store3(at+16,asuint(g.emission));
-#endif
     path_state.Store3(at+32,asuint(primary));
     path_state.Store3(at+48,asuint(fraction));
     at+=64;
 #elif TI_SIGNALS || TI_GUIDING
     ti_save_guides(at,g,primary,fraction);
     at+=112+16*TI_GUIDING;
-#endif
-#if TI_SPATIAL
-    path_state.Store4(at,asuint(float4(g.normal,g.roughness)));
-    path_state.Store4(at+16,asuint(float4(g.albedo,g.glass)));
-    path_state.Store3(at+32,asuint(primary));
-    path_state.Store3(at+48,asuint(fraction));
-    at+=64;
 #endif
 #if TI_VCM
     path_state.Store2(at,uint2(asuint(reserved),uint(prior_connectable)));

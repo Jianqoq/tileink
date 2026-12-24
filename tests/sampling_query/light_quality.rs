@@ -86,7 +86,7 @@ fn light_quality_finite_reference_with_motion_and_current_visibility() -> Result
         ..Default::default()
     });
     let options = [
-        ("bvh", LightSelection::LightBvh),
+        ("bvh", LightSelection::NeeAt),
         ("grid", grid),
         ("clip", clip),
     ];

@@ -281,6 +281,69 @@ def sign():
                         ((-1., -1.5), (1., -1.5), (1., 1.5), (-1., 1.5))], [(0, 1, 2, 3)], lamp)
 
 
+def housing():
+    # A finite emitter grazing a painted fascia casts the housing's shadow
+    # to the right. Neither of the two paint probes includes the housing.
+    camera((0, -10, 0), (0, 0, 0))
+    bpy.context.scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = .012
+    paint = material("Enamel", (.069, .092, .026), rough=.26)
+    box(paint, (0, .05, 0), (4., .1, 1.6))
+    shell = material("Metal housing", (.09, .068, .05), rough=.36, metal=.75)
+    box(shell, (0, -.08, .12), (.13, .055, .08))
+    box(shell, (0, -.025, .12), (.035, .055, .035))
+    bulb = material("Side light", (.7, .6, .2))
+    shader = bulb.node_tree.nodes["Principled BSDF"].inputs
+    shader["Emission Color"].default_value = (.94, 1., .004, 1.)
+    shader["Emission Strength"].default_value = 10.
+    box(bulb, (-.8, -.45, .16), (.086, .086, .086))
+
+
+def fixture_side():
+    # Look across the fixture. Its right side and support face away from
+    # the yellow-green emitter even though the front and wall receive it.
+    camera((6, -8.18, 0), (0, -.18, 0))
+    bpy.context.scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = .012
+    box(material("Enamel", (.069, .092, .026), rough=.26), (0, .05, 0), (4., .1, 1.6))
+    housing = box(material("Dark paint", (.05, .04, .039), rough=.4), (0, -.18, .1), (.14, .104, .1))
+    support = box(material("Support", (.3, .29, .29), rough=.32, metal=.98),
+                  (.046, -.064, .1), (.035, .128, .035))
+    for name, color, power, center, size in (
+            ("White panel", (1., .97, .92), 20., (0, -.233, .1), (.108, .002, .068)),
+            ("Side light", (.94, 1., .004), 10., (-.86, -.53, .1), (.086, .086, .086))):
+        lamp = material(name, (.01, .01, .01))
+        inputs = lamp.node_tree.nodes["Principled BSDF"].inputs
+        inputs["Emission Color"].default_value = (*color, 1.)
+        inputs["Emission Strength"].default_value = power
+        box(lamp, center, size)
+    return housing, support
+
+
+def fixture_normal():
+    # Same camera and silhouette, now with subpixel ridges on glossy paint
+    # and metal. Opposite slopes average to the unperturbed normal.
+    objects = fixture_side()
+    image = bpy.data.images.new("Fine ridges", width=128, height=128, alpha=False)
+    image.colorspace_settings.name = "Non-Color"
+    slope = .42
+    blue = .5 + .5 * math.sqrt(1 - slope*slope)
+    image.pixels[:] = [c for y in range(128) for x in range(128)
+                       for c in (.5 + (.5 if (x + y) % 2 else -.5)*slope, .5, blue, 1.)]
+    image.update()
+    for obj in objects:
+        uv = obj.data.uv_layers.new()
+        for face in obj.data.polygons:
+            for loop, coord in zip(face.loop_indices, ((0, 0), (1, 0), (1, 1), (0, 1)), strict=True):
+                uv.data[loop].uv = coord
+        tree = obj.active_material.node_tree
+        bsdf = tree.nodes["Principled BSDF"]
+        bsdf.inputs["Roughness"].default_value = .15
+        tex = tree.nodes.new("ShaderNodeTexImage")
+        tex.image = image
+        normal = tree.nodes.new("ShaderNodeNormalMap")
+        tree.links.new(tex.outputs["Color"], normal.inputs["Color"])
+        tree.links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
+
+
 def covered():
     # The luminaires stay visible to the camera. A clear closed cover
     # intercepts the path from each luminous patch to the painted wall.
@@ -291,7 +354,8 @@ def covered():
 
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
-             sign=sign, covered=covered)
+             sign=sign, covered=covered, housing=housing, fixture_side=fixture_side,
+             fixture_normal=fixture_normal)
 
 
 def create(name):

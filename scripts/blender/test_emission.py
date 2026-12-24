@@ -1,5 +1,6 @@
 """A textured light must not turn into a uniform, default-colored rectangle."""
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 import bpy
@@ -7,6 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tileink
+from export_player import apply_material_overrides
 
 
 def panel(x, rgb, principled=True):
@@ -44,14 +46,36 @@ def panel(x, rgb, principled=True):
 def check(backend):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
-    scene.tileink.mode = "Path"
+
     scene.tileink.filter = "Off"
     scene.tileink.bounces = 1
     bpy.ops.object.camera_add(location=(0, 0, 4))
     scene.camera = bpy.context.object
     scene.camera.data.lens = scene.camera.data.sensor_width
-    panel(-1, (1, 0, 0))
-    panel(1, (0, 128/255, 0), principled=False)
+    left, _, _ = panel(-1, (1, 0, 0))
+    right, _, _ = panel(1, (0, 128/255, 0), principled=False)
+    # A shared material override is model-scoped and independent of RR guides.
+    left["RTXPTModel"], right["RTXPTModel"] = "A", "B"
+    for mat in (left, right):
+        mat["RTXPTMaterial"] = "Cover"
+    with TemporaryDirectory() as root:
+        shared, local = Path(root), Path(root) / "scene"
+        local.mkdir()
+        (shared / "A.Cover.material.json").write_text(
+            '{"ExcludeFromNEE":true, "UseSpecularGlossModel":true, "IoR":1.625}')
+        inputs = left.node_tree.nodes["Principled BSDF"].inputs
+        inputs["Transmission Weight"].default_value = 1.
+        apply_material_overrides([left, right], [shared, local])
+        assert inputs["Specular IOR Level"].default_value == 0.
+        inputs["Transmission Weight"].default_value = 0.
+        apply_material_overrides([left, right], [shared, local])
+        assert left.tileink_guides.exclude_from_nee and not right.tileink_guides.exclude_from_nee
+        assert inputs["IOR"].default_value == 1.625
+        assert inputs["Specular IOR Level"].default_value == .5
+        (local / "A.Cover.material.json").write_text('{"ExcludeFromNEE":false}')
+        apply_material_overrides([left, right], [shared, local])
+        assert not left.tileink_guides.exclude_from_nee
+        apply_material_overrides([left, right], [shared])
     worker = tileink.Worker(backend)
     try:
         cache = tileink.SceneCache(worker.root)
@@ -59,6 +83,8 @@ def check(backend):
         size = [128, 64]
         request = cache.export(graph, tileink.camera_for(graph.scene_eval, graph, size), size)
         assert not cache.warnings, cache.warnings
+        excluded = [o["material"] for o in request["objects"] if o["material"].get("exclude_from_nee")]
+        assert len(excluded) == 1 and not excluded[0]["rtxpt"]["exclude"]
         assert len({o["material"]["emission_texture"] for o in request["objects"]}) == 2
         worker.start(request)
         pixels, info = worker.receive()
@@ -69,6 +95,19 @@ def check(backend):
         np.testing.assert_allclose(pixels[4:10, 12:20, :3], 0, atol=.003)
         np.testing.assert_allclose(pixels[-10:-4, 12:20, 0], 4, atol=.003)
         print(backend, patches)
+        # The Blender socket is a level relative to 0.5. A dim light
+        # grazing a painted surface should not lose half its F0 on export.
+        bsdf = left.node_tree.nodes["Principled BSDF"]
+        bsdf.inputs["IOR"].default_value = 1.5
+        for level in (0., .0980392, .5, 1.):
+            bsdf.inputs["Specular IOR Level"].default_value = level
+            props, _ = cache.material(bpy.context.object, left, [])
+            ior = props["ior"]
+            f0 = props["spec"] * ((ior - 1.) / (ior + 1.))**2
+            np.testing.assert_allclose(f0, .08 * level, atol=1e-7)
+        bsdf.inputs["Transmission Weight"].default_value = 1.
+        props, _ = cache.material(bpy.context.object, left, [])
+        assert props["ior"] == 1.5 and props["spec"] == 1.
         mat, tex, color = panel(3, (1, 1, 1))
         mat.node_tree.links.new(tex.outputs["Alpha"], color)
         fallback, _ = cache.material(bpy.context.object, mat, [])

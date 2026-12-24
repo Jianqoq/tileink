@@ -60,10 +60,17 @@ impl InstanceKey {
         }
     }
 
-    pub(super) const fn metadata(&self, revision: u32) -> [f32; 4] {
+    pub(super) fn metadata(&self, revision: u32, opacity: &Opacity) -> [f32; 4] {
+        // The alpha record offset is bounded by the texture size. Reserve
+        // its high bit for shadow queries without changing the OMM index.
+        let skip = opacity
+            .excluded
+            .get(self.material)
+            .copied()
+            .unwrap_or(false);
         [
             f32::from_bits(revision),
-            f32::from_bits(self.alpha),
+            f32::from_bits(self.alpha | (u32::from(skip) << 31)),
             f32::from_bits(self.material as u32),
             f32::from_bits(self.uv_pattern),
         ]
@@ -171,9 +178,7 @@ impl QueryCache {
         batch.submit()
     }
 
-    // A viewport only has CPU-authored placements. Keep the query in that
-    // mode so Hybrid can still rasterize its first hit, and ordinary edits
-    // can resume without losing the previous pose or rebuilding the scene.
+    // Keep CPU-authored placements editable without losing the previous pose.
     pub(in crate::native::scene3d) fn fixed_poses(&mut self) -> Result<&QueryView> {
         let v = self
             .view

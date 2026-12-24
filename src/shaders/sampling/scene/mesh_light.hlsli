@@ -40,7 +40,7 @@ uint row=objects.Load(88u+80u*range.z);
 if(row<TI_ROWS(0).y && read_image(0,int2(32,row)).z>0){
     material=row+1u;
     // Four equal-area subtriangle centroids estimate power only. Even a
-    // missed bright texel retains support in the defensive tree proposal.
+    // missed bright texel retains support in the global NEE-AT distribution.
     float3 mean=0.25f*(ti_emissive_map(row,range.z,prim,float2(1,1)/6)
         +ti_emissive_map(row,range.z,prim,float2(4,1)/6)
         +ti_emissive_map(row,range.z,prim,float2(1,4)/6)

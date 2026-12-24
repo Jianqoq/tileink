@@ -97,19 +97,8 @@ pub(super) fn create(
             .format(format)
     });
     // Visibility needs position, plus UVs and vertex alpha for cutouts.
-    let cutout = [
-        attributes[0],
-        attributes[2],
-        attributes[4],
-        attributes[5],
-        attributes[6],
-    ];
     let (stride, used) = match program {
         Program::Basic => (32, &attributes[..3]),
-        Program::Visibility => (32, &attributes[..1]),
-        Program::VisibilityExtended => (88, &attributes[..1]),
-        Program::Cutout | Program::CutoutSequential => (32, &cutout[..2]),
-        Program::CutoutExtended => (88, &cutout[..]),
         _ => (88, &attributes[..]),
     };
     let bindings = [vk::VertexInputBindingDescription::default().stride(stride)];

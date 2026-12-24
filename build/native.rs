@@ -135,21 +135,8 @@ pub fn generate() -> io::Result<()> {
             .replace("/* SURFACE */", &read("surface.hlsli")?)
             .replace("/* CAMERA DEPTH */", &read("camera_depth.hlsli")?);
         let blocks = format!("#define HAS_BLOCKS 1\n{pbr}");
-        let visibility = read("hybrid_visibility.hlsl")?;
-        let cutout =
-            visibility.replace("/* ALPHA SAMPLING */", &read("sampling/scene/alpha.hlsli")?);
         for (prefix, source) in [
             ("", read("viewport.hlsl")?),
-            ("visibility_", visibility),
-            ("cutout_", format!("#define TI_CUTOUT 1\n{cutout}")),
-            (
-                "cutout_seq_",
-                format!("#define TI_CUTOUT 1\n#define TI_SEQUENTIAL 1\n{cutout}"),
-            ),
-            (
-                "cutout_ext_",
-                format!("#define TI_CUTOUT 1\n#define TI_EXTENDED 1\n{cutout}"),
-            ),
             ("surface_", format!("#define FIXED_MATERIAL 1\n{pbr}")),
             ("blocks_", format!("#define FIXED_MATERIAL 1\n{blocks}")),
             ("resolve_", format!("#define VISIBILITY_RESOLVE 1\n{pbr}")),

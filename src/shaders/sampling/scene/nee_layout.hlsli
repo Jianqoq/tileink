@@ -33,3 +33,20 @@ uint ti_at_cell(int3 cell,float pitch){
 // The upper bits of a count encode a power-of-two run of triangle keys.
 uint ti_at_width(uint record){return 1u<<(record>>24);}
 uint ti_at_leader(uint key,uint record){return key&~(ti_at_width(record)-1u);}
+
+// One weighted light identifier, independent of the radiance estimator.
+// Top bit identifies a vote for global sampling only.
+static const uint TI_AT_FAR=0x80000000u;
+static const float TI_AT_FADE=0.005f;
+uint ti_at_hash(uint v){
+    v=(v^(v>>16))*0x7feb352du;
+    v=(v^(v>>15))*0x846ca68bu;
+    return v^(v>>16);
+}
+uint2 ti_at_merge(uint2 result,uint2 offer,float scale,uint random){
+    if(offer.x==0u || (offer.x&TI_AT_FAR)!=0u)return result;
+    float w=asfloat(offer.y)*scale;
+    float total=asfloat(result.y)+w;
+    float r=float(ti_at_hash(random)>>8u)*(1.0f/16777216.0f);
+    return uint2(r*total<w?offer.x:result.x,asuint(total));
+}

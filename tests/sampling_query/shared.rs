@@ -109,7 +109,8 @@ fn resident_rigid_frames_match_full_submissions_after_scene_reordering() -> Resu
             * Mat4::from_rotation_z(angle)
             * Mat4::from_scale(Vec3::new(0.18, 0.18, 1.))
     };
-    for mode in [TransportMode::Path, TransportMode::Hybrid] {
+    {
+        let mode = TransportMode::Path;
         let mut renderer = Renderer3D::new(&ctx);
         let settings = pbr::RaySettings {
             mode,

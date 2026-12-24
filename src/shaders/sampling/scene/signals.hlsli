@@ -9,14 +9,6 @@ struct TiSignals {
 #if TI_RESTIR_PT
     TiPtState pt;
 #endif
-#if TI_COVERAGE
-    bool other_surface;
-#endif
-#if TI_SPATIAL
-    float3 gi,reflection,transmission;
-    float glass;
-    bool transmitted;
-#endif
     float segments;
     float3 proposal;
     float2 motion;

@@ -41,7 +41,7 @@ tr.current{background:#17312e}td button{border:0;background:none;padding:0;color
 <p>移动滑块对照左右画面。原始像素模式可滚动查看细节。预览按相同的 Standard 变换显示，高光会截白。误差在显示变换前计算。高亮区域取 Cycles 各帧最亮的 0.1% 像素，含并列值。对数 RMSE 取 log₂(1 + Y) 与参考图的差。旋转序列的指标覆盖全部角度，选择角度只切换预览。</p>
 <script>
 const rows=/*DATA*/, $=id=>document.getElementById(id)
-const label={hybrid:'Hybrid',path:'Path',car:'汽车',watch:'腕表',lounge:'室内',atrium:'中庭',stratified:'分层',guided:'路径引导',adaptive2:'自适应',dx12:'DX12',vulkan:'Vulkan'}
+const label={path:'Path',car:'汽车',watch:'腕表',lounge:'室内',atrium:'中庭',stratified:'分层',guided:'路径引导',adaptive2:'自适应',dx12:'DX12',vulkan:'Vulkan'}
 function choose(id,options,initial){
   const el=$(id), old=el.value||initial
   el.replaceChildren(...Array.from(options,([key,value])=>new Option(value,key)))

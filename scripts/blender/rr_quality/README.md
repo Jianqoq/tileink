@@ -1,6 +1,6 @@
 # RR F detail regressions
 
-[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The bundled references are independent of Tileink. Automotive glass uses an optional local scene and reference. The two small-light cases use generated geometry and local references.
+[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The bundled references are independent of Tileink. Automotive glass uses an optional local scene and reference. The five small-light cases use generated geometry and local references.
 
 ## Run a check
 
@@ -34,13 +34,16 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | thicket | 60 trees, 231,840 geometric leaves, 620 alpha-tested ferns and shaded ground | 8, 24, 30 | 24 |
 | sign | Small emissive lamps, light on paint, falloff and an adjacent control patch | 8, 24, 30 | 24 |
 | covered | Same sign under closed glass covers, including the glass edge | 8, 24, 30 | 24 |
+| housing | Light cast by a small emitter past an opaque fixture, its shadow edge and lit and occluded control regions | 8, 24, 30 | 24 |
+| fixture_side | Oblique view of a dark housing and metal support next to a bright panel, with a side light behind both surfaces | 8, 24, 30 | 24 |
+| fixture_normal | Same oblique fixture with fine tangent-space ridges on the glossy housing and metal support | 8, 24, 30 | 24 |
 | automotive | Front and rear glass, reflected wall joints, neighboring flat glass, side window and mirror housing | 24, 30 | 24 |
 
 ### Small mesh lights
 
-Run `--case sign covered --backend dx12 vulkan --check` to measure five tessellated lamps competing with bright windows with and without closed glass covers. The 1 SPP case uses NEE-AT and checks feedback age. The 4 SPP case uses the light tree, so the results protect two production configurations and do not isolate sample count alone. The visible emitter and its projected light are scored separately. The initial 1 SPP limits keep the lower errors from the original and revised samplers. The latter exceeded 90 of 242 metrics against these fixed limits. See the [Bistro diagnosis](../../../docs/native/experiments/rr-small-lights.md) for the full scene.
+Run `--case sign covered --backend dx12 vulkan --check` to measure five tessellated lamps competing with bright windows with and without closed glass covers. Both 1 and 4 SPP use NEE-AT and check that feedback advances once per frame. Historical limits include the earlier 4 SPP distribution. The visible emitter and its projected light are scored separately. The initial 1 SPP limits keep the lower errors from the original and revised samplers. The latter exceeded 90 of 242 metrics against these fixed limits. See the [Bistro diagnosis](../../../docs/native/experiments/rr-small-lights.md) for the full scene.
 
-Keep `reference/sign-24.exr` and `reference/covered-24.exr` local. The default run reports missing optional cases. Explicit runs require the selected references and verify their SHA-256 digests. To bake them, use the command in “Add an artifact” below with `--case sign covered` and a new output directory. Verify the digests against the manifest before installing them.
+Use `--case housing` for the cast shadow and `--case fixture_side` for the housing and its support. Use `--case fixture_normal` to detect aliasing of subpixel normal maps. Keep `reference/sign-24.exr`, `reference/covered-24.exr`, `reference/housing-24.exr`, `reference/fixture_side-24.exr` and `reference/fixture_normal-24.exr` local. The default run reports missing optional cases. Explicit runs require the selected references and verify their SHA-256 digests. To bake them, use the command in “Add an artifact” below with `--case sign covered housing fixture_side fixture_normal` and a new output directory. Verify the digests against the manifest before installing them.
 
 ### Automotive glass
 
@@ -54,7 +57,7 @@ An unchanged pose shares one Cycles file. Every distinct scored view and the pre
 
 ## Limits and units
 
-The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The original five cases contain 444 keys and 1,656 scalar limits. With automotive glass and small mesh lights the table has 584 keys and 2,156 scalar limits. The table records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
+The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The original five cases contain 444 keys and 1,656 scalar limits. With automotive glass and small mesh lights the table has 836 keys and 3,080 scalar limits. The table records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
 
 - `rgb_mae` measures mean absolute channel error.
 - `gradient_mae` measures mean absolute error of horizontal and vertical signed luminance differences within the rectangle. It penalizes both blurred and invented edges.

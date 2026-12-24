@@ -106,7 +106,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     if(corners==0u)return 1.0f;
 #else
     uint row=1u+obj*5u;
-    uint offset=asuint(ti_table(objects,row+4u).y);
+    uint offset=asuint(ti_table(objects,row+4u).y)&0x7fffffffu;
     if(offset==0u)return 1.0f;
 #endif
 #if TI_SINGLE_CUTOUT
@@ -177,14 +177,11 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 // Coverage outside ray traversal still gets the pattern from the object.
 float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     uint4 material=asuint(ti_table(objects,5u+obj*5u));
-    return ti_coverage(obj,prim,bary,binary,material.y==0u?0u:material.w);
+    return ti_coverage(obj,prim,bary,binary,(material.y&0x7fffffffu)==0u?0u:material.w);
 }
 #endif
 // DXIL can keep the first triangle live until attribute interpolation.
 // On the single-dispatch SPIR-V path the extra live state costs more.
-#if TI_INLINE_PRIMARY && !TI_LOCAL_RESUME && !defined(__spirv__)
-#define TI_REUSE_EDGES 1
-#endif
 struct TiHit{
 #if TI_REUSE_EDGES
     uint3 vertices;
@@ -413,7 +410,7 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
-float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,float3 departure=0,bool scattering=false){
+float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,float3 departure=0,bool scattering=false,bool direct_light=false){
     if(!(dot(v,v)>0.0f))return 0.0f;
     RayDesc ray;
     ray.Origin=a;ray.Direction=v;
@@ -438,6 +435,9 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
             uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
             float t=q.CandidateTriangleRayT();
             if(!scattering && (t<=lo||t>=hi))continue;
+#if TI_NEE_EXCLUSIONS
+            if(direct_light && (asuint(ti_table(objects,5u+id.x*5u).y)&0x80000000u)!=0u)continue;
+#endif
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
 #if TI_BINARY_SEGMENT

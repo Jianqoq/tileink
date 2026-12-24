@@ -1,10 +1,12 @@
-// Two draws conditional on the SAME sampled BVH leaf. ID probability is
+// Two draws conditional on the SAME sampled NEE-AT source. ID probability is
 // common to both techniques.
 float ti_power(float a,float b){
     float scale=max(a,b);
     if(!(scale>0))return 0;
     float2 ab=float2(a,b)/scale;
-#if TI_ORDERED_MATH
+#if TI_NEE_FEEDBACK
+    return ab.x/(ab.x+ab.y);
+#elif TI_ORDERED_MATH
     return ab.x*ab.x/mad(ab.y,ab.y,ab.x*ab.x);
 #else
     return ab.x*ab.x/dot(ab,ab);
@@ -87,14 +89,14 @@ TiPair ti_pair(TiHit hit,TiLobes l,float3 view,TiScatter x,uint2 pxy,uint bounce
     float2 select_uv=ti_path_sample(pxy,settings.layout_info.x,bounce,index);
     float2 uv=ti_path_sample(pxy,settings.layout_info.y,bounce,index);
     float weight;
-    uint key=ti_light_bvh(hit.position,hit.normal,select_uv,weight);
+    uint key=ti_select_source(hit.position,hit.normal,select_uv,weight);
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
     float id=TI_LOAD(emitters,ti_emitter_at(key,4)).x;
     TiEmitterRay r=ti_light_ray(key,kind,hit.position,uv-0.5f);
     float mass=rcp(weight);
     uint2 face=uint2(hit.obj,hit.prim);
     if(r.distance_to_light>0){
-        float a=kind<3u?1:r.density;
+        float a=kind<3u && !r.direct_only?1:r.density;
         float b=kind<3u?0:ti_bsdf_pdf(l,view,r.direction,hit.normal);
         p.light_ray=float4(r.direction,r.distance_to_light);
         p.light_pdf=float4(mass*a,mass*b,ti_power(a,b),id);

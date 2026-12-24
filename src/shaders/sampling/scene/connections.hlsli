@@ -1,7 +1,7 @@
-// Balance direct samples with actual BSDF hits. The light tree selects
+// Balance direct samples with actual BSDF hits. NEE-AT selects
 // an emitter for next-event estimation only. A BSDF ray sees every emitter,
-// even when the light tree drew another leaf. Joint MIS includes the
-// same BVH leaf probability in both weights, never in radiance itself.
+// even when NEE-AT selected a different source. Joint MIS includes the
+// same NEE-AT source probability in both weights, never in radiance itself.
 float3 ti_environment(float3 direction){
     if(TI_RAW(0).x==0u)return 0;
     return TI_LOAD(sky,ti_sky_pixel(direction,settings.sky_extent.x,settings.sky_extent.y)).rgb;
@@ -14,30 +14,29 @@ float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,f
     return 0;
 #else
     uint4 info=TI_RAW(1);
-    uint lo=0u,hi=info.w;
-    while(lo<hi){
-        uint mid=(lo+hi)/2u;
-        uint4 range=TI_RAW(info.z+mid);
-        if(range.x<h.obj)lo=mid+1u;
-        else if(range.x>h.obj)hi=mid;
-        else{
-            if(h.prim>=range.z)return 0;
-            registered=true;
-            uint k=range.y+h.prim;
-#if TI_NEE_AT
-            ti_at_hit_id=k;
+    uint block=h.obj>>6u;
+    // The tail contains ranges, not masks. Guard its boundary before indexing.
+    if(block>=info.w)return 0;
+    uint4 page=TI_RAW(info.z+block);
+    uint2 half_page=(h.obj&32u)!=0u?page.yw:page.xz;
+    uint bit=1u<<(h.obj&31u);
+    if((half_page.x&bit)==0u)return 0;
+    uint rank=countbits(half_page.x&(bit-1u));
+    uint2 range=TI_RAW(info.z+half_page.y+rank).xy;
+    if(h.prim>=range.y)return 0;
+    registered=true;
+    uint k=range.x+h.prim;
+#if TI_NEE_FEEDBACK
+    ti_at_hit_id=k;
 #endif
-            float4 e=TI_LOAD(emitters,ti_emitter_at(k,0));
-            float3 u=TI_LOAD(emitters,ti_emitter_at(k,2)).xyz;
-            float3 v=TI_LOAD(emitters,ti_emitter_at(k,3)).xyz;
-            float projected=-dot(dir,cross(u,v))*0.5f;
-            if(e.w==5)projected=abs(projected);
-            if(projected<=0)return 0;
-            e.rgb*=ti_emitter_modulation(TI_LOAD(emitters,ti_emitter_at(k,4)),h.uv);
-            return e.rgb*ti_coverage(h.obj,h.prim,h.uv,false)*(atom?1:ti_power(pdf,ti_source_mass(k,receiver,n)*h.t*h.t/projected));
-        }
-    }
-    return 0;
+    float4 e=TI_LOAD(emitters,ti_emitter_at(k,0));
+    float3 u=TI_LOAD(emitters,ti_emitter_at(k,2)).xyz;
+    float3 v=TI_LOAD(emitters,ti_emitter_at(k,3)).xyz;
+    float projected=-dot(dir,cross(u,v))*0.5f;
+    if(e.w==5)projected=abs(projected);
+    if(projected<=0)return 0;
+    e.rgb*=ti_emitter_modulation(TI_LOAD(emitters,ti_emitter_at(k,4)),h.uv);
+    return e.rgb*ti_coverage(h.obj,h.prim,h.uv,false)*(atom?1:ti_power(pdf,ti_source_mass(k,receiver,n)*h.t*h.t/projected));
 #endif
 }
 // Analytic panels are absent from the TLAS. Trace the complementary ray
@@ -92,7 +91,7 @@ float ti_sky_mixture(float3 d,float3 axis,float pdf,bool miss=false){
 #endif
 }
 TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
-    TiEmitterRay r;
+    TiEmitterRay r=(TiEmitterRay)0;
     float mix_cos=asfloat(TI_RAW(22).z);
     if(u.x<mix_cos){
         float s,c;
@@ -119,15 +118,15 @@ struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
     // Competing direct sky probability on a continuation miss.
-    // Zero uses the tree except for an explicit projected probability.
-    // Negative reserves the connection for the sun.
-    float sky_mass;
     uint id;
-#if TI_RESTIR_PT || TI_NEE_AT
+#if TI_RESTIR_PT || TI_NEE_FEEDBACK
     uint key;
 #endif
+#if TI_NEE_FEEDBACK
+    float scatter_pdf;
+#endif
 };
-TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,bool exact){
+TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,bool local=false,bool spatial=false){
     TiConnection c=(TiConnection)0;
     if(settings.region.z==0u)return c;
     float weight;
@@ -140,20 +139,10 @@ TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,b
 #endif
     uint key=0;
     weight=1;
-#if !TI_SINGLE_LIGHT
-#if TI_PUNCTUAL
-    // If exact lighting leaves only the environment, every draw can
-    // sample it. The conditional selection probability is one. Keep the
-    // original tree mass in both MIS weights (see the BSDF sky miss).
-    bool sky_remaining=exact && TI_RAW(0).x!=0u && TI_RAW(23).z+1u==settings.region.z;
-    if(sky_remaining){
-        key=settings.region.z-1u;
-        c.mass=ti_source_mass(key,h.position,axis);
-    }else
-#endif
-    {
-        if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
-    }
+#if TI_NEE_FEEDBACK
+    key=ti_at_draw(u,weight,local,spatial);
+#elif !TI_SINGLE_LIGHT
+    if(settings.region.z>1u)key=ti_select_source(h.position,axis,u,weight);
 #endif
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
@@ -161,16 +150,8 @@ TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,b
 #else
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
 #endif
-#if TI_PUNCTUAL
-    // These delta emitters are already integrated exactly. Retain the
-    // unconditional BVH probability for all remaining stochastic samples.
-    if(exact && kind<3u)return c;
-#endif
-#if TI_PUNCTUAL && !TI_SINGLE_LIGHT
-    if(!sky_remaining)
-#endif
-        c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
-#if TI_RESTIR_PT || TI_NEE_AT
+    c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
+#if TI_RESTIR_PT || TI_NEE_FEEDBACK
     c.key=key;
 #endif
 #if TI_CONNECTION_PROFILE
@@ -181,54 +162,92 @@ TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,b
         c.ray=ti_environment_draw(key,uv,axis);
     else
 #endif
+#if TI_NEE_FEEDBACK
+        c.ray=ti_light_ray(key,kind,h.position,uv-0.5f,true,true);
+#else
         c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
+#endif
     // Only transmission can contribute from behind the geometric face.
     // Do not trace a shadow ray for an exactly zero integrand.
     if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&
        (volume||transmit||dot(h.normal,c.ray.direction)>0))c.weight=weight;
     return c;
 }
-TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight,uint frame){
+TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,uint frame,
+                           TiLobes lobes,float3 view){
     float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
     float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
-#if TI_NEE_AT
+#if TI_NEE_FEEDBACK
     // Stratify over the active distributions. Candidates share one visibility
     // query. The reservoir changes only the contribution multiplier, never
     // the proposal mass used by the complementary BSDF estimator.
     TiConnection selected=(TiConnection)0;
     float sum=0, chosen=0;
-    uint seed=ti_pcg(ti_at_pixel(p)^ti_pcg(frame)^ti_pcg(depth+0xb5297a4du));
-    uint draws=depth>0u && ti_at_slots==0u?2u:4u;
-    float invDraws=rcp(float(draws));
+    uint seed=ti_pcg(ti_at_pixel(p)^ti_pcg(frame)^ti_pcg(depth+0xb5297a4du)^(index*0x7feb352du));
+    const uint draws=5u;
+    // Reserve one local draw for a light near the actual receiver when
+    // possible. Small new lights can be absent from every screen-space vote.
+    uint spatialDraws=uint(ti_at_seed!=0u);
+    uint localDraws=ti_at_slots!=0u?ti_at_slots-spatialDraws:0u;
+    uint multiplicity=0;
     [loop]for(uint j=0u;j<draws;++j){
-        float2 choice=float2(min(0.99999994f,(float(j)+u.x)*invDraws),frac(u.y+float(j)*0.61803399f));
+        // Choose the stratum by integer index. Float rounding at a boundary
+        // must never change which PDF or draw count belongs to a sample.
+        float2 choice=frac(u+float(j)*float2(0.41421356f,0.61803399f));
         float2 surface=frac(uv+float(j)*float2(0.75487767f,0.56984029f));
-        TiConnection candidate=ti_candidate(h,volume,transmit,choice,surface,exact);
+        bool spatial=j<spatialDraws;
+        bool screen=!spatial && j<spatialDraws+localDraws;
+        TiConnection candidate=ti_candidate(h,volume,transmit,choice,surface,screen,spatial);
         if(candidate.weight<=0)continue;
         TiEmitterRay ray=candidate.ray;
         float solid=ray.density>0?rcp(ray.density):
             (ray.distance_to_light>3e38f?1:rcp(max(1e-20f,ray.distance_to_light*ray.distance_to_light)));
-        float cosine=volume?1.0f:abs(dot(h.normal,ray.direction));
-        float score=ti_luma(ray.emission)*ray.cone*candidate.weight*solid*max(1e-4f,cosine);
+        // A bright lamp outside a narrow reflection lobe can be a poor
+        // proposal. The BSDF density is only a proxy here. Preserve support
+        // even when this direction has zero continuation probability.
+        float response=volume?1.0f:ti_bsdf_pdf(lobes,view,ray.direction,h.normal);
+        float peak=max(ray.emission.x,max(ray.emission.y,ray.emission.z));
+        float score=peak*ray.cone*candidate.weight*solid*max(1e-4f,response);
         score=clamp(score,1e-20f,1e30f);
         sum+=score;
         float r=float(ti_pcg(seed+j)>>8u)*(1.0f/16777216.0f);
         if(chosen==0 || r*sum<score){
             chosen=score;
             selected=candidate;
+            selected.scatter_pdf=response;
+            multiplicity=spatial?1u:(screen?localDraws:draws-localDraws-spatialDraws);
         }
     }
-    if(chosen>0)selected.weight*=invDraws*sum/chosen;
+    if(chosen>0){
+        // Score using the source distribution. Apply the balance
+        // heuristic once, with the actual count of that source's draws.
+        selected.mass=ti_at_mass(selected.key);
+        // Include the world-cell stratum in the inner balance. The outer
+        // BSDF comparison uses the same global + tile mass on both paths.
+        float combined=selected.mass;
+        if(spatialDraws!=0u){
+            uint rec=ti_at_record(selected.key);
+            if(ti_at_leader(selected.key,rec)+1u==ti_at_seed)
+                combined+=rcp(float(ti_at_width(rec)));
+        }
+        selected.weight=(sum/chosen)/(float(multiplicity)*combined);
+        if(selected.ray.endpoint.x!=~0u){
+            float2 bary=asfloat(selected.ray.endpoint);
+            selected.ray.emission=TI_LOAD(emitters,ti_emitter_at(selected.key,0)).xyz;
+            ti_mesh_endpoint(selected.key,bary,selected.ray);
+            if(!any(selected.ray.emission>0))selected.weight=0;
+        }
+    }
     return selected;
 #else
-    return ti_candidate(h,volume,transmit,u,uv,exact);
+    return ti_candidate(h,volume,transmit,u,uv);
 #endif
 }
-TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight=false){
-    return ti_propose_at(h,volume,transmit,p,depth,index,exact,daylight,settings.region.w);
+TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view){
+    return ti_propose_at(h,volume,transmit,p,depth,index,settings.region.w,lobes,view);
 }
-TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,float3 departure=0){
-    TiConnection c=ti_propose(h,volume,transmit,p,depth,index,false);
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0){
+    TiConnection c=ti_propose(h,volume,transmit,p,depth,index,lobes,view);
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
         c.weight*=ti_light_visibility(h.position,face,c.ray,departure);
@@ -237,7 +256,9 @@ TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
 }
 float3 ti_incident(TiConnection c,float pdf,TiVolume v){
     TiEmitterRay r=c.ray;
-    float w=r.density>0?ti_power(r.density*c.mass,pdf)/r.density:
+    // A finite analytic lamp has a solid-angle PDF but no intersectable
+    // triangle for a competing BSDF path.
+    float w=r.density>0?(r.direct_only?1.0f:ti_power(r.density*c.mass,pdf))/r.density:
         (r.distance_to_light>3e38f?1:rcp(r.distance_to_light*r.distance_to_light));
     float factor=w*c.weight*r.cone;
 #if TI_CONNECTION_PROFILE

@@ -16,14 +16,15 @@ def test_indexed_corners():
     points = np.array([0, 1, 2, 0, 2, 3], dtype="i")
     uv = np.zeros((6, 2), dtype="f")
     gather, indices = indexed_corners(corners, points, uv, True)
-    assert len(gather) == 5  # Both triangles start at point zero.
-    assert indices[::3].tolist() == [0, 1]
+    assert len(gather) == 4  # Both triangles start at point zero.
     assert np.array_equal(points[gather][indices], points)
     # A UV seam or split normals prevent sharing point 2 across loops.
     for smooth in (False, True):
         uv[4, 0] = float(smooth)
         gather, indices = indexed_corners(corners, points, uv, smooth)
-        assert np.array_equal(gather[indices], corners)
+        assert indices[2] != indices[4]
+        assert np.array_equal(points[gather[indices]], points)
+        np.testing.assert_array_equal(uv[gather[indices]], uv)
     # Separate points stay separate even if they coincide in the bind pose.
     gather, indices = indexed_corners(corners, corners, uv, True)
     assert np.array_equal(gather[indices], corners)
@@ -87,7 +88,6 @@ def test_geometry(cache):
     assert grid["topology"] is not None and grid["topology"] == deformed["topology"]
     indices = np.fromfile(cache.root / f"{grid['topology']}.idx", dtype="<u4")
     assert len(indices) == grid["material"]["count"]
-    assert np.array_equal(indices[::3], np.arange(len(indices) // 3))
     assert indices.max() < len(initial) // 32 < len(indices)
     assert (cache.root / f"{deformed['geometry']}.bin").read_bytes() != initial
     assert len(list(cache.root.glob("*.bin"))) == 2
@@ -179,30 +179,28 @@ def test_sheet(api, sheet, blend):
     worker = tileink.Worker(api)
     cache = tileink.SceneCache(worker.root)
     try:
-        for mode in ("Hybrid", "Path"):
-            for opacity in (1., .58):
-                sheet["opacity"] = opacity
-                sheet.update_tag()
-                request = export(cache)
-                item, = request["objects"]
-                assert not cache.warnings
-                if blend:
-                    assert item["alpha_blend"] and "alpha_cutoff" not in item
-                else:
-                    assert item["alpha_cutoff"] == .5 and "alpha_blend" not in item
-                assert abs(item["thin_diffuse"] - (1. - opacity)) < 1e-5
-                request.update(samples=1, mode=mode, bounces=0, single_frame=True)
-                worker.start(request)
-                pixels, info = worker.receive()
-                assert info["direct"] == ("Deferred" if mode == "Hybrid" else "Integrated")
-                left = pixels[50:78, 24:40, :3].mean()
-                right = pixels[50:78, 88:104, :3].mean()
-                print(api, mode, opacity, left, right, flush=True)
-                assert left < 1e-5 and np.isfinite(pixels).all()
-                if opacity == 1.:
-                    assert right < 1e-5
-                else:
-                    assert right > .05
+        for opacity in (1., .58):
+            sheet["opacity"] = opacity
+            sheet.update_tag()
+            request = export(cache)
+            item, = request["objects"]
+            assert not cache.warnings
+            if blend:
+                assert item["alpha_blend"] and "alpha_cutoff" not in item
+            else:
+                assert item["alpha_cutoff"] == .5 and "alpha_blend" not in item
+            assert abs(item["thin_diffuse"] - (1. - opacity)) < 1e-5
+            request.update(samples=1, mode="Path", bounces=0, single_frame=True)
+            worker.start(request)
+            pixels, info = worker.receive()
+            left = pixels[50:78, 24:40, :3].mean()
+            right = pixels[50:78, 88:104, :3].mean()
+            print(api, opacity, left, right, flush=True)
+            assert left < 1e-5 and np.isfinite(pixels).all()
+            if opacity == 1.:
+                assert right < 1e-5
+            else:
+                assert right > .05
     finally:
         worker.close()
 

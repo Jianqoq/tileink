@@ -41,7 +41,7 @@ pub(in crate::native::scene3d) struct Source {
 }
 
 impl Mesh {
-    /// Precompute a continuous hierarchy for the shared PBR and Hybrid path.
+    /// Precompute a continuous hierarchy for shared raster and ray geometry.
     /// Zero scene error always binds the exact source. Nonzero error permits
     /// complete, attribute-aware refinements within the projection threshold.
     /// # Errors

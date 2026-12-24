@@ -9,9 +9,17 @@ use tileink::scene3d::{
 };
 
 #[derive(Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent material, emission and visibility flags in the scene format"
+)]
 pub(super) struct Surface {
     #[serde(default)]
     pub(super) rtxpt: pbr::RtxptGuides,
+    #[serde(default)]
+    pub(super) exclude_from_nee: bool,
+    #[serde(default)]
+    pub(super) front_emission_only: bool,
     #[serde(default)]
     pub(super) name: String,
     pub(super) count: usize,
@@ -19,6 +27,9 @@ pub(super) struct Surface {
     pub(super) rough: f32,
     pub(super) metal: f32,
     pub(super) spec: f32,
+    // A separate workflow. RGB is the normal-incidence highlight color,
+    // optionally modulated by Surface.rgb with gloss in Surface.a.
+    pub(super) spec_gloss: Option<[f32; 3]>,
     pub(super) glass: bool,
     pub(super) transmission: Option<f32>,
     pub(super) thickness: Option<f32>,
@@ -32,6 +43,8 @@ pub(super) struct Surface {
     #[serde(default)]
     pub(super) data_maps: [Option<usize>; 3],
     pub(super) normal_scale: Option<f32>,
+    #[serde(default)]
+    pub(super) texture_lod_bias: f32,
     #[serde(default)]
     pub(super) coat: f32,
     #[serde(default)]
@@ -83,6 +96,8 @@ impl Surface {
         let strength = Vec3::from(self.emission).max_element().max(1.);
         let mut mat = pbr::Material {
             rtxpt: self.rtxpt,
+            exclude_from_nee: self.exclude_from_nee,
+            front_emission_only: self.front_emission_only,
             clearcoat: self.coat,
             coat_roughness: self.coat_roughness,
             sheen: self.sheen,
@@ -96,10 +111,17 @@ impl Surface {
             roughness: self.rough,
             metallic: self.metal,
             specular: self.spec,
+            specular_color: self.spec_gloss.unwrap_or([1.; 3]),
+            workflow: if self.spec_gloss.is_some() {
+                pbr::Workflow::SpecularGlossiness
+            } else {
+                pbr::Workflow::MetallicRoughness
+            },
             ior: self.ior.unwrap_or(1.5),
             transmission: self.transmission.unwrap_or_else(|| f32::from(self.glass)),
             thickness: self.thickness.unwrap_or_else(|| f32::from(self.glass)),
             open_interface: self.open_interface,
+            texture_lod_bias: self.texture_lod_bias,
             normal_scale: self.normal_scale.unwrap_or(1.),
             emissive: self.emission.map(|x| x / strength),
             emissive_strength: strength,
@@ -119,7 +141,13 @@ impl Surface {
                 uv: 0,
                 address: [tileink::scene3d::AddressMode::Repeat; 2],
                 nearest: false,
-                minification: pbr::Minification::Linear,
+                // A distant highlight depends on the normal averaged over the
+                // ray footprint. Both transport and RR consume that same normal.
+                minification: if matches!(slot, pbr::Slot::Normal) {
+                    pbr::Minification::LinearMipNearest
+                } else {
+                    pbr::Minification::Linear
+                },
                 offset: [0.; 2],
                 scale: [1.; 2],
                 rotation: 0.,

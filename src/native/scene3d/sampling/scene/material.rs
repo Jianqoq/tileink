@@ -33,6 +33,7 @@ pub(super) struct Evaluation {
     pub standard_linear: bool,
     pub base_map_only: bool,
     pub linear_maps: bool,
+    pub core_maps: bool,
     pub linear_repeat: bool,
     /// No texture or material graph can turn the base into a delta.
     /// Only meaningful for standard, surface-only palettes.
@@ -77,8 +78,27 @@ fn linear_base(row: &[[f32; 4]]) -> bool {
             && row[18][3] == 256. + 4. + 18. * f32::from(pbr::Minification::Linear as u8))
 }
 
-// Magnification and minification must agree. Even a single texture that
-// needs derivatives on an indirect hit requires the general continuation.
+// The compact decoder fetches only these four slots. Material maps
+// with a mip filter still require continuation derivatives.
+fn core_maps(m: &pbr::Material) -> bool {
+    use pbr::{Minification, Slot};
+    m.shader.is_none()
+        && m.maps.iter().enumerate().all(|(i, map)| {
+            let Some(texture) = map else { return true };
+            if texture.nearest {
+                return false;
+            }
+            match texture.minification {
+                Minification::Linear => [Slot::Base, Slot::Surface, Slot::Normal, Slot::Emissive]
+                    .iter()
+                    .any(|&slot| i == slot as usize),
+                Minification::LinearMipNearest => [Slot::Base, Slot::Surface, Slot::Normal]
+                    .iter()
+                    .any(|&slot| i == slot as usize),
+                _ => false,
+            }
+        })
+}
 fn linear_maps(m: &pbr::Material) -> bool {
     m.shader.is_none()
         && m.maps
@@ -103,6 +123,35 @@ fn linear_maps_require_matching_filters_on_every_slot() {
     };
     m.maps[pbr::Slot::Normal as usize] = Some(map);
     assert!(linear_maps(&m));
+    m.maps[pbr::Slot::Emissive as usize] = Some(map);
+    assert!(core_maps(&m));
+    let mip = pbr::Map {
+        minification: pbr::Minification::LinearMipNearest,
+        ..map
+    };
+    let normal = pbr::Slot::Normal as usize;
+    m.maps[normal] = Some(mip);
+    assert!(core_maps(&m));
+    assert!(!linear_maps(&m));
+    for other in [pbr::Slot::Surface, pbr::Slot::Base, pbr::Slot::Emissive] {
+        let saved = m.maps[other as usize].replace(mip);
+        assert_eq!(
+            core_maps(&m),
+            other as usize != pbr::Slot::Emissive as usize
+        );
+        m.maps[other as usize] = saved;
+    }
+    m.maps[normal] = Some(pbr::Map {
+        nearest: true,
+        ..mip
+    });
+    assert!(!core_maps(&m));
+    m.maps[normal] = Some(pbr::Map {
+        minification: pbr::Minification::LinearMipLinear,
+        ..mip
+    });
+    assert!(!core_maps(&m));
+    m.maps[normal] = Some(map);
     let slot = pbr::Slot::Transmission as usize;
     m.maps[slot] = Some(pbr::Map {
         nearest: true,
@@ -115,6 +164,7 @@ fn linear_maps_require_matching_filters_on_every_slot() {
     });
     assert!(!linear_maps(&m));
     m.maps[slot] = Some(map);
+    assert!(!core_maps(&m));
     assert!(linear_maps(&m));
 }
 
@@ -311,6 +361,7 @@ impl Evaluation {
             && images[0].size[0].is_power_of_two();
         let dark_emission =
             (images.is_empty() || base_map_only) && materials.iter().all(dark_surface);
+        let core_maps = !images.is_empty() && !base_map_only && materials.iter().all(core_maps);
         let linear_maps = !images.is_empty() && !base_map_only && materials.iter().all(linear_maps);
         // Maps modulate these lobes but cannot turn on a zero factor.
         // The linear-map and base-map kernels both retain diffuse transmission.
@@ -346,6 +397,7 @@ impl Evaluation {
             dark_emission,
             base_map_only,
             linear_maps,
+            core_maps,
             has_transmission: materials
                 .iter()
                 .any(|m| m.transmission != 0. || m.diffuse_transmission != 0.),

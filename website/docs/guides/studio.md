@@ -59,7 +59,6 @@ Windows 默认使用 DX12。验证 Vulkan 时，把 `--features editor` 换成 `
 
 Profiler 中的 `Visibility + depth` 或其他 `Visibility + …` 行包含几何可见性计算和紧接着的相机通道。两者共用一次提交，比较旧录制时请合计旧的两行。多个实例共享一个网格的分页请求位图，并合并到同一组计算调度，各实例仍按自己的变换选择细节。超过存储或调度上限时自动拆分。原生应用可通过 `NativeContext::set_geometry_page_budget` 调整跨网格的子页预算，默认取几何池的剩余额度（初始 2048 MiB），不含根页和等待 GPU 完成的旧分配。如果只容纳根页或已经载入全部页，该网格就无需回读请求。
 
-
 进入 **Render → Output → Sampling…**，选择 Scene 或 Game。**Custom** 提供原生 FSR、DLAA、MSAA、SSAA 和关闭。可用选项由设备和本地运行库决定。原生 FSR 和 DLAA 在输出分辨率下重建画面。
 
 在 **Render → Output → Sampling…** 选择原生抗锯齿或 FSR、DLSS 超分辨率。可用选项取决于设备和已安装的运行库。
@@ -109,6 +108,10 @@ cargo run --release --example scene_player -- target/scene-player/Demo
 
 省略场景路径可打开文件选择器。默认使用 DX12、全路径追踪、1 SPP 和六次反弹，Vulkan 构建加上 `--no-default-features --features vulkan`。配置本地 RR 桥接后，可以在场景路径后加 `--rr` 启用 RR F。按住鼠标右键转向，WASD 移动，Q/E 升降，Home 回到初始机位，F1 切换帧率显示，F12 保存无界面截图。
 
+如果 Blender 场景保留了 glTF 导入后的 UV、模型和材质名，可在导出命令后加 `--rtxpt-scene "D:/Assets/demo.scene.json"`。在材质上设置 `RTXPTModel`，改过名的材质还要填写原名 `RTXPTMaterial`。导出器优先读取场景专用材质，再查同级 `Materials` 库。匹配的材质使用原始 BC7 贴图层级和正面发光，未匹配的沿用 Blender 材质。匹配的 SampleGame 集合保留初始姿态、灯光开关、半径和聚光衰减。播放器循环播放阶跃式自发光关键帧，物体和解析灯的控制器保持初始状态。
+
+播放器和 Blender 渲染进程按光线在表面覆盖的范围选择切线空间法线贴图层级，层内使用双线性过滤。近景保留原始分辨率。光照和 RR 引导使用同一份过滤后的法线，已有导出场景无需重新导出。
+
 ## 在 Blender 使用 Tileink
 
 Image Texture 的 Color 输出可直接连接到 Principled 的 Emission Color 或 Emission 节点的 Color。使用默认 UV、平面投影和重复寻址，强度乘在线性颜色上。带发光贴图的网格也参与直接光采样。采样点与光线命中点都按实际 UV 读取发光颜色。
@@ -119,9 +122,9 @@ Blender 运行生成器、修改器和模拟。Tileink 从依赖图读取求值�
 
 超大动态网格会在材质槽内分批上传。每批最多 1,398,101 个三角形，固定簇和手动指定的簇保持完整。分批保留全部三角形、法线和 UV。顶点对应关系稳定时，各批次的姿态标识会跨帧复用。总显存需求仍取决于完整场景。
 
-制作树叶时，可将同一张贴图的颜色接入 Principled BSDF 的基础色，将 Alpha 通过数学节点 Round 接入 Alpha，按 0.5 裁出轮廓。启用 Thin Wall 后，桥接将次表面权重映射到薄片漫透射。两项可以独立控制。Hybrid 现在可以在写入深度前裁掉叶片空隙，满足光栅可见性条件时使用 Deferred 直接光。直接连接 Alpha 时，首个可见表面仍按光追的阈值判定（默认 0.5），阴影按连续透明度衰减。相机尚不逐层混合半透明表面的颜色。从扩展 0.1.4 起，开启 RR 后，带遮罩的树叶和固定拓扑的风动网格也能使用同一套光栅主命中和 Deferred 直接光。阴影、反射、折射和间接光继续用光追计算。
+制作树叶时，可将同一张贴图的颜色接入 Principled BSDF 的基础色，将 Alpha 通过数学节点 Round 接入 Alpha，按 0.5 裁出轮廓。启用 Thin Wall 后，桥接将次表面权重映射到薄片漫透射。两项可以独立控制。直接连接 Alpha 时，首个可见表面仍按光追的阈值判定（默认 0.5），阴影按连续透明度衰减。相机尚不逐层混合半透明表面的颜色。阴影、反射、折射和间接光继续用光追计算。
 
-Studio 的场景和游戏相机开启 Hybrid 或 Path 后，可在 **Ray geometry** 选择 Tileink 或 RTX Mega Geometry。Blender 扩展 0.1.5 也提供同一选项。默认保留 Tileink。RTX 模式需要支持簇加速结构的 NVIDIA 设备和驱动，速度取决于场景。切换模式会重建光追结构并重新开始降噪历史。
+Studio 的场景和游戏相机开启 Path 后，可在 **Ray geometry** 选择 Tileink 或 RTX Mega Geometry。Blender 扩展 0.1.5 也提供同一选项。默认保留 Tileink。RTX 模式需要支持簇加速结构的 NVIDIA 设备和驱动，速度取决于场景。切换模式会重建光追结构并重新开始降噪历史。
 
 **Top level** 单独选择实例的顶层加速结构，Blender 扩展从 0.1.7 起也提供此选项。默认使用 **TLAS**。对于实例很多且每帧只有部分区域在动的场景，可在支持的设备上试用 **PTLAS**。设备不支持时会提示错误。切换后需要重建并重新积累历史。两种结构使用相同的几何和动画。PTLAS 不会合并枝条运动或停止远景动画。
 
@@ -162,6 +165,5 @@ Blender 选择 RTX 后，可通过 **Cluster source** 指定分组。默认读�
 ## 海面和近岸交互
 
 在 **Render → Water** 中打开 **Ocean surface**。默认使用 FFT 海浪。**Wave trains (experimental)** 会改用局部叠加的波列，相同的风速和时间会得到不同的波形。**Contact spray** 控制水花粒子，关闭后仍会计算泡沫和船体对水面的影响。
-
 
 在 Breakwater 中按 W 靠岸，按 E 系泊后按空格进入码头旁的浅水。按 W 或 S 走动，再按空格回到码头。换船时请在项目里调整船体接触点和船尾位置。换岸线时需要提供海床形状，单独导入模型不会自动生成海床和浮力。

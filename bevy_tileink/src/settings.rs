@@ -468,7 +468,7 @@ fn sky_brightness() -> f32 {
 #[test]
 fn live_transport_round_trips_without_reviving_the_retired_ray_budget() {
     let mut settings = Settings::default();
-    settings.sampling.rays.mode = crate::rays::Mode::Hybrid;
+    settings.sampling.rays.mode = crate::rays::Mode::Path;
     settings.sampling.rays.samples = 5;
     let mut saved = serde_json::to_value(settings).unwrap();
     assert_eq!(saved["sampling"]["transport"]["samples"], 5);

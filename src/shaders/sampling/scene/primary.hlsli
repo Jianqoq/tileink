@@ -19,11 +19,7 @@ void ti_primary(uint2 p){
     TiHit hit=(TiHit)0;
     bool found=false;
     if(len>0.0f && isfinite(len) && all(isfinite(a)) && camera.y!=0u){
-#ifdef TI_RASTER_VISIBILITY
-        found=ti_raster_hit(p,a,v/len,far_t,hit);
-#else
         found=ti_closest(a,v/len,0.0f,far_t,camera.y,hit);
-#endif
     }
 #if !TI_SURFACE_HITS
     float2 velocity=float2(1e8f,1e8f);

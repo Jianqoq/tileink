@@ -1,6 +1,6 @@
 //! Per-view ray extensions. Factories describe their inputs before the first
 //! allocation. Sessions only record GPU work; the host submits and retires it.
-use super::{DirectLighting, RaySettings, Renderer3D, invalid};
+use super::{RaySettings, Renderer3D, invalid};
 use crate::scene3d::sampling::scene::{
     FilterCamera, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
     TransportMode,
@@ -119,12 +119,11 @@ pub enum RayMotion {
 pub struct RayPlan {
     pub motion: RayMotion,
     pub jitter: bool,
-    /// Hybrid and opted-in Path filters resolve multiple film locations.
+    /// Opted-in Path filters resolve multiple film locations.
     /// Sample zero owns the temporal reconstructor's motion and depth guides.
     pub subpixel_visibility: bool,
     pub split_signals: bool,
     pub cache: RadianceCache,
-    pub direct: DirectLighting,
     pub passes: usize,
 }
 impl RayPlan {
@@ -165,14 +164,7 @@ impl RayPlan {
         } else {
             RayMotion::None
         };
-        let direct = if s.supports_deferred_filter(filter.is_some()) {
-            s.direct_lighting
-        } else {
-            DirectLighting::Integrated
-        };
-        let subpixel_visibility = s.samples > 1
-            && (s.mode == TransportMode::Hybrid
-                || (s.mode == TransportMode::Path && path_coverage));
+        let subpixel_visibility = s.samples > 1 && s.mode == TransportMode::Path && path_coverage;
         // A resolved pixel integrates the unshifted footprint. Advertising
         // the first sample's jitter would move that entire integral twice.
         let jitter =
@@ -183,7 +175,6 @@ impl RayPlan {
             subpixel_visibility,
             split_signals,
             cache: s.cache,
-            direct,
             passes: plugins.len() + usize::from(s.filter.is_some()),
         })
     }
@@ -329,17 +320,10 @@ mod tests {
 
     #[test]
     fn filters_negotiate_guides_before_allocation() {
-        let raw = RaySettings {
-            mode: TransportMode::Hybrid,
-            direct_lighting: DirectLighting::Deferred,
-            ..RaySettings::default()
-        };
+        let raw = RaySettings::default();
         let bare = RayPlan::resolve(raw, &[]).unwrap();
         assert!(!bare.subpixel_visibility);
-        assert_eq!(
-            (bare.passes, bare.motion, bare.direct),
-            (0, RayMotion::None, DirectLighting::Deferred)
-        );
+        assert_eq!((bare.passes, bare.motion), (0, RayMotion::None));
         for f in [
             RayFilter::Rtxpt(RayModel::Default),
             RayFilter::Rtxpt(RayModel::F),
@@ -352,44 +336,6 @@ mod tests {
             let plan = RayPlan::resolve(s, &[]).unwrap();
             assert_eq!(plan, RayPlan::resolve(raw, &registered).unwrap());
             assert!(RayPlan::resolve(s, &registered).is_err());
-            assert_eq!(plan.direct, DirectLighting::Deferred);
-            let film = RaySettings {
-                samples: 40,
-                schedule: crate::scene3d::sampling::scene::PathSchedule::Local,
-                ..s
-            };
-            assert!(film.supports_deferred_direct());
-            assert_eq!(
-                RayPlan::resolve(film, &[]).unwrap().direct,
-                DirectLighting::Deferred
-            );
-            for fallback in [
-                RaySettings {
-                    mode: TransportMode::Path,
-                    ..film
-                },
-                RaySettings {
-                    indirect_denoise: [1.; 3],
-                    ..film
-                },
-                RaySettings {
-                    sampling: PathSampling::Adaptive,
-                    ..film
-                },
-                RaySettings {
-                    caustics: true,
-                    ..film
-                },
-                RaySettings {
-                    path_guiding: true,
-                    ..film
-                },
-            ] {
-                assert_eq!(
-                    RayPlan::resolve(fallback, &[]).unwrap().direct,
-                    DirectLighting::Integrated
-                );
-            }
             assert!(!plan.split_signals);
             assert!(plan.jitter);
             let multi = RaySettings { samples: 4, ..s };
@@ -399,10 +345,8 @@ mod tests {
             };
             assert!(!plan.subpixel_visibility);
             let continuous = RayPlan::resolve(multi, &[]).unwrap();
-            assert!(continuous.subpixel_visibility);
-            assert!(!continuous.jitter);
-            assert_eq!(plan.motion, continuous.motion);
-            assert!(RayPlan::resolve(still, &[]).unwrap().subpixel_visibility);
+            assert_eq!(plan, continuous);
+            assert_eq!(plan, RayPlan::resolve(still, &[]).unwrap());
             assert_eq!(plan.motion, RayMotion::Secondary);
         }
     }

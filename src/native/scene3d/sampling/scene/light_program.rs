@@ -15,14 +15,14 @@ impl Programs {
         routes: Sequences,
         selection: LightSelection,
     ) -> Result<&ShaderPipeline> {
-        let grid = selection != LightSelection::LightBvh;
+        let grid = selection != LightSelection::NeeAt;
         let mask = routes.algorithm_mask();
         if self
             .cached
             .as_ref()
             .is_none_or(|(l, m, g, _)| !l.supports(layout) || *m != mask || *g != grid)
         {
-            let mut inputs = vec!["receivers", "emitters", "light_tree", "sky"];
+            let mut inputs = vec!["receivers", "emitters", "light_distribution", "sky"];
             if grid {
                 inputs.push("light_cells");
             }
@@ -30,15 +30,16 @@ impl Programs {
                 inputs.push("ti_mask");
             }
             layout.append_inputs(&mut inputs, false);
-            let address = super::light_tree::ADDRESS;
+            let address = super::light_distribution::ADDRESS;
             let header = resident::routed_prelude(
                 routes,
                 &format!(
-                    "#define TI_LIGHT_GRID {}\n{QUERY}\n{address}\n{}\n{}\n{}\n{}",
+                    "#define TI_LIGHT_GRID {}\n{QUERY}\n{address}\n{}\n{}\n{}\n{}\n{}",
                     u32::from(grid),
                     include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
                     include_str!("../../../../shaders/sampling/scene/light_segment.hlsli"),
-                    include_str!("../../../../shaders/sampling/scene/light_bvh.hlsli"),
+                    include_str!("../../../../shaders/sampling/scene/nee_global.hlsli"),
+                    include_str!("../../../../shaders/sampling/scene/nee_select.hlsli"),
                     include_str!("../../../../shaders/sampling/scene/light_candidate.hlsli"),
                 ),
             );

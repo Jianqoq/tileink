@@ -17,7 +17,7 @@ def regressions(root, prior=None):
         with prior.open(newline='') as stream:
             selected = {(row['stage'], row['scene'], row['api'], row['spp'])
                         for row in csv.DictReader(stream)}
-    for case in ('hybrid', 'path', 'pan'):
+    for case in ('path', 'pan'):
         before = load(root, case, 'before')
         for key, row in load(root, case, 'final').items():
             old = before[key]
@@ -53,8 +53,7 @@ def repeat(root, binaries, frames, api_filter=None, prior=None):
                             raise ValueError(f'changed capture for {saved/name}')
                     row = dict(stage=case, scene=scene, api=api, order=i, phase=phase, **timing,
                                transport_ms=passes['Ray transport'],
-                               primary_ms=sum(passes.get(k, 0) for k in
-                                              ('Raster visibility', 'G-buffer resolve', 'Primary visibility')))
+                               primary_ms=passes.get('Primary visibility', 0))
                     if writer is None:
                         writer = csv.DictWriter(out, tuple(row), lineterminator='\n')
                         writer.writeheader()

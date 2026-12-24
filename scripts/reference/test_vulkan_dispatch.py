@@ -45,13 +45,11 @@ class VulkanDispatch(unittest.TestCase):
     def test_fixed_camera_gpu(self):
         count = 4000
         base = {k: v for k, v in os.environ.items() if not k.startswith('TRACE_')}
-        for schedule, mode in [('mega', 'hybrid'), ('local', 'hybrid'), ('local', 'path')]:
+        for schedule, mode in [('mega', 'path'), ('local', 'path')]:
             with self.subTest(schedule=schedule, mode=mode), tempfile.TemporaryDirectory() as out:
                 env = dict(base, TRACE_SCHEDULE=schedule, TRACE_MODE=mode,
                            TRACE_ROULETTE='0', TRACE_SPP='1', TRACE_FRAMES=str(count),
                            TRACE_TIMINGS_ONLY='1')
-                if mode == 'hybrid':
-                    env['TRACE_DIRECT'] = 'deferred'
                 subprocess.run([env['TILEINK_VULKAN_TRACE'], env['TILEINK_VULKAN_SCENE'],
                                 'live', out], check=True, env=env)
                 longest, summary = check_timeline(Path(out) / 'vulkan-1-frames.csv', count)

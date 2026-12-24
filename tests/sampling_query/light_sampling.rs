@@ -55,7 +55,7 @@ fn light_sampling_shared_requests_avoid_duplicate_draws() -> Result<()> {
     fixture(
         |_, d, view, lights, hits, draw| {
             let a = LightRequest {
-                selection: LightSelection::LightBvh,
+                selection: LightSelection::NeeAt,
                 index: 0,
                 mask: 0,
             };

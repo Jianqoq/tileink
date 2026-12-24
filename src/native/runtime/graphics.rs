@@ -25,16 +25,6 @@ pub(in crate::native) enum PrimitiveId {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Program {
     Basic,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    Visibility,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    VisibilityExtended,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    Cutout,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    CutoutSequential,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    CutoutExtended,
     Surface,
     Blocks,
     Graph,
@@ -64,15 +54,7 @@ impl Program {
                 code as &[u8]
             }};
         }
-        let vertex = if matches!(self, Self::Visibility | Self::VisibilityExtended) {
-            shader!("visibility_vertex_main")
-        } else if matches!(self, Self::Cutout) {
-            shader!("cutout_vertex_main")
-        } else if matches!(self, Self::CutoutSequential) {
-            shader!("cutout_seq_vertex_main")
-        } else if matches!(self, Self::CutoutExtended) {
-            shader!("cutout_ext_vertex_main")
-        } else if matches!(self, Self::Basic) {
+        let vertex = if matches!(self, Self::Basic) {
             shader!("vertex_main")
         } else if matches!(
             self,
@@ -84,9 +66,6 @@ impl Program {
         };
         let fragment = match self {
             Self::Basic => shader!("fragment_main"),
-            Self::Visibility | Self::VisibilityExtended => shader!("visibility_fragment_main"),
-            Self::Cutout | Self::CutoutExtended => shader!("cutout_fragment_main"),
-            Self::CutoutSequential => shader!("cutout_seq_fragment_main"),
             Self::Surface => shader!("surface_fragment_main"),
             Self::Blocks => shader!("blocks_fragment_main"),
             Self::Graph => shader!("graph_fragment_main"),
@@ -101,10 +80,6 @@ impl Program {
     pub const fn slots(self) -> u32 {
         match self {
             Self::Basic => 1,
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::Visibility | Self::VisibilityExtended => 1,
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            Self::Cutout | Self::CutoutExtended | Self::CutoutSequential => 2,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             Self::Resolve | Self::ResolveFixed => 6,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -146,7 +121,7 @@ impl SurfaceKey {
         let state = [
             // The two visibility layouts share bytecode. Reserve bit 1
             // for their stride without invalidating existing graphics keys.
-            u8::from(self.hdr) | (u8::from(self.program == Program::VisibilityExtended) << 1),
+            u8::from(self.hdr),
             u8::from(self.blend),
             self.samples as u8,
             self.program.slots() as u8,

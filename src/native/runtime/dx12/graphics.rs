@@ -47,7 +47,6 @@ impl Geometry {
 
 pub(crate) struct Surface {
     pub(crate) slots: u32,
-    extended: bool,
     format: DXGI_FORMAT,
     multisampled: bool,
     size: [u32; 2],
@@ -323,11 +322,6 @@ impl Dx12 {
         }
         Ok(Surface {
             slots: key.program.slots(),
-            extended: matches!(
-                key.program,
-                super::super::graphics::Program::VisibilityExtended
-                    | super::super::graphics::Program::CutoutExtended
-            ),
             format,
             multisampled: samples > 1,
             size,
@@ -452,7 +446,7 @@ pub(super) fn record(
                             BufferLocation: mesh.vertex.page.buffer.GetGPUVirtualAddress()
                                 + mesh.vertex.offset,
                             SizeInBytes: mesh.vertex.len,
-                            StrideInBytes: if surface.extended || pass.surface_inputs.is_some() {
+                            StrideInBytes: if pass.surface_inputs.is_some() {
                                 88
                             } else {
                                 32

@@ -72,7 +72,6 @@ pub struct GpuVisibility {
     moving: QueryKernel,
     hits: NativeTexture,
     // Only a private stream may alias the depth-tested ID texture.
-    pub(super) raster_bits: Option<u32>,
     // A private Path pass has proved it can produce all requested guides
     // itself. Full remains the requested layout if a later frame needs it.
     pub(super) source: PrimarySource,
@@ -167,7 +166,6 @@ impl GpuVisibility {
             kernel: QueryKernel::new(QueryKind::Primary(layout)),
             moving: QueryKernel::new(QueryKind::Moving),
             layout,
-            raster_bits: None,
             source: PrimarySource::Rays,
             hits: texture(
                 d,
@@ -414,7 +412,7 @@ impl GpuVisibility {
     /// # Errors
     /// Invalid camera, stale pose, foreign device, or command recording failure.
     pub fn run(&mut self, scene: &QueryView, camera: PrimaryCamera) -> Result<NativeSubmission> {
-        self.submit_primary(scene, camera, None)
+        self.submit_primary(scene, camera)
     }
     pub(in crate::native::scene3d) fn inline_lighting_allowed(
         &self,
@@ -485,7 +483,6 @@ impl GpuVisibility {
         &mut self,
         scene: &QueryView,
         camera: PrimaryCamera,
-        raster: Option<(&NativeTexture, u32)>,
     ) -> Result<NativeSubmission> {
         if self.layout == PrimaryLayout::Camera {
             return Err(invalid("camera-only visibility cannot record a hit atlas"));
@@ -497,7 +494,6 @@ impl GpuVisibility {
                 &self.device,
                 [self.size[0], self.size[1] * self.layout.planes()],
             )?;
-            self.raster_bits = None;
             self.materials_ready = false;
         }
         let last = self.previous(scene, camera);
@@ -545,10 +541,7 @@ impl GpuVisibility {
         raw.extend_from_slice(bytemuck::cast_slice(changes));
         raw.resize(raw.len().next_multiple_of(16), 0);
         let mut b = NativeShaderBatch::new(&self.device.context);
-        let mut config = params(self.size);
-        if let Some((_, bits)) = raster {
-            config[0][2] = bits;
-        }
+        let config = params(self.size);
         let mut args = vec![
             b.buffer(bytemuck::bytes_of(&config).to_vec())?,
             b.buffer(raw)?,
@@ -574,9 +567,6 @@ impl GpuVisibility {
         };
         let hits = b.overwrite_texture(target)?;
 
-        if let Some((ids, _)) = raster {
-            args.push(b.import_texture(ids)?);
-        }
         let kernel = if let Some(image) = prior {
             args.push(b.import_texture(&image.texture)?);
             &mut self.moving
@@ -584,11 +574,11 @@ impl GpuVisibility {
             &mut self.kernel
         };
         args.push(hits);
-        b.record(kernel.program(scene, self.size, raster.is_some())?, &args)?;
+        b.record(kernel.get(scene, self.size)?, &args)?;
         if let (Some(motion), Some(extent)) = (&mut self.motion, capture) {
             if self.last.is_none() {
                 b.prewarm(
-                    self.moving.program(scene, self.size, raster.is_some())?,
+                    self.moving.get(scene, self.size)?,
                     scene.partition_count() != 0,
                 );
             }
@@ -623,7 +613,6 @@ impl GpuVisibility {
             )?;
         }
         let job = b.submit()?;
-        self.raster_bits = None;
         self.publish(scene, camera, rotate);
         Ok(job)
     }
@@ -663,44 +652,22 @@ impl GpuVisibility {
 pub(in crate::native::scene3d) enum PrimarySource {
     Rays,
     InlinePath,
-    Raster,
-    Inline,
 }
 impl PrimarySource {
     pub(super) const fn traces_camera(self) -> bool {
         matches!(self, Self::InlinePath)
     }
 }
-
-// Choose one primary producer per live frame. A shared hit atlas is
-// authoritative for allocation, reuse, transport and reconstruction.
-// Receipts stay on the same queue. No readback or host wait between phases.
-#[derive(Default)]
-pub(in crate::native::scene3d) struct ViewBuffer {
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    raster: Option<super::Raster>,
-}
-impl ViewBuffer {
-    pub(in crate::native::scene3d) const fn rasterized(&self) -> bool {
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        {
-            self.raster.is_some()
-        }
-        #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
-        {
-            false
-        }
-    }
-    // Return logical attachment bytes per pixel, including retained depth.
+impl GpuVisibility {
     pub(in crate::native::scene3d) fn submit(
         &mut self,
-        hits: &mut GpuVisibility,
         scene: &QueryView,
         camera: PrimaryCamera,
         source: PrimarySource,
         jobs: &mut Vec<NativeSubmission>,
         start: std::time::Instant,
     ) -> Result<u64> {
+        let hits = self;
         hits.source = source;
         if hits.layout == PrimaryLayout::Camera || source.traces_camera() {
             // The integrator traces the camera ray. Animated meshes still
@@ -720,74 +687,6 @@ impl ViewBuffer {
             return Ok(0);
         }
         let bytes = 16 * u64::from(hits.layout.planes());
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        if source != PrimarySource::Rays {
-            let inline = matches!(source, PrimarySource::Inline)
-                && hits
-                    .material
-                    .as_ref()
-                    .is_some_and(|m| m.standard && !m.has_solids);
-            // Reuse the resolved buffer only if no downstream pass needs a
-            // fresh motion field. A compatible parent alone is insufficient:
-            // a transform may have changed while preserving all hit IDs.
-            if self.raster.is_some()
-                && hits.raster_bits.is_some() == inline
-                && hits.motion.is_none()
-                && hits.materials_ready
-                && hits.matches_scene(scene)
-                && hits
-                    .previous(scene, camera)
-                    .is_some_and(|(old, _)| old.view_projection == camera.view_projection)
-            {
-                hits.publish(scene, camera, false);
-                return Ok(if inline { 12 } else { bytes + 12 });
-            }
-            if let Some(bits) =
-                super::Raster::prepare(&mut self.raster, &hits.device.context, scene, hits.size)?
-            {
-                let raster = self
-                    .raster
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing raster surface"))?;
-                let (visibility, draws) = raster.draw(
-                    scene,
-                    camera.view_projection,
-                    bits,
-                    &hits
-                        .material
-                        .as_ref()
-                        .ok_or_else(|| invalid("missing raster palette"))?
-                        .solid_rows,
-                )?;
-                jobs.push(visibility.measured("Raster visibility", start, draws));
-                if inline {
-                    matrices(camera.view_projection, None)?;
-                    let build = std::time::Instant::now();
-                    if let Some(job) = hits.capture_poses(scene)? {
-                        jobs.push(job.measured("Scene build and pose history", build, 0));
-                    }
-                    hits.hits = raster.ids().clone();
-                    hits.raster_bits = Some(bits);
-                    hits.spare = None;
-                    hits.publish(scene, camera, false);
-                    return Ok(12);
-                }
-                let resolve = std::time::Instant::now();
-                jobs.push(
-                    hits.submit_primary(scene, camera, Some((raster.ids(), bits)))?
-                        .measured("G-buffer resolve", resolve, 0),
-                );
-                return Ok(bytes + 12);
-            }
-        }
-        // A view may have just switched from opaque raster visibility
-        // to ray-query coverage after a material edit.
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        {
-            self.raster = None;
-        }
-        #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
-        let _ = source;
         jobs.push(
             hits.run(scene, camera)?
                 .measured("Primary visibility", start, 0),

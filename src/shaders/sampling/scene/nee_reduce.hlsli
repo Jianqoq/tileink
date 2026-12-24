@@ -1,45 +1,54 @@
-// Each pixel votes once with a contribution-weighted light. Build one
-// sorted 128-entry distribution per jittered tile. A pixel reprojects to
-// the corresponding list only after validating its own depth and object.
+// The path queue is finished. Its two scratch words per pixel can now
+// hold a half-resolution proposal without allocating another texture.
 RWByteAddressBuffer records:register(u1);
-groupshared float mass[64];
-groupshared uint ids[64];
+uint2 ti_at_bound(int2 q){return uint2(clamp(q,0,int2(extent)-1));}
+uint2 ti_at_read(int2 q){return records.Load2(ti_at_pixel(ti_at_bound(q))+8u);}
+uint ti_at_global(uint h){
+    uint n=records.Load(ti_at_counts());
+    return 1u+records.Load(ti_at_proxies()+4u*(ti_at_hash(h)%n));
+}
+[numthreads(8,8,1)]
+void nee_neighborhood(uint2 cell:SV_DispatchThreadID){
+    uint2 origin=cell*2u;
+    if(any(origin>=extent))return;
+    uint base=ti_at_pixel(origin);
+    uint seed=ti_at_hash(base^frame);
+    uint2 group=0;
+    [unroll]for(uint i=0u;i<16u;i++){
+        int2 delta=int2(i&3u,i>>2)-1;
+        float influence=all(uint2(delta)<2u)?1.0f:TI_AT_FADE;
+        group=ti_at_merge(group,ti_at_read(int2(origin)+delta),influence,seed+i);
+    }
+    if(group.x==0u)group.x=ti_at_global(seed+16u);
+    records.Store2(base+16u,group);
+}
+uint2 ti_at_near(int2 q){
+    return records.Load2(ti_at_pixel(ti_at_bound(q)&~1u)+16u);
+}
+uint ti_at_compact(uint id){
+    return 1u+ti_at_leader(id-1u,records.Load(ti_at_counts()+4u*id));
+}
 groupshared uint keys[128];
 [numthreads(8,8,1)]
 void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_GroupID){
-    uint2 q=p-ti_at_shift(frame);
-    uint2 v=0;
-    if(all(q<extent))v=records.Load2(ti_at_pixel(q)+8u);
-    if(v.x!=0){
-        records.InterlockedAdd(ti_at_bins()+4u*v.x,1u);
+    int2 q=int2(p)-int2(ti_at_shift(frame));
+    uint2 vote=ti_at_read(q);
+    uint id=vote.x&~TI_AT_FAR;
+    if(id!=0u && all(uint2(q)<extent)){
+        records.InterlockedAdd(ti_at_bins()+4u*id,1u);
         records.InterlockedAdd(ti_at_bins(),1u);
-    }
-    // Local tables use the same frame's run membership as their counts.
-    // Keep per-primitive global votes so a later split loses no identities.
-    uint leader=0;
-    if(v.x!=0u)leader=1u+ti_at_leader(v.x-1u,records.Load(ti_at_counts()+4u*v.x));
-    ids[lane]=leader;
-    mass[lane]=asfloat(v.y);
-    GroupMemoryBarrierWithGroupSync();
-    [unroll]for(uint k=1;k<64u;k*=2u){
-        float part=lane>=k?mass[lane-k]:0;
-        GroupMemoryBarrierWithGroupSync();
-        mass[lane]+=part;
-        GroupMemoryBarrierWithGroupSync();
     }
     uint tile=g.x+ti_at_grid().x*g.y;
     uint addr=ti_at_tiles()+tile*512u;
-    uint h=tile+frame*0x9e3779b9u;
-    h=(h^(h>>16))*0x7feb352du;
-    h=(h^(h>>15))*0x846ca68bu;
-    float u=float((h^(h>>16))>>8)*(1.0f/16777216.0f);
-    [unroll]for(uint pair=0;pair<2u;pair++){
-        uint i=lane+pair*64u;
-        float target=mass[63]*min(0.99999994f,(float(i)+u)/128.0f);
-        uint j=0;
-        [unroll]for(uint k=32;k>0;k>>=1)if(mass[j+k-1u]<=target)j+=k;
-        keys[i]=ids[j];
-    }
+    uint seed=ti_at_hash(tile*64u+lane+frame*0x9e3779b9u);
+    uint2 core=ti_at_merge(int(vote.x)>0?vote:uint2(0,0),ti_at_near(q),TI_AT_FADE,seed);
+    if(core.x==0u)core.x=ti_at_global(seed+1u);
+    // Cover the immediate 8x8 receivers and stratify the remaining half
+    // over a 32x32 neighborhood. Repeated keys retain their multiplicity.
+    int2 cell=int2(lane&7u,lane>>3);
+    int2 halo=q+cell*3-12+int2(seed&3u,(seed>>2)&3u);
+    keys[lane]=ti_at_compact(core.x);
+    keys[lane+64u]=ti_at_compact(ti_at_near(halo).x);
     GroupMemoryBarrierWithGroupSync();
     [loop]for(uint width=2;width<=128;width*=2){
         [loop]for(uint gap=width/2;gap>0;gap/=2){

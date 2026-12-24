@@ -1,4 +1,4 @@
-//! All three modes share exactly one radiance kernel. Only primary
+//! Path and Reference share exactly one radiance kernel. Only primary
 //! visibility, frame addressing and ownership of next-event samples differ.
 use super::{
     GpuLights, GpuReferenceTracer, GpuVisibility, QueryView, ReferenceSettings, Result, invalid,
@@ -7,8 +7,6 @@ use crate::{NativeSubmission, NativeTexture};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TransportMode {
-    /// Reuse the visibility pass, trace secondary rays.
-    Hybrid,
     /// Trace independent camera and continuation rays.
     #[default]
     Path,
@@ -68,10 +66,9 @@ impl Default for TransportSettings {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Inputs<'a> {
+pub(super) struct Inputs {
     pub frame_seeds: Option<super::radiance::FrameSeeds>,
     pub settings: TransportSettings,
-    pub raster: Option<&'a NativeTexture>,
 }
 
 /// Unfiltered GPU inputs from a single, matching visibility generation.
@@ -79,10 +76,6 @@ pub struct TransportSignals<'a> {
     /// Six full-resolution rows of planes, top to bottom: diffuse and
     /// specular radiance (alpha = energy-weighted hit distance), world
     /// normal/roughness, diffuse albedo, F0 and unfiltered emission.
-    /// Multisample Hybrid reconstruction appends an off-surface RGB
-    /// contribution and the signed guide coverage. Its magnitude is the
-    /// fraction on the guide. Negative indicates only directly visible
-    /// emission or sky, with no scattered radiance in any sample.
     pub split: Option<&'a NativeTexture>,
     /// Current-frame RTXPT guides when secondary motion is requested.
     pub rtxpt: Option<&'a NativeTexture>,
@@ -159,8 +152,6 @@ pub struct GpuTransport {
     cache: super::RadianceCache,
     /// Optional path reuse for a single stratified Path sample.
     pub restir_pt: Option<RestirPtEnhanced>,
-    /// Temporal direct-light feedback, independent of path reuse.
-    pub nee_at: bool,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
@@ -174,9 +165,7 @@ pub struct GpuTransport {
     pub vertex_merging: bool,
     /// Two or four independent suffixes share one pixel sample and its prefix.
     pub caustic_branches: u32,
-    /// Emit guide-aligned diffuse and specular signals. Viewport Hybrid
-    /// keeps other surfaces separate when sampling across a pixel.
-    /// Off by default to avoid auxiliary allocations.
+    /// Emit guide-aligned diffuse and specular signals.
     pub split_signals: bool,
     /// Produce current-frame RTXPT guides for a standalone `RayFilter::Rtxpt`.
     /// Viewport pipelines select this automatically.
@@ -224,7 +213,6 @@ impl GpuTransport {
             schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
             restir_pt: None,
-            nee_at: false,
             caustic_splitting: false,
             photon_radius: 0.,
             vertex_merging: false,
@@ -259,29 +247,24 @@ impl GpuTransport {
         if let Some(pt) = self.restir_pt {
             pt.validate()?;
         }
-        if self.nee_at && self.restir_pt.is_some() {
-            return Err(invalid("choose either NEE-AT or ReSTIR PT"));
-        }
-        if (self.nee_at || self.restir_pt.is_some())
-            && (settings.mode != TransportMode::Path
-                || !matches!(
-                    self.schedule,
-                    PathSchedule::Local | PathSchedule::Megakernel
-                )
-                || settings.rays.samples != 1
-                || self.sampling != PathSampling::Stratified
-                || !self.joint_mis
-                || self.caustic_splitting
-                || self.path_guiding
-                || self.vertex_merging
-                || self.photon_radius > 0.
-                || frame_seeds.is_some())
-        {
+        let independent = !(settings.mode != TransportMode::Path
+            || !matches!(
+                self.schedule,
+                PathSchedule::Local | PathSchedule::Megakernel
+            )
+            || self.sampling != PathSampling::Stratified
+            || !self.joint_mis
+            || self.caustic_splitting
+            || self.path_guiding
+            || self.vertex_merging
+            || self.photon_radius > 0.
+            || frame_seeds.is_some());
+        if self.restir_pt.is_some() && (!independent || settings.rays.samples != 1) {
             return Err(invalid(
-                "adaptive light or path reuse requires one stratified, uncached Path sample with joint MIS",
+                "path reuse requires one stratified, uncached Path sample with joint MIS",
             ));
         }
-        self.core.nee_at = self.nee_at;
+        self.core.nee_feedback = independent && self.restir_pt.is_none();
         self.core.restir_pt = self.restir_pt;
         if frame_seeds.is_some()
             && (settings.mode != TransportMode::Path
@@ -299,7 +282,7 @@ impl GpuTransport {
             ));
         }
         if self.rtxpt_guides && settings.mode == TransportMode::Reference {
-            return Err(invalid("RTXPT requires Hybrid or Path transport"));
+            return Err(invalid("RTXPT requires Path transport"));
         }
         self.core.split = self.split_signals && settings.mode != TransportMode::Reference;
         self.core.guiding = self.path_guiding && settings.mode != TransportMode::Reference;
@@ -323,70 +306,14 @@ impl GpuTransport {
             primary,
             lights,
             Inputs {
-                settings,
                 frame_seeds,
-                raster: None,
+                settings,
             },
         )?;
-        if settings.mode == TransportMode::Hybrid || self.core.split || self.core.rtxpt {
+        if self.core.split || self.core.rtxpt {
             self.guides = Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
         }
         Ok(job)
-    }
-    /// Use an engine-supplied four-plane RGBA32F visibility atlas in the
-    /// `GpuVisibility::hits` layout. The caller owns the matching camera, TLAS
-    /// slot/primitive IDs and perspective-correct barycentrics.
-    /// # Errors
-    /// Rejects a non-Hybrid configuration or incompatible visibility.
-    pub fn render_raster(
-        &mut self,
-        scene: &QueryView,
-        primary: &GpuVisibility,
-        lights: &GpuLights,
-        hits: &NativeTexture,
-        settings: TransportSettings,
-    ) -> Result<NativeSubmission> {
-        if self.nee_at || self.restir_pt.is_some() {
-            return Err(invalid("NEE-AT and ReSTIR PT require Path transport"));
-        }
-        self.core.nee_at = false;
-        self.core.restir_pt = None;
-        if self.cache.frame_seeds(primary.extent().1)?.is_some() {
-            return Err(invalid("frame cache requires Path transport"));
-        }
-        if settings.mode != TransportMode::Hybrid
-            || hits.size() != primary.hits().size()
-            || hits.format != primary.hits().format
-            || hits.array
-            || !hits.context.shares_device(&primary.hits().context)
-        {
-            return Err(invalid("invalid external visibility for hybrid transport"));
-        }
-        self.core.schedule = self.schedule;
-        self.core.joint_mis = self.joint_mis;
-        self.core.split = false;
-        self.core.guiding = false;
-        self.core.rtxpt = false;
-        self.core.vertex_merging = self.vertex_merging;
-        self.core.photon_radius = self.photon_radius;
-        self.core.caustics = if self.caustic_splitting {
-            self.caustic_branches
-        } else {
-            1
-        };
-        self.guides = None;
-        self.core.sampling = self.sampling;
-        self.core.adaptive_target_error = self.adaptive_target_error;
-        self.core.integrate(
-            scene,
-            primary,
-            lights,
-            Inputs {
-                settings,
-                frame_seeds: None,
-                raster: Some(hits),
-            },
-        )
     }
     /// Log luminance mean, temporal variance, effective age and number of
     /// paths allocated before optional caustic splitting. Only when
@@ -400,18 +327,11 @@ impl GpuTransport {
     pub const fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
     }
-    pub(in crate::native::scene3d) const fn set_lighting_options(
-        &mut self,
-        deferred: bool,
-        denoise: [f32; 3],
-        roulette_scale: Option<f32>,
-    ) {
-        self.core.deferred_direct = deferred;
-        self.core.indirect_denoise = denoise;
-        self.core.roulette_scale = roulette_scale;
+    pub(in crate::native::scene3d) const fn set_subpixel(&mut self, enabled: bool) {
+        self.core.subpixel = enabled;
     }
-    pub(in crate::native::scene3d) const fn set_hybrid_film(&mut self, shift: Option<[f32; 2]>) {
-        self.core.hybrid_film = shift;
+    pub(in crate::native::scene3d) const fn set_roulette(&mut self, scale: Option<f32>) {
+        self.core.roulette_scale = scale;
     }
     pub(in crate::native::scene3d) fn accumulation_bytes(&self) -> u64 {
         self.core.accumulation_bytes()

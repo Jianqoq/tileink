@@ -31,7 +31,8 @@ struct Options {
     file: PathBuf,
     size: [u32; 2],
     filter: Option<Filter>,
-    nee_at: Option<bool>,
+    max_bounces: Option<u32>,
+    roulette: Option<bool>,
     smoke: Option<PathBuf>,
 }
 
@@ -49,7 +50,8 @@ impl Options {
         let mut args = env::args_os().skip(1);
         let mut file = None;
         let mut filter = None;
-        let mut nee_at = None;
+        let mut max_bounces = None;
+        let mut roulette = None;
         let mut size = [1280, 720];
         let mut smoke = None;
         while let Some(arg) = args.next() {
@@ -57,8 +59,20 @@ impl Options {
                 Some("--size") => {
                     size = dimensions(&args.next().ok_or("Missing size")?.to_string_lossy())?;
                 }
-                Some("--nee-at") => nee_at = Some(true),
-                Some("--no-nee-at") => nee_at = Some(false),
+                Some("--max-bounces") => {
+                    let n = args
+                        .next()
+                        .ok_or("Missing bounce count")?
+                        .to_string_lossy()
+                        .parse::<u32>()
+                        .map_err(|_| "Expected max bounces in 0..=32")?;
+                    if n > 32 {
+                        return Err("Expected max bounces in 0..=32".into());
+                    }
+                    max_bounces = Some(n);
+                }
+                Some("--roulette") => roulette = Some(true),
+                Some("--no-roulette") => roulette = Some(false),
                 Some("--raw") => filter = Some(Filter::Off),
                 Some("--rr") => filter = Some(Filter::RtxptF),
                 Some("--smoke") => {
@@ -68,7 +82,7 @@ impl Options {
                 }
                 Some("--help" | "-h") => {
                     println!(
-                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--nee-at | --no-nee-at] [--smoke folder]"
+                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--max-bounces N] [--roulette | --no-roulette] [--smoke folder]"
                     );
                     return Ok(None);
                 }
@@ -87,7 +101,8 @@ impl Options {
             file: file.canonicalize()?,
             size,
             filter,
-            nee_at,
+            max_bounces,
+            roulette,
             smoke,
         }))
     }
@@ -178,8 +193,11 @@ pub fn run() -> Result {
     if let Some(filter) = opt.filter {
         frame.filter = filter;
     }
-    if let Some(enabled) = opt.nee_at {
-        frame.nee_at = enabled;
+    if let Some(n) = opt.max_bounces {
+        frame.bounces = n;
+    }
+    if let Some(enabled) = opt.roulette {
+        frame.path_roulette = enabled;
     }
     frame.single_frame = false;
     frame.reset = true;

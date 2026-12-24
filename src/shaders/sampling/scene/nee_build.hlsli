@@ -2,7 +2,7 @@
 // a textured triangle whose initial quadrature happened to miss its light.
 RWByteAddressBuffer records:register(u1);
 ByteAddressBuffer history:register(t2);
-Texture2D<float4> hierarchy:register(t3);
+Texture2D<float4> distribution:register(t3);
 groupshared uint sums[64];
 uint scan(uint count,uint lane){
     sums[lane]=count;
@@ -14,10 +14,6 @@ uint scan(uint count,uint lane){
         GroupMemoryBarrierWithGroupSync();
     }
     return sums[lane];
-}
-float2 power(uint node){
-    uint2 a=ti_node_at(node,0);
-    return float2(hierarchy.Load(int3(a,0)).w,hierarchy.Load(int3(a+uint2(0,1),0)).w);
 }
 Texture2D<float4> sources:register(t4);
 
@@ -68,16 +64,18 @@ uint signature(float4 rgb,float4 pos,float4 a,float4 b){
 // All lanes in a run reduce the same statistics, including its feedback.
 groupshared float4 bounds_lo[64],bounds_hi[64],energy[64];
 groupshared uint owner[64];
+groupshared float3 signed_area[64];
 [numthreads(8,8,1)]
 void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
     uint group=g.x+128u*g.y;
     uint i=64u*group+lane;
     uint id=0;
     float4 lo=0,hi=0,stat=0;
+    float3 oriented=0;
     bool isFiniteLight=false;
     if(i<lights){
-        uint leaf=uint(hierarchy.Load(int3(ti_node_at(base+i,2),0)).y);
-        float2 root=power(1u),flux=power(base+leaf);
+        float2 root=distribution.Load(int3(0,0,0)).xy;
+        float2 flux=distribution.Load(int3(ti_power_at(i),0)).xy;
         float4 rgb=sources.Load(int3(ti_emitter_at(i,0),0));
         float4 pos=sources.Load(int3(ti_emitter_at(i,1),0));
         float4 a=sources.Load(int3(ti_emitter_at(i,2),0));
@@ -86,13 +84,14 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
         isFiniteLight=kind>0u && kind<6u;
         bool triangleLight=kind==4u || kind==5u;
         if(triangleLight)id=uint(sources.Load(int3(ti_emitter_at(i,4),0)).y)+1u;
+        oriented=triangleLight?cross(a.xyz,b.xyz)*0.5f:0;
         float area=kind>=3u?length(cross(a.xyz,b.xyz))*(triangleLight?0.5f:1.0f):0.0f;
         float3 extent3=kind==3u?0.5f*(abs(a.xyz)+abs(b.xyz)):0;
+        if(kind==1u||kind==2u)extent3=b.xxx;
         float3 corner=pos.xyz-(triangleLight?(a.xyz+b.xyz)/3.0f:0);
         lo=float4(corner+(triangleLight?min(0,min(a.xyz,b.xyz)):-extent3),flux.x);
         hi=float4(corner+(triangleLight?max(0,max(a.xyz,b.xyz)):extent3),flux.x);
-        float2 relative=flux/max(root,1e-30f);
-        float q=(relative.x+relative.y)/max(1u,uint(root.x>0)+uint(root.y>0));
+        float q=ti_at_prior(flux,root);
         uint tag=signature(rgb,pos,a,b);
         uint addr=ti_at_signatures()+4u*i;
         records.Store(addr,tag);
@@ -100,9 +99,9 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
             uint votes=history.Load(ti_at_bins());
             if(tag!=history.Load(addr)){
                 // Ignore stale votes at changed slots and prioritize discovery.
-                q*=1.5f;
+                q*=1.25f;
             }else if(votes!=0u){
-                q=lerp(q,float(history.Load(ti_at_bins()+4u*(i+1u)))/float(votes),0.5f);
+                q=lerp(q,float(history.Load(ti_at_bins()+4u*(i+1u)))/float(votes),0.75f);
             }
         }
         stat=float4(area,flux.x,q,0);
@@ -113,20 +112,23 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
     float radius2=0.25f*dot(hi.xyz-lo.xyz,hi.xyz-lo.xyz);
     uint lod=0u;
     [unroll]for(uint level=1u;level<=6u;level++){
-        bounds_lo[lane]=lo;bounds_hi[lane]=hi;energy[lane]=stat;owner[lane]=id;
+        bounds_lo[lane]=lo;bounds_hi[lane]=hi;energy[lane]=stat;owner[lane]=id;signed_area[lane]=oriented;
         GroupMemoryBarrierWithGroupSync();
         uint j=lane^(1u<<(level-1u));
         float4 lower=min(lo,bounds_lo[j]),upper=max(hi,bounds_hi[j]);
         float4 merged=stat+energy[j];
         uint adjacent=owner[j];
+        oriented+=signed_area[j];
         GroupMemoryBarrierWithGroupSync();
         // Thin triangles can fail the compactness test individually yet
         // form a compact surface together. Test each scale independently.
         lo=lower;hi=upper;stat=merged;
         if(adjacent!=id)id=0u;
         float3 span=upper.xyz-lower.xyz;
+        // Preserve at least 90% of scalar area under vector addition.
+        // A compact patch spanning opposite sides wastes draws on back faces.
         if(id!=0u && lower.w>0 && upper.w<=32.0f*lower.w &&
-           dot(span,span)<=16.0f*merged.x){
+           dot(span,span)<=16.0f*merged.x && dot(oriented,oriented)>=0.81f*merged.x*merged.x){
             kept=merged;lod=level;
             center=(hi.xyz+lo.xyz)*0.5f;
             radius2=0.25f*dot(span,span);
@@ -134,10 +136,9 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
     }
     uint n=0;
     if(i<lights){
-        // Sum(q) <= 1.5 current + 0.5 past. Reserve one proxy per run,
+        // Sum(q) <= 1.25 current + 0.75 past. Reserve one proxy per run,
         // even for an emissive map whose initial quadrature missed a texel.
-        uint budget=min(lights*16u,3145728u);
-        uint count=1u+min(262143u,uint(saturate(kept.z*0.5f)*float(budget-lights)));
+        uint count=ti_at_tickets(kept.z,lights);
         records.Store(ti_at_counts()+4u*(i+1u),count|(lod<<24));
         if((lane&((1u<<lod)-1u))==0u){
             n=count;

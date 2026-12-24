@@ -12,7 +12,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Read, Seek, Write},
+    io::{Read, Seek, Write},
     path::Path,
 };
 use tileink::scene3d::{LodChain, Mesh, Msaa, Vertex, pbr, sampling::SamplingDevice};
@@ -44,6 +44,7 @@ struct Instance {
     pose: Option<u64>,
     model: [f32; 16],
     material: Surface,
+    emission_track: Option<usize>,
     gpu_material: Option<[u64; 2]>,
     // Optical properties can vary by object even when the mesh and
     // Blender material slots are shared. Some(0) is still a thin sheet.
@@ -56,11 +57,115 @@ struct Instance {
 struct Image {
     id: u64,
     size: [u32; 2],
+    #[serde(default)]
+    bc7_levels: u32,
 }
+impl Image {
+    fn levels(&self, dir: &Path) -> Result<Vec<Vec<u8>>> {
+        if self.bc7_levels == 0 {
+            return Ok(vec![fs::read(dir.join(format!("{}.rgba", self.id)))?]);
+        }
+        let mut size = self.size;
+        if size.contains(&0)
+            || size[0].max(size[1]) > 16384
+            || self.bc7_levels > size[0].max(size[1]).ilog2() + 1
+        {
+            return Err("invalid BC7 dimensions or mip count".into());
+        }
+        let mut file = fs::File::open(dir.join(format!("{}.bc7", self.id)))?;
+        let mut levels = Vec::new();
+        for _ in 0..self.bc7_levels {
+            let len = pbr::BlockFormat::Bc7
+                .level_bytes(size)
+                .ok_or("invalid BC7 level")?;
+            let mut level = vec![0; len];
+            file.read_exact(&mut level)?;
+            levels.push(level);
+            size = size.map(|n| (n / 2).max(1));
+        }
+        if file.read(&mut [0])? != 0 {
+            return Err("trailing BC7 data".into());
+        }
+        Ok(levels)
+    }
+}
+
+#[derive(Deserialize)]
+struct EmissionTrack {
+    keys: Vec<(f64, f32)>,
+}
+impl EmissionTrack {
+    fn sample(&self, time: f64) -> Result<f32> {
+        let Some(&(duration, _)) = self.keys.last() else {
+            return Err("empty emission track".into());
+        };
+        if !time.is_finite()
+            || duration <= 0.
+            || self.keys[0].0 != 0.
+            || self.keys.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || self
+                .keys
+                .iter()
+                .any(|(t, v)| !t.is_finite() || !v.is_finite() || *v < 0.)
+        {
+            return Err("invalid stepped emission track".into());
+        }
+        let t = time.rem_euclid(duration);
+        let after = self.keys.partition_point(|(k, _)| *k <= t);
+        Ok(self.keys[after - 1].1)
+    }
+}
+#[cfg(test)]
+mod source_tests {
+    use super::{EmissionTrack, Instance};
+    #[test]
+    fn step_lights_switch_on_the_key_and_loop_together() {
+        let mut track = EmissionTrack {
+            keys: vec![(0., 0.), (0.5, 7.), (1., 0.)],
+        };
+        for (time, value) in [(0., 0_f32), (0.49, 0.), (0.5, 7.), (1., 0.), (1.5, 7.)] {
+            assert_eq!(track.sample(time).unwrap().to_bits(), value.to_bits());
+        }
+        assert!(track.sample(f64::NAN).is_err());
+        track.keys[1].0 = 1.;
+        assert!(track.sample(0.).is_err());
+    }
+
+    #[test]
+    fn palette_distinguishes_highlights_mip_bias_and_animated_lights() {
+        let mut item: Instance = serde_json::from_value(serde_json::json!({
+            "id": 9, "geometry": 3, "model": vec![0.;16],
+            "material": {"count": 3,"color":[1,1,1],"rough":0.2,"metal":0,"spec":1,"glass":false}
+        }))
+        .unwrap();
+        let plain = item.material_key();
+        item.material.spec_gloss = Some([0.5; 3]);
+        let glossy = item.material_key();
+        assert!(plain != glossy);
+        assert_eq!(
+            item.appearance().workflow,
+            super::pbr::Workflow::SpecularGlossiness
+        );
+        item.material.texture_lod_bias = -1.;
+        let detailed = item.material_key();
+        assert!(glossy != detailed);
+        item.emission_track = Some(0);
+        assert!(detailed != item.material_key());
+        item.material.emission = [1.; 3];
+        let both = item.material_key();
+        assert!(!item.appearance().front_emission_only);
+        item.material.front_emission_only = true;
+        assert!(both != item.material_key());
+        assert!(item.appearance().double_sided && item.appearance().front_emission_only);
+    }
+}
+
 #[derive(Deserialize, Clone, Copy)]
 enum Lamp {
     Point {
         position: [f32; 3],
+        #[serde(default)]
+        radius: f32,
     },
     Directional {
         direction: [f32; 3],
@@ -70,6 +175,9 @@ enum Lamp {
         direction: [f32; 3],
         inner: f32,
         outer: f32,
+        smooth_spot: Option<[f32; 2]>,
+        #[serde(default)]
+        radius: f32,
     },
     Rectangle {
         center: [f32; 3],
@@ -80,13 +188,14 @@ enum Lamp {
 impl From<Lamp> for LightKind {
     fn from(lamp: Lamp) -> Self {
         match lamp {
-            Lamp::Point { position } => Self::Point { position },
+            Lamp::Point { position, .. } => Self::Point { position },
             Lamp::Directional { direction } => Self::Directional { direction },
             Lamp::Spot {
                 position,
                 direction,
                 inner,
                 outer,
+                ..
             } => Self::Spot {
                 position,
                 direction,
@@ -112,7 +221,6 @@ pub(crate) enum Filter {
 }
 #[derive(Deserialize)]
 enum Mode {
-    Hybrid,
     Path,
 }
 #[derive(Deserialize)]
@@ -152,6 +260,9 @@ pub(crate) struct RenderRequest {
     gpu_poses: Vec<pose_program::Job>,
     lights: Vec<(Lamp, [f32; 3])>,
     images: Vec<Image>,
+    #[serde(default)]
+    emission_tracks: Vec<EmissionTrack>,
+    animation_seconds: Option<f64>,
     sky: [f32; 3],
     environment: Option<Image>,
     yaw: f32,
@@ -162,10 +273,8 @@ pub(crate) struct RenderRequest {
     #[serde(default)]
     display: pbr::RayDisplay,
     #[serde(default)]
-    path_roulette: bool,
+    pub path_roulette: bool,
     restir_pt: Option<PathReuse>,
-    #[serde(default)]
-    pub nee_at: bool,
     roulette_threshold: Option<f32>,
     pub filter: Filter,
     mode: Mode,
@@ -208,12 +317,16 @@ impl Instance {
     fn material_key(&self) -> impl std::hash::Hash + Eq + use<> {
         let Surface {
             rtxpt,
+            exclude_from_nee,
+            front_emission_only,
             name: _,
             count: _,
             color,
             rough,
             metal,
             spec,
+            spec_gloss,
+            texture_lod_bias,
             glass,
             transmission,
             thickness,
@@ -245,6 +358,7 @@ impl Instance {
                 coat_roughness,
                 sheen_roughness,
                 anisotropy,
+                texture_lod_bias,
             ]
             .map(f32::to_bits),
             [
@@ -261,7 +375,17 @@ impl Instance {
             self.gpu_material,
             attenuation.map(|v| v.map(f32::to_bits)),
             glass,
-            (texture, emission_texture, data_maps, open_interface, rtxpt),
+            (
+                texture,
+                spec_gloss.map(|rgb| rgb.map(f32::to_bits)),
+                self.emission_track,
+                emission_texture,
+                data_maps,
+                open_interface,
+                rtxpt,
+                exclude_from_nee,
+                front_emission_only,
+            ),
             self.alpha_blend,
         )
     }
@@ -330,6 +454,8 @@ pub(crate) struct Output {
 
 pub(crate) struct Session {
     resident: Option<RayLayout>,
+    animation_start: Option<std::time::Instant>,
+    emission_values: Vec<f32>,
     output: Option<fs::File>,
     previous: Vec<Instance>,
     sources: Vec<usize>,
@@ -350,6 +476,8 @@ impl Session {
     pub(crate) fn new(ctx: &NativeContext) -> Self {
         Self {
             resident: None,
+            animation_start: None,
+            emission_values: Vec::new(),
             output: None,
             previous: Vec::new(),
             sources: vec![],
@@ -433,7 +561,7 @@ impl Session {
             }
         }
         let mut changed_layout = false;
-        // A saved Hybrid export may contain a unique leading corner for
+        // A saved export may contain a unique leading corner for
         // every triangle. Path only consumes the vertex attributes. Rebind
         // when switching back or when a stream starts driving this asset.
         let compact = |pose: bool, clusters: Option<u64>| {
@@ -597,16 +725,26 @@ impl Session {
         let pixels = f
             .images
             .iter()
-            .map(|i| fs::read(dir.join(format!("{}.rgba", i.id))))
-            .collect::<io::Result<Vec<_>>>()?;
+            .map(|i| i.levels(dir))
+            .collect::<Result<Vec<_>>>()?;
         let views = f
             .images
             .iter()
             .zip(&pixels)
-            .map(|(i, p)| pbr::AtlasImage::Rgba {
-                size: i.size,
-                base: p,
-                mips: &[],
+            .map(|(i, p)| {
+                if i.bc7_levels == 0 {
+                    pbr::AtlasImage::Rgba {
+                        size: i.size,
+                        base: &p[0],
+                        mips: &[],
+                    }
+                } else {
+                    pbr::AtlasImage::Blocks {
+                        size: i.size,
+                        format: pbr::BlockFormat::Bc7,
+                        levels: p,
+                    }
+                }
             })
             .collect::<Vec<_>>();
         let (atlas, job) = pbr::Atlas::upload_materials(ctx, &views, materials)?;
@@ -756,6 +894,25 @@ impl Session {
             )?;
             self.filter = f.filter;
         }
+        // Keep the atlas and geometry resident between step changes. Start
+        // playback after loading the first frame, not during shader compilation.
+        let time = f.animation_seconds.unwrap_or_else(|| {
+            if viewport {
+                self.animation_start
+                    .map_or(0., |start| start.elapsed().as_secs_f64())
+            } else {
+                0.
+            }
+        });
+        let values = f
+            .emission_tracks
+            .iter()
+            .map(|track| track.sample(time))
+            .collect::<Result<Vec<_>>>()?;
+        if values != self.emission_values {
+            self.resident = None;
+            self.emission_values = values;
+        }
         let mut materials = Vec::new();
         let mut segments = Vec::new();
         for &source in &self.material_sources {
@@ -772,6 +929,23 @@ impl Session {
             }
             let index = materials.len();
             let mut material = obj.appearance();
+            if let Some(track) = obj.emission_track {
+                material.emissive_strength *= self
+                    .emission_values
+                    .get(track)
+                    .ok_or("missing emission track")?;
+            }
+            for (slot, map) in material.maps.iter_mut().enumerate() {
+                let Some(map) = map else { continue };
+                if f.images[map.image].bc7_levels > 0
+                    && (slot == pbr::Slot::Surface as usize
+                        || (slot == pbr::Slot::Base as usize
+                            && obj.alpha_cutoff.is_none()
+                            && !obj.alpha_blend))
+                {
+                    map.minification = pbr::Minification::LinearMipNearest;
+                }
+            }
             if let Some(key) = obj.gpu_material {
                 let page = self.programs.bind(key, &mut material)?;
                 segments.push((index..index + 1, page));
@@ -800,7 +974,18 @@ impl Session {
             .lights
             .iter()
             .copied()
-            .map(|(l, e)| Light::new(l.into(), e))
+            .map(|(l, e)| Light {
+                smooth_spot: if let Lamp::Spot { smooth_spot, .. } = l {
+                    smooth_spot
+                } else {
+                    None
+                },
+                radius: match l {
+                    Lamp::Point { radius, .. } | Lamp::Spot { radius, .. } => radius,
+                    _ => 0.,
+                },
+                ..Light::new(l.into(), e)
+            })
             .collect();
         self.renderer.set_ray_display(if viewport {
             f.display
@@ -815,7 +1000,6 @@ impl Session {
             single_frame: f.single_frame,
             bounces: f.bounces,
             path_roulette: f.path_roulette,
-            nee_at: f.nee_at,
             restir_pt: f.restir_pt.as_ref().map(|pt| pbr::RestirPtEnhanced {
                 max_history: pt.max_history,
                 spatial_reuse: pt.spatial_reuse,
@@ -825,11 +1009,9 @@ impl Session {
                 .unwrap_or(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD),
             environment: f.sky,
             mode: match f.mode {
-                Mode::Hybrid => TransportMode::Hybrid,
                 Mode::Path => TransportMode::Path,
             },
             cache,
-            direct_lighting: pbr::DirectLighting::Deferred,
             schedule: PathSchedule::Local,
             ..Default::default()
         };
@@ -892,6 +1074,8 @@ impl Session {
             // The native compositor samples the display texture on this same GPU.
             // Skip the linear readback, exchange file and worker diagnostics.
             result.wait()?;
+            self.animation_start
+                .get_or_insert_with(std::time::Instant::now);
             self.resident = Some(layout);
             self.previous = std::mem::take(&mut f.objects);
             f.reuse_objects = true;
@@ -977,15 +1161,15 @@ impl Session {
             "ray_geometry": if result.stats.ray_clusters>0 {"RtxMegaGeometry"} else {"Tileink"},
             "ray_clusters":result.stats.ray_clusters,"triangles":result.stats.triangles,
             "schedule":self.renderer.ray_schedule().map(|s|format!("{s:?}")),
-            "path_roulette":settings.uses_path_roulette(plan.direct),
-            "roulette_threshold":settings.uses_path_roulette(plan.direct).then_some(settings.roulette_threshold),
+            "path_roulette":settings.uses_path_roulette(),
+            "roulette_threshold":settings.uses_path_roulette().then_some(settings.roulette_threshold),
             "orca_active":matches!(plan.cache,RadianceCache::Orca{..}),
             "orca_seed_percent":seeds.map(|(pct,_,_)|pct),
             "orca_voxel_size":seeds.map(|(_,size,_)|size),
             "orca_seed_pixels":seeds.map(|(_,_,count)|count),
             "orca_effective_percent":seeds.map(|(_,_,count)|100.*f64::from(count)/f64::from(w*h)),
-            "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
-        reply["nee_at"] = settings.nee_at.into();
+            "subpixel":plan.subpixel_visibility});
+        reply["nee_at"] = true.into();
         reply["nee_at_history_index"] = self.renderer.nee_at_history_index().into();
         reply["restir_pt"] = settings
             .restir_pt

@@ -68,10 +68,9 @@ def save_frame(path, pixels, scene):
 def run_case(name, api, spp, refs, capture):
     scene = scenes.create(name)
     options = scene.tileink
-    options.backend, options.mode, options.filter = api, "Path", "RR_RTXPT_F"
+    options.backend, options.filter = api, "RR_RTXPT_F"
     options.bounces, options.samples = cases.BOUNCES, spp
     options.path_roulette = options.restir_pt = False
-    options.nee_at = name in cases.LIGHT_CASES and spp == 1
     options.cache, options.lod_mode = "Off", "Original"
     options.ray_geometry, options.tlas_mode = "Tileink", "Standard"
     poses = cases.POSES[name]
@@ -100,7 +99,7 @@ def run_case(name, api, spp, refs, capture):
                     or any(info["mega_geometry_usage"].values()) or not info["plugins"]):
                 raise RuntimeError(f"Expected continuous RR F in {name} frame {frame}: {info}")
             if name in cases.LIGHT_CASES:
-                expected = frame - 1 if spp == 1 else None
+                expected = frame - 1
                 if info.get("nee_at_history_index") != expected:
                     raise RuntimeError(f"Unexpected NEE-AT history on frame {frame}: {info}")
             image = pixels[::-1, :, :3]

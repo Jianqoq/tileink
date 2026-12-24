@@ -11,11 +11,11 @@ const CANDIDATE_BITS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LightSelection {
-    /// Traverse the GPU light hierarchy at each receiver.
+    /// Draw from the NEE-AT proposal at each receiver.
     #[default]
-    LightBvh,
+    NeeAt,
     /// Reuse world-space RIS reservoirs inside the grid and traverse
-    /// the light hierarchy for receivers outside it.
+    /// the light distribution for receivers outside it.
     ReGir(LightGrid),
     /// Nested world grids snapped to the current camera.
     ReGirClipmap(LightClipmap),
@@ -79,7 +79,7 @@ pub(super) struct GridPlan {
 impl LightSelection {
     pub(super) fn plan(self, primary: &super::GpuVisibility) -> Result<Option<GridPlan>> {
         Ok(match self {
-            Self::LightBvh => None,
+            Self::NeeAt => None,
             Self::ReGir(grid) => Some(GridPlan {
                 grid,
                 levels: 0,
@@ -166,10 +166,11 @@ impl GridCache {
         if cache.as_ref().is_none_or(|v| v.size != size) {
             let program = resident::build(
                 size,
-                &["emitters", "light_tree"],
+                &["emitters", "light_distribution"],
                 &format!(
-                    "{}\n{}",
-                    super::light_tree::ADDRESS,
+                    "{}\n{}\n{}",
+                    super::light_distribution::ADDRESS,
+                    include_str!("../../../../shaders/sampling/scene/nee_global.hlsli"),
                     super::super::shader::REUSE
                 ),
                 "",
@@ -196,7 +197,7 @@ impl GridCache {
             cfg[1] = [
                 seed,
                 grid.grid.candidates,
-                lights.leaf_base(),
+                lights.table_capacity(),
                 CANDIDATE_BITS,
             ];
             cfg[4][0] = Domain::Reservoir as u32;
@@ -220,7 +221,7 @@ impl GridCache {
             let args = [
                 batch.buffer(bytemuck::bytes_of(&cfg).to_vec())?,
                 batch.import_texture(&lights.data)?,
-                batch.import_texture(lights.hierarchy()?)?,
+                batch.import_texture(lights.light_table()?)?,
                 if partial {
                     batch.import_texture(&entry.image)?
                 } else {
