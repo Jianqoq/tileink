@@ -171,14 +171,39 @@ void nee_offsets(uint lane:SV_GroupIndex){
 [numthreads(8,8,1)]
 void nee_fill(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
     uint group=g.x+128u*g.y;
-    if(group*64u>=lights)return;
-    uint first=records.Load(ti_at_blocks()+group*4u);
-    uint key=min(group*64u+lane,lights-1u);
-    sums[lane]=records.Load(ti_at_ends()+4u*key);
-    GroupMemoryBarrierWithGroupSync();
-    for(uint i=lane;i<sums[63];i+=64u){
-        uint id=0;
-        [unroll]for(uint k=32;k!=0;k>>=1)if(sums[id+k-1u]<=i)id+=k;
-        records.Store(ti_at_proxies()+4u*(first+i),group*64u+id);
+    uint pages=(lights+63u)/64u;
+    if(group>=pages)return;
+    uint total=records.Load(ti_at_counts());
+    // Split the output, not the lights. A single bright source can own
+    // hundreds of thousands of slots. Charge 64 virtual slots per page
+    // so even a chunk of dim lights visits a bounded number of pages.
+    uint chunk=(total+pages-1u)/pages+64u;
+    uint start=chunk*group,limit=start+chunk;
+    if(start>=total+pages*64u)return;
+    uint page=0,hi=pages;
+    while(page+1u<hi){
+        uint mid=(page+hi)/2u;
+        if(records.Load(ti_at_blocks()+4u*mid)+mid*64u<=start)page=mid;
+        else hi=mid;
+    }
+    uint offset=records.Load(ti_at_blocks()+4u*page);
+    // Page bounds and barriers are uniform within the group. Strip
+    // the virtual gap when indexing the original contiguous proxy list.
+    while(page<pages){
+        uint base=offset+64u*page;
+        if(base>=limit)break;
+        uint next=page+1u==pages?total:records.Load(ti_at_blocks()+4u*(page+1u));
+        uint first=max(start,base)-base,last=min(limit-base,next-offset);
+        uint key=min(page*64u+lane,lights-1u);
+        sums[lane]=records.Load(ti_at_ends()+4u*key);
+        GroupMemoryBarrierWithGroupSync();
+        for(uint i=first+lane;i<last;i+=64u){
+            uint id=0;
+            [unroll]for(uint k=32;k!=0;k>>=1)if(sums[id+k-1u]<=i)id+=k;
+            records.Store(ti_at_proxies()+4u*(offset+i),page*64u+id);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        offset=next;
+        page++;
     }
 }

@@ -42,7 +42,6 @@ fn nee_at_reprojects_feedback_and_resets_on_cuts() -> Result<()> {
     let mut lights = GpuLights::new(&d, &sources)?;
     let mut path = GpuTransport::new(&hits)?;
     path.sampling = PathSampling::Stratified;
-    path.schedule = PathSchedule::Local;
     let mut render = |sources: &[Light], frame, generation, expected| -> Result<_> {
         lights.update(sources)?;
         hits.run(
@@ -175,7 +174,6 @@ fn nee_at_textured_emitter_lights_an_off_axis_receiver() -> Result<()> {
                 size,
                 View::default(),
                 pbr::RaySettings {
-                    schedule: PathSchedule::Local,
                     samples,
                     bounces: 0,
                     environment: [0.; 3],
@@ -285,7 +283,6 @@ fn nee_at_tessellation_and_relighting_preserve_energy() -> Result<()> {
                 size,
                 View::default(),
                 pbr::RaySettings {
-                    schedule: PathSchedule::Local,
                     samples,
                     bounces: 1,
                     environment: [0.; 3],

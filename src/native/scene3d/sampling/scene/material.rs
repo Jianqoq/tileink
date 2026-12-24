@@ -30,10 +30,13 @@ pub(super) struct Evaluation {
     pub has_transmission: bool,
     pub has_glass: bool,
     pub standard: bool,
+    pub simple_lobes: bool,
+    pub no_scattering: bool,
     pub standard_linear: bool,
     pub base_map_only: bool,
     pub linear_maps: bool,
     pub core_maps: bool,
+    pub core_repeat: bool,
     pub linear_repeat: bool,
     /// No texture or material graph can turn the base into a delta.
     /// Only meaningful for standard, surface-only palettes.
@@ -68,6 +71,54 @@ struct MaterialPass {
 // The page pitch and each image's wrap period are independent.
 pub(super) fn repeat_uv(rect: [f32; 4], tr: [f32; 4], cfg: [f32; 4]) -> bool {
     rect[0] < 16384. && tr == [0., 0., 1., 0.] && cfg[..3] == [1., 1., 0.]
+}
+
+// A mask and a color map store the page index in different fields.
+// Both have to use the first UV set and an identity transform. The image
+// dimensions need not be powers of two, even on a square block page.
+pub(super) fn plain_repeat(tr: [f32; 4], cfg: [f32; 4]) -> bool {
+    tr == [0., 0., 1., 0.] && cfg[..3] == [1., 1., 0.] && (cfg[3] as u32 & 255) % 18 == 4
+}
+
+fn repeated_core(row: &[[f32; 4]]) -> bool {
+    [0, 1, 2, 4].into_iter().all(|slot| {
+        let i = 16 + 4 * slot;
+        let rect = row[i];
+        let meta = row[i + 3];
+        rect[2] == 0.
+            || (plain_repeat(row[i + 1], row[i + 2])
+                && (rect[0] < 16384.
+                    || (meta[..2] == [4., 4.] && (meta[2] as u32).is_power_of_two())))
+    })
+}
+
+#[test]
+fn core_repeat_checks_each_bound_slot_and_block_layout() {
+    let mut row = [[0.; 4]; 36];
+    for slot in [0, 1, 2, 4] {
+        let i = 16 + slot * 4;
+        row[i] = [16384., 37., 333., 127.];
+        row[i + 1] = [0., 0., 1., 0.];
+        row[i + 2] = [1., 1., 0., 256. + 58.];
+        row[i + 3] = [4., 4., 256., 4.];
+        assert!(repeated_core(&row));
+        for (field, axis, value) in [
+            (1, 0, 0.25),
+            (1, 2, -1.),
+            (2, 2, 1.),
+            (2, 3, 256. + 57.),
+            (3, 0, 8.),
+            (3, 1, 8.),
+            (3, 2, 192.),
+        ] {
+            let mut altered = row;
+            altered[i + field][axis] = value;
+            assert!(!repeated_core(&altered));
+        }
+        row[i][0] = 100.;
+        row[i + 3] = [13., 7., 88., 9.];
+        assert!(repeated_core(&row));
+    }
 }
 
 fn linear_base(row: &[[f32; 4]]) -> bool {
@@ -286,10 +337,12 @@ impl Evaluation {
         let mut images = Vec::new();
         let mut data = vec![0; 16];
         let mut linear_repeat = true;
+        let mut core_repeat = true;
         let mut white_specular = true;
         for (i, m) in materials.iter().enumerate() {
             let row = atlas.query_material(i, m, &mut images)?;
             linear_repeat &= linear_base(&row);
+            core_repeat &= repeated_core(&row);
             white_specular &= m.specular_color == [1.; 3];
             data[0..4].copy_from_slice(&(row.len() as u32).to_ne_bytes());
             data.extend_from_slice(bytemuck::cast_slice(&row));
@@ -365,15 +418,23 @@ impl Evaluation {
         let linear_maps = !images.is_empty() && !base_map_only && materials.iter().all(linear_maps);
         // Maps modulate these lobes but cannot turn on a zero factor.
         // The linear-map and base-map kernels both retain diffuse transmission.
-        let simple = materials.iter().all(|m| {
+        let simple_lobes = materials.iter().all(|m| {
             m.shader.is_none()
                 && m.clearcoat == 0.
                 && m.sheen == [0.; 3]
                 && m.anisotropy == 0.
                 && m.iridescence == 0.
-                && m.scatter_distance == f32::INFINITY
-                && (m.thickness == 0. || m.attenuation_distance == f32::INFINITY)
         });
+        // A clear absorbing solid can still refract, attenuate and nest.
+        // Do not use the surface-only or standard proof for this case.
+        let no_scattering = materials
+            .iter()
+            .all(|m| m.scatter_distance == f32::INFINITY);
+        let simple = simple_lobes
+            && no_scattering
+            && materials
+                .iter()
+                .all(|m| m.thickness == 0. || m.attenuation_distance == f32::INFINITY);
         Ok(Self {
             revision: std::rc::Rc::new(()),
             output,
@@ -387,6 +448,8 @@ impl Evaluation {
             standard: simple
                 && (base_map_only || materials.iter().all(|m| m.diffuse_transmission == 0.)),
             standard_linear: simple && linear_maps,
+            simple_lobes,
+            no_scattering,
             has_solids: materials.iter().any(|m| m.thickness > 0.),
             has_closed_volumes: materials
                 .iter()
@@ -398,6 +461,7 @@ impl Evaluation {
             base_map_only,
             linear_maps,
             core_maps,
+            core_repeat: core_maps && core_repeat,
             has_transmission: materials
                 .iter()
                 .any(|m| m.transmission != 0. || m.diffuse_transmission != 0.),

@@ -313,10 +313,6 @@ void ti_rr_resume(uint2 p,inout TiSignals g){
     float2 data=secondary_out[p+uint2(0,3*settings.region.y)].zw;
     g.rr_branch=uint(data.x);
     g.rr_t=data.y;
-#if TI_WAVEFRONT
-    // Unlike Local, a wave can suspend again after leaving this branch.
-    if(g.rr_branch!=0u)ti_rr_set_track(p,0u,0);
-#endif
 }
 void ti_rr_receiver(uint2 p,float distance,bool stop,inout TiSignals g){
     g.rr_t+=distance;

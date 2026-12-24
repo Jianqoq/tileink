@@ -1,4 +1,3 @@
-#if !TI_WAVEFRONT && !TI_SHADOW_ONLY
 void ti_append(uint index,TiHit hit){
     uint row=objects.Load(88+80*hit.obj);
     ti_enqueue(index,row<TI_ROWS(0).y && read_image(0,int2(8,row)).z>0);
@@ -68,4 +67,3 @@ TiPath ti_load_path(uint id,uint2 pixel,uint bounce){
     }
     return x;
 }
-#endif

@@ -19,8 +19,8 @@ def principled_reflection(ior, level, transmissive):
     return (1. + root) / (1. - root), 1.
 
 
-def restir_available(settings):
-    return settings.samples == 1 and settings.cache == "Off"
+def sparse_lighting_available(settings):
+    return settings.filter.startswith("RR_RTXPT") and settings.samples == 1 and settings.cache == "Off"
 
 
 def roulette_available(settings):
@@ -783,6 +783,7 @@ class SceneCache:
                       samples=settings.samples, bounces=settings.bounces, reset=self.reset,
                       path_roulette=settings.path_roulette and roulette_available(settings),
                       roulette_threshold=settings.roulette_threshold,
+                      trace_percent=int(settings.trace_percent) if sparse_lighting_available(settings) else 100,
                       mode="Path", ray_geometry=settings.ray_geometry, tlas_mode=settings.tlas_mode,
                       lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
                       lod_cache_mib=settings.lod_cache_mib,
@@ -793,11 +794,6 @@ class SceneCache:
                 self.programs[key].frame(request, [streams[part[2]] for part in self.geometry[key]])
                 for key, request in jobs.items()
             ]
-        if settings.restir_pt and restir_available(settings):
-            if not settings.restir_spatial and not settings.restir_history:
-                raise ValueError("ReSTIR PT needs spatial reuse or a nonzero history limit")
-            result["restir_pt"] = dict(max_history=settings.restir_history,
-                                       spatial_reuse=settings.restir_spatial)
         if settings.cache == "Orca":
             result["orca_seed_percent"] = settings.orca_seed_percent
             result["orca_voxel_size"] = settings.orca_voxel_size

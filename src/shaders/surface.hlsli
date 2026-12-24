@@ -26,10 +26,15 @@ int wrap_coord(int i,int n,uint mode) {
     int x=i<0?period-1-int(uint(-(i+1))%uint(period)):int(uint(i)%uint(period));
     return x<n?x:period-1-x;
 }
+#if !TI_CORE_REPEAT || !defined(TI_PATH_IMAGES)
 #ifdef HAS_BLOCKS
 // Static texture operands work even on Vulkan devices without non-uniform
 // descriptor indexing. Each input uses its native block decoder.
 float4 read_page(PAGES int id,int2 q) {
+#if TI_CORE_MAPS && defined(TI_PATH_IMAGES)
+    // query_material already resolved the block page to a 1-based image.
+    return TI_IMAGES[NonUniformResourceIndex(layer-1)].Load(int3(q,0));
+#else
     switch(id){
         case 0:return READ(PAGE(0),q);
         case 1:return READ(PAGE(1),q);
@@ -39,6 +44,7 @@ float4 read_page(PAGES int id,int2 q) {
         case 5:return READ(PAGE(5),q);
         default:return READ(PAGE(6),q);
     }
+#endif
 }
 #endif
 float4 fetch_map(PAGES SAMPLE_IMAGE pixels,int4 page,int2 p,int4 rect,bool srgb) {
@@ -61,11 +67,16 @@ float4 fetch_map(PAGES SAMPLE_IMAGE pixels,int4 page,int2 p,int4 rect,bool srgb)
         // Full atlas pages have power-of-two pitch. All other pages use
         // the exact quotient and remainder, even when a row straddles pages.
         int2 address=(width==16384)?int2(at&16383,at>>14):int2(at%width,at/width);
+#if TI_CORE_MAPS && defined(TI_PATH_IMAGES)
+        value=TI_IMAGES[NonUniformResourceIndex(pixels-1)].Load(int3(address,0));
+#else
         value=READ(pixels,address);
+#endif
     }
     if(srgb)value.rgb=decode_srgb(value.rgb);
     return value;
 }
+#endif
 float2 uv_for(SAMPLE_IMAGE params,Varying v,int row,int slot) {
     float4 shift=READ(params,int2(17+slot*4,row));
     float4 cfg=READ(params,int2(18+slot*4,row));
@@ -78,7 +89,11 @@ int4 mip_rect(SAMPLE_IMAGE pixels,int4 rect,int4 meta,uint level,bool srgb) {
 #ifdef HAS_BLOCKS
     if(rect.x>=16384){
         for(uint i=0;i<level;i++){
+#if TI_CORE_REPEAT
+            int2 blocks=(rect.zw+3)>>2;
+#else
             int2 blocks=(rect.zw+meta.xy-1)/meta.xy;
+#endif
             rect.y+=blocks.x*blocks.y;
             rect.zw=max(rect.zw/2,int2(1,1));
         }
@@ -98,6 +113,38 @@ int4 mip_rect(SAMPLE_IMAGE pixels,int4 rect,int4 meta,uint level,bool srgb) {
 }
 float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint flags,bool srgb,bool nearest) {
     float2 pos=uv*float2(rect.zw);
+#if TI_CORE_REPEAT && defined(TI_PATH_IMAGES)
+    // The core sampler is bilinear within one mip. Compute the address
+    // of the entire footprint together, including wrap and page crossings.
+    int2 q=int2(floor(pos-0.5f));
+    uint x=wrap_coord(q.x,rect.z,1u),y=wrap_coord(q.y,rect.w,1u);
+    uint2 adj=uint2(x+1u==uint(rect.z)?0u:x+1u,y+1u==uint(rect.w)?0u:y+1u);
+    uint4 xx=uint4(x,adj.x,x,adj.x),yy=uint4(y,y,adj.y,adj.y);
+    float2 w=pos-0.5f-float2(q);
+    if(rect.x>=16384) {
+        uint4 i=uint(rect.y)+(yy>>2u)*((uint(rect.z)+3u)>>2u)+(xx>>2u);
+        xx=(i&(uint(meta.z)-1u))*4u+(xx&3u);
+        yy=(i>>firstbithigh(uint(meta.z)))*4u+(yy&3u);
+    }else{
+        uint pitch=uint(dimensions(pixels).x);
+        uint4 i=uint(rect.x)+uint(rect.y)*pitch+yy*uint(rect.z)+xx;
+        xx=i%pitch;
+        yy=i/pitch;
+    }
+    float4 t[4];
+    [unroll]for(uint k=0;k<4;k++)t[k]=TI_IMAGES[NonUniformResourceIndex(layer-1)].Load(int3(xx[k],yy[k],0));
+    // Keep all taps in the same FP evaluation order. DXC can fold the
+    // divisions in later unrolled iterations into reciprocal multiplies.
+    if(srgb){
+        t[0].rgb=decode_srgb(t[0].rgb);
+        t[1].rgb=decode_srgb(t[1].rgb);
+        t[2].rgb=decode_srgb(t[2].rgb);
+        t[3].rgb=decode_srgb(t[3].rgb);
+    }
+    float4 value=BLEND(BLEND(t[0],t[1],w.x),BLEND(t[2],t[3],w.x),w.y);
+    if(rect.x>=16384 && (rect.x&8)!=0)value.a=1.0f;
+    return value;
+#else
     int2 q=int2(floor(nearest?pos:pos-0.5f));
     uint u=flags%3, w=(flags/3)%3;
     int x=wrap_coord(q.x,rect.z,u), y=wrap_coord(q.y,rect.w,w);
@@ -110,6 +157,7 @@ float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint f
     float4 c=fetch_map(WITH_PAGES pixels,meta,int2(x,bottom),rect,srgb);
     float4 d=fetch_map(WITH_PAGES pixels,meta,int2(right,bottom),rect,srgb);
     return BLEND(BLEND(a,b,t.x),BLEND(c,d,t.x),t.y);
+#endif
 }
 float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot,bool srgb) {
     int4 rect=int4(READ(params,int2(16+slot*4,row)));
@@ -120,18 +168,26 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     layer=pixels;
     flags&=255u;
 #endif
+#if TI_CORE_REPEAT
+    float2 uv=v.uv01.xy;
+#else
     float2 uv=uv_for(params,v,row,slot);
+#endif
 #if TI_LINEAR_MAPS
     // Same level and filter on both sides of the magnification boundary.
     // Retain each map's page, wrap modes, UV transform and color space.
     return mip_sample(WITH_PAGES pixels,rect,int4(READ(params,int2(19+slot*4,row))),uv,flags,srgb,false);
 #else
+    int4 meta=int4(READ(params,int2(19+slot*4,row)));
 #if TI_CORE_MAPS
-    // The compact palette admits only bilinear or nearest-level bilinear.
-    if(slot==4 || flags/18!=3)return mip_sample(WITH_PAGES pixels,rect,int4(READ(params,int2(19+slot*4,row))),uv,flags,srgb,false);
+    // Resolve the rectangle first. The compact palette admits only
+    // bilinear or nearest-level bilinear. Share one set of four taps.
+    if(slot!=4 && flags/18==3){
 #endif
     float2 size=float2(rect.zw);
-#ifdef TI_MATERIAL
+#if TI_CORE_REPEAT
+    float2 dx=v.dx01.xy*size, dy=v.dy01.xy*size;
+#elif defined(TI_MATERIAL)
     float4 shift=READ(params,int2(17+slot*4,row)),cfg=READ(params,int2(18+slot*4,row));
     float2 dx=tex_derivative(v.dx01,v.dx23,shift,cfg)*size;
     float2 dy=tex_derivative(v.dy01,v.dy23,shift,cfg)*size;
@@ -148,12 +204,16 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     float a=dot(dx,dx), b=dot(dx,dy), c=dot(dy,dy);
     float d=sqrt(max(0.0f,(a-c)*(a-c)+4.0f*b*b));
     float major2=0.5f*(a+c+d);
-    int4 meta=int4(READ(params,int2(19+slot*4,row)));
 #if TI_CORE_MAPS
-    const uint mode=3; // LinearMipNearest, proven above. No trilinear taps.
+        if(major2>1.0f && max(rect.z,rect.w)>1){
+            float last=rect.x>=16384?float(meta.w):floor(log2(max(size.x,size.y)));
+            float lod=clamp(log2(sqrt(major2))+READ(params,int2(12,row)).z,0.0f,last);
+            rect=mip_rect(pixels,rect,meta,uint(floor(lod+0.5f)),srgb);
+        }
+    }
+    return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,false);
 #else
     uint mode=flags/18;
-#endif
     if(major2<=1.0f||mode<2||max(rect.z,rect.w)==1) {
         bool nearest=major2<=1.0f?(flags/9)%2==1:mode%2==0;
         return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,nearest);
@@ -186,6 +246,7 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
         sum+=v0;
     }
     return sum/float(count);
+#endif
 #endif
 }
 struct EvaluatedGraph {float4 base;float metal;float rough;};

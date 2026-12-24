@@ -38,7 +38,10 @@ fn sky_extent(w: u32, h: u32, limit: u32) -> [u32; 4] {
         0
     };
     let columns = if (256..=16384).contains(&w) && w + 33 <= limit {
-        128
+        // Target a four-texel average search instead of a fixed number
+        // of bins. A power of two keeps bucket boundaries exact in FP32.
+        let available = (limit - w - 1).min(w) * 4;
+        1 << (w / 4).max(128).min(available).ilog2()
     } else {
         0
     };
@@ -50,6 +53,8 @@ fn sky_search_layout_respects_device_limits() {
     assert_eq!(sky_extent(1, 1, 16384), [1, 1, 0, 0]);
     assert_eq!(sky_extent(257, 7, 289), [257, 7, 4, 0]);
     assert_eq!(sky_extent(257, 7, 290), [257, 7, 4, 128]);
+    assert_eq!(sky_extent(8192, 4096, 16384), [8192, 4096, 4096, 2048]);
+    assert_eq!(sky_extent(8192, 4096, 8448), [8192, 4096, 4096, 512]);
     assert_eq!(sky_extent(16383, 16384, 16384), [16383, 16384, 16384, 0]);
     assert_eq!(sky_extent(32767, 32768, 32768), [32767, 32768, 0, 0]);
 }

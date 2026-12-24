@@ -25,8 +25,6 @@ pub struct Adapter(Rc<Queue>);
 
 struct Queue {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    compute_shuffle: std::cell::OnceCell<bool>,
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     capture: RefCell<Option<super::warmup::Capture>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     geometry: super::graphics::GeometryPool,
@@ -112,8 +110,6 @@ impl Device {
 impl Adapter {
     fn new_queue(device: Device) -> Self {
         Self(Rc::new(Queue {
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            compute_shuffle: std::cell::OnceCell::new(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             capture: RefCell::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -301,22 +297,6 @@ impl Adapter {
             #[cfg(feature = "vulkan")]
             Device::Vulkan(d) => source.reindex(d.as_ref(), indices),
         }
-    }
-    // Ballots and arbitrary lane reads are optional even on ray-query
-    // devices. Query lazily, once per logical device, never per dispatch.
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(in crate::native) fn supports_compute_shuffle(&self) -> bool {
-        *self
-            .0
-            .compute_shuffle
-            .get_or_init(|| match &*self.0.device.borrow() {
-                #[cfg(feature = "dx12")]
-                Device::Dx12(d) => d.supports_compute_shuffle(),
-                #[cfg(feature = "vulkan")]
-                Device::Vulkan(d) => d.supports_compute_shuffle(),
-                #[cfg(feature = "metal")]
-                Device::Metal(_) => false,
-            })
     }
     pub(crate) fn supports_samples(&self, samples: u32) -> bool {
         match &*self.0.device.borrow() {

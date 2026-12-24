@@ -29,8 +29,6 @@ mod nee_at;
 mod plugins;
 #[path = "sampling_query/pose_lod.rs"]
 mod pose_lod;
-#[path = "sampling_query/restir_pt.rs"]
-mod restir_pt;
 #[path = "sampling_query/transport.rs"]
 mod transport;
 #[path = "sampling_query/visibility.rs"]
@@ -269,8 +267,8 @@ fn gpu_rows_update_resident_instances_and_return_to_host() -> Result<()> {
     Ok(())
 }
 
-#[path = "sampling_query/wave.rs"]
-mod wave;
+#[path = "sampling_query/queries.rs"]
+mod queries;
 
 #[test]
 fn shared_visibility_preserves_primary_hits_across_material_layouts() -> Result<()> {

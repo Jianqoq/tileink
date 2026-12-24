@@ -19,11 +19,9 @@ class ReferenceMetrics(unittest.TestCase):
             export_settings('finish-unknown')
         self.assertEqual(export_settings('water'), ('water', []))
         self.assertEqual(options('blue'), base | {'TRACE_SAMPLING': 'blue'})
-        self.assertEqual(options('sorted'), base | {'TRACE_SCHEDULE': 'sorted'})
         self.assertEqual(options('vcm'),base | {'TRACE_FX':'vcm'})
         self.assertEqual(options('photons'), base | {'TRACE_FX': 'photons'})
-        self.assertEqual(options('orca'), options('local') | {'TRACE_CACHE': 'orca'})
-        self.assertEqual(options('wave'), base | {'TRACE_SCHEDULE': 'wave'})
+        self.assertEqual(options('orca'), base | {'TRACE_CACHE': 'orca'})
         self.assertEqual(options('conditional'), base | {'TRACE_LIGHTING': 'conditional'})
         self.assertEqual(options('guided'), base | {'TRACE_GUIDING': 'on'})
         self.assertEqual(options('fanout'), options('caustics') | {'TRACE_FX': 'caustics4'})
@@ -118,7 +116,7 @@ class ReferenceMetrics(unittest.TestCase):
                     self.assertEqual(float(row['rmse']), 1 / int(row['spp']))
 
     def test_workloads_do_not_inherit_cache_settings(self):
-        self.assertEqual(options('local')['TRACE_SCHEDULE'], 'local')
+        self.assertEqual(options('stratified')['TRACE_CACHE'], 'off')
         self.assertEqual(options('rr')['TRACE_CACHE'], 'off')
         self.assertEqual(options('adaptive2')['TRACE_SAMPLING'], 'adaptive')
         with self.assertRaises(ValueError):

@@ -16,7 +16,6 @@
 
 普通 TLAS 构建完成后，如果只更新姿态，实例变换、材质和可见性等都没变，场景会同时复用实例描述符和着色器实例表。此时 `SceneStats::upload_bytes` 可以为零。这个计数不包含单独提交的顶点数据。变化的网格仍会更新包围盒和加速结构，时序重投影仍可读取上一帧顶点。常规编辑按受影响的实例计入重建阈值。下述固定布局的纯形变可以按网格更新。`SceneStats::instance_writes` 仅统计实际写入的原生描述符。详见[动态场景的更新与测量](dynamic-scene-pipeline.md)和[早期风动森林验证](hybrid-local-rough.md#第三十五轮变形网格的加速结构与描述符)。
 
-- Hybrid 先用光栅深度选出像素中心的实例与三角形。符合条件的 Deferred Local 视口会在光照阶段直接解析这些编号。静止且无时序消费者的视口可以复用已有的编号或主命中数据。需要独立解析时，无运动矢量、插件或间接光过滤的 RAW Hybrid 仍可使用[三层主命中缓冲](hybrid-local-rough.md#第十四轮省去-raw-hybrid-未读取的运动矢量)。公开可见性接口仍输出四层。无时序依赖的 Path 直接采样相机射线。见[实测、回退条件与验收记录](hybrid-gbuffer.md)。
 - Bevy 实体挂载 `RayLight` 后，系统按可见性和世界变换提取方向光、点光、聚光或矩形光。PBR 的常量和贴图自发光网格均参与选灯。在独立的 1 SPP Path 模式下可选用 `nee_at`，通过全局和局部表学习光源分布。
 - Studio 的 Ray tracing 页分别设置 Scene 和 Game。项目保存到 `sampling.transport`，默认关闭。旧版 `sampling.rays` 预算不会开启新视口。Vulkan 必须在创建设备时请求射线查询能力。
 - 视口选择分层、独立或自适应采样。辐射缓存默认关闭。Path 可以显式选择实验性的当帧 ORCA，离线参考保留完整求积。
@@ -99,57 +98,29 @@ DX12 和 Vulkan 的 PBR 视口在设备支持时间戳时，按形变和近期 G
 
 每台相机的 `bounces` 是首个表面之后允许的最大交互次数。GI、反射、折射共用计数。例如上限为 4，经历一次反射、两次折射后还剩一次交互。达到上限时仍计算最后一条射线看到的环境或发光表面。Scene 和 Game 可独立设置。默认值为 4。
 
-Path 和实际使用 Deferred 的 Hybrid 可在 Studio 的 **Indirect paths** 中选择 **Full depth**（默认）或 **Russian roulette**。Blender 的同名开关默认关闭。启用 `RaySettings::path_roulette` 保留相机 SPP、首表面和第一次间接照明。从下一段起，继续概率为 `clamp(max(β.r, β.g, β.b) / t, 1/8, 1)`，β 是当前路径吞吐量，t 是 `RaySettings::roulette_threshold`（默认 `0.25`）。存活路径的吞吐量除以继续概率。弱贡献路径仍有机会命中高亮。仅当前采样到的玻璃或水面透射跳过轮盘。连续穿过多层界面时逐次保护，后续采到反射或漫反射时恢复正常判断。需要保留足够的反弹次数才能穿过多层玻璃。开关不改变深度上限。单帧噪声可能上升，尤其是多次反射的暗部。反弹上限低于 2 或 Hybrid 使用 Integrated 时忽略该选项。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。基准程序可用 `TRACE_ROULETTE=1` 选择相同策略。
+Path 可在 Studio 的 **Indirect paths** 中选择 **Full depth**（默认）或 **Russian roulette**。Blender 的同名开关默认关闭。启用 `RaySettings::path_roulette` 保留相机 SPP 和首表面直接光照。满足条件的过滤路径会从首次间接命中开始判断，其他路径在间接顶点散射后判断。继续概率为 `clamp(max(β.r, β.g, β.b) / t, 1/8, 1)`，β 是当前路径吞吐量，t 是 `RaySettings::roulette_threshold`（默认 `0.25`）。存活路径的吞吐量除以继续概率。弱贡献路径仍有机会命中高亮。仅当前采样到的玻璃或水面透射跳过轮盘。连续穿过多层界面时逐次保护，后续采到反射或漫反射时恢复正常判断。需要保留足够的反弹次数才能穿过多层玻璃。开关不改变深度上限。单帧噪声可能上升，尤其是多次反射的暗部。反弹上限低于 2 时忽略该选项。Path 可以与 ORCA 同开。种子路径不参加轮盘，复用成功的路径直接采用缓存的间接光，其余路径按设定的阈值参与轮盘。基准程序可用 `TRACE_ROULETTE=1` 选择相同策略。
 
 阈值越低，保留的弱路径越多。Studio 的 **Threshold (%)** 填 `5`，对应 Blender 的 **Survival threshold** 和 Rust 的 `roulette_threshold` 填 `0.05`，基准程序使用 `TRACE_ROULETTE_THRESHOLD=0.05`。此时最大通道吞吐量达到 0.05 的路径一定继续，只有 0.025 的路径以 50% 的概率继续。这个百分比描述路径权重，实际保留的路径数随场景变化。关闭轮盘后，单独调整阈值会保留历史。单独切换轮盘或更改生效的阈值只重置采样历史，已有场景和加速结构继续复用。
 
 例如在山谷回放中选择更保守的 3.125%，可用 `TRACE_ROULETTE=1` 与 `TRACE_ROULETTE_THRESHOLD=0.03125`，或将 `RaySettings` 的 `path_roulette` 和 `roulette_threshold` 分别设为 `true` 和 `0.03125`。实际耗时还取决于材质、遮挡、光照和硬件。
 
-Deferred 根据整个场景的材质和光源选择着色器。位于相机背后的物体仍参加光追。更改材质图、介质或灯光时重新判断适用性。详见[原生 1080p 和 1440p 的帧率与画质](hybrid-depth.md)。另见[DX12 与 Vulkan 光照差距排查及逐像素回归](hybrid-parity.md)。
+## Local 路径调度
 
-## Hybrid 直接光与间接光
+实时 Path 和离线 Reference 统一使用 Local。反弹上限为 0 或 1 时直接完成采样。Studio 和 Blender 无需选择调度器。旧工程的调度偏好不再生效。
 
-Studio 的 Scene 和 Game 相机各自选择 Hybrid → Direct lighting。默认 **Integrated** 从光源树采样。**Deferred** 在光栅 G-buffer 上求值，首表面的直接光与后续散射共用一次材质解码。阴影使用硬件射线查询。反射、GI 和折射沿路径继续传输。[本轮实测与适用范围](hybrid-fused.md) · [旧版双阶段对照](deferred-direct.md)。
-
-```rust
-let settings = pbr::RaySettings {
-    mode: TransportMode::Hybrid,
-    direct_lighting: pbr::DirectLighting::Deferred,
-    samples: 4,
-    indirect_denoise: [1.0, 0.6, 0.35],
-    ..Default::default()
-};
-```
-
-`indirect_denoise` 依次设置漫反射 GI、反射、折射的空间降噪强度。每项为 0 到 1，默认全零。各分量使用相机完整的 SPP，开关降噪不改变采样序列或预算。全零时不创建分量图。该空间滤波独立于 RR。
-
-在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。
-
-Local 适用于 Hybrid（Integrated 和 Deferred）、Path 和离线 Reference。每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、储备池、缓存与降噪仍遵守各自的适用条件。选择 Local 不会改变直接光模式、采样预算或轮盘设置。
-
-Local 根据整个场景决定保存哪些路径状态。标准无贴图材质只需保存已命中的实例、三角形、重心坐标和距离，恢复时直接重建几何，无需重复追踪。纯环境光下已命中的路径可省去上一个接收点的信息。多层标准玻璃保留有序的实例栈，从材质表恢复折射率。需要贴图足迹、材质图或介质自由程时仍保存对应的完整状态。
-
-在使用单个方向光与环境光、规则二值裁剪和固定级别基础色的 Hybrid Deferred Local 单样本路径中，若关闭轮盘且不需要额外信号，整帧队列可能一次完成首段和续追两次调度。DX12 还需要使用线性基础色缓存。超过 9 行时，整帧分配受 128 MiB 和设备单缓冲上限共同约束，超出则继续分带复用。通用固定层级记录为 56 字节。DX12 使用光栅编号且场景所有实例槽都能用 20 位表示时，RAW 将区域内的两个像素坐标与实例槽合在一个 32 位字中。记录缩至 52 字节，原生 1080p 整帧队列从 110.74 MiB 降至 102.83 MiB。三角形编号保留完整 32 位，路径浮点数据保持原精度。见[调度与显存实测](hybrid-local-rough.md#减少-local-队列的分批调度)。
-
-开启 RR 的视图可以使用符合条件的紧凑队列。
-
-在 `reference_trace live`、`bench` 或离线参考模式中设置 `TRACE_SCHEDULE=local`，控制台打印实际调度。默认值为 `mega`。参见[功能与性能验证](local-coverage.md)、[最初的对照实验](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
+每个 40×40 像素区域分别收集存活路径。通常在第二次间接命中后压紧。Vulkan 上使用标准材质、无贴图、无实体介质且只有环境光时，关闭轮盘会把压紧推迟到第三次间接命中。各条带与各样本复用全精度路径缓冲。多采样按原顺序累加，已经分裂的焦散分支留在同一次调度内。分块灯光在屏幕顺序下计算。自适应分配、路径引导、缓存与降噪仍遵守各自的适用条件。Local 不会改变直接光模式、采样预算或轮盘设置。
 
 Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 1 SPP 光照可以使用独立计算着色器。见 [Vulkan 连续慢帧验证](vulkan-registers.md)。
 
-单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的一类场景。优化要求 Hybrid Deferred、1 SPP、关闭轮盘、标准粗糙材质、无镜面透射和体介质。叶片仍可双面漫透射。增加光源、更换材质或改变输出要求时会重新判断。
+单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的一类场景。符合条件的 Path 支持 1 SPP、关闭轮盘、标准粗糙材质、无镜面透射和体介质。叶片仍可双面漫透射。增加光源、更换材质或改变输出要求时会重新判断。
 
 DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。符合条件的单样本 Path 可以在一次调度中完成相机求交、各次反弹和 RR 引导输出。各路径仍用硬件内联光追。省去队列后，驱动报告的显存用量仍可能增加。
 
-调用 `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` 可请求 RayGen。设备、调度尺寸或算法不支持时使用 Compute。`renderer.ray_entry()` 返回最近一次输出实际使用的入口，切换偏好不会清空历史。`ray_schedule()` 返回调度方式，融合后的单次调度显示为 `Megakernel`，Local 偏好仍保留。
+调用 `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` 可请求 RayGen。设备、调度尺寸或算法不支持时使用 Compute。`renderer.ray_entry()` 返回最近一次输出实际使用的入口，切换偏好不会清空历史。
 
 着色器根据当前材质表和光源选择变体。只有确认整个材质表无需实体介质栈时才省去体积计算，只有没有 IES 配光时才省去配光表查询。更改材质或配光会在下一次渲染时重新选择。
 
-当视口只需要首个光栅命中时，光照阶段从实例和三角形编号重建表面，随即解码材质。光栅边界存在歧义时仍使用硬件求交。
-
-DX12 保留分段调度。符合条件的 RAW 路径将区域内像素位置和实例槽无损合并，最多支持 2²⁰ 个实例槽，超出时使用常规记录。
-
-`supports_deferred_direct()` 判断配置是否兼容。固定预算的 Hybrid 支持 Megakernel 或 Local 的 1 到 4 SPP。使用 RR 时 Local 也支持更高采样数。分量空间降噪仅支持 Raw、1 到 4 SPP。
+分段执行时，符合条件的 RAW 路径将区域内像素位置和实例槽无损合并，最多支持 2²⁰ 个实例槽，超出时使用常规记录。
 
 ## HDR 环境
 
@@ -163,13 +134,13 @@ renderer.set_ray_environment(Some(map.rotated(orientation.to_array())?))?;
 
 `rotated` 设置从贴图到世界的绝对旋转，四元数按 XYZW 排列。旋转共享辐射与重要性分布。改变方向会使旧输出和光照历史失效，等效的正负四元数不会重复重置。调整视口大小保留覆盖。调用 `renderer.set_ray_environment(None)?` 恢复 `RaySettings::environment` 的常量 RGB。底层接口直接用 `GpuLights::set_environment`。参见[原生分辨率与 Cycles 对照](native-hdri.md)。
 
-## 路径调度和实验参数
+## 采样和缓存参数
 
-在 `pbr::RaySettings` 或 Bevy 相机的 `rays::Options` 上逐视口设置。下面的高级选项也可以从原生 `GpuTransport` 使用。修改这些选项会影响路径的采样方式或历史，比较时应让两个视口分别积累。
+在 `pbr::RaySettings` 或 Bevy 相机的 `rays::Options` 上逐视口设置。修改选项可能改变采样或历史，比较时应让两个视口分别积累。
 
 | 设置 | 默认值 | 作用和限制 |
 | --- | --- | --- |
-| `schedule` | Megakernel | Wavefront 每跳压缩存活路径并间接调度。Sorted 仅把第一次延伸的命中按材质分组，批量查可见性，后续反弹留在同一次着色器调用中。两者都需要路径状态显存。 |
+| `lighting_rate` | `RayLightingRate::Full` | 每帧追踪 100%、75%、50% 或 25% 的光照像素。相机可见性和 RR 引导保持原生分辨率。Studio 和 Blender 用 **Lighting pixels**，Bevy 用 `trace_percent`。降低比例要求 RR 或兼容插件、1 SPP、分层采样、联合 MIS，关闭缓存、路径引导和焦散分支。 |
 | `joint_mis` | 开启 | 独立采样把光源选中概率和选中后的方向密度相乘。连接和散射命中使用同一概率。 |
 | `path_guiding` | 关闭 | 从上一帧首命中方向增量训练粗、细两层世界空间表。前两个顶点中满足条件的漫反射表面可查询至多两个方向峰，显式连接与散射使用相同的混合密度。与 ORCA 互斥。 |
 | `caustics` / `caustic_branches` | 关闭 / 2 | 首次漫反射后遇到低粗糙度金属或透射材质，复用前缀并平均 2 或 4 条后续路径。没有覆盖全部焦散路径。 |
@@ -187,7 +158,7 @@ Path 的 Local 调度在满足条件时能融合执行。RR 使用合并的 HDR 
 
 这个目标约束的是对减少样本后误差的预测。少量历史可能漏掉罕见高光，实际 RGB 误差仍需对照高采样参考。查看 [HDRI 与目标误差复测](adaptive-hdri.md) 和 [早期分配方法](adaptive-guiding.md)。
 
-原生 `GpuTransport` 还提供实验性 `vertex_merging`。开启后设置正的 `photon_radius`，使用 Megakernel，关闭缓存和焦散分裂。关闭合并且半径为正时，光子只引导采样。见[固定预算和同误差对照](native-budget.md)。
+原生 `GpuTransport` 还提供实验性 `vertex_merging`。开启后设置正的 `photon_radius`，关闭缓存和焦散分裂。关闭合并且半径为正时，光子只引导采样。见[固定预算和同误差对照](native-budget.md)。
 
 表面和反射运动分别传给 RR。深度、法线和反照率按相机路径生成，详见 [RR 引导](reference-transport.md#dlss-ray-reconstruction)。
 

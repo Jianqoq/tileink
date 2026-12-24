@@ -123,11 +123,29 @@ impl pbr::Scene<'_> {
         cache: &'s mut QueryCache,
         flags: impl Fn(u64) -> QueryFlags,
     ) -> Result<&'s QueryView> {
+        self.prepare_queries(cache, flags, false)
+    }
+
+    // The renderer owns all eight mask bits here. Public queries retain
+    // the caller's mask, including user-defined visibility groups.
+    pub(in crate::native::scene3d) fn transport_queries<'s>(
+        &'s self,
+        cache: &'s mut QueryCache,
+    ) -> Result<&'s QueryView> {
+        self.prepare_queries(cache, |_| QueryFlags::default(), true)
+    }
+
+    fn prepare_queries<'s>(
+        &'s self,
+        cache: &'s mut QueryCache,
+        flags: impl Fn(u64) -> QueryFlags,
+        transport: bool,
+    ) -> Result<&'s QueryView> {
         cache.prepare(
             self.instances
                 .iter()
                 .map(|i| (i.motion_id, i.geometry, i.model, i.material)),
-            Opacity::new(self, cache.blend_cutoff)?,
+            Opacity::new(self, cache.blend_cutoff, transport)?,
             self.materials.len(),
             flags,
         )
@@ -296,7 +314,10 @@ impl QueryCache {
             if material >= material_count {
                 return Err(invalid("missing query material"));
             }
-            let policy = flags(id, policy);
+            let mut policy = flags(id, policy);
+            if let Some(&mask) = opacity.transport_masks.get(material) {
+                policy.mask = mask;
+            }
             self.policies.push(policy);
             if policy.mask == 0 {
                 continue;

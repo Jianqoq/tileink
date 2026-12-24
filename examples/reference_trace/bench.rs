@@ -39,15 +39,6 @@ pub(super) fn cache() -> Result<RadianceCache> {
         _ => Err("invalid TRACE_CACHE".into()),
     }
 }
-pub(super) fn schedule() -> Result<PathSchedule> {
-    Ok(match env::var("TRACE_SCHEDULE").as_deref() {
-        Ok("local") => PathSchedule::Local,
-        Ok("wave") => PathSchedule::Wavefront,
-        Ok("sorted") => PathSchedule::Sorted,
-        Err(_) | Ok("mega" | "") => PathSchedule::Megakernel,
-        _ => return Err("invalid TRACE_SCHEDULE".into()),
-    })
-}
 pub(super) use super::assets::elapsed;
 impl Scene<'_> {
     fn render(
@@ -131,7 +122,6 @@ impl Scene<'_> {
         pt.joint_mis = env::var("TRACE_LIGHTING").as_deref() != Ok("conditional");
         pt.path_guiding = env::var("TRACE_GUIDING").as_deref() == Ok("on");
         pt.capture_chunks(true);
-        pt.schedule = schedule()?;
         pt.vertex_merging = fx == "vcm";
         pt.photon_radius = match fx.as_str() {
             "photons" => 0.025,
@@ -190,10 +180,6 @@ impl Scene<'_> {
             return Err("invalid TRACE_SPP".into());
         }
         self.render(&mut pt, &mut filter, single.unwrap_or(1), 0, 0)?;
-        println!(
-            "transport schedule {:?}",
-            pt.active_schedule().ok_or("missing schedule")?
-        );
         let warm = Instant::now();
         while warm.elapsed() < std::time::Duration::from_secs(1) {
             self.render(&mut pt, &mut filter, single.unwrap_or(8), 1, 0)?;

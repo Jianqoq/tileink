@@ -25,6 +25,7 @@ FRAMES = {
     "studio": (8, 24, RUN_FRAMES),
     "sign": (8, 24, RUN_FRAMES),
     "covered": (8, 24, RUN_FRAMES),
+    "glazing": (8, 24, RUN_FRAMES),
     "housing": (8, 24, RUN_FRAMES),
     "fixture_side": (8, 24, RUN_FRAMES),
     "fixture_normal": (8, 24, RUN_FRAMES),
@@ -51,6 +52,8 @@ REGIONS = {
     "courtyard": dict(metal=(722, 325, 1198, 742), shadows=(330, 620, 770, 1002),
                       contact=(840, 698, 1364, 846), beam=(170, 249, 604, 530),
                       reflection=(642, 890, 1275, 1078), slats=(685, 117, 1212, 294)),
+    "glazing": dict(single_pane=(88, 60, 921, 1010), double_pane=(1000, 60, 1832, 1010),
+                    reflected_rail=(120, 602, 1760, 650), clear_sky=(245, 118, 401, 434)),
     "sign": dict(lamp=(942, 446, 978, 468), pool=(951, 494, 969, 510),
                  falloff=(912, 474, 1008, 544), unlit_side=(1028, 494, 1046, 510)),
     "fixture_side": dict(side=(967, 513, 975, 528), support=(978, 519, 988, 523),
@@ -68,6 +71,8 @@ REGIONS["covered"] = dict(REGIONS["sign"], cover=(943, 459, 977, 468))
 REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
 LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal")
 
+LOCAL_CASES = (*LIGHT_CASES, "glazing")
+
 
 def ref_name(name, frame):
     return f"{name}-{POSES[name][frame]:02d}.exr"
@@ -76,12 +81,12 @@ def ref_name(name, frame):
 def select_cases(selection=None, *, baking=False, folder=Path(__file__).resolve().parent):
     """An absent local fixture is optional only for an implicit selection."""
     names = list(POSES if selection is None else selection)
-    for name in LIGHT_CASES:
+    for name in LOCAL_CASES:
         if name in names and not baking:
             path = folder / "reference" / ref_name(name, 24)
             if not path.is_file():
                 if selection is not None:
-                    raise FileNotFoundError(f"Local small-light reference missing: {path}")
+                    raise FileNotFoundError(f"Local RR reference missing: {path}")
                 names.remove(name)
     if "automotive" not in names:
         return names

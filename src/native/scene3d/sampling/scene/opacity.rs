@@ -10,6 +10,12 @@ pub(super) struct Opacity {
     pub images: Vec<NativeTexture>,
     indices: Vec<u32>,
     pub excluded: Vec<bool>,
+    // One byte per material. A change updates all affected TLAS placements,
+    // including multiple instances of the same BLAS.
+    pub transport_masks: Vec<u8>,
+    /// Every mask is a hard cutoff on a repeating 4x4 block texture.
+    /// This proof only changes when the opacity table changes.
+    pub block_cutouts: bool,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     alpha_bounds: Option<Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
     // Derived from the immutable source image and rectangle. A changed
@@ -19,6 +25,8 @@ pub(super) struct Opacity {
 impl PartialEq for Opacity {
     fn eq(&self, other: &Self) -> bool {
         self.excluded == other.excluded
+            && self.indices == other.indices
+            && self.transport_masks == other.transport_masks
             && self.rows == other.rows
             && self.images.len() == other.images.len()
             && self
@@ -28,6 +36,24 @@ impl PartialEq for Opacity {
                 .all(|(a, b)| Rc::ptr_eq(&a.state, &b.state))
     }
 }
+// The table stores block dimensions and blocks per row independently
+// of the scanline stride of the full mip chain. UV transforms, vertex
+// opacity and coordinate sets remain dynamic.
+fn block_cutout([mask, rect, tr, cfg, blocks]: &[[f32; 4]; 5]) -> bool {
+    mask[2] > 0.
+        && mask[3] == 0.
+        && (16384.0..16392.0).contains(&rect[0])
+        && (rect[2] as u32).is_power_of_two()
+        && (rect[3] as u32).is_power_of_two()
+        && super::material::plain_repeat(*tr, *cfg)
+        && blocks[..2] == [4., 4.]
+        && (blocks[2] as u32).is_power_of_two()
+}
+
+fn closed(m: &pbr::Material) -> bool {
+    m.thickness > 0. && !m.open_interface
+}
+
 impl Opacity {
     /// A single regular atlas with repeating power-of-two masks can use
     /// integer wrapping and a fixed descriptor for all candidate hits.
@@ -102,11 +128,30 @@ impl Opacity {
     pub fn index(&self, i: usize) -> u32 {
         self.indices.get(i).copied().unwrap_or_default()
     }
-    pub fn new(scene: &pbr::Scene<'_>, blend: f32) -> Result<Self> {
+    pub fn new(scene: &pbr::Scene<'_>, blend: f32, transport: bool) -> Result<Self> {
         if !(0.0..=1.0).contains(&blend) {
             return Err(invalid("invalid ray blend cutoff"));
         }
         let mut out = Self::default();
+        if transport
+            && scene
+                .materials
+                .iter()
+                .any(|m| m.exclude_from_nee || closed(m))
+        {
+            out.transport_masks = scene
+                .materials
+                .iter()
+                .map(|m| {
+                    1 | if closed(m) { super::INTERIOR_MASK } else { 0 }
+                        | if m.exclude_from_nee {
+                            0
+                        } else {
+                            super::DIRECT_MASK
+                        }
+                })
+                .collect();
+        }
         for (i, m) in scene.materials.iter().enumerate() {
             if m.exclude_from_nee {
                 out.excluded.resize(i + 1, false);
@@ -156,7 +201,37 @@ impl Opacity {
         {
             out.alpha_bounds = scene.atlas.alpha_bounds(index, &scene.materials[index]);
         }
+        out.block_cutouts =
+            !out.rows.is_empty() && out.rows.as_chunks::<5>().0.iter().all(block_cutout);
         Ok(out)
+    }
+}
+
+#[test]
+fn core_repeat_cutouts_require_binary_coverage_and_power_of_two_periods() {
+    let mask = [
+        [0.7, 0.4, 1., 0.],
+        [16384., 33., 128., 256.],
+        [0., 0., 1., 0.],
+        [1., 1., 0., 22.],
+        [4., 4., 4096., 0.],
+    ];
+    assert!(block_cutout(&mask));
+    for (row, col, value) in [
+        (0, 2, 0.),
+        (0, 3, 1.),
+        (1, 0, 16392.),
+        (1, 2, 127.),
+        (1, 3, 240.),
+        (2, 1, -0.5),
+        (3, 2, 1.),
+        (3, 3, 21.),
+        (4, 1, 8.),
+        (4, 2, 65.),
+    ] {
+        let mut changed = mask;
+        changed[row][col] = value;
+        assert!(!block_cutout(&changed));
     }
 }
 

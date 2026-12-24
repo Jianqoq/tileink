@@ -101,21 +101,6 @@ impl Panel {
                 },
             )?;
         }
-        self.group(if r.local_paths && r.bounces < 2 {
-            "Path schedule (Megakernel below 2 bounces)"
-        } else {
-            "Path schedule"
-        })?;
-        self.ray_choices(
-            game,
-            (r.local_paths, r.wavefront),
-            &[
-                ("Megakernel", (false, false)),
-                ("Local", (true, false)),
-                ("Wavefront", (false, true)),
-            ],
-            |q, choice| (q.local_paths, q.wavefront) = choice,
-        )?;
         if r.bounces >= 2 && r.mode == Mode::Path {
             self.group("Indirect paths")?;
             self.ray_choices(
@@ -140,7 +125,7 @@ impl Panel {
         if s.supports_ray_reconstruction() {
             filters.push(("RR", Denoise::RR))
         }
-        self.group("Denoising  ·  Native")?;
+        self.group("Denoising  路  Native")?;
         self.ray_choices(game, r.denoise, &filters, |q, f| q.denoise = f)?;
         if r.denoise == Denoise::RR {
             self.ray_choices(
@@ -154,6 +139,19 @@ impl Panel {
                 ],
                 |q, v| q.model = v,
             )?;
+            if r.settings()
+                .is_some_and(|v| v.samples == 1 && v.uses_nee_feedback())
+            {
+                self.group("Lighting pixels")?;
+                self.ray_choices(
+                    game,
+                    r.trace_percent,
+                    &[("100%", 100), ("75%", 75), ("50%", 50), ("25%", 25)],
+                    |q, v| q.trace_percent = v,
+                )?;
+            } else if r.trace_percent != 100 {
+                self.group("Lighting pixels 100%")?;
+            }
         }
         self.group("Sampling")?;
         self.ray_choices(
@@ -170,7 +168,7 @@ impl Panel {
             options(s, game).samples = v.round() as u32
         })?;
         if r.sampling == Pattern::Adaptive {
-            self.group("Target error  ·  3+ SPP")?;
+            self.group("Target error  路  3+ SPP")?;
             self.ray_choices(
                 game,
                 r.adaptive_target_error,

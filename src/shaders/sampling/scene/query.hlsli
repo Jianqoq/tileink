@@ -82,8 +82,25 @@ void ti_triangle_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f
 
 #ifdef TI_MASKS
 float ti_alpha_map(uint tex,uint i,float2 uv){
-    return ti_sample_alpha(tex,uint4(ti_table(objects,i+1u)),ti_table(objects,i+2u),
-                           ti_table(objects,i+3u),uint4(ti_table(objects,i+4u)),uv);
+    uint4 rect=uint4(ti_table(objects,i+1u)),blocks=uint4(ti_table(objects,i+4u));
+#if TI_BLOCK_CUTOUTS
+    // Only the tile origin and the in-block coordinates change across
+    // the four neighbours. Keep the generic bilinear interpolation order.
+    float2 pos=uv*rect.zw-0.5f;
+    uint2 q=uint2(int2(floor(pos)))&(rect.zw-1u);
+    uint2 adj=(q+1u)&(rect.zw-1u);
+    float2 f=frac(pos);
+    uint4 x=uint4(q.x,adj.x,q.x,adj.x);
+    uint4 y=uint4(q.y,q.y,adj.y,adj.y);
+    uint4 block=rect.y+(x>>2u)+(y>>2u)*((rect.z+3u)>>2u);
+    x=(block&(blocks.z-1u))*4u+(x&3u);
+    y=(block>>firstbithigh(blocks.z))*4u+(y&3u);
+    float4 a;
+    [unroll]for(uint k=0;k<4;k++)a[k]=opacity_maps[NonUniformResourceIndex(tex)].Load(int3(x[k],y[k],0)).a;
+    return lerp(lerp(a.x,a.y,f.x),lerp(a.z,a.w,f.x),f.y);
+#else
+    return ti_sample_alpha(tex,rect,ti_table(objects,i+2u),ti_table(objects,i+3u),blocks,uv);
+#endif
 }
 #endif
 
@@ -155,7 +172,11 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     }
 #ifdef TI_MASKS
     if(m.z>0){
+#if TI_BLOCK_CUTOUTS
+        const uint set_id=0u;
+#else
         uint set_id=uint(ti_table(objects,i+3u).z);
+#endif
         float2 uv=0;
         if(set_id==0u||stride>32u){
             uint addr=set_id==0u?24u:64u+8u*(set_id-1u);
@@ -180,9 +201,20 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     return ti_coverage(obj,prim,bary,binary,(material.y&0x7fffffffu)==0u?0u:material.w);
 }
 #endif
+// The queued integrator has a complete set of surface attributes here.
+// Only use hardware acceptance where shadow coverage is provably binary.
+#if TI_REUSE_GUIDES && defined(TI_DIRECT_MASK) && !TI_REUSE_EDGES && (defined(TI_OPAQUE_SCENE) || TI_BLOCK_CUTOUTS)
+#define TI_SURFACE_OFFSET 1
+#endif
 // DXIL can keep the first triangle live until attribute interpolation.
 // On the single-dispatch SPIR-V path the extra live state costs more.
 struct TiHit{
+#if TI_SURFACE_OFFSET
+    float normal_offset;
+#endif
+#if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
+    float longest_edge_sq;
+#endif
 #if TI_REUSE_EDGES
     uint3 vertices;
     float3 edge0,edge1;
@@ -240,20 +272,13 @@ bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 depar
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
-#if (TI_FUSED_LOCAL || TI_LOCAL_SUN_COLOR || TI_DISTANT_PATH) && TI_DISTANT && !TI_RESTIR_PT
+#if (TI_FUSED_LOCAL || TI_LOCAL_SUN_COLOR || TI_DISTANT_PATH) && TI_DISTANT
     // The sun/sky path has no mesh emitter at the far end. Never
     // ignore another face just because it belongs to the same instance.
     if(id.x!=from_id.x)return false;
     if(id.y==from_id.y)return true;
     return ti_source_edge(id,from_id.y,delta,origin,departure);
 #else
-#if TI_RESTIR_PT && TI_DISTANT_PATH
-    if(to_id.x==~0u){
-        if(id.x!=from_id.x)return false;
-        if(id.y==from_id.y)return true;
-        return ti_source_edge(id,from_id.y,delta,origin,departure);
-    }
-#endif
     bool from=id.x==from_id.x, to=id.x==to_id.x;
     if(!from && !to)return false;
     if((from && id.y==from_id.y)||(to && id.y==to_id.y))return true;
@@ -342,6 +367,11 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 #endif
 bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h,float3 departure=0,bool any_blocker=false){
     h=(TiHit)0;
+#ifdef TI_DIRECT_MASK
+    // Read-only snapshots of renderer-managed scenes still behave as
+    // all-visible for every nonzero public mask.
+    mask=mask==0u?0u:255u;
+#endif
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
 #if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && (TI_FUSED_LOCAL)
@@ -414,6 +444,9 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     if(!(dot(v,v)>0.0f))return 0.0f;
     RayDesc ray;
     ray.Origin=a;ray.Direction=v;
+#ifdef TI_DIRECT_MASK
+    mask=mask==0u?0u:(direct_light?TI_DIRECT_MASK:255u);
+#endif
     ray.TMin=lo;ray.TMax=hi;
     // Candidate order is unspecified. Accumulate the product, committing
     // only at full occlusion. BLAS flags forbid duplicate primitive visits.
@@ -442,6 +475,9 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
 #if TI_BINARY_SEGMENT
             return 0.0f;
+#elif TI_BLOCK_CUTOUTS
+            // Fractional opacity is excluded by the table proof.
+            if(ti_coverage(id.x,id.y,uv,true)>0.0f)return 0.0f;
 #elif TI_SINGLE_CUTOUT
             if(ti_coverage(id.x,id.y,uv,false TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
 #else

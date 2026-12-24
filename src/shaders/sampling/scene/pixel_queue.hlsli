@@ -1,6 +1,6 @@
 // Two buckets share one allocation, growing in opposite directions.
 // Each nonempty bucket starts at a group boundary, even for a partial tile.
-#if !TI_SHADOW_ONLY && (!TI_COMPACT || TI_ALLOCATE)
+#if !TI_COMPACT || TI_ALLOCATE
 void ti_enqueue(uint index,bool boundary){
     uint before;
     next_queue.InterlockedAdd(boundary?4u:0u,1u,before);

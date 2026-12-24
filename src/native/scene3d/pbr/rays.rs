@@ -14,6 +14,42 @@ use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
 pub use output::{RayDisplay, RayToneMap};
 type Result<T> = std::result::Result<T, NativeError>;
 
+/// Fraction of pixels receiving a stochastic lighting path per frame.
+///
+/// Camera visibility, primary emission and RR guides stay at native resolution.
+/// This is independent of the reconstruction resolution and bounce budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RayLightingRate {
+    #[default]
+    Full,
+    ThreeQuarters,
+    Half,
+    Quarter,
+}
+
+impl RayLightingRate {
+    #[must_use]
+    pub const fn percent(self) -> u32 {
+        match self {
+            Self::Full => 100,
+            Self::ThreeQuarters => 75,
+            Self::Half => 50,
+            Self::Quarter => 25,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_percent(percent: u32) -> Option<Self> {
+        match percent {
+            100 => Some(Self::Full),
+            75 => Some(Self::ThreeQuarters),
+            50 => Some(Self::Half),
+            25 => Some(Self::Quarter),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -21,7 +57,7 @@ type Result<T> = std::result::Result<T, NativeError>;
 )]
 pub struct RaySettings {
     pub mode: TransportMode,
-    /// Native ray acceleration structures. Both modes keep the scene鈥檚 selected triangle detail.
+    /// Native ray acceleration structures. Both modes keep the scene閳ユ獨 selected triangle detail.
     pub geometry: RayGeometry,
     /// Independent of the bottom-level geometry. Partitioned requires native PTLAS support.
     pub tlas: TlasPolicy,
@@ -37,16 +73,16 @@ pub struct RaySettings {
     pub roulette_threshold: f32,
     /// Paths per pixel. See `RayPlan::subpixel_visibility` for the film pattern.
     pub samples: u32,
+    /// Optional sparse lighting for realtime 1 SPP RR. Lower rates can lose
+    /// detail in motion. Full coverage is the default in every mode.
+    pub lighting_rate: RayLightingRate,
     /// Restart temporal history for an independent image.
     pub single_frame: bool,
     pub bounces: u32,
-    pub schedule: PathSchedule,
     pub sampling: PathSampling,
     /// Predicted standard error in log2(1 + luminance). Zero disables early stopping.
     pub adaptive_target_error: f32,
     pub cache: RadianceCache,
-    /// `ReSTIR` PT Enhanced for a single stratified Path sample. Disabled by default.
-    pub restir_pt: Option<RestirPtEnhanced>,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
     pub caustic_branches: u32,
@@ -66,13 +102,12 @@ impl Default for RaySettings {
             path_roulette: false,
             roulette_threshold: Self::DEFAULT_ROULETTE_THRESHOLD,
             samples: 1,
+            lighting_rate: RayLightingRate::Full,
             single_frame: false,
             bounces: 4,
-            schedule: PathSchedule::default(),
             sampling: PathSampling::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             cache: RadianceCache::Native,
-            restir_pt: None,
             filter: None,
             caustics: false,
             caustic_branches: 2,
@@ -92,7 +127,6 @@ impl RaySettings {
     #[must_use]
     pub fn supports_orca(self) -> bool {
         self.mode == TransportMode::Path
-            && self.schedule == PathSchedule::Local
             && self.samples == 1
             && self.bounces >= 2
             && self.sampling == PathSampling::Stratified
@@ -100,25 +134,10 @@ impl RaySettings {
             && !self.path_guiding
     }
 
-    /// Whether this view can reuse direct and indirect camera paths.
-    /// The full-coverage cache bypass is normalized before validation.
-    #[must_use]
-    pub fn supports_restir_pt(self) -> bool {
-        self.samples == 1 && self.independent_sample()
-    }
-
     /// Can the current transport produce one feedback record per pixel?
     #[must_use]
     pub fn uses_nee_feedback(self) -> bool {
-        self.restir_pt.is_none() && self.independent_sample()
-    }
-
-    fn independent_sample(self) -> bool {
         self.mode == TransportMode::Path
-            && matches!(
-                self.schedule,
-                PathSchedule::Local | PathSchedule::Megakernel
-            )
             && self.sampling == PathSampling::Stratified
             && self.joint_mis
             && !self.caustics
@@ -130,14 +149,13 @@ impl RaySettings {
     pub fn uses_path_roulette(self) -> bool {
         self.path_roulette && self.bounces >= 2 && self.mode == TransportMode::Path
     }
-    fn primary_source(self, plan: RayPlan, _lights: usize) -> PrimarySource {
+    fn primary_source(self, plan: RayPlan) -> PrimarySource {
         let raw = plan.passes == 0 && plan.motion == RayMotion::None;
         // Only the private viewport can let a single Local invocation own
         // the camera sample. External passes can read neighbouring
         // pixels, so they retain their ordinary visibility.
         if self.mode == TransportMode::Path
             && raw
-            && self.schedule == PathSchedule::Local
             && self.samples == 1
             && self.bounces >= 2
             && self.sampling == PathSampling::Stratified
@@ -164,13 +182,12 @@ impl RaySettings {
         {
             return Err(invalid("invalid live ray settings"));
         }
-        if let Some(pt) = self.restir_pt {
-            pt.validate()?;
-            if !self.supports_restir_pt() {
-                return Err(invalid(
-                    "ReSTIR PT requires one stratified, uncached Path sample with joint MIS",
-                ));
-            }
+        if self.lighting_rate != RayLightingRate::Full
+            && !(self.samples == 1 && self.uses_nee_feedback())
+        {
+            return Err(invalid(
+                "sparse lighting requires RR with one stratified, uncached Path sample and joint MIS",
+            ));
         }
         if matches!(self.cache, RadianceCache::Orca { .. }) && !self.supports_orca() {
             return Err(invalid(
@@ -254,7 +271,6 @@ impl Viewport {
         transport.joint_mis = settings.joint_mis;
         transport.caustic_branches = settings.caustic_branches;
         transport.path_guiding = settings.path_guiding;
-        transport.schedule = settings.schedule;
         transport.capture_chunks(true);
         transport.sampling = settings.sampling;
         transport.adaptive_target_error = settings.adaptive_target_error;
@@ -360,9 +376,7 @@ impl Viewport {
         let start = Instant::now();
         let screen_planes = if self.screen_materials { 13 } else { 0 };
         let query = match input {
-            SceneInput::Full(scene) => {
-                scene.queries(&mut self.queries, |_| QueryFlags::default())?
-            }
+            SceneInput::Full(scene) => scene.transport_queries(&mut self.queries)?,
             SceneInput::Prepared => self
                 .queries
                 .current_view()
@@ -389,7 +403,7 @@ impl Viewport {
                 generation: self.generation,
                 ..Default::default()
             };
-            let mut source = config.primary_source(self.plan, sources.len());
+            let mut source = config.primary_source(self.plan);
             if source == PrimarySource::InlinePath
                 && !self.hits.inline_lighting_allowed(query, &self.lights)?
             {
@@ -397,6 +411,8 @@ impl Viewport {
             }
             receiver_bytes = self.hits.submit(query, primary, source, jobs, start)?;
             let start = Instant::now();
+            self.transport
+                .set_lighting_rate(config.lighting_rate.percent() / 25);
             self.transport.set_roulette(
                 config
                     .uses_path_roulette()
@@ -649,17 +665,6 @@ impl Renderer3D {
             .nee_at_history_index()
     }
 
-    /// Frame index of the current `ReSTIR` PT history, independent of denoising.
-    /// Individual reprojections can still be rejected on the GPU.
-    #[must_use]
-    pub fn restir_history_index(&self) -> Option<u32> {
-        self.rays
-            .as_ref()
-            .filter(|v| v.ready)?
-            .transport
-            .restir_history_index()
-    }
-
     /// Choose the preferred entry for fused Local paths, including resident
     /// pose updates. The default is [`PathEntry::Compute`].
     pub fn set_path_entry(&mut self, entry: PathEntry) {
@@ -677,16 +682,6 @@ impl Renderer3D {
             .filter(|v| v.ready)?
             .transport
             .active_entry()
-    }
-
-    /// Actual schedule of the current ray output, including depth fallback.
-    #[must_use]
-    pub fn ray_schedule(&self) -> Option<PathSchedule> {
-        self.rays
-            .as_ref()
-            .filter(|v| v.ready)?
-            .transport
-            .active_schedule()
     }
 
     /// Read-only snapshot shared by the latest primary raster and ray passes.
@@ -827,8 +822,8 @@ impl Scene<'_> {
                         // attachments or the plugin chain. Transport selects
                         // the active shader permutation for each dispatch.
                         exposure: v.settings.exposure,
-                        restir_pt: v.settings.restir_pt,
                         path_roulette: v.settings.path_roulette,
+                        lighting_rate: v.settings.lighting_rate,
                         roulette_threshold: v.settings.roulette_threshold,
                         ..settings
                     }
@@ -851,20 +846,12 @@ impl Scene<'_> {
             .as_mut()
             .ok_or_else(|| invalid("missing ray viewport"))?;
         let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
-            || viewport.settings.roulette_threshold != settings.roulette_threshold
-            || viewport.settings.restir_pt != settings.restir_pt;
+            || viewport.settings.lighting_rate != settings.lighting_rate
+            || viewport.settings.roulette_threshold != settings.roulette_threshold;
         viewport.transport.set_path_entry(renderer.path_entry);
-        viewport.transport.restir_pt = settings.restir_pt;
         if viewport.plan.motion != RayMotion::Secondary {
-            let temporal = settings.uses_nee_feedback()
-                || settings.restir_pt.is_some_and(|pt| pt.max_history > 0);
-            if temporal
-                || viewport.settings.uses_nee_feedback()
-                || viewport
-                    .settings
-                    .restir_pt
-                    .is_some_and(|pt| pt.max_history > 0)
-            {
+            let temporal = settings.uses_nee_feedback();
+            if temporal || viewport.settings.uses_nee_feedback() {
                 viewport.hits.set_pose_retention(temporal);
             }
         }
@@ -877,78 +864,56 @@ impl Scene<'_> {
 }
 
 #[test]
+fn sparse_lighting_keeps_independent_single_sample_contract() {
+    let single = RaySettings {
+        lighting_rate: RayLightingRate::Half,
+        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+        ..Default::default()
+    };
+    single.validate().unwrap();
+    for invalid in [
+        RaySettings {
+            samples: 4,
+            ..single
+        },
+        RaySettings {
+            caustics: true,
+            ..single
+        },
+        RaySettings {
+            path_guiding: true,
+            ..single
+        },
+        RaySettings {
+            joint_mis: false,
+            ..single
+        },
+        RaySettings {
+            sampling: PathSampling::Adaptive,
+            ..single
+        },
+    ] {
+        assert!(invalid.validate().is_err());
+    }
+}
+
+#[test]
 fn nee_at_falls_back_to_frame_distribution_for_shared_records() {
     let s = RaySettings::default();
     assert!(s.uses_nee_feedback());
     assert!(RaySettings { samples: 4, ..s }.uses_nee_feedback());
     for shared in [
         RaySettings {
-            joint_mis: false,
+            path_guiding: true,
             ..s
         },
         RaySettings {
-            restir_pt: Some(RestirPtEnhanced::default()),
+            joint_mis: false,
             ..s
         },
     ] {
         assert!(!shared.uses_nee_feedback());
         assert!(shared.validate().is_ok());
-    }
-}
-
-#[test]
-fn restir_pt_requires_a_well_defined_source_distribution() {
-    let base = RaySettings {
-        restir_pt: Some(RestirPtEnhanced::default()),
-        path_roulette: true,
-        ..Default::default()
-    };
-    for schedule in [PathSchedule::Megakernel, PathSchedule::Local] {
-        RaySettings { schedule, ..base }.validate().unwrap();
-    }
-    for bad in [
-        RaySettings {
-            mode: TransportMode::Reference,
-            ..base
-        },
-        RaySettings {
-            schedule: PathSchedule::Wavefront,
-            ..base
-        },
-        RaySettings {
-            sampling: PathSampling::Adaptive,
-            ..base
-        },
-        RaySettings { samples: 2, ..base },
-        RaySettings {
-            joint_mis: false,
-            ..base
-        },
-        RaySettings {
-            caustics: true,
-            ..base
-        },
-        RaySettings {
-            path_guiding: true,
-            ..base
-        },
-        RaySettings {
-            cache: RadianceCache::Orca {
-                seed_percent: 2.,
-                voxel_size: 1.,
-            },
-            ..base
-        },
-    ] {
-        assert!(!bad.supports_restir_pt());
-        assert!(bad.validate().is_err());
-    }
-    for (max_history, spatial_reuse) in [(0, false), (256, true)] {
-        let restir_pt = Some(RestirPtEnhanced {
-            max_history,
-            spatial_reuse,
-        });
-        assert!(RaySettings { restir_pt, ..base }.validate().is_err());
     }
 }
 
@@ -978,12 +943,11 @@ fn path_roulette_requires_an_eligible_suffix() {
 fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
     let base = RaySettings {
         mode: TransportMode::Path,
-        schedule: PathSchedule::Local,
         ..RaySettings::default()
     };
     let choose = |s: RaySettings| {
         let plan = RayPlan::resolve(s, &[]).unwrap();
-        s.primary_source(plan, 1)
+        s.primary_source(plan)
     };
     let rr = RaySettings {
         filter: Some(RayFilter::Rtxpt(RayModel::F)),
@@ -1026,10 +990,6 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
     }
     for other in [
         RaySettings {
-            schedule: PathSchedule::Megakernel,
-            ..base
-        },
-        RaySettings {
             mode: TransportMode::Reference,
             ..base
         },
@@ -1048,5 +1008,5 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
     }
     let mut plan = RayPlan::resolve(rr, &[]).unwrap();
     plan.passes += 1;
-    assert_eq!(rr.primary_source(plan, 1), PrimarySource::Rays);
+    assert_eq!(rr.primary_source(plan), PrimarySource::Rays);
 }

@@ -25,6 +25,7 @@ pub(super) enum LightSelection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MaskSampling {
     General,
+    BlockCutouts,
     Repeat,
     CornerRepeat,
     PackedCorners,
@@ -32,7 +33,9 @@ pub(super) enum MaskSampling {
 }
 impl MaskSampling {
     pub(super) fn for_scene(scene: &super::QueryView, local: bool, linear_repeat: bool) -> Self {
-        if scene.extended || !scene.opacity.repeat_bilinear() {
+        if local && scene.opacity.block_cutouts {
+            Self::BlockCutouts
+        } else if scene.extended || !scene.opacity.repeat_bilinear() {
             Self::General
         } else if local && scene.irregular_masks == 0 {
             if scene.opacity.taps().is_none() {
@@ -59,9 +62,8 @@ pub(super) struct Features {
     pub surface_hits: bool,
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
-    pub restir_pt: Option<super::RestirPtEnhanced>,
-    pub pt_shuffle: bool,
     pub nee_feedback: bool,
+    pub nee_segment_footprint: bool,
     pub tile_record: bool,
     pub film_single: bool,
     pub filtered_path: bool,
@@ -77,6 +79,8 @@ pub(super) struct Features {
     pub compact: bool,
     pub blue: bool,
     pub rtxpt: bool,
+    pub sparse_lighting: bool,
+    pub prepare_guides: bool,
     pub stratify_glass: bool,
     pub guided: bool,
     pub signals: Signals,
@@ -87,6 +91,9 @@ pub(super) struct Features {
     pub base_map_only: bool,
     pub linear_maps: bool,
     pub core_maps: bool,
+    pub core_repeat: bool,
+    pub simple_lobes: bool,
+    pub no_scattering: bool,
     pub linear_repeat: bool,
     pub linear_page: bool,
     pub rough_base: bool,
@@ -98,8 +105,6 @@ pub(super) struct Features {
     pub cdf_tree: bool,
     pub lights: LightSelection,
     pub roulette: bool,
-    pub wave: bool,
-    pub sorted: bool,
     pub distant: bool,
     pub single_sun: bool,
     pub local_rows: u32,
@@ -111,9 +116,9 @@ pub(super) struct Features {
 pub(super) enum Pass {
     Integrate,
     FrameSeed,
+    CameraGuides,
     LocalResume,
     Allocate,
-    Shadow,
     Emit,
 }
 // One region spans five 8x8 groups on each axis. The resume dispatch
@@ -158,7 +163,9 @@ impl Features {
         ]
     }
 
-    // A single Path sample can publish its RTXPT guides without a split atlas.
+    // Either guide consumer can publish its first-hit data in one draw.
+    // The first indirect receiver must use the same roulette rule for
+    // split lighting plugins and for the built-in reconstruction pass.
     pub(super) fn plan_filtered_path(
         &mut self,
         layout: Layout,
@@ -170,7 +177,7 @@ impl Features {
             && settings.rays.samples == 1
             && sampling == super::PathSampling::Stratified
             && branches == 1
-            && self.rtxpt
+            && (self.rtxpt || self.signals == Signals::Split)
             && !self.inline_path
             && !self.guided
             && !self.photons
@@ -202,26 +209,45 @@ impl Features {
     }
 
     pub(super) const fn uses_local_queue(self) -> bool {
-        self.restir_pt.is_none()
-            && self.local_rows != 0
+        self.local_rows != 0
             && self.fused_entry.is_none()
             && !self.fused_surface_path()
             && self.frame_cache.is_none()
     }
 
-    // Only the single-draw, fixed-LOD cutout kernels can use these schedules.
-    // For Split, terminal_visibility proves filtered_local (one sample,
-    // no coverage accumulation). film_single alone also permits multi-SPP.
+    // The independent camera pass reuses the lighting target for eight
+    // losslessly encoded object indices until the integrator consumes it.
+    // A stratum of a multi-sample frame must not borrow these guides.
+    pub(super) fn can_prepare_guides(self, instances: usize) -> bool {
+        self.uses_local_queue()
+            && self.local_single
+            && self.rtxpt
+            && self.signals == Signals::Color
+            && self.nee_feedback
+            && self.volume
+            && !self.open_only
+            && !self.single_solid
+            && self.no_scattering
+            && self.core_maps
+            && !self.inline_path
+            && !self.compact
+            && !self.adaptive
+            && !self.guided
+            && !self.photons
+            && !self.vcm
+            && instances <= 0x7fff
+    }
+
+    // Inline visibility belongs to the private single-color producer.
+    // Split plugins consume the separate primary pass, even at 1 SPP.
     fn single_cutout_path(self) -> bool {
-        let output = match self.signals {
-            Signals::Color => self.local_single && !self.rtxpt,
-            Signals::Split => self.terminal_visibility && !self.rtxpt,
-        };
-        output
+        self.signals == Signals::Color
+            && self.local_single
+            && !self.rtxpt
+            && self.terminal_visibility
             && self.inline_path
             && self.fixed_local()
             && !self.compact
-            && !self.wave
             && !self.volume
             && self.rough_base
             && self.base_map_only
@@ -253,9 +279,6 @@ impl Features {
         backend: crate::NativeBackend,
         size: [u32; 2],
     ) -> Option<[u32; 2]> {
-        if self.restir_pt.is_some_and(|pt| pt.spatial_reuse) {
-            return None;
-        }
         match backend {
             crate::NativeBackend::Vulkan => self.inline_ray_grid(size),
             _ => None,
@@ -288,10 +311,7 @@ impl Features {
         let fixed =
             self.local_cone() && self.linear_repeat && self.masks == MaskSampling::SingleCutout;
         let vulkan = backend == crate::NativeBackend::Vulkan;
-        if self.fused_surface_path() || self.restir_pt.is_some() {
-            // Fused resampling uses the inline cutout sampler.
-            self.fixed_level_queue =
-                self.restir_pt.is_some() && fixed && (vulkan || self.film_single);
+        if self.fused_surface_path() {
             self.local_rows = grid[1];
             return Ok(());
         }
@@ -394,14 +414,18 @@ pub(super) fn kernel(
     features: Features,
     pass: Pass,
 ) -> Result<ShaderPipeline> {
-    let integrate = matches!(pass, Pass::Integrate | Pass::FrameSeed);
+    let integrate = matches!(pass, Pass::Integrate | Pass::FrameSeed | Pass::CameraGuides);
+    if pass == Pass::CameraGuides && !features.prepare_guides {
+        return Err(super::invalid(
+            "camera preparation requires a single guided path",
+        ));
+    }
     if pass == Pass::FrameSeed && features.frame_cache.is_none() {
         return Err(super::invalid("seed dispatch requires frame cache"));
     }
-    let shadow = pass == Pass::Shadow;
     let allocate = pass == Pass::Allocate;
     let emit = pass == Pass::Emit;
-    let features = if shadow || emit || allocate {
+    let features = if emit || allocate {
         Features {
             standalone: false,
             filtered_path: false,
@@ -416,8 +440,6 @@ pub(super) fn kernel(
             signals: Signals::Color,
             local_rows: 0,
             local_single: false,
-            wave: false,
-            sorted: false,
             guided: false,
             rtxpt: false,
             ..features
@@ -429,9 +451,8 @@ pub(super) fn kernel(
         surface_hits,
         inline_path,
         frame_cache,
-        restir_pt,
-        pt_shuffle,
         nee_feedback,
+        nee_segment_footprint,
         tile_record,
         film_single,
         filtered_path,
@@ -448,6 +469,8 @@ pub(super) fn kernel(
         signals,
         guided,
         rtxpt,
+        sparse_lighting,
+        prepare_guides,
         stratify_glass,
         volume,
         open_only,
@@ -456,6 +479,9 @@ pub(super) fn kernel(
         base_map_only,
         linear_maps,
         core_maps,
+        core_repeat,
+        simple_lobes,
+        no_scattering,
         linear_repeat,
         linear_page,
         rough_base,
@@ -467,8 +493,6 @@ pub(super) fn kernel(
         cdf_tree,
         lights,
         roulette,
-        wave,
-        sorted,
         distant,
         single_sun,
         local_rows,
@@ -480,7 +504,8 @@ pub(super) fn kernel(
     // The seed has a different extent and owns no queue. The suffix
     // consumes accepted work only and must not look up the grid twice.
     let frame_cache = frame_cache.filter(|_| pass != Pass::LocalResume);
-    let queued = features.uses_local_queue() && pass != Pass::FrameSeed;
+    let queued =
+        features.uses_local_queue() && !matches!(pass, Pass::FrameSeed | Pass::CameraGuides);
     let fused = fused_entry.is_some() && integrate;
     let raygen = fused && fused_entry == Some(PathEntry::RayGeneration);
     if pass == Pass::LocalResume && !queued {
@@ -511,7 +536,7 @@ pub(super) fn kernel(
     }
     if rtxpt {
         inputs.extend(["prior_pose", "secondary_out"]);
-    } else if nee_feedback || restir_pt.is_some_and(|pt| pt.max_history > 0) {
+    } else if nee_feedback {
         inputs.push("prior_pose");
     }
     if guided {
@@ -529,29 +554,17 @@ pub(super) fn kernel(
             inputs.push("next_queue");
         }
     }
-    if shadow {
-        inputs.extend(["worklist", "path_state"]);
-    }
-    if wave {
-        inputs.extend(["worklist", "next_queue", "launch", "path_state"]);
-    }
     if frame_cache.is_some() {
-        if !local || queued || wave || compact || guided || photons || !integrate {
+        if !local || queued || compact || guided || photons || !integrate {
             return Err(super::invalid("incompatible frame cache consumer"));
         }
         inputs.push("frame_grid");
-    }
-    if restir_pt.is_some_and(|pt| pt.max_history > 0) {
-        inputs.extend(["pt_prior", "pt_output"]);
     }
     if nee_feedback {
         inputs.extend(["nee_prior", "nee_output"]);
     }
     if queued {
         inputs.extend(["path_state", "local_counts"]);
-    }
-    if sorted {
-        inputs.push("direct_light");
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
@@ -562,23 +575,23 @@ pub(super) fn kernel(
     });
     if nee_feedback {
         specialization.push_str("#define TI_NEE_FEEDBACK 1\n");
+        if nee_segment_footprint {
+            specialization.push_str("#define TI_NEE_SEGMENT_FOOTPRINT 1\n");
+        }
+    }
+    if prepare_guides && rtxpt {
+        specialization.push_str(match pass {
+            Pass::CameraGuides => "#define TI_PREPARE_GUIDES 1\n",
+            Pass::Integrate => "#define TI_REUSE_GUIDES 1\n",
+            Pass::LocalResume => "#define TI_REUSE_GUIDES 1\n#define TI_GUIDE_SUFFIX 1\n",
+            _ => "",
+        });
+    }
+    if rtxpt && sparse_lighting {
+        specialization.push_str("#define TI_SPARSE_LIGHTING 1\n");
     }
     if rtxpt && stratify_glass {
         specialization.push_str("#define TI_STRATIFY_GLASS 1\n");
-    }
-    if let Some(pt) = restir_pt {
-        use std::fmt::Write as _;
-        writeln!(
-            specialization,
-            "#define TI_RESTIR_PT 1\n#define TI_PT_TEMPORAL {}\n#define TI_PT_SPATIAL {}\n#define TI_PT_UNIT_CONFIDENCE {}",
-            u32::from(pt.max_history > 0),
-            u32::from(pt.spatial_reuse),
-            u32::from(pt.max_history <= 1)
-        )
-        .map_err(|_| super::invalid("path reuse specialization"))?;
-        if pt_shuffle && pt.max_history > 0 && !raygen {
-            specialization.push_str("#define TI_PT_SHUFFLE 1\n");
-        }
     }
     if let Some(grid) = frame_cache {
         specialization.push_str("#define TI_FRAME_CACHE 1\n");
@@ -620,7 +633,9 @@ pub(super) fn kernel(
     if masks == MaskSampling::CornerRepeat || masks.packed() {
         specialization.push_str("#define TI_PATTERNED_UV 1\n");
     }
-    if masks != MaskSampling::General {
+    if masks == MaskSampling::BlockCutouts {
+        specialization.push_str("#define TI_BLOCK_CUTOUTS 1\n");
+    } else if masks != MaskSampling::General {
         specialization.push_str("#define TI_REPEAT_BILINEAR 1\n");
     }
     if standard {
@@ -628,6 +643,15 @@ pub(super) fn kernel(
     }
     if open_only {
         specialization.push_str("#define TI_OPEN_ONLY 1\n");
+    }
+    if simple_lobes {
+        specialization.push_str("#define TI_SIMPLE_LOBES 1\n");
+    }
+    if no_scattering {
+        specialization.push_str("#define TI_NO_SCATTERING 1\n");
+    }
+    if core_repeat {
+        specialization.push_str("#define TI_CORE_REPEAT 1\n");
     }
     if core_maps {
         specialization.push_str("#define TI_CORE_MAPS 1\n");
@@ -734,7 +758,7 @@ pub(super) fn kernel(
     let header = resident::routed_prelude(
         ROUTES,
         &format!(
-            "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_SHADOW_ONLY {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_SORTED {}\n#define TI_GUIDING {}\n#define TI_WAVEFRONT {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
+            "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_GUIDING {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             specialization,
             u32::from(queued),
             u32::from(local_single),
@@ -754,13 +778,10 @@ pub(super) fn kernel(
             u32::from(vcm),
             u32::from(allocate),
             u32::from(adaptive),
-            u32::from(shadow),
             u32::from(emit),
             u32::from((photons && !vcm) || emit),
             u32::from(blue),
-            u32::from(sorted),
             u32::from(guided),
-            u32::from(wave),
             u32::from(layout.pages == 0),
             u32::from(!volume),
             u32::from(split),
@@ -769,7 +790,7 @@ pub(super) fn kernel(
             super::light_distribution::ADDRESS,
             super::paths::PATH_LIBRARY,
             concat!(
-                "\n#if TI_WAVEFRONT || TI_SHADOW_ONLY || TI_COMPACT\n",
+                "\n#if TI_COMPACT\n",
                 include_str!("../../../../shaders/sampling/scene/pixel_queue.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/allocation_math.hlsli"),
@@ -780,9 +801,6 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
-                "\n#if TI_RESTIR_PT\n",
-                include_str!("../../../../shaders/sampling/scene/pt_reservoir.hlsli"),
-                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/vcm.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/photon.hlsli"),
@@ -790,9 +808,6 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/guiding.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/motion.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/rtxpt_guides.hlsli"),
-                "\n#if TI_WAVEFRONT || TI_SHADOW_ONLY\n",
-                include_str!("../../../../shaders/sampling/scene/path_queue.hlsli"),
-                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/continuation.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/local_continuation.hlsli"),
                 "\n#if !TI_EMIT\n",
@@ -800,9 +815,6 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/frame_cache.hlsli"),
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
-                "\n#if TI_RESTIR_PT\n",
-                include_str!("../../../../shaders/sampling/scene/pt_reuse.hlsli"),
-                "\n#endif\n",
                 "\n#endif\n"
             )
         ),
@@ -826,14 +838,12 @@ pub(super) fn kernel(
             "p.x*=2u; if(all(p<settings.region.xy)){ti_allocate(p);} }"
         } else if emit {
             "if(all(p<settings.region.xy)){float4 v=ti_emit_photon(p);TI_STORE(p,v);} }"
-        } else if shadow {
-            include_str!("../../../../shaders/sampling/scene/shadow_dispatch.hlsli")
         } else {
             include_str!("../../../../shaders/sampling/scene/reference_dispatch.hlsli")
         },
         layout,
     )?;
-    // On Vulkan the integrated single-volume megakernel can fault as a
+    // The short-depth single-volume variant can fault on Vulkan as a
     // shader object after a palette change. Use a compute pipeline for
     // the same SPIR-V. Local uses a separate entry body.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -879,9 +889,8 @@ mod tests {
             surface_hits: false,
             inline_path: false,
             frame_cache: None,
-            restir_pt: None,
-            pt_shuffle: false,
             nee_feedback: false,
+            nee_segment_footprint: false,
             tile_record: false,
             film_single: false,
             filtered_path: false,
@@ -889,6 +898,8 @@ mod tests {
             compact: false,
             blue: false,
             rtxpt: true,
+            sparse_lighting: false,
+            prepare_guides: false,
             stratify_glass: false,
             guided: true,
             signals: Signals::Split,
@@ -908,6 +919,9 @@ mod tests {
             base_map_only: false,
             linear_maps: false,
             core_maps: false,
+            core_repeat: false,
+            simple_lobes: false,
+            no_scattering: false,
             linear_repeat: false,
             linear_page: false,
             rough_base: false,
@@ -919,12 +933,75 @@ mod tests {
             cdf_tree: false,
             lights: LightSelection::NeeAt,
             roulette: false,
-            wave: false,
-            sorted: false,
             local_rows: 0,
             local_single: false,
             photons: true,
             vcm: false,
+        }
+    }
+
+    #[test]
+    fn camera_guide_preparation_requires_a_single_draw_and_lossless_stack() {
+        let f = Features {
+            local_single: true,
+            local_rows: 1,
+            core_maps: true,
+            no_scattering: true,
+            nee_feedback: true,
+            signals: Signals::Color,
+            adaptive: false,
+            photons: false,
+            guided: false,
+            ..full_features()
+        };
+        for sparse_lighting in [true, false] {
+            let f = Features {
+                sparse_lighting,
+                ..f
+            };
+            // The sentinel is zero. The final live ID plus one must fit.
+            assert!(f.can_prepare_guides(0x7fff));
+            assert!(!f.can_prepare_guides(0x8000));
+            for other in [
+                Features {
+                    local_single: false,
+                    ..f
+                },
+                Features { local_rows: 0, ..f },
+                Features { volume: false, ..f },
+                Features {
+                    core_maps: false,
+                    ..f
+                },
+                Features {
+                    no_scattering: false,
+                    ..f
+                },
+                Features {
+                    single_solid: true,
+                    ..f
+                },
+                Features {
+                    open_only: true,
+                    ..f
+                },
+                Features { rtxpt: false, ..f },
+                Features {
+                    nee_feedback: false,
+                    ..f
+                },
+                Features {
+                    adaptive: true,
+                    ..f
+                },
+                Features {
+                    signals: Signals::Split,
+                    ..f
+                },
+                Features { compact: true, ..f },
+            ] {
+                assert!(!other.can_prepare_guides(2));
+            }
         }
     }
 
@@ -937,6 +1014,7 @@ mod tests {
             pages: 1,
             opacity: true,
             nee_exclusions: false,
+            transport_masks: false,
         };
         let mut f = Features {
             signals,
@@ -967,192 +1045,6 @@ mod tests {
         (layout, f)
     }
 
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    // Run the actual shader helpers. A constant test camera exposes the
-    // two footprint inequalities without relying on a particular BSDF draw.
-    fn pt_fixture(ctx: &NativeContext, shuffle: bool, body: &str) -> Vec<[f32; 4]> {
-        let d = super::super::super::SamplingDevice::new(ctx);
-        let size = [64, 16];
-        let header = format!(
-            "#define TI_PT_SHUFFLE {}\n{}\n{}",
-            u32::from(shuffle),
-            r"
-            #undef TI_RAW
-            #define TI_RAW(i) uint4((i)==0u,1u,0u,0u)
-            #define TI_TERMINAL_VISIBILITY 1
-            struct TiHit { float3 normal; float t; uint obj,prim; float2 uv; };
-            struct TiScatter { float pdf; uint delta; };
-            struct TiLobes { float2 alpha; };
-            struct TestRay { float3 direction; float density; };
-            struct TiConnection { TestRay ray; uint key; float mass; };
-            // TI_SCENE_FUNCTIONS
-            ",
-            include_str!("../../../../shaders/sampling/scene/pt_reservoir.hlsli"),
-        );
-        let k = resident::build(size, &[], &header, "", body).unwrap();
-        let image = resident::texture(&d, size).unwrap();
-        let mut params = resident::params(size);
-        params[0][2] = 3;
-        resident::step(&d, &k, &params, &[], &image)
-            .unwrap()
-            .wait()
-            .unwrap();
-        let result = d.read_f32(&image).unwrap();
-        ctx.check_validation().unwrap();
-        result
-    }
-
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    #[test]
-    fn restir_pt_pairs_cross_tiles_and_never_wrap_at_the_viewport() {
-        let Some(ctx) = context() else { return };
-        let points = pt_fixture(
-            &ctx,
-            false,
-            r"
-            uint2 q=p;
-            uint2 pair=ti_pt_pair(q,uint2(61,13),19u,42u);
-            TI_STORE(p,float4(q,pair)); }
-        ",
-        );
-        let mut seen = [false; 64 * 16];
-        let mut cross = false;
-        for (i, &[x, y, lane, other]) in points.iter().enumerate() {
-            let id = x as usize + y as usize * 64;
-            assert!(!std::mem::replace(&mut seen[id], true));
-            assert_eq!(lane as usize, (i & 7) + 8 * (i / 64 & 7));
-            let j = (i & !(7 + 7 * 64)) + (other as usize & 7) + (other as usize / 8) * 64;
-            let [u, v, back, peer] = points[j];
-            assert_eq!([back, peer], [other, lane]);
-            assert!((x - u).abs() <= 7. && (y - v).abs() <= 7.);
-            if x < 61. && y < 13. && u < 61. && v < 13. {
-                cross |= (x as usize / 8, y as usize / 8) != (u as usize / 8, v as usize / 8);
-            }
-        }
-        assert!(cross);
-    }
-
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    #[test]
-    fn restir_pt_reconnects_the_first_invertible_edge_or_light() {
-        let Some(ctx) = context() else { return };
-        let results = pt_fixture(
-            &ctx,
-            false,
-            r"
-            TiPtSurface s=(TiPtSurface)0;
-            s.position=float3(0,0,10);
-            s.view=s.normal=float3(0,0,-1);
-            TiHit h=(TiHit)0;
-            h.normal=s.normal; h.t=1; h.obj=4; h.prim=9;
-            TiLobes l=(TiLobes)0; l.alpha=0.5f;
-            TiScatter scatter=(TiScatter)0; scatter.pdf=1;
-            TiPtEdge e=ti_pt_edge(s.normal,l,scatter);
-            TiPtLink a=(TiPtLink)0;
-            float3 plane=s.normal*2;
-            // A unit edge here allows a PDF up to about 3.98 in either direction.
-            a=ti_pt_link(a,s,h,e,4.f,plane,s.view,1);
-            e.pdf=4.f;
-            a=ti_pt_link(a,s,h,e,1.f,plane,s.view,2);
-            scatter.delta=1;
-            a=ti_pt_link(a,s,h,ti_pt_edge(s.normal,l,scatter),1.f,plane,s.view,3);
-            e.pdf=1.f;
-            a=ti_pt_link(a,s,h,e,1.f,plane,s.view,4);
-            h.obj=5;
-            a=ti_pt_link(a,s,h,e,1.f,plane,s.view,5);
-            TiConnection c=(TiConnection)0;
-            c.mass=0.5f;c.key=1u;
-            TiPtLink lamp=ti_pt_light((TiPtLink)0,c);
-            c.key=2u;c.ray.direction=float3(0,-0.8f,0.6f);c.ray.density=0.25f;
-            TiPtLink sky=ti_pt_light((TiPtLink)0,c);
-            a=ti_pt_light(a,c);
-            bool kept=all(ti_pt_dir(sky)==c.ray.direction) && lamp.face.x==1u;
-            TI_STORE(p,p.x==0u?float4(a.depth,a.face.x,a.face.y,a.density):
-                float4(lamp.depth,sky.depth,kept?lamp.density:0,sky.density)); }
-        ",
-        );
-        assert_eq!(results[0], [4., 4., 9., 2.]);
-        assert_eq!(results[1], [63., 62., 0.5, 0.125]);
-    }
-
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    #[test]
-    fn restir_pt_inverse_jobs_return_once_to_their_owner() {
-        let Some(ctx) = context() else { return };
-        if !ctx.adapter.supports_compute_shuffle() {
-            return;
-        }
-        let results = pt_fixture(
-            &ctx,
-            true,
-            r"
-            uint id=ti_pt_index(p)+1u;
-            uint jobs=ti_pcg(id)&7u;
-            // Force both idle workers and saturated producers in one group.
-            if(p.x<8u)jobs=(WaveGetLaneIndex()&1u)!=0u?7u:0u;
-            uint before=jobs;
-            TiPtDraw owner=(TiPtDraw)0;
-            owner.source=id;owner.frame=id+1u;owner.event=id+2u;
-            owner.link.depth=id+3u;owner.link.face=uint2(id+4u,id+5u);
-            owner.link.uv=float2(id+6u,id+7u);owner.link.density=float(id+8u);
-            uint result_lane;
-            uint src=ti_pt_assign(jobs,result_lane);
-            TiPtDraw remote=ti_pt_inverse(owner,src);
-            float sum=remote.source+remote.frame+remote.event+remote.link.depth+
-                remote.link.face.x+remote.link.face.y+remote.link.uv.x+remote.link.uv.y+remote.link.density;
-            float answer=ti_pt_collect((jobs&1u)!=0u?sum:0,result_lane,(before&1u)!=0u);
-            TI_STORE(p,float4(answer,before,jobs,WaveGetLaneCount())); }
-        ",
-        );
-        let mut moved = 0;
-        let mut balance = 0;
-        for (idx, &[sum, before, after, width]) in results.iter().enumerate() {
-            let a = before as i32;
-            let b = after as i32;
-            assert_eq!(a & 6, b & 6);
-            assert_eq!(
-                sum,
-                if a & 1 == 1 {
-                    (9 * (idx + 1) + 36) as f32
-                } else {
-                    0.
-                }
-            );
-            moved += i32::from(a != b);
-            balance += (a & 1) - (b & 1);
-            if width != 32. {
-                assert_eq!(a, b);
-            }
-        }
-        assert_eq!(balance, 0);
-        if results[0][3] == 32. {
-            assert!(moved >= 128);
-        }
-    }
-
-    #[test]
-    fn restir_pt_preserves_inline_cutout_guide_layout_without_scratch() {
-        use super::super::RestirPtEnhanced;
-        let api = if cfg!(feature = "dx12") {
-            NativeBackend::Dx12
-        } else {
-            NativeBackend::Vulkan
-        };
-        let size = [135, 101];
-        for signals in [Signals::Color] {
-            let (layout, mut f) = cutout_fixture(api, signals, size);
-            f.inline_path = true;
-            f.roulette = true;
-            f.cdf_tree = true;
-            f.restir_pt = Some(RestirPtEnhanced::default());
-            f.fixed_level_queue = false;
-            f.local_rows = 0;
-            f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
-                .unwrap();
-            assert!(!f.uses_local_queue());
-        }
-    }
-
     #[test]
     fn filtered_path_keeps_unsupported_draws_and_medium_stacks_out_of_fusion() {
         use super::super::{PathSampling, TransportMode, TransportSettings};
@@ -1164,6 +1056,7 @@ mod tests {
             pages: 0,
             opacity: false,
             nee_exclusions: false,
+            transport_masks: false,
         };
         let base = Features {
             adaptive: false,
@@ -1231,6 +1124,13 @@ mod tests {
             .plan_local_queue(NativeBackend::Dx12, layout, grid, u32::MAX)
             .unwrap();
         assert!(glass.film_single && glass.uses_local_queue());
+        let split = Features {
+            rtxpt: false,
+            signals: Signals::Split,
+            ..base
+        };
+        let custom = plan(split, layout, draw, fixed, 1);
+        assert!(custom.filtered_path && custom.film_single && !custom.uses_local_queue());
         let mut multi = draw;
         multi.rays.samples = 2;
         for excluded in [
@@ -1261,6 +1161,7 @@ mod tests {
             plan(
                 Features {
                     rtxpt: false,
+                    signals: Signals::Color,
                     ..base
                 },
                 layout,
@@ -1287,6 +1188,7 @@ mod tests {
             pages: 1,
             opacity: false,
             nee_exclusions: false,
+            transport_masks: false,
         };
         let mut f = Features {
             signals: Signals::Color,
@@ -1398,7 +1300,7 @@ mod tests {
         for api in [NativeBackend::Vulkan, NativeBackend::Dx12] {
             for signals in [Signals::Color, Signals::Split] {
                 let (_, f) = cutout_fixture(api, signals, size);
-                assert!(f.single_cutout_path());
+                assert_eq!(f.single_cutout_path(), signals == Signals::Color);
                 assert!(f.uses_local_queue());
                 let wrong_motion = Features {
                     rtxpt: !f.rtxpt,
@@ -1414,7 +1316,7 @@ mod tests {
                 assert!(!Features { local_rows: 0, ..f }.single_cutout_path());
             }
         }
-        let (_, f) = cutout_fixture(NativeBackend::Dx12, Signals::Split, size);
+        let (_, f) = cutout_fixture(NativeBackend::Dx12, Signals::Color, size);
         // Inline diffuse continuations carry the short roulette record.
         assert!(
             Features {
@@ -1529,13 +1431,32 @@ mod tests {
                 };
                 std::rc::Rc::clone(native.get().unwrap())
             };
+            if signals == Signals::Split {
+                // A plugin may read adjacent pixels. Its camera hits always come
+                // from visibility, even when the lighting itself can fuse.
+                assert!(f.inline_ray_grid(size).is_none());
+                assert!(kernel(size, layout, f, Pass::Integrate).is_err());
+                f.inline_path = false;
+                f.single_sun = false;
+                f.fixed_level_queue = false;
+                f.plan_filtered_path(
+                    layout,
+                    super::super::TransportSettings::default(),
+                    super::super::PathSampling::Stratified,
+                    1,
+                );
+                assert!(f.distant_path());
+            }
             assert_eq!(f.inline_ray_grid(size), Some([1920, 1080]));
             assert_eq!(f.inline_ray_grid([1921, 1081]), Some([1928, 1088]));
             assert_eq!(f.inline_ray_grid([u32::MAX, 1081]), None);
-            assert!(f.uses_local_queue());
-            let resume = source(Pass::LocalResume, f);
+            let queued = f.uses_local_queue();
+            assert_eq!(queued, signals == Signals::Color);
+            if queued {
+                let resume = source(Pass::LocalResume, f);
+                assert_eq!(resume.execution, KernelExecution::Compute);
+            }
             let producer = source(Pass::Integrate, f);
-            assert_eq!(resume.execution, KernelExecution::Compute);
             f.fused_entry = Some(PathEntry::default());
             assert!(!f.uses_local_queue());
             let compute = source(Pass::Integrate, f);
@@ -1562,7 +1483,13 @@ mod tests {
             let mut expected = names(&producer);
             let before = expected.len();
             expected.retain(|(name, _)| !matches!(name.as_str(), "path_state" | "local_counts"));
-            assert_eq!(expected.len() + 2, before);
+            assert_eq!(expected.len() + 2 * usize::from(queued), before);
+            assert_eq!(
+                expected
+                    .iter()
+                    .any(|(name, _)| name.as_str() == "film_signals"),
+                signals == Signals::Split
+            );
             assert_eq!(names(&rays), expected);
             assert_eq!(names(&compute), expected);
             assert_ne!(compute.key, rays.key);
@@ -1585,6 +1512,7 @@ mod tests {
             pages: 0,
             opacity: false,
             nee_exclusions: false,
+            transport_masks: false,
         };
         let mut f = Features {
             guided: false,
@@ -1731,6 +1659,7 @@ mod tests {
                 pages,
                 opacity: masks != 0,
                 nee_exclusions: false,
+                transport_masks: false,
             };
             assert_eq!(f.local_stride(layout), 384);
             let bytes = grid[0] * LOCAL_SIDE.pow(2) * f.local_stride(layout);
@@ -1961,8 +1890,7 @@ mod tests {
         let d = super::super::super::SamplingDevice::new(&ctx);
         // Include black rows, a sharp isolated peak, a flat tail and the
         // power-of-two case where the last two buckets share one entry.
-        for h in [7, 8] {
-            let w = 257;
+        for (w, h, expected) in [(257, 7, 128), (257, 8, 128), (8192, 7, 2048)] {
             let mut rgb = vec![[0.; 3]; w * h];
             rgb[w..w + 128].fill([1.; 3]);
             rgb[3 * w + 195] = [4096.; 3];
@@ -1970,7 +1898,7 @@ mod tests {
                 super::super::GpuEnvironment::from_latlong(&d, [w as u32, h as u32], &rgb).unwrap();
             let data = d.read_f32(env.distribution(false).unwrap()).unwrap();
             let [_, _, rows, cols] = env.extent.map(|v| v as usize);
-            assert_eq!(cols, 128);
+            assert_eq!(cols, expected);
             let stride = w + 1 + cols / 4;
             let check = |cdf: &[f32], bins: usize, bucket: usize, packed: f32| {
                 let lo = packed.to_bits() as usize & 16383;

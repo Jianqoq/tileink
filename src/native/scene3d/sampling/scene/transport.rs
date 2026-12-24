@@ -14,38 +14,6 @@ pub enum TransportMode {
     Reference,
 }
 
-/// Joint direct and indirect path resampling. One camera path per
-/// pixel, optional reciprocal spatial pairs and bounded temporal reuse.
-/// Leave `RaySettings::restir_pt` at None for independent paths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RestirPtEnhanced {
-    /// Maximum confidence of a reprojected reservoir, in [0, 255].
-    /// Zero disables history and its allocations.
-    pub max_history: u32,
-    /// Share a path with a reciprocal partner in the same workgroup.
-    pub spatial_reuse: bool,
-}
-
-impl Default for RestirPtEnhanced {
-    fn default() -> Self {
-        Self {
-            max_history: 1,
-            spatial_reuse: true,
-        }
-    }
-}
-
-impl RestirPtEnhanced {
-    pub(in crate::native::scene3d) fn validate(self) -> Result<()> {
-        if self.max_history > 255 || (self.max_history == 0 && !self.spatial_reuse) {
-            return Err(invalid(
-                "ReSTIR PT requires spatial reuse or 1..=255 history",
-            ));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct TransportSettings {
     pub mode: TransportMode,
@@ -126,32 +94,12 @@ impl PathEntry {
     }
 }
 
-/// All schedules use identical camera samples and scattering equations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PathSchedule {
-    #[default]
-    Megakernel,
-    /// Pack surviving paths within 40x40 regions in all transport modes.
-    /// Trades auxiliary GPU memory for denser continuation waves. Depths
-    /// below two have no eligible suffix and use the megakernel. Compatible
-    /// single-sample filtered surface paths can run in one compute dispatch.
-    /// Vulkan can also fuse cutout paths. Fused schedules report
-    /// `Megakernel` through `active_schedule`, independently of the entry.
-    Local,
-    /// Compact surviving paths and launch the next bounce indirectly.
-    Wavefront,
-    /// Sort first-hit extensions by material, batch shadow queries and fuse the sparse tail.
-    Sorted,
-}
 #[expect(
     clippy::struct_excessive_bools,
     reason = "The sampling, output and guide switches are orthogonal."
 )]
 pub struct GpuTransport {
-    pub schedule: PathSchedule,
     cache: super::RadianceCache,
-    /// Optional path reuse for a single stratified Path sample.
-    pub restir_pt: Option<RestirPtEnhanced>,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
@@ -159,7 +107,7 @@ pub struct GpuTransport {
     /// With merging off, deposits only guide the camera proposal.
     pub photon_radius: f32,
     /// Experimental finite-area emitter connections and surface merging.
-    /// Requires a positive `photon_radius`, Megakernel or Local scheduling, no
+    /// Requires a positive `photon_radius`, no
     /// caustic splitting and no radiance cache.
     /// The finite merge radius introduces bias. Disabled by default.
     pub vertex_merging: bool,
@@ -210,9 +158,7 @@ impl GpuTransport {
     /// Returns allocation errors from the floating-point accumulation images.
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         Ok(Self {
-            schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
-            restir_pt: None,
             caustic_splitting: false,
             photon_radius: 0.,
             vertex_merging: false,
@@ -236,7 +182,6 @@ impl GpuTransport {
         lights: &GpuLights,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
-        self.core.schedule = self.schedule;
         self.core.joint_mis = self.joint_mis;
         self.guides = None;
         let frame_seeds = if settings.mode == TransportMode::Reference {
@@ -244,14 +189,7 @@ impl GpuTransport {
         } else {
             self.cache.frame_seeds(primary.extent().1)?
         };
-        if let Some(pt) = self.restir_pt {
-            pt.validate()?;
-        }
         let independent = !(settings.mode != TransportMode::Path
-            || !matches!(
-                self.schedule,
-                PathSchedule::Local | PathSchedule::Megakernel
-            )
             || self.sampling != PathSampling::Stratified
             || !self.joint_mis
             || self.caustic_splitting
@@ -259,16 +197,9 @@ impl GpuTransport {
             || self.vertex_merging
             || self.photon_radius > 0.
             || frame_seeds.is_some());
-        if self.restir_pt.is_some() && (!independent || settings.rays.samples != 1) {
-            return Err(invalid(
-                "path reuse requires one stratified, uncached Path sample with joint MIS",
-            ));
-        }
-        self.core.nee_feedback = independent && self.restir_pt.is_none();
-        self.core.restir_pt = self.restir_pt;
+        self.core.nee_feedback = independent;
         if frame_seeds.is_some()
             && (settings.mode != TransportMode::Path
-                || self.schedule != super::PathSchedule::Local
                 || settings.rays.samples != 1
                 || settings.rays.max_bounces < 2
                 || self.sampling != super::PathSampling::Stratified
@@ -333,6 +264,9 @@ impl GpuTransport {
     pub(in crate::native::scene3d) const fn set_roulette(&mut self, scale: Option<f32>) {
         self.core.roulette_scale = scale;
     }
+    pub(in crate::native::scene3d) const fn set_lighting_rate(&mut self, quarters: u32) {
+        self.core.lighting_quarters = quarters;
+    }
     pub(in crate::native::scene3d) fn accumulation_bytes(&self) -> u64 {
         self.core.accumulation_bytes()
     }
@@ -340,17 +274,6 @@ impl GpuTransport {
     #[must_use]
     pub fn nee_at_history_index(&self) -> Option<u32> {
         self.core.nee_at_history_index()
-    }
-    /// Consecutive frames with a previous bank available to the resampler.
-    /// Zero after a reset, None without temporal reuse. Per-pixel validity is checked on GPU.
-    #[must_use]
-    pub fn restir_history_index(&self) -> Option<u32> {
-        self.core.restir_history_index()
-    }
-    /// Schedule used for the most recently published radiance image.
-    #[must_use]
-    pub fn active_schedule(&self) -> Option<PathSchedule> {
-        self.core.active_schedule()
     }
     /// Linear RGB, fraction of valid samples in alpha. No temporal filtering.
     #[must_use]

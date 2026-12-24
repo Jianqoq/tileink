@@ -1,11 +1,49 @@
 //! Per-view feedback, never radiance. The two banks are swapped only after
 //! successful submission. A bank ends with tile lists, votes and an integer global sampling table.
-use super::{NativeShaderBatch, Result, invalid, reservoir::Stamp};
+use super::{GpuVisibility, NativeShaderBatch, Result, invalid};
 use crate::{
     NativeError, NativeShaderResource, ShaderBindingKind as B, ShaderPipeline,
     ShaderResourceKind as R, ShaderSources,
     native::runtime::{adapter::Adapter, buffer::Buffer},
 };
+use std::rc::{Rc, Weak};
+
+// Light identities are checked separately when a previous vote is read.
+pub(super) struct Stamp {
+    stream: Weak<()>,
+    palette: Weak<()>,
+    serial: u64,
+    frame: u32,
+    path: [u32; 4],
+}
+
+impl Stamp {
+    pub fn capture(
+        primary: &GpuVisibility,
+        settings: super::super::TransportSettings,
+        roulette: Option<f32>,
+    ) -> Result<Self> {
+        Ok(Self {
+            stream: Rc::downgrade(&primary.stream),
+            palette: Rc::downgrade(&primary.palette()?.revision),
+            serial: primary.serial,
+            frame: settings.frame,
+            path: [
+                settings.rays.seed,
+                settings.rays.max_bounces,
+                settings.rays.exterior_ior.to_bits(),
+                roulette.unwrap_or_default().to_bits(),
+            ],
+        })
+    }
+    fn follows_camera(&self, prior: &Self) -> bool {
+        self.serial == prior.serial.wrapping_add(1)
+            && self.frame == prior.frame.wrapping_add(1)
+            && self.stream.ptr_eq(&prior.stream)
+            && self.palette.ptr_eq(&prior.palette)
+            && self.path == prior.path
+    }
+}
 
 fn bank_bytes([w, h]: [u32; 2], lights: u32, limit: u32) -> Result<u32> {
     let tiles = ((u64::from(w) + 14) / 8) * ((u64::from(h) + 14) / 8);
@@ -207,6 +245,58 @@ fn nee_at_storage_includes_partial_tiles_and_null_bin() {
     assert!(bank_bytes([17, 9], 3, 7091).is_err());
     assert!(bank_bytes([u32::MAX; 2], 2, u32::MAX).is_err());
     assert!(bank_bytes([0, 1], 1, u32::MAX).is_err());
+}
+
+#[test]
+fn nee_at_fill_partitions_skewed_runs_and_a_partial_page() -> Result<()> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    if !super::SamplingDevice::new(&ctx).supports_ray_queries() {
+        return Ok(());
+    }
+    // A dominant light spans groups. Repeated prefixes represent followers
+    // in a cluster. The final page contains only its first three keys.
+    const LIGHTS: u32 = 64 * 64 + 3;
+    let mut words = vec![0u32; bank_bytes([1, 1], LIGHTS, u32::MAX)? as usize / 4];
+    let ends = 6 + 128 + 2 * (LIGHTS as usize + 1);
+    let pages = ends + LIGHTS as usize;
+    let proxies = words.len() - 16 * LIGHTS as usize;
+    words[proxies..].fill(u32::MAX);
+    let mut expected = Vec::new();
+    for key in 0..LIGHTS {
+        let run = match key {
+            63 => 31_001,
+            64 => 123,
+            _ if key + 1 == LIGHTS => 1_231,
+            _ if key.is_multiple_of(4) => 1,
+            _ => 0,
+        };
+        let page = pages + (key / 64) as usize;
+        words[page] += run;
+        words[ends + key as usize] = words[page];
+        expected.extend(std::iter::repeat_n(key, run as usize));
+    }
+    let mut batch = NativeShaderBatch::new(&ctx);
+    let params = batch
+        .buffer(bytemuck::cast_slice(&[1u32, 1, LIGHTS, 0, 0, 0, 0, 1, 0, 0, 0, 0]).to_vec())?;
+    let next = batch.buffer(bytemuck::cast_slice(&words).to_vec())?;
+    batch.record(&kernel([1, 1], "nee_offsets")?, &[params, next])?;
+    batch.record(
+        &kernel([1024, LIGHTS.div_ceil(1024)], "nee_fill")?,
+        &[params, next],
+    )?;
+    batch
+        .batch
+        .readback(next.0)
+        .map_err(NativeError::Recording)?;
+    let data = ctx.submit_compute(&batch.batch)?.readback()?;
+    let result: &[u32] = bytemuck::cast_slice(&data[0]);
+    assert_eq!(&result[proxies..proxies + expected.len()], expected);
+    assert!(
+        result[proxies + expected.len()..]
+            .iter()
+            .all(|&v| v == u32::MAX)
+    );
+    Ok(())
 }
 
 #[test]

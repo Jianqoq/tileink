@@ -105,6 +105,33 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     return r;
 #endif
 }
+#if TI_SURFACE_OFFSET
+// With a separated origin, opaque triangles can terminate shadow rays
+// in hardware. Mesh lights still expose the destination primitive.
+float ti_surface_visibility(TiHit hit,TiEmitterRay light){
+    if(settings.layout_info.z==0u)return 1.0f;
+    float offset=dot(hit.normal,light.direction)<0?-hit.normal_offset:hit.normal_offset;
+    bool mesh=light.endpoint.x!=~0u;
+    RayDesc ray;
+    ray.Origin=hit.position+hit.normal*offset;
+    ray.Direction=light.direction;
+    // Keep a finite connection aimed at exactly the sampled point.
+    // A percentage trim would erase nearby occluders on long rays.
+    if(light.distance_to_light<3.402823466e38f)
+        ray.Direction+=(hit.position-ray.Origin)/light.distance_to_light;
+    ray.TMin=0;
+    ray.TMax=light.distance_to_light;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(scene_as,mesh?RAY_FLAG_FORCE_NON_OPAQUE:RAY_FLAG_NONE,TI_DIRECT_MASK,ray);
+    while(q.Proceed()){
+        uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
+        if(all(id==light.endpoint))continue;
+        if(ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),true)>0.0f)
+            q.CommitNonOpaqueTriangleHit();
+    }
+    return q.CommittedStatus()==COMMITTED_NOTHING?1.0f:0.0f;
+}
+#endif
 float ti_light_visibility(float3 position, uint2 face, TiEmitterRay r,float3 departure=0){
     uint mask=settings.layout_info.z;
     if(mask==0u)return 1.0f;

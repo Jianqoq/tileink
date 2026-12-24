@@ -22,8 +22,7 @@ use tileink::{
         MegaGeometrySettings, Renderer3D, View,
         deform::{Stream, VertexUploads},
         sampling::scene::{
-            GpuEnvironment, Light, LightKind, PathSchedule, RadianceCache, RayFilter, RayModel,
-            TransportMode,
+            GpuEnvironment, Light, LightKind, RadianceCache, RayFilter, RayModel, TransportMode,
         },
     },
 };
@@ -236,12 +235,6 @@ struct FrameProfiling {
     cluster_diagnostics: bool,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PathReuse {
-    max_history: u32,
-    spatial_reuse: bool,
-}
-#[derive(Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent options in the Blender wire protocol"
@@ -274,7 +267,7 @@ pub(crate) struct RenderRequest {
     display: pbr::RayDisplay,
     #[serde(default)]
     pub path_roulette: bool,
-    restir_pt: Option<PathReuse>,
+    pub trace_percent: Option<u32>,
     roulette_threshold: Option<f32>,
     pub filter: Filter,
     mode: Mode,
@@ -472,6 +465,12 @@ pub(crate) struct Session {
     material_rows: Vec<(u64, usize)>,
     filter: Filter,
 }
+impl RenderRequest {
+    pub(crate) fn can_subsample(&self) -> bool {
+        self.filter != Filter::Off && self.samples == 1 && matches!(self.cache, Cache::Off)
+    }
+}
+
 impl Session {
     pub(crate) fn new(ctx: &NativeContext) -> Self {
         Self {
@@ -761,6 +760,11 @@ impl Session {
         output: Output,
     ) -> Result<serde_json::Value> {
         let Output { profile, viewport } = output;
+        let lighting_rate = pbr::RayLightingRate::from_percent(f.trace_percent.unwrap_or(100))
+            .ok_or("Expected trace_percent of 100, 75, 50 or 25")?;
+        if lighting_rate != pbr::RayLightingRate::Full && !f.can_subsample() {
+            return Err("Sparse lighting requires RR, 1 SPP and cache Off".into());
+        }
         if viewport && (!f.gpu_poses.is_empty() || f.version != 2) {
             return Err("expected a static, version 2 scene".into());
         }
@@ -1000,10 +1004,7 @@ impl Session {
             single_frame: f.single_frame,
             bounces: f.bounces,
             path_roulette: f.path_roulette,
-            restir_pt: f.restir_pt.as_ref().map(|pt| pbr::RestirPtEnhanced {
-                max_history: pt.max_history,
-                spatial_reuse: pt.spatial_reuse,
-            }),
+            lighting_rate,
             roulette_threshold: f
                 .roulette_threshold
                 .unwrap_or(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD),
@@ -1012,7 +1013,6 @@ impl Session {
                 Mode::Path => TransportMode::Path,
             },
             cache,
-            schedule: PathSchedule::Local,
             ..Default::default()
         };
         let camera = View {
@@ -1160,7 +1160,7 @@ impl Session {
             "lod_resident_bytes":result.stats.resident_bytes,"lod_acceleration_bytes":result.stats.lod_acceleration_bytes,
             "ray_geometry": if result.stats.ray_clusters>0 {"RtxMegaGeometry"} else {"Tileink"},
             "ray_clusters":result.stats.ray_clusters,"triangles":result.stats.triangles,
-            "schedule":self.renderer.ray_schedule().map(|s|format!("{s:?}")),
+            "trace_percent":settings.lighting_rate.percent(),
             "path_roulette":settings.uses_path_roulette(),
             "roulette_threshold":settings.uses_path_roulette().then_some(settings.roulette_threshold),
             "orca_active":matches!(plan.cache,RadianceCache::Orca{..}),
@@ -1171,16 +1171,6 @@ impl Session {
             "subpixel":plan.subpixel_visibility});
         reply["nee_at"] = true.into();
         reply["nee_at_history_index"] = self.renderer.nee_at_history_index().into();
-        reply["restir_pt"] = settings
-            .restir_pt
-            .map(|pt| {
-                serde_json::json!({
-                    "max_history":pt.max_history,
-                    "spatial_reuse":pt.spatial_reuse,
-                    "history_index":self.renderer.restir_history_index(),
-                })
-            })
-            .into();
         reply["gpu_pose_programs"] = f.gpu_poses.len().into();
         reply["mega_geometry"] = serde_json::to_value(f.mega)?;
         reply["mega_geometry_usage"] = serde_json::to_value(ctx.mega_geometry_usage())?;

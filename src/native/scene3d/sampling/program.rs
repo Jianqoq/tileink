@@ -68,7 +68,7 @@ fn free_registers(masks: u32, pages: u32) -> impl Iterator<Item = u32> {
     (1..15).chain(16 + (masks + pages).max(1)..30)
 }
 #[test]
-fn wave_bindings_skip_material_and_mesh_slots() {
+fn lighting_bindings_skip_material_and_mesh_slots() {
     let slots = free_registers(1, 2).collect::<Vec<_>>();
     assert_eq!(&slots[13..17], &[14, 19, 20, 21]);
     assert!(
@@ -85,6 +85,7 @@ fn wave_bindings_skip_material_and_mesh_slots() {
         pages: 13,
         opacity: true,
         nee_exclusions: false,
+        transport_masks: false,
         clustered: false,
         grouped: false,
     };
@@ -140,12 +141,10 @@ pub(super) fn configured_kernel<'a>(
                 R::TextureTable(descriptors.pages),
                 B::TextureTable(descriptors.pages),
             ),
-            "next_queue" | "local_counts" | "path_state" | "frame_grid" | "pt_output"
-            | "nee_output" | "launch" | "photon_grid" | "guide_slots" => {
-                (R::Buffer, B::ReadWriteBuffer)
-            }
+            "next_queue" | "local_counts" | "path_state" | "frame_grid" | "nee_output"
+            | "launch" | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "path_table" | "raw_data" | "objects" | "worklist" | "pt_prior" | "nee_prior" => {
+            "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" => {
                 (R::Buffer, B::ReadBuffer)
             }
             "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
@@ -268,6 +267,15 @@ pub(super) fn configured_kernel<'a>(
     }
     if descriptors.meshes != 0 && !descriptors.opacity {
         dx.push_str("#define TI_OPAQUE_SCENE 1\n");
+    }
+    if descriptors.transport_masks {
+        writeln!(
+            dx,
+            "#define TI_INTERIOR_MASK {}u\n#define TI_DIRECT_MASK {}u",
+            super::scene::INTERIOR_MASK,
+            super::scene::DIRECT_MASK
+        )
+        .map_err(|_| invalid("shader visibility mask"))?;
     }
     if descriptors.nee_exclusions {
         dx.push_str("#define TI_NEE_EXCLUSIONS 1\n");

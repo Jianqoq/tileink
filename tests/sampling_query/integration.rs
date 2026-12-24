@@ -490,13 +490,10 @@ fn check_filtered_path(
     let mut cache = QueryCache::new(d);
     let lights = sky(d, &[])?;
     let mut local = GpuTransport::new(&hits)?;
+    // Both transports must see the same preceding camera and pose.
+    // Compare the two launch preferences across changes of kernel layout.
     let mut control = GpuTransport::new(&hits)?;
-    local.schedule = PathSchedule::Local;
-    for t in [&mut local, &mut control] {
-        t.split_signals = true;
-        t.rtxpt_guides = true;
-        t.sampling = PathSampling::Stratified;
-    }
+    control.set_path_entry(PathEntry::RayGeneration);
     // The rear plane is only visible in reflection. Changing its medium
     // must re-plan the queue even with identical primary visibility.
     let frames: &[bool] = if interface {
@@ -565,18 +562,11 @@ fn check_filtered_path(
             ..Default::default()
         };
         for t in [&mut local, &mut control] {
+            t.split_signals = true;
+            t.rtxpt_guides = true;
+            t.sampling = PathSampling::Stratified;
             t.render(view, &hits, &lights, settings)?.wait()?;
         }
-        let expected = if interface || glass || width == Some(2) {
-            PathSchedule::Local
-        } else {
-            PathSchedule::Megakernel
-        };
-        assert_eq!(
-            local.active_schedule(),
-            Some(expected),
-            "width {width:?}, thickness {glass}"
-        );
         let a = local.signals(&hits).ok_or("missing local path signals")?;
         let b = control
             .signals(&hits)
@@ -654,13 +644,10 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
     hits.set_materials(&atlas, scene.materials)?;
     hits.run(view, PrimaryCamera::default())?.wait()?;
     let mut local = GpuTransport::new(&hits)?;
-    let mut control = GpuTransport::new(&hits)?;
-    local.schedule = PathSchedule::Local;
-    for t in [&mut local, &mut control] {
-        t.sampling = PathSampling::Stratified;
-        t.split_signals = true;
-        t.rtxpt_guides = true;
-    }
+    local.sampling = PathSampling::Stratified;
+    local.split_signals = true;
+    local.rtxpt_guides = true;
+
     // Direct light is valid on both sides of a thin sheet. The two
     // grazing directions disagree on the geometric and shading sides.
     for (direction, lit) in [
@@ -672,7 +659,7 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
         ([1., 0., -2.], true),
     ] {
         let lights = GpuLights::new(&d, &[Light::lux(direction, [4.; 3])])?;
-        // Two bounces enable Local. The environment is black.
+        // The environment is black. A continued path and a terminal ray must agree.
         let cfg = TransportSettings {
             rays: ReferenceSettings {
                 samples: 1,
@@ -681,13 +668,18 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
             },
             ..Default::default()
         };
-        for t in [&mut local, &mut control] {
-            t.render(view, &hits, &lights, cfg)?.wait()?;
-        }
+        local.render(view, &hits, &lights, cfg)?.wait()?;
         let a = d.read_f32(local.signals(&hits).unwrap().radiance)?;
-        let b = d.read_f32(control.signals(&hits).unwrap().radiance)?;
+        let direct = TransportSettings {
+            rays: ReferenceSettings {
+                max_bounces: 0,
+                ..cfg.rays
+            },
+            ..cfg
+        };
+        local.render(view, &hits, &lights, direct)?.wait()?;
+        let b = d.read_f32(local.signals(&hits).unwrap().radiance)?;
         let center = a[8 * 17 + 8][0];
-        assert_eq!(local.active_schedule(), Some(PathSchedule::Megakernel));
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x, y, "response mismatch for {direction:?}");
         }
@@ -698,7 +690,7 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
 }
 
 #[test]
-fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> {
+fn local_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -748,21 +740,10 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
     }
     t.photon_radius = 0.02;
     t.vertex_merging = true;
-    t.schedule = PathSchedule::Wavefront;
-    assert!(
-        t.render(view, &hits, &lamps, TransportSettings::default())
-            .is_err()
-    );
-    t.schedule = PathSchedule::Megakernel;
     // No area lights. No finite paths may be subtracted from the sky.
     let cfg = TransportSettings::default();
     t.render(view, &hits, &lamps, cfg)?.wait()?;
     let finite = d.read_f32(t.output().unwrap())?;
-    t.schedule = PathSchedule::Local;
-    t.render(view, &hits, &lamps, cfg)?.wait()?;
-    assert_eq!(t.active_schedule(), Some(PathSchedule::Local));
-    assert_eq!(finite, d.read_f32(t.output().unwrap())?);
-    t.schedule = PathSchedule::Megakernel;
     t.vertex_merging = false;
     t.photon_radius = 0.;
     t.render(view, &hits, &lamps, cfg)?.wait()?;
@@ -796,25 +777,11 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
         // This environment has no finite photon source. The grid must
         // remain empty and the original sampling PDF must survive intact.
         t.photon_radius = if depth == 2 { 0.025 } else { 0. };
-        let mut render = |schedule| -> Result<Vec<[f32; 4]>> {
-            t.schedule = schedule;
+        let mut render = || -> Result<Vec<[f32; 4]>> {
             t.capture_chunks(true);
             t.render(view, &hits, &lamps, cfg)?.wait()?;
-            let actual = if schedule == PathSchedule::Local && depth < 2 {
-                PathSchedule::Megakernel
-            } else {
-                schedule
-            };
-            assert_eq!(t.active_schedule(), Some(actual));
             let chunks = t.drain_chunks().collect::<Vec<_>>();
-            assert_eq!(
-                chunks.len(),
-                // At depth 4 the wavefront submission fits ten paths.
-                // Two strata need eight branches. Three adaptive strata
-                // reserve a fourth path, so sixteen branches span two jobs.
-                usize::from(depth == 4 && samples == 3 && schedule == PathSchedule::Wavefront),
-                "schedule {schedule:?} depth {depth} samples {samples}"
-            );
+            assert_eq!(chunks.len(), 0, "depth {depth} samples {samples}");
             for chunk in chunks {
                 chunk.wait()?;
             }
@@ -827,35 +794,25 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             }
             Ok(values)
         };
-        let a = render(PathSchedule::Megakernel)?;
-        for schedule in [
-            PathSchedule::Wavefront,
-            PathSchedule::Sorted,
-            PathSchedule::Local,
-        ] {
-            let b = render(schedule)?;
-            for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
-                assert!(
-                    (x - y).abs() < 0.0002 * (1. + x.abs()),
-                    "{depth} {x} vs {y}"
-                );
-            }
+        let a = render()?;
+        // The second pass must start with empty queues and fresh per-path state.
+        let b = render()?;
+        for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert!(
+                (x - y).abs() < 0.0002 * (1. + x.abs()),
+                "{depth} {x} vs {y}"
+            );
         }
     }
-    // Cross a Local submission boundary with an odd sample count. The
-    // published schedule must not change until a new image is submitted.
+    // An odd sample count crosses a Local submission boundary in offline mode.
     let mut offline = GpuReferenceTracer::new(&hits)?;
     let rays = ReferenceSettings {
         samples: 17,
         ..Default::default()
     };
-    assert_eq!(offline.active_schedule(), None);
     offline.render(view, &hits, &lamps, rays)?.wait()?;
     let expected = d.read_f32(offline.output().unwrap())?;
-    offline.schedule = PathSchedule::Local;
-    assert_eq!(offline.active_schedule(), Some(PathSchedule::Megakernel));
     offline.render(view, &hits, &lamps, rays)?.wait()?;
-    assert_eq!(offline.active_schedule(), Some(PathSchedule::Local));
     assert_eq!(d.read_f32(offline.output().unwrap())?, expected);
     ctx.check_validation()?;
     Ok(())
@@ -989,43 +946,40 @@ fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
         )?))?;
         let mut transport = GpuTransport::new(&hits)?;
         transport.rtxpt_guides = true;
-        for schedule in [PathSchedule::Local, PathSchedule::Megakernel] {
-            transport.schedule = schedule;
-            // Thin sheet at normal incidence, F = 2 F0 / (1 + F0).
-            let f0 = ((ior - 1.) / (ior + 1.)).powi(2);
-            let f = 2. * f0 / (1. + f0);
-            // With equal proposal probabilities each selected event
-            // carries twice its physical Fresnel weight.
-            let mut options = TransportSettings::default();
-            transport.render(view, &hits, &lights, options)?.wait()?;
-            let one = d.read_f32(transport.output().unwrap())?[4];
-            // A non-delta BSDF also samples direct sky at the first hit,
-            // even when its only continuation goes to the green receiver.
-            let direct_only = if roughness == 0. {
-                one[0] == 0.
-            } else {
-                (0. ..0.001).contains(&one[0])
-            };
-            assert!(
-                ((one[0] - 2. * f).abs() < 0.002 && one[1] == 0.
-                    || direct_only && (one[1] - 2. * (1. - f)).abs() < 0.002)
-                    && one[2] == 0.
-                    && one[3] == 1.,
-                "{schedule:?}, roughness {roughness}, single path: {one:?}"
-            );
-            options.rays.samples = 4;
-            transport.render(view, &hits, &lights, options)?.wait()?;
-            let four = d.read_f32(transport.output().unwrap())?[4];
-            // Four draws contain both first-interface outcomes twice.
-            // Their mean recovers the physical reflected/transmitted energy.
-            assert!(
-                (four[0] - f).abs() < 0.002
-                    && (four[1] - (1. - f)).abs() < 0.002
-                    && four[2] == 0.
-                    && four[3] == 1.,
-                "{schedule:?}, roughness {roughness}, four paths: {four:?}"
-            );
-        }
+        // Thin sheet at normal incidence, F = 2 F0 / (1 + F0).
+        let f0 = ((ior - 1.) / (ior + 1.)).powi(2);
+        let f = 2. * f0 / (1. + f0);
+        // With equal proposal probabilities each selected event
+        // carries twice its physical Fresnel weight.
+        let mut options = TransportSettings::default();
+        transport.render(view, &hits, &lights, options)?.wait()?;
+        let one = d.read_f32(transport.output().unwrap())?[4];
+        // A non-delta BSDF also samples direct sky at the first hit,
+        // even when its only continuation goes to the green receiver.
+        let direct_only = if roughness == 0. {
+            one[0] == 0.
+        } else {
+            (0. ..0.001).contains(&one[0])
+        };
+        assert!(
+            ((one[0] - 2. * f).abs() < 0.002 && one[1] == 0.
+                || direct_only && (one[1] - 2. * (1. - f)).abs() < 0.002)
+                && one[2] == 0.
+                && one[3] == 1.,
+            "roughness {roughness}, single path: {one:?}"
+        );
+        options.rays.samples = 4;
+        transport.render(view, &hits, &lights, options)?.wait()?;
+        let four = d.read_f32(transport.output().unwrap())?[4];
+        // Four draws contain both first-interface outcomes twice.
+        // Their mean recovers the physical reflected/transmitted energy.
+        assert!(
+            (four[0] - f).abs() < 0.002
+                && (four[1] - (1. - f)).abs() < 0.002
+                && four[2] == 0.
+                && four[3] == 1.,
+            "roughness {roughness}, four paths: {four:?}"
+        );
     }
     Ok(())
 }
@@ -1245,7 +1199,6 @@ fn split_signals_preserve_direct_energy_across_chunks() -> Result<()> {
             }
         }
     }
-    tracer.schedule = PathSchedule::Local;
     tracer.sampling = PathSampling::Stratified;
     tracer.caustic_splitting = false;
     tracer.set_cache(RadianceCache::Orca {
@@ -1470,6 +1423,82 @@ fn polished_solid_is_passive_under_uniform_illumination() -> Result<()> {
 }
 
 #[test]
+fn unmatched_exit_inside_a_slab_preserves_the_surrounding_medium() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let glass = pbr::Material {
+        roughness: 0.,
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ior: 1.,
+        double_sided: true,
+        ..Default::default()
+    };
+    // The second mesh has a back face inside the first slab, but no
+    // preceding entry on this ray. Its exit must not pop the glass.
+    let materials = [
+        pbr::Material {
+            attenuation_distance: 1.,
+            attenuation_color: [0.25, 0.0625, 1.],
+            ..glass.clone()
+        },
+        glass,
+    ];
+    let mut v = vertices().to_vec();
+    v.extend(vertices().map(|mut p| {
+        p.position[2] = 0.5;
+        p
+    }));
+    let outer = Mesh::new(&ctx, &v, &[0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4])?;
+    let inner = Mesh::new(&ctx, &vertices(), &[0, 1, 2, 2, 3, 0])?;
+    let chains = [LodChain::new(&outer), LodChain::new(&inner)];
+    let instances = [0, 1].map(|i| pbr::Instance {
+        motion_id: i as u64 + 1,
+        material: i,
+        geometry: &chains[i],
+        model: Mat4::from_translation(Vec3::Z * [0.25, 0.5][i]),
+    });
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [16, 8])?;
+    hits.set_materials(&atlas, &materials)?;
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let mut tracer = GpuReferenceTracer::new(&hits)?;
+    tracer
+        .render(
+            view,
+            &hits,
+            &sky(&d, &[])?,
+            ReferenceSettings {
+                samples: 4,
+                max_bounces: 4,
+                ..Default::default()
+            },
+        )?
+        .wait()?;
+    for p in d.read_f32(tracer.output().ok_or("missing integrated frame")?)? {
+        assert_eq!(p[3], 1., "dropped a path at an unmatched exit: {p:?}");
+        for (actual, expected) in p[..3].iter().zip([0.5, 0.25, 1.]) {
+            assert!((actual - expected).abs() < 1e-4, "{p:?}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn overlapping_shells_in_one_instance_absorb_over_the_union() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -1591,7 +1620,6 @@ fn transport_reselects_profiles_and_media_without_recreating_the_tracer() -> Res
     let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
     let mut hits = GpuVisibility::new(&d, [9, 7])?;
     let mut tracer = GpuReferenceTracer::new(&hits)?;
-    tracer.schedule = PathSchedule::Local;
     let mut render = |m: &pbr::Material, lights: &GpuLights| -> Result<_> {
         hits.set_materials(&atlas, std::slice::from_ref(m))?;
         hits.run(view, PrimaryCamera::default())?.wait()?;

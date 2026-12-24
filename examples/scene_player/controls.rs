@@ -11,7 +11,7 @@ use windows::{
                 GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
             },
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, VK_ESCAPE, VK_F1, VK_F12, VK_HOME, VK_RBUTTON, VK_SHIFT,
+                GetAsyncKeyState, VK_ESCAPE, VK_F1, VK_F2, VK_F12, VK_HOME, VK_RBUTTON, VK_SHIFT,
             },
             WindowsAndMessaging::{
                 GetCursorPos, GetForegroundWindow, SW_SHOW, SetCursorPos, ShowCursor, ShowWindow,
@@ -88,13 +88,13 @@ impl Camera {
 #[derive(Default)]
 pub struct Input {
     origin: Option<POINT>,
-    previous: [bool; 3],
+    previous: [bool; 4],
 }
 
 pub struct Motion {
     pub movement: Vec3,
     pub mouse: Vec2,
-    pub actions: [bool; 3],
+    pub actions: [bool; 4],
 }
 
 fn hwnd(window: &Window) -> Result<HWND> {
@@ -129,21 +129,21 @@ impl Input {
         let mut motion = Motion {
             movement: Vec3::ZERO,
             mouse: Vec2::ZERO,
-            actions: [false; 3],
+            actions: [false; 4],
         };
         // SAFETY: This is the window's owner thread. All POINT pointers remain
         // live through the Win32 calls and only the active window consumes input.
         unsafe {
             if GetForegroundWindow() != handle {
                 self.release();
-                self.previous = [false; 3];
+                self.previous = [false; 4];
                 return Ok(Some(motion));
             }
             let down = |key: u16| GetAsyncKeyState(i32::from(key)) < 0;
             if down(VK_ESCAPE.0) {
                 return Ok(None);
             }
-            let keys = [VK_HOME, VK_F1, VK_F12].map(|k| down(k.0));
+            let keys = [VK_HOME, VK_F1, VK_F12, VK_F2].map(|k| down(k.0));
             motion.actions = std::array::from_fn(|i| keys[i] && !self.previous[i]);
             self.previous = keys;
             let axis = |a: u8, b: u8| f32::from(down(u16::from(a))) - f32::from(down(u16::from(b)));

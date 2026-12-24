@@ -3,18 +3,6 @@ use std::f32::consts::PI;
 use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
 #[test]
 fn path_roulette_compensates_survivors_and_preserves_glass_across_dispatches() -> Result<()> {
-    for schedule in [
-        PathSchedule::Megakernel,
-        PathSchedule::Local,
-        PathSchedule::Wavefront,
-        PathSchedule::Sorted,
-    ] {
-        check_suffix(TransportMode::Path, schedule)?;
-    }
-    Ok(())
-}
-
-fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -58,63 +46,54 @@ fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
     };
     let cutoff = std::cell::Cell::new(pbr::RaySettings::DEFAULT_ROULETTE_THRESHOLD);
     let mut last_layout = None;
-    let mut draw =
-        |materials: &[pbr::Material], roulette, bounces| -> Result<Option<Vec<[f32; 4]>>> {
-            let scene = pbr::Scene {
-                atlas: &atlas,
-                materials,
-                instances: if materials.len() == 3 {
-                    &stack
-                } else if materials[0].transmission > 0. {
-                    &instances
-                } else {
-                    &mirrors
-                },
-                msaa: Msaa::Off,
-                max_error_pixels: 0.,
-                max_transparent_layers: 1,
-            };
-            let settings = pbr::RaySettings {
-                mode,
-                schedule,
-                environment: [1.; 3],
-                path_roulette: roulette,
-                roulette_threshold: cutoff.get(),
-                bounces,
-                ..Default::default()
-            };
-            let frame = scene.render_rays(
-                &mut renderer,
-                &target,
-                size,
-                View {
-                    vertical_fov: 0.02,
-                    ..View::default()
-                },
-                settings,
-                &[],
-            )?;
-            frame.wait()?;
-            // Editing just the cutoff or switch must keep the resident BLAS.
-            let layout = (bounces, materials[0].transmission > 0., materials.len());
-            if last_layout.replace(layout) == Some(layout) {
-                let resident = renderer
-                    .ray_scene()
-                    .ok_or("missing ray scene after roulette change")?;
-                assert_eq!(resident.stats().mesh_builds, 0);
-            }
-            Ok(Some(d.read_f32(
-                renderer.ray_output().ok_or("missing ray output")?,
-            )?))
+    let mut draw = |materials: &[pbr::Material], roulette, bounces| -> Result<Vec<[f32; 4]>> {
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials,
+            instances: if materials.len() == 3 {
+                &stack
+            } else if materials[0].transmission > 0. {
+                &instances
+            } else {
+                &mirrors
+            },
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
         };
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Path,
+            environment: [1.; 3],
+            path_roulette: roulette,
+            roulette_threshold: cutoff.get(),
+            bounces,
+            ..Default::default()
+        };
+        let frame = scene.render_rays(
+            &mut renderer,
+            &target,
+            size,
+            View {
+                vertical_fov: 0.02,
+                ..View::default()
+            },
+            settings,
+            &[],
+        )?;
+        frame.wait()?;
+        // Editing just the cutoff or switch must keep the resident BLAS.
+        let layout = (bounces, materials[0].transmission > 0., materials.len());
+        if last_layout.replace(layout) == Some(layout) {
+            let resident = renderer
+                .ray_scene()
+                .ok_or("missing ray scene after roulette change")?;
+            assert_eq!(resident.stats().mesh_builds, 0);
+        }
+        Ok(d.read_f32(renderer.ray_output().ok_or("missing ray output")?)?)
+    };
     let mut panes = [pane.clone(), pane];
     panes[0].color = [0.125, 0.0625, 0., 1.];
-    let Some(full) = draw(&panes, false, 2)? else {
-        return Ok(());
-    };
-    let mut draw = |m: &[pbr::Material], enabled, depth| -> Result<Vec<[f32; 4]>> {
-        draw(m, enabled, depth)?.ok_or_else(|| "lighting mode changed during the test".into())
-    };
+    let full = draw(&panes, false, 2)?;
     let check = |image: &[[f32; 4]], value: f32| {
         assert!(
             image.iter().all(|v| (v[0] - value).abs() < 1e-5
@@ -159,36 +138,32 @@ fn check_suffix(mode: TransportMode, schedule: PathSchedule) -> Result<()> {
         let mean = sum / pixels.len() as f32;
         assert!((mean - tint).abs() < 0.004, "{mean} vs {tint}");
     }
-    if mode == TransportMode::Path {
-        cutoff.set(0.25);
-        // A mirror after one or two panes gets p = 0.125 / 0.25. The
-        // single-pane path crosses the tinted pane again on its return.
-        // That transmission must not trigger a second roulette decision.
-        let window = [panes[0].clone(), metal[1].clone()];
-        let layers = [panes[0].clone(), panes[1].clone(), metal[1].clone()];
-        for materials in [&window[..], &layers[..]] {
-            let full = draw(materials, false, 3)?;
-            assert!(full.iter().all(|v| v[0] > 0. && v[0] <= 0.12501));
-            let samples = draw(materials, true, 3)?;
-            let mut alive = 0;
-            for (sample, expected) in samples.iter().zip(&full) {
-                assert_eq!(sample[3], 1.);
-                let survived = sample[0] > 0.;
-                alive += usize::from(survived);
-                let weight = if survived { 2. } else { 0. };
-                for c in 0..3 {
-                    assert!(
-                        (sample[c] - expected[c] * weight).abs() < 1e-5,
-                        "{sample:?} vs {expected:?}"
-                    );
-                }
+    cutoff.set(0.25);
+    // A mirror after one or two panes gets p = 0.125 / 0.25. The
+    // single-pane path crosses the tinted pane again on its return.
+    // That transmission must not trigger a second roulette decision.
+    let window = [panes[0].clone(), metal[1].clone()];
+    let layers = [panes[0].clone(), panes[1].clone(), metal[1].clone()];
+    for materials in [&window[..], &layers[..]] {
+        let full = draw(materials, false, 3)?;
+        assert!(full.iter().all(|v| v[0] > 0. && v[0] <= 0.12501));
+        let samples = draw(materials, true, 3)?;
+        let mut alive = 0;
+        for (sample, expected) in samples.iter().zip(&full) {
+            assert_eq!(sample[3], 1.);
+            let survived = sample[0] > 0.;
+            alive += usize::from(survived);
+            let weight = if survived { 2. } else { 0. };
+            for c in 0..3 {
+                assert!(
+                    (sample[c] - expected[c] * weight).abs() < 1e-5,
+                    "{sample:?} vs {expected:?}"
+                );
             }
-            let fraction = alive as f32 / full.len() as f32;
-            assert!((fraction - 0.5).abs() < 0.025, "{schedule:?} {fraction}");
-            assert_eq!(draw(materials, false, 3)?, full);
         }
-        ctx.check_validation()?;
-        return Ok(());
+        let fraction = alive as f32 / full.len() as f32;
+        assert!((fraction - 0.5).abs() < 0.025, "{fraction}");
+        assert_eq!(draw(materials, false, 3)?, full);
     }
     // Change material features without changing topology, resolution or
     // sampling. A stale single-medium or clear-medium program leaks light.
@@ -268,61 +243,53 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
     single[0].thickness = 0.1;
     let mode = TransportMode::Path;
     for roulette in [false, true] {
-        // Keep both renderers alive across palette changes. The same mesh
-        // and camera must switch the producer and resume programs together.
-        let mut mega = Renderer3D::new(&ctx);
+        // Keep the renderer alive across palette changes and compare it with a fresh viewport.
         let mut local = Renderer3D::new(&ctx);
-        let mut draw = |schedule, depth, palette: &[pbr::Material], filtered| -> Result<_> {
-            let renderer = if schedule == PathSchedule::Local {
-                &mut local
-            } else {
-                &mut mega
+        let draw =
+            |renderer: &mut Renderer3D, depth, palette: &[pbr::Material], filtered| -> Result<_> {
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: palette,
+                    instances: &instances[..depth],
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                let settings = pbr::RaySettings {
+                    mode,
+                    environment: [1.; 3],
+                    samples: if filtered { 3 } else { 1 },
+                    bounces: 6,
+                    path_roulette: roulette,
+                    ..Default::default()
+                };
+                let pass = "Ray transport";
+                // Force a cluster barrier in every padded workgroup.
+                let lamps = [Light::lux([0., 0., -1.], [0.1; 3]); 10];
+                let mut captures = Vec::new();
+                for _ in 0..2 {
+                    let frame = scene.render_rays(
+                        renderer,
+                        &target,
+                        size,
+                        View {
+                            vertical_fov: 0.02,
+                            ..View::default()
+                        },
+                        settings,
+                        if filtered { &lamps } else { &[] },
+                    )?;
+                    assert!(
+                        frame
+                            .submissions
+                            .iter()
+                            .any(|j| j.pass_info().unwrap().0 == pass)
+                    );
+                    frame.wait()?;
+                    captures.push(d.read_f32(renderer.ray_output().unwrap())?);
+                }
+                Ok(captures)
             };
-            let scene = pbr::Scene {
-                atlas: &atlas,
-                materials: palette,
-                instances: &instances[..depth],
-                msaa: Msaa::Off,
-                max_error_pixels: 0.,
-                max_transparent_layers: 1,
-            };
-            let settings = pbr::RaySettings {
-                mode,
-                environment: [1.; 3],
-                schedule,
-                samples: if filtered { 3 } else { 1 },
-                bounces: 6,
-                path_roulette: roulette,
-                ..Default::default()
-            };
-            let pass = "Ray transport";
-            // Force a cluster barrier in every padded workgroup.
-            let lamps = [Light::lux([0., 0., -1.], [0.1; 3]); 10];
-            let mut captures = Vec::new();
-            for _ in 0..2 {
-                let frame = scene.render_rays(
-                    renderer,
-                    &target,
-                    size,
-                    View {
-                        vertical_fov: 0.02,
-                        ..View::default()
-                    },
-                    settings,
-                    if filtered { &lamps } else { &[] },
-                )?;
-                assert!(
-                    frame
-                        .submissions
-                        .iter()
-                        .any(|j| j.pass_info().unwrap().0 == pass)
-                );
-                frame.wait()?;
-                assert_eq!(renderer.ray_schedule(), Some(schedule));
-                captures.push(d.read_f32(renderer.ray_output().unwrap())?);
-            }
-            Ok(captures)
-        };
         for (depth, palette, filtered) in [
             (4, &opaque, false),
             (4, &materials, false),
@@ -335,8 +302,8 @@ fn local_continuations_preserve_pixel_identity_across_partial_tiles_and_bands() 
             (4, &coated, false),
             (4, &materials, true),
         ] {
-            let expected = draw(PathSchedule::Megakernel, depth, palette, filtered)?;
-            let actual = draw(PathSchedule::Local, depth, palette, filtered)?;
+            let expected = draw(&mut Renderer3D::new(&ctx), depth, palette, filtered)?;
+            let actual = draw(&mut local, depth, palette, filtered)?;
             assert_eq!(actual.len(), expected.len());
             assert!(
                 actual
@@ -401,28 +368,25 @@ fn local_nee_at_tracks_sky_mixture_changes_without_changing_draws() -> Result<()
     rgb[64] = [4096., 0., 0.];
     let narrow = GpuEnvironment::from_latlong(&d, [256, 1], &rgb)?;
     let mut local = Renderer3D::new(&ctx);
-    let mut mega = Renderer3D::new(&ctx);
     let size = [41, 33];
     let target = ctx.create_texture(size[0], size[1])?;
     for sky in [&narrow, &broad, &narrow] {
-        let render = |r: &mut Renderer3D, schedule| -> Result<_> {
+        let render = |r: &mut Renderer3D| -> Result<_> {
             r.set_ray_environment(Some(sky.clone()))?;
             let settings = pbr::RaySettings {
                 mode: TransportMode::Path,
                 samples: 1,
                 bounces: 6,
                 path_roulette: false,
-                schedule,
                 ..Default::default()
             };
             scene
                 .render_rays(r, &target, size, View::default(), settings, &[])?
                 .wait()?;
-            assert_eq!(r.ray_schedule(), Some(schedule));
             Ok(d.read_f32(r.ray_output().unwrap())?)
         };
-        let reference = render(&mut mega, PathSchedule::Megakernel)?;
-        let actual = render(&mut local, PathSchedule::Local)?;
+        let reference = render(&mut Renderer3D::new(&ctx))?;
+        let actual = render(&mut local)?;
         assert!(actual.iter().any(|p| p[0] > 0.));
         assert!(actual.iter().any(|p| p[1] > 0.));
         for (a, b) in actual.iter().zip(reference) {

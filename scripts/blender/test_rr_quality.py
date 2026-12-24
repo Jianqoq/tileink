@@ -70,7 +70,7 @@ def run_case(name, api, spp, refs, capture):
     options = scene.tileink
     options.backend, options.filter = api, "RR_RTXPT_F"
     options.bounces, options.samples = cases.BOUNCES, spp
-    options.path_roulette = options.restir_pt = False
+    options.path_roulette = False
     options.cache, options.lod_mode = "Off", "Original"
     options.ray_geometry, options.tlas_mode = "Tileink", "Standard"
     poses = cases.POSES[name]
@@ -92,7 +92,7 @@ def run_case(name, api, spp, refs, capture):
             worker.start(request)
             pixels, info = worker.receive()
             if (info["history_index"] != frame-1 or info["rr_preset_hint"] != "F"
-                    or info["path_roulette"] or info["orca_active"] or info["restir_pt"] is not None
+                    or info["path_roulette"] or info["orca_active"]
                     or info["tlas_mode"] != "Standard"
                     or info["ray_geometry"] != "Tileink" or info["lod_error_pixels"] != 0
                     or info["lod_instances"] or info["ray_clusters"] or info["lod_pages"]

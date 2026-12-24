@@ -30,7 +30,7 @@ def write(file, rows):
 
 def run(scene, api, fx, binary, source, work, frames, capture, fixed_spp=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TRACE_")}
-    env.update(TRACE_SCHEDULE="local", TRACE_FRAMES=str(frames), TRACE_MODE="path",
+    env.update(TRACE_FRAMES=str(frames), TRACE_MODE="path",
                TRACE_ROULETTE="0", TRACE_MOTION="full",
                TRACE_MOVE_PREFIX="" if scene == "atrium" else "Asset ", TRACE_SPP="1",
                TRACE_TIMINGS_ONLY="1", TRACE_FX=fx)

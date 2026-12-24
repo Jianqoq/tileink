@@ -67,7 +67,7 @@ def measure(exe, source, budgets, count):
     api = exe.stem
     with tempfile.TemporaryDirectory() as scratch:
         run(exe, source, 'live', scratch, TRACE_SWEEP=','.join(map(str, budgets)),
-            TRACE_FRAMES=str(count), TRACE_MODE='path', TRACE_SCHEDULE='local', TRACE_ROULETTE='0')
+            TRACE_FRAMES=str(count), TRACE_MODE='path', TRACE_ROULETTE='0')
         for n in budgets:
             dest = Path(scratch) / str(n)
             events = read(dest / f'{api}-{n}-frames.csv')

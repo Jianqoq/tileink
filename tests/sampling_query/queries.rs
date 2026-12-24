@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
+fn direct_query_clears_dead_lanes_on_sparse_and_empty_grids() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -48,20 +48,12 @@ fn wavefront_matches_direct_for_empty_sparse_and_mixed_paths() -> Result<()> {
                 assert_eq!(original[i + 2 * n], [0.; 4]);
             }
         }
-        assert!(q.run_queued(view, &rays, 255, f32::NAN).is_err());
-        // Cover empty first/second buckets, both partial groups and all dead.
-        for split in [0.125, 1., 4.] {
-            q.run_queued(view, &rays, 255, split)?.wait()?;
-            for (i, (a, b)) in original.iter().zip(d.read_f32(q.texture())?).enumerate() {
-                assert_eq!(*a, b, "stride {stride} split {split} sample {i}");
-            }
-        }
     }
     Ok(())
 }
 
 #[test]
-fn scattered_rays_match_direct_across_partial_workgroups() -> Result<()> {
+fn direct_query_rebinds_opacity_and_handles_partial_grids() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -117,8 +109,7 @@ fn scattered_rays_match_direct_across_partial_workgroups() -> Result<()> {
             max_transparent_layers: 1,
         };
         let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
-        // Exercise both ends of the compact list, repeating after a dense
-        // submission. A stale launch header must never survive a mode switch.
+        // Sparse grids before and after a dense submission must agree.
         for stride in [8, 1, 8] {
             let mut data = vec![[0.; 4]; 2 * n];
             for i in (0..n).step_by(stride) {
@@ -130,18 +121,11 @@ fn scattered_rays_match_direct_across_partial_workgroups() -> Result<()> {
             }
             let rays = d.upload([129, 134], &data)?;
             q.run(view, &rays, 255)?.wait()?;
-            let reference = d.read_f32(q.texture())?;
+            let samples = d.read_f32(q.texture())?;
             assert_eq!(
-                reference[..n].iter().filter(|v| v[3] == 1.).count(),
+                samples[..n].iter().filter(|v| v[3] == 1.).count(),
                 if opacity == 0. { 0 } else { n.div_ceil(stride) }
             );
-            for split in [0.5, 1., 2.] {
-                q.run_queued(view, &rays, 255, split)?.wait()?;
-                let got = d.read_f32(q.texture())?;
-                for (i, (a, b)) in got.iter().zip(&reference).enumerate() {
-                    assert_eq!(a, b, "split {split} lane {i}");
-                }
-            }
         }
     }
     Ok(())

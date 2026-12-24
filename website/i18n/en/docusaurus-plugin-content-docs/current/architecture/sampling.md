@@ -22,19 +22,19 @@ For fused, filtered 1 SPP Path with rough non-emitting surfaces, no area lights,
 
 **Threshold (%)** sets the throughput at which continuation is guaranteed. Studio shows 25% by default, equivalent to `roulette_threshold = 0.25` in Blender and Rust. At 5% (`0.05`), a path whose largest throughput channel is 0.05 always continues. A path at 0.025 continues half the time. The minimum probability is 1/8. Lower thresholds keep more weak paths.
 
-Select Local under **Ray tracing → Path schedule** for the Scene or Game camera in Studio. Set `schedule` to `PathSchedule::Local` on `pbr::RaySettings`, `GpuTransport` or `GpuReferenceTracer`. Bevy projects use `rays::Options::local_paths` with `wavefront` disabled. Megakernel remains the default. Read `Renderer3D::ray_schedule()` or the underlying tracer's `active_schedule()` to check which schedule produced the image. Depth limits below two leave no eligible continuation and use Megakernel.
+Path and offline Reference both use Local. There is no schedule selector in Studio, Blender or Rust. Saved preferences for earlier schedulers are ignored. When the bounce limit is zero or one, the shader completes each sample without allocating a continuation queue.
 
-Local works with Path and offline Reference. It packs surviving paths within 40×40 pixel regions, usually after the second indirect hit. With roulette off, Vulkan waits until the third indirect hit for standard materials without maps or solid media under environment lighting alone. Bands and samples share one full-precision path buffer. Samples accumulate in order, split caustic branches finish together and clustered lighting runs in screen order. Adaptive sampling, guiding, caching and denoisers keep their own eligibility rules. Scheduling leaves the direct lighting setting, sample budget and roulette policy intact.
+Local packs surviving paths within 40×40 pixel regions, usually after the second indirect hit. With roulette off, Vulkan waits until the third indirect hit for standard materials without maps or solid media under environment lighting alone. Bands and samples share one full-precision path buffer. Samples accumulate in order, split caustic branches finish together and clustered lighting runs in screen order. Adaptive sampling, guiding, caching and denoisers keep their own eligibility rules. Scheduling leaves the direct lighting setting, sample budget and roulette policy intact.
 
 Eligible Path configurations can specialize Local for a single directional light and the environment at 1 SPP with roulette off. The scene must use rough standard materials, fixed-level base color sampling and regular binary cutouts, with no specular transmission or volume media. Diffuse transmission through thin sheets remains available. Opaque surfaces keep an independent sampling dimension for light selection. The renderer rechecks eligibility when lights, materials or output requirements change.
 
 DX12 and Vulkan use `PathEntry::Compute` by default for fused Local paths. Eligible single-sample Path renders perform the camera query, all bounces and RR guide output in one dispatch. Both entries use inline ray queries. Removing the queue can still increase driver-reported device memory.
 
-Call `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` to request RayGen. Unsupported devices, grids or algorithms use Compute. `renderer.ray_entry()` reports the entry used by the last published image. Changing the preference preserves history. The schedule reported by `ray_schedule()` is `Megakernel` for a single fused dispatch, while the Local preference stays in effect.
+Call `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` to request RayGen. Unsupported devices, grids or algorithms use Compute. `renderer.ray_entry()` reports the entry used by the last published image. Changing the preference preserves history.
 
 The current material palette and lights determine the shader variant. Volume work is omitted only when the entire palette needs no solid medium stack. Profile lookups are omitted when no IES profiles are bound. A change to the materials or profiles selects the corresponding variant on the next render.
 
-DX12 keeps separate dispatches. Eligible RAW paths pack the tile-relative pixel position and the instance slot into one word without rounding. More than 2²⁰ slots require the general record.
+Eligible RAW paths with separate dispatches pack the tile-relative pixel position and the instance slot into one word without rounding. More than 2²⁰ slots require the general record.
 
 Local uses scene-wide checks to decide which fields to save. For standard materials without maps, the committed instance, triangle, barycentrics and distance let the next pass restore the hit without tracing the ray again. Under environment lighting alone a queued hit can omit the previous receiver. Nested standard glass retains the ordered instance stack and recovers indices of refraction from the material table. Texture footprints, shader graphs and free flight retain the full state they need.
 
@@ -129,33 +129,34 @@ In automatic mode, `RaySettings::exposure` is exposure compensation. After recon
 
 `pbr::Material::exclude_from_nee` defaults to false. Opting in passes direct light through a cover while keeping camera and continuation visibility. This artistic control can bias lighting.
 
-NEE-AT selects lights on DX12 and Vulkan. Forward draws and reverse MIS use matching discrete probabilities from current light power. One light takes unit probability. A pair can use exact local scores. ReSTIR PT, ORCA, adaptive, guided, wavefront and offline paths use proposals independent of previous feedback.
+NEE-AT selects lights on DX12 and Vulkan. Forward draws and reverse MIS use matching discrete probabilities from current light power. One light takes unit probability. A pair can use exact local scores. ORCA, adaptive, guided and offline paths use proposals independent of previous feedback.
 
-Stratified Path with joint MIS and no cache, resampling, guiding or caustic branching enables local feedback on Local and Megakernel schedules. All samples share the current table. Feedback advances once per frame. Nearby triangles of comparable power and consistent orientation can share a sampling entry. Sampling resolves the original triangle, texture and visibility. Edits respond to current power.
+Stratified Path with joint MIS and no cache, guiding or caustic branching enables local feedback. All samples share the current table. Feedback advances once per frame. Nearby triangles of comparable power and consistent orientation can share a sampling entry. Sampling resolves the original triangle, texture and visibility. Edits respond to current power.
 
 Each 8×8 tile stores 64 pixel votes and 64 stratified samples from nearby 2×2 neighborhoods. The frequency of each light in the 128 entries determines its local probability. Reprojection requires matching object and depth. Surface candidates use the directional BSDF density and peak color channel. Mesh emitters compete using a power estimate. Only the selected sample resolves its emission texture and opacity. Five candidates compete for at most one visibility query per direct estimate. A valid tile supplies three local draws alongside two global draws. At the first surface a nearby world-space light can take one of the local slots. Without valid history this spatial candidate remains available and the other draws use the global distribution. Wide cones and volume events use only global draws. In scenes with transmission, a nearby emitter can guide the first diffuse continuation through real interfaces. Direct and BSDF estimates use matching proposal probabilities. Only sampling preferences persist. `nee_at_history_index()` returns zero on a reset and `None` without feedback or when fewer than two lights are active.
 
 All modes support emissive textures on PBR materials. Four subtriangle centroids estimate each triangle's power. Direct samples and ray hits evaluate the texture at the actual interpolated UVs.
 
-## ReSTIR PT Enhanced
+## Lighting pixels per frame with RR
 
-On native DX12 and Vulkan, `pbr::RaySettings::restir_pt` and `GpuTransport::restir_pt` default to `None`. Set either field to `Some(RestirPtEnhanced::default())` for Path with one stratified sample per pixel, joint MIS and Local or Megakernel scheduling. Disable radiance caching, path guiding, caustic splitting, vertex merging and photon estimation. Russian roulette and RR remain available. Leave this setting at `None` for independent high-sample reference images.
+`pbr::RaySettings::lighting_rate` selects the pixels that trace lighting paths each frame. Camera visibility, visible emission and RR guides retain native resolution. RR uses DLAA with equal input and output dimensions. The default traces lighting at every pixel.
 
-- `spatial_reuse` defaults to true. Each pixel exchanges one selected path with a reciprocal partner in its 8×8 workgroup. The group boundaries shift between frames. Partners share both shift evaluations and never wrap across viewport edges.
-- When `max_history` exceeds 1, a separate pass counts duplicates from the same source pixel and frame in a 17×17 neighborhood. It lowers the confidence of repeated paths in place without allocating another image.
-- `max_history` caps the confidence of a reprojected sample relative to a fresh one. The range is 0 to 255 and the default is 1. Zero releases both history buffers and leaves spatial reuse active. At least one reuse method must be enabled. Temporal storage costs 2 × 64 bytes per pixel, about 253 MiB at native 1080p.
-- A single reservoir covers direct and indirect lighting, including both light samples and BSDF hits on the sky and emitters. Replay rechecks visibility. The original path handles transport beyond a medium boundary. Denoising keeps separate history. Motion, visibility changes and low sample counts can still affect detail.
-- Reconnection uses the first eligible vertex that passes both footprint tests. If there is no earlier pivot, a direct sample keeps the original light or sky direction. The receiving pixel recomputes the proposal probability and visibility.
-- Temporal reuse follows the previous pose and can use the occluder's motion to find newly revealed background. Neighboring triangles can share history if their positions and normals agree. Dynamic RAW views may also need storage for a previous pose. On supported 32-lane waves, spare lanes take inverse replay work without changing the sample budget.
-- Compare the same frame before and after ray plugins with `Renderer3D::ray_transport_output()` and `ray_output()`. Both report linear radiance. The `restir_history_index()` counter restarts at zero and returns `None` without temporal storage. Individual pixels still require valid reprojection.
+| `pbr::RayLightingRate` | Percentage | Lighting samples per complete 2 × 2 quad |
+| --- | ---: | ---: |
+| `Full` | 100% | 4 |
+| `ThreeQuarters` | 75% | 3 |
+| `Half` | 50% | 2 |
+| `Quarter` | 25% | 1 |
 
-In Blender choose **Path**, **1 Sample** and **Radiance cache Off**, then check **ReSTIR PT Enhanced**. Incompatible modes suspend reuse and preserve the controls. Check frame time and error before and after filtering. Resampling adds ray queries and the benefit after denoising depends on the scene.
+Selected pixels rotate over time. Their lighting receives inverse probability weighting. Lower rates add noise, especially on moving edges, highlights and newly visible surfaces. Switching rates resets RR history. At 1080p, 75% permits up to 1,555,200 lighting paths while still producing guides for 2,073,600 pixels. Only part of the rendering cost scales with the percentage.
+
+Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radiance caching, path guiding and caustic branches. External plugins opt in through `supports_sparse_lighting`. Use **Lighting pixels** in Blender or press **F2** in the scene player. ORCA has a separate seed percentage that controls how many paths populate the indirect lighting cache.
 
 ## ORCA current-frame indirect light cache
 
 `RadianceCache::Native` is the default and appears as Off in the UI. Pass `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` to `GpuTransport::set_cache` or set `pbr::RaySettings::cache`. The percentage controls the seed pixel count. The cell size gives the finest grid spacing in scene units. Every pixel traces a camera ray. Eligible diffuse secondary hits can share indirect light from this frame’s seeds. Misses continue tracing. Sharing can alter indirect detail. Use Off for reference frames.
 
-Use Path, Local, stratified sampling, 1 SPP and at least two bounces. Disable roulette, guiding, caustic splitting and photons. Set a positive percentage up to 100%. At 100% the renderer bypasses the cache. Temporal denoising retains its own history.
+Use Path, stratified sampling, 1 SPP and at least two bounces. Disable guiding, caustic splitting and photons. Roulette applies only to paths outside the seed set. Set a positive percentage up to 100%. At 100% the renderer bypasses the cache. Temporal denoising retains its own history.
 
 For eligible binary cutouts with shared RR guides, seed pixels trace to completion. At the first indirect hit, only paths that still need tracing enter the continuation queue. Off requires no cache grid.
 
@@ -239,7 +240,7 @@ After the initial submission, fixed-topology scenes can supply three RGBA32F pla
 
 Use `set_packed_surfaces(true)?` for four packed attribute planes. Keep full precision for high UV repeats. `request_materials` supports a per-pixel mask and the four-plane `MaterialOutput::Core`.
 
-Use `edit_transforms` for sparse fixed-topology edits by slot. `run_queued` dispatches directly for opaque and constant-cutoff geometry. With opacity maps bound, the GPU checks 64 positions. It compacts rays by interval and direction if fewer than 16 are active and they span at least three signed dominant axes. Otherwise it traverses in screen order. Both routes check the full input. Compare the cost with direct dispatch.
+Use `edit_transforms` for sparse fixed-topology edits by slot. For a standalone batch of rays, `GpuQueries::run` writes each closest hit to the corresponding input pixel. Invalid rays have hit status -1.
 
 ### Light selection at a primary hit
 
@@ -335,7 +336,7 @@ Use `scene3d::streaming::GeometryStream` to load these meshes on demand. Retain 
 
 On DX12 and Vulkan, small immutable meshes uploaded together can share device memory. Rigid moves in a retained standard TLAS reuse mesh addresses and material data. A batch uploads a 16-byte header and 52 bytes per changed instance, preserving FP32 transforms. PTLAS continues to update partitions.
 
-The Path viewport can combine repeated, adjacent posed parts into one bottom-level BVH while retaining individual materials and poses. All occurrences must share the same part order and matching transforms and query policies. Independent part transforms invalidate the grouping. With a standard TLAS, `BuildPolicy::pose_top_refits` controls the top-level update age independently of bottom-level maintenance. Eligible filtered Local paths can run in one dispatch at one stratified sample per pixel, including fixed base-level texture reads with no emissive surfaces or solid media. In that case `ray_schedule()` reports `Megakernel`.
+The Path viewport can combine repeated, adjacent posed parts into one bottom-level BVH while retaining individual materials and poses. All occurrences must share the same part order and matching transforms and query policies. Independent part transforms invalidate the grouping. With a standard TLAS, `BuildPolicy::pose_top_refits` controls the top-level update age independently of bottom-level maintenance. Eligible filtered Local paths can run in one dispatch at one stratified sample per pixel, including fixed base-level texture reads with no emissive surfaces or solid media.
 
 ### Incremental updates
 

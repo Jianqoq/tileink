@@ -23,7 +23,7 @@ Each run creates a fresh directory under `target/rr-quality`. Use `--output <new
 
 ## Coverage
 
-Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan. Use the original geometry and a standard TLAS. Roulette, radiance caching, ReSTIR PT and upscaling are off. Each configuration starts with fresh RR history and renders 30 consecutive frames. A reset, a material fallback, unexpected settings, invalid pixels, missing keys or an altered reference fails the run. See [frame mapping and pixel rectangles](cases.py).
+Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan. Use the original geometry and a standard TLAS. Roulette, radiance caching and upscaling are off. Each configuration starts with fresh RR history and renders 30 consecutive frames. A reset, a material fallback, unexpected settings, invalid pixels, missing keys or an altered reference fails the run. See [frame mapping and pixel rectangles](cases.py).
 
 | Case | Features checked | Scored frames | Cycles poses |
 |---|---|---|---|
@@ -37,7 +37,12 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | housing | Light cast by a small emitter past an opaque fixture, its shadow edge and lit and occluded control regions | 8, 24, 30 | 24 |
 | fixture_side | Oblique view of a dark housing and metal support next to a bright panel, with a side light behind both surfaces | 8, 24, 30 | 24 |
 | fixture_normal | Same oblique fixture with fine tangent-space ridges on the glossy housing and metal support | 8, 24, 30 | 24 |
+| glazing | Clear single and double panes, reflected sky and rails, and interior trim | 8, 24, 30 | 24 |
 | automotive | Front and rear glass, reflected wall joints, neighboring flat glass, side window and mirror housing | 24, 30 | 24 |
+
+### Clear windows
+
+Run `--case glazing --backend dx12 vulkan --check` to check the diagonal pattern seen on the windows in Bistro. The panes face a dark room. The rails behind the camera are visible only in reflection. The case checks both layers against the same 4096 SPP Cycles pose at frames 8, 24 and 30. Its 60 rows add 220 fixed limits. Keep `reference/glazing-24.exr` local. See the [Bistro measurements](../../../docs/native/experiments/bistro-transport.md) for the effect on clear and rough glass.
 
 ### Small mesh lights
 
@@ -57,7 +62,7 @@ An unchanged pose shares one Cycles file. Every distinct scored view and the pre
 
 ## Limits and units
 
-The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The original five cases contain 444 keys and 1,656 scalar limits. With automotive glass and small mesh lights the table has 836 keys and 3,080 scalar limits. The table records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
+The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The original five cases contain 444 keys and 1,656 scalar limits. With automotive glass, small mesh lights and clear windows the table has 896 keys and 3,300 scalar limits. The table records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.
 
 - `rgb_mae` measures mean absolute channel error.
 - `gradient_mae` measures mean absolute error of horizontal and vertical signed luminance differences within the rectangle. It penalizes both blurred and invented edges.

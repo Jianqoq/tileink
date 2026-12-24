@@ -12,7 +12,7 @@ float2 ti_advance_cone(float2 cone,float distance,float spread,float refraction)
 void ti_finish_material(TiHit hit,uint row,float4 attr[9],inout float4 m[16],out float4 uv){
     uv=attr[3];
     ti_evaluate(0,hit.obj,row,float4(hit.position,1),attr,m);
-#if TI_STANDARD
+#if TI_STANDARD || TI_SIMPLE_LOBES
     // Expose the palette invariants to the optimizer before both the
     // connection and continuation use the same lobe and response code.
     m[5].x=0;
@@ -25,7 +25,7 @@ void ti_finish_material(TiHit hit,uint row,float4 attr[9],inout float4 m[16],out
 #if TI_NO_TRANSMISSION || TI_NO_GLASS
     m[8].z=0;
 #endif
-#if !TI_BASE_MAP_ONLY && !TI_LINEAR_MAPS
+#if TI_STANDARD && !TI_BASE_MAP_ONLY && !TI_LINEAR_MAPS
     m[10].w=0;
 #endif
 #endif

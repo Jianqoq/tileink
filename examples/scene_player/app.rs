@@ -32,8 +32,16 @@ struct Options {
     size: [u32; 2],
     filter: Option<Filter>,
     max_bounces: Option<u32>,
+    trace_percent: Option<u32>,
     roulette: Option<bool>,
     smoke: Option<PathBuf>,
+}
+
+fn parse_rate(value: &str) -> Result<u32> {
+    let percent = value.parse::<u32>()?;
+    tileink::scene3d::pbr::RayLightingRate::from_percent(percent)
+        .map(tileink::scene3d::pbr::RayLightingRate::percent)
+        .ok_or_else(|| "Expected --trace-percent 100, 75, 50 or 25".into())
 }
 
 fn dimensions(s: &str) -> Result<[u32; 2]> {
@@ -51,6 +59,7 @@ impl Options {
         let mut file = None;
         let mut filter = None;
         let mut max_bounces = None;
+        let mut trace_percent = None;
         let mut roulette = None;
         let mut size = [1280, 720];
         let mut smoke = None;
@@ -71,6 +80,10 @@ impl Options {
                     }
                     max_bounces = Some(n);
                 }
+                Some("--trace-percent") => {
+                    let value = args.next().ok_or("Missing lighting percentage")?;
+                    trace_percent = Some(parse_rate(&value.to_string_lossy())?);
+                }
                 Some("--roulette") => roulette = Some(true),
                 Some("--no-roulette") => roulette = Some(false),
                 Some("--raw") => filter = Some(Filter::Off),
@@ -82,7 +95,7 @@ impl Options {
                 }
                 Some("--help" | "-h") => {
                     println!(
-                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--max-bounces N] [--roulette | --no-roulette] [--smoke folder]"
+                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--max-bounces N] [--trace-percent 100|75|50|25] [--roulette | --no-roulette] [--smoke folder]"
                     );
                     return Ok(None);
                 }
@@ -102,6 +115,7 @@ impl Options {
             size,
             filter,
             max_bounces,
+            trace_percent,
             roulette,
             smoke,
         }))
@@ -160,15 +174,16 @@ impl Overlay {
             Filter::Off => "RAW",
         };
         let config = format!(
-            "{}     {} x {}     {}     {} SPP     {} bounces",
+            "{}    {} x {}    {}    {} SPP    {} bounces    {}% lit",
             API.to_uppercase(),
             w,
             h,
             filter,
             frame.samples,
-            frame.bounces
+            frame.bounces,
+            frame.trace_percent.unwrap_or(100)
         );
-        canvas.push_rect(Rect::new(18., 18., 391., 81.), Radius::all(9.), dark);
+        canvas.push_rect(Rect::new(18., 18., 454., 81.), Radius::all(9.), dark);
         self.line(canvas, 32., 26., "TILEINK", Color::from_rgb8(116, 235, 204));
         self.line(canvas, 108., 26., &self.label.clone(), Color::WHITE);
         self.line(canvas, 32., 51., &config, Color::from_rgb8(206, 219, 230));
@@ -198,6 +213,15 @@ pub fn run() -> Result {
     }
     if let Some(enabled) = opt.roulette {
         frame.path_roulette = enabled;
+    }
+    if opt.filter == Some(Filter::Off) {
+        frame.trace_percent = None;
+    }
+    if let Some(percent) = opt.trace_percent {
+        frame.trace_percent = Some(percent);
+    }
+    if frame.trace_percent.unwrap_or(100) != 100 && !frame.can_subsample() {
+        return Err("Sparse lighting requires --rr, 1 SPP and cache Off".into());
     }
     frame.single_frame = false;
     frame.reset = true;
@@ -236,7 +260,16 @@ pub fn run() -> Result {
             break;
         };
         last = now;
-        let [home, toggle, save] = motion.actions;
+        let [home, toggle, save, rate] = motion.actions;
+        if rate && frame.can_subsample() {
+            frame.trace_percent = Some(match frame.trace_percent.unwrap_or(100) {
+                100 => 75,
+                75 => 50,
+                50 => 25,
+                _ => 100,
+            });
+            frame.reset = true;
+        }
         hud ^= toggle;
         if home {
             frame.view = camera.reset()?.to_cols_array();
@@ -367,6 +400,17 @@ pub fn run() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn player_parses_lighting_rate() -> Result {
+        for rate in [100, 75, 50, 25] {
+            assert_eq!(parse_rate(&rate.to_string())?, rate);
+        }
+        for value in ["", "50%", "-25", "0", "51", "101", "4294967296"] {
+            assert!(parse_rate(value).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn player_rejects_invalid_sizes() -> Result {
         assert_eq!(dimensions("1920x1080")?, [1920, 1080]);

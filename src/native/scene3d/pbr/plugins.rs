@@ -1,6 +1,6 @@
 //! Per-view ray extensions. Factories describe their inputs before the first
 //! allocation. Sessions only record GPU work; the host submits and retires it.
-use super::{RaySettings, Renderer3D, invalid};
+use super::{RayLightingRate, RaySettings, Renderer3D, invalid};
 use crate::scene3d::sampling::scene::{
     FilterCamera, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
     TransportMode,
@@ -38,6 +38,11 @@ pub trait RayPlugin {
     /// Accept a resolved pixel with center depth and motion instead of a
     /// jittered projection when Path traces multiple samples per pixel.
     fn supports_path_coverage(&self) -> bool {
+        false
+    }
+    /// Accept full-resolution guides with inverse-probability weighted
+    /// lighting at a subset of pixels. Other filters require dense input.
+    fn supports_sparse_lighting(&self) -> bool {
         false
     }
     /// # Errors
@@ -84,6 +89,10 @@ pub trait RayPass {
 }
 
 impl RayPlugin for RayFilter {
+    fn supports_sparse_lighting(&self) -> bool {
+        true
+    }
+
     fn needs_screen_materials(&self) -> bool {
         false
     }
@@ -133,6 +142,7 @@ impl RayPlan {
     ) -> Result<Self, NativeError> {
         let mut filter = s.filter.map(|f| f.stage());
         let mut split_signals = false;
+        let mut sparse = s.filter.is_some_and(|f| f.supports_sparse_lighting());
         let path_coverage = if let Some(p) = plugins.first()
             && let role @ RayStage::Filter { .. } = p.stage()
         {
@@ -141,6 +151,7 @@ impl RayPlan {
             }
             filter = Some(role);
             split_signals = p.needs_split_radiance();
+            sparse = p.supports_sparse_lighting();
             p.supports_path_coverage()
         } else {
             s.filter.is_some_and(|f| f.supports_path_coverage())
@@ -157,6 +168,11 @@ impl RayPlan {
                 ..
             })
         );
+        if s.lighting_rate != RayLightingRate::Full && !(sparse && secondary && !split_signals) {
+            return Err(invalid(
+                "sparse lighting requires an RR-compatible filter with dense guides",
+            ));
+        }
         let motion = if secondary {
             RayMotion::Secondary
         } else if temporal {
@@ -290,6 +306,36 @@ impl Chain {
 mod tests {
     use super::*;
     use crate::scene3d::sampling::scene::RayModel;
+
+    #[test]
+    fn sparse_lighting_requires_opt_in_from_the_resolved_filter() {
+        let method = RayFilter::Rtxpt(RayModel::F);
+        let base = RaySettings::default();
+        assert_eq!(base.lighting_rate, RayLightingRate::Full);
+        for percent in [25, 50, 75] {
+            let rate = RayLightingRate::from_percent(percent).unwrap();
+            assert_eq!(rate.percent(), percent);
+            let s = RaySettings {
+                lighting_rate: rate,
+                ..base
+            };
+            assert!(RayPlan::resolve(s, &[]).is_err());
+            let plugin = RayPlan::resolve(s, &[Box::new(method)]).unwrap();
+            let direct = RayPlan::resolve(
+                RaySettings {
+                    filter: Some(method),
+                    ..s
+                },
+                &[],
+            )
+            .unwrap();
+            assert_eq!(plugin, direct);
+            assert_eq!(direct.motion, RayMotion::Secondary);
+        }
+        for percent in [0, 1, 24, 26, 33, 99, 101, u32::MAX] {
+            assert!(RayLightingRate::from_percent(percent).is_none());
+        }
+    }
 
     #[test]
     fn rtxpt_keeps_a_single_jittered_guide_sample_without_split_radiance() {

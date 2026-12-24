@@ -344,6 +344,33 @@ def fixture_normal():
         tree.links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
 
 
+def glazing():
+    """Clear parallel interfaces against dark interiors and reflected bright sky."""
+    camera((0., -5., 1.5), (0., 0., 1.5))
+    frame = material("Window frame", (.065, .045, .02), rough=.38)
+    wall = material("Dark wall", (.012, .009, .008))
+    stripe = material("Interior trim", (.52, .29, .09), rough=.42)
+    glass = material("Clear pane", (1., 1., 1.), rough=0., glass=1.)
+    box(wall, (0., 1.6, 1.5), (8., .12, 4.))
+    for x in (-1.8, -.5, .5, 1.8):
+        box(stripe, (x, 1., 1.5), (.035, .16, 3.))
+    for x in (-1.21, 1.21):
+        box(glass, (x, 0., 1.5), (2.38, .018, 2.64))
+    # A second pane on only one side keeps transmission and multiple
+    # reflection choices distinguishable. Neither pane is emissive.
+    box(glass, (1.21, .12, 1.5), (2.38, .018, 2.64))
+    for x in (-2.41, 0., 2.41):
+        box(frame, (x, 0., 1.5), (.06, .35, 2.76))
+    for z in (.16, 2.84):
+        box(frame, (0., 0., z), (4.88, .35, .06))
+    # The uprights and rail are behind the camera. They can only appear
+    # in reflections, including the unbroken highlights between them.
+    for x in (-3.6, -2.3, -.45, 1.25, 1.5, 4.):
+        box(frame, (x, -6., 1.5), (.09, .14, 6.))
+    box(frame, (0., -6., 1.), (11., .14, .08))
+    light("SUN", 1.5, (1., -.7, 4.), (-.15, .5, -1.))
+
+
 def covered():
     # The luminaires stay visible to the camera. A clear closed cover
     # intercepts the path from each luminous patch to the painted wall.
@@ -354,7 +381,7 @@ def covered():
 
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
-             sign=sign, covered=covered, housing=housing, fixture_side=fixture_side,
+             sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
              fixture_normal=fixture_normal)
 
 

@@ -218,7 +218,6 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
         let settings = pbr::RaySettings {
             mode: TransportMode::Path,
 
-            schedule: PathSchedule::Local,
             samples: 1,
             bounces: 6,
             ..Default::default()
@@ -303,48 +302,39 @@ fn filtered_mixed_sun_and_sky_keep_one_direct_draw_per_path() -> Result<()> {
     let size = [32, 32];
     let target = ctx.create_texture(size[0], size[1])?;
     for samples in [1, 40] {
-        let mut reference = None;
-        for schedule in [PathSchedule::Megakernel, PathSchedule::Local] {
-            let probe = Probe::default();
-            let mut renderer = Renderer3D::new(&ctx);
-            renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
-            renderer.set_ray_environment(Some(sky.clone()))?;
-            let settings = pbr::RaySettings {
-                mode: TransportMode::Path,
-                schedule,
-                samples,
-                bounces: 0,
-                ..Default::default()
-            };
-            scene
-                .render_rays(
-                    &mut renderer,
-                    &target,
-                    size,
-                    View::default(),
-                    settings,
-                    std::slice::from_ref(&sun),
-                )?
-                .wait()?;
-            let guides = d.read_f32(&probe.split.take().unwrap())?;
-            let direct: Vec<_> = guides[..1024].iter().map(|p| [p[0], p[2]]).collect();
-            assert!(direct.iter().any(|p| p[0] > 0.));
-            assert!(direct.iter().any(|p| p[1] > 0.));
-            // The terminal BSDF ray can reach the blue sky even at zero
-            // bounces. A red sample can therefore contain blue as well.
-            // On this unoccluded receiver, summing the sun separately would
-            // put red in every lit pixel, including all sky-only draws.
-            if samples == 1 {
-                assert!(
-                    direct.iter().any(|p| p[0] == 0. && p[1] > 0.),
-                    "{schedule:?} added the sun to every sampled sky path"
-                );
-            }
-            if let Some(expected) = reference.replace(direct.clone()) {
-                for (a, b) in expected.iter().flatten().zip(direct.iter().flatten()) {
-                    assert!((a - b).abs() < 1e-4, "direct sample changed {a} -> {b}");
-                }
-            }
+        let probe = Probe::default();
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_plugins(vec![Box::new(probe.clone())])?;
+        renderer.set_ray_environment(Some(sky.clone()))?;
+        let settings = pbr::RaySettings {
+            mode: TransportMode::Path,
+            samples,
+            bounces: 0,
+            ..Default::default()
+        };
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                settings,
+                std::slice::from_ref(&sun),
+            )?
+            .wait()?;
+        let guides = d.read_f32(&probe.split.take().unwrap())?;
+        let direct: Vec<_> = guides[..1024].iter().map(|p| [p[0], p[2]]).collect();
+        assert!(direct.iter().any(|p| p[0] > 0.));
+        assert!(direct.iter().any(|p| p[1] > 0.));
+        // The terminal BSDF ray can reach the blue sky even at zero
+        // bounces. A red sample can therefore contain blue as well.
+        // On this unoccluded receiver, summing the sun separately would
+        // put red in every lit pixel, including all sky-only draws.
+        if samples == 1 {
+            assert!(
+                direct.iter().any(|p| p[0] == 0. && p[1] > 0.),
+                "the sun was added to every sampled sky path"
+            );
         }
     }
     ctx.check_validation()?;
@@ -423,7 +413,6 @@ fn check_first_receiver(rr: bool) -> Result<()> {
         }
         let settings = pbr::RaySettings {
             mode: TransportMode::Path,
-            schedule: PathSchedule::Local,
             sampling: PathSampling::Stratified,
             filter: rr.then_some(RayFilter::Rtxpt(RayModel::F)),
             environment: if ceiling { [0.; 3] } else { [1.; 3] },
@@ -519,7 +508,6 @@ fn frame_cache_preserves_direct_light_and_native_guides() -> Result<()> {
     ] {
         let settings = pbr::RaySettings {
             mode: TransportMode::Path,
-            schedule: PathSchedule::Local,
             samples: 1,
             bounces: 2,
             cache,
@@ -686,7 +674,6 @@ fn path_split_tracks_posed_cutouts_and_visible_direct_diffuse() -> Result<()> {
             let settings = pbr::RaySettings {
                 mode: TransportMode::Path,
 
-                schedule: PathSchedule::Local,
                 samples,
                 environment: [0.; 3],
                 bounces: 2,

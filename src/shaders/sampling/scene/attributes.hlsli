@@ -111,6 +111,20 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     n=safe_unit(raw_n,g);
     float3 plane=cross(e,f);
 #ifdef TI_PATH_SURFACE
+#if TI_SURFACE_OFFSET
+    // Project transform and world-space roundoff onto the geometric
+    // normal. A large tangential coordinate alone need not move the ray.
+    float3 bounds=max(abs(x[0]),max(abs(x[1]),abs(x[2])));
+    // Triangle intersection is evaluated in ray space. Tangential edges
+    // can therefore contribute even when the face is exactly at z = 0.
+    float3 sides=max(abs(x[1]-x[0]),abs(x[2]-x[0]));
+    float extent=max(sides.x,max(sides.y,sides.z));
+    float3 scale=max(abs(hit.position),mul(abs(m),max(bounds,extent)));
+    hit.normal_offset=4.76837158203125e-7f*dot(abs(g),scale);
+#endif
+#if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
+    hit.longest_edge_sq=max(dot(e-f,e-f),max(dot(e,e),dot(f,f)));
+#endif
 #if TI_DISTANT_PATH && TI_ORDERED_MATH
     // This is the early plane rejection test only. ti_split_edge
     // recomputes both face orientations from their local vertices.

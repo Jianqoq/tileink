@@ -79,10 +79,16 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     // Absent descriptors return the neutral multiplier. The palette
     // proof includes both faces and rejects custom material graphs.
     [unroll]for(int j=0;j<20;j++)tex[j]=1;
-    tex[0]=mapped(0,0,0,v,row,0,true);
-    tex[1]=mapped(0,0,0,v,row,1,sg);
-    tex[2]=mapped(0,0,0,v,row,2,false);
-    tex[4]=mapped(0,0,0,v,row,4,true);
+    // Share a single filter body. Keep the results statically indexed
+    // so the material array can still be scalarized.
+    [loop]for(int k=0;k<4;++k){
+        int j=k==3?4:k;
+        float4 value=mapped(0,0,0,v,row,j,j==0 || j==4 || (j==1 && sg));
+        if(k==0)tex[0]=value;
+        else if(k==1)tex[1]=value;
+        else if(k==2)tex[2]=value;
+        else tex[4]=value;
+    }
 #else
 #ifdef CORE_ONLY
     [unroll]for(int j=0;j<3;j++){

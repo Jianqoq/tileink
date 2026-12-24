@@ -185,7 +185,7 @@ def export(args):
     scene.tileink.bounces = args.max_bounces
     scene.tileink.filter = "RR_RTXPT_F" if args.rr else "Off"
     scene.tileink.path_roulette = args.roulette
-    scene.tileink.restir_pt = False
+    scene.tileink.trace_percent = str(args.trace_percent)
     scene.tileink.cache = 'Off'
     scene.tileink.ray_geometry, scene.tileink.tlas_mode = 'Tileink', 'Standard'
     scene.tileink.lod_mode = 'Original'
@@ -236,6 +236,8 @@ if __name__ == "__main__":
                         help="Fixed exposure or automatic exposure compensation in stops")
     parser.add_argument("--max-bounces", type=int, choices=range(33), default=6, metavar="0..32")
     parser.add_argument("--roulette", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--trace-percent", type=int, choices=(100, 75, 50, 25), default=100,
+                        help="Percent of pixels tracing lighting per frame with --rr")
     parser.add_argument("--rr", action="store_true", help="Default to RR preset F instead of RAW")
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument("--rtxpt-scene", type=Path,
@@ -245,6 +247,8 @@ if __name__ == "__main__":
     parser.add_argument("--open-sheets", action="store_true", help="Mark glass on open meshes as thin-walled")
     parser.add_argument("--max-texture-edge", type=int, default=0, help="Limit LDR texture dimensions in memory")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    if options.trace_percent != 100 and not options.rr:
+        parser.error("--trace-percent below 100 requires --rr")
     if options.auto_exposure is not None:
         lo, hi = options.auto_exposure
         if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):

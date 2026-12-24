@@ -9,10 +9,13 @@ TiVolume ti_volume(TiMedia media){
 #if !TI_STANDARD && !TI_OPEN_ONLY
     if(media.depth==0u)return v;
     uint row=objects.Load(88+80*media.ids[ti_media_top(media.depth)]);
-    float4 filter=read_image(0,int2(9,row)),scatter=read_image(0,int2(11,row));
+    float4 filter=read_image(0,int2(9,row));
     v.absorption=-log(clamp(filter.rgb,1e-35f,1))*filter.w;
+#if !TI_NO_SCATTERING
+    float4 scatter=read_image(0,int2(11,row));
     v.rate=scatter.w;
     v.albedo=saturate(scatter.rgb);
+#endif
 #endif
     return v;
 }

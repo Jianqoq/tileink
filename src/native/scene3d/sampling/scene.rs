@@ -27,6 +27,10 @@ pub use light_draw::{GpuLightSampler, LightDraw};
 mod alpha_pack;
 mod cache;
 mod opacity;
+// Bit 0 always includes the whole scene. The renderer may also cull
+// irrelevant instances before a medium or shadow query enters a BLAS.
+pub(super) const INTERIOR_MASK: u8 = 2;
+pub(super) const DIRECT_MASK: u8 = 4;
 #[derive(Clone, Copy, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -39,6 +43,7 @@ pub(super) struct Layout {
     // Constant cutouts and vertex alpha have no texture descriptors.
     pub opacity: bool,
     pub nee_exclusions: bool,
+    pub transport_masks: bool,
     pub clustered: bool,
     pub grouped: bool,
 }
@@ -61,6 +66,7 @@ impl Layout {
             && self.pages == next.pages
             && self.opacity == next.opacity
             && self.nee_exclusions == next.nee_exclusions
+            && self.transport_masks == next.transport_masks
             && self.clustered == next.clustered
             && self.grouped == next.grouped
     }
@@ -113,16 +119,13 @@ mod filter;
 pub(in crate::native::scene3d) use filter::FilterPass;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
 pub use transport::{
-    GpuTransport, PathEntry, PathSampling, PathSchedule, RestirPtEnhanced, TransportMode,
-    TransportSettings, TransportSignals,
+    GpuTransport, PathEntry, PathSampling, TransportMode, TransportSettings, TransportSignals,
 };
 mod allocation;
 mod energy;
 mod guiding;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};
 mod queries;
-mod wave;
-mod wavefront;
 pub use cache::{QueryCache, QueryFlags};
 pub use paths::{GpuPathSampler, PathBudget, PathStop, Roulette};
 pub use queries::GpuQueries;
@@ -266,7 +269,9 @@ impl QueryView {
             masks: self.opacity.images.len() as u32,
             pages: 0,
             opacity: self.has_coverage(),
-            nee_exclusions: !self.opacity.excluded.is_empty(),
+            nee_exclusions: !self.opacity.excluded.is_empty()
+                && self.opacity.transport_masks.is_empty(),
+            transport_masks: !self.opacity.transport_masks.is_empty(),
             clustered: self.inputs[0].clustered,
             grouped: self.map.groups.is_some(),
         }
@@ -327,7 +332,6 @@ impl SamplingDevice {
 }
 enum QueryKind {
     Direct,
-    Queued,
     Primary(PrimaryLayout),
     Moving,
 }
@@ -376,17 +380,6 @@ impl QueryKernel {
             };
             let header = super::resident::prelude(&format!("{layout}{QUERY}\n{motion}\n{extra}"));
             let mut inputs = vec![input];
-            let queued_body;
-            let body = if matches!(self.kind, QueryKind::Queued) {
-                inputs.push("worklist");
-                queued_body = format!(
-                    "{}\n{body}",
-                    include_str!("../../../shaders/sampling/scene/dequeue.hlsli")
-                );
-                &queued_body
-            } else {
-                body
-            };
             inputs.extend(INPUTS);
             if n.masks > 0 {
                 inputs.push("opacity_maps");

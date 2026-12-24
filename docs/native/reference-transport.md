@@ -6,19 +6,18 @@
 
 | TransportMode | 主可见性 | 后续路径 | 当帧间接光缓存 |
 | --- | --- | --- | --- |
-| Hybrid | 消费主可见性，额外亚像素样本独立求交 | GPU 射线查询 | 关闭 |
 | Path | 积分器查询相机射线 | GPU 射线查询 | 可选 ORCA |
 | Reference | 独立抖动，每次从帧 0 开始 | GPU 射线查询 | 禁用 |
 
-独立调用时先提交场景、材质和 `GpuVisibility::run`，确保可见性与当前场景匹配。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层模式为每个像素、帧、反弹和采样用途独立扰动二维 Sobol 序列。保持其余参数不变时，增加固定样本数会保留先前的取样。自适应模式共用这套生成器，实际配额和额外分支仍由分配器决定。见[收敛验证](sampling-convergence.md)。默认 Megakernel 每批至多 16 次积分调度，每次至多 4 个样本，单批可直接写一张 RGBA32F 图，需要跨调度累积时再分配第二张图交替读写。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
+独立调用时先提交场景、材质和 `GpuVisibility::run`，确保可见性与当前场景匹配。调用 `GpuTransport::render`，等待提交后读取 `output()`。每个样本使用独立的路径地址，独立模式的胶片使用 Owen Sobol，其他维度使用 PCG。分层模式为每个像素、帧、反弹和采样用途独立扰动二维 Sobol 序列。保持其余参数不变时，增加固定样本数会保留先前的取样。自适应模式共用这套生成器，实际配额和额外分支仍由分配器决定。见[收敛验证](sampling-convergence.md)。Alpha 为有效样本占比。导出必须为 1，不能用丢弃异常值掩盖错误。
 
-三个模式均可选 [Local 调度](local-coverage.md)。在 `GpuTransport` 或 `GpuReferenceTracer` 设置 `schedule = PathSchedule::Local`，通过 `active_schedule()` 检查输出。反弹上限低于 2 时使用 Megakernel。Local 在每个条带上依次发射首段和后续路径，每次处理一个样本。一般每次提交至多 16 个样本。使用稀疏追加队列的自适应分配会把分配和追加留在同一提交内，最多 32 个名义样本。焦散分支不重复入队，顶点合并保留原先每四个样本一组的光子图种子。
+Path 和 Reference 都使用 Local。反弹上限低于 2 时直接完成采样。需要队列时，Local 在每个条带上依次发射首段和后续路径，每次处理一个样本。一般每次提交至多 16 个样本。使用稀疏追加队列的自适应分配会把分配和追加留在同一提交内，最多 32 个名义样本。焦散分支不重复入队，顶点合并保留原先每四个样本一组的光子图种子。
+
+迁移旧版 Rust 调用时，移除路径调度枚举、调度字段、路径重采样配置及相应的历史帧查询。构造 `RaySettings` 时继续用 `mode` 选择 Path 或 Reference。直接光的 NEE-AT 选灯反馈和 RR 自身的重建历史各自独立，均可继续使用。低层批量射线查询统一调用 [`GpuQueries::run`](sampling.md)，稀疏输入也按原像素位置返回结果。
 
 融合的 Local 路径默认使用 `PathEntry::Compute`。通过 `GpuTransport::set_path_entry(PathEntry::RayGeneration)` 或 `GpuReferenceTracer::path_entry` 请求 RayGen。需要光追管线支持且尺寸符合限制，不兼容时保留 Compute。两个入口执行相同的内联查询与采样。调用 `active_entry()` 检查已发布图像的实际入口，尚无输出时返回 `None`。入口偏好变更不会重置降噪历史。
 
 独立调用 `GpuVisibility::run` 使用硬件射线查询。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。
-
-[原生视口 Hybrid](hybrid-gbuffer.md) 在 `Scene::render_rays` 内用索引绘制生成紧凑可见性，再解析到同一个 `GpuVisibility`，可以直接供选灯和光传输使用。它与独立 PBR 视口各自持有附件。
 
 `signals` 仅返回同一可见性流、同一序号的像素中心辐亮度、命中图集和材质图集。抖动、外部图集、重新提交相机和替换材质会使其不可用。打开 `split_signals` 可取得漫反射和高光辐亮度、各自的亮度加权命中距离、法线与粗糙度、漫反射率、F0 和自发光。
 

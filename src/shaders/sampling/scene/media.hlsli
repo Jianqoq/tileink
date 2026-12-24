@@ -59,12 +59,18 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
             // Pop the most recent matching entry, even for overlapping
             // shells in one mesh. Leaving a buried volume changes the
             // membership, but there is no optical boundary at that point.
-            t.op=4u;
-            [loop]for(uint j=0;j<m.depth;j++)if(m.ids[j]==object_id){
-                t.slot=j;
+            [loop]for(uint j=m.depth;j>0u;j--)if(m.ids[j-1u]==object_id){
+                t.slot=j-1u;
                 t.op=2u;
-                t.to_ior=j+1u<m.depth?t.from_ior:(j>0?m.indices[max(j,1u)-1u]:m.exterior);
+                t.to_ior=j<m.depth?t.from_ior:(j>1u?m.indices[max(j,2u)-2u]:m.exterior);
+                return t;
             }
+            // A back face can lack an entry, e.g. liquid touching glass.
+            // Infer its incident IOR as for an unpaired exit into air.
+            // The ray leaves into the current medium without popping it.
+            t.op=3u;
+            t.to_ior=t.from_ior;
+            t.from_ior=ior;
 #endif
         }
     }
@@ -179,7 +185,11 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
         // Opaque panels cannot change medium membership. Filtering before
         // commit keeps even deep stacks of dry surfaces out of this budget.
         RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
+#ifdef TI_INTERIOR_MASK
+        q.TraceRayInline(scene_as,RAY_FLAG_NONE,TI_INTERIOR_MASK,ray);
+#else
         q.TraceRayInline(scene_as,RAY_FLAG_NONE,255u,ray);
+#endif
         while(q.Proceed()){
             if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
             uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));

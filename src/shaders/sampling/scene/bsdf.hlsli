@@ -101,10 +101,7 @@ float3 ti_local(TiLobes l,float3 v){
 // The filtered SPIR-V compute path rounds the incident cosine in YXZ
 // order. RAW uses the XYZ order of ti_rg_dot. Match the corresponding
 // producer in each stage, including grazing directions.
-// ReSTIR evaluates the same sample twice in different control flow.
-// A differently contracted view cosine can send its replay to a
-// neighbouring triangle. Share the producer's order before tracing.
-#if defined(__spirv__) && (TI_GUIDE_SUFFIX || (TI_ORDERED_MATH && TI_SIGNALS) || TI_RESTIR_PT)
+#if defined(__spirv__) && (TI_GUIDE_SUFFIX || (TI_ORDERED_MATH && TI_SIGNALS))
 float ti_view_cosine(float3 v,float3 n){
     precise float xy=mad(v.y,n.y,v.x*n.x);
     precise float z=xy+v.z*n.z;
@@ -148,7 +145,7 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     l.film.w*=boundary.from_ior;
     float metal=saturate(m[1].x);
     float f=ti_interface_f(l,saturate(ti_view_cosine(view,l.n)));
-#if !TI_STANDARD
+#if !TI_STANDARD && !TI_SIMPLE_LOBES
     // Strict floating point cannot fold a zero material factor multiplied
     // by a runtime Fresnel term. Leave absent lobes zero-initialized.
     float z;

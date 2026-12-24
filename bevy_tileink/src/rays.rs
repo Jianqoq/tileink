@@ -3,7 +3,10 @@
 use bevy_ecs::prelude::Component;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
-use tileink::scene3d::{pbr::RaySettings, sampling::scene::*};
+use tileink::scene3d::{
+    pbr::{RayLightingRate, RaySettings},
+    sampling::scene::*,
+};
 
 #[derive(Component, Clone, Copy, Debug)]
 #[require(bevy_transform::components::Transform)]
@@ -59,12 +62,6 @@ Mode{Off,Path}
     Denoise{Off,RR}
     Model{Default,D,E,F}
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PathReuse {
-    pub max_history: u8,
-    pub spatial_reuse: bool,
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Options {
@@ -78,9 +75,6 @@ pub struct Options {
     pub path_roulette: bool,
     /// Strongest throughput channel that guarantees continuation.
     pub roulette_threshold: f32,
-    /// Local and Wavefront are mutually exclusive schedules.
-    pub local_paths: bool,
-    pub wavefront: bool,
     pub path_guiding: bool,
     pub joint_mis: bool,
     pub caustic_branches: u32,
@@ -89,13 +83,13 @@ pub struct Options {
     pub sampling: Pattern,
     /// Predicted standard error of log2(1 + luminance) after early stopping.
     pub adaptive_target_error: f32,
-    /// Reuse one stratified Path sample. None preserves independent tracing.
-    pub restir_pt: Option<PathReuse>,
     pub cache: Cache,
     pub orca_seed_percent: f32,
     pub orca_voxel_size: f32,
     pub denoise: Denoise,
     pub model: Model,
+    /// Percentage of pixels tracing lighting when RR supports sparse inputs.
+    pub trace_percent: u32,
     pub caustics: bool,
     pub environment: [f32; 3],
     pub exposure: f32,
@@ -116,18 +110,16 @@ impl Default for Options {
             path_guiding: false,
             joint_mis: true,
             caustic_branches: 2,
-            local_paths: false,
-            wavefront: false,
             samples: 1,
             bounces: 4,
             sampling: Pattern::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
-            restir_pt: None,
             cache: Cache::Native,
             orca_seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
             orca_voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
             denoise: Denoise::Off,
             model: Model::Default,
+            trace_percent: 100,
             caustics: false,
             environment: [0.18; 3],
             exposure: 0.,
@@ -137,10 +129,9 @@ impl Default for Options {
 }
 impl Options {
     pub fn valid(&self) -> bool {
-        !(self.local_paths && self.wavefront)
-            && (!self.continuous_lod
-                || (self.lod_error_pixels.is_finite() && self.lod_error_pixels >= 0.))
+        (!self.continuous_lod || (self.lod_error_pixels.is_finite() && self.lod_error_pixels >= 0.))
             && (1..=65536).contains(&self.samples)
+            && RayLightingRate::from_percent(self.trace_percent).is_some()
             && self.roulette_threshold.is_normal()
             && (0.0..=1.0).contains(&self.roulette_threshold)
             && self.adaptive_target_error.is_finite()
@@ -151,11 +142,6 @@ impl Options {
             && self.key >= 0.
             && (-20.0..=20.0).contains(&self.exposure)
             && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
-            && self.restir_pt.is_none_or(|pt| {
-                (pt.spatial_reuse || pt.max_history != 0)
-                    && (self.mode == Mode::Off
-                        || self.settings().is_some_and(RaySettings::supports_restir_pt))
-            })
             && (self.cache == Cache::Native
                 || (self.orca_seed_percent > 0.
                     && self.orca_seed_percent <= 100.
@@ -167,7 +153,8 @@ impl Options {
                         || self.settings().is_some_and(|v| v.supports_orca()))))
     }
     pub fn settings(self) -> Option<RaySettings> {
-        Some(RaySettings {
+        let mut settings = RaySettings {
+            lighting_rate: RayLightingRate::Full,
             geometry: match self.geometry {
                 GeometryMode::Tileink => RayGeometry::Tileink,
                 GeometryMode::RtxMegaGeometry => RayGeometry::RtxMegaGeometry,
@@ -182,13 +169,6 @@ impl Options {
             mode: match self.mode {
                 Mode::Off => return None,
                 Mode::Path => TransportMode::Path,
-            },
-            schedule: if self.local_paths {
-                PathSchedule::Local
-            } else if self.wavefront {
-                PathSchedule::Wavefront
-            } else {
-                PathSchedule::Megakernel
             },
             // A live view owns temporal history across consecutive renders.
             single_frame: false,
@@ -209,10 +189,6 @@ impl Options {
                 Pattern::Adaptive => PathSampling::Adaptive,
                 Pattern::BlueNoise => PathSampling::BlueNoise,
             },
-            restir_pt: self.restir_pt.map(|p| RestirPtEnhanced {
-                spatial_reuse: p.spatial_reuse,
-                max_history: u32::from(p.max_history),
-            }),
             cache: match self.cache {
                 Cache::Native => RadianceCache::Native,
                 Cache::Orca => RadianceCache::Orca {
@@ -229,13 +205,60 @@ impl Options {
                     Model::F => RayModel::F,
                 })),
             },
-        })
+        };
+        if settings.filter.is_some() && settings.samples == 1 && settings.uses_nee_feedback() {
+            settings.lighting_rate = RayLightingRate::from_percent(self.trace_percent)?;
+        }
+        Some(settings)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lighting_pixels_follow_the_active_rr_configuration() {
+        let mut options: Options =
+            serde_json::from_str(r#"{"mode":"Path","denoise":"RR"}"#).unwrap();
+        assert_eq!(options.trace_percent, 100);
+        for percent in [100, 75, 50, 25] {
+            options.trace_percent = percent;
+            assert!(options.valid());
+            let saved: Options =
+                serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+            assert_eq!(saved.settings().unwrap().lighting_rate.percent(), percent);
+        }
+        for inactive in [
+            Options {
+                denoise: Denoise::Off,
+                ..options
+            },
+            Options {
+                samples: 4,
+                ..options
+            },
+            Options {
+                cache: Cache::Orca,
+                ..options
+            },
+            Options {
+                sampling: Pattern::Adaptive,
+                ..options
+            },
+            Options {
+                joint_mis: false,
+                ..options
+            },
+        ] {
+            assert_eq!(
+                inactive.settings().unwrap().lighting_rate,
+                RayLightingRate::Full
+            );
+            assert_eq!(inactive.trace_percent, 25);
+        }
+        options.trace_percent = 99;
+        assert!(!options.valid());
+    }
     #[test]
     fn ray_geometry_defaults_and_round_trips() {
         let mut options: Options = serde_json::from_str(r#"{"mode":"Path"}"#).unwrap();
@@ -295,8 +318,7 @@ mod tests {
             RadianceCache::DEFAULT_ORCA_SEED_PERCENT
         );
         v.cache = Cache::Orca;
-        assert!(!v.valid());
-        v.local_paths = true;
+        assert!(v.valid());
         v.orca_seed_percent = 3.;
         assert!(v.valid());
         v.path_roulette = true;
@@ -346,21 +368,6 @@ mod tests {
         v.samples = 0;
         assert!(!v.valid());
     }
-    #[test]
-    fn local_schedule_round_trips_and_old_projects_keep_their_schedule() {
-        let mut v: Options = serde_json::from_str(r#"{"mode":"Path"}"#).unwrap();
-        assert_eq!(v.settings().unwrap().schedule, PathSchedule::Megakernel);
-        v = serde_json::from_str(r#"{"mode":"Path","wavefront":true}"#).unwrap();
-        assert_eq!(v.settings().unwrap().schedule, PathSchedule::Wavefront);
-        v.local_paths = true;
-        assert!(!v.valid());
-        v.wavefront = false;
-        v.mode = Mode::Path;
-        let saved: Options = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
-        assert!(saved.valid());
-        assert_eq!(saved.settings().unwrap().schedule, PathSchedule::Local);
-    }
-
     #[test]
     fn lights_follow_hierarchy_and_visibility() {
         use crate::RenderFrame;

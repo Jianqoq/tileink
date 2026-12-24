@@ -6,7 +6,6 @@ pub struct GpuQueries {
     d: SamplingDevice,
     size: [u32; 2],
     kernel: QueryKernel,
-    wave: Option<super::wave::Queue>,
     dst: NativeTexture,
 }
 impl GpuQueries {
@@ -24,7 +23,6 @@ impl GpuQueries {
             d: d.clone(),
             size,
             kernel: QueryKernel::new(QueryKind::Direct),
-            wave: None,
             dst: texture(d, [w, h * 3])?,
         })
     }
@@ -74,44 +72,6 @@ impl GpuQueries {
         args.push(b.overwrite_texture(&self.dst)?);
         b.record(self.kernel.get(scene, self.size)?, &args)?;
         b.submit()
-    }
-    /// Opaque and scalar-cutoff geometry run a single direct dispatch. For scenes with
-    /// textured alpha tests the GPU estimates occupancy and direction
-    /// diversity before deciding whether to compact by upper ray parameter.
-    /// Zero directions and invalid intervals represent terminated paths.
-    /// Output layout and inactive sentinels match the direct query. In
-    /// compact mode both classes scatter back to the source pixel.
-    /// # Errors
-    /// Invalid threshold, incompatible rays, or failed native submission.
-    pub fn run_queued(
-        &mut self,
-        scene: &QueryView,
-        rays: &NativeTexture,
-        mask: u8,
-        split: f32,
-    ) -> Result<NativeSubmission> {
-        if !split.is_finite()
-            || split <= 0.
-            || rays.size() != (self.size[0], 2 * self.size[1])
-            || rays.format != ShaderTextureFormat::Rgba32Float
-        {
-            return Err(invalid("invalid wavefront input"));
-        }
-        // Opaque hits and constant alpha tests avoid atlas fetches.
-        // For this specialization avoid the extra full-screen write, queue
-        // and indirect dispatches. No per-frame ray data leaves the GPU.
-        if scene.opacity.images.is_empty() {
-            return self.run(scene, rays, mask);
-        }
-        if self.wave.is_none() {
-            self.wave = Some(super::wave::Queue::new(self.size)?);
-        }
-        let mut batch = NativeShaderBatch::new(&self.d.context);
-        self.wave
-            .as_mut()
-            .ok_or_else(|| invalid("missing wavefront"))?
-            .record(&mut batch, scene, rays, &self.dst, mask, split)?;
-        batch.submit()
     }
     /// Planes hold (one-based instance, one-based primitive, t, hit status),
     /// facing world normal and barycentric UV. Status is -1 for invalid rays.

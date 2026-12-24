@@ -12,7 +12,7 @@ CASES = {
     "flight": "query_flight tlas",
     "local": "query_stress 100000 1 1024 1920 compact tlas",
     "world": "query_stress 100000 1 1024 1920 world tlas",
-    "sparse": "query_stress 100000 1 1024 1920 queue tlas 16",
+    "sparse": "query_stress 100000 1 1024 1920 sparse tlas 16",
 }
 BACKENDS = ("dx12", "vulkan")
 WARMUP = 6

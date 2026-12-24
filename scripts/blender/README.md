@@ -56,27 +56,25 @@ The bridge follows the [RTXPT 1.9 RR bindings](https://github.com/NVIDIA-RTX/RTX
 
 Tileink still performs intersection, material evaluation and light transport. The camera sample drives up to three guide layers. Smooth branches can require additional intersection queries. Path uses a single jittered guide position even at multiple SPP.
 
-For Path with RR, each camera sample follows one lighting path through smooth glass. In uncached Local and Megakernel tracing without ReSTIR PT, the first two eligible pure-glass events use a balanced reflection and transmission draw with Fresnel compensation. Index matching and total internal reflection remain deterministic. The material split exclusion only affects the RR guide walks. At 1 SPP, check for noise in dark interiors and reflections.
+For Path with RR, each camera sample follows one lighting path through smooth glass. In uncached Local tracing, the first two eligible pure-glass events use a balanced reflection and transmission draw with Fresnel compensation. Index matching and total internal reflection remain deterministic. The material split exclusion only affects the RR guide walks. At 1 SPP, check for noise in dark interiors and reflections.
 
-**SPP counts camera samples.** Each mode sends one combined HDR image to one RR evaluation and keeps no additional temporal image. RAW, wavefront queues, caustic fanout, caches and reservoir estimators keep their existing sampling policies.
+**SPP counts camera samples.** Each mode sends one combined HDR image to one RR evaluation and keeps no additional temporal image. RAW, caustic fanout and caches keep their existing sampling policies.
 
 Rust viewports use `RayFilter::Rtxpt(RayModel::F)` or `RayFilter::Rtxpt(RayModel::Default)`. For standalone `GpuRayFilter` use, set `GpuTransport.rtxpt_guides` before tracing. The reference worker accepts `TRACE_FX=rr` and `TRACE_FX=rr-f`.
 
 ### NEE-AT
 
-All direct light sampling uses NEE-AT. Independent stratified Local and Megakernel paths with joint MIS use local feedback at 1 SPP and higher without caching, guiding, caustic branching or ReSTIR PT. All samples share the current table. The worker reports `nee_at` and the age of compatible feedback in `nee_at_history_index`. Replay and parallel paths use current light probabilities without temporal feedback. Emissive textures participate in both cases.
+Path tracing runs with Local scheduling. The worker selects the compatible fused or queued kernel for each frame. The request and reply carry no scheduler selection.
+
+All direct light sampling uses NEE-AT. Stratified paths with joint MIS use local feedback at 1 SPP and higher without caching, guiding or caustic branching. All samples share the current table. The worker reports `nee_at` and the age of compatible feedback in `nee_at_history_index`. Other sampling configurations use current light probabilities without temporal feedback. Emissive textures participate in both cases.
 
 Under Material → Tileink, **Ignore for direct light shadows** lets direct light pass through a surface while keeping it visible to camera, reflection and transmission rays. This artistic approximation can add energy. It defaults to off. For static exports, `--rtxpt-materials DIR` reads explicit `ExcludeFromNEE` settings from `model.material.material.json`. For opaque specular/gloss materials with an explicit `IoR`, it also restores the dielectric IOR and neutral Principled Specular IOR Level. Linked inputs and transmissive surfaces retain their shader values. The Blender bridge converts constant opaque Specular IOR Level to normal-incidence reflectance, with 0.5 preserving the IOR response. Set the Blender material's `RTXPTModel` property and optionally `RTXPTMaterial` for the original material name. Repeat the argument with a scene directory for overrides.
 
+**Lighting pixels** controls the fraction of pixels that trace lighting paths per frame. Choose 100% (default), 75%, 50% or 25%. RR runs at native resolution in DLAA mode for every choice. Camera visibility, visible emission and guides cover the whole frame. Selected pixels rotate and receive inverse probability weights for lighting. Low rates can cause noise or flicker on moving highlights and disocclusions. This setting is independent of output size.
+
+Use `--rr --trace-percent 75` with `export_player.py` or `scene_player`. Press **F2** in the player to cycle the four rates and restart history. The HUD reports the active rate. For rates below 100%, select 1 SPP with RR and switch off ORCA. Blender keeps the saved preference but exports 100% while other options conflict. A bridge request that explicitly sets an incompatible `trace_percent` fails validation. Older manifests default to 100%.
+
 Both `export_player.py` and `scene_player` support `--max-bounces 0..32` and `--roulette` / `--no-roulette`. Export defaults to six secondary interactions and roulette enabled. The player uses the saved settings unless overridden. Regenerate old Hybrid exports as Path and remove retired light-selection flags.
-
-### ReSTIR PT Enhanced
-
-From version 0.1.10, choose **Path**, **Samples 1** and **Radiance cache Off**, then enable **ReSTIR PT Enhanced**. The checkbox defaults to off. Blender retains the settings but suspends reuse in other configurations. Spatial reuse pairs pixels in groups whose boundaries shift between frames.
-
-**History weight limit** sets the maximum confidence of a reprojected sample relative to a fresh sample. The default is 1. Higher values add a pass that reduces confidence for repeated paths. Choose 0 for spatial reuse alone and no temporal allocation. Enabling both methods costs about 253 MiB for the two history buffers at 1920 × 1080. Disabling both methods while the master switch is on raises a configuration error.
-
-The worker accepts an optional `restir_pt` object with `spatial_reuse` (boolean) and `max_history` (0–255). Its reply includes the active settings and `history_index` inside that object, or `null` for disabled reuse. The top-level `history_index` still belongs to the filter. A still render starts with a fresh reservoir. Consecutive frames can reuse valid surfaces. Keep independent sampling for high-SPP reference work. See [the native implementation and checks](../../docs/native/restir-pt-enhanced.md).
 
 ### Ray geometry
 

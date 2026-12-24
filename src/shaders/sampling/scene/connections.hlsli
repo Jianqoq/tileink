@@ -55,7 +55,7 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
 }
 // Reuse the decoded thin-sheet flag for light selection and the
 // matching escape weight. A separate shadow queue has no material here.
-#if (TI_RESTIR_PT && TI_DISTANT_PATH && TI_ROUGH_BASE && TI_BASE_MAP_ONLY) || ((defined(__spirv__) || TI_LOCAL_SUN_SPLIT) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY)
+#if (defined(__spirv__) || TI_LOCAL_SUN_SPLIT) && TI_SINGLE_SUN && TI_NO_GLASS
 #define TI_DECODED_AXIS 1
 #endif
 // The same proposal axis must be reconstructible in the shadow queue
@@ -92,7 +92,8 @@ float ti_sky_mixture(float3 d,float3 axis,float pdf,bool miss=false){
 }
 TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     TiEmitterRay r=(TiEmitterRay)0;
-    float mix_cos=asfloat(TI_RAW(22).z);
+    // A two-sided receiver uses the same sky draw with no cosine term.
+    float mix_cos=TI_RAW(17).x!=0u && any(axis!=0)?asfloat(TI_RAW(22).z):0;
     if(u.x<mix_cos){
         float s,c;
         sincos(6.28318530718f*u.y,s,c);
@@ -106,7 +107,7 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
         r.cone=1;
         r.density=ti_sky_density(r.direction);
     }else{
-        u.x=(u.x-mix_cos)/(1-mix_cos);
+        if(mix_cos!=0)u.x=(u.x-mix_cos)/(1-mix_cos);
         r=ti_light_ray(key,6u,float3(0,0,0),u-0.5f);
     }
     r.density=ti_sky_mixture(r.direction,axis,r.density);
@@ -119,31 +120,15 @@ struct TiConnection {
     float weight,mass;
     // Competing direct sky probability on a continuation miss.
     uint id;
-#if TI_RESTIR_PT || TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK
     uint key;
 #endif
 #if TI_NEE_FEEDBACK
     float scatter_pdf;
 #endif
 };
-TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,bool local=false,bool spatial=false){
+TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,uint key,float weight,float2 uv){
     TiConnection c=(TiConnection)0;
-    if(settings.region.z==0u)return c;
-    float weight;
-#if TI_DECODED_AXIS
-    // Only the base color can be textured. The decoded thin-sheet
-    // flag is exactly the transmission test in ti_proposal_axis.
-    float3 axis=(TI_RAW(17).x!=0u && transmit)?0:h.normal;
-#else
-    float3 axis=ti_proposal_axis(h,volume);
-#endif
-    uint key=0;
-    weight=1;
-#if TI_NEE_FEEDBACK
-    key=ti_at_draw(u,weight,local,spatial);
-#elif !TI_SINGLE_LIGHT
-    if(settings.region.z>1u)key=ti_select_source(h.position,axis,u,weight);
-#endif
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
     const uint kind=6u;
@@ -151,14 +136,14 @@ TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,b
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
 #endif
     c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
-#if TI_RESTIR_PT || TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK
     c.key=key;
 #endif
 #if TI_CONNECTION_PROFILE
     c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
 #if !TI_CDF_TREE
-    if(kind==6u && TI_RAW(17).x!=0 && any(axis!=0))
+    if(kind==6u)
         c.ray=ti_environment_draw(key,uv,axis);
     else
 #endif
@@ -175,6 +160,15 @@ TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,b
 }
 TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,uint frame,
                            TiLobes lobes,float3 view){
+    if(settings.region.z==0u)return (TiConnection)0;
+    // All candidates at this vertex use the same receiver and hemisphere.
+#if TI_DECODED_AXIS
+    // Only the base color can be textured. The decoded thin-sheet
+    // flag is exactly the transmission test in ti_proposal_axis.
+    float3 axis=(TI_RAW(17).x!=0u && transmit)?0:h.normal;
+#else
+    float3 axis=ti_proposal_axis(h,volume);
+#endif
     float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
     float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
 #if TI_NEE_FEEDBACK
@@ -197,7 +191,9 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
         float2 surface=frac(uv+float(j)*float2(0.75487767f,0.56984029f));
         bool spatial=j<spatialDraws;
         bool screen=!spatial && j<spatialDraws+localDraws;
-        TiConnection candidate=ti_candidate(h,volume,transmit,choice,surface,screen,spatial);
+        float weight;
+        uint key=ti_at_draw(choice,weight,screen,spatial);
+        TiConnection candidate=ti_light_candidate(h,volume,transmit,axis,key,weight,surface);
         if(candidate.weight<=0)continue;
         TiEmitterRay ray=candidate.ray;
         float solid=ray.density>0?rcp(ray.density):
@@ -240,7 +236,12 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     }
     return selected;
 #else
-    return ti_candidate(h,volume,transmit,u,uv);
+    uint key=0;
+    float weight=1;
+#if !TI_SINGLE_LIGHT
+    if(settings.region.z>1u)key=ti_select_source(h.position,axis,u,weight);
+#endif
+    return ti_light_candidate(h,volume,transmit,axis,key,weight,uv);
 #endif
 }
 TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view){

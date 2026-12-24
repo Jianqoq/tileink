@@ -56,7 +56,7 @@ class QualityTests(unittest.TestCase):
     def test_local_automotive_requires_both_files_when_selected(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            self.assertEqual(cases.select_cases(folder=folder), [n for n in cases.POSES if n not in ("automotive", *cases.LIGHT_CASES)])
+            self.assertEqual(cases.select_cases(folder=folder), [n for n in cases.POSES if n not in ("automotive", *cases.LOCAL_CASES)])
             with self.assertRaises(FileNotFoundError):
                 cases.select_cases(["automotive"], folder=folder)
             scene = folder / "automotive.blend"

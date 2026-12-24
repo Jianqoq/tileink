@@ -1,7 +1,7 @@
 //! Reproducible, serialized query frames. Arguments: instances, triangles
 //! per prototype (a square), moving instances, width, optional cumulative stage.
 //! Select tlas or ptlas in argument 6 to isolate a layout per process.
-//! For sparse and queue cases argument 7 sets the stride between active rays.
+//! For sparse queries argument 7 sets the stride between active rays.
 //! Argument 8 selects opposed, scatter or masked (scatter with an alpha test).
 //! Use resident for GPU-authored transforms, full for all consumer stages
 //! plus resident transforms or compact for packed attributes and core material.
@@ -90,7 +90,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "" | "compact"
             | "world"
             | "sparse"
-            | "queue"
             | "core"
             | "packed"
             | "edits"
@@ -113,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let primary = phase == "primary" || surface;
     // Primary visibility generates its own rays. Keep the explicit ray
     // texture and query output out of the measured primary workload.
-    let sparse = matches!(phase.as_str(), "sparse" | "queue");
+    let sparse = phase == "sparse";
     let stride = if sparse { arg(7, 16)? } else { 1 };
     let pattern = std::env::args().nth(8);
     let masked = pattern.as_deref() == Some("masked");
@@ -121,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => (false, false),
         Some("opposed") if sparse => (true, false),
         Some("scatter" | "masked") if sparse => (true, true),
-        _ => return Err("expected opposed, scatter or masked in sparse or queue mode".into()),
+        _ => return Err("expected opposed, scatter or masked in sparse mode".into()),
     };
     if stride == 0 {
         return Err("ray stride cannot be zero".into());
@@ -299,11 +298,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p.run(v, PrimaryCamera::default())?
             } else {
                 let (q, rays) = explicit.as_mut().ok_or("missing explicit rays")?;
-                if phase == "queue" {
-                    q.run_queued(v, rays, 255, 1.)?
-                } else {
-                    q.run(v, rays, 255)?
-                }
+                q.run(v, rays, 255)?
             };
             let t = job
                 .wait_with_gpu_time()?

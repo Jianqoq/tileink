@@ -14,6 +14,7 @@ __pycache__/
 # Local Cycles reference for small mesh lights
 /scripts/blender/rr_quality/reference/sign-*.exr
 /scripts/blender/rr_quality/reference/covered-*.exr
+/scripts/blender/rr_quality/reference/glazing-*.exr
 /scripts/blender/rr_quality/reference/housing-*.exr
 /scripts/blender/rr_quality/reference/fixture_side-*.exr
 /scripts/blender/rr_quality/reference/fixture_normal-*.exr

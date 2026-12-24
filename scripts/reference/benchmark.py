@@ -16,11 +16,8 @@ INDUSTRIAL = ('interior', 'glass', 'automotive', 'machine')
 EXPERIMENTS = {
     'vcm': dict(TRACE_FX='vcm'),
     'photons': dict(TRACE_FX='photons'),
-    'local': dict(TRACE_SCHEDULE='local'),
-    'orca': dict(TRACE_SCHEDULE='local', TRACE_CACHE='orca'),
+    'orca': dict(TRACE_CACHE='orca'),
     'blue': dict(TRACE_SAMPLING='blue'),
-    'sorted': dict(TRACE_SCHEDULE='sorted'),
-    'wave': dict(TRACE_SCHEDULE='wave'),
     'guided': dict(TRACE_GUIDING='on'),
     'conditional': dict(TRACE_LIGHTING='conditional'),
     'fanout': dict(TRACE_FX='caustics4'),

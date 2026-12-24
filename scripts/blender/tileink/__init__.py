@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 
 from .poses import (GpuPose as GpuPose, register_pose_provider as register_pose_provider,
                     unregister_pose_provider as unregister_pose_provider)
-from .scene import SceneCache, columns, restir_available, roulette_available
+from .scene import SceneCache, columns, roulette_available, sparse_lighting_available
 from .worker import Worker
 
 
@@ -99,18 +99,6 @@ class Settings(bpy.types.PropertyGroup):
     )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
     bounces: IntProperty(update=update_settings, name="Max bounces", default=6, min=0, max=32)
-    restir_pt: BoolProperty(
-        name="ReSTIR PT Enhanced", default=False, update=update_settings,
-        description="Reuse direct and indirect light paths. Requires Path, 1 sample and no radiance cache",
-    )
-    restir_spatial: BoolProperty(
-        name="Spatial reuse", default=True, update=update_settings,
-        description="Exchange a selected path between paired pixels",
-    )
-    restir_history: IntProperty(
-        name="History weight limit", default=1, min=0, max=255, update=update_settings,
-        description="Bound the weight of reprojected paths. Zero disables both history buffers",
-    )
     path_roulette: BoolProperty(
         name="Russian roulette", default=False, update=update_settings,
         description="Randomly terminate weak paths after the first indirect hit and reweight survivors. "
@@ -122,13 +110,23 @@ class Settings(bpy.types.PropertyGroup):
         description="Continue all paths at or above this throughput. "
                     "Lower values keep more indirect samples and cost more GPU time",
     )
+    trace_percent: EnumProperty(
+        name="Lighting pixels", default="100", update=update_settings,
+        description="Trace lighting on this share of pixels per frame. RR guides stay at native resolution",
+        items=[
+            ("100", "100% (Full)", "Trace lighting at every pixel", 0),
+            ("75", "75%", "Trace three of four pixels in each quad", 1),
+            ("50", "50%", "Trace one pixel in each horizontal pair", 2),
+            ("25", "25%", "Trace one pixel per quad. Fine detail can flicker in motion", 3),
+        ],
+    )
     filter: EnumProperty(
         name="Ray filter", update=update_settings,
         # Keep the saved RTXPT values. Retired IDs must not select a different model.
         items=[
             ("Off", "Off", "Raw path tracing", 0),
-            ("RR_RTXPT", "RR · RTXPT", "Use RTXPT guides and the default RR model", 5),
-            ("RR_RTXPT_F", "RR · RTXPT (F)", "Use RTXPT guides and RR preset F", 6),
+            ("RR_RTXPT", "RR 路 RTXPT", "Use RTXPT guides and the default RR model", 5),
+            ("RR_RTXPT_F", "RR 路 RTXPT (F)", "Use RTXPT guides and RR preset F", 6),
         ],
     )
     cache: EnumProperty(
@@ -165,7 +163,7 @@ class MaterialGuides(bpy.types.PropertyGroup):
 
 
 class GuidePanel(bpy.types.Panel):
-    bl_label = "Tileink · Direct light and RTXPT guides"
+    bl_label = "Tileink 路 Direct light and RTXPT guides"
     bl_idname = "MATERIAL_PT_tileink_guides"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
@@ -230,17 +228,10 @@ class RenderPanel(bpy.types.Panel):
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
         row = self.layout.row()
-        row.enabled = restir_available(settings)
-        row.prop(settings, "restir_pt")
-        if settings.restir_pt:
-            if restir_available(settings):
-                section = self.layout.column(align=True)
-                section.prop(settings, "restir_spatial")
-                section.prop(settings, "restir_history")
-                if not settings.restir_spatial and not settings.restir_history:
-                    section.label(text="Enable spatial reuse or history", icon="ERROR")
-            else:
-                self.layout.label(text="Inactive. Requires Path, 1 SPP, cache Off", icon="INFO")
+        row.enabled = sparse_lighting_available(settings)
+        row.prop(settings, "trace_percent")
+        if settings.trace_percent != "100" and not sparse_lighting_available(settings):
+            self.layout.label(text="Using 100%. Requires RR, 1 SPP and cache Off", icon="INFO")
         row = self.layout.row()
         row.enabled = roulette_available(settings)
         row.prop(settings, "path_roulette")
@@ -344,9 +335,7 @@ class TileinkEngine(bpy.types.RenderEngine):
         try:
             camera = camera_for(scene, depsgraph, size)
             settings = scene.tileink
-            temporal = restir_available(settings) and (
-                    not settings.restir_pt or settings.restir_history > 0
-            )
+            temporal = settings.samples == 1 and settings.cache == "Off"
             sequence = self.is_animation and (settings.filter != "Off" or temporal)
             continuous = False
             if self.is_animation:

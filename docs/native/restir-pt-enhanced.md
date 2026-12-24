@@ -1,31 +1,8 @@
-# ReSTIR PT Enhanced in Tileink
+# ReSTIR PT Enhanced experiment archive
 
-Tileink implements joint direct and indirect path reuse in its DX12 and Vulkan integrator. This is an independent implementation of techniques in [Lin, Kettunen and Wyman, ReSTIR PT Enhanced](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/). [Falcor 9.0](https://github.com/NVIDIAGameWorks/Falcor/tree/9.0/Source/Modules/ReSTIRPathTracing) provides a separate reference implementation. Tileink needs no Falcor runtime or extra NVIDIA library for resampling.
+This record describes the former implementation at commit `5df8fa88`. The renderer has since removed path resampling and the associated buffers, controls and tests. See [current transport modes](reference-transport.md).
 
-## Enable it for a view
-
-```rust
-use tileink::scene3d::pbr::{RaySettings, RestirPtEnhanced};
-
-let settings = RaySettings {
-    restir_pt: Some(RestirPtEnhanced::default()),
-    ..RaySettings::default()
-};
-```
-
-Use Path, one stratified camera sample, joint MIS and either Local or Megakernel. Turn off radiance caching, path guiding, caustic splitting, vertex merging and photon estimation. The low-level entry point uses `GpuTransport::restir_pt` and requires `PathSampling::Stratified`. The renderer validates combinations before dispatch. Russian roulette and the choice of ray filter remain independent. Leave reuse off for high-sample reference work.
-
-| Setting | Effect |
-| --- | --- |
-| `None` | Default independent estimator. No reservoir bank or exchange. |
-| `Some(RestirPtEnhanced::default())` | One reciprocal spatial neighbor and temporal reuse with history confidence capped at 1. |
-| `max_history = 0` | Spatial reuse only. Releases both temporal banks. |
-| `max_history = 1..=255` | Upper bound on reprojected confidence relative to a new draw. A path can survive multiple frames with a cap of 1. |
-| `spatial_reuse = false` | Temporal reuse only. Requires positive history confidence. |
-
-In [Blender](../../scripts/blender/README.md), set **Path**, **Samples 1**, **Radiance cache Off**, then enable **ReSTIR PT Enhanced**. A still render starts with fresh history. Render a sequence to evaluate temporal reuse. The Blender worker reports active settings and history in `restir_pt`. The filter has a separate counter.
-
-In the live `reference_trace` example, set `TRACE_MODE=path`, `TRACE_RESTIR_PT=1`, `TRACE_RESTIR_SPATIAL=1` and `TRACE_RESTIR_HISTORY=1` for a single sample. The Bevy ray options expose `restir_pt: Option<PathReuse>` with the same two fields. Existing configurations without the field keep their previous behavior.
+Tileink implemented joint direct and indirect path reuse in its DX12 and Vulkan integrator. This is an independent implementation of techniques in [Lin, Kettunen and Wyman, ReSTIR PT Enhanced](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/). [Falcor 9.0](https://github.com/NVIDIAGameWorks/Falcor/tree/9.0/Source/Modules/ReSTIRPathTracing) provides a separate reference implementation. Tileink needed no Falcor runtime or extra NVIDIA library for resampling.
 
 ## What the kernel does
 
@@ -46,15 +23,5 @@ Tileink uses one spatial partner per pass. Falcor supports multiple neighbors an
 Two 64-byte records per pixel occupy 253.125 MiB at 1920 × 1080 and 1012.5 MiB at 3840 × 2160. The allocation must fit the device's individual storage buffer limit. Spatial exchange uses workgroup memory. A successful submission publishes the new bank. Changing pairing or confidence reuses storage after invalidating its contents. Changing reuse settings preserves acceleration structures.
 
 Camera cuts, discontinuous frame numbers, changed materials, lights or path settings invalidate previous history. The shader checks chart bounds, position and orientation for each reprojection. RAW views with changing geometry also retain the previous pose when temporal reuse needs it. Pose storage is separate from the two reservoir banks. The `Renderer3D::restir_history_index()` counter measures consecutive submissions with a valid history stream. It does not count accepted pixels. Use `ray_transport_output()` and `ray_output()` to inspect the same frame before and after filtering.
-
-## Focused checks
-
-Run on a machine with ray queries. Set `TILEINK_REQUIRE_RAY_QUERY=1` to fail when unsupported. To include the thin-sheet RR F check, configure the local RR plugin as described in the Blender guide. Substitute `vulkan` for `dx12` to run the other backend.
-
-```powershell
-cargo test --release --no-default-features --features dx12 --lib restir_pt_ -- --test-threads=1
-cargo test --release --no-default-features --features dx12 --test sampling_query restir_pt -- --test-threads=1
-blender --background --factory-startup --python-exit-code 1 --python scripts/blender/test_restir_pt.py -- --rr
-```
 
 Use identical scene, camera, pose, source sampling, seed and filter history for comparisons. Time the entire frame as well as path transport. Compare a sequence against per-pose references. Lower error before a temporal filter may produce a much smaller improvement or a regression after filtering.

@@ -33,7 +33,6 @@ def setup(scene, mode="SWE_PBF"):
     scene.tileink.path_roulette = True
     scene.tileink.roulette_threshold = .25
     scene.tileink.cache = "Off"
-    scene.tileink.restir_pt = False
     scene.tileink.lod_mode = "Original"
     # The authoring world's procedural sky has no equivalent in the bridge.
     scene.world = bpy.data.worlds.new("River daylight")

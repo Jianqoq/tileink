@@ -91,17 +91,6 @@ pub struct Dx12 {
 }
 
 impl Dx12 {
-    pub(super) fn supports_compute_shuffle(&self) -> bool {
-        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
-        // SAFETY: the feature tag and record are both OPTIONS1.
-        unsafe {
-            features::check(&self.gpu.device, D3D12_FEATURE_D3D12_OPTIONS1, &mut options)
-                && options.WaveOps.as_bool()
-                && options.WaveLaneCountMin <= 32
-                && options.WaveLaneCountMax >= 32
-        }
-    }
-
     pub(super) fn reconstruction_device(&self) -> super::reconstruction::Device {
         use windows::core::Interface;
         super::reconstruction::Device {

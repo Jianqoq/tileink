@@ -46,8 +46,7 @@ class DynamicVisibility(unittest.TestCase):
             for api in ('dx12', 'vulkan'):
                 with self.subTest(scene=name, api=api), tempfile.TemporaryDirectory() as out:
                     run(binaries / f'{api}.exe', library / f'{name}-{height}', 'live', out,
-                        TRACE_MODE='path', TRACE_SCHEDULE='local',
-                        TRACE_SPP='1', TRACE_FRAMES='120', TRACE_ROULETTE='0',
+                        TRACE_MODE='path', TRACE_SPP='1', TRACE_FRAMES='120', TRACE_ROULETTE='0',
                         TRACE_MOTION='full', TRACE_MOVE_PREFIX='Asset ',
                         TRACE_LINEAR='1', TRACE_CHECK_CYCLE='1')
                     check_cycle(Path(out), api, height)

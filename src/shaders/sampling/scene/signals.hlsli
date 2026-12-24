@@ -6,9 +6,6 @@ struct TiSignals {
     uint rr_branch;
     float rr_t;
 #endif
-#if TI_RESTIR_PT
-    TiPtState pt;
-#endif
     float segments;
     float3 proposal;
     float2 motion;

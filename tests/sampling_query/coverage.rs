@@ -226,7 +226,7 @@ fn local_rebinds_when_glass_enters_and_leaves_the_palette() -> Result<()> {
         scale: [1.; 2],
         rotation: 0.,
     });
-    let draw = |renderer: &mut Renderer3D, m: &pbr::Material, schedule| -> Result<Vec<[f32; 4]>> {
+    let draw = |renderer: &mut Renderer3D, m: &pbr::Material| -> Result<Vec<[f32; 4]>> {
         let scene = pbr::Scene {
             atlas: &atlas,
             instances: &[pbr::Instance {
@@ -247,7 +247,6 @@ fn local_rebinds_when_glass_enters_and_leaves_the_palette() -> Result<()> {
             samples: 1,
             bounces: 3,
             path_roulette: false,
-            schedule,
             ..Default::default()
         };
         scene
@@ -260,50 +259,31 @@ fn local_rebinds_when_glass_enters_and_leaves_the_palette() -> Result<()> {
                 &[Light::lux([0., 0., -1.], [4., 0., 0.])],
             )?
             .wait()?;
-        assert_eq!(renderer.ray_schedule(), Some(schedule));
         Ok(device.read_f32(renderer.ray_output().unwrap())?)
     };
     // Same material slot, same atlas and geometry. No explicit history reset.
     let mut renderer = Renderer3D::new(&ctx);
-    let opaque = draw(&mut renderer, &material, PathSchedule::Local)?;
+    let opaque = draw(&mut renderer, &material)?;
     material.maps[0].as_mut().unwrap().minification = pbr::Minification::LinearMipLinear;
-    let filtered = draw(&mut renderer, &material, PathSchedule::Local)?;
+    let filtered = draw(&mut renderer, &material)?;
     assert_ne!(opaque, filtered);
-    assert_eq!(
-        filtered,
-        draw(
-            &mut Renderer3D::new(&ctx),
-            &material,
-            PathSchedule::Megakernel
-        )?
-    );
+    assert_eq!(filtered, draw(&mut Renderer3D::new(&ctx), &material,)?);
     material.maps[0].as_mut().unwrap().minification = pbr::Minification::Linear;
-    assert_eq!(opaque, draw(&mut renderer, &material, PathSchedule::Local)?);
+    assert_eq!(opaque, draw(&mut renderer, &material)?);
     material.transmission = 1.;
-    let glass = draw(&mut renderer, &material, PathSchedule::Local)?;
+    let glass = draw(&mut renderer, &material)?;
     assert!(opaque.iter().zip(&glass).any(|(a, b)| a[0] > b[0] + 0.2));
-    assert_eq!(
-        glass,
-        draw(&mut Renderer3D::new(&ctx), &material, PathSchedule::Local)?
-    );
+    assert_eq!(glass, draw(&mut Renderer3D::new(&ctx), &material)?);
     material.transmission = 0.;
-    assert_eq!(opaque, draw(&mut renderer, &material, PathSchedule::Local)?);
+    assert_eq!(opaque, draw(&mut renderer, &material)?);
     // Thin transmission switches both the direct proposal and its
-    // complementary sky MIS weight to a two-sided distribution. Compare
-    // with the general path that reads the material table for each.
+    // complementary sky MIS weight to a two-sided distribution.
     material.diffuse_transmission = 0.6;
-    let thin = draw(&mut renderer, &material, PathSchedule::Local)?;
+    let thin = draw(&mut renderer, &material)?;
     assert_ne!(thin, opaque);
-    assert_eq!(
-        thin,
-        draw(
-            &mut Renderer3D::new(&ctx),
-            &material,
-            PathSchedule::Megakernel
-        )?
-    );
+    assert_eq!(thin, draw(&mut Renderer3D::new(&ctx), &material,)?);
     material.diffuse_transmission = 0.;
-    assert_eq!(opaque, draw(&mut renderer, &material, PathSchedule::Local)?);
+    assert_eq!(opaque, draw(&mut renderer, &material)?);
     ctx.check_validation()?;
     Ok(())
 }
@@ -368,7 +348,6 @@ fn dirty_transforms_preserve_cutout_uv_corners() -> Result<()> {
     hits.enable_secondary_motion();
     hits.set_materials(&atlas, scene.materials)?;
     let mut path = GpuTransport::new(&hits)?;
-    path.schedule = PathSchedule::Local;
     path.sampling = PathSampling::Stratified;
     path.split_signals = true;
     let lights = GpuLights::new(&device, &[Light::lux([0., 0., 1.], [3.; 3])])?;
@@ -425,7 +404,6 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
     let render_surface = |output: &tileink::NativeTexture,
                           mesh: &Mesh,
                           renderer: &mut Renderer3D,
-                          schedule,
                           emit: f32,
                           lights: &[Light],
                           back: f32,
@@ -459,76 +437,47 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             bounces,
             sampling,
             path_roulette: false,
-            schedule,
             ..Default::default()
         };
         let (w, h) = output.size();
         scene
             .render_rays(renderer, output, [w, h], View::default(), settings, lights)?
             .wait()?;
-        // A supported Vulkan adapter can execute single-sun Local inline.
-        // Extra lights and emissive geometry must retain the queue.
-        match (schedule, renderer.ray_schedule()) {
-            (PathSchedule::Local, Some(PathSchedule::Megakernel)) => {
-                assert!(cfg!(feature = "vulkan") && lights.len() == 1 && emit == 0.);
-            }
-            (requested, actual) => assert_eq!(actual, Some(requested)),
-        }
         Ok(device.read_f32(renderer.ray_output().unwrap())?)
     };
-    let draw_path = |mesh: &Mesh,
-                     renderer: &mut Renderer3D,
-                     schedule,
-                     emit,
-                     count: usize,
-                     bounces,
-                     sampling| {
-        render_surface(
-            &target,
-            mesh,
-            renderer,
-            schedule,
-            emit,
-            &lamps[..count],
-            0.,
-            bounces,
-            sampling,
-            &material,
-        )
-    };
-    let draw = |mesh: &Mesh, renderer: &mut Renderer3D, schedule, emit, count| {
-        draw_path(
-            mesh,
-            renderer,
-            schedule,
-            emit,
-            count,
-            3,
-            PathSampling::Stratified,
-        )
+    let draw_path =
+        |mesh: &Mesh, renderer: &mut Renderer3D, emit, count: usize, bounces, sampling| {
+            render_surface(
+                &target,
+                mesh,
+                renderer,
+                emit,
+                &lamps[..count],
+                0.,
+                bounces,
+                sampling,
+                &material,
+            )
+        };
+    let draw = |mesh: &Mesh, renderer: &mut Renderer3D, emit, count| {
+        draw_path(mesh, renderer, emit, count, 3, PathSampling::Stratified)
     };
     let mut verts = [surface, blocker].concat();
     let mesh = Mesh::new(&ctx, &verts, &indices)?;
-    let mut reference = Renderer3D::new(&ctx);
-    let expected = draw(&mesh, &mut reference, PathSchedule::Megakernel, 0., 1)?;
+    let expected = draw(&mesh, &mut renderer, 0., 1)?;
     let a = expected[10 * 64 + 46][0];
     let b = expected[21 * 64 + 46][0];
     assert!(a.max(b) > 0.1 && a.min(b) < 0.01, "shadow {a} {b}");
     assert!(expected.iter().any(|p| p[0] > p[1] + 0.1));
-    assert_eq!(
-        expected,
-        draw(&mesh, &mut renderer, PathSchedule::Local, 0., 1)?
-    );
     // Change just the dielectric tint in the same material slot. Both
     // Local passes must drop the white-tint specialization immediately.
     let mut tinted = material.clone();
     tinted.specular_color = [0.15, 0.7, 1.];
-    let tint = |renderer: &mut Renderer3D, schedule| {
+    let tint = |renderer: &mut Renderer3D| {
         render_surface(
             &target,
             &mesh,
             renderer,
-            schedule,
             0.,
             &lamps[..1],
             0.,
@@ -537,27 +486,18 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             &tinted,
         )
     };
-    let colored = tint(&mut renderer, PathSchedule::Local)?;
+    let colored = tint(&mut renderer)?;
     assert_ne!(colored, expected);
-    assert_eq!(colored, tint(&mut reference, PathSchedule::Megakernel)?);
-    // Restore both palettes so the next comparison has the same Sobol index.
-    assert_eq!(
-        expected,
-        draw(&mesh, &mut reference, PathSchedule::Megakernel, 0., 1)?
-    );
-    assert_eq!(
-        expected,
-        draw(&mesh, &mut renderer, PathSchedule::Local, 0., 1)?
-    );
+    assert_eq!(colored, tint(&mut Renderer3D::new(&ctx))?);
+    assert_eq!(expected, draw(&mesh, &mut renderer, 0., 1)?);
     // With the sun behind the sheet, only diffuse transmission can
     // supply red. Rejecting every back-facing shadow ray loses it.
     let sheet = Mesh::new(&ctx, &surface, QUAD)?;
-    let backlit = |schedule, back| {
+    let backlit = |back| {
         render_surface(
             &target,
             &sheet,
             &mut Renderer3D::new(&ctx),
-            schedule,
             0.,
             &[Light::lux([0., 0., 1.], [3., 0., 0.])],
             back,
@@ -566,11 +506,9 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             &material,
         )
     };
-    let opaque = backlit(PathSchedule::Local, 0.)?;
-    let thin = backlit(PathSchedule::Local, 0.6)?;
+    let opaque = backlit(0.)?;
+    let thin = backlit(0.6)?;
     assert!(thin.iter().zip(&opaque).any(|(a, b)| a[0] > b[0] + 0.1));
-    assert_eq!(thin, backlit(PathSchedule::Megakernel, 0.6)?);
-    assert_eq!(opaque, backlit(PathSchedule::Megakernel, 0.)?);
 
     // A masked all-zero UV pattern collides with the 24-bit opaque code.
     // At the repeat seam its bilinear alpha is 503/1020, just below 0.5.
@@ -587,7 +525,7 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
     });
     pair[1].material = 1;
     pair[1].motion_id = 2;
-    let seam = |schedule, cutoff| -> Result<Vec<[f32; 4]>> {
+    let seam = |cutoff| -> Result<Vec<[f32; 4]>> {
         let mut sheet = material.clone();
         sheet.cutoff = Some(cutoff);
         let scene = pbr::Scene {
@@ -612,7 +550,6 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             bounces: 3,
             sampling: PathSampling::Stratified,
             path_roulette: false,
-            schedule,
             ..Default::default()
         };
         let mut renderer = Renderer3D::new(&ctx);
@@ -628,15 +565,17 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             .wait()?;
         Ok(device.read_f32(renderer.ray_output().unwrap())?)
     };
-    let clear = seam(PathSchedule::Megakernel, 0.5)?;
-    let closed = seam(PathSchedule::Megakernel, 0.48)?;
+    let clear = seam(0.5)?;
+    let closed = seam(0.48)?;
     assert!(clear.iter().zip(&closed).any(|(a, b)| a[0] > b[0] + 0.1));
-    assert_eq!(clear, seam(PathSchedule::Local, 0.5)?);
-    assert_eq!(closed, seam(PathSchedule::Local, 0.48)?);
 
     // The same triangle soup with identity indices can derive the face ID
     // from the vertex ID. Permute vertices without changing triangle order
     // to force the indexed path again with exactly the same buffer lengths.
+    // Start both layouts with the same camera sample. Rebinding a mesh
+    // resets light feedback but need not reset the viewport sample index.
+    let mut reference = Renderer3D::new(&ctx);
+    let mut renderer = Renderer3D::new(&ctx);
     let mut expanded = indices.map(|i| verts[i as usize]);
     let mut order = std::array::from_fn::<_, 12, _>(|i| i as u32);
     for sequential in [true, false] {
@@ -644,42 +583,60 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             expanded.swap(0, 9);
             order.swap(0, 9);
         }
+        // Replacing a mesh invalidates NEE-AT correspondence, even when
+        // the positions match. Replace both layouts and compare the cold
+        // frame as well as two frames that actually consume light feedback.
+        let indexed = Mesh::new(&ctx, &verts, &indices)?;
         let other = Mesh::new(&ctx, &expanded, &order)?;
-        let next = draw(&mesh, &mut reference, PathSchedule::Megakernel, 0., 1)?;
-        let actual = draw(&other, &mut renderer, PathSchedule::Local, 0., 1)?;
-        for (i, (a, b)) in next.iter().zip(&actual).enumerate() {
-            assert_eq!(a, b, "sequential {sequential}, pixel {i}");
+        for frame in 0..3 {
+            let next = draw(&indexed, &mut reference, 0., 1)?;
+            let actual = draw(&other, &mut renderer, 0., 1)?;
+            assert_eq!(reference.nee_at_history_index(), Some(frame));
+            assert_eq!(renderer.nee_at_history_index(), Some(frame));
+            for (i, (a, b)) in next.iter().zip(&actual).enumerate() {
+                assert_eq!(a, b, "sequential {sequential}, frame {frame}, pixel {i}");
+            }
         }
     }
     // Only the leading corner holds the primitive number. The remaining
     // corners can even reference leading vertices of other triangles.
     let leading = [0, 2, 4, 6, 1, 3, 5, 7].map(|i| verts[i]);
     let shared = Mesh::new(&ctx, &leading, &[0, 4, 1, 1, 5, 0, 2, 6, 3, 3, 7, 2])?;
-    let expected = draw(&mesh, &mut reference, PathSchedule::Megakernel, 0., 1)?;
-    let actual = draw(&shared, &mut renderer, PathSchedule::Local, 0., 1)?;
+    let expected = draw(&mesh, &mut reference, 0., 1)?;
+    let actual = draw(&shared, &mut renderer, 0., 1)?;
     assert_eq!(expected, actual);
     // Switch to non-corner UVs without replacing the viewport. Both
-    // schedules must use the same frame index and thus the same path draws.
+    // layouts must use the same frame index and thus the same path draws.
     for uv in [[1., 0.5], [0.25, 1.]] {
         verts[7].uv = uv;
         let other = Mesh::new(&ctx, &verts, &indices)?;
-        let next = draw(&other, &mut reference, PathSchedule::Megakernel, 0., 1)?;
-        let actual = draw(&other, &mut renderer, PathSchedule::Local, 0., 1)?;
+        let expanded = indices.map(|i| verts[i as usize]);
+        let plain = Mesh::new(
+            &ctx,
+            &expanded,
+            &std::array::from_fn::<_, 12, _>(|i| i as u32),
+        )?;
+        let next = draw(&plain, &mut reference, 0., 1)?;
+        let actual = draw(&other, &mut renderer, 0., 1)?;
         for (i, (a, b)) in next.iter().zip(&actual).enumerate() {
             assert_eq!(a, b, "UV {uv:?}, pixel {i}");
         }
     }
     // Rebuild the one-bit mask specialization on both transitions.
+    // NEE-AT can select the sky or the original sun even with two lamps.
+    // Compare equal-length sequences at the same receiver for both setups.
+    let mut blue = [0.; 2];
     for count in [2, 1] {
-        let next = draw(&mesh, &mut reference, PathSchedule::Megakernel, 0., count)?;
-        let actual = draw(&mesh, &mut renderer, PathSchedule::Local, 0., count)?;
-        if count == 2 {
-            assert!(next[10 * 64 + 46][2] > expected[10 * 64 + 46][2] + 0.2);
-        }
-        for (i, (a, b)) in next.iter().zip(&actual).enumerate() {
-            assert_eq!(a, b, "{count} lamps, pixel {i}");
+        for frame in 0..8 {
+            let next = draw(&mesh, &mut reference, 0., count)?;
+            let actual = draw(&shared, &mut renderer, 0., count)?;
+            blue[count - 1] += next[10 * 64 + 46][2] / 8.;
+            for (i, (a, b)) in next.iter().zip(&actual).enumerate() {
+                assert_eq!(a, b, "{count} lamps, frame {frame}, pixel {i}");
+            }
         }
     }
+    assert!(blue[1] > blue[0] + 0.2, "blue lamp response {blue:?}");
     // Two overlapping cutouts allow a second bounce between the sheets.
     // The resumed hit needs its own geometric normal for the sky MIS weight.
     let tilted = surface.map(|v| Vertex {
@@ -687,16 +644,16 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
         normal: Vec3::new(-0.125, 0., 1.).normalize().to_array(),
         uv: [1. - v.uv[0], v.uv[1]],
     });
-    let layers = Mesh::new(&ctx, &[surface, tilted].concat(), &indices)?;
+    let layer_vertices = [surface, tilted].concat();
+    let layers = Mesh::new(&ctx, &layer_vertices, &indices)?;
     // Cross the nine-row band limit with partial tiles on both axes.
-    // The full-frame queue must restore the same samples and pixel IDs.
+    // The partial Local tiles must preserve the indirect contribution.
     let tall = ctx.create_texture(83, 397)?;
-    let draw_tall = |schedule, depth| {
+    let draw_tall = |depth| {
         render_surface(
             &tall,
             &layers,
             &mut Renderer3D::new(&ctx),
-            schedule,
             0.,
             &lamps[..1],
             0.,
@@ -705,9 +662,8 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
             &material,
         )
     };
-    let tall_result = draw_tall(PathSchedule::Local, 3)?;
-    assert_eq!(tall_result, draw_tall(PathSchedule::Megakernel, 3)?);
-    assert_ne!(tall_result, draw_tall(PathSchedule::Megakernel, 1)?);
+    let tall_result = draw_tall(3)?;
+    assert_ne!(tall_result, draw_tall(1)?);
     // For this near-pole normal, squaring the last component of the
     // tangent separately changes the length by one ULP. This can change
     // the next direction even though the visibility and material match.
@@ -716,34 +672,42 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
         ..v
     });
     let smooth = Mesh::new(&ctx, &near_pole, QUAD)?;
-    let smooth_result = |schedule| draw(&smooth, &mut Renderer3D::new(&ctx), schedule, 0., 1);
-    let expected_smooth = smooth_result(PathSchedule::Megakernel)?;
-    let actual_smooth = smooth_result(PathSchedule::Local)?;
+    let expanded = Mesh::new(
+        &ctx,
+        &QUAD
+            .iter()
+            .map(|&i| near_pole[i as usize])
+            .collect::<Vec<_>>(),
+        &[0, 1, 2, 3, 4, 5],
+    )?;
+    let expected_smooth = draw(&expanded, &mut reference, 0., 1)?;
+    let actual_smooth = draw(&smooth, &mut renderer, 0., 1)?;
     for (i, (a, b)) in expected_smooth.iter().zip(&actual_smooth).enumerate() {
         assert_eq!(a, b, "near-pole cutout pixel {i}");
     }
-    let render_layers = |schedule, depth| {
+    let render_layers = |depth| {
         draw_path(
             &layers,
             &mut Renderer3D::new(&ctx),
-            schedule,
             0.,
             1,
             depth,
             PathSampling::Stratified,
         )
     };
-    let full = render_layers(PathSchedule::Megakernel, 3)?;
-    let short = render_layers(PathSchedule::Megakernel, 1)?;
+    let full = render_layers(3)?;
+    let short = render_layers(1)?;
     assert!(full.iter().zip(short).any(|(a, b)| a[2] > b[2] + 1e-5));
-    let resumed = render_layers(PathSchedule::Local, 3)?;
-    for (i, (a, b)) in full.iter().zip(resumed).enumerate() {
-        assert_eq!(*a, b, "resumed cutout pixel {i}");
-    }
     // Switching samplers at 1 SPP must change both halves of the path.
     // The independent draw uses PCG for non-camera domains.
     let mut local = Renderer3D::new(&ctx);
     let mut general = Renderer3D::new(&ctx);
+    let expanded = indices.map(|i| layer_vertices[i as usize]);
+    let plain = Mesh::new(
+        &ctx,
+        &expanded,
+        &std::array::from_fn::<_, 12, _>(|i| i as u32),
+    )?;
     // Repeated frames must advance the Sobol point even with the same seed.
     for (frame, sampling) in [
         PathSampling::Stratified,
@@ -754,16 +718,8 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
     .into_iter()
     .enumerate()
     {
-        let expected = draw_path(
-            &layers,
-            &mut general,
-            PathSchedule::Megakernel,
-            0.,
-            1,
-            3,
-            sampling,
-        )?;
-        let actual = draw_path(&layers, &mut local, PathSchedule::Local, 0., 1, 3, sampling)?;
+        let expected = draw_path(&plain, &mut general, 0., 1, 3, sampling)?;
+        let actual = draw_path(&layers, &mut local, 0., 1, 3, sampling)?;
         if frame == 1 || sampling == PathSampling::Independent {
             assert_ne!(expected, full);
         }
@@ -773,9 +729,9 @@ fn local_cutout_shadow_preserves_disconnected_faces_in_the_same_mesh() -> Result
     }
     // A palette edit adds an emitting mesh. Its radiance can still be
     // visible after the last scatter, so a terminal occlusion test is invalid.
-    let lit = draw(&mesh, &mut reference, PathSchedule::Megakernel, 1., 1)?;
+    let lit = draw(&shared, &mut reference, 1., 1)?;
     assert!(lit.iter().any(|v| v[1] >= 2.));
-    let actual = draw(&mesh, &mut renderer, PathSchedule::Local, 1., 1)?;
+    let actual = draw(&mesh, &mut renderer, 1., 1)?;
     for (i, (a, b)) in lit.iter().zip(&actual).enumerate() {
         assert_eq!(a, b, "emissive pixel {i}");
     }
@@ -809,58 +765,55 @@ fn check_subpixel_visibility(mode: TransportMode) -> Result<()> {
         ..Default::default()
     };
     let mut renderer = Renderer3D::new(&ctx);
-    let mut draw =
-        |samples, offset: f32, schedule, filter: Option<RayFilter>| -> Result<Vec<[f32; 4]>> {
-            let size = if filter.is_some() {
-                [321, 181]
-            } else {
-                [17, 13]
-            };
-            let target = ctx.create_texture(size[0], size[1])?;
-            let pixel = 6. * (view.vertical_fov * 0.5).tan() / size[1] as f32;
-            let scene = pbr::Scene {
-                atlas: &atlas,
-                materials: std::slice::from_ref(&emitter),
-                instances: &[pbr::Instance {
-                    motion_id: 1,
-                    model: Mat4::from_translation(Vec3::X * (offset * pixel))
-                        * Mat4::from_scale(Vec3::new(0.4 * pixel / 8., 1., 1.)),
-                    material: 0,
-                    geometry: &chain,
-                }],
-                msaa: Msaa::Off,
-                max_error_pixels: 0.,
-                max_transparent_layers: 1,
-            };
-            scene
-                .render_rays(
-                    &mut renderer,
-                    &target,
-                    size,
-                    view,
-                    pbr::RaySettings {
-                        samples,
-                        bounces: 0,
-                        mode,
-                        filter,
-                        single_frame: filter.is_some()
-                            && !matches!(filter, Some(RayFilter::Rtxpt(RayModel::F))),
-                        schedule,
-                        environment: [0., 1., 0.],
-                        ..Default::default()
-                    },
-                    &[],
-                )?
-                .wait()?;
-            Ok(device.read_f32(renderer.ray_output().ok_or("missing radiance")?)?)
+    let mut draw = |samples, offset: f32, filter: Option<RayFilter>| -> Result<Vec<[f32; 4]>> {
+        let size = if filter.is_some() {
+            [321, 181]
+        } else {
+            [17, 13]
         };
-    use PathSchedule::{Local, Megakernel};
+        let target = ctx.create_texture(size[0], size[1])?;
+        let pixel = 6. * (view.vertical_fov * 0.5).tan() / size[1] as f32;
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: std::slice::from_ref(&emitter),
+            instances: &[pbr::Instance {
+                motion_id: 1,
+                model: Mat4::from_translation(Vec3::X * (offset * pixel))
+                    * Mat4::from_scale(Vec3::new(0.4 * pixel / 8., 1., 1.)),
+                material: 0,
+                geometry: &chain,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                size,
+                view,
+                pbr::RaySettings {
+                    samples,
+                    bounces: 0,
+                    mode,
+                    filter,
+                    single_frame: filter.is_some()
+                        && !matches!(filter, Some(RayFilter::Rtxpt(RayModel::F))),
+                    environment: [0., 1., 0.],
+                    ..Default::default()
+                },
+                &[],
+            )?
+            .wait()?;
+        Ok(device.read_f32(renderer.ray_output().ok_or("missing radiance")?)?)
+    };
     // The strip is narrower than a pixel. The center ray either misses
     // it completely or sees only red, even with many lighting samples.
-    for (model, schedule) in [(RayModel::F, Local), (RayModel::Default, Megakernel)] {
+    for model in [RayModel::F, RayModel::Default] {
         for offset in [0., 0.25] {
             let filter = RayFilter::Rtxpt(model);
-            let pixels = draw(64, offset, schedule, Some(filter))?;
+            let pixels = draw(64, offset, Some(filter))?;
             let c = pixels[90 * 321 + 160];
             assert!(
                 (c[0] - 0.4).abs() < 0.06 && (c[1] - 0.6).abs() < 0.06,
@@ -877,7 +830,311 @@ fn local_path_filter_rebinds_camera_and_atlas_across_lighting_changes() -> Resul
 }
 
 #[test]
-fn restir_pt_keeps_sheet_sun_and_sky_in_rtxpt_input() -> Result<()> {
+fn sparse_lighting_preserves_emission_and_cycles_odd_edges_before_rr() -> Result<()> {
+    use pbr::RayLightingRate::{Full, Half, Quarter, ThreeQuarters};
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    // Use one light for the exact per-ray check. A second mesh emitter
+    // changes the light distribution as sparse feedback accumulates.
+    let material = pbr::Material {
+        color: [1., 1., 1., 1.],
+        metallic: 0.,
+        specular: 0.,
+        ..Default::default()
+    };
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+            material: 0,
+        }],
+        materials: &[material],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let size = [137, 97];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mut dense = Vec::new();
+    for lighting_rate in [Full, ThreeQuarters, Half, Quarter, Full] {
+        let mut visits = vec![0; (size[0] * size[1]) as usize];
+        let quarters = lighting_rate.percent() / 25;
+        for frame in 0..4 {
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    pbr::RaySettings {
+                        lighting_rate,
+                        environment: [0.; 3],
+                        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                        ..Default::default()
+                    },
+                    &[Light::lux([0., 0., -1.], [4., 0., 0.])],
+                )?
+                .wait()?;
+            assert_eq!(renderer.ray_history_index(), Some(frame));
+            let input =
+                device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
+            // RR jitter changes the view-dependent BRDF each frame.
+            // Compare against the corresponding full-rate camera sample.
+            if dense.len() == frame as usize {
+                dense.push(input.clone());
+            }
+            let reference = &dense[frame as usize];
+            for (i, pixel) in input.iter().enumerate() {
+                assert!(
+                    pixel[2] == 0. && pixel[3] == 1.,
+                    "{lighting_rate:?} pixel {i} {pixel:?}"
+                );
+                if pixel[0] > 0. {
+                    visits[i] += 1;
+                    assert!(
+                        (pixel[0] * quarters as f32 / 4. - reference[i][0]).abs() < 0.001,
+                        "{lighting_rate:?} frame {frame} pixel {i} {pixel:?} vs {:?}",
+                        reference[i]
+                    );
+                }
+            }
+            for y in (0..96).step_by(2) {
+                for x in (0..136).step_by(2) {
+                    let i = y * 137 + x;
+                    assert_eq!(
+                        [i, i + 1, i + 137, i + 138]
+                            .into_iter()
+                            .filter(|&p| input[p][0] > 0.)
+                            .count() as u32,
+                        quarters
+                    );
+                }
+            }
+        }
+        assert!(visits.iter().all(|&v| v == quarters), "{lighting_rate:?}");
+    }
+    // Camera emission is deterministic even on the three skipped pixels.
+    let emitter = pbr::Material {
+        emissive: [0., 0., 1.],
+        emissive_strength: 1.,
+        ..Default::default()
+    };
+    let emitting = pbr::Scene {
+        materials: &[emitter],
+        ..scene
+    };
+    emitting
+        .render_rays(
+            &mut renderer,
+            &target,
+            size,
+            View::default(),
+            pbr::RaySettings {
+                lighting_rate: Quarter,
+                environment: [0.; 3],
+                filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                ..Default::default()
+            },
+            &[],
+        )?
+        .wait()?;
+    let input = device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
+    assert!(
+        input
+            .iter()
+            .all(|p| (p[2] - 1.).abs() < 0.0001 && p[3] == 1.)
+    );
+    Ok(())
+}
+
+#[test]
+fn local_shadow_keeps_thin_blockers_and_honors_light_only_exclusions() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, mut receiver, verts) = textured_cutout(&ctx)?;
+    receiver.maps[1] = receiver.maps[0].take();
+    receiver.cutoff = None;
+    receiver.specular = 0.;
+    let glass = pbr::Material {
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ..Default::default()
+    };
+    let mesh = Mesh::new(&ctx, &verts, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let size = [96, 64];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mut renderer = Renderer3D::new(&ctx);
+    // The light and the small occluder are outside the camera frustum. A
+    // fractional reduction in the shadow distance skips the front sheet.
+    let point = LightKind::Point {
+        position: [3., 0., 2.],
+    };
+    let lights = [
+        Light::new(point, [20., 0., 0.]),
+        Light::new(point, [10., 0., 0.]),
+    ];
+    for (z, excluded, lit) in [
+        (1.999, false, false),
+        (1.999, true, true),
+        (1.999, false, false),
+        (2.001, false, true),
+        (1.999, false, false),
+    ] {
+        let models = [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::new(3., 0., z)) * Mat4::from_scale(Vec3::splat(0.01)),
+            Mat4::from_translation(Vec3::X * 20.),
+            Mat4::from_translation(Vec3::X * 40.),
+        ];
+        let instances = std::array::from_fn::<_, 4, _>(|i| pbr::Instance {
+            geometry: &chain,
+            model: models[i],
+            motion_id: i as u64 + 1,
+            material: i.min(2),
+        });
+        let shade = pbr::Material {
+            exclude_from_nee: excluded,
+            double_sided: true,
+            ..Default::default()
+        };
+        let scene = pbr::Scene {
+            instances: &instances,
+            materials: &[receiver.clone(), shade, glass.clone()],
+            atlas: &atlas,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                size,
+                View::default(),
+                pbr::RaySettings {
+                    // Local activates the queued surface traversal with at least two bounces.
+                    bounces: 2,
+                    environment: [0.; 3],
+                    filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                    ..Default::default()
+                },
+                &lights,
+            )?
+            .wait()?;
+        let pixels =
+            device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
+        for px in pixels {
+            assert!(
+                px[0].is_finite() && px[0] >= 0. && (px[0] > 0.) == lit && px[1..] == [0., 0., 1.],
+                "z={z} excluded={excluded} expected lit={lit}, got {px:?}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn sparse_lighting_finishes_the_camera_pass_on_partial_local_tiles() -> Result<()> {
+    use pbr::RayLightingRate::{Full, Half, Quarter, ThreeQuarters};
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    // A mapped receiver, two off-camera solids and multiple lights select
+    // the prepared-guide variant. Each band ends inside a 40x40 tile.
+    let (atlas, mut receiver, verts) = textured_cutout(&ctx)?;
+    receiver.maps[1] = receiver.maps[0].take();
+    receiver.cutoff = None;
+    receiver.specular = 0.;
+    let glass = pbr::Material {
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ..Default::default()
+    };
+    let mesh = Mesh::new(&ctx, &verts, QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [0, 1, 2].map(|id| pbr::Instance {
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::X * (id as f32 * 20.)),
+        motion_id: id + 1,
+        material: usize::from(id != 0),
+    });
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &[receiver, glass],
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let size = [137, 97];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let lights = [
+        Light::lux([0., 0., -1.], [4., 0., 0.]),
+        Light::lux([0., 0., -1.], [2., 0., 0.]),
+    ];
+    for lighting_rate in [Full, Quarter, Half, ThreeQuarters] {
+        let mut visits = vec![0; (size[0] * size[1]) as usize];
+        for frame in 0..4 {
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    pbr::RaySettings {
+                        lighting_rate,
+                        environment: [0.; 3],
+                        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                        ..Default::default()
+                    },
+                    &lights,
+                )?
+                .wait()?;
+            assert_eq!(renderer.ray_history_index(), Some(frame));
+            let input =
+                device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
+            for (count, pixel) in visits.iter_mut().zip(input) {
+                assert!(
+                    pixel[0].is_finite() && pixel[0] >= 0. && pixel[1..] == [0., 0., 1.],
+                    "unexpected temporary data in {lighting_rate:?} frame {frame} {pixel:?}"
+                );
+                *count += u32::from(pixel[0] > 0.);
+            }
+        }
+        assert!(
+            visits.iter().all(|&n| n == lighting_rate.percent() / 25),
+            "{lighting_rate:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn local_keeps_sheet_sun_and_sky_in_rtxpt_input() -> Result<()> {
     if std::env::var_os("TILEINK_DLSS_RR").is_none() {
         return Ok(());
     }
@@ -909,51 +1166,41 @@ fn restir_pt_keeps_sheet_sun_and_sky_in_rtxpt_input() -> Result<()> {
         .rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?;
     let size = [96, 96];
     let target = ctx.create_texture(size[0], size[1])?;
-    let mut baseline = None;
-    for restir_pt in [None, Some(RestirPtEnhanced::default())] {
-        let mut renderer = Renderer3D::new(&ctx);
-        renderer.set_ray_environment(Some(sky.clone()))?;
-        for frame in 0..2 {
-            let submission = scene.render_rays(
-                &mut renderer,
-                &target,
-                size,
-                View::default(),
-                pbr::RaySettings {
-                    mode: TransportMode::Path,
-                    schedule: PathSchedule::Local,
-                    restir_pt,
-                    filter: Some(RayFilter::Rtxpt(RayModel::F)),
-                    ..Default::default()
-                },
-                &[Light::lux([0., 0., -1.], [4., 0., 0.])],
-            )?;
-            assert!(submission.submissions.iter().any(|job| {
-                job.pass_info()
-                    .is_some_and(|p| p.0 == "RTXPT Ray Reconstruction")
-            }));
-            submission.wait()?;
-            assert_eq!(renderer.restir_history_index(), restir_pt.map(|_| frame));
-        }
-        // Check energy before reconstruction. RR treats differences in
-        // variance as a change in the signal, particularly under a bright HDRI.
-        let image = device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
-        let filtered = device.read_f32(renderer.ray_output().ok_or("missing RR output")?)?;
-        let red = image.iter().map(|p| p[0]).sum::<f32>() / image.len() as f32;
-        let blue = image.iter().map(|p| p[2]).sum::<f32>() / image.len() as f32;
-        let composed = filtered.iter().map(|p| p[0]).sum::<f32>() / filtered.len() as f32;
-        // The combined HDR image reaches RR with both light sources.
-        assert!(composed.is_finite() && composed > 0.1);
-        assert!(
-            red > 0.1 && blue > 0.01,
-            "sheet lost its sun or sky {red} {blue}"
-        );
-        if let Some((r, b)) = baseline {
-            assert!(f32::abs(red - r) < 0.06 * r, "sun energy {r} -> {red}");
-            assert!(f32::abs(blue - b) < 0.06 * b, "sky energy {b} -> {blue}");
-        }
-        baseline = Some((red, blue));
+    let mut renderer = Renderer3D::new(&ctx);
+    renderer.set_ray_environment(Some(sky))?;
+    for frame in 0..2 {
+        let submission = scene.render_rays(
+            &mut renderer,
+            &target,
+            size,
+            View::default(),
+            pbr::RaySettings {
+                mode: TransportMode::Path,
+                filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                ..Default::default()
+            },
+            &[Light::lux([0., 0., -1.], [4., 0., 0.])],
+        )?;
+        assert!(submission.submissions.iter().any(|job| {
+            job.pass_info()
+                .is_some_and(|p| p.0 == "RTXPT Ray Reconstruction")
+        }));
+        submission.wait()?;
+        assert_eq!(renderer.nee_at_history_index(), Some(frame));
     }
+    // Check energy before reconstruction. RR treats differences in
+    // variance as a change in the signal, particularly under a bright HDRI.
+    let image = device.read_f32(renderer.ray_transport_output().ok_or("missing transport")?)?;
+    let filtered = device.read_f32(renderer.ray_output().ok_or("missing RR output")?)?;
+    let red = image.iter().map(|p| p[0]).sum::<f32>() / image.len() as f32;
+    let blue = image.iter().map(|p| p[2]).sum::<f32>() / image.len() as f32;
+    let composed = filtered.iter().map(|p| p[0]).sum::<f32>() / filtered.len() as f32;
+    // The combined HDR image reaches RR with both light sources.
+    assert!(composed.is_finite() && composed > 0.1);
+    assert!(
+        red > 0.1 && blue > 0.01,
+        "sheet lost its sun or sky {red} {blue}"
+    );
     ctx.check_validation()?;
     Ok(())
 }
@@ -1011,7 +1258,6 @@ fn local_path_filter_keeps_opaque_light_samples_when_a_sheet_changes() -> Result
             pbr::RaySettings {
                 mode: TransportMode::Path,
                 filter: Some(RayFilter::Rtxpt(RayModel::F)),
-                schedule: PathSchedule::Local,
                 ..Default::default()
             },
             &[Light::lux([0., 0., -1.], [4., 0., 0.])],
@@ -1085,7 +1331,6 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
                         mode,
 
                         filter: Some(filter),
-                        schedule: PathSchedule::Local,
                         ..Default::default()
                     },
                     &lamps[..count],
@@ -1101,10 +1346,7 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
                 frame.wait()?;
                 assert_eq!(renderer.ray_history_index(), Some(pose));
                 // A two-sun Path pass may still support the requested entry.
-                // A resumed queue and an explicit Compute choice must not use it.
-                if entry == PathEntry::Compute
-                    || renderer.ray_schedule() == Some(PathSchedule::Local)
-                {
+                if entry == PathEntry::Compute {
                     assert_eq!(renderer.ray_entry(), Some(PathEntry::Compute));
                 } else {
                     assert!(renderer.ray_entry().is_some());
