@@ -22,7 +22,7 @@ def check_palette(worker, request, sdk):
                dict(water, material=dict(b, count=water["material"]["count"])), visible]
 
     def render(rows, history):
-        worker.start(dict(request, objects=objects, filter="RR_F" if sdk else "Off", reset=False))
+        worker.start(dict(request, objects=objects, filter="RR_RTXPT_F" if sdk else "Off", reset=False))
         pixels, info = worker.receive()
         assert info["material_rows"] == rows and info["uploaded"] == 0, info
         assert not sdk or info["history_index"] == history, info
@@ -76,7 +76,7 @@ def exercise(api, sdk):
         if history is not None:
             assert info["history_index"] == history, info
         assert info["plugins"] == int(method != "Off")
-        assert info["rr_preset_hint"] == {"RR": "Default", "RR_F": "F"}.get(method)
+        assert info["rr_preset_hint"] == {"RR_RTXPT": "Default", "RR_RTXPT_F": "F"}.get(method)
         assert info["subpixel"] == (samples > 1 and request["cache"] == "Off")
         integrated = request["cache"] == "Off" and method == "Off" and samples > 4
         expected = "Integrated" if integrated else "Deferred"
@@ -107,7 +107,7 @@ def exercise(api, sdk):
         frame(1)
         frame(0)
         if sdk:
-            for method in ("Reblur", "Relax", "RR_F", "RR"):
+            for method in ("RR_RTXPT_F", "RR_RTXPT"):
                 frame(0, method, history=0)
                 frame(0, method, history=1)
                 # Changing the sample count rebuilds the viewport once.
@@ -121,13 +121,13 @@ def exercise(api, sdk):
                 frame(0, method, history=0)
             for index in range(1, 4):
                 ocean.time += .2
-                changed, _ = frame(1, "RR", history=index)
+                changed, _ = frame(1, "RR_RTXPT", history=index)
                 assert not changed["reset"]
             # Filter changes reset history but reuse the exact same pose.
             frame(0)
-            frame(0, "RR", history=0)
+            frame(0, "RR_RTXPT", history=0)
             ocean.viewport_resolution += 1
-            changed, _ = frame(1, "RR", history=0)
+            changed, _ = frame(1, "RR_RTXPT", history=0)
             assert changed["reset"]
             ocean.viewport_resolution -= 1
             frame(1)
@@ -176,7 +176,7 @@ def exercise(api, sdk):
             # Exercise Blender's own per-frame engine destruction as well as
             # the long-lived worker protocol tested above.
             scene.render.use_persistent_data = False
-            scene.tileink.filter = "RR"
+            scene.tileink.filter = "RR_RTXPT"
             scene.frame_start, scene.frame_end = 1, 5
             first = scene.camera
             second = first.copy()

@@ -1002,7 +1002,7 @@ fn check_subpixel_visibility(mode: TransportMode) -> Result<()> {
                     direct_lighting,
                     filter,
                     single_frame: filter.is_some()
-                        && !matches!(filter, Some(RayFilter::RayReconstruction(RayModel::F))),
+                        && !matches!(filter, Some(RayFilter::Rtxpt(RayModel::F))),
                     schedule,
                     environment: [0., 1., 0.],
                     ..Default::default()
@@ -1023,7 +1023,7 @@ fn check_subpixel_visibility(mode: TransportMode) -> Result<()> {
         // it completely or sees only red, even with many lighting samples.
         for (model, schedule) in [(RayModel::F, Local), (RayModel::Default, Megakernel)] {
             for offset in [0., 0.25] {
-                let filter = RayFilter::RayReconstruction(model);
+                let filter = RayFilter::Rtxpt(model);
                 let pixels = draw(64, offset, schedule, Integrated, Some(filter))?;
                 let c = pixels[90 * 321 + 160];
                 assert!(
@@ -1063,14 +1063,9 @@ fn check_subpixel_visibility(mode: TransportMode) -> Result<()> {
     // The first hit can be a miss or the thin emitter. Neither guide
     // describes both surfaces. Check the final SDK composition as well.
     for (sdk, method) in [
-        ("TILEINK_NRD", RayFilter::Reblur),
-        ("TILEINK_NRD", RayFilter::Relax),
-        (
-            "TILEINK_DLSS_RR",
-            RayFilter::RayReconstruction(RayModel::Default),
-        ),
+        ("TILEINK_DLSS_RR", RayFilter::Rtxpt(RayModel::Default)),
         // A continuous frame must also integrate every primary sample.
-        ("TILEINK_DLSS_RR", RayFilter::RayReconstruction(RayModel::F)),
+        ("TILEINK_DLSS_RR", RayFilter::Rtxpt(RayModel::F)),
     ] {
         if std::env::var_os(sdk).is_none() {
             continue;
@@ -1100,14 +1095,7 @@ fn masked_reconstruction_reuses_raster_guides_after_an_opaque_frame() -> Result<
     let mut renderer = Renderer3D::new(&ctx);
     let size = [321, 181];
     let target = ctx.create_texture(size[0], size[1])?;
-    for (sdk, filter) in [
-        (
-            "TILEINK_DLSS_RR",
-            RayFilter::RayReconstruction(RayModel::Default),
-        ),
-        ("TILEINK_NRD", RayFilter::Reblur),
-        ("TILEINK_NRD", RayFilter::Relax),
-    ] {
+    for (sdk, filter) in [("TILEINK_DLSS_RR", RayFilter::Rtxpt(RayModel::Default))] {
         if std::env::var_os(sdk).is_none() {
             continue;
         }
@@ -1158,7 +1146,7 @@ fn masked_reconstruction_reuses_raster_guides_after_an_opaque_frame() -> Result<
                     pbr::DirectLighting::Deferred
                 );
             }
-            assert!(has("Ray filter"));
+            assert!(has("RTXPT Ray Reconstruction"));
             frame.wait()?;
         }
     }
@@ -1178,7 +1166,7 @@ fn local_path_filter_rebinds_camera_and_atlas_across_lighting_changes() -> Resul
 }
 
 #[test]
-fn restir_pt_keeps_resolved_sheet_sun_out_of_the_reservoir() -> Result<()> {
+fn restir_pt_keeps_sheet_sun_and_sky_in_rtxpt_input() -> Result<()> {
     if std::env::var_os("TILEINK_DLSS_RR").is_none() {
         return Ok(());
     }
@@ -1224,23 +1212,15 @@ fn restir_pt_keeps_resolved_sheet_sun_out_of_the_reservoir() -> Result<()> {
                     mode: TransportMode::Path,
                     schedule: PathSchedule::Local,
                     restir_pt,
-                    filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+                    filter: Some(RayFilter::Rtxpt(RayModel::F)),
                     ..Default::default()
                 },
                 &[Light::lux([0., 0., -1.], [4., 0., 0.])],
             )?;
-            let inline = submission
-                .submissions
-                .iter()
-                .all(|job| job.pass_info().is_none_or(|p| p.0 != "Primary visibility"));
-            // Vulkan implementations without a compatible inline path
-            // never select the separate sheet guide.
-            if !inline && cfg!(feature = "vulkan") {
-                submission.wait()?;
-                ctx.check_validation()?;
-                return Ok(());
-            }
-            assert!(inline);
+            assert!(submission.submissions.iter().any(|job| {
+                job.pass_info()
+                    .is_some_and(|p| p.0 == "RTXPT Ray Reconstruction")
+            }));
             submission.wait()?;
             assert_eq!(renderer.restir_history_index(), restir_pt.map(|_| frame));
         }
@@ -1251,21 +1231,14 @@ fn restir_pt_keeps_resolved_sheet_sun_out_of_the_reservoir() -> Result<()> {
         let red = image.iter().map(|p| p[0]).sum::<f32>() / image.len() as f32;
         let blue = image.iter().map(|p| p[2]).sum::<f32>() / image.len() as f32;
         let composed = filtered.iter().map(|p| p[0]).sum::<f32>() / filtered.len() as f32;
-        // Only the deterministic sun emits red. It is removed before
-        // filtering, then added back once at the original sample.
-        assert!(
-            (red - composed).abs() < 0.01 * red,
-            "composed sunlight {red} -> {composed}"
-        );
+        // The combined HDR image reaches RR with both light sources.
+        assert!(composed.is_finite() && composed > 0.1);
         assert!(
             red > 0.1 && blue > 0.01,
             "sheet lost its sun or sky {red} {blue}"
         );
         if let Some((r, b)) = baseline {
-            assert!(
-                f32::abs(red - r) < 0.0001 * r,
-                "deterministic sun {r} -> {red}"
-            );
+            assert!(f32::abs(red - r) < 0.06 * r, "sun energy {r} -> {red}");
             assert!(f32::abs(blue - b) < 0.06 * b, "sky energy {b} -> {blue}");
         }
         baseline = Some((red, blue));
@@ -1326,7 +1299,7 @@ fn local_path_filter_keeps_opaque_light_samples_when_a_sheet_changes() -> Result
             View::default(),
             pbr::RaySettings {
                 mode: TransportMode::Path,
-                filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+                filter: Some(RayFilter::Rtxpt(RayModel::F)),
                 schedule: PathSchedule::Local,
                 ..Default::default()
             },
@@ -1361,11 +1334,7 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
         Light::lux([-1., 0., -1.], [3.; 3]),
         Light::lux([0., 0., -1.], [0., 0., 4.]),
     ];
-    for (sdk, filter) in [
-        ("TILEINK_NRD", RayFilter::Reblur),
-        ("TILEINK_NRD", RayFilter::Relax),
-        ("TILEINK_DLSS_RR", RayFilter::RayReconstruction(RayModel::F)),
-    ] {
+    for (sdk, filter) in [("TILEINK_DLSS_RR", RayFilter::Rtxpt(RayModel::F))] {
         if std::env::var_os(sdk).is_none() {
             continue;
         }
@@ -1416,28 +1385,17 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
                         .iter()
                         .any(|j| j.pass_info().is_some_and(|pass| pass.0 == name))
                 };
-                let inline = count == 1
-                    && (cfg!(feature = "dx12")
-                        || renderer.ray_schedule() == Some(PathSchedule::Megakernel));
                 if mode == TransportMode::Path {
                     assert!(has("Ray transport"));
                     assert!(!has("Raster visibility") && !has("G-buffer resolve"));
                     assert!(!has("Hybrid lighting"));
-                    assert_eq!(
-                        has("Primary visibility"),
-                        !inline,
-                        "{filter:?} {count} {pose}"
-                    );
+                    assert!(has("Primary visibility"));
                 } else if has("Raster visibility") {
-                    assert_eq!(
-                        has("G-buffer resolve"),
-                        !inline,
-                        "{filter:?} {count} {pose}"
-                    );
+                    assert!(has("G-buffer resolve"));
                 } else {
                     assert!(has("Primary visibility"));
                 }
-                assert!(has("Ray filter"));
+                assert!(has("RTXPT Ray Reconstruction"));
                 frame.wait()?;
                 assert_eq!(renderer.ray_history_index(), Some(pose));
                 // A two-sun Path pass may still support the requested entry.

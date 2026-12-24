@@ -68,13 +68,12 @@ def check(backend):
         restored, _ = render(None, reset=True)
         assert np.array_equal(base, restored)
         settings.restir_pt, settings.restir_history = True, 1
-        for mode in ["Reblur"] + (["RR_F"] if "--rr" in sys.argv else []):
-            settings.filter = mode
+        if "--rr" in sys.argv:
+            settings.filter = "RR_RTXPT_F"
             for index in (0, 1):
                 _, reply = render(index)
                 assert reply["history_index"] == index, reply
-                if mode == "RR_F":
-                    assert reply["rr_preset_hint"] == "F"
+                assert reply["rr_preset_hint"] == "F"
     finally:
         worker.close()
     print("PASS ReSTIR PT Enhanced", backend, flush=True)

@@ -66,8 +66,6 @@ pub struct RaySettings {
     pub caustics: bool,
     pub caustic_branches: u32,
     pub path_guiding: bool,
-    /// None selects virtual motion for RR, primary motion for NRD.
-    pub secondary_motion: Option<bool>,
     pub joint_mis: bool,
     /// Constant linear RGB fallback when no ray environment is assigned.
     pub environment: [f32; 3],
@@ -96,7 +94,6 @@ impl Default for RaySettings {
             caustics: false,
             caustic_branches: 2,
             path_guiding: false,
-            secondary_motion: None,
             joint_mis: true,
             environment: [0.1; 3],
             exposure: 0.,
@@ -137,18 +134,6 @@ impl RaySettings {
             && self.cache == RadianceCache::Native
     }
 
-    fn extend_film_cycle(self, filter: Option<RayFilter>) -> bool {
-        self.mode == TransportMode::Path
-            && self.samples == 1
-            && !self.single_frame
-            && self.cache == RadianceCache::Native
-            && self.restir_pt.is_none()
-            && !self.path_guiding
-            && !self.caustics
-            && self.sampling == PathSampling::Stratified
-            && filter == Some(RayFilter::RayReconstruction(RayModel::F))
-    }
-
     /// Whether compensated termination is enabled for the active lighting
     /// mode. Use the `direct` field from [`Renderer3D::ray_plan`] to account
     /// for a Hybrid view falling back to integrated lighting.
@@ -183,28 +168,14 @@ impl RaySettings {
 
     // Only a single owner can replace the public hit atlas. Clustered
     // lighting and custom plugins may read neighbouring receivers.
-    fn primary_source(
-        self,
-        plan: RayPlan,
-        lights: usize,
-        filter: Option<RayFilter>,
-    ) -> PrimarySource {
-        let filter_owner = plan.passes == 1
-            && matches!(
-                (filter, plan.motion),
-                (Some(RayFilter::RayReconstruction(_)), RayMotion::Secondary)
-                    | (
-                        Some(RayFilter::Reblur | RayFilter::Relax),
-                        RayMotion::Primary
-                    )
-            );
-        let raw = filter.is_none() && plan.passes == 0 && plan.motion == RayMotion::None;
+    fn primary_source(self, plan: RayPlan, lights: usize) -> PrimarySource {
+        let raw = plan.passes == 0 && plan.motion == RayMotion::None;
         if self.mode != TransportMode::Hybrid {
             // Only the private viewport can let a single Local invocation own
             // the camera sample. External passes can read neighbouring
             // pixels, so they retain their ordinary visibility.
             return if self.mode == TransportMode::Path
-                && (raw || filter_owner)
+                && raw
                 && self.schedule == PathSchedule::Local
                 && self.samples == 1
                 && self.bounces >= 2
@@ -228,8 +199,6 @@ impl RaySettings {
         }
         if raw {
             PrimarySource::Inline
-        } else if filter_owner && !self.path_roulette {
-            PrimarySource::Filter
         } else {
             PrimarySource::Raster
         }
@@ -346,9 +315,6 @@ impl Viewport {
             RayMotion::None => {}
         }
         let mut transport = GpuTransport::new(&hits)?;
-        transport.secondary_motion = settings
-            .secondary_motion
-            .unwrap_or(plan.motion == RayMotion::Secondary);
         transport.joint_mis = settings.joint_mis;
         transport.caustic_branches = settings.caustic_branches;
         transport.path_guiding = settings.path_guiding;
@@ -359,18 +325,7 @@ impl Viewport {
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = plan.split_signals;
         let chain = Chain::new(ctx, size, settings.filter, plugins)?;
-        // Do not change the public atlas for a chain with other consumers.
-        if plan.passes == 1 && plan.split_signals {
-            let filter = settings
-                .filter
-                .as_ref()
-                .map(|f| f as &dyn RayPlugin)
-                .or_else(|| plugins.first().map(AsRef::as_ref));
-            if let Some(filter) = filter.filter(|f| !f.needs_split_radiance()) {
-                transport
-                    .set_distance_guides(chain.surface_targets()?, filter.separates_sunlight());
-            }
-        }
+        transport.rtxpt_guides = plan.motion == RayMotion::Secondary;
         transport.set_cache(plan.cache);
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
@@ -383,7 +338,7 @@ impl Viewport {
             plan,
             active_direct: DirectLighting::Integrated,
             // Only an explicit plugin request needs the full screen atlas.
-            screen_materials: plan.split_signals
+            screen_materials: plan.motion != RayMotion::None
                 && plugins.iter().any(|p| p.needs_screen_materials()),
             display: output::pipeline(size)?,
             size,
@@ -450,13 +405,9 @@ impl Viewport {
         // The first sample owns the G-buffer, motion and any history.
         // Small raw budgets start on the rotated grid used by lighting.
         let film = self.plan.subpixel_visibility;
-        let extend_cycle = self.plan.jitter
-            && config.extend_film_cycle(self.plugins.reconstruction().map(|f| f.method));
-        let (matrix, jitter) = if extend_cycle {
-            aa::progressive_film(vp, self.size, self.index)
-        } else if self.plan.jitter {
+        let (matrix, jitter) = if self.plan.jitter {
             aa::jittered(vp, self.size, self.size, self.index)
-        } else if film && !self.plan.split_signals && matches!(config.samples, 2 | 4) {
+        } else if film && self.plan.passes == 0 && matches!(config.samples, 2 | 4) {
             let shift = if config.samples == 2 {
                 [0.25, 0.25]
             } else {
@@ -505,34 +456,12 @@ impl Viewport {
                 generation: self.generation,
                 ..Default::default()
             };
-            let filter = self
-                .plugins
-                .reconstruction()
-                .filter(|_| !self.screen_materials && self.plan.split_signals);
-            let source = config.primary_source(self.plan, sources.len(), filter.map(|f| f.method));
-            // ORCA partitions the camera pixels between two dispatches.
-            // Each pixel still has a single owner for its history and RR inputs.
-            let surface_rr = source == PrimarySource::InlinePath
-                && !query.has_coverage()
-                && matches!(
-                    filter.map(|f| f.method),
-                    Some(RayFilter::RayReconstruction(_))
-                );
-            let source = match source {
-                PrimarySource::Filter | PrimarySource::InlinePath
-                    if !self
-                        .hits
-                        .inline_lighting_allowed(query, &self.lights, surface_rr)? =>
-                {
-                    if source == PrimarySource::Filter {
-                        PrimarySource::Raster
-                    } else {
-                        PrimarySource::Rays
-                    }
-                }
-                PrimarySource::InlinePath if surface_rr => PrimarySource::SurfacePath,
-                _ => source,
-            };
+            let mut source = config.primary_source(self.plan, sources.len());
+            if source == PrimarySource::InlinePath
+                && !self.hits.inline_lighting_allowed(query, &self.lights)?
+            {
+                source = PrimarySource::Rays;
+            }
             receiver_bytes =
                 self.receivers
                     .submit(&mut self.hits, query, primary, source, jobs, start)?;
@@ -551,7 +480,7 @@ impl Viewport {
                     .uses_path_roulette(self.active_direct)
                     .then(|| config.roulette_threshold.recip()),
             );
-            let job = self.transport.render_with_filter(
+            let job = self.transport.render(
                 query,
                 &self.hits,
                 &self.lights,
@@ -564,7 +493,6 @@ impl Viewport {
                         ..Default::default()
                     },
                 },
-                filter.map(|f| f.inputs(&self.hits, camera)),
             );
             let lighting = if deferred {
                 "Hybrid lighting"
@@ -1005,60 +933,6 @@ impl Scene<'_> {
 }
 
 #[test]
-fn rr_film_requires_independent_single_sample_paths() {
-    let rr = Some(RayFilter::RayReconstruction(RayModel::F));
-    let base = RaySettings::default();
-    assert!(base.extend_film_cycle(rr));
-    for filter in [
-        None,
-        Some(RayFilter::Reblur),
-        Some(RayFilter::RayReconstruction(RayModel::Default)),
-    ] {
-        assert!(!base.extend_film_cycle(filter));
-    }
-    for settings in [
-        RaySettings { samples: 4, ..base },
-        RaySettings {
-            single_frame: true,
-            ..base
-        },
-        RaySettings {
-            mode: TransportMode::Hybrid,
-            ..base
-        },
-        RaySettings {
-            mode: TransportMode::Reference,
-            ..base
-        },
-        RaySettings {
-            restir_pt: Some(RestirPtEnhanced::default()),
-            ..base
-        },
-        RaySettings {
-            cache: RadianceCache::Orca {
-                seed_percent: 2.,
-                voxel_size: 1.,
-            },
-            ..base
-        },
-        RaySettings {
-            path_guiding: true,
-            ..base
-        },
-        RaySettings {
-            caustics: true,
-            ..base
-        },
-        RaySettings {
-            sampling: PathSampling::Adaptive,
-            ..base
-        },
-    ] {
-        assert!(!settings.extend_film_cycle(rr));
-    }
-}
-
-#[test]
 fn restir_pt_requires_a_well_defined_source_distribution() {
     let base = RaySettings {
         restir_pt: Some(RestirPtEnhanced::default()),
@@ -1149,14 +1023,14 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
     let choose = |s: RaySettings| {
         let plan = RayPlan::resolve(s, &[]).unwrap();
         assert_eq!(plan.direct, DirectLighting::Integrated);
-        s.primary_source(plan, 1, s.filter)
+        s.primary_source(plan, 1)
     };
     let rr = RaySettings {
-        filter: Some(RayFilter::RayReconstruction(RayModel::F)),
+        filter: Some(RayFilter::Rtxpt(RayModel::F)),
         ..base
     };
     assert_eq!(choose(base), PrimarySource::InlinePath);
-    assert_eq!(choose(rr), PrimarySource::InlinePath);
+    assert_eq!(choose(rr), PrimarySource::Rays);
     assert!(!base.path_roulette);
     // Termination is decided after the first indirect hit. It has no
     // bearing on camera visibility or ownership of reconstruction guides.
@@ -1165,7 +1039,7 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
             path_roulette: true,
             ..s
         };
-        assert_eq!(choose(enabled), PrimarySource::InlinePath);
+        assert_eq!(choose(enabled), choose(s));
         let cached = RaySettings {
             cache: RadianceCache::Orca {
                 seed_percent: 6.25,
@@ -1174,7 +1048,7 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
             ..enabled
         };
         cached.validate().unwrap();
-        assert_eq!(choose(cached), PrimarySource::InlinePath);
+        assert_eq!(choose(cached), choose(s));
         assert!(
             !RaySettings {
                 path_guiding: true,
@@ -1188,15 +1062,6 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
                 ..cached
             }
             .supports_orca()
-        );
-    }
-    for filter in [RayFilter::Reblur, RayFilter::Relax] {
-        assert_eq!(
-            choose(RaySettings {
-                filter: Some(filter),
-                ..base
-            }),
-            PrimarySource::InlinePath
         );
     }
     for other in [
@@ -1218,20 +1083,10 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
             caustics: true,
             ..rr
         },
-        RaySettings {
-            secondary_motion: Some(false),
-            ..rr
-        },
-        RaySettings {
-            filter: Some(RayFilter::Reblur),
-            secondary_motion: Some(true),
-            ..base
-        },
     ] {
         assert_eq!(choose(other), PrimarySource::Rays);
     }
     let mut plan = RayPlan::resolve(rr, &[]).unwrap();
-    assert_eq!(rr.primary_source(plan, 1, None), PrimarySource::Rays);
     plan.passes += 1;
-    assert_eq!(rr.primary_source(plan, 1, rr.filter), PrimarySource::Rays);
+    assert_eq!(rr.primary_source(plan, 1), PrimarySource::Rays);
 }

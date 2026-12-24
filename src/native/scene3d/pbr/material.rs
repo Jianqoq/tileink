@@ -59,8 +59,53 @@ pub enum Workflow {
     Unlit,
 }
 
+/// Which stable branch supplies depth and motion to RTXPT-style RR.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "dx12", feature = "vulkan"), derive(serde::Deserialize))]
+#[repr(u8)]
+pub enum DominantBounce {
+    /// Prefer transmission through glass and reflection on pure mirrors.
+    #[default]
+    Auto,
+    Surface,
+    Reflection,
+    Transmission,
+}
+
+/// Stop virtual motion at a curved interface without changing its optical BSDF.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "dx12", feature = "vulkan"), derive(serde::Deserialize))]
+#[repr(u8)]
+pub enum MotionBlock {
+    #[default]
+    Off,
+    AutoLow,
+    AutoHigh,
+    Full,
+}
+
+/// Per-material path decomposition. Ignored by all other denoisers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "dx12", feature = "vulkan"), derive(serde::Deserialize))]
+#[cfg_attr(any(feature = "dx12", feature = "vulkan"), serde(default))]
+pub struct RtxptGuides {
+    pub dominant: DominantBounce,
+    pub block_motion: MotionBlock,
+    pub exclude: bool,
+}
+
+impl RtxptGuides {
+    // Above the five shading flags. These bits never select a BSDF.
+    const fn flags(self) -> u16 {
+        ((self.dominant as u16) << 5)
+            | ((self.block_motion as u16) << 7)
+            | ((self.exclude as u16) << 9)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Material {
+    pub rtxpt: RtxptGuides,
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
@@ -105,6 +150,7 @@ pub struct Material {
 impl Default for Material {
     fn default() -> Self {
         Self {
+            rtxpt: RtxptGuides::default(),
             color: [1.; 4],
             metallic: 1.,
             roughness: 1.,
@@ -236,7 +282,7 @@ impl Material {
             self.metallic,
             self.roughness,
             self.cutoff.unwrap_or(-1.),
-            f32::from(flags),
+            f32::from(u16::from(flags) | self.rtxpt.flags()),
         ];
         row[2] = color(self.emissive, self.emissive_strength);
         row[3] = [self.normal_scale, self.occlusion, self.ior, self.dispersion];

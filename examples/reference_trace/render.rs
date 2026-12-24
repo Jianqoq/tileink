@@ -13,6 +13,8 @@ mod live;
 #[derive(Deserialize)]
 struct Surface {
     #[serde(default)]
+    rtxpt: pbr::RtxptGuides,
+    #[serde(default)]
     name: String,
     count: usize,
     color: [f32; 3],
@@ -104,6 +106,7 @@ impl Surface {
     fn material(&self) -> pbr::Material {
         let strength = Vec3::from(self.emission).max_element().max(1.);
         let mut mat = pbr::Material {
+            rtxpt: self.rtxpt,
             clearcoat: self.coat,
             coat_roughness: self.coat_roughness,
             sheen: self.sheen,

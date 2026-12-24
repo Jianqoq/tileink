@@ -1,6 +1,6 @@
 // The current hit and barycentrics are still in registers. Do not read
 // back the output atlas or replace velocity in a second image-wide pass.
-#if !TI_INTEGRATE || TI_OPTICAL || TI_PT_TEMPORAL || (TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
+#if !TI_INTEGRATE || TI_RTXPT || TI_PT_TEMPORAL
 #define TI_PRIOR_POSE 1
 float4 prior(uint i){
     return prior_pose.Load(int3(i&4095u,i>>12u,0));
@@ -27,12 +27,8 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
     float3 x=0;
     [unroll] for(uint k=0;k<3;k++){
         float3 vertex;
-#if TI_RIGID_VERTEX
-        vertex=asfloat(mesh_buffers[NonUniformResourceIndex(3*slot)].Load3(32u*ids[k]));
-#else
         if(info.w<0)vertex=prior(offset+ids[k]).xyz;
         else vertex=asfloat(mesh_buffers[NonUniformResourceIndex(3*slot)].Load3(uint(info.w)*ids[k]));
-#endif
         x+=vertex*weights[k];
     }
     return x;
@@ -40,7 +36,7 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
 float3x4 ti_old_model(uint obj){
     return float3x4(prior(3*obj),prior(3*obj+1),prior(3*obj+2));
 }
-#if !TI_INTEGRATE || TI_PT_TEMPORAL || (TI_FILTER_OUTPUT && !TI_LOCAL_RESUME)
+#if !TI_INTEGRATE || TI_PT_TEMPORAL
 float2 ti_surface_motion(uint2 p,TiHit hit,out float3 world){
     world=hit.position;
 #if TI_INTEGRATE

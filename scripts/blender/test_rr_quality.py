@@ -68,7 +68,7 @@ def save_frame(path, pixels, scene):
 def run_case(name, api, spp, refs, capture):
     scene = scenes.create(name)
     options = scene.tileink
-    options.backend, options.mode, options.filter = api, "Path", "RR_F"
+    options.backend, options.mode, options.filter = api, "Path", "RR_RTXPT_F"
     options.bounces, options.samples = cases.BOUNCES, spp
     options.path_roulette = options.restir_pt = False
     options.cache, options.lod_mode = "Off", "Original"
@@ -87,7 +87,7 @@ def run_case(name, api, spp, refs, capture):
             if cache.warnings:
                 raise ValueError(f"Material fallback in {name}: {cache.warnings}")
             if (request["samples"], request["mode"], request["filter"], request["bounces"]) != (
-                    spp, "Path", "RR_F", cases.BOUNCES):
+                    spp, "Path", "RR_RTXPT_F", cases.BOUNCES):
                 raise ValueError("Unexpected sampling configuration")
             worker.start(request)
             pixels, info = worker.receive()
@@ -144,7 +144,7 @@ def main():
     inputs = {
         "blender": bpy.app.version_string, "cases": args.case, "backends": args.backend,
         "size": cases.SIZE, "samples": cases.SAMPLES, "bounces": cases.BOUNCES,
-        "frames": cases.RUN_FRAMES, "filter": "RR_F", "mode": "Path",
+        "frames": cases.RUN_FRAMES, "filter": "RR_RTXPT_F", "mode": "Path",
         "renderer_sha256": renderer_hashes(args.backend),
         "reference_sha256": hashlib.sha256((REF / "manifest.json").read_bytes()).hexdigest(),
         "limits_sha256": hashlib.sha256((SUITE / "best.csv").read_bytes()).hexdigest(),

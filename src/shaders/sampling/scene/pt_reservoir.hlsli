@@ -34,9 +34,6 @@ struct TiPtDraw {
 
 struct TiPtColor { float3 rgb,diffuse; };
 struct TiPtState {
-#if TI_PT_TEMPORAL && TI_FILTER_OUTPUT
-    float3 prior_position;
-#endif
     TiPtSurface surface;
     TiPtDraw draw;
     TiPtColor selected;

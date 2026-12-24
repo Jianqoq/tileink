@@ -108,8 +108,8 @@ mod transport;
 mod transport_kernel;
 pub use radiance::RadianceCache;
 mod filter;
+pub(in crate::native::scene3d) use filter::FilterPass;
 pub use filter::{FilterCamera, GpuRayFilter, RayFilter, RayModel};
-pub(in crate::native::scene3d) use filter::{FilterInputs, FilterPass};
 pub use transport::{
     GpuTransport, PathEntry, PathSampling, PathSchedule, RestirPtEnhanced, TransportMode,
     TransportSettings, TransportSignals,

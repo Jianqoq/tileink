@@ -379,6 +379,7 @@ fn check_filtered_path(
     local.schedule = PathSchedule::Local;
     for t in [&mut local, &mut control] {
         t.split_signals = true;
+        t.rtxpt_guides = true;
         t.sampling = PathSampling::Stratified;
     }
     // The rear plane is only visible in reflection. Changing its medium
@@ -472,8 +473,8 @@ fn check_filtered_path(
                 b.split.ok_or("missing reference split lighting")?,
             ),
             (
-                a.secondary.ok_or("missing local secondary signals")?,
-                b.secondary.ok_or("missing reference secondary signals")?,
+                a.rtxpt.ok_or("missing local RTXPT guides")?,
+                b.rtxpt.ok_or("missing reference RTXPT guides")?,
             ),
         ] {
             let actual = d.read_f32(left)?;
@@ -543,6 +544,7 @@ fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> 
     for t in [&mut local, &mut control] {
         t.sampling = PathSampling::Stratified;
         t.split_signals = true;
+        t.rtxpt_guides = true;
     }
     // Direct light is valid on both sides of a thin sheet. The two
     // grazing directions disagree on the geometric and shading sides.
@@ -667,6 +669,7 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             ..Default::default()
         };
         t.split_signals = split;
+        t.rtxpt_guides = split;
         t.sampling = if depth == 2 {
             PathSampling::BlueNoise
         } else {
@@ -705,7 +708,7 @@ fn wavefront_preserves_paths_on_partial_groups_and_empty_queues() -> Result<()> 
             if split {
                 let signals = t.signals(&hits).unwrap();
                 values.extend(d.read_f32(signals.split.unwrap())?);
-                values.extend(d.read_f32(signals.secondary.unwrap())?);
+                values.extend(d.read_f32(signals.rtxpt.unwrap())?);
             }
             Ok(values)
         };
@@ -755,12 +758,12 @@ fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
     let lights = GpuLights::new(&d, &[])?;
     // The receiver at +0.25 is stationary. The target behind the eye at
     // -0.25 moves right by 0.3 pixels in the orthographic film.
-    for (metallic, specular, reflected) in [(0., 1., true), (0.38, 0., true), (0., 0., false)] {
+    for (metallic, reflected) in [(1., true), (0., false)] {
         let materials = [
             pbr::Material {
                 metallic,
-                specular,
-                roughness: 0.1,
+                specular: 1.,
+                roughness: 0.01,
                 ..Default::default()
             },
             pbr::Material {
@@ -773,7 +776,7 @@ fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
         hits.set_materials(&atlas, &materials)?;
         hits.enable_secondary_motion();
         let mut transport = GpuTransport::new(&hits)?;
-        transport.split_signals = true;
+        transport.rtxpt_guides = true;
         for x in [0., 0.2] {
             let instances = [Vec3::Z * 0.25, Vec3::new(x, 0., -0.25)];
             let instances = std::array::from_fn::<_, 2, _>(|i| pbr::Instance {
@@ -795,19 +798,11 @@ fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
             transport
                 .render(view, &hits, &lights, TransportSettings::default())?
                 .wait()?;
-            let guides = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
-            let [dx, dy, ..] = guides[4];
-            let [receiver, target, _, distance] = guides[9 + 4];
-            if reflected {
-                assert_eq!(
-                    [receiver, target],
-                    [1., 2.],
-                    "metal {metallic}, specular {specular}"
-                );
-                assert!((distance - 0.5).abs() < 0.002);
-            } else {
-                assert_eq!(guides[9 + 4], [0.; 4]);
-            }
+            let signals = transport.signals(&hits).unwrap();
+            assert!(signals.split.is_none());
+            let guides = d.read_f32(signals.rtxpt.unwrap())?;
+            assert_eq!(guides.len(), 4 * 9);
+            let [dx, dy, ..] = guides[3 * 9 + 4];
             if x != 0. {
                 let receiver_motion = d.read_f32(hits.hits())?[2 * 9 + 4];
                 assert!(receiver_motion[0].abs() < 0.002 && receiver_motion[1].abs() < 0.002);
@@ -815,7 +810,7 @@ fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
             if reflected && x != 0. {
                 assert!((dx + 0.3).abs() < 0.002 && dy.abs() < 0.002, "{dx}, {dy}");
             } else {
-                assert!(dx > 1e5 && dy > 1e5);
+                assert!(dx.abs() < 0.002 && dy.abs() < 0.002, "{dx}, {dy}");
             }
         }
     }
@@ -842,8 +837,7 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
         },
         pbr::Material::default(),
     ];
-    // The second smooth pane is not the target. Both distance and
-    // previous-frame identity must describe the opaque object behind it.
+    // The two smooth panes should select the opaque receiver behind them.
     let instances = [0, 1, 2].map(|i| pbr::Instance {
         motion_id: i + 1,
         material: usize::from(i == 2),
@@ -862,22 +856,20 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
     let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
     let mut hits = GpuVisibility::new(&d, [3, 3])?;
     hits.set_materials(&atlas, &materials)?;
+    hits.enable_secondary_motion();
     hits.run(view, PrimaryCamera::default())?.wait()?;
     let lights = GpuLights::new(&d, &[])?;
     let mut transport = GpuTransport::new(&hits)?;
-    transport.split_signals = true;
+    transport.rtxpt_guides = true;
     transport
         .render(view, &hits, &lights, TransportSettings::default())?
         .wait()?;
-    let planes = d.read_f32(transport.signals(&hits).unwrap().split.unwrap())?;
+    let previous = d.read_f32(transport.signals(&hits).unwrap().rtxpt.unwrap())?;
     assert!(
-        (planes[4 * 9 + 4][3] - 0.5).abs() < 0.002,
-        "guide {:?}",
-        planes[4 * 9 + 4]
+        (previous[9 + 4][3] - 0.25).abs() < 0.002,
+        "{:?}",
+        previous[9 + 4]
     );
-    // The final motion coordinate must still identify the same primary
-    // and secondary instance, even after the curved-interface fallback.
-    let old = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
     // A pan behind thin glass follows the background, not the pane.
     hits.run(
         view,
@@ -890,18 +882,12 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
     transport
         .render(view, &hits, &lights, TransportSettings::default())?
         .wait()?;
-    let motion = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
-    assert!((motion[4][2] + 0.3).abs() < 0.002, "{:?}", motion[4]);
-    assert!(motion[4][3].abs() < 0.002);
-    for (i, flow) in motion.iter().take(9).enumerate() {
-        if flow[2].abs() < 1e5 {
-            let x = (i as f32 % 3. + 0.5 + flow[2]).floor();
-            let y = ((i / 3) as f32 + 0.5 + flow[3]).floor();
-            assert!((0.0..3.).contains(&x) && (0.0..3.).contains(&y));
-            let target = old[9 + x as usize + 3 * y as usize];
-            assert_eq!((target[0], target[2]), (motion[i + 9][0], motion[i + 9][2]));
-        }
-    }
+    let guides = d.read_f32(transport.signals(&hits).unwrap().rtxpt.unwrap())?;
+    let motion = guides[27 + 4];
+    assert!(
+        (motion[0] + 0.3).abs() < 0.002 && motion[1].abs() < 0.002,
+        "{motion:?}"
+    );
     hits.run(
         view,
         PrimaryCamera {
@@ -913,8 +899,8 @@ fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Res
     transport
         .render(view, &hits, &lights, TransportSettings::default())?
         .wait()?;
-    let motion = d.read_f32(transport.signals(&hits).unwrap().secondary.unwrap())?;
-    assert!(motion[4][2] > 1e5);
+    let guides = d.read_f32(transport.signals(&hits).unwrap().rtxpt.unwrap())?;
+    assert_eq!(guides[27 + 4][..2], [0., 0.]);
     // The same cut must also invalidate the proposal and variance buffers.
     transport.path_guiding = true;
     transport.sampling = PathSampling::Adaptive;

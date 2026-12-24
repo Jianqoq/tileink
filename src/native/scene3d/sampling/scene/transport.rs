@@ -72,11 +72,9 @@ pub(super) struct Inputs<'a> {
     pub frame_seeds: Option<super::radiance::FrameSeeds>,
     pub settings: TransportSettings,
     pub raster: Option<&'a NativeTexture>,
-    pub filter: Option<super::FilterInputs<'a>>,
 }
 
 /// Unfiltered GPU inputs from a single, matching visibility generation.
-/// This does not pretend a combined signal is a demodulated NRD signal.
 pub struct TransportSignals<'a> {
     /// Six full-resolution rows of planes, top to bottom: diffuse and
     /// specular radiance (alpha = energy-weighted hit distance), world
@@ -85,21 +83,9 @@ pub struct TransportSignals<'a> {
     /// contribution and the signed guide coverage. Its magnitude is the
     /// fraction on the guide. Negative indicates only directly visible
     /// emission or sky, with no scattered radiance in any sample.
-    /// A single filter opting out of split RGB may instead receive four
-    /// planes for 1 SPP Local: diffuse/specular distance in xy, normal and
-    /// roughness, albedo, and F0 with the dominant specular distance.
-    /// With optional `RayPass::surface_targets` the atlas can shrink to
-    /// just the first plane. Read the dominant hit distance from the
-    /// second plane of secondary (w) in this case.
     pub split: Option<&'a NativeTexture>,
-    /// Reflection xy and refraction zw in pixels, then surface and target
-    /// identities. Magnitudes >= 1e5 reject history at a cut or disocclusion.
-    /// Only for a single filter opting into `RayPlugin::separates_sunlight`
-    /// with a one-plane split atlas, a negative receiver ID instead marks
-    /// an untracked rough sheet. The remaining three channels are its
-    /// scene-linear, visible direct sunlight, already included in radiance.
-    /// It has no dominant optical hit. All other IDs retain their meaning.
-    pub secondary: Option<&'a NativeTexture>,
+    /// Current-frame RTXPT guides when secondary motion is requested.
+    pub rtxpt: Option<&'a NativeTexture>,
     /// Linear combined radiance and valid sample fraction.
     pub radiance: &'a NativeTexture,
     /// Planes contain normal/depth, face/barycentrics, motion and world position.
@@ -190,8 +176,9 @@ pub struct GpuTransport {
     /// keeps other surfaces separate when sampling across a pixel.
     /// Off by default to avoid auxiliary allocations.
     pub split_signals: bool,
-    /// Track virtual images through smooth dielectric and metal interfaces.
-    pub secondary_motion: bool,
+    /// Produce current-frame RTXPT guides for a standalone `RayFilter::Rtxpt`.
+    /// Viewport pipelines select this automatically.
+    pub rtxpt_guides: bool,
     /// Learn a world-space diffuse direction from nearby previous receivers.
     pub path_guiding: bool,
     /// Include the discrete selection mass in both power-heuristic weights.
@@ -240,7 +227,7 @@ impl GpuTransport {
             vertex_merging: false,
             caustic_branches: 2,
             split_signals: false,
-            secondary_motion: true,
+            rtxpt_guides: false,
             path_guiding: false,
             joint_mis: true,
             sampling: PathSampling::default(),
@@ -257,16 +244,6 @@ impl GpuTransport {
         primary: &GpuVisibility,
         lights: &GpuLights,
         settings: TransportSettings,
-    ) -> Result<NativeSubmission> {
-        self.render_with_filter(scene, primary, lights, settings, None)
-    }
-    pub(in crate::native::scene3d) fn render_with_filter(
-        &mut self,
-        scene: &QueryView,
-        primary: &GpuVisibility,
-        lights: &GpuLights,
-        settings: TransportSettings,
-        filter: Option<super::FilterInputs<'_>>,
     ) -> Result<NativeSubmission> {
         self.core.schedule = self.schedule;
         self.core.joint_mis = self.joint_mis;
@@ -313,9 +290,12 @@ impl GpuTransport {
                 "frame cache requires independent single-sample Local paths",
             ));
         }
+        if self.rtxpt_guides && settings.mode == TransportMode::Reference {
+            return Err(invalid("RTXPT requires Hybrid or Path transport"));
+        }
         self.core.split = self.split_signals && settings.mode != TransportMode::Reference;
         self.core.guiding = self.path_guiding && settings.mode != TransportMode::Reference;
-        self.core.optical = self.core.split && self.secondary_motion;
+        self.core.rtxpt = self.rtxpt_guides;
         self.core.vertex_merging = self.vertex_merging && settings.mode != TransportMode::Reference;
         self.core.photon_radius = if settings.mode == TransportMode::Reference {
             0.
@@ -338,10 +318,9 @@ impl GpuTransport {
                 settings,
                 frame_seeds,
                 raster: None,
-                filter,
             },
         )?;
-        if settings.mode == TransportMode::Hybrid || self.core.split {
+        if settings.mode == TransportMode::Hybrid || self.core.split || self.core.rtxpt {
             self.guides = Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
         }
         Ok(job)
@@ -378,7 +357,7 @@ impl GpuTransport {
         self.core.joint_mis = self.joint_mis;
         self.core.split = false;
         self.core.guiding = false;
-        self.core.optical = false;
+        self.core.rtxpt = false;
         self.core.vertex_merging = self.vertex_merging;
         self.core.photon_radius = self.photon_radius;
         self.core.caustics = if self.caustic_splitting {
@@ -397,7 +376,6 @@ impl GpuTransport {
                 settings,
                 frame_seeds: None,
                 raster: Some(hits),
-                filter: None,
             },
         )
     }
@@ -423,20 +401,8 @@ impl GpuTransport {
         self.core.indirect_denoise = denoise;
         self.core.roulette_scale = roulette_scale;
     }
-    pub(in crate::native::scene3d) fn set_distance_guides(
-        &mut self,
-        targets: Option<[NativeTexture; 3]>,
-        separate_sunlight: bool,
-    ) {
-        self.core.separate_sunlight = separate_sunlight;
-        self.core.shared_guides = targets;
-        self.core.distance_guides = true;
-    }
     pub(in crate::native::scene3d) const fn set_hybrid_film(&mut self, shift: Option<[f32; 2]>) {
         self.core.hybrid_film = shift;
-    }
-    pub(in crate::native::scene3d) const fn has_coverage(&self) -> bool {
-        self.core.hybrid_film.is_some() && self.core.split
     }
     pub(in crate::native::scene3d) fn accumulation_bytes(&self) -> u64 {
         self.core.accumulation_bytes()
@@ -466,36 +432,18 @@ impl GpuTransport {
         }
         Some(TransportSignals {
             split: self.core.guides(),
-            secondary: self.optical_motion(),
+            rtxpt: self.rtxpt_atlas(),
             radiance: self.output()?,
             visibility: primary.hits(),
             materials: primary.current_materials()?,
         })
     }
-    fn matches_primary(&self, primary: &GpuVisibility) -> bool {
+    pub(super) fn matches_primary(&self, primary: &GpuVisibility) -> bool {
         self.guides.as_ref().is_some_and(|(stream, serial)| {
             stream.ptr_eq(&std::rc::Rc::downgrade(&primary.stream)) && *serial == primary.serial
         })
     }
-    /// The lighting kernel has already decoded the primary material for
-    /// these guides. The SDKs never consume the optional material atlas.
-    pub(super) fn matching_split(&self, primary: &GpuVisibility) -> Result<&NativeTexture> {
-        if !self.matches_primary(primary) {
-            return Err(invalid("stale primary guides"));
-        }
-        self.core
-            .guides()
-            .ok_or_else(|| invalid("split path signals required"))
-    }
-    pub(super) fn direct_filter(&self, primary: &GpuVisibility) -> Option<super::RayFilter> {
-        self.matches_primary(primary)
-            .then(|| self.core.direct_filter())
-            .flatten()
-    }
-    pub(super) fn has_daylight(&self) -> bool {
-        self.core.has_daylight()
-    }
-    pub(super) fn optical_motion(&self) -> Option<&NativeTexture> {
-        self.core.secondary.as_ref().map(|x| &x[0])
+    pub(super) const fn rtxpt_atlas(&self) -> Option<&NativeTexture> {
+        self.core.rtxpt_atlas.as_ref()
     }
 }

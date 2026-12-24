@@ -134,12 +134,6 @@ impl Scene<'_> {
             pt.adaptive_target_error = target.parse()?;
         }
         let fx = env::var("TRACE_FX").unwrap_or_default();
-        pt.secondary_motion = match env::var("TRACE_OPTICS").as_deref() {
-            Ok("on") => true,
-            Ok("off") => false,
-            Err(_) => fx == "rr",
-            _ => return Err("invalid TRACE_OPTICS".into()),
-        };
         pt.joint_mis = env::var("TRACE_LIGHTING").as_deref() != Ok("conditional");
         pt.path_guiding = env::var("TRACE_GUIDING").as_deref() == Ok("on");
         pt.capture_chunks(true);
@@ -153,20 +147,22 @@ impl Scene<'_> {
         pt.caustic_splitting = matches!(fx.as_str(), "caustics" | "caustics4");
         pt.caustic_branches = if fx == "caustics4" { 4 } else { 2 };
         pt.set_cache(cache()?);
-        if pt.secondary_motion && matches!(fx.as_str(), "rr" | "reblur" | "relax") {
+        pt.rtxpt_guides = matches!(fx.as_str(), "rr" | "rr-f");
+        if pt.rtxpt_guides {
             self.hits.enable_secondary_motion();
         } else if !fx.is_empty() {
             self.hits.enable_motion();
         }
         let mut filter = match fx.as_str() {
-            "reblur" => Some(RayFilter::Reblur),
-            "relax" => Some(RayFilter::Relax),
-            "rr" => Some(RayFilter::RayReconstruction(RayModel::Default)),
-            _ => None,
+            "rr" => Some(RayFilter::Rtxpt(RayModel::Default)),
+            "rr-f" => Some(RayFilter::Rtxpt(RayModel::F)),
+            "" | "off" | "raw" | "independent" | "stratified" | "adaptive2" | "split"
+            | "control" | "caustics" | "caustics4" | "photons" | "vcm" => None,
+            _ => return Err(format!("invalid TRACE_FX: {fx}").into()),
         }
         .map(|f| GpuRayFilter::new(self.hits, f))
         .transpose()?;
-        pt.split_signals = fx == "split" || filter.is_some();
+        pt.split_signals = fx == "split";
         pt.sampling = match env::var("TRACE_SAMPLING").as_deref() {
             Ok("stratified") => PathSampling::Stratified,
             Ok("adaptive") => PathSampling::Adaptive,

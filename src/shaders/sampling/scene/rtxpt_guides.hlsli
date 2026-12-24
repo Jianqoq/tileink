@@ -1,0 +1,330 @@
+// Independent RTXPT-style RR guide producer. Only the first camera sample
+// owns guides. Prefix walks find stable receivers, never add lighting to HDR.
+// Reference: NVIDIA-RTX/RTXPT 303b408, DenoisingGuidesBaker and
+// PathTracerDenoisingLayersHandleHit. Material evaluation stays in Tileink.
+#if TI_RTXPT
+bool ti_needs_pose(TiHit hit){
+    uint motion=TI_RAW(12).y;
+    // Negative vertex stride marks a posed mesh. A placement-only
+    // change still needs the old affine matrix for every mesh.
+    return motion==1u || (motion==2u && ti_table(objects,1u+5u*hit.obj).w<0);
+}
+float3 ti_prior_point(TiHit hit,bool moved){
+    if(!moved)return hit.position;
+    uint motion_object;
+    float3 x=ti_object_local(hit,TI_RAW(12).z,motion_object);
+#if TI_ORDERED_MATH
+    return ti_rg_position(ti_old_model(motion_object),x);
+#else
+    return mul(ti_old_model(motion_object),float4(x,1));
+#endif
+}
+struct TiRtxptPlane {
+    float3 normal, diffuse, specular;
+    float roughness;
+    float3 stable, motion;
+    float travel, weight;
+    uint branch;
+    bool blocked,sky;
+};
+struct TiRtxptLobes {
+    float3 diffuse, specular, reflection, transmission;
+};
+float ti_rtxpt_mean(float3 c){
+    return (c.r+c.g+c.b)/3.f;
+}
+float3 ti_rtxpt_delta(TiHit h){
+    if(TI_RAW(12).x==0u || !ti_needs_pose(h))return 0;
+    return ti_prior_point(h,true)-h.position;
+}
+float2 ti_rtxpt_project(uint2 p,float4 q,float2 fallback){
+    if(TI_RAW(12).x==0u)return fallback;
+    float w=dot(q,asfloat(TI_RAW(16)));
+    if(!(w>0))return fallback;
+    float2 prev=float2(dot(q,asfloat(TI_RAW(13))),dot(q,asfloat(TI_RAW(14))))/w;
+    return (prev*float2(0.5f,-0.5f)+0.5f)*settings.region.xy-(float2(p)+0.5f);
+}
+float ti_rtxpt_depth(float3 pos){
+    float4 q=float4(pos,1);
+    float w=dot(q,asfloat(TI_RAW(11)));
+    return w>0?saturate(dot(q,asfloat(TI_RAW(24)))/w):0;
+}
+// Correlated Smith GGX fit (Ray Tracing Gems, ch. 32, eq. 4). Keep the
+// directional integral used for RR distinct from delta branch throughput.
+float3 ti_rtxpt_integral(float3 f0,float a,float c){
+    float c2=c*c,c3=c2*c,a3=a*a*a;
+    float bias=(0.995367f-1.38839f*c+a*(1.97442f*c-0.24751f))/
+        (1+2.68132f*c+52.366f*c3+a*(16.0932f-3.98452f*c+59.3013f*c3)
+            +a3*(-5.18731f+255.259f*c+2544.07f*c3));
+    float scale=(3.82901f*c-0.0564526f+a*(16.91f-11.0303f*c))/
+        (1+4.11118f*c2-1.37886f*c3+a*(19.3254f-28.9947f*c2+16.9514f*c3)
+            +a3*(0.545386f+96.0994f*c2-79.4492f*c3));
+    return f0*max(0,scale)+max(0,bias)*saturate(50*ti_rtxpt_mean(f0));
+}
+TiRtxptLobes ti_rtxpt_bsdf(float4 m[16],TiLobes l,float3 view){
+    float nv=saturate(ti_view_cosine(view,l.n));
+    float metal=saturate(m[1].x);
+    float3 color=saturate(m[0].rgb);
+    float f=ti_interface_f(l,nv);
+    float st=(1-metal)*saturate(m[8].z);
+    float dt=(1-metal)*saturate(m[10].w);
+    float r=(1-l.eta)/(1+l.eta);
+    float3 f0=lerp(r*r*saturate(m[4].rgb*m[4].w),color,metal);
+    float rough=saturate(m[1].y);
+    TiRtxptLobes b;
+    b.diffuse=(1-st)*lerp(color*(1-metal),color,dt);
+    b.specular=ti_rtxpt_integral((1-st)*f0,rough<0.04f?0:rough*rough,nv)+st*color;
+    b.reflection=st*f+(1-st)*lerp(f0,1.f,pow(1-nv,5.f));
+    b.transmission=color*st*(1-f);
+    return b;
+}
+// Transform receiver normals and displacements back to the camera branch.
+// A reflection changes handedness. A refraction uses the shortest rotation.
+float3x3 ti_rtxpt_basis(float3 n,float3 outgoing,float3 incoming,bool through){
+    float3x3 identity=float3x3(1,0,0,0,1,0,0,0,1);
+    if(!through)return identity-2*float3x3(n.x*n,n.y*n,n.z*n);
+    float3 v=cross(outgoing,incoming);
+    float3x3 k=float3x3(0,-v.z,v.y,v.z,0,-v.x,-v.y,v.x,0);
+    return identity+k+mul(k,k)/max(1e-6f,1+dot(outgoing,incoming));
+}
+// The branch word is read from the low end. Each pair identifies an
+// interface, followed by a 1 sentinel at the chosen denoising surface.
+// Eleven interfaces and the sentinel fit exactly in a float on queue cuts.
+static const uint ti_rr_surface=1u, ti_rr_mirror=2u, ti_rr_through=3u;
+static const uint ti_rr_tracking=1u<<23;
+uint ti_rr_dominant(uint flags,TiLobes l){
+    uint mode=(flags>>5u)&3u;
+    if(mode!=0u)return mode;
+    if(l.glass>0)return ti_rr_through;
+    return l.diffuse+l.back+l.sheen<=1e-5f?ti_rr_mirror:ti_rr_surface;
+}
+bool ti_rr_block(uint flags,float3 dn[2],uint2 p,uint vertex){
+    uint mode=(flags>>7u)&3u;
+    if(mode==0u || mode==3u)return mode==3u;
+    // dn already spans a projected pixel on the tangent plane, including
+    // the increase in footprint at grazing angles. Don't apply it twice.
+    float curve=max(dot(dn[0],dn[0]),dot(dn[1],dn[1]));
+    float u=ti_unit(ti_pcg(ti_pcg(p.x^settings.region.w)^ti_pcg(p.y^vertex)));
+    float threshold=(mode==1u?0.03f:0.0005f)*(0.3f+0.9f*u);
+    return curve>threshold*threshold;
+}
+bool ti_rr_split(uint flags,float rough){
+    return (flags&512u)==0u && rough<0.04f;
+}
+TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
+                            TiMedia media,TiInterface boundary,bool through,float3 throughput,
+                            uint2 pixel){
+    TiRtxptPlane result=(TiRtxptPlane)0;
+    float3 n=first.n;
+    float eta=first.eta,spread=max(first.alpha.x,first.alpha.y);
+    float3x3 basis=float3x3(1,0,0,0,1,0,0,0,1);
+    float2 cone=ti_camera_cone(start.position);
+    float travel=0;
+    uint path=0;
+    [loop]for(uint step=0;step<min(11u,settings.features.y);step++){
+        if(!all(isfinite(throughput)) || !any(throughput>0))break;
+        path|=(through?ti_rr_through:ti_rr_mirror)<<(2u*step);
+        bool solid=boundary.op!=0u;
+        float ratio=through && solid?eta:1;
+        float3 dir=through?(ratio==1?incoming:refract(incoming,n,ratio)):reflect(incoming,n);
+        if(!((through?-1:1)*dot(dir,start.normal)>0))break;
+        float3 from=ti_scatter_origin(start,through,solid,-incoming,step!=0u && media.depth>0u);
+        if(through && !ti_cross(media,boundary,start.obj))break;
+        uint enclosing=~0u;
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
+        if(media.depth>0u)enclosing=media.ids[media.depth-1u];
+#endif
+        TiHit h;
+        if(!ti_trace_from(from,dir,0,3.402823466e38f,255u,uint2(start.obj,start.prim),enclosing,h)){
+            if(media.depth==0u){
+                result.stable+=throughput*ti_environment(dir);
+                result.weight=saturate(ti_rtxpt_mean(throughput));
+                result.sky=true;
+            }
+            break;
+        }
+        travel+=h.t;
+        if(!isfinite(travel))break;
+        throughput*=ti_beer(ti_volume(media),h.t,true);
+        if(!all(isfinite(throughput)) || !any(throughput>0))break;
+        cone=ti_advance_cone(cone,h.t,spread,ratio);
+#if !TI_RESOLVE_AT_MATERIAL
+        ti_resolve_geometry(h,dir,true);
+#endif
+        float4 m[16],uv;
+        float3 dn[2],departure;
+        if(!ti_path_material(h,-dir,cone.x,(TiFootprint)0,dn,m,uv,departure,true))break;
+        basis=mul(basis,ti_rtxpt_basis(n,dir,incoming,through));
+        uint flags=uint(m[1].w);
+        bool unlit=(flags&2u)!=0u;
+        result.stable+=throughput*(m[2].rgb*m[2].w+(unlit?m[0].rgb:0));
+        boundary=ti_surface_boundary(media,h.obj,m[14].z>0,max(1.f,m[3].z),m[8].w>0,m[1].w);
+        TiLobes l=ti_material_lobes(m,h.normal,-dir,boundary);
+        TiRtxptLobes bsdf=ti_rtxpt_bsdf(m,l,-dir);
+        bool block=ti_rr_block(flags,dn,pixel,step+2u);
+        if(block && !result.blocked){
+            result.blocked=true;
+            result.motion=mul(basis,ti_rtxpt_delta(h));
+            result.travel=travel;
+        }
+        uint choice=ti_rr_dominant(flags,l);
+        bool transmit=ti_rtxpt_mean(bsdf.transmission)>0.001f;
+        bool reflectable=ti_rtxpt_mean(bsdf.reflection)>0.001f;
+        // Only reuse this layer when no non-delta component needs it.
+        // A material's branch choice remains stable across Fresnel changes.
+        if(!unlit && step+1u<min(11u,settings.features.y) && ti_rr_split(flags,m[1].y)
+            && choice!=ti_rr_surface && (transmit || reflectable)
+            && l.diffuse+l.back+l.sheen<=1e-5f){
+            through=transmit && (choice==ti_rr_through || !reflectable);
+            throughput*=through?bsdf.transmission:bsdf.reflection;
+            eta=l.eta;
+            spread=max(l.alpha.x,l.alpha.y);
+            n=l.n;
+            start=h;
+            incoming=dir;
+            continue;
+        }
+        result.branch=path|(1u<<(2u*(step+1u)));
+        result.normal=mul(basis,l.n);
+        if(!result.blocked){
+            result.motion=mul(basis,ti_rtxpt_delta(h));
+            result.travel=travel;
+        }
+        result.diffuse=unlit?0:bsdf.diffuse;
+        result.specular=unlit?0:bsdf.specular;
+        result.roughness=saturate(m[1].y)*(block?0.2375f:1);
+        result.weight=saturate(ti_rtxpt_mean(throughput));
+        break;
+    }
+    return result;
+}
+
+// RR consumes FP16 albedos. Pack them once to leave room for the primary
+// layer's previous world position, without a second full-resolution atlas.
+float ti_rr_pack(float2 v){
+    uint2 h=f32tof16(clamp(v,0.f,65504.f));
+    return asfloat(h.x|(h.y<<16u));
+}
+void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
+                     TiMedia media,TiInterface boundary,float3 dn[2],out uint branch){
+    uint2 row=uint2(0,settings.region.y);
+    uint flags=uint(m[1].w);
+    TiRtxptLobes bsdf=ti_rtxpt_bsdf(m,l,view);
+    float rough=saturate(m[1].y);
+    float3 stable=max(0,m[2].rgb*m[2].w);
+    bool block=ti_rr_block(flags,dn,p,1u);
+    TiRtxptPlane reflected=(TiRtxptPlane)0;
+    TiRtxptPlane transmitted=(TiRtxptPlane)0;
+    [branch]if(ti_rr_split(flags,rough)){
+        [loop]for(uint i=0;i<2u;i++){
+            bool through=i==1u;
+            float3 energy=through?bsdf.transmission:bsdf.reflection;
+            if(ti_rtxpt_mean(energy)<=0.001f)continue;
+            TiRtxptPlane layer=ti_rtxpt_follow(hit,l,-view,media,boundary,through,energy,p);
+            if(through)transmitted=layer;
+            else reflected=layer;
+        }
+    }
+    stable+=reflected.stable+transmitted.stable;
+    float3 displacement=ti_rtxpt_delta(hit);
+    float3 pos=hit.position;
+    float3 previous=pos+displacement;
+    float2 flow=ti_rtxpt_project(p,float4(previous,1),0);
+    float depth=ti_rtxpt_depth(pos);
+    float3 normal=l.n;
+    float3 diffuse=bsdf.diffuse;
+    float3 specular=bsdf.specular;
+    bool mirror=reflected.weight>0;
+    bool behind=transmitted.weight>0;
+    uint choice=ti_rr_dominant(flags,l);
+    bool replace=mirror && !behind && !block && choice==ti_rr_mirror &&
+        l.glass==0 && l.diffuse+l.sheen+l.back<=1e-5f;
+    bool takeT=behind && choice==ti_rr_through;
+    bool takeR=mirror && (choice==ti_rr_mirror || (choice==ti_rr_through && !behind));
+    branch=ti_rr_surface;
+    if(takeT || takeR){
+        TiRtxptPlane layer=reflected;
+        if(takeT)layer=transmitted;
+        branch=layer.branch;
+        if(!block){
+            pos-=view*layer.travel;
+            if(layer.sky && !layer.blocked){
+                flow=ti_rtxpt_project(p,float4(-view,0),0);
+                depth=0;
+            }else{
+                flow=ti_rtxpt_project(p,float4(pos+layer.motion,1),flow);
+                depth=ti_rtxpt_depth(pos);
+            }
+        }
+        if(replace)previous=pos+layer.motion;
+        block=block||layer.blocked;
+    }
+    if(block)branch=0u;
+    if(replace){
+        normal=reflected.normal;
+        rough=reflected.roughness;
+        diffuse=reflected.diffuse;
+        specular=reflected.specular;
+    }else if(behind || mirror){
+        float3 w=float3(saturate(1-reflected.weight-transmitted.weight),reflected.weight,transmitted.weight);
+        w=(0.2f*w+0.01f)*float3(1,float(mirror),float(behind));
+        w+=0.05f*float3(float(!takeT&&!takeR),float(takeR),float(takeT));
+        w/=w.x+w.y+w.z;
+        normal=w.x*normal+w.y*reflected.normal+w.z*transmitted.normal;
+        rough=w.x*rough+w.y*reflected.roughness+w.z*transmitted.roughness;
+        diffuse=w.x*diffuse+w.y*reflected.diffuse+w.z*transmitted.diffuse;
+        specular=w.x*specular+w.y*reflected.specular+w.z*transmitted.specular;
+    }
+    if(block)rough*=0.2375f;
+    if(rough>=0.25f)branch=0u;
+    float3 reference=sqrt(stable/(1+max(stable.r,max(stable.g,stable.b))));
+    float mean=ti_rtxpt_mean(reference);
+    diffuse=lerp(diffuse,lerp(reference,0.5f,0.2f),mean/(ti_rtxpt_mean(diffuse)+sqrt(mean)+1e-7f));
+    normal=dot(normal,normal)>1e-10f?normalize(normal):float3(0,0,1);
+    secondary_out[p]=float4(normal,rough);
+    secondary_out[p+row]=float4(ti_rr_pack(diffuse.xy),ti_rr_pack(float2(diffuse.z,specular.x)),ti_rr_pack(specular.yz),depth);
+    secondary_out[p+2*row]=float4(previous,1);
+    secondary_out[p+3*row]=float4(flow,0,0);
+}
+
+// The main sampled path owns specular distance. The queue and the guide
+// baker share two otherwise unused channels, with no extra GPU allocation.
+// z > 0 denotes an unfinished branch. z == 0 publishes the final distance.
+void ti_rr_set_track(uint2 p,uint branch,float travel){
+    uint2 address=p+uint2(0,3*settings.region.y);
+    float2 motion=secondary_out[address].xy;
+    secondary_out[address]=float4(motion,float(branch),travel);
+}
+void ti_rr_suspend(uint2 p,TiSignals g){
+    if(g.rr_branch!=0u)ti_rr_set_track(p,g.rr_branch,g.rr_t);
+}
+void ti_rr_resume(uint2 p,inout TiSignals g){
+    float2 data=secondary_out[p+uint2(0,3*settings.region.y)].zw;
+    g.rr_branch=uint(data.x);
+    g.rr_t=data.y;
+#if TI_WAVEFRONT
+    // Unlike Local, a wave can suspend again after leaving this branch.
+    if(g.rr_branch!=0u)ti_rr_set_track(p,0u,0);
+#endif
+}
+void ti_rr_receiver(uint2 p,float distance,bool stop,inout TiSignals g){
+    g.rr_t+=distance;
+    ++g.rr_branch;
+    if(!stop && g.rr_branch<=ti_rr_tracking+4u)return;
+    g.rr_branch=0u;
+    if(g.rr_t>0.001f && isfinite(g.rr_t))ti_rr_set_track(p,0u,g.rr_t);
+}
+void ti_rr_scatter(TiScatter x,float rough,inout TiSignals g){
+    uint id=g.rr_branch;
+    if(id==0u || id>=ti_rr_tracking)return;
+    if(id==ti_rr_surface){
+        // Roughness is perceptual, while the scatter cone stores GGX alpha.
+        // The diffuse, sheen and volume samplers mark their spread as 1.
+        g.rr_branch=x.pdf>0 && x.spread<=0.35f*0.35f?ti_rr_tracking:0u;
+    }else{
+        uint next=x.through!=0u?ti_rr_through:ti_rr_mirror;
+        bool onBranch=(x.delta!=0u || (rough<0.04f && x.spread<0.04f*0.04f));
+        g.rr_branch=onBranch && (id&3u)==next?id>>2u:0u;
+    }
+}
+#endif

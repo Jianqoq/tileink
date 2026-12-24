@@ -165,12 +165,8 @@ impl Panel {
                 })?;
             }
         }
-        let (nrd, rr) = s.ray_filters();
         let mut filters = vec![("Raw", Denoise::Off)];
-        if nrd {
-            filters.extend([("REBLUR", Denoise::Reblur), ("RELAX", Denoise::Relax)])
-        }
-        if rr {
+        if s.supports_ray_reconstruction() {
             filters.push(("RR", Denoise::RR))
         }
         self.group("Denoising  ·  Native")?;

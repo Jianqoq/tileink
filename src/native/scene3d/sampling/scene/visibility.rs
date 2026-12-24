@@ -420,7 +420,6 @@ impl GpuVisibility {
         &self,
         scene: &QueryView,
         lights: &super::GpuLights,
-        surface_rr: bool,
     ) -> Result<bool> {
         let Some(m) = &self.material else {
             return Ok(false);
@@ -440,18 +439,15 @@ impl GpuVisibility {
             || scene.material_count > m.solid_rows.len()
             || lights.base.active != 1
             || lights.extra.environment.is_none()
-            || (!surface_rr && (m.has_glass || !m.rough_base || !scene.opacity.single_cutout()))
+            || m.has_glass
+            || !m.rough_base
+            || !scene.opacity.single_cutout()
         {
             return Ok(false);
         }
         let set = lights.resolve(scene)?;
         if !lights.distant_only(&set) || set.active != 2 {
             return Ok(false);
-        }
-        if surface_rr {
-            // Thin dielectric sheets can transmit without a medium stack.
-            // The private RR receiver retains the full surface BSDF.
-            return Ok(!scene.has_coverage() && set.mesh_ranges.is_empty());
         }
         // Both primary producers need the same exact level-zero taps.
         // Check their availability before deciding to omit the hit atlas.
@@ -667,14 +663,12 @@ impl GpuVisibility {
 pub(in crate::native::scene3d) enum PrimarySource {
     Rays,
     InlinePath,
-    SurfacePath,
     Raster,
     Inline,
-    Filter,
 }
 impl PrimarySource {
     pub(super) const fn traces_camera(self) -> bool {
-        matches!(self, Self::InlinePath | Self::SurfacePath)
+        matches!(self, Self::InlinePath)
     }
 }
 
@@ -728,7 +722,7 @@ impl ViewBuffer {
         let bytes = 16 * u64::from(hits.layout.planes());
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         if source != PrimarySource::Rays {
-            let inline = matches!(source, PrimarySource::Inline | PrimarySource::Filter)
+            let inline = matches!(source, PrimarySource::Inline)
                 && hits
                     .material
                     .as_ref()

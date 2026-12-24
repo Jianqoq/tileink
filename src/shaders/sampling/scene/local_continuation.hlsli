@@ -17,7 +17,7 @@
 #endif
 // DXIL benefits from a single primary event before compaction. The
 // SPIR-V producer keeps the first indirect event with the primary.
-#if TI_LOCAL_GUIDES && (!defined(__spirv__) || TI_CACHE_QUEUE)
+#if TI_LOCAL_GUIDES && (!defined(__spirv__))
 #define TI_PRIMARY_QUEUE 1
 #define TI_LOCAL_SPLIT 0u
 #endif
@@ -55,7 +55,7 @@ uint ti_local_slot(uint tile,uint rank){
 #endif
 }
 uint ti_local_header(uint slot){
-#if TI_TILE_RECORD && !TI_CACHE_QUEUE
+#if TI_TILE_RECORD
     return (slot&~63u)*52u+(slot&63u)*16u;
 #elif TI_LOCAL_SHORT
     return (slot&~63u)*56u+(slot&63u)*16u;
@@ -81,17 +81,9 @@ void ti_finish_guides(uint slot,inout TiSignals g,out float3 primary,out float3 
     g.diffuse=matte.xyz;
     g.distance=matte.w;
     g.emission=0;
-#if TI_CACHE_QUEUE
-    // At this cut primary radiance equals the queued running sum.
-    // Recover it after tracing so it need not stay live in the loop.
-    float4 end=asfloat(path_state.Load4(ti_local_tail(slot)));
-    primary=float3(asfloat(path_state.Load2(slot+2u*TI_LOCAL_STEP+8u)),end.x);
-    fraction=end.yzw;
-#else
     float4 front=asfloat(path_state.Load4(slot+5u*TI_LOCAL_STEP));
     primary=front.xyz;
     fraction=float3(asfloat(path_state.Load2(ti_local_tail(slot)+8)),front.w);
-#endif
 }
 #endif
 bool ti_local_pop(inout uint2 p,uint lane,out uint address){
@@ -317,12 +309,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store4(at,uint4(key,hit.prim,asuint(hit.uv)));
     path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(view,beta.x)));
     path_state.Store4(at+2u*TI_LOCAL_STEP,asuint(float4(beta.yz,radiance.xy)));
-#if TI_CACHE_QUEUE
-    path_state.Store4(ti_local_tail(slot),asuint(float4(radiance.z,fraction)));
-    path_state.Store4(at+4u*TI_LOCAL_STEP,asuint(float4(g.diffuse,g.distance)));
-#else
     path_state.Store(ti_local_tail(slot),asuint(radiance.z));
-#endif
 #elif TI_LOCAL_SHORT || TI_PRIMARY_QUEUE
     path_state.Store4(at,uint4(pixelId,hit.obj,hit.prim,asuint(view.x)));
     path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(hit.uv,view.yz)));
@@ -366,9 +353,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store3(at+36,asuint(frame.vy));
     at+=48;
 #endif
-#if TI_CACHE_QUEUE
-    // The tile record above already contains the complete radiance split.
-#elif TI_LOCAL_FILTER
+#if TI_LOCAL_FILTER
     path_state.Store4(at,asuint(float4(g.diffuse,g.distance)));
     path_state.Store4(at+TI_LOCAL_STEP,asuint(float4(primary,fraction.z)));
 #if !TI_LOCAL_FIXED

@@ -223,11 +223,11 @@ impl Frame {
                             .reconstruction
                             .as_ref()
                             .ok_or("missing reconstruction")?;
-                        let mut handles = [0u64; super::super::reconstruction::RR_FORMATS.len()];
+                        let mut handles = [0u64; super::super::reconstruction::RTXPT_FORMATS.len()];
                         for (key, id) in pass.images.iter().enumerate() {
                             let i = id.index();
                             let tex = gpu.get(i);
-                            let state = if pass.session.nrd() || key + 1 == pass.images.len() {
+                            let state = if key + 1 == pass.images.len() {
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS
                             } else {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE

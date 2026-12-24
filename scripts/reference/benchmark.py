@@ -9,7 +9,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SCENES = ['interior', 'workshop', 'glass', 'automotive', 'machine', 'optics', 'water']
-FILTERS = ['reblur', 'relax', 'rr']
+FILTERS = ['rr', 'rr-f']
 STAGES = ['independent', 'stratified', 'adaptive2', 'raw', 'split', 'control',
           'caustics', *FILTERS]
 INDUSTRIAL = ('interior', 'glass', 'automotive', 'machine')
@@ -24,8 +24,6 @@ EXPERIMENTS = {
     'guided': dict(TRACE_GUIDING='on'),
     'conditional': dict(TRACE_LIGHTING='conditional'),
     'fanout': dict(TRACE_FX='caustics4'),
-    **{prefix+'-'+fx: dict(TRACE_FX=fx, TRACE_OPTICS=optics)
-       for prefix, optics in [('primary', 'off'), ('optical', 'on')] for fx in FILTERS},
 }
 
 

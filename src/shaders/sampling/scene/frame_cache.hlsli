@@ -100,26 +100,6 @@ bool ti_frame_diffuse(float4 m[16],TiLobes l){
     return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && l.alpha.x*l.alpha.y>=0.01500625f;
 }
 
-#if TI_CACHE_QUEUE
-// Test the first indirect hit before reserving a continuation. In this
-// fixed-LOD surface kernel the segment has no absorption or emission.
-// Decode into a copy so a miss retains the original hit for replay.
-bool ti_frame_resolve(TiHit hit,float3 view,TiMedia media,out float3 suffix){
-    suffix=0;
-    float4 m[16],uv;
-    float3 dn[2],departure;
-    if(!ti_path_material(hit,view,0,(TiFootprint)0,dn,m,uv,departure,true) ||
-       (uint(m[1].w)&2u)!=0u)return false;
-#if TI_SURFACE_ONLY
-    m[8].w=0;
-#endif
-    TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
-    TiLobes l=ti_material_lobes(m,hit.normal,view,boundary);
-    if(!ti_frame_diffuse(m,l))return false;
-    return ti_frame_lookup(hit.position,l.n,objects.Load(88u+80u*hit.obj),suffix);
-}
-#endif
-
 void ti_frame_insert(TiFrameVertex v,float3 radiance){
     // Only the suffix belongs to the cell. Reject overflow for the entire
     // cell rather than darkening HDR samples by clamping their energy.

@@ -97,11 +97,10 @@ impl From<Lamp> for LightKind {
 #[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
 enum Filter {
     Off,
-    Reblur,
-    Relax,
-    RR,
-    #[serde(rename = "RR_F")]
-    RrF,
+    #[serde(rename = "RR_RTXPT")]
+    Rtxpt,
+    #[serde(rename = "RR_RTXPT_F")]
+    RtxptF,
 }
 #[derive(Deserialize)]
 enum Mode {
@@ -194,6 +193,7 @@ impl Instance {
     )]
     fn material_key(&self) -> impl std::hash::Hash + Eq + use<> {
         let Surface {
+            rtxpt,
             name: _,
             count: _,
             color,
@@ -246,7 +246,7 @@ impl Instance {
             self.gpu_material,
             attenuation.map(|v| v.map(f32::to_bits)),
             glass,
-            (texture, data_maps, open_interface),
+            (texture, data_maps, open_interface, rtxpt),
             self.alpha_blend,
         )
     }
@@ -699,10 +699,8 @@ impl Session {
         if self.filter != f.filter {
             let method = match f.filter {
                 Filter::Off => None,
-                Filter::Reblur => Some(RayFilter::Reblur),
-                Filter::Relax => Some(RayFilter::Relax),
-                Filter::RR => Some(RayFilter::RayReconstruction(RayModel::Default)),
-                Filter::RrF => Some(RayFilter::RayReconstruction(RayModel::F)),
+                Filter::Rtxpt => Some(RayFilter::Rtxpt(RayModel::Default)),
+                Filter::RtxptF => Some(RayFilter::Rtxpt(RayModel::F)),
             };
             self.renderer.set_ray_plugins(
                 method
@@ -935,9 +933,9 @@ impl Session {
         reply["mega_geometry_usage"] = serde_json::to_value(ctx.mega_geometry_usage())?;
         reply["omm_triangles"] = snapshot.opacity_mapped_triangles().into();
         reply["rr_preset_hint"] = match self.filter {
-            Filter::RR => "Default".into(),
-            Filter::RrF => "F".into(),
-            _ => serde_json::Value::Null,
+            Filter::Rtxpt => "Default".into(),
+            Filter::RtxptF => "F".into(),
+            Filter::Off => serde_json::Value::Null,
         };
         if f.profiling.cluster_diagnostics {
             reply["resident_scene"] = reuse_scene.into();

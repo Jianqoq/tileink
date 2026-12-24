@@ -52,7 +52,7 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
 }
 // Reuse the decoded thin-sheet flag for light selection and the
 // matching escape weight. A separate shadow queue has no material here.
-#if (TI_RESTIR_PT && TI_DISTANT_PATH && TI_ROUGH_BASE && TI_BASE_MAP_ONLY) || ((defined(__spirv__) || TI_LOCAL_SUN_SPLIT || TI_FILTER_SUFFIX) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY)
+#if (TI_RESTIR_PT && TI_DISTANT_PATH && TI_ROUGH_BASE && TI_BASE_MAP_ONLY) || ((defined(__spirv__) || TI_LOCAL_SUN_SPLIT) && TI_SINGLE_SUN && TI_NO_GLASS && !TI_SHADOW_ONLY)
 #define TI_DECODED_AXIS 1
 #endif
 // The same proposal axis must be reconstructible in the shadow queue
@@ -67,9 +67,7 @@ float3 ti_proposal_axis(TiHit h,bool volume){
     if(TI_RAW(17).x==0)return h.normal;
     if(volume)return 0;
     uint row=objects.Load(88+80*h.obj);
-    #if !TI_FUSED_RR_CAMERA
     if(row>=TI_ROWS(0).y)return h.normal;
-#endif
     if(read_image(0,int2(8,row)).z>0 || read_image(0,int2(10,row)).w>0)return 0;
     return h.normal;
 #endif
@@ -111,26 +109,8 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     r.density=ti_sky_mixture(r.direction,axis,r.density);
     return r;
 }
-#if TI_DAYLIGHT && TI_DEFERRED
-// Light-tree sorting preserves emitter order for a pair of distant lights.
-// Project the sky's mean luminance direction and its isotropic remainder
-// onto the receiver. The actual sample still uses the full HDR map.
-float ti_daylight_sky_mass(TiHit hit){
-    float4 sky=asfloat(TI_RAW(24));
-    float sun=ti_node_score(2u,hit.position,hit.normal);
-#if TI_ORDERED_MATH
-    float projected=ti_rg_incidence(hit.normal,sky.xyz);
-#else
-    float projected=dot(hit.normal,sky.xyz);
-#endif
-    float diffuse=TI_LOAD(light_tree,ti_node_at(3u,1)).w*(sky.w+max(0.0f,projected));
-    // Retain support when the directional approximation misses a light.
-    return 0.025f+0.95f*((sun+diffuse)>0?diffuse/(sun+diffuse):0.5f);
-}
-#endif
 // The same direct-light proposal also weights an escaping BSDF sample.
 // Keep its sidedness even when a per-face material overrides the instance.
-#define TI_KEEP_AXIS (TI_FUSED_RR_CAMERA && TI_STANDARD && TI_SURFACE_ONLY && !TI_DEFERRED && !TI_INLINE_PATH)
 struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
@@ -138,9 +118,6 @@ struct TiConnection {
     // Zero uses the tree except for an explicit projected probability.
     // Negative reserves the connection for the sun.
     float sky_mass;
-#if TI_KEEP_AXIS
-    bool two_sided;
-#endif
     uint id;
 #if TI_RESTIR_PT
     uint key;
@@ -158,9 +135,6 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #else
     float3 axis=ti_proposal_axis(h,volume);
 #endif
-#if TI_KEEP_AXIS
-    c.two_sided=!any(axis!=0);
-#endif
     uint key=0;
     weight=1;
 #if !TI_SINGLE_LIGHT
@@ -174,53 +148,14 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
         c.mass=ti_source_mass(key,h.position,axis);
     }else
 #endif
-#if TI_DAYLIGHT
-    if(daylight && transmit){
-        // A diffuse sheet can receive sunlight on either side. Keep
-        // this delta sample deterministic and sample sky on the path.
-        c.sky_mass=-1;
-    }
-#if TI_DEFERRED
-    else if(daylight){
-        // Deferred uses its sky projection for both directions of MIS.
-        c.sky_mass=ti_daylight_sky_mass(h);
-        key=uint(uv.y<c.sky_mass);
-        weight=rcp(key!=0u?c.sky_mass:1.0f-c.sky_mass);
-        if(key!=0u)uv.y=min(uv.y*weight,0.99999994f);
-    }
-#endif
-    // Path keeps the independent light-selection dimension for opaque
-    // receivers, even if an unrelated sheet opts into sunlight separation.
-    else
-#endif
     {
         float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
-#if TI_PROJECTED_SKY && TI_KEEP_AXIS
-        // A delta light cannot be reached by a diffuse BSDF trial. Allocate
-        // two trials by projected irradiance, reserving one for continuation.
-        // A zero axis means a two-sided receiver.
-        float sun=TI_LOAD(light_tree,ti_node_at(2u,1)).w;
-        if(any(axis!=0))sun*=saturate(dot(axis,-TI_LOAD(emitters,ti_emitter_at(0u,1)).xyz));
-        float sky=TI_LOAD(light_tree,ti_node_at(3u,1)).w*3.14159265359f;
-        float delta=saturate(2.0f*sun/max(1e-12f,sun+sky));
-        // The continuation can always sample the sky. When the sun needs
-        // the entire direct draw, its sky competitor therefore has zero
-        // mass. Only the delta light needs a floor at grazing incidence.
-        c.sky_mass=min(0.975f,1.0f-delta);
-        key=uint(u.y<c.sky_mass);
-        weight=rcp(key==1u?c.sky_mass:1.0f-c.sky_mass);
-#else
         if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
-#endif
     }
 #endif
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
     const uint kind=6u;
-#elif TI_PROJECTED_SKY && TI_KEEP_AXIS
-    // The projected proposal has exactly two entries in this order.
-    // Select the sampler without a dependent read of the emitter table.
-    uint kind=key==0u?0u:6u;
 #else
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
 #endif

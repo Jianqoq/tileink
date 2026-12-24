@@ -126,11 +126,9 @@ struct Context {
             p.pInNormals = img[1];
             p.pInDiffuseAlbedo = img[3];
             p.pInSpecularAlbedo = img[4];
-            if (mask & 2) p.pInSpecularHitDistance = img[5];
-            p.pInColor = img[6];
-            if (mask & 4) p.pInDiffuseHitDistance = img[7];
-            p.pInMotionVectorsReflections = img[8];
-            p.pInOutput = img[9];
+            p.pInColor = img[5];
+            p.pInMotionVectorsReflections = img[6];
+            p.pInOutput = img[7];
             p.pInWorldToViewMatrix = const_cast<float*>(frame.current.view);
             p.pInViewToClipMatrix = const_cast<float*>(frame.current.projection);
         }
@@ -153,7 +151,7 @@ struct Context {
         c.InTargetHeight = height;
         c.InPerfQualityValue = quality;
         c.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
-        c.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_Linear;
+        c.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
         c.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
         c.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
             NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
@@ -165,17 +163,18 @@ struct Context {
         sr.Feature.InPerfQualityValue = quality;
         // Store 1 - hardware depth to retain precision in the FP16 guide.
         sr.InFeatureCreateFlags = c.InFeatureCreateFlags | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
-        const unsigned count = mask ? 10 : 9;
+        c.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+        const unsigned count = mask ? 8 : 9;
         if (device.vk) {
             auto cmd = reinterpret_cast<VkCommandBuffer>(command);
             if (!feature) check(mask
                 ? NGX_VULKAN_CREATE_DLSSD_EXT1(device.vk,cmd,1,1,&feature,params,&c)
                 : NGX_VULKAN_CREATE_DLSS_EXT1(device.vk,cmd,1,1,&feature,params,&sr), "Vulkan create");
-            NVSDK_NGX_Resource_VK refs[10], *textures[10];
+            NVSDK_NGX_Resource_VK refs[9], *textures[9];
             for (unsigned i=0;i<count;++i) {
                 const bool output = i + 1 == count;
-                const auto format = mask && (i == 0 || i == 8) ? VK_FORMAT_R16G16_SFLOAT :
-                    mask && (i == 2 || i == 5 || i == 7) ? VK_FORMAT_R32_SFLOAT :
+                const auto format = mask && (i == 0 || i == 6) ? VK_FORMAT_R16G16_SFLOAT :
+                    mask && i == 2 ? VK_FORMAT_R32_SFLOAT :
                     VK_FORMAT_R16G16B16A16_SFLOAT;
                 refs[i] = NVSDK_NGX_Create_ImageView_Resource_VK(
                     reinterpret_cast<VkImageView>(images[i+count]),reinterpret_cast<VkImage>(images[i]),
@@ -197,7 +196,7 @@ struct Context {
             if (!feature) check(mask
                 ? NGX_D3D12_CREATE_DLSSD_EXT(cmd,1,1,&feature,params,&c)
                 : NGX_D3D12_CREATE_DLSS_EXT(cmd,1,1,&feature,params,&sr), "DX12 create");
-            ID3D12Resource* textures[10];
+            ID3D12Resource* textures[9];
             for (unsigned i=0;i<count;++i) textures[i]=reinterpret_cast<ID3D12Resource*>(images[i]);
             if (!mask) {
                 NVSDK_NGX_D3D12_DLSS_Eval_Params p{};
@@ -213,7 +212,7 @@ struct Context {
 };
 }
 
-TK_API uint32_t tileink_rr_version() {return 4;}
+TK_API uint32_t tileink_rr_version() {return 5;}
 TK_API uint32_t tileink_dlss_features(Runtime* runtime) {return runtime->features;}
 TK_API bool tileink_dlss_size(Runtime* runtime, uint32_t w, uint32_t h, uint32_t mode, uint32_t* size) noexcept {
     try {
@@ -241,7 +240,7 @@ TK_API void* tileink_rr_create(Runtime* device, uint32_t mask, uint32_t preset,
     uint32_t mode, uint32_t w, uint32_t h) noexcept {
     try {
         std::lock_guard guard(lock);
-        if ((mask && mask != 14) || mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
+        if ((mask && mask != 8) || mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
         return new Context(*device, mask, preset, mode, w, h);
     } catch (...) {return nullptr;}
 }

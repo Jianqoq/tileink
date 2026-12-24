@@ -20,7 +20,7 @@
 - Bevy 实体挂载 `RayLight` 后，系统按可见性和世界变换提取方向光、点光、聚光或矩形光。常量自发光网格参与选灯，贴图自发光仍在命中时求值。
 - Studio 的 Ray tracing 页分别设置 Scene 和 Game。项目保存到 `sampling.transport`，默认关闭。旧版 `sampling.rays` 预算不会开启新视口。Vulkan 必须在创建设备时请求射线查询能力。
 - 视口选择分层、独立或自适应采样。辐射缓存默认关闭。Path 可以显式选择实验性的当帧 ORCA，离线参考保留完整求积。
-- 降噪可选 Raw、REBLUR、RELAX 或原生 DLSS RR。各自单独运行，原生 RR 的输入和输出尺寸相同。光追视口不继承光栅视口的超分辨率和 MSAA。独立的光栅海面、天空和雾尚未参与此积分器。
+- 视口可输出 Raw 或选择原生分辨率的 DLSS RR。RR 使用 RTXPT 引导，输入与输出尺寸相同。
 
 ### 让变形数据常驻 GPU
 
@@ -121,7 +121,7 @@ let settings = pbr::RaySettings {
 };
 ```
 
-`indirect_denoise` 依次设置漫反射 GI、反射、折射的空间降噪强度。每项为 0 到 1，默认全零。各分量使用相机完整的 SPP，开关降噪不改变采样序列或预算。全零时不创建分量图。该空间滤波独立于 NRD 和 RR。
+`indirect_denoise` 依次设置漫反射 GI、反射、折射的空间降噪强度。每项为 0 到 1，默认全零。各分量使用相机完整的 SPP，开关降噪不改变采样序列或预算。全零时不创建分量图。该空间滤波独立于 RR。
 
 在 Studio 的 Ray tracing → Path schedule 中，Scene 和 Game 相机可分别选择 Local。也可以设置 `pbr::RaySettings::schedule`、`GpuTransport::schedule` 或 `GpuReferenceTracer::schedule` 为 `PathSchedule::Local`。Bevy 项目使用 `rays::Options::local_paths`，不能同时启用 `wavefront`。默认仍为 Megakernel。用 `Renderer3D::ray_schedule()` 或底层对象的 `active_schedule()` 查询当前输出所用的调度。反弹上限低于 2 时没有可压紧的后续路径，使用 Megakernel。
 
@@ -131,7 +131,7 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 
 在使用单个方向光与环境光、规则二值裁剪和固定级别基础色的 Hybrid Deferred Local 单样本路径中，若关闭轮盘且不需要额外信号，整帧队列可能一次完成首段和续追两次调度。DX12 还需要使用线性基础色缓存。超过 9 行时，整帧分配受 128 MiB 和设备单缓冲上限共同约束，超出则继续分带复用。通用固定层级记录为 56 字节。DX12 使用光栅编号且场景所有实例槽都能用 20 位表示时，RAW 将区域内的两个像素坐标与实例槽合在一个 32 位字中。记录缩至 52 字节，原生 1080p 整帧队列从 110.74 MiB 降至 102.83 MiB。三角形编号保留完整 32 位，路径浮点数据保持原精度。见[调度与显存实测](hybrid-local-rough.md#减少-local-队列的分批调度)。
 
-开启 RR 或 NRD 时，满足条件的 1 SPP 视图也能使用紧凑队列。固定纹理层级的过滤路径每条 96 字节，需要保留纹理足迹时为 112 字节。RR 单滤镜可以只输出命中距离和材质引导数据，同时保留完整的 HDR、表面运动和反射运动。见[风动森林对照](hybrid-filtered-local.md)。
+开启 RR 的视图可以使用符合条件的紧凑队列。
 
 在 `reference_trace live`、`bench` 或离线参考模式中设置 `TRACE_SCHEDULE=local`，控制台打印实际调度。默认值为 `mega`。参见[功能与性能验证](local-coverage.md)、[最初的对照实验](hybrid-local.md)和[路径状态与调度复测](hybrid-local-reconstruction.md)。
 
@@ -139,17 +139,17 @@ Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 
 
 单个方向光加环境光、固定层级的基础色贴图和规则二值裁剪是 Local 可以优化的一类场景。优化要求 Hybrid Deferred、1 SPP、关闭轮盘、标准粗糙材质、无镜面透射和体介质。叶片仍可双面漫透射。增加光源、更换材质或改变输出要求时会重新判断。
 
-DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。符合条件的单样本 Path 可以在一次调度中完成相机求交、各次反弹和 RR 引导输出。Vulkan 还支持一次完成部分裁剪材质的 RAW、无需独立次级运动的双分量 NRD 和共享引导的 RR。各路径仍用硬件内联光追。省去队列后，驱动报告的显存用量仍可能增加。
+DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。符合条件的单样本 Path 可以在一次调度中完成相机求交、各次反弹和 RR 引导输出。各路径仍用硬件内联光追。省去队列后，驱动报告的显存用量仍可能增加。
 
 调用 `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` 可请求 RayGen。设备、调度尺寸或算法不支持时使用 Compute。`renderer.ray_entry()` 返回最近一次输出实际使用的入口，切换偏好不会清空历史。`ray_schedule()` 返回调度方式，融合后的单次调度显示为 `Megakernel`，Local 偏好仍保留。
 
 着色器根据当前材质表和光源选择变体。只有确认整个材质表无需实体介质栈时才省去体积计算，只有没有 IES 配光时才省去配光表查询。更改材质或配光会在下一次渲染时重新选择。
 
-当视口只需要首个光栅命中时，光照阶段从实例和三角形编号重建表面，随即解码材质。光栅边界存在歧义时仍使用硬件求交。上述裁剪场景中，单个内置滤镜在 DX12 或支持融合执行的 Vulkan 设备上可以直接接收该阶段写出的引导数据。RR 保留独立的表面与反射运动，NRD 使用表面运动。多采样覆盖、其他插件读取引导数据或材质不满足条件时，继续使用独立解析和滤镜准备阶段。
+当视口只需要首个光栅命中时，光照阶段从实例和三角形编号重建表面，随即解码材质。光栅边界存在歧义时仍使用硬件求交。
 
-DX12 保留分段调度。符合条件的 RAW 路径将区域内像素位置和实例槽无损合并，最多支持 2²⁰ 个实例槽，超出时使用常规记录。NRD 在第一次间接命中时压紧路径。仅待续追的像素临时借用自身的全精度输出位置保存反照率与粗糙度，续追完成后写回辐射值。见[融合前后逐帧对比](hybrid-cutout-fusion.md)与[前一轮逐反弹诊断](hybrid-cutout-scheduling.md)。
+DX12 保留分段调度。符合条件的 RAW 路径将区域内像素位置和实例槽无损合并，最多支持 2²⁰ 个实例槽，超出时使用常规记录。
 
-`supports_deferred_direct()` 判断配置是否兼容。固定预算的 Hybrid 支持 Megakernel 或 Local 的 1 到 4 SPP。使用 RR 或 NRD 时 Local 也支持更高采样数。分量空间降噪仅支持 Raw、1 到 4 SPP。
+`supports_deferred_direct()` 判断配置是否兼容。固定预算的 Hybrid 支持 Megakernel 或 Local 的 1 到 4 SPP。使用 RR 时 Local 也支持更高采样数。分量空间降噪仅支持 Raw、1 到 4 SPP。
 
 ## HDR 环境
 
@@ -171,14 +171,11 @@ renderer.set_ray_environment(Some(map.rotated(orientation.to_array())?))?;
 | --- | --- | --- |
 | `schedule` | Megakernel | Wavefront 每跳压缩存活路径并间接调度。Sorted 仅把第一次延伸的命中按材质分组，批量查可见性，后续反弹留在同一次着色器调用中。两者都需要路径状态显存。 |
 | `joint_mis` | 开启 | 独立采样把光源选中概率和选中后的方向密度相乘。连接和散射命中使用同一概率。 |
-| `secondary_motion` | 自动 | 原生 RR 使用次级运动。REBLUR 和 RELAX 默认使用首命中运动，可以显式覆盖。 |
 | `path_guiding` | 关闭 | 从上一帧首命中方向增量训练粗、细两层世界空间表。前两个顶点中满足条件的漫反射表面可查询至多两个方向峰，显式连接与散射使用相同的混合密度。与 ORCA 互斥。 |
 | `caustics` / `caustic_branches` | 关闭 / 2 | 首次漫反射后遇到低粗糙度金属或透射材质，复用前缀并平均 2 或 4 条后续路径。没有覆盖全部焦散路径。 |
 | `cache` | `RadianceCache::Native` | `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` 手动指定当前帧的种子像素比例和最小世界空间网格边长。仅在支持的 Path 配置下生效。100% 直接使用 Native。详见[全路径追踪实测](path-forest.md)。 |
 
-在 Path 中，带分离光照和光学引导的 Local 路径满足条件时可一次执行，`ray_schedule()` 报告 `Megakernel`，无需分配局部继续队列。新增的带贴图情形要求 1 SPP 分层采样、单分支、只读固定基础层的线性重复纹理、宽度为 2 的幂的单张图集、无实体介质、没有发光表面且只有远处光源。薄片透射保留完整计算。最后一次散射后，遮挡查询仍决定是否累加天空和相应的 MIS 权重。更换材质或光源会重新判断这些条件。
-
-内置 RR 独占这些引导数据且满足融合条件时，积分着色器直接写入原生分辨率的颜色、深度、法线和粗糙度、两种反照率、命中距离以及独立的表面和反射运动。若光学引导与着色路径的相机射线受浮点舍入影响而不同，单独求交以保留深度和运动身份。外部消费者仍可请求完整的中间输出。
+Path 的 Local 调度在满足条件时能融合执行。RR 使用合并的 HDR 和引导数据。
 
 ### 自适应采样的目标误差
 
@@ -192,9 +189,7 @@ renderer.set_ray_environment(Some(map.rotated(orientation.to_array())?))?;
 
 原生 `GpuTransport` 还提供实验性 `vertex_merging`。开启后设置正的 `photon_radius`，使用 Megakernel，关闭缓存和焦散分裂。关闭合并且半径为正时，光子只引导采样。见[固定预算和同误差对照](native-budget.md)。
 
-次级引导在 GPU 分开记录反射、折射的运动和命中对象。运动来自虚像或折射的近似视深。折射链最多跟踪九段，按每段介质修正视深。曲面回退到表面运动时重新检查目标身份。旧投影越界、目标身份不符或镜头切换时丢弃对应向量。直接调用底层 API 处理移动物体时，需要在可见性阶段先调用 `enable_secondary_motion()` 保留上一帧姿态。
-
-RR 分别接收普通运动和镜面反射运动。当封闭介质以透射为主、光线完整离开介质栈、出射方向近似平行且几何距离与视深估计之差不超过首交处一个像素的足迹时，普通运动与深度取自透射虚像。对薄层玻璃，若双界面反射率估计 `2F/(1+F)` 达到一半且有反射命中，普通运动与深度成对取自反射虚像。反射方向有命中时，使用反射目标的虚像法线和反射距离来保留倒影里的转角。透镜和开放水面沿用原有引导。这个判定不依赖历史有效性。反射与透射的辐射度依旧合成一张 HDR 图进行一次 RR 重建。Deferred 的分离间接光缓冲不参与这一过程。
+表面和反射运动分别传给 RR。深度、法线和反照率按相机路径生成，详见 [RR 引导](reference-transport.md#dlss-ray-reconstruction)。
 
 [原生分辨率测量与复现](path-experiments.md)包含分档误差、显存口径和选项取舍。
 

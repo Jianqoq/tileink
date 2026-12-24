@@ -56,13 +56,10 @@ impl Studio {
             .as_ref()
             .map(|g| ReconstructionSupport::query(&g.ctx))
     }
-    pub fn ray_filters(&self) -> (bool, bool) {
-        self.gpu.as_ref().map_or((false, false), |g| {
-            (
-                g.ctx.supports_nrd(),
-                g.ctx.supports_dlss_ray_reconstruction(),
-            )
-        })
+    pub fn supports_ray_reconstruction(&self) -> bool {
+        self.gpu
+            .as_ref()
+            .is_some_and(|g| g.ctx.supports_dlss_ray_reconstruction())
     }
     pub fn next_filter(&mut self) {
         self.settings.filter = self.successor(self.settings.filter);

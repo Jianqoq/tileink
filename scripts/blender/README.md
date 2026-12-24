@@ -16,9 +16,15 @@ In Blender Preferences choose **Install from Disk**, select `target/blender/tile
 
 The worker requires a supported hardware ray query device and Tileink's normal shader compiler setup. If discovery fails set `TILEINK_NATIVE_DXC_PATH` to the DXC executable before starting Blender. For a source checkout you can override the two worker paths with `TILEINK_BLENDER_DX12` and `TILEINK_BLENDER_VULKAN`. Use absolute paths to trusted executables.
 
-From extension 0.1.3 onward, choose **RR** for the runtime default or **RR (F)** to request preset F. Switching the preset starts a new history. This is an SDK hint. The worker reports the request in `rr_preset_hint`. Rebuild the optional RR bridge (ABI 4) together with the extension. Older bridges cannot receive separate motion textures. The default extension zip excludes SDK binaries.
+### DLSS Ray Reconstruction
 
-For fine gaps, rails or bevels in stills and animations, choose **Hybrid** or **Path** with **RR** or **RR (F)**, set **Radiance cache → Off** and use more than one sample. With Path and RR the center hit supplies depth, normals and motion. The remaining paths sample the pixel footprint before reconstruction, with no additional projection jitter. The first sample uses the shared hit from raster visibility when available, or from the primary ray query. Additional samples test visibility at different positions inside the pixel. This costs extra primary intersections at the same sample count. One sample cannot capture partial coverage within a frame. RR receives combined HDR for pixels with scattered light. Directly visible emission and sky retain measured coverage when no scattering contributes. REBLUR and RELAX can leave grain from other surfaces on narrow edges. In this mode, animation and viewport RR use the same pixel footprint as stills. At 1 SPP, RR uses temporal projection jitter. See [Hybrid coverage and denoising](../../docs/native/hybrid-coverage.md).
+Under **Render Properties → Tileink → Ray filter**, choose **RR · RTXPT** (`RR_RTXPT`) for the runtime preset or **RR · RTXPT (F)** (`RR_RTXPT_F`) for preset F. Re-select the filter in projects that used a removed preset. Rebuild both workers and the ABI 5 bridge together. Older DLLs cannot be loaded.
+
+The bridge follows the [RTXPT 1.9 RR bindings](https://github.com/NVIDIA-RTX/RTXPT/blob/303b408ab81790a5051abd7573830b7a4112eb8e/Rtxpt/Sample.cpp#L3712-L3776). Each frame sends combined HDR, reverse-Z hardware depth, surface and reflection motion, diffuse and specular albedo and packed world normal/roughness to one RR evaluation. Reflection distance is used locally. No hit-distance textures, transparency layers, separate sunlight or residual correction are submitted. The copy to the viewport restores only the sample-validity alpha.
+
+Tileink still performs intersection, material evaluation and light transport. The camera sample drives up to three guide layers. Smooth branches can require additional intersection queries. Path uses a single jittered guide position even at multiple SPP.
+
+Rust viewports use `RayFilter::Rtxpt(RayModel::F)` or `RayFilter::Rtxpt(RayModel::Default)`. For standalone `GpuRayFilter` use, set `GpuTransport.rtxpt_guides` before tracing. The reference worker accepts `TRACE_FX=rr` and `TRACE_FX=rr-f`.
 
 ### ReSTIR PT Enhanced
 
@@ -78,32 +84,23 @@ blender --background --factory-startup --python-exit-code 1 --python scripts/ble
 
 ### Optional DX12 runtime for foliage
 
-With an extracted Microsoft.Direct3D.D3D12 1.620 package, you can build a separate local zip for DXR 1.2 opacity micromaps. For example, if the package is present in the NRD build tree, run
+With Microsoft.Direct3D.D3D12 1.620 extracted to `target/agilitysdk`, you can build a separate local zip for DXR 1.2 opacity micromaps.
 
 ```powershell
-./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe" -AgilitySdk "target/nrd-build/_deps/agilitysdk-src"
+./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe" -AgilitySdk "target/agilitysdk"
 ```
 
 Install `target/blender-620/tileink-windows-x64.zip` from disk. This version packages Microsoft's signed x64 `D3D12Core.dll` and exports the SDK selection from the DX12 executable at startup. The renderer and NGX share the same runtime. The standard package and any system-wide settings stay unchanged. A worker path override takes precedence over the bundled worker.
 
-### Optional NVIDIA filters
+### Optional NVIDIA bridge
 
-Continuous 1 SPP Path with stratified sampling and RR (F) now cycles through 128 Halton positions at native resolution. This applies with the radiance cache off and without ReSTIR PT, guiding or caustics. The first eight positions match the previous cycle. Only RR retains image history for this change. A single F12 render gains no additional samples.
-
-For eligible fused 1 SPP Path draws with RR (F), joint MIS, one directional light and a constant sky, Tileink adjusts the direct light choice per surface. When projected sunlight matches or exceeds the estimated sky contribution, the direct draw targets the sun. The BSDF continuation still samples the sky. Environment maps and multiple lamps keep their existing samplers.
-
-At native resolution, Tileink checks the low-frequency brightness of RR output against the same frame's linear HDR samples. The resolve adjusts only statistically supported differences across neighbouring regions. It keeps the camera exposure, sampling budget and history intact. See [radiance reconstruction](../../docs/native/reference-transport.md#rr-重建与平均亮度).
-
-RR tracks smooth dielectric reflections independently of surface motion. At 1 SPP, eligible Deferred Local scenes with a single directional light, a concentrated HDR sky and diffuse thin sheets resolve direct sunlight separately from stochastic radiance. At higher sample counts the existing multisample coverage path stays active. See [the image comparison and limitations](../../docs/native/forest-ptlas-rr.md).
-
-RR can follow objects seen through thin closed panes. It pairs their apparent depth with their motion and keeps independent reflection motion. Both contributions share a single HDR input, so strong reflections may obscure a dim interior. See the [moving windshield comparison](../../docs/native/experiments/riverbend-water.md).
+With the Vulkan SDK installed, run `./scripts/ps1/build_ray_filters.ps1 -AcceptDlssLicense` after reviewing the DLSS license. Alternatively pass `-VulkanHeaders` with the path to the include directory.
 
 The ZIP contains no vendor bridge DLLs. The extension uses the same native SDK adapters as the renderer. For example, with existing bridges built in this checkout, start Blender from the following environment.
 
 ```powershell
-$env:TILEINK_NRD = (Resolve-Path target/nrd/Release/tileink_nrd.dll).Path
-$env:TILEINK_DLSS_RR = (Resolve-Path target/nrd/Release/tileink_rr.dll).Path
-$env:PATH = "$(Resolve-Path target/nrd/Release);$env:PATH"
+$env:TILEINK_DLSS_RR = (Resolve-Path target/rr/Release/tileink_rr.dll).Path
+$env:PATH = "$(Resolve-Path target/rr/Release);$env:PATH"
 & "F:/Blender/blender.exe"
 ```
 
@@ -117,11 +114,11 @@ Use [test_path_roulette.py](test_path_roulette.py) with the two release workers 
 
 For the experimental current-frame cache, set **Transport → Path**, **Samples → 1**, and **Bounces → 2** or higher. Select **Radiance cache → ORCA (experimental)**. **ORCA seed pixels** is a manual percentage in (0, 100], initially 6.25. **ORCA cell size** is the smallest cell edge in scene units, initially 0.0625. Both settings stay fixed until edited. The cache defaults to Off. This Tileink implementation is inspired by [ORCA](https://advances.realtimerendering.com/s2026/index.html) and needs no separate cache SDK.
 
-At 1920 × 1080, 6.25% selects 129,600 seed pixels. All 2,073,600 pixels still trace their own camera ray. An eligible diffuse secondary hit can share a seed path's remaining radiance. Misses trace normally. Spatial sharing is approximate and can soften indirect lighting. For independent paths choose **Off** or **100%**. When rounding yields the entire image, the renderer bypasses the cache and preserves ordinary Path sampling, bounce limits and filter history. RR and NRD can still use their own temporal history.
+At 1920 × 1080, 6.25% selects 129,600 seed pixels. All 2,073,600 pixels still trace their own camera ray. An eligible diffuse secondary hit can share a seed path's remaining radiance. Misses trace normally. Spatial sharing is approximate and can soften indirect lighting. For independent paths choose **Off** or **100%**. When rounding yields the entire image, the renderer bypasses the cache and preserves ordinary Path sampling, bounce limits and filter history. RR still uses temporal history.
 
 Worker requests use `cache: "Orca"`, `orca_seed_percent` and `orca_voxel_size`. Check `orca_active`, `orca_seed_pixels` and `orca_effective_percent` in the reply. The count measures selected pixels, not cache hits. Use `cache: "Off"` for independent paths. Run `scripts/blender/test_orca.py` with the two release workers to check the add-on settings, pixel counts and bypass behavior.
 
-REBLUR and RELAX use NVIDIA NRD. RR uses DLSS Ray Reconstruction at native resolution. These settings apply to Tileink renders. Blender's Cycles denoiser is independent. Off is the default. Each F12 render starts with empty temporal history. Sequencing independent F12 images also restarts RR on every frame. Use **Render Animation** (Ctrl+F12) for temporal reconstruction. A viewport owns its worker. An animation retains its own worker per scene, view layer and backend until completion or cancellation, even with Persistent Data disabled. History starts over at a camera switch or nonconsecutive animation frame. The worker reply reports the accepted filter frame in `history_index` (zero on reset, null without a filter). A single frame can lose shadows or fine reflections with temporal reconstruction, so check the raw output as well.
+RR uses DLSS Ray Reconstruction at native resolution. These settings apply to Tileink renders. Blender's Cycles denoiser is independent. Off is the default. Each F12 render starts with empty temporal history. Sequencing independent F12 images also restarts RR on every frame. Use **Render Animation** (Ctrl+F12) for temporal reconstruction. A viewport owns its worker. An animation retains its own worker per scene, view layer and backend until completion or cancellation, even with Persistent Data disabled. History starts over at a camera switch or nonconsecutive animation frame. The worker reply reports the accepted filter frame in `history_index` (zero on reset, null without a filter). A single frame can lose shadows or fine reflections with temporal reconstruction, so check the raw output as well.
 
 ## What crosses the boundary
 
@@ -149,7 +146,7 @@ For textured foliage the following two inputs have separate roles.
 * Connect the same image's Color to Base Color and its Alpha through Math → Round to Alpha for a 0.5 cutout. A direct Alpha link uses the renderer's blend policy. A color texture alone leaves coverage opaque.
 * Where Blender exposes Principled Thin Wall, a constant enabled flag maps Subsurface Weight to Tileink's thin diffuse transmission. The weight can come from a number, a Value node, an object scalar attribute or a small tree of Subtract nodes. This redistributes diffuse energy between sides of the surface. It does not model full subsurface transport or prescribe the resulting pixel brightness.
 
-Hybrid can use raster visibility and Deferred direct lighting with both cutouts and direct Alpha links. The visibility pass discards holes before writing depth and primitive IDs. It follows the same closest-hit rule as Path, including base, vertex and texture alpha. Round selects a hard 0.5 cutoff. Direct Alpha links use the renderer's blend cutoff (default 0.5) for closest hits and continuous transmittance on shadow rays. Neither mode composites a stack of partially transparent camera surfaces. Thin Wall controls backlighting independently. Reflections, refraction, shadows and indirect light still trace rays. In 0.1.4, RR, REBLUR and RELAX reuse the resolved G-buffer and Deferred lighting even for cutouts with a fixed-topology pose. Local supports more than four samples with a filter. With filtering, sample zero uses the raster hit and each subsequent sample retains its own visibility test. GPU-authored instance transforms still need ray queries. Other eligibility checks, including support for primitive IDs and compatible mesh layouts, still apply.
+Hybrid can use raster visibility and Deferred direct lighting with both cutouts and direct Alpha links. The visibility pass discards holes before writing depth and primitive IDs. It follows the same closest-hit rule as Path, including base, vertex and texture alpha. Round selects a hard 0.5 cutoff. Direct Alpha links use the renderer's blend cutoff (default 0.5) for closest hits and continuous transmittance on shadow rays. Neither mode composites a stack of partially transparent camera surfaces. Thin Wall controls backlighting independently. Reflections, refraction, shadows and indirect light still trace rays. RR reuses the resolved G-buffer and Deferred lighting even for cutouts with a fixed-topology pose. Local supports more than four samples with a filter. With filtering, sample zero uses the raster hit and each subsequent sample retains its own visibility test. GPU-authored instance transforms still need ray queries. Other eligibility checks, including support for primitive IDs and compatible mesh layouts, still apply.
 
 Fixed-topology Blender poses upload two RGBA32F texels per vertex for position and normal. The raster and ray passes share this layout. The bind mesh supplies UVs and indices, and motion history retains the previous positions.
 

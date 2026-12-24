@@ -45,7 +45,7 @@ edges where the recorder retains them and runs only when requested.
 
 ## Texture exchange and 3D
 
-The [Blender extension](scripts/blender/README.md) provides a Tileink viewport and final renders on Windows. The [native ray plugin API](docs/native/render-plugins.md) exposes per-view reconstruction and ordered linear effects. It also supports existing NRD and DLSS Ray Reconstruction settings.
+The [Blender extension](scripts/blender/README.md) provides a Tileink viewport and final renders on Windows. The [native ray plugin API](docs/native/render-plugins.md) exposes per-view reconstruction and ordered linear effects. It supports raw output and native DLSS Ray Reconstruction with RTXPT-style guides.
 
 Open the [interactive model viewer](viewer/README.md) with `cargo run --release --manifest-path viewer/Cargo.toml`. The independent application uses native gfx_ui and Shadcn controls. It accepts GLB, glTF, OBJ with MTL, and ASCII or binary STL. Its desktop and importer dependencies stay out of the renderer crate.
 

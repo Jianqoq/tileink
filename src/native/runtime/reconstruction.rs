@@ -196,22 +196,23 @@ impl Session {
     pub(crate) fn filter(
         ctx: &crate::NativeContext,
         size: [u32; 2],
-        preset: Option<u32>,
-        relax: bool,
+        preset: u32,
     ) -> Option<Rc<Self>> {
         Some(Rc::new(Self {
-            engine: Engine::Filter(ray_sdk::Filter::new(ctx, size, preset, relax)?),
+            engine: Engine::Filter(ray_sdk::Filter::new(ctx, size, preset)?),
             size,
             output: size,
         }))
     }
-    pub(crate) const fn nrd(&self) -> bool {
-        matches!(&self.engine,Engine::Filter(f) if f.nrd())
+    pub(crate) const fn rr_formats(&self) -> Option<&'static [crate::ShaderTextureFormat]> {
+        match &self.engine {
+            Engine::Filter(_) => Some(&RTXPT_FORMATS),
+            _ => None,
+        }
     }
     pub(crate) const fn image_count(&self) -> usize {
-        match &self.engine {
-            Engine::Filter(f) if !f.nrd() => RR_FORMATS.len(),
-            Engine::Filter(_) => 9,
+        match self.engine {
+            Engine::Filter(_) => RTXPT_FORMATS.len(),
             _ => 4,
         }
     }
@@ -251,9 +252,9 @@ impl Drop for Native {
         unsafe { (self.api.destroy)(self.handle.as_ptr()) }
     }
 }
-// RR v4 order mirrors Context::setup in build/nrd/rr.cpp. Both velocities
-// have two components. Depth and hit distances keep full scalar precision.
-pub(crate) const RR_FORMATS: [crate::ShaderTextureFormat; 10] = {
+// Motion, normal/roughness, hardware depth, diffuse and specular albedo,
+// combined radiance, reflection motion and the single reconstructed result.
+pub(crate) const RTXPT_FORMATS: [crate::ShaderTextureFormat; 8] = {
     use crate::ShaderTextureFormat::{R32Float, Rg16Float, Rgba16Float};
     [
         Rg16Float,
@@ -261,9 +262,7 @@ pub(crate) const RR_FORMATS: [crate::ShaderTextureFormat; 10] = {
         R32Float,
         Rgba16Float,
         Rgba16Float,
-        R32Float,
         Rgba16Float,
-        R32Float,
         Rg16Float,
         Rgba16Float,
     ]
@@ -282,7 +281,7 @@ pub(crate) struct Pass {
 }
 impl Pass {
     pub fn outputs(&self) -> &[ResourceId] {
-        &self.images[self.images.len() - if self.session.nrd() { 3 } else { 1 }..]
+        &self.images[self.images.len() - 1..]
     }
     pub fn record(&self, command: usize, images: &[u64]) -> Result<()> {
         let s = &self.session;

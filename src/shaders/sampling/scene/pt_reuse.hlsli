@@ -109,15 +109,6 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
         // Otherwise the terminal light is the stored pivot itself.
         bool nee=b==depth && !escape;
         float sky_mass=0;
-#if TI_DAYLIGHT
-        // Match the primary proposal even when the donor was opaque.
-        // Sunlight itself is paid locally on a split sheet. Its BSDF
-        // continuation uses a sky mixture with no competing light draw.
-        bool sheet=b==0u && (l.glass>0 || m[10].w>0) && sqrt(sqrt(l.alpha.x*l.alpha.y))>=0.3f &&
-            any(saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z))>0);
-        if(sheet && nee)return outv;
-        if(sheet)sky_mass=-1;
-#endif
 #if TI_DECODED_AXIS
         float3 receiver=(TI_RAW(17).x!=0u && (l.glass>0 || m[10].w>0))?0:h.normal;
 #else
@@ -156,9 +147,6 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
             float2 u=ti_path_sample_at(src,asuint(settings.gates.y),b,0u,r.frame);
             float2 choice=ti_path_sample_at(src,asuint(settings.gates.x),b,0u,r.frame);
             x=ti_sample_bsdf(l,h.normal,view,u,choice);
-#if TI_DAYLIGHT
-            if(sheet)ti_sheet_scatter(x,l,view,h.normal,ti_path_sample_at(src,settings.layout_info.y,0,0,r.frame));
-#endif
 #if TI_TERMINAL_VISIBILITY
             if(escape && b==depth && r.link.depth==0u && x.delta==0u)return outv;
 #endif
@@ -169,11 +157,6 @@ TiPtShift ti_pt_shift(TiPtDraw r,TiPtSurface to){
 #endif
             x.pdf=ti_bsdf_pdf(l,view,x.dir,h.normal);
         }
-#if TI_DAYLIGHT
-        if(sheet && (distant || connect)){
-            x.pdf=(1-ti_sheet_sky_mass)*x.pdf+ti_sheet_sky_mass*ti_sky_density(x.dir);
-        }
-#endif
         // The reverse shift must choose the very same vertex. Reject
         // both an earlier valid connection and a newly invalid pivot.
         outv.link=ti_pt_link(outv.link,to,h,incoming,x.delta==0u?x.pdf:-1,anchor_plane,view,b);
@@ -324,10 +307,6 @@ bool ti_pt_history(uint2 p,TiSignals g,out uint address,out TiPtDraw r){
     if(TI_RAW(18).x==0u || g.pt.draw.confidence<=0)return false;
     TiPtSurface s=g.pt.surface;
     float2 center=float2(p)+0.5f;
-#if TI_FILTER_OUTPUT && TI_TRACE_CAMERA
-    float3 expected=g.pt.prior_position;
-    float2 offset=g.screen.xy;
-#else
     TiHit h=(TiHit)0;
     h.obj=s.face.x;
     h.prim=s.face.y;
@@ -335,7 +314,6 @@ bool ti_pt_history(uint2 p,TiSignals g,out uint address,out TiPtDraw r){
     h.position=s.position;
     float3 expected;
     float2 offset=ti_surface_motion(p,h,expected);
-#endif
     float2 q=center+offset;
     bool alternate=!ti_pt_in_view(q);
     if(alternate)q=center-offset;

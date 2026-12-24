@@ -59,7 +59,7 @@ options! {
     TopLevel{Standard,Partitioned}
     Pattern{Independent,Stratified,Adaptive,BlueNoise}
     Cache{Native,Orca}
-    Denoise{Off,Reblur,Relax,RR}
+    Denoise{Off,RR}
     Model{Default,D,E,F}
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,7 +89,6 @@ pub struct Options {
     pub local_paths: bool,
     pub wavefront: bool,
     pub path_guiding: bool,
-    pub secondary_motion: Option<bool>,
     pub joint_mis: bool,
     pub caustic_branches: u32,
     pub samples: u32,
@@ -124,7 +123,6 @@ impl Default for Options {
             roulette_threshold: RaySettings::DEFAULT_ROULETTE_THRESHOLD,
             indirect_denoise: [0.; 3],
             path_guiding: false,
-            secondary_motion: None,
             joint_mis: true,
             caustic_branches: 2,
             local_paths: false,
@@ -221,7 +219,6 @@ impl Options {
             bounces: self.bounces,
             caustics: self.caustics,
             path_guiding: self.path_guiding,
-            secondary_motion: self.secondary_motion,
             joint_mis: self.joint_mis,
             caustic_branches: self.caustic_branches,
             environment: self.environment,
@@ -245,9 +242,7 @@ impl Options {
             },
             filter: match self.denoise {
                 Denoise::Off => None,
-                Denoise::Reblur => Some(RayFilter::Reblur),
-                Denoise::Relax => Some(RayFilter::Relax),
-                Denoise::RR => Some(RayFilter::RayReconstruction(match self.model {
+                Denoise::RR => Some(RayFilter::Rtxpt(match self.model {
                     Model::Default => RayModel::Default,
                     Model::D => RayModel::D,
                     Model::E => RayModel::E,
@@ -304,10 +299,7 @@ mod tests {
             };
             let settings = options.settings().unwrap();
             assert!(!settings.single_frame);
-            assert!(matches!(
-                settings.filter,
-                Some(RayFilter::RayReconstruction(_))
-            ));
+            assert!(matches!(settings.filter, Some(RayFilter::Rtxpt(_))));
         }
     }
 
@@ -365,7 +357,7 @@ mod tests {
         v.model = Model::F;
         assert_eq!(
             v.settings().unwrap().filter,
-            Some(RayFilter::RayReconstruction(RayModel::F))
+            Some(RayFilter::Rtxpt(RayModel::F))
         );
         assert_eq!(
             serde_json::from_str::<Options>(&serde_json::to_string(&v).unwrap()).unwrap(),

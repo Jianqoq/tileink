@@ -185,10 +185,8 @@ fn run_budget(
         path_guiding: env::var("TRACE_GUIDING").as_deref() == Ok("on"),
         cache,
         filter: match env::var("TRACE_FX").as_deref() {
-            Ok("rr") => Some(RayFilter::RayReconstruction(RayModel::Default)),
-            Ok("rr-f") => Some(RayFilter::RayReconstruction(RayModel::F)),
-            Ok("relax") => Some(RayFilter::Relax),
-            Ok("reblur") => Some(RayFilter::Reblur),
+            Ok("rr") => Some(RayFilter::Rtxpt(RayModel::Default)),
+            Ok("rr-f") => Some(RayFilter::Rtxpt(RayModel::F)),
             Err(_) | Ok("off") => None,
             _ => return Err("invalid TRACE_FX".into()),
         },

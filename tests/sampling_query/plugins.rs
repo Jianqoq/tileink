@@ -97,24 +97,20 @@ impl RayPass for Active {
 #[derive(Clone, Default)]
 struct Probe {
     split: Rc<std::cell::RefCell<Option<NativeTexture>>>,
-    share_surface: bool,
+    secondary_motion: bool,
 }
 struct ProbePass {
     probe: Probe,
     effect: Box<dyn RayPass>,
-    surface: Option<[NativeTexture; 3]>,
 }
 
 impl RayPlugin for Probe {
-    fn needs_split_radiance(&self) -> bool {
-        !self.share_surface
-    }
     fn name(&self) -> &'static str {
         "Probe"
     }
     fn stage(&self) -> RayStage {
         RayStage::Filter {
-            secondary_motion: false,
+            secondary_motion: self.secondary_motion,
             jitter: false,
         }
     }
@@ -124,24 +120,14 @@ impl RayPlugin for Probe {
         size: [u32; 2],
     ) -> std::result::Result<Box<dyn RayPass>, NativeError> {
         let effect = Effect("copy", Rc::default()).create(ctx, size)?;
-        let surface = if self.share_surface {
-            let plane = || create_surface_target(ctx, size);
-            Some([plane()?, plane()?, plane()?])
-        } else {
-            None
-        };
         Ok(Box::new(ProbePass {
             probe: self.clone(),
             effect,
-            surface,
         }))
     }
 }
 
 impl RayPass for ProbePass {
-    fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
-        self.surface.as_ref().map(<[_; 3]>::each_ref)
-    }
     fn record(
         &mut self,
         b: &mut NativeShaderBatch,
@@ -151,6 +137,7 @@ impl RayPass for ProbePass {
             .transport
             .signals(frame.primary)
             .ok_or_else(|| NativeError::Recording("missing custom filter materials".into()))?;
+        assert_eq!(signals.rtxpt.is_some(), self.probe.secondary_motion);
         self.probe.split.replace(signals.split.cloned());
         self.effect.record(b, frame)
     }
@@ -220,9 +207,9 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
     let sky = GpuEnvironment::from_latlong(&d, [1, 1], &[[0., 0., 0.01]])?;
     let sun = Light::lux([-1., 0., -1.], [4., 0., 0.]);
     let back = Light::lux([0., 0., 1.], [0., 4., 0.]);
-    let render = |share_surface: bool, secondary_motion: bool| -> Result<_> {
+    let render = |secondary_motion: bool| -> Result<_> {
         let probe = Probe {
-            share_surface,
+            secondary_motion,
             ..Default::default()
         };
         let mut renderer = Renderer3D::new(&ctx);
@@ -232,7 +219,6 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
             mode: TransportMode::Hybrid,
             direct_lighting: pbr::DirectLighting::Deferred,
             schedule: PathSchedule::Local,
-            secondary_motion: Some(secondary_motion),
             samples: 1,
             bounces: 6,
             ..Default::default()
@@ -252,23 +238,15 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
                 )?
                 .wait()?;
             let guides = probe.split.take().unwrap();
-            assert_eq!(
-                guides.size().1 == size[1],
-                share_surface && lights.len() == 1
-            );
-            if !share_surface {
-                assert_eq!(guides.size().1, size[1] * 6);
-                split.push(d.read_f32(&guides)?);
-            }
+            assert_eq!(guides.size().1, size[1] * 6);
+            split.push(d.read_f32(&guides)?);
             frames.push(d.read_f32(renderer.ray_output().unwrap())?);
         }
         Ok((frames, split))
     };
-    // Both full-atlas consumers see rough sheets without a virtual specular
-    // target. Opting out of secondary motion enables the optimized split
-    // path. Compare every guide across both changes of the light set.
-    let (reference, expected) = render(false, true)?;
-    let (filtered, split) = render(false, false)?;
+    // Publishing RTXPT guides must leave the public split atlas unchanged.
+    let (reference, expected) = render(true)?;
+    let (filtered, split) = render(false)?;
     for (index, (a, b)) in expected
         .iter()
         .flatten()
@@ -285,22 +263,10 @@ fn shared_ray_guides_keep_cutout_shadows_and_backlighting() -> Result<()> {
     {
         assert_eq!(a, b, "split radiance {index}");
     }
-    let (shared, _) = render(true, true)?;
-    for (i, (a, b)) in shared
-        .iter()
-        .flatten()
-        .zip(reference.iter().flatten())
-        .enumerate()
-    {
-        assert!(
-            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5),
-            "sample {i} {a:?} vs {b:?}"
-        );
-    }
-    let a = shared[0][10 * 64 + 46][0];
-    let b = shared[0][21 * 64 + 46][0];
+    let a = reference[0][10 * 64 + 46][0];
+    let b = reference[0][21 * 64 + 46][0];
     assert!(a.max(b) > 0.05 && a.min(b) < 0.01, "shadow {a} {b}");
-    assert!(shared[2].iter().any(|v| v[1] > 0.1));
+    assert!(reference[2].iter().any(|v| v[1] > 0.1));
     ctx.check_validation()?;
     Ok(())
 }
@@ -536,8 +502,7 @@ fn check_first_receiver(rr: bool) -> Result<()> {
             mode: TransportMode::Path,
             schedule: PathSchedule::Local,
             sampling: PathSampling::Stratified,
-            secondary_motion: Some(true),
-            filter: rr.then_some(RayFilter::RayReconstruction(RayModel::F)),
+            filter: rr.then_some(RayFilter::Rtxpt(RayModel::F)),
             environment: if ceiling { [0.; 3] } else { [1.; 3] },
             path_roulette: roulette,
             bounces: 2,
@@ -655,7 +620,7 @@ fn frame_cache_preserves_direct_light_and_native_guides() -> Result<()> {
                 .count()
         };
         assert_eq!(count("Raster visibility"), 0);
-        assert_eq!(count("Ray filter"), 0);
+        assert_eq!(count("RTXPT Ray Reconstruction"), 0);
         assert_eq!(count("Ray transport"), 1);
         assert_eq!(renderer.ray_plan().unwrap().cache, cache);
         frame.wait()?;

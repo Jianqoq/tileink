@@ -430,8 +430,7 @@ pub async fn exercise(ui: UiAutomation) -> Result<()> {
         for (button, check, name) in [
             ("Render", "Ray tracing…", ""),
             ("Ray tracing…", "Hybrid", ""),
-            ("Hybrid", "REBLUR", "raw-rays"),
-            ("REBLUR", "Path", "hybrid-rays"),
+            ("Hybrid", "Path", "hybrid-rays"),
             ("Path", "RR", "path-rays"),
             ("RR", "Auto", "rr-rays"),
             ("Game camera", "Off", "game-rays"),

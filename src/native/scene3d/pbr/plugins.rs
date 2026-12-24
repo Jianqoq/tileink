@@ -2,7 +2,7 @@
 //! allocation. Sessions only record GPU work; the host submits and retires it.
 use super::{DirectLighting, RaySettings, Renderer3D, invalid};
 use crate::scene3d::sampling::scene::{
-    FilterCamera, FilterPass, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
+    FilterCamera, GpuTransport, GpuVisibility, PathSampling, RadianceCache, RayFilter,
     TransportMode,
 };
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 use std::time::Instant;
 
 /// One reconstruction may precede any number of ordered scene-linear effects.
-/// Filters consume matching visibility and split signals. Effects only require color.
+/// Filters opt into split radiance or RTXPT guides. Effects only require color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RayStage {
     Filter {
@@ -31,21 +31,13 @@ pub trait RayPlugin {
     fn needs_screen_materials(&self) -> bool {
         true
     }
-    /// Whether the filter consumes diffuse and specular RGB separately.
-    /// A filter that only uses combined radiance, hit distances and
-    /// surface guides may opt out. Other plugins keep the full layout.
+    /// Request the public diffuse/specular atlas in addition to combined color.
     fn needs_split_radiance(&self) -> bool {
         true
     }
     /// Accept a resolved pixel with center depth and motion instead of a
     /// jittered projection when Path traces multiple samples per pixel.
     fn supports_path_coverage(&self) -> bool {
-        false
-    }
-    /// Opt into resolved first-hit sunlight for diffuse sheets. Only a
-    /// single distance-only filter can request this layout. See
-    /// [`TransportSignals::secondary`](crate::scene3d::sampling::scene::TransportSignals::secondary).
-    fn separates_sunlight(&self) -> bool {
         false
     }
     /// # Errors
@@ -67,43 +59,7 @@ pub struct RayFrame<'a> {
     pub output: NativeShaderResource,
 }
 
-/// Allocate a viewport-sized RGBA16F texture for a filter's surface guides.
-/// The contents are defined only on frames with a one-plane split atlas.
-///
-/// # Errors
-/// Returns an error if the size or format is unsupported or allocation fails.
-pub fn create_surface_target(
-    ctx: &NativeContext,
-    size: [u32; 2],
-) -> Result<NativeTexture, NativeError> {
-    ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba16Float)
-}
-
-/// Input attachments lent by a built-in reconstruction session.
-///
-/// Only the owning filter creates this handle. Adapters may forward it if
-/// they consume precisely the same inputs and need no other frame data.
-pub struct ReconstructionTargets<'a>(pub(in crate::native::scene3d) &'a FilterPass);
-
 pub trait RayPass {
-    /// Opt in to direct lighting writes for a sole built-in filter. Passes
-    /// that read visibility or split radiance keep the default full layout.
-    fn reconstruction_targets(&self) -> Option<ReconstructionTargets<'_>> {
-        None
-    }
-
-    /// Optional direct destinations for a single distance-only filter.
-    /// Return three distinct, viewport-sized RGBA16F textures in this order:
-    /// world normal + roughness, diffuse albedo, and F0. The latter two
-    /// use zero alpha. Allocate each with [`create_surface_target`] and retain
-    /// them for the lifetime of this pass.
-    ///
-    /// The targets are written only when the split atlas has one plane.
-    /// Otherwise, use the ordinary atlas. See `TransportSignals::split`.
-    fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
-        None
-    }
-
     /// Write every pixel of frame.output. The host owns submission and waits.
     /// # Errors
     /// A recording failure aborts the frame and resets all sessions.
@@ -132,22 +88,15 @@ impl RayPlugin for RayFilter {
         false
     }
     fn needs_split_radiance(&self) -> bool {
-        !matches!(self, Self::RayReconstruction(_))
-    }
-    fn supports_path_coverage(&self) -> bool {
-        matches!(self, Self::RayReconstruction(_))
-    }
-    fn separates_sunlight(&self) -> bool {
-        matches!(self, Self::RayReconstruction(_))
+        false
     }
     fn name(&self) -> &'static str {
-        "Ray filter"
+        "RTXPT Ray Reconstruction"
     }
     fn stage(&self) -> RayStage {
-        let rr = matches!(self, Self::RayReconstruction(_));
         RayStage::Filter {
-            secondary_motion: rr,
-            jitter: rr,
+            secondary_motion: true,
+            jitter: true,
         }
     }
     fn create(&self, ctx: &NativeContext, size: [u32; 2]) -> Result<Box<dyn RayPass>, NativeError> {
@@ -184,6 +133,7 @@ impl RayPlan {
         plugins: &[Box<dyn RayPlugin>],
     ) -> Result<Self, NativeError> {
         let mut filter = s.filter.map(|f| f.stage());
+        let mut split_signals = false;
         let path_coverage = if let Some(p) = plugins.first()
             && let role @ RayStage::Filter { .. } = p.stage()
         {
@@ -191,6 +141,7 @@ impl RayPlan {
                 return Err(invalid("two ray filters requested"));
             }
             filter = Some(role);
+            split_signals = p.needs_split_radiance();
             p.supports_path_coverage()
         } else {
             s.filter.is_some_and(|f| f.supports_path_coverage())
@@ -200,14 +151,14 @@ impl RayPlan {
             || (s.sampling == PathSampling::Adaptive
                 && s.samples >= 3
                 && s.adaptive_target_error > 0.);
-        let secondary = s.secondary_motion.unwrap_or(matches!(
+        let secondary = matches!(
             filter,
             Some(RayStage::Filter {
                 secondary_motion: true,
                 ..
             })
-        ));
-        let motion = if secondary && filter.is_some() {
+        );
+        let motion = if secondary {
             RayMotion::Secondary
         } else if temporal {
             RayMotion::Primary
@@ -230,7 +181,7 @@ impl RayPlan {
             motion,
             jitter,
             subpixel_visibility,
-            split_signals: filter.is_some(),
+            split_signals,
             cache: s.cache,
             direct,
             passes: plugins.len() + usize::from(s.filter.is_some()),
@@ -290,34 +241,6 @@ impl Chain {
         Ok(Self(active))
     }
 
-    // Both the settings shortcut and the plugin factory create the same
-    // pass. A third-party filter keeps the full public guide contract.
-    pub(super) fn reconstruction(&self) -> Option<&FilterPass> {
-        let [only] = self.0.as_slice() else {
-            return None;
-        };
-        Some(only.pass.reconstruction_targets()?.0)
-    }
-    pub(super) fn surface_targets(&self) -> Result<Option<[NativeTexture; 3]>, NativeError> {
-        let [only] = self.0.as_slice() else {
-            return Ok(None);
-        };
-        let Some(planes) = only.pass.surface_targets() else {
-            return Ok(None);
-        };
-        for (i, t) in planes.iter().enumerate() {
-            if t.size != only.out.size
-                || t.format != ShaderTextureFormat::Rgba16Float
-                || t.array
-                || t.layers != 1
-                || !t.context.shares_device(&only.out.context)
-                || planes[..i].iter().any(|other| t.aliases(other))
-            {
-                return Err(invalid("invalid filter surface targets"));
-            }
-        }
-        Ok(Some(planes.map(Clone::clone)))
-    }
     pub(super) fn history_index(&self) -> Option<u32> {
         self.0.iter().find_map(|a| a.pass.history_index())
     }
@@ -377,87 +300,30 @@ mod tests {
     use super::*;
     use crate::scene3d::sampling::scene::RayModel;
 
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]
-    fn shared_filter_targets_must_be_distinct_and_match_the_view() -> Result<(), NativeError> {
-        struct Filter([NativeTexture; 3]);
-        impl RayPass for Filter {
-            fn surface_targets(&self) -> Option<[&NativeTexture; 3]> {
-                Some(self.0.each_ref())
-            }
-            fn record(
-                &mut self,
-                _: &mut NativeShaderBatch,
-                _: RayFrame<'_>,
-            ) -> Result<(), NativeError> {
-                unreachable!("target negotiation happens before recording")
-            }
-        }
-        let api = if cfg!(feature = "dx12") {
-            crate::NativeBackend::Dx12
-        } else {
-            crate::NativeBackend::Vulkan
-        };
-        let ctx = NativeContext::new(api, &crate::NativeContextOptions::default())?;
-        let size = [11, 7];
-        let out = ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba32Float)?;
-        let active = |planes| Active {
-            name: "filter",
-            pass: Box::new(Filter(planes)),
-            out: out.clone(),
-        };
-        let normal = create_surface_target(&ctx, size)?;
-        let base = create_surface_target(&ctx, size)?;
-        let f0 = create_surface_target(&ctx, size)?;
-        let targets = |last| [normal.clone(), base.clone(), last];
-        let mut chain = Chain(vec![active(targets(f0.clone()))]);
-        let handles = chain.surface_targets()?.unwrap();
-        assert!(
-            handles[0].aliases(&normal) && handles[1].aliases(&base) && handles[2].aliases(&f0)
-        );
-        chain.0.push(active(targets(f0)));
-        assert!(chain.surface_targets()?.is_none());
-        for invalid in [
-            normal.clone(),
-            out.clone(),
-            create_surface_target(&ctx, [7, 11])?,
-        ] {
-            assert!(
-                Chain(vec![active(targets(invalid))])
-                    .surface_targets()
-                    .is_err()
-            );
-        }
-        ctx.check_validation()
-    }
-
-    #[test]
-    fn path_coverage_keeps_single_sample_jitter_and_respects_filter_registration() {
-        for samples in [1, 2, 4, 40] {
-            let raw = RaySettings {
+    fn rtxpt_keeps_a_single_jittered_guide_sample_without_split_radiance() {
+        for samples in [1, 4] {
+            let settings = RaySettings {
                 mode: TransportMode::Path,
                 samples,
                 ..RaySettings::default()
             };
-            let plan = RayPlan::resolve(raw, &[]).unwrap();
-            assert!(!plan.jitter && !plan.subpixel_visibility);
-            for f in [
-                RayFilter::RayReconstruction(RayModel::F),
-                RayFilter::RayReconstruction(RayModel::Default),
-                RayFilter::Reblur,
-                RayFilter::Relax,
-            ] {
-                let settings = RaySettings {
-                    filter: Some(f),
-                    ..raw
-                };
-                let plan = RayPlan::resolve(settings, &[]).unwrap();
-                assert_eq!(plan, RayPlan::resolve(raw, &[Box::new(f)]).unwrap());
-                let rr = matches!(f, RayFilter::RayReconstruction(_));
-                assert_eq!(plan.jitter, rr && samples == 1);
-                assert_eq!(plan.subpixel_visibility, rr && samples > 1);
-                assert_eq!(plan.motion == RayMotion::Secondary, rr);
-            }
+            let method = RayFilter::Rtxpt(RayModel::F);
+            let plan = RayPlan::resolve(settings, &[Box::new(method)]).unwrap();
+            assert_eq!(
+                plan,
+                RayPlan::resolve(
+                    RaySettings {
+                        filter: Some(method),
+                        ..settings
+                    },
+                    &[]
+                )
+                .unwrap()
+            );
+            assert_eq!(plan.motion, RayMotion::Secondary);
+            assert!(plan.jitter && !plan.subpixel_visibility);
+            assert!(!plan.split_signals);
         }
     }
 
@@ -475,14 +341,9 @@ mod tests {
             (0, RayMotion::None, DirectLighting::Deferred)
         );
         for f in [
-            RayFilter::Relax,
-            RayFilter::Reblur,
-            RayFilter::RayReconstruction(RayModel::Default),
+            RayFilter::Rtxpt(RayModel::Default),
+            RayFilter::Rtxpt(RayModel::F),
         ] {
-            assert_eq!(
-                f.needs_split_radiance(),
-                !matches!(f, RayFilter::RayReconstruction(_))
-            );
             let registered: Vec<Box<dyn RayPlugin>> = vec![Box::new(f)];
             let s = RaySettings {
                 filter: Some(f),
@@ -529,8 +390,8 @@ mod tests {
                     DirectLighting::Integrated
                 );
             }
-            assert!(plan.split_signals);
-            assert_eq!(plan.jitter, matches!(f, RayFilter::RayReconstruction(_)));
+            assert!(!plan.split_signals);
+            assert!(plan.jitter);
             let multi = RaySettings { samples: 4, ..s };
             let still = RaySettings {
                 single_frame: true,
@@ -542,26 +403,7 @@ mod tests {
             assert!(!continuous.jitter);
             assert_eq!(plan.motion, continuous.motion);
             assert!(RayPlan::resolve(still, &[]).unwrap().subpixel_visibility);
-            assert_eq!(
-                plan.motion,
-                if plan.jitter {
-                    RayMotion::Secondary
-                } else {
-                    RayMotion::Primary
-                }
-            );
-            assert_eq!(
-                RayPlan::resolve(
-                    RaySettings {
-                        secondary_motion: Some(false),
-                        ..s
-                    },
-                    &[]
-                )
-                .unwrap()
-                .motion,
-                RayMotion::Primary
-            );
+            assert_eq!(plan.motion, RayMotion::Secondary);
         }
     }
 }

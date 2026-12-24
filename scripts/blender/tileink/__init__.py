@@ -125,9 +125,11 @@ class Settings(bpy.types.PropertyGroup):
     )
     filter: EnumProperty(
         name="Ray filter", update=update_settings,
-        items=choices("Off", "Reblur", "Relax") + [
-            ("RR", "RR", "Use the default Ray Reconstruction model"),
-            ("RR_F", "RR (F)", "Request Ray Reconstruction preset F"),
+        # Keep the saved RTXPT values. Retired IDs must not select a different model.
+        items=[
+            ("Off", "Off", "Raw path tracing", 0),
+            ("RR_RTXPT", "RR · RTXPT", "Use RTXPT guides and the default RR model", 5),
+            ("RR_RTXPT_F", "RR · RTXPT (F)", "Use RTXPT guides and RR preset F", 6),
         ],
     )
     cache: EnumProperty(
@@ -148,6 +150,35 @@ class Settings(bpy.types.PropertyGroup):
         description="Smallest world-space cell edge. Larger cells increase sharing and may blur indirect light",
         default=0.0625, min=0.000001, soft_max=1.0, precision=6, update=update_settings,
     )
+
+
+class MaterialGuides(bpy.types.PropertyGroup):
+    dominant: EnumProperty(name="Dominant bounce", items=choices("Auto", "Surface", "Reflection", "Transmission"),
+                           update=update_settings)
+    block_motion: EnumProperty(name="Block motion at surface", items=choices("Off", "AutoLow", "AutoHigh", "Full"),
+                               update=update_settings)
+    exclude: BoolProperty(name="Exclude from path decomposition", update=update_settings)
+
+
+class GuidePanel(bpy.types.Panel):
+    bl_label = "Tileink · RTXPT guides"
+    bl_idname = "MATERIAL_PT_tileink_guides"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "material"
+
+    @classmethod
+    def poll(cls, context):
+        return (context.engine == "TILEINK" and context.material is not None
+                and context.scene.tileink.filter.startswith("RR_RTXPT"))
+
+    def draw(self, context):
+        guides = context.material.tileink_guides
+        self.layout.prop(guides, "exclude")
+        column = self.layout.column()
+        column.enabled = not guides.exclude
+        column.prop(guides, "dominant")
+        column.prop(guides, "block_motion")
 
 
 class RenderPanel(bpy.types.Panel):
@@ -385,9 +416,10 @@ class TileinkEngine(bpy.types.RenderEngine):
 
 
 def register():
-    for cls in (Settings, TileinkEngine, RenderPanel):
+    for cls in (Settings, MaterialGuides, TileinkEngine, RenderPanel, GuidePanel):
         bpy.utils.register_class(cls)
     bpy.types.Scene.tileink = PointerProperty(type=Settings)
+    bpy.types.Material.tileink_guides = PointerProperty(type=MaterialGuides)
     for event in ("render_init", "render_complete", "render_cancel"):
         getattr(bpy.app.handlers, event).append(_end_animation)
 
@@ -397,5 +429,6 @@ def unregister():
         getattr(bpy.app.handlers, event).remove(_end_animation)
     _end_animation(None)
     del bpy.types.Scene.tileink
-    for cls in (RenderPanel, TileinkEngine, Settings):
+    del bpy.types.Material.tileink_guides
+    for cls in (GuidePanel, RenderPanel, TileinkEngine, MaterialGuides, Settings):
         bpy.utils.unregister_class(cls)

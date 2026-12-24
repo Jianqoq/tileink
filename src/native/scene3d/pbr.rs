@@ -70,7 +70,9 @@ pub use atlas::{Atlas, AtlasImage, reduce_rgba8};
 pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;
 pub use geometry::Attributes;
 pub(super) use geometry::pack_vertices;
-pub use material::{Map, Material, Minification, Slot, Workflow};
+pub use material::{
+    DominantBounce, Map, Material, Minification, MotionBlock, RtxptGuides, Slot, Workflow,
+};
 use material::{Row, WIDTH};
 
 pub struct Instance<'a> {

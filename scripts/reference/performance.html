@@ -81,8 +81,6 @@ const experiments=[
  ...['interior','glass'].map(s=>['03 · 配额预计算 '+s,s,'variance','planned']),
  ...['interior','glass','machine','water'].map(s=>['04 · 直接光与环境 '+s,s,'stratified','mis']),
  ['05 · 原生 RR','optics','old-rr','tracked-rr'],
- ['05 · REBLUR','glass','old-reblur','tracked-reblur'],
- ['05 · RELAX','glass','old-relax','tracked-relax'],
  ['06 · 跨帧空间引导','interior','mis-world','field'],
  ...['glass','machine','water','interior'].map(s=>['08 · 连接与合并 '+s,s,'mis','vcm']),
  ...['glass','machine','water'].map(s=>['08 · 光子提案与合并 '+s,s,'photons','vcm']),
@@ -92,7 +90,6 @@ const experiments=[
  ['4 · 毛玻璃','frosted','before','fast'],
  ['4 · 毛玻璃与蓝噪声','frosted','before','blue-fast'],
  ['5 · 反射与折射','optics','old-rr','curve-rr'],
- ...['reblur','relax'].map(f=>['5 · '+f,'glass','old-'+f,'curve-'+f]),
  ...['interior','glass'].map(s=>['6 · 阴影队列 '+s,s,'wave','sorted']),
  ['7 · 世界空间引导','interior','old-guide','world'],
  ...['glass','machine','water','cad-glass'].map(s=>['8 · 光子引导 '+s,s,'fast','photons']),
@@ -108,8 +105,6 @@ const experiments=[
  ['4 · 选灯概率','frosted','conditional','balanced'],
  ['4 · 室内多灯','interior','before','mis'],
  ['5 · 原生 RR','optics','glass-rr','optical-rr'],
- ['5 · REBLUR','glass','glass-reblur','optical-reblur'],
- ['5 · RELAX','glass','glass-relax','optical-relax'],
  ['6 · 室内引导','interior','mis','guided'],
  ['6 · 玻璃引导','glass','balanced','guided'],
  ['7 · 两路与四路','glass','balanced-caustics','fanout'],
@@ -122,8 +117,8 @@ const experiments=[
 $('navcases').hidden=!experiments.length
 $('cases').add(new Option('自定义',''))
 experiments.forEach(([title],i)=>$('cases').add(new Option(title,i)))
-const pairs={stratified:'independent',adaptive:'stratified',adaptive2:'stratified',split:'raw',caustics:'control',orca:'local',reblur:'split',relax:'split',rr:'split'}
-const names={independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'分量输出 / Native',local:'Local',orca:'ORCA',reblur:'NRD REBLUR',relax:'NRD RELAX',rr:'DLSS RR',control:'未分裂',caustics:'焦散分裂',dynamic:'动态遮挡与光源',raw:'独立抖动'}
+const pairs={stratified:'independent',adaptive:'stratified',adaptive2:'stratified',split:'raw',caustics:'control',orca:'local',rr:'raw','rr-f':'raw'}
+const names={independent:'原采样',stratified:'分层采样',adaptive:'自适应初版',adaptive2:'自适应修订',split:'分量输出 / Native',local:'Local',orca:'ORCA',rr:'RTXPT RR','rr-f':'RTXPT RR F',control:'未分裂',caustics:'焦散分裂',dynamic:'动态遮挡与光源',raw:'独立抖动'}
 function label(x){return x.startsWith('prev-')?'调整前 · '+label(x.slice(5)):names[x]||x}
 function fill(menu,items){menu.replaceChildren(...items.map(x=>new Option(label(x),x)))}
 fill(scene,Object.keys(data).sort());if(data.interior)scene.value='interior'

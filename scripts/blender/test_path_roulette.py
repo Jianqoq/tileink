@@ -77,7 +77,7 @@ def exercise(backend):
                 (True, 0.25, 0), (True, 0.25, 1),
                 (True, 0.03125, 0), (True, 0.03125, 1), (False, 0.25, 0),
             ]:
-                _, info = draw(disabled, active, filter="RR_F", path_roulette=active,
+                _, info = draw(disabled, active, filter="RR_RTXPT_F", path_roulette=active,
                                roulette_threshold=threshold, reset=False)
                 assert info["history_index"] == history, info
                 assert info["rr_preset_hint"] == "F"

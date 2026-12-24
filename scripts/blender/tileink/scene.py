@@ -670,6 +670,11 @@ class SceneCache:
                         appearances[material_key] = None
                     else:
                         appearances[material_key] = self.material(obj, mat, images)
+                    guides = getattr(mat, "tileink_guides", None)
+                    if guides and appearances[material_key] is not None:
+                        props, opts = appearances[material_key]
+                        guide = dict(dominant=guides.dominant, block_motion=guides.block_motion, exclude=guides.exclude)
+                        appearances[material_key] = (dict(props, rtxpt=guide), opts)
                 if appearances[material_key] is None:
                     continue
                 # Keep motion identity independent of the evaluated mesh.
@@ -747,7 +752,7 @@ class SceneCache:
                       mode=settings.mode, ray_geometry=settings.ray_geometry, tlas_mode=settings.tlas_mode,
                       lod_mode=settings.lod_mode, lod_error_pixels=lod_error,
                       lod_cache_mib=settings.lod_cache_mib,
-                      cache=settings.cache or "Off", filter=settings.filter,
+                      cache=settings.cache or "Off", filter=settings.filter or "Off",
                       **camera, **world, **mega)
         if jobs:
             result["gpu_poses"] = [

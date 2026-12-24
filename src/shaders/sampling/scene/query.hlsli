@@ -1,5 +1,4 @@
 #define TI_HARDWARE 1
-#define TI_FUSED_RR_CAMERA (TI_DISTANT_PATH && TI_RR_OUTPUT && !TI_FRAME_CACHE && !TI_RESTIR_PT && !TI_LOCAL)
 // A compound instance points to its first logical object. Geometry order
 // matches the material/pose table. CLAS uses geometry IDs for triangles
 // instead and never shares this layout.
@@ -39,9 +38,7 @@ float3x4 ti_indexed_triangle(uint obj,uint prim,out float3 x,out float3 y,out fl
     uint stride=layout_info.w<0?(layout_info.w<-255?48u:32u):uint(layout_info.w);
 #endif
     ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
-#if !TI_RIGID_VERTEX
     if(layout_info.w<0)slot+=2u;
-#endif
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
     x=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x));
     y=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y));
@@ -246,7 +243,7 @@ bool ti_source_edge(uint2 id,uint source,float3 delta,float3 origin,float3 depar
 // still block the ray even when both of its neighbours belong to the mesh.
 bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
              uint2 to_id,float3 tail,float3 target,float3 departure=0){
-#if (TI_FUSED_LOCAL || TI_LOCAL_SUN_COLOR || TI_FILTER_SUFFIX || TI_DISTANT_PATH) && TI_DISTANT && !TI_RESTIR_PT
+#if (TI_FUSED_LOCAL || TI_LOCAL_SUN_COLOR || TI_DISTANT_PATH) && TI_DISTANT && !TI_RESTIR_PT
     // The sun/sky path has no mesh emitter at the far end. Never
     // ignore another face just because it belongs to the same instance.
     if(id.x!=from_id.x)return false;
@@ -339,7 +336,7 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 // only skips procedural AABBs. Proceed still exposes every non-opaque
 // triangle for endpoint and coverage tests. Limit this specialization to
 // the measured DXIL surface kernels and shared-guide paths.
-#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_SHARED_GUIDES && (!defined(__spirv__) || TI_FUSED_LOCAL)) || (TI_DISTANT_PATH && !defined(__spirv__))
+#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_DISTANT_PATH && !defined(__spirv__))
 #define TI_TRIANGLE_QUERY 1
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
 #else
@@ -350,7 +347,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     h=(TiHit)0;
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
-#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && (TI_FUSED_LOCAL || TI_FUSED_RR_CAMERA)
+#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && (TI_FUSED_LOCAL)
     // Only camera rays can commit opaque triangles without inspecting
     // candidates. Keep their traversal flags constant on both backends.
     if(source.x==~0u){
@@ -373,13 +370,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
 #endif
     uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
     q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
-#if TI_DENSE_RR_COMPUTE && defined(__spirv__)
-    // DXIL already separates the initial query from the loop back edge.
-    // Give SPIR-V the same fast exit when there is no candidate to inspect.
-    if(q.Proceed())do{
-#else
     while(q.Proceed()){
-#endif
 #if !TI_TRIANGLE_QUERY
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
 #endif
@@ -393,9 +384,6 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         }
         if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
-#if TI_DENSE_RR_COMPUTE && defined(__spirv__)
-    while(q.Proceed());
-#endif
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
 #if TI_FUSED_LOCAL || TI_DISTANT_PATH
     // The terminal visibility query only consumes the hit bit.

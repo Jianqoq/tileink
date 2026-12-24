@@ -55,7 +55,7 @@ def run(scene, api, fx, binary, source, work, frames, capture, fixed_spp=None):
     stages = []
     if capture:
         stages = (work / f"{prefix}-initial.txt").read_text().splitlines()
-        assert stages.count("Ray filter") == int(fx != "off"), stages
+        assert stages.count("RTXPT Ray Reconstruction") == int(fx != "off"), stages
     return dict(frames=frames, wall=np.median(wall), gpu=np.median(gpu),
                 wall99=np.quantile(wall, .99, method="inverted_cdf"),
                 gpu99=np.quantile(gpu, .99, method="inverted_cdf"),
@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--heights", nargs="+", type=int, default=[1080, 1440, 2160])
     parser.add_argument("--backends", nargs="+", default=["dx12", "vulkan"])
     parser.add_argument("--filters", nargs="+", default=["off"],
-                        choices=["off", "reblur", "relax", "rr"])
+                        choices=["off", "rr"])
     parser.add_argument("--frames", type=int, default=240)
     parser.add_argument("--fixed-spp", type=int,
                         help="Use a static camera and capture the last frame at this SPP")
@@ -137,7 +137,7 @@ def main():
                 new = pair[1]["stages"].split("|")
                 assert "Ray transport" in old and "Hybrid lighting" not in old, old
                 assert new[:2] == ["Raster visibility", "G-buffer resolve"], new
-                assert new[-2:] == ["Ray filter", "Ray display"], new
+                assert new[-2:] == ["RTXPT Ray Reconstruction", "Ray display"], new
                 assert new[2:-2] and set(new[2:-2]) == {"Hybrid lighting"}, new
             else:
                 assert pair[0]["stages"] == pair[1]["stages"]

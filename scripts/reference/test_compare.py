@@ -27,9 +27,8 @@ class ReferenceMetrics(unittest.TestCase):
         self.assertEqual(options('conditional'), base | {'TRACE_LIGHTING': 'conditional'})
         self.assertEqual(options('guided'), base | {'TRACE_GUIDING': 'on'})
         self.assertEqual(options('fanout'), options('caustics') | {'TRACE_FX': 'caustics4'})
-        for name in ('rr', 'relax', 'reblur'):
-            self.assertEqual(options('primary-'+name), options(name) | {'TRACE_OPTICS': 'off'})
-            self.assertEqual(options('optical-'+name), options(name) | {'TRACE_OPTICS': 'on'})
+        for name in ('rr', 'rr-f'):
+            self.assertEqual(options(name), base | {'TRACE_FX': name})
         self.assertEqual(export_settings('detail-glass'), ('glass', ['--detail']))
         self.assertEqual(export_settings('frosted'), ('glass', ['--glass-roughness', '0.58']))
         with self.assertRaises(ValueError):

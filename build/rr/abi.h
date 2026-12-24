@@ -19,11 +19,5 @@ struct Camera {
 
 struct Frame {
     Camera current, previous;
-    float sun[3];
     uint32_t index;
-};
-
-enum Image {
-    Motion, Normal, Depth, Penumbra, Diffuse, Specular,
-    ShadowOut, DiffuseOut, SpecularOut, ImageCount
 };

@@ -62,10 +62,8 @@ pub struct GpuReferenceTracer {
     size: [u32; 2],
     kernel: Option<(Layout, Features, ShaderPipeline)>,
     pub(super) split: bool,
-    pub(super) optical: bool,
-    pub(super) distance_guides: bool,
-    pub(super) shared_guides: Option<[NativeTexture; 3]>,
-    pub(super) separate_sunlight: bool,
+    pub(super) rtxpt: bool,
+    pub(super) rtxpt_atlas: Option<NativeTexture>,
     pub(super) guiding: bool,
     allocator: Option<ShaderPipeline>,
     pub(super) adaptive: Option<super::allocation::History>,
@@ -73,7 +71,6 @@ pub struct GpuReferenceTracer {
     pub(super) joint_mis: bool,
     pub(super) caustics: u32,
     guides: Option<Vec<NativeTexture>>,
-    pub(super) secondary: Option<[NativeTexture; 2]>,
     predecessor: Option<(std::rc::Weak<()>, u64)>,
     pub(super) images: Vec<NativeTexture>,
     published: Option<usize>,
@@ -123,14 +120,11 @@ impl GpuReferenceTracer {
             adaptive: None,
             field: None,
             guiding: false,
-            optical: false,
-            distance_guides: false,
-            shared_guides: None,
-            separate_sunlight: false,
+            rtxpt: false,
+            rtxpt_atlas: None,
             joint_mis: true,
             caustics: 1,
             guides: None,
-            secondary: None,
             predecessor: None,
             images: vec![resident::texture(device, size)?],
             published: None,
@@ -142,9 +136,6 @@ impl GpuReferenceTracer {
     #[must_use]
     pub fn output(&self) -> Option<&NativeTexture> {
         self.published.map(|i| &self.images[i])
-    }
-    pub(super) fn has_daylight(&self) -> bool {
-        self.kernel.as_ref().is_some_and(|(_, f, _)| f.daylight)
     }
 
     /// Schedule of the published image, independent of pending setting changes.
@@ -171,26 +162,18 @@ impl GpuReferenceTracer {
         Some(self.kernel.as_ref()?.1.fused_entry.unwrap_or_default())
     }
 
-    pub(super) fn direct_filter(&self) -> Option<super::RayFilter> {
-        self.published?;
-        self.kernel.as_ref()?.1.filter
-    }
-
     pub(super) fn restir_history_index(&self) -> Option<u32> {
         self.published?;
         self.reservoirs.as_ref()?.index()
     }
 
     pub(super) fn accumulation_bytes(&self) -> u64 {
-        // During a transition the two optical history slots can have
-        // different heights. The temporary NRD band can also be shorter
-        // than the viewport. Count every resident RGBA32F texel once.
         self.images
             .iter()
             .chain(self.direct.iter())
             .chain(self.indirect.iter().map(|(image, _)| image))
             .chain(self.guides.iter().flatten())
-            .chain(self.secondary.iter().flatten())
+            .chain(self.rtxpt_atlas.iter())
             .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
             .sum::<u64>()
             + self.frame_grid.as_ref().map_or(0, frame_cache::Grid::bytes)
@@ -201,10 +184,6 @@ impl GpuReferenceTracer {
     }
 
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
-        // Band-local scratch is never a public split radiance image.
-        if self.direct_filter().is_some() {
-            return None;
-        }
         let guides = self.guides.as_ref()?;
         let index = self.published?;
         guides.get(if guides.len() == 1 { 0 } else { index })
@@ -233,7 +212,6 @@ impl GpuReferenceTracer {
                 },
                 frame_seeds: None,
                 raster: None,
-                filter: None,
             },
         )
     }
@@ -307,15 +285,14 @@ impl GpuReferenceTracer {
         // Both producer types can postpone visibility until the sampled
         // light is known. Only Deferred can sum punctuals at a raster hit.
         let inline_path = primary.source == super::PrimarySource::InlinePath;
-        let surface_path = primary.source == super::PrimarySource::SurfacePath;
+        let guided_output = self.split || self.rtxpt;
         let local_lighting = self.deferred_direct || inline_path;
-        let film_single = (film.is_some() && self.optical || local_lighting && self.split)
+        let film_single = (film.is_some() && self.rtxpt || local_lighting && guided_output)
             && !self.guiding
             && local
             && self.caustics == 1
             && sampling != super::PathSampling::Adaptive;
-        let filtered_local = self.split && film_single && film.is_none() && options.samples == 1;
-        let distances = self.distance_guides && filtered_local && self.optical;
+        let filtered_local = guided_output && film_single && film.is_none() && options.samples == 1;
         let sorted = self.schedule == super::PathSchedule::Sorted;
         if !matches!(self.caustics, 1 | 2 | 4) {
             return Err(invalid("caustic branches must be 1, 2 or 4"));
@@ -350,11 +327,11 @@ impl GpuReferenceTracer {
             && (wave
                 || compact
                 || adaptive
-                || (self.split && self.indirect_denoise != [0.; 3])
+                || (guided_output && self.indirect_denoise != [0.; 3])
                 || self.guiding
                 || photons
                 || (options.samples > 4
-                    && !(self.split && self.schedule == super::PathSchedule::Local))
+                    && !(guided_output && self.schedule == super::PathSchedule::Local))
                 || self.caustics != 1)
         {
             return Err(invalid("incompatible fused Hybrid configuration"));
@@ -376,14 +353,14 @@ impl GpuReferenceTracer {
         let count_lamps = lamps[0].count_ones() + lamps[1].count_ones();
         // A mixed light set would trace both a punctual shadow and a sky
         // shadow for every film sample. Preserve one NEE draw per path.
-        let exact = deferred && count_lamps != 0 && !(self.split && count_lamps < set.active);
+        let exact = deferred && count_lamps != 0 && !(guided_output && count_lamps < set.active);
         // Both Local passes use the same scene proofs as Deferred. They
         // determine which fields can be reconstructed from the committed
         // triangle and the immutable material table at the queue boundary.
         let single_path = options.samples == 1
             && self.caustics == 1
             && !spatial
-            && !self.split
+            && !guided_output
             && !wave
             && !self.guiding
             && !photons
@@ -428,7 +405,7 @@ impl GpuReferenceTracer {
             && self.caustics == 1
             && !self.guiding
             && !photons
-            && (input.frame_seeds.is_none() || surface_path)
+            && input.frame_seeds.is_none()
             && palette.standard
             && !palette.has_solids
             && palette.linear_repeat
@@ -440,13 +417,13 @@ impl GpuReferenceTracer {
             && (mapped_path
                 || (rough_base
                     && local_lighting
-                    && (!self.split || filtered_local)
+                    && (!guided_output || filtered_local)
                     && count_lamps == lights.base.active));
         // A single directional lamp plus the sky has at most one bit in
         // the exact-light mask. Keep both the indexed emitter lookup and
         // the stochastic two-sided proposal for translucent receivers.
         let distant = local_lighting
-            && (self.split || terminal_visibility)
+            && (guided_output || terminal_visibility)
             && count_lamps > 0
             && lights.distant_only(&set);
         let single_sun = terminal_visibility
@@ -484,7 +461,6 @@ impl GpuReferenceTracer {
             #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
             pt_shuffle: false,
             tile_record: false,
-            filter: None,
             film: film.is_some(),
             // Each dispatch covers exactly one sample, with no adaptive tail
             // or caustic branches. Both Local kernels use the same index.
@@ -517,7 +493,7 @@ impl GpuReferenceTracer {
             // Thin diffuse sheets can require two-sided light sampling even
             // when no surface in the palette supports glossy transmission.
             diffuse_only_transmission: local_lighting
-                && (self.split || single_sun)
+                && (guided_output || single_sun)
                 && palette.standard
                 && palette.base_map_only
                 && !palette.has_glass
@@ -526,10 +502,10 @@ impl GpuReferenceTracer {
             local_single: local
                 && options.samples == 1
                 && !spatial
-                && !self.split
+                && !guided_output
                 && self.caustics == 1,
             deferred,
-            distant: distant_maps || (distant && (self.split || single_sun)),
+            distant: distant_maps || (distant && (guided_output || single_sun)),
             single_sun,
             punctual: exact,
             clustered: exact && count_lamps > 8,
@@ -542,18 +518,9 @@ impl GpuReferenceTracer {
             wave,
             sorted,
             guided: self.guiding,
-            optical: self.optical,
-            rr_glass: self.optical
-                && palette.has_closed_volumes
-                && palette.has_glass
-                && matches!(
-                    input.filter.map(|f| f.method),
-                    Some(super::RayFilter::RayReconstruction(_))
-                ),
+            rtxpt: self.rtxpt,
             signals: if self.split && film.is_some() {
                 Signals::Coverage
-            } else if distances {
-                Signals::Distances
             } else if self.split {
                 Signals::Split
             } else {
@@ -575,7 +542,7 @@ impl GpuReferenceTracer {
             // Resolution counts every emitting mesh triangle and the environment,
             // including emitters that are invisible to the raster camera.
             lights: if local_lighting
-                && (self.split || single_sun)
+                && (guided_output || single_sun)
                 && set.active == 2
                 && set.mesh_ranges.is_empty()
             {
@@ -587,17 +554,13 @@ impl GpuReferenceTracer {
             } else {
                 LightSelection::AtMostOne
             },
-            // Keep the camera and all suffix domains independent. The inline
-            // RR producer owns both MIS directions just like Deferred, even
-            // when the second surface is resolved by the frame cache.
-            daylight: false,
             stratified_sky: film_single
-                && self.split
-                && (deferred || (inline_path && distances))
+                && guided_output
+                && deferred
                 && concentrated_sky
                 && sampling == super::PathSampling::Stratified,
             // A sky with zero cosine weight can use the same draw as any leaf.
-            cdf_tree: (single_path || self.split)
+            cdf_tree: (single_path || guided_output)
                 && local_lighting
                 && local
                 && set.active > 1
@@ -609,7 +572,7 @@ impl GpuReferenceTracer {
                 || specialize
                     && lights.profiles.is_empty()
                     && (lights.base.active == 0
-                        || (self.split && count_lamps == lights.base.active)),
+                        || (guided_output && count_lamps == lights.base.active)),
         };
         let local_cutout =
             local && features.local_cone() && features.masks == MaskSampling::SingleCutout;
@@ -629,44 +592,12 @@ impl GpuReferenceTracer {
                 context.adapter.limits().storage_buffer_bytes,
             )?;
         }
-        // The filter owns the three FP16 targets. Only hit distances need scratch.
-        let rr_surface = self
-            .shared_guides
-            .as_ref()
-            // A separate glass preparation pass needs both virtual depth
-            // and specular distance. The one-plane form has just one slot.
-            .filter(|_| features.distance_suffix() && !features.rr_glass);
-        let planes = if surface_path {
-            // The full surface integrator owns the SDK targets directly.
-            // Neither the public atlas nor continuation scratch is needed.
-            features.signals = Signals::SharedDistances;
-            0
-        } else if rr_surface.is_some() {
-            features.signals = Signals::SharedDistances;
-            // The filter must opt in independently of shared G-buffer
-            // targets. Other consumers retain the ordinary optical atlas.
-            features.daylight = self.separate_sunlight
-                && self.joint_mis
-                && palette.has_transmission
-                && features.can_split_daylight();
-            1
-        } else if distances {
-            4
-        } else if film.is_some() {
-            7
-        } else {
-            6
-        };
-        // Select the entry after the filter has finalized its output layout.
-        // Fusing Local never changes which guides the consumer requested.
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         {
-            features.fused_entry = features
-                .fused_grid(context.backend(), input.filter.map(|f| f.method), size)
-                .map(|grid| {
-                    self.path_entry
-                        .resolve(|| context.adapter.supports_local_ray_generation(grid))
-                });
+            features.fused_entry = features.fused_grid(context.backend(), size).map(|grid| {
+                self.path_entry
+                    .resolve(|| context.adapter.supports_local_ray_generation(grid))
+            });
         }
         // In these single-draw kernels every stratified domain uses
         // index zero of the per-pixel, per-bounce scrambled Owen net.
@@ -678,28 +609,10 @@ impl GpuReferenceTracer {
         features.white_specular = local_cutout
             && palette.white_specular
             && (context.backend() == crate::NativeBackend::Dx12 || features.fused_entry.is_some());
-        let filter = input.filter.filter(|f| {
-            (context.backend() == crate::NativeBackend::Dx12
-                || features.fused_entry.is_some()
-                || self.restir_pt.is_some())
-                && features.accepts_filter(f.method)
-        });
-        if primary.source.traces_camera() && self.split && filter.is_none() {
+        if primary.source.traces_camera() && guided_output {
             return Err(invalid(
-                "inline camera requires its matching reconstruction targets",
+                "inline camera does not support reconstruction guides",
             ));
-        }
-        features.filter = filter.map(|f| f.method);
-        if features.filter.is_some() && features.distant_path() {
-            // Reevaluate the current environment on each submission. Switching
-            // from a constant to a map must also switch both MIS directions.
-            let sky = lights.extra.environment.as_ref().filter(|s| s.active);
-            if features.can_project_sky(self.joint_mis, set.active, sky.map(|s| s.extent)) {
-                features.lights = LightSelection::ProjectedSky;
-            }
-            features.vertex_fetch = scene.vertex_fetch;
-            // Absence of glass still allows diffuse transmission on sheets.
-            features.diffuse_only_transmission = !palette.has_glass;
         }
         features.tile_record =
             self.restir_pt.is_none() && features.can_pack_tile(context.backend(), scene.keys.len());
@@ -714,17 +627,11 @@ impl GpuReferenceTracer {
         {
             features.fused_entry = Some(super::PathEntry::Compute);
         }
-        // Direct RR and the single-dispatch NRD path need no separate
-        // guide atlas. DX12 NRD only needs two FP32 distances until
-        // the matching band has resumed, before the next band starts.
-        let guide_height = if !self.split {
-            0
-        } else if filter.is_none() {
+        // Only external consumers of separated lighting need this atlas.
+        let guide_height = if self.split {
             size[1]
-                .checked_mul(planes)
+                .checked_mul(if film.is_some() { 7 } else { 6 })
                 .ok_or_else(|| invalid("guide extent"))?
-        } else if !distances && features.uses_local_queue() {
-            size[1].min(LOCAL_SIDE * features.local_rows)
         } else {
             0
         };
@@ -826,23 +733,20 @@ impl GpuReferenceTracer {
                 count_lamps,
                 primary.raster_bits.unwrap_or(0),
             ];
-            if features.daylight {
-                let sky = lights
-                    .extra
-                    .environment
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing sky for daylight sampling"))?;
-                raw.push(sky.sky_projection());
-            }
         }
-        if let Some(f) = input
-            .filter
-            .filter(|_| filter.is_some() || features.rr_glass)
-        {
-            // Row 24 is reserved for a stratified daylight projection.
-            raw.resize(25, [0; 4]);
-            raw.push(f.view_z.map(f32::to_bits));
-            raw.push([f.shift[0].to_bits(), f.shift[1].to_bits(), 0, 0]);
+        if features.rtxpt {
+            // Use the same reversed projection for the guide and for NGX.
+            let vp = primary
+                .snapshot()
+                .ok_or_else(|| invalid("missing RTXPT projection"))?
+                .0;
+            let depth = if reverse != 0 {
+                vp.row(2)
+            } else {
+                vp.row(3) - vp.row(2)
+            };
+            raw.resize(24, [0; 4]);
+            raw.push(depth.to_array().map(f32::to_bits));
         }
         if let Some([x, y]) = film {
             // Projection displacement, in pixels. Undo it for samples
@@ -923,35 +827,18 @@ impl GpuReferenceTracer {
             self.adaptive = None;
         }
         let mut pose = None;
-        if self.optical {
-            // Direct RR has already written both motion vectors to the SDK.
-            // Only object IDs, distance and tagged daylight survive the frame.
-            // Keep the previous slot readable across a layout change.
-            let extent = [
-                size[0],
-                if filter.is_some() {
-                    size[1]
-                } else {
-                    2 * size[1]
-                },
-            ];
-            if let Some([_, next]) = &mut self.secondary {
-                if next.size != extent {
-                    *next = resident::texture(device, extent)?;
-                }
-            } else {
-                self.secondary = Some([
-                    resident::texture(device, extent)?,
-                    resident::texture(device, extent)?,
-                ]);
+        if self.rtxpt {
+            // A single current-frame atlas. Temporal storage belongs to RR.
+            if self.rtxpt_atlas.is_none() {
+                self.rtxpt_atlas = Some(resident::texture(device, [size[0], size[1] * 4])?);
             }
         } else {
-            self.secondary = None;
+            self.rtxpt_atlas = None;
         }
-        let surface_motion = filter.is_some() || stamp.is_some();
-        if self.optical || surface_motion {
+        let surface_motion = stamp.is_some();
+        if self.rtxpt || surface_motion {
             if let Some((camera, snapshot)) = primary.prior_view()
-                && (!self.optical
+                && (!self.rtxpt
                     || self.predecessor.as_ref().is_some_and(|(s, i)| {
                         s.ptr_eq(&std::rc::Rc::downgrade(&primary.stream))
                             && i.wrapping_add(1) == primary.serial
@@ -1097,10 +984,7 @@ impl GpuReferenceTracer {
             };
             // Keep the shared binding layout, but don't allocate and dispatch
             // a hierarchy builder when both MIS directions use unit mass.
-            let tree = if matches!(
-                features.lights,
-                LightSelection::Tree | LightSelection::Pair | LightSelection::ProjectedSky
-            ) {
+            let tree = if matches!(features.lights, LightSelection::Tree | LightSelection::Pair) {
                 b.import_texture(set.hierarchy()?)?
             } else {
                 emitters
@@ -1136,7 +1020,7 @@ impl GpuReferenceTracer {
                 // No shader variant in this mode reads primary_hits.
                 // Bind an initialized SRV without allocating another atlas.
                 if input.settings.mode != super::TransportMode::Path
-                    || (self.split && filter.is_none())
+                    || guided_output
                     || self.guiding
                     || adaptive
                     || input.raster.is_some()
@@ -1171,39 +1055,18 @@ impl GpuReferenceTracer {
                     };
                 }
             }
-            let mut targets = Vec::new();
-            let surface = if let Some(f) = filter {
-                for t in f.planes {
-                    targets.push(b.overwrite_texture(t)?);
-                }
-                None
-            } else if let Some([normal, base, f0]) = rr_surface {
-                Some([
-                    b.overwrite_texture(normal)?,
-                    b.overwrite_texture(base)?,
-                    b.overwrite_texture(f0)?,
-                ])
-            } else {
-                None
-            };
-            let optics = if let Some([prior, next]) = &self.secondary {
-                Some([
-                    if let Some(t) = pose {
-                        b.import_texture(t)?
-                    } else {
-                        sky
-                    },
-                    if raw[12][0] != 0 {
-                        b.import_texture(prior)?
-                    } else {
-                        sky
-                    },
-                    if first == 0 {
-                        b.overwrite_texture(next)?
-                    } else {
-                        b.import_texture(next)?
-                    },
-                ])
+            let optics = if let Some(atlas) = &self.rtxpt_atlas {
+                let previous_pose = if let Some(t) = pose {
+                    b.import_texture(t)?
+                } else {
+                    sky
+                };
+                let target = if first == 0 {
+                    b.overwrite_texture(atlas)?
+                } else {
+                    b.import_texture(atlas)?
+                };
+                Some([previous_pose, target])
             } else {
                 None
             };
@@ -1333,27 +1196,8 @@ impl GpuReferenceTracer {
                 } else if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
-                if let Some(f) = filter {
-                    args.extend(f.method.radiance_inputs().iter().map(|&(i, _)| targets[i]));
-                }
-                if filter.is_some()
-                    && let Some([_, _, target]) = optics
-                {
-                    args.push(target);
-                }
-                let primary_start = args.len();
-                if let Some(f) = filter {
-                    args.extend(f.method.surface_inputs().iter().map(|&(i, _)| targets[i]));
-                }
-                if let Some(inputs) = surface {
-                    args.extend(inputs);
-                }
                 if let Some(inputs) = optics {
-                    if filter.is_some() {
-                        args.extend_from_slice(&inputs[..2]);
-                    } else {
-                        args.extend(inputs);
-                    }
+                    args.extend(inputs);
                 }
                 if surface_motion && optics.is_none() {
                     args.push(if let Some(t) = pose {
@@ -1362,7 +1206,6 @@ impl GpuReferenceTracer {
                         sky
                     });
                 }
-                let primary_end = args.len();
                 if let Some(inputs) = field {
                     args.extend(inputs);
                 }
@@ -1409,7 +1252,6 @@ impl GpuReferenceTracer {
                         queue.dispatch(&mut b, depth)?;
                     }
                 } else {
-                    let grid_at = args.len();
                     if let Some(grid) = &self.frame_grid {
                         args.push(grid.clear(&mut b)?);
                     }
@@ -1440,15 +1282,6 @@ impl GpuReferenceTracer {
                         // initialized before the suffix can consume it.
                         let counts = b.buffer(vec![0; count as usize * 4])?;
                         args.splice(queue_at..queue_at, [state, counts]);
-                        // Match the suffix shader's bindings. Only the producer reads the
-                        // prior poses and optical history or writes the next history.
-                        let mut suffix = (features.distance_suffix() || features.filter.is_some())
-                            .then(|| {
-                                let mut bindings = args.clone();
-                                bindings.drain(grid_at..queue_at);
-                                bindings.drain(primary_start..primary_end);
-                                bindings
-                            });
                         for row in (0..rows).step_by(features.local_rows as usize) {
                             // gates.zw address the current band and its first counter.
                             // Keep pixel coordinates and sample domains global.
@@ -1458,12 +1291,7 @@ impl GpuReferenceTracer {
                                 args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                             }
                             b.record(step, &args)?;
-                            if let Some(bindings) = &mut suffix {
-                                bindings[0] = args[0];
-                                b.record(resume, bindings)?;
-                            } else {
-                                b.record(resume, &args)?;
-                            }
+                            b.record(resume, &args)?;
                         }
                     } else {
                         b.record(step, &args)?;
@@ -1505,8 +1333,7 @@ impl GpuReferenceTracer {
                 if let (Some(history), Some(stamp)) = (&mut self.reservoirs, stamp) {
                     history.publish(stamp, raw[18][0] != 0);
                 }
-                if let Some(images) = &mut self.secondary {
-                    images.swap(0, 1);
+                if self.rtxpt_atlas.is_some() {
                     self.predecessor =
                         Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));
                 }

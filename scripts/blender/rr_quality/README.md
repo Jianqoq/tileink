@@ -9,9 +9,9 @@ Build the [Blender workers and RR runtime](../README.md#build-and-run) for the c
 ```powershell
 $env:TILEINK_BLENDER_DX12 = (Resolve-Path target/blender/tileink/bin/dx12.exe).Path
 $env:TILEINK_BLENDER_VULKAN = (Resolve-Path target/blender/tileink/bin/vulkan.exe).Path
-$env:TILEINK_DLSS_RR = (Resolve-Path target/nrd/Release/tileink_rr.dll).Path
+$env:TILEINK_DLSS_RR = (Resolve-Path target/rr/Release/tileink_rr.dll).Path
 $env:TILEINK_REQUIRE_RAY_QUERY = '1'
-$env:PATH = "$(Resolve-Path target/nrd/Release);$env:PATH"
+$env:PATH = "$(Resolve-Path target/rr/Release);$env:PATH"
 & 'F:/Blender/blender.exe' -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_rr_quality.py -- --case grove thicket --backend dx12 --check
 ```
 

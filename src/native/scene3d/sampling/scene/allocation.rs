@@ -34,7 +34,7 @@ impl History {
 fn tail_bytes([w, h]: [u32; 2], signals: Signals) -> Result<usize> {
     let stride = match signals {
         Signals::Color => 16,
-        Signals::Split | Signals::Distances | Signals::SharedDistances => 48,
+        Signals::Split => 48,
         Signals::Coverage => 64,
     };
     let row = w

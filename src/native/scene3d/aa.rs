@@ -54,13 +54,6 @@ pub(super) fn jittered(
     halton_jitter(camera, size, index % phases.max(1) + 1)
 }
 
-/// Repeating the first eight positions misses the same subpixel features
-/// on each cycle. Extend the native sequence without keeping any samples
-/// or changing the jitter sent to RR for the first eight frames.
-pub(super) fn progressive_film(camera: Mat4, size: [u32; 2], index: u32) -> (Mat4, [f32; 2]) {
-    halton_jitter(camera, size, index % 128 + 1)
-}
-
 fn halton_jitter(camera: Mat4, size: [u32; 2], n: u32) -> (Mat4, [f32; 2]) {
     fn halton(mut n: u32, base: u32) -> f32 {
         let mut value = 0.;
@@ -82,24 +75,6 @@ pub(super) fn shifted(camera: Mat4, size: [u32; 2], [x, y]: [f32; 2]) -> Mat4 {
         -2. * y / size[1] as f32,
         0.,
     )) * camera
-}
-
-#[test]
-fn rr_film_extends_the_native_cycle_without_repeating_coverage() {
-    let size = [1919, 1079];
-    let sample = |i| progressive_film(Mat4::IDENTITY, size, i);
-    let mut seen = std::collections::BTreeSet::new();
-    for i in 0..128 {
-        let (projected, offset) = sample(i);
-        assert!(offset.iter().all(|x| x.abs() < 0.5));
-        assert!(seen.insert(offset.map(f32::to_bits)));
-        if i < 8 {
-            assert_eq!(sample(i), jittered(Mat4::IDENTITY, size, size, i));
-        }
-        assert_eq!(projected, shifted(Mat4::IDENTITY, size, offset));
-    }
-    assert_eq!(sample(128), sample(0));
-    assert_eq!(sample(u32::MAX), sample(127));
 }
 
 #[test]

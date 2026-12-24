@@ -87,27 +87,25 @@ def exercise(backend):
         assert not info["orca_active"] and np.array_equal(a, b)
         if "--rr" in sys.argv:
             for history, request in enumerate((raw, full, raw)):
-                _, info = draw(request, filter="RR_F", reset=history == 0)
+                _, info = draw(request, filter="RR_RTXPT_F", reset=history == 0)
                 assert info["history_index"] == history and not info["orca_active"], info
-            _, info = draw(default, filter="RR_F", reset=False)
+            _, info = draw(default, filter="RR_RTXPT_F", reset=False)
             assert info["history_index"] == 0 and info["orca_active"], info
             for history in (0, 1):
-                _, info = draw(default, filter="RR_F", reset=False, path_roulette=True)
+                _, info = draw(default, filter="RR_RTXPT_F", reset=False, path_roulette=True)
                 assert info["history_index"] == history, info
                 assert info["orca_active"] and info["path_roulette"], info
 
-            # A mapped surface lit by a sun and an environment can write RR
-            # directly. Check both the opaque and the single cutout producer.
+            # The same guide path must handle opaque and cutout materials.
             env = scene.allocate()
             np.full((4, 8, 3), 0.2, dtype="<f4").tofile(worker.root / "environment.f32")
-            mapped = dict(default, filter="RR_F", environment=dict(id=env, size=[8, 4]),
+            mapped = dict(default, filter="RR_RTXPT_F", environment=dict(id=env, size=[8, 4]),
                           lights=[[{"Directional": {"direction": [0., 0., -1.]}}, [2.] * 3]])
             # The fixed sampler requires a power-of-two atlas pitch. A 4x4
             # image occupies a 27-texel row after the sentinel and both mip chains.
             # Only the plane has the repeating corner UVs supported by the
             # packed mask. The default cube uses a non-periodic UV layout.
-            for side, shape, fused in [(128, None, True), (128, "plane", True),
-                                       (128, "cube", False), (4, None, False)]:
+            for side, shape in [(128, None), (128, "plane"), (128, "cube"), (4, None)]:
                 texture = scene.allocate()
                 texels = np.full((side, side, 4), 255, dtype="u1")
                 if shape:
@@ -122,9 +120,9 @@ def exercise(backend):
                     _, info = draw(mapped, objects=objects, path_roulette=active, reset=True)
                     stages = info["timing"]["stages_ms"]
                     assert info["path_roulette"] is active and info["orca_active"], info
-                    assert ("Primary visibility" not in stages) == fused, (backend, side, shape, active, stages)
+                    assert "Primary visibility" in stages, (backend, side, shape, active, stages)
                     assert "Raster visibility" not in stages, stages
-                    assert "Ray transport" in stages and "Ray filter" in stages, stages
+                    assert "Ray transport" in stages and "RTXPT Ray Reconstruction" in stages, stages
     finally:
         worker.close()
     print("PASS ORCA", backend, flush=True)

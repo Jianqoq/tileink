@@ -4,39 +4,33 @@ Tileink has two extension boundaries. Blender owns the scene, dependency graph, 
 
 ## Native API
 
-A single filter can opt into `RayPlugin::separates_sunlight()` in addition to sharing the surface targets and opting out of split RGB. The default is false. On eligible 1 SPP frames with a one-plane split atlas, a negative receiver ID in the second optical plane marks resolved sunlight on a rough diffuse sheet. Its yzw channels contain linear RGB already included in combined radiance. The pixel has no dominant optical distance. Subtract this term before reconstruction and integrate it once at the projected sample position during composition. A zero or positive ID retains the original interpretation. See [the wind animation comparison](forest-ptlas-rr.md).
+The built-in `RayFilter::Rtxpt` uses combined HDR and the camera path's RTXPT guides. It opts out of split radiance and screen materials. The renderer packs depth, surface and reflection motion, both albedos and normal/roughness, then evaluates RR once. See the [Blender instructions](../../scripts/blender/README.md) for ABI 5 setup.
 
-For a single filter, `RayPlugin::needs_split_radiance()` defaults to `true`. Keep the default if the filter reads diffuse or specular RGB. The built-in RR filter opts out. At 1 SPP, eligible Deferred Local views with secondary motion can supply a four-plane atlas. Its rows store the two hit distances in xy, world normal and roughness, diffuse albedo, and F0 with the dominant specular distance. Combined HDR, primary motion and reflected motion remain independent inputs. The frame still reports `split_signals`. NRD, chains with additional consumers, multisample coverage and cache training keep their existing layouts. See [the forest measurements](hybrid-filtered-local.md).
-
-A sole filter that opts out of split RGB can implement `RayPass::surface_targets()`. Allocate three distinct full-resolution, single-layer RGBA16F textures with `pbr::plugins::create_surface_target` on the same device. Retain the textures in the pass and return references in the order given here. They store normalized world normal and roughness, diffuse albedo with zero alpha, and F0 with zero alpha. The default is `None`. Inspect the split atlas height every frame. When it equals the viewport height, lighting has populated the three textures. Read diffuse and specular distances from the atlas xy channels, and the dominant optical distance from w on plane two of the secondary atlas. A positive dominant distance overrides the specular distance. In all other layouts ignore the targets and decode the atlas as usual. Changes to lights or materials can switch layouts without changing the filter session.
-
-The built-in RR pass supplies the targets through either registration route. Direct writes currently require the fixed-level, single-cutout, single-sun and sky variant with secondary motion, one sample and roulette off. Extra effects keep the public atlas. See [the measurements and precision checks](hybrid-rr-surface.md).
-
-For multisample Hybrid, see [primary visibility and denoising](hybrid-coverage.md) for the guide layout, memory cost and remaining limitations. The 1 SPP measurements below do not measure multisample performance.
+A custom filter requests separate diffuse and specular signals with `needs_split_radiance()` and a screen material atlas with `needs_screen_materials()`. Both default to true. Filters requesting secondary motion can access the four-plane guide atlas via `TransportSignals.rtxpt` when using the signals API. Color effects alone do not request reconstruction guides.
 
 The source-level [Rust API](../../src/native/scene3d/pbr/plugins.rs) accepts trusted, linked implementations. It has no dynamic Rust ABI. For a built-in filter, use either the existing `RaySettings.filter` or register a filter in a chain, never both.
 
 ```rust
 use tileink::{NativeError, scene3d::{
-    Renderer3D, sampling::scene::RayFilter,
+    Renderer3D, sampling::scene::{RayFilter, RayModel},
 }};
 
 fn configure(renderer: &mut Renderer3D, enabled: bool) -> Result<(), NativeError> {
     if enabled {
-        renderer.set_ray_plugins(vec![Box::new(RayFilter::Reblur)])
+        renderer.set_ray_plugins(vec![Box::new(RayFilter::Rtxpt(RayModel::F))])
     } else {
         renderer.set_ray_plugins(Vec::new())
     }
 }
 ```
 
-Register when configuration changes. Replacing a nonempty chain releases view-local state, including filter history. Previously submitted work retains the resources it needs. Empty-to-empty registration preserves the current view. Clear `RaySettings.filter` too when removing a legacy filter.
+Register when configuration changes. Replacing a nonempty chain releases view-local state, including filter history. Previously submitted work retains the resources it needs. Empty-to-empty registration preserves the current view. Clear `RaySettings.filter` too when removing a built-in filter.
 
-1. **Plan.** A factory advertises a stable name and stage. The host accepts at most one reconstruction filter first, followed by ordered linear effects. It rejects duplicate registered names and late filters before replacing the view. Motion, jitter, split lighting, cache and direct lighting are resolved before allocation. A filter requests split signals. Compatible Hybrid views can use Deferred with RR, REBLUR or RELAX, including fixed-topology poses and alpha masks. The built-in filters read the split lighting guides directly. Custom factories default to `needs_screen_materials() == true` so that `transport.signals(primary)` can supply its material atlas. Opt out only if no pass needs that atlas. See the [filtered Hybrid measurements](hybrid-filtered.md). RR requests surface and reflection motion by default. Native Hybrid multi-sample frames integrate the pixel footprint around a stable center. Other RR paths retain projection jitter. See the [filter contract](hybrid-coverage.md). A color-only effect does not force guides. Other rendering features can still require motion. `ray_plan()` reports the actual direct-lighting choice after raster visibility has been evaluated.
+1. **Plan.** A factory advertises a stable name and stage. The host accepts at most one reconstruction filter first, followed by ordered linear effects. It rejects duplicate registered names and late filters before replacing the view. Motion, jitter, split lighting, cache and direct lighting are resolved before allocation. The built-in RR uses one jittered guide position in Path. Compatible Hybrid views can use Deferred. `ray_plan()` reports the direct lighting mode after visibility evaluation.
 2. **Create.** Each active factory receives a device and extent. Its session owns private scratch and SDK state. The host provides each stage with a separate full-resolution RGBA32F output. `scratch_bytes_per_pixel` contributes to the view estimate. This estimate excludes opaque SDK allocations. Use device memory telemetry for a process-wide comparison.
 3. **Record.** A `RayPass` borrows the latest linear color, original visibility and transport, the filter camera and an output resource in a host batch. Record a complete write and preserve valid-sample alpha. The host checks for a writable output binding. The shader author remains responsible for covering every pixel. The host submits the batch and calls `accepted` only after queue acceptance. The raw signals survive for subsequent passes.
 4. **Reset.** A cut, changed view configuration, explicit reset or a failed frame invalidates the relevant history. A partially failed chain resets earlier passes as well. `ray_output()` and `ray_plan()` return no result after a failed frame. Replacing a chain while the GPU is busy is covered by the [two-effect GPU test](../../tests/sampling_query/plugins.rs).
-5. **Disabled.** No factories and no legacy filter produce an empty chain. There is no plugin texture, guide, shader dispatch, copy, queue submission or wait. The display stage consumes the original transport output. This is a GPU work guarantee. It does not imply identical wall-clock timings.
+5. **Disabled.** No factories and no built-in filter produce an empty chain. There is no plugin texture, guide, shader dispatch, copy, queue submission or wait. The display stage consumes the original transport output. This is a GPU work guarantee. It does not imply identical wall-clock timings.
 
 A deformation such as a Blender Ocean modifier belongs before visibility. The Blender dependency graph supplies a newly evaluated mesh. The renderer sees its changed geometry and reuses unrelated assets. This avoids a second implementation of Ocean in a post-lighting filter. Game-side ocean simulation and contact queries remain separate from Blender. General simulation plugins, arbitrary Blender shader nodes and an untrusted binary plugin loader are outside this API.
 
@@ -75,7 +69,7 @@ The 4K scene-median FPS fell by 1.9% on DX12 and 0.6% on Vulkan. The largest inc
 
 The large Vulkan wall-time changes on the watch, car and atrium at 4K did not persist in these repeats. The DX12 1080p watch remained mixed. Wall P50 increased by 3.09% in the median of its three repeats, while GPU P50 decreased by 2.02%. Two wall-time pairs were slower and one was faster. There is no evidence here of new GPU passes. A per-scene CPU or frame-pacing regression cannot be ruled out by this sample.
 
-### Active filter controls
+### Historical filter controls (before the RTXPT migration)
 
 Each pair uses the moving watch at native 1080p, with cold SDK creation outside the measurement interval. The final column counts byte-identical RGB captures out of four.
 
@@ -104,7 +98,7 @@ Build the two release versions in separate checkouts, each with `cargo build --r
 
 ```powershell
 python scripts/blender/benchmark_plugins.py target/baseline target/blender/tileink/bin target/plugin-off
-python scripts/blender/benchmark_plugins.py target/baseline target/blender/tileink/bin target/plugin-fx --scenes watch --heights 1080 --frames 120 --filters reblur relax rr
+python scripts/blender/benchmark_plugins.py target/baseline target/blender/tileink/bin target/plugin-fx --scenes watch --heights 1080 --frames 120 --filters rr
 ```
 
 Omit the second command's scene and height restrictions for an extended filter study. Use `--timing-only --repeat 3` for additional trials without capture. The tool saves per-frame times and summary CSVs, scores captures before discarding them and fails on any raw image hash difference. For a validation-enabled Vulkan test run, point `VK_LAYER_PATH` at an installed Khronos validation layer before setting `TILEINK_TEST_VALIDATION=1`.
