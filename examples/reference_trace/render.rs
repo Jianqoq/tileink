@@ -2,52 +2,17 @@ use glam::{Mat4, Vec3};
 use serde::Deserialize;
 use std::{env, fs, path::PathBuf};
 use tileink::scene3d::{
-    LodChain, Mesh, Msaa, Vertex, pbr,
+    LodChain, Mesh, Msaa, pbr,
     sampling::{SamplingDevice, scene::*},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[path = "assets.rs"]
+mod assets;
 #[path = "bench.rs"]
 mod bench;
 #[path = "live.rs"]
 mod live;
-#[derive(Deserialize)]
-struct Surface {
-    #[serde(default)]
-    rtxpt: pbr::RtxptGuides,
-    #[serde(default)]
-    name: String,
-    count: usize,
-    color: [f32; 3],
-    rough: f32,
-    metal: f32,
-    spec: f32,
-    glass: bool,
-    transmission: Option<f32>,
-    thickness: Option<f32>,
-    #[serde(default)]
-    open_interface: bool,
-    alpha: Option<f32>,
-    ior: Option<f32>,
-    texture: Option<usize>,
-    // Surface (G roughness, B metal), transmission (R), tangent normal.
-    #[serde(default)]
-    data_maps: [Option<usize>; 3],
-    normal_scale: Option<f32>,
-    #[serde(default)]
-    coat: f32,
-    #[serde(default)]
-    coat_roughness: f32,
-    #[serde(default)]
-    sheen: [f32; 3],
-    #[serde(default)]
-    sheen_roughness: f32,
-    #[serde(default)]
-    anisotropy: f32,
-    attenuation: Option<[f32; 3]>,
-    distance: Option<f32>,
-    #[serde(default)]
-    emission: [f32; 3],
-}
+use assets::{Panorama, Surface, create_mesh, decode_vertices};
 #[derive(Deserialize)]
 struct Camera {
     #[serde(default)]
@@ -57,19 +22,9 @@ struct Camera {
     eye: [f32; 3],
     target: [f32; 3],
 }
-#[derive(Deserialize)]
-struct Panorama {
-    size: [u32; 2],
-}
-
 impl Camera {
     fn world(&self, env: &GpuEnvironment) -> Result<GpuEnvironment> {
-        use glam::Quat;
-        // Blender Z-up, u = 1/2 - atan2(y, x) / tau. Native +Y is north
-        // and u = 0 points along local +X, so map X,Y,Z to -X,Z,Y.
-        let q = Quat::from_rotation_z(self.environment_yaw + std::f32::consts::PI)
-            * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-        Ok(env.rotated(q.to_array())?)
+        assets::environment(self.environment_yaw, env)
     }
 }
 #[derive(Deserialize)]
@@ -88,114 +43,18 @@ struct Export {
     environment: Option<Panorama>,
 }
 
-impl Panorama {
-    fn upload(&self, device: &SamplingDevice, dir: &std::path::Path) -> Result<GpuEnvironment> {
-        let bytes = fs::read(dir.join("environment.f32"))?;
-        let (texels, tail) = bytes.as_chunks::<12>();
-        if !tail.is_empty() {
-            return Err("partial RGB32F environment texel".into());
-        }
-        let pixels: Vec<_> = texels
-            .iter()
-            .map(|v| std::array::from_fn(|i| f32::from_le_bytes(v.as_chunks::<4>().0[i])))
-            .collect();
-        Ok(GpuEnvironment::from_latlong(device, self.size, &pixels)?)
-    }
-}
-impl Surface {
-    fn material(&self) -> pbr::Material {
-        let strength = Vec3::from(self.emission).max_element().max(1.);
-        let mut mat = pbr::Material {
-            rtxpt: self.rtxpt,
-            clearcoat: self.coat,
-            coat_roughness: self.coat_roughness,
-            sheen: self.sheen,
-            sheen_roughness: self.sheen_roughness,
-            anisotropy: self.anisotropy,
-            attenuation_color: self.attenuation.unwrap_or([1.; 3]),
-            attenuation_distance: self.distance.unwrap_or(f32::INFINITY),
-            color: Vec3::from(self.color)
-                .extend(self.alpha.unwrap_or(1.))
-                .to_array(),
-            roughness: self.rough,
-            metallic: self.metal,
-            specular: self.spec,
-            ior: self.ior.unwrap_or(1.5),
-            transmission: self.transmission.unwrap_or_else(|| f32::from(self.glass)),
-            thickness: self.thickness.unwrap_or_else(|| f32::from(self.glass)),
-            open_interface: self.open_interface,
-            normal_scale: self.normal_scale.unwrap_or(1.),
-            emissive: self.emission.map(|x| x / strength),
-            emissive_strength: strength,
-            ..Default::default()
-        };
-        let [surface, transmission, normal] = self.data_maps;
-        for (slot, image) in [
-            (pbr::Slot::Base, self.texture),
-            (pbr::Slot::Surface, surface),
-            (pbr::Slot::Transmission, transmission),
-            (pbr::Slot::Normal, normal),
-        ] {
-            let Some(image) = image else { continue };
-            mat.maps[slot as usize] = Some(pbr::Map {
-                image,
-                uv: 0,
-                address: [tileink::scene3d::AddressMode::Repeat; 2],
-                nearest: false,
-                minification: pbr::Minification::Linear,
-                offset: [0.; 2],
-                scale: [1.; 2],
-                rotation: 0.,
-            });
-        }
-        mat
-    }
-}
 #[path = "blender.rs"]
 mod blender;
 
-fn decode_vertices(part: &[u8]) -> Result<Vec<Vertex>> {
-    if part.is_empty() || !part.len().is_multiple_of(96) {
-        return Err("incomplete triangle list".into());
-    }
-    decode_vertex_stream(part)
-}
-
-fn decode_vertex_stream(part: &[u8]) -> Result<Vec<Vertex>> {
-    if part.is_empty() || !part.len().is_multiple_of(32) {
-        return Err("incomplete vertex stream".into());
-    }
-    let vertices: Vec<_> = part
-        .as_chunks::<32>()
-        .0
-        .iter()
-        .map(|v| {
-            let word = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
-            Vertex {
-                position: [word(0), word(4), word(8)],
-                normal: [word(12), word(16), word(20)],
-                uv: [word(24), word(28)],
-            }
-        })
-        .collect();
-    Ok(vertices)
-}
 fn upload_mesh(ctx: &tileink::NativeContext, part: &[u8]) -> Result<Mesh> {
     let vertices = decode_vertices(part)?;
     create_mesh(ctx, &vertices)
-}
-fn create_mesh(ctx: &tileink::NativeContext, vertices: &[Vertex]) -> Result<Mesh> {
-    Ok(Mesh::new(
-        ctx,
-        vertices,
-        &(0..u32::try_from(vertices.len())?).collect::<Vec<_>>(),
-    )?)
 }
 pub fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let dir = PathBuf::from(args.next().ok_or("expected export folder")?);
     if dir.as_os_str() == "--blender" {
-        return blender::serve(&PathBuf::from(
+        return serve(&PathBuf::from(
             args.next().ok_or("expected exchange directory")?,
         ));
     }
@@ -220,10 +79,10 @@ pub fn run() -> Result<()> {
     if export
         .meshes
         .iter()
-        .filter_map(|m| m.texture)
+        .flat_map(|m| m.texture.into_iter().chain(m.emission_texture))
         .any(|id| id >= extents.len())
     {
-        return Err("material references a missing base-colour image".into());
+        return Err("material references a missing color image".into());
     }
     let texels = (0..extents.len())
         .map(|id| fs::read(dir.join(format!("base-{id}.rgba"))))
@@ -243,7 +102,7 @@ pub fn run() -> Result<()> {
         let (part, tail) = stream.split_at(item.count * 32);
         stream = tail;
         meshes.push(upload_mesh(&ctx, part)?);
-        if item.emission != [0.; 3] {
+        if item.emission != [0.; 3] && item.emission_texture.is_none() {
             sources.push(MeshLight {
                 instance: row as u64 + 1,
                 emission: item.emission,
@@ -367,6 +226,41 @@ pub fn run() -> Result<()> {
             "{backend}: frame {i}, {samples} spp, {:?}",
             pt.active_schedule().ok_or("missing schedule")?
         );
+    }
+    Ok(())
+}
+
+fn serve(dir: &std::path::Path) -> Result<()> {
+    use blender::{Output, Session};
+    use std::io::{self, BufRead, Write};
+    let mut ctx = super::graphics::context()?;
+    let profile = std::env::var_os("TILEINK_BLENDER_PROFILE").is_some();
+    ctx.set_gpu_timing(profile)?;
+    let mut session = Session::new(&ctx);
+    for line in io::stdin().lock().lines() {
+        let request = line?;
+        let result = serde_json::from_str(&request)
+            .map_err(Into::into)
+            .and_then(|mut f| {
+                session.draw(
+                    &ctx,
+                    dir,
+                    &mut f,
+                    Output {
+                        profile,
+                        viewport: false,
+                    },
+                )
+            });
+        let reply = match result {
+            Ok(info) => info,
+            Err(e) => {
+                session = Session::new(&ctx);
+                serde_json::json!({"error":e.to_string()})
+            }
+        };
+        println!("TILEINK {reply}");
+        io::stdout().flush()?;
     }
     Ok(())
 }

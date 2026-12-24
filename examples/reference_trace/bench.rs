@@ -48,13 +48,7 @@ pub(super) fn schedule() -> Result<PathSchedule> {
         _ => return Err("invalid TRACE_SCHEDULE".into()),
     })
 }
-pub(super) fn elapsed(job: tileink::NativeSubmission) -> Result<f64> {
-    Ok(job
-        .wait_with_gpu_time()?
-        .ok_or("GPU timestamps unavailable")?
-        .as_secs_f64()
-        * 1000.)
-}
+pub(super) use super::assets::elapsed;
 impl Scene<'_> {
     fn render(
         &mut self,

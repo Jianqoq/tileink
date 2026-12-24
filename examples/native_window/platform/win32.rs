@@ -132,4 +132,5 @@ impl HasWindowHandle for Window {
 }
 
 #[cfg(test)]
+#[path = "win32/tests.rs"]
 mod tests;

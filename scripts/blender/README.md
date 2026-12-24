@@ -16,6 +16,24 @@ In Blender Preferences choose **Install from Disk**, select `target/blender/tile
 
 The worker requires a supported hardware ray query device and Tileink's normal shader compiler setup. If discovery fails set `TILEINK_NATIVE_DXC_PATH` to the DXC executable before starting Blender. For a source checkout you can override the two worker paths with `TILEINK_BLENDER_DX12` and `TILEINK_BLENDER_VULKAN`. Use absolute paths to trusted executables.
 
+### Standalone scene player on Windows
+
+Export one evaluated frame from a trusted Blender scene with an active perspective camera. Run these commands from the repository root. Use an empty output directory and keep the binary assets beside `scene.json`.
+
+```powershell
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
+cargo run --release --example scene_player -- target/scene-player/Demo --size 1280x720
+cargo run --release --no-default-features --features vulkan --example scene_player -- target/scene-player/Demo
+```
+
+The Rust app loads a static bridge v2 package locally. Leave out the path to choose a manifest in a file dialog. It uses the original mesh detail, Path, 1 SPP and six bounces. RAW is the default export. To use RR F, configure `TILEINK_DLSS_RR` with the absolute path to your local bridge and pass `--rr` at export or launch. Use `--raw` at launch to override the package. Bake plugin simulation geometry first. The player does not run Blender, simulation code or a timeline.
+
+The export keeps source image dimensions by default. The bridge groups materials with shared maps and uploads large texture sets across atlas pages. The maps for one material must fit together on one page. Masked surfaces also need opacity bindings. If the scene exceeds the device's memory or available bindings, use `--max-texture-edge N` at export to limit LDR image sizes explicitly.
+
+The optional `--open-sheets` marks transmissive materials on open meshes as thin walls for this export, including other uses of a shared material. These options do not save changes to the blend file. The player reads Blender exposure in stops and uses Tileink's display transform. Blender color management and compositing stay in Blender.
+
+Hold the right mouse button to look around. Use WASD to move, Q/E to descend or ascend, Shift to move faster and Home to restore the camera. F1 toggles the overlay with presented frames per second and mean frame time over each half-second interval. F12 saves the clean frame in the working directory. Esc exits. Normal presentation stays on the GPU. For a short hidden-window check, `--smoke target/scene-player/check` presents 16 frames and saves the initial view, a moved view and the composited HUD.
+
 ### DLSS Ray Reconstruction
 
 Under **Render Properties → Tileink → Ray filter**, choose **RR · RTXPT** (`RR_RTXPT`) for the runtime preset or **RR · RTXPT (F)** (`RR_RTXPT_F`) for preset F. Re-select the filter in projects that used a removed preset. Rebuild both workers and the ABI 5 bridge together. Older DLLs cannot be loaded.
@@ -188,6 +206,8 @@ From a writable repository root, after packaging,
 ```powershell
 $env:TILEINK_BLENDER_DX12 = (Resolve-Path target/blender/tileink/bin/dx12.exe).Path
 $env:TILEINK_BLENDER_VULKAN = (Resolve-Path target/blender/tileink/bin/vulkan.exe).Path
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_emission.py -- dx12
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_emission.py -- vulkan
 & "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_tileink.py -- --sdk
 & "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/blender/test_evaluated.py
 ```

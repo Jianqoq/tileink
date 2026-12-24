@@ -1,6 +1,6 @@
 # Blender material compatibility
 
-This audit covers the Tileink Blender extension. Follow [SceneCache.material and surface_options](tileink/scene.py), the [worker surface conversion](../../examples/reference_trace/render.rs) and [instance material options](../../examples/reference_trace/blender.rs). The [native material](../../src/native/scene3d/pbr/material.rs) exposes more parameters and texture slots than the extension exports.
+This audit covers the Tileink Blender extension. Follow [SceneCache.material and surface_options](tileink/scene.py), the [worker surface conversion](../../examples/reference_trace/assets.rs) and [instance material options](../../examples/reference_trace/blender.rs). The [native material](../../src/native/scene3d/pbr/material.rs) exposes more parameters and texture slots than the extension exports.
 
 ## What survives export
 
@@ -13,7 +13,8 @@ This audit covers the Tileink Blender extension. Follow [SceneCache.material and
 | Transmission Weight | Continuous weight or direct image, including the alpha output. Glass BSDF has unit transmission. | A thin wall uses zero thickness. Use closed geometry for a participating volume. |
 | Alpha | Constant alpha, or the alpha output of the same base image, enables blending. One Math Round between those sockets selects a 0.5 cutoff. | Separate masks and other threshold networks are ignored. |
 | Thin Wall and Subsurface Weight | Thin diffuse transmission when the unlinked Thin Wall setting is enabled and a constant weight can be resolved | A narrow evaluator accepts defaults, Value, numeric Object attributes and limited subtraction. No general subsurface scattering or field evaluation. |
-| Coat, sheen and emission | Coat weight and roughness, sheen weight times tint and its roughness, emission color times strength | No textured inputs, separate coat normals, coat IOR or coat tint. Specular tint, thin film and anisotropy are also missing. |
+| Principled Emission Color or Emission shader Color | Constant color or a direct Image Texture Color output, multiplied by scalar strength. Texture colors use the sRGB atlas and decode to linear RGB before multiplication. | Flat projection, repeat, implicit UVs and LDR RGB. Textured emitters contribute on ray hits and do not enter the constant mesh-light sampler. |
+| Coat and sheen | Coat weight and roughness, sheen weight times tint and its roughness | No textured coat or sheen inputs, separate coat normals, coat IOR or coat tint. Specular tint, thin film and anisotropy are also missing. |
 | Material Output → Volume and Displacement | Homogeneous Volume Absorption on a surface uses extinction per channel of `density * max(0, 1 - color)`. | Unsupported volume-only enclosures are omitted with a warning. No scattering volume or shader displacement. Evaluated mesh modifiers can change the geometry. |
 | Procedural inputs and simulation data | No general node graph traversal | Noise, Voronoi, Color Ramp, vertex color, foam and flow attributes need explicit translation or a compatible baked representation. |
 

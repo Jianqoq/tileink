@@ -88,7 +88,20 @@ Freeze a frame in Profiler and select **Resources** to see pass bindings and the
 
 Scene weather controls time of day, clouds, wind and fog. The optional asynchronous sky update can overlap the ocean simulation.
 
+## Explore a Blender scene in a Rust window
+
+On Windows, export the current frame into an empty folder. Keep the meshes and textures beside `scene.json`. The standalone player runs without Blender.
+
+```powershell
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
+cargo run --release --example scene_player -- target/scene-player/Demo
+```
+
+Omit the scene path to open a file picker. The default uses DX12, Path, 1 SPP and six bounces. For Vulkan add `--no-default-features --features vulkan` before `--example`. With a local RR bridge configured, append `--rr` after the scene path for RR F. Hold the right mouse button to look around, use WASD to move and Q/E to change height. Home restores the starting view, F1 toggles the FPS display and F12 saves a clean frame.
+
 ## Render in Blender
+
+Connect the Color output of an Image Texture directly to the Emission Color input on Principled BSDF or the Color input on an Emission shader. Use default UVs, flat projection and repeat addressing. Strength scales the linear color. Rays sample the emission map on hits. Direct mesh-light sampling currently covers uniform emitters only.
 
 From the repository root on Windows, run `./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"` with your local Blender path. Install `target/blender/tileink-windows-x64.zip` from disk in Preferences and select Tileink as the render engine. Choose DX12 or Vulkan, then use Rendered shading in a perspective viewport or press F12. Final renders support centered perspective cameras, square pixels and a subset of Principled BSDF inputs.
 

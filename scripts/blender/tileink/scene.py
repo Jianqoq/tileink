@@ -463,6 +463,26 @@ class SceneCache:
             result["data_maps"] = handles
         return supported
 
+    def emission(self, color, strength, obj, images, result):
+        """A linked color replaces the socket default. Strength is scene-linear."""
+        supported = set()
+        scale = scalar_input(strength, obj)
+        if scale is not None:
+            supported.add(strength.name)
+        else:
+            scale = strength.default_value
+        tex = incoming(color)
+        if (tex and tex.type == "TEX_IMAGE" and tex.image
+                and color.links[0].from_socket.identifier == "Color"
+                and tex.projection == "FLAT" and tex.extension == "REPEAT"
+                and not tex.inputs["Vector"].is_linked):
+            result["emission_texture"] = self.image_map(tex, images, "color")
+            result["emission"] = [scale] * 3
+            supported.add(color.name)
+        else:
+            result["emission"] = [x * scale for x in color.default_value[:3]]
+        return supported
+
     def material(self, obj, mat, images):
         fallback = list(mat.diffuse_color[:3]) if mat else [0.8] * 3
         result = dict(color=fallback, metal=mat.metallic if mat else 0.,
@@ -482,7 +502,7 @@ class SceneCache:
             elif all(n and n.type in {"BSDF_PRINCIPLED", "BSDF_GLASS"} for n in (a,b)):
                 first, opts = self.closure(obj, mat, a, images, result.copy())
                 second, other = self.closure(obj, mat, b, images, result.copy())
-                if opts or other or any(k in data for k in ("texture","data_maps") for data in (first,second)):
+                if opts or other or any(k in data for k in ("texture","emission_texture","data_maps") for data in (first,second)):
                     self.warnings.add(f"{mat.name}: textured Mix Shader requires a provider")
                     return first, opts
                 self.warnings.add(f"{mat.name}: approximating Mix Shader with one weighted surface")
@@ -512,8 +532,10 @@ class SceneCache:
             return result, {}
         if not node or node.type != "BSDF_PRINCIPLED":
             if node and node.type == "EMISSION":
-                result["emission"] = [x * node.inputs["Strength"].default_value
-                                      for x in node.inputs["Color"].default_value[:3]]
+                supported = self.emission(node.inputs["Color"], node.inputs["Strength"], obj, images, result)
+                for socket in node.inputs:
+                    if socket.is_linked and socket.name not in supported:
+                        self.warnings.add(f"{mat.name}: unsupported Emission link on {socket.name}")
                 result["color"] = [0.] * 3
             else:
                 self.warnings.add(f"{mat.name}: using diffuse fallback")
@@ -548,9 +570,9 @@ class SceneCache:
             supported.add("Subsurface Weight")
         if "alpha_cutoff" in options or "alpha_blend" in options:
             supported.add("Alpha")
-        emission = [x * val("Emission Strength") for x in val("Emission Color")[:3]]
+        supported.update(self.emission(inputs["Emission Color"], inputs["Emission Strength"], obj, images, result))
         result.update(color=color, rough=val("Roughness"), metal=val("Metallic"),
-                      spec=val("Specular IOR Level"), emission=emission,
+                      spec=val("Specular IOR Level"),
                       glass=transmission > 0., transmission=min(1., max(0., transmission)), alpha=alpha,
                       ior=max(1., val("IOR")),
                       coat=val("Coat Weight"), coat_roughness=val("Coat Roughness"),

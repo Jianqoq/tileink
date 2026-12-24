@@ -98,7 +98,20 @@ cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --featu
 
 场景天气控制昼夜、云量、风和雾。开启异步天空后，设备可同时更新天空和水体模拟。
 
+## 用 Rust 窗口漫游 Blender 场景
+
+Windows 上可先把当前帧导出到空目录，之后独立运行 `scene_player`。保留 `scene.json` 同目录中的网格和贴图。运行时无需启动 Blender。
+
+```powershell
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
+cargo run --release --example scene_player -- target/scene-player/Demo
+```
+
+省略场景路径可打开文件选择器。默认使用 DX12、全路径追踪、1 SPP 和六次反弹，Vulkan 构建加上 `--no-default-features --features vulkan`。配置本地 RR 桥接后，可以在场景路径后加 `--rr` 启用 RR F。按住鼠标右键转向，WASD 移动，Q/E 升降，Home 回到初始机位，F1 切换帧率显示，F12 保存无界面截图。
+
 ## 在 Blender 使用 Tileink
+
+Image Texture 的 Color 输出可直接连接到 Principled 的 Emission Color 或 Emission 节点的 Color。使用默认 UV、平面投影和重复寻址，强度乘在线性颜色上。光线命中时会读取发光贴图，目前直接光采样仅支持恒定发光的网格。
 
 在 Windows 仓库根目录运行 `./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"`，按本机安装位置调整路径。在 Blender 偏好设置中从磁盘安装 `target/blender/tileink-windows-x64.zip`，将渲染引擎切换为 Tileink。选择 DX12 或 Vulkan，使用透视视口的渲染模式预览，或用 F12 输出全帧。当前支持居中的透视相机、方形像素和部分 Principled BSDF 输入。
 

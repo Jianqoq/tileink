@@ -2,14 +2,20 @@
 //! Large buffers stay in the private session directory. Only integer asset
 //! identifiers cross the boundary. Native resources survive viewport updates.
 use super::{
-    Camera, Deserialize, LodChain, Mat4, Mesh, Msaa, Panorama, Result, SamplingDevice, Surface,
-    Vertex, create_mesh, decode_vertex_stream, decode_vertices, fs, pbr,
+    Result,
+    assets::{
+        Panorama, Surface, create_mesh, decode_vertex_stream, decode_vertices, elapsed, environment,
+    },
 };
+use glam::Mat4;
+use serde::Deserialize;
 use std::{
     collections::HashMap,
-    io::{self, BufRead, Read, Seek, Write},
+    fs,
+    io::{self, Read, Seek, Write},
     path::Path,
 };
+use tileink::scene3d::{LodChain, Mesh, Msaa, Vertex, pbr, sampling::SamplingDevice};
 use tileink::{
     NativeContext, NativeTexture,
     scene3d::{
@@ -22,6 +28,8 @@ use tileink::{
     },
 };
 
+#[path = "palette.rs"]
+mod palette;
 #[path = "pose_program.rs"]
 mod pose_program;
 
@@ -49,7 +57,7 @@ struct Image {
     id: u64,
     size: [u32; 2],
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy)]
 enum Lamp {
     Point {
         position: [f32; 3],
@@ -95,7 +103,7 @@ impl From<Lamp> for LightKind {
 }
 
 #[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
-enum Filter {
+pub(crate) enum Filter {
     Off,
     #[serde(rename = "RR_RTXPT")]
     Rtxpt,
@@ -130,10 +138,10 @@ struct PathReuse {
     clippy::struct_excessive_bools,
     reason = "Independent options in the Blender wire protocol"
 )]
-struct RenderRequest {
+pub(crate) struct RenderRequest {
     version: u32,
-    size: [u32; 2],
-    view: [f32; 16],
+    pub size: [u32; 2],
+    pub view: [f32; 16],
     fov: f32,
     near: f32,
     far: f32,
@@ -147,13 +155,15 @@ struct RenderRequest {
     sky: [f32; 3],
     environment: Option<Image>,
     yaw: f32,
-    samples: u32,
-    bounces: u32,
+    pub samples: u32,
+    pub bounces: u32,
+    #[serde(default)]
+    display_exposure: f32,
     #[serde(default)]
     path_roulette: bool,
     restir_pt: Option<PathReuse>,
     roulette_threshold: Option<f32>,
-    filter: Filter,
+    pub filter: Filter,
     mode: Mode,
     ray_geometry: Option<String>,
     tlas_mode: Option<String>,
@@ -167,8 +177,8 @@ struct RenderRequest {
     orca_seed_percent: Option<f32>,
     orca_voxel_size: Option<f32>,
     #[serde(default)]
-    single_frame: bool,
-    reset: bool,
+    pub single_frame: bool,
+    pub reset: bool,
 }
 struct Asset {
     vertex_count: usize,
@@ -209,6 +219,7 @@ impl Instance {
             data_maps,
             ior,
             texture,
+            emission_texture,
             coat,
             coat_roughness,
             sheen,
@@ -246,7 +257,7 @@ impl Instance {
             self.gpu_material,
             attenuation.map(|v| v.map(f32::to_bits)),
             glass,
-            (texture, data_maps, open_interface, rtxpt),
+            (texture, emission_texture, data_maps, open_interface, rtxpt),
             self.alpha_blend,
         )
     }
@@ -307,7 +318,13 @@ struct RayLayout {
     bounds: Vec<(u64, [[f32; 3]; 2])>,
 }
 
-struct Session {
+#[derive(Clone, Copy)]
+pub(crate) struct Output {
+    pub profile: bool,
+    pub viewport: bool,
+}
+
+pub(crate) struct Session {
     resident: Option<RayLayout>,
     output: Option<fs::File>,
     previous: Vec<Instance>,
@@ -319,14 +336,14 @@ struct Session {
     pose_uploads: VertexUploads,
     programs: pose_program::Programs,
     meshes: HashMap<u64, Asset>,
-    atlas: Option<(Vec<Image>, pbr::Atlas)>,
+    atlas: Option<(Vec<Image>, usize, pbr::Atlas)>,
     sky: Option<(Image, GpuEnvironment)>,
-    target: Option<NativeTexture>,
+    pub target: Option<NativeTexture>,
     material_rows: Vec<(u64, usize)>,
     filter: Filter,
 }
 impl Session {
-    fn new(ctx: &NativeContext) -> Self {
+    pub(crate) fn new(ctx: &NativeContext) -> Self {
         Self {
             resident: None,
             output: None,
@@ -541,27 +558,6 @@ impl Session {
                     .current = id;
             }
         }
-        if self
-            .atlas
-            .as_ref()
-            .is_none_or(|(images, _)| images != &f.images)
-        {
-            let pixels = f
-                .images
-                .iter()
-                .map(|i| fs::read(dir.join(format!("{}.rgba", i.id))))
-                .collect::<io::Result<Vec<_>>>()?;
-            let (atlas, job) = pbr::Atlas::upload(
-                ctx,
-                f.images
-                    .iter()
-                    .zip(&pixels)
-                    .map(|(i, p)| (i.size, p.as_slice())),
-            )?;
-            job.wait()?;
-            self.atlas = Some((f.images.clone(), atlas));
-            self.resident = None;
-        }
         if self.sky.as_ref().map(|(i, _)| i) != f.environment.as_ref() {
             self.sky = if let Some(i) = &f.environment {
                 let env = Panorama { size: i.size }.upload(&SamplingDevice::new(ctx), dir)?;
@@ -573,27 +569,59 @@ impl Session {
         let world = self
             .sky
             .as_ref()
-            .map(|(_, sky)| {
-                Camera {
-                    key_light: None,
-                    environment_yaw: f.yaw,
-                    eye: [0.; 3],
-                    target: [0.; 3],
-                }
-                .world(sky)
-            })
+            .map(|(_, sky)| environment(f.yaw, sky))
             .transpose()?;
         self.renderer.set_ray_environment(world)?;
         Ok(uploaded)
     }
 
-    fn draw(
+    fn upload_maps(
         &mut self,
         ctx: &NativeContext,
         dir: &Path,
-        mut f: RenderRequest,
-        profile: bool,
+        f: &RenderRequest,
+        materials: &[pbr::Material],
+    ) -> Result<()> {
+        if let Some((images, count, atlas)) = &self.atlas
+            && images == &f.images
+            && (f.reuse_objects || (*count == materials.len() && atlas.covers(materials)))
+        {
+            return Ok(());
+        }
+        self.resident = None;
+        self.atlas = None;
+        let pixels = f
+            .images
+            .iter()
+            .map(|i| fs::read(dir.join(format!("{}.rgba", i.id))))
+            .collect::<io::Result<Vec<_>>>()?;
+        let views = f
+            .images
+            .iter()
+            .zip(&pixels)
+            .map(|(i, p)| pbr::AtlasImage::Rgba {
+                size: i.size,
+                base: p,
+                mips: &[],
+            })
+            .collect::<Vec<_>>();
+        let (atlas, job) = pbr::Atlas::upload_materials(ctx, &views, materials)?;
+        job.wait()?;
+        self.atlas = Some((f.images.clone(), materials.len(), atlas));
+        Ok(())
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        ctx: &NativeContext,
+        dir: &Path,
+        f: &mut RenderRequest,
+        output: Output,
     ) -> Result<serde_json::Value> {
+        let Output { profile, viewport } = output;
+        if viewport && (!f.gpu_poses.is_empty() || f.version != 2) {
+            return Err("expected a static, version 2 scene".into());
+        }
         if f.reuse_objects {
             if !f.objects.is_empty() || f.version != 2 {
                 return Err("invalid resident object request".into());
@@ -669,6 +697,13 @@ impl Session {
             self.geometry_rows.clear();
             self.material_sources.clear();
             for (index, obj) in f.objects.iter().enumerate() {
+                if viewport && (obj.material.count == 0 || !obj.material.count.is_multiple_of(3)) {
+                    return Err(format!(
+                        "Invalid triangle count for instance {} ({})",
+                        obj.id, obj.material.name
+                    )
+                    .into());
+                }
                 let source = (
                     obj.asset(),
                     obj.pose.is_some(),
@@ -687,12 +722,19 @@ impl Session {
                 });
                 rows.push((obj.id, *row));
             }
+            palette::arrange(
+                &mut self.material_sources,
+                &mut rows,
+                &f.objects,
+                &f.images,
+                ctx.capabilities().max_texture_dimension,
+            );
             if !f.single_frame && self.material_rows != rows {
                 self.renderer.reset_history();
             }
             self.material_rows = rows;
         }
-        let uploaded = self.assets(ctx, dir, &f)?;
+        let uploaded = self.assets(ctx, dir, f)?;
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
             self.target = Some(ctx.create_texture(w, h)?);
         }
@@ -718,6 +760,7 @@ impl Session {
                 .material
                 .texture
                 .into_iter()
+                .chain(obj.material.emission_texture)
                 .chain(obj.material.data_maps.into_iter().flatten())
                 .any(|i| i >= f.images.len())
             {
@@ -731,6 +774,8 @@ impl Session {
             }
             materials.push(material);
         }
+        let static_count = materials.len() - segments.len();
+        self.upload_maps(ctx, dir, f, &materials[..static_count])?;
         let mut chains = Vec::with_capacity(self.sources.len());
         for &source in &self.sources {
             let obj = &f.objects[source];
@@ -749,17 +794,19 @@ impl Session {
         }
         let lamps: Vec<_> = f
             .lights
-            .into_iter()
+            .iter()
+            .copied()
             .map(|(l, e)| Light::new(l.into(), e))
             .collect();
         let settings = pbr::RaySettings {
+            exposure: if viewport { f.display_exposure } else { 0. },
             geometry,
             tlas,
             samples: f.samples,
             single_frame: f.single_frame,
             bounces: f.bounces,
             path_roulette: f.path_roulette,
-            restir_pt: f.restir_pt.map(|pt| pbr::RestirPtEnhanced {
+            restir_pt: f.restir_pt.as_ref().map(|pt| pbr::RestirPtEnhanced {
                 max_history: pt.max_history,
                 spatial_reuse: pt.spatial_reuse,
             }),
@@ -823,7 +870,7 @@ impl Session {
                     .atlas
                     .as_ref()
                     .ok_or("missing atlas")?
-                    .1
+                    .2
                     .with_segments(segments)?,
                 msaa: Msaa::Off,
                 max_error_pixels: lod_error,
@@ -831,12 +878,22 @@ impl Session {
             };
             scene.render_rays(&mut self.renderer, target, f.size, camera, settings, &lamps)?
         };
+        if viewport {
+            // The native compositor samples the display texture on this same GPU.
+            // Skip the linear readback, exchange file and worker diagnostics.
+            result.wait()?;
+            self.resident = Some(layout);
+            self.previous = std::mem::take(&mut f.objects);
+            f.reuse_objects = true;
+            f.reset = false;
+            return Ok(serde_json::Value::Null);
+        }
         let timing = if let Some(start) = start {
             let mut gpu_ms = 0.;
             let mut stages = std::collections::BTreeMap::<_, f64>::new();
             for job in result.submissions {
                 let name = job.pass_info().map_or("Other", |pass| pass.0);
-                let elapsed = super::bench::elapsed(job)?;
+                let elapsed = elapsed(job)?;
                 gpu_ms += elapsed;
                 *stages.entry(name).or_default() += elapsed;
             }
@@ -844,7 +901,7 @@ impl Session {
                 .programs
                 .submission
                 .take()
-                .map(super::bench::elapsed)
+                .map(elapsed)
                 .transpose()?
                 .unwrap_or_default();
             Some(serde_json::json!({
@@ -960,30 +1017,7 @@ impl Session {
             reply["timing"] = timing;
         }
         self.resident = Some(layout);
-        self.previous = f.objects;
+        self.previous = std::mem::take(&mut f.objects);
         Ok(reply)
     }
-}
-
-pub(super) fn serve(dir: &Path) -> Result<()> {
-    let mut ctx = super::super::graphics::context()?;
-    let profile = std::env::var_os("TILEINK_BLENDER_PROFILE").is_some();
-    ctx.set_gpu_timing(profile)?;
-    let mut session = Session::new(&ctx);
-    for line in io::stdin().lock().lines() {
-        let request = line?;
-        let result = serde_json::from_str(&request)
-            .map_err(Into::into)
-            .and_then(|f| session.draw(&ctx, dir, f, profile));
-        let reply = match result {
-            Ok(info) => info,
-            Err(e) => {
-                session = Session::new(&ctx);
-                serde_json::json!({"error":e.to_string()})
-            }
-        };
-        println!("TILEINK {reply}");
-        io::stdout().flush()?;
-    }
-    Ok(())
 }
