@@ -4,6 +4,12 @@ High-quality offline rendering and real-time game rendering are equally importan
 
 Deliver the requested behavior against the project's contracts. Choose the implementation and refactoring scope that make the result correct and maintainable. Preserve unrelated work. Fix the underlying cause and distinguish any remaining workaround from a verified fix.
 
+## Third-party code and SDKs
+
+- Reuse open-source code directly when its license permits the intended use and distribution. Check the terms for the exact files and version, record their origin, and preserve required notices, attribution and licenses.
+- For restricted source, use only the principles you are permitted to study and implement them independently. Do not copy, translate or repackage restricted code in Tileink, including shaders embedded in binaries or shipped as source.
+- Keep proprietary SDKs optional. The core renderer must build and run without them. Isolate SDK integrations, document how to enable them and check redistribution rights separately before bundling any SDK files.
+
 ## Acceptance criteria
 
 - Cover a bug with a regression test that detects the original symptom. Cover a feature's semantics and edge cases. Never special-case fixtures.
