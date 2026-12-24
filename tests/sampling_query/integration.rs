@@ -819,7 +819,7 @@ fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
 }
 
 #[test]
-fn rtxpt_resolves_both_smooth_glass_branches_per_camera_sample() -> Result<()> {
+fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -828,15 +828,15 @@ fn rtxpt_resolves_both_smooth_glass_branches_per_camera_sample() -> Result<()> {
     let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
     let chain = LodChain::new(&mesh);
     // A red sky reflected over a green receiver. Inspect HDR *before* RR:
-    // a stochastic choice of one lobe loses one of the two colors at 1 SPP.
-    for roughness in [0., 0.02] {
+    // a single path must contain only the selected continuation at 1 SPP.
+    for (ior, roughness) in [(1.5_f32, 0.), (1.5, 0.02), (3., 0.)] {
         let materials = [
             pbr::Material {
                 color: [1.; 4],
                 metallic: 0.,
                 roughness,
                 transmission: 1.,
-                ior: 1.5,
+                ior,
                 thickness: 0.,
                 ..Default::default()
             },
@@ -876,18 +876,39 @@ fn rtxpt_resolves_both_smooth_glass_branches_per_camera_sample() -> Result<()> {
         transport.rtxpt_guides = true;
         for schedule in [PathSchedule::Local, PathSchedule::Megakernel] {
             transport.schedule = schedule;
-            transport
-                .render(view, &hits, &lights, TransportSettings::default())?
-                .wait()?;
-            let rgba = d.read_f32(transport.output().unwrap())?[4];
             // Thin sheet at normal incidence, F = 2 F0 / (1 + F0).
-            let f = 2. * 0.04 / 1.04;
+            let f0 = ((ior - 1.) / (ior + 1.)).powi(2);
+            let f = 2. * f0 / (1. + f0);
+            // With equal proposal probabilities each selected event
+            // carries twice its physical Fresnel weight.
+            let mut options = TransportSettings::default();
+            transport.render(view, &hits, &lights, options)?.wait()?;
+            let one = d.read_f32(transport.output().unwrap())?[4];
+            // A non-delta BSDF also samples direct sky at the first hit,
+            // even when its only continuation goes to the green receiver.
+            let direct_only = if roughness == 0. {
+                one[0] == 0.
+            } else {
+                (0. ..0.001).contains(&one[0])
+            };
             assert!(
-                (rgba[0] - f).abs() < 0.001
-                    && (rgba[1] - (1. - f)).abs() < 0.001
-                    && rgba[2] == 0.
-                    && rgba[3] == 1.,
-                "{schedule:?}, roughness {roughness}: {rgba:?}"
+                ((one[0] - 2. * f).abs() < 0.002 && one[1] == 0.
+                    || direct_only && (one[1] - 2. * (1. - f)).abs() < 0.002)
+                    && one[2] == 0.
+                    && one[3] == 1.,
+                "{schedule:?}, roughness {roughness}, single path: {one:?}"
+            );
+            options.rays.samples = 4;
+            transport.render(view, &hits, &lights, options)?.wait()?;
+            let four = d.read_f32(transport.output().unwrap())?[4];
+            // Four draws contain both first-interface outcomes twice.
+            // Their mean recovers the physical reflected/transmitted energy.
+            assert!(
+                (four[0] - f).abs() < 0.002
+                    && (four[1] - (1. - f)).abs() < 0.002
+                    && four[2] == 0.
+                    && four[3] == 1.,
+                "{schedule:?}, roughness {roughness}, four paths: {four:?}"
             );
         }
     }

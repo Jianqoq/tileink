@@ -519,6 +519,15 @@ impl GpuReferenceTracer {
             sorted,
             guided: self.guiding,
             rtxpt: self.rtxpt,
+            stratify_glass: self.rtxpt
+                && input.settings.mode == super::TransportMode::Path
+                && !wave
+                && !self.guiding
+                && !self.split
+                && !photons
+                && self.caustics == 1
+                && self.restir_pt.is_none()
+                && input.frame_seeds.is_none(),
             signals: if self.split && film.is_some() {
                 Signals::Coverage
             } else if self.split {

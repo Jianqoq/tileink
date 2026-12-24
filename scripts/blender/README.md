@@ -24,9 +24,9 @@ The bridge follows the [RTXPT 1.9 RR bindings](https://github.com/NVIDIA-RTX/RTX
 
 Tileink still performs intersection, material evaluation and light transport. The camera sample drives up to three guide layers. Smooth branches can require additional intersection queries. Path uses a single jittered guide position even at multiple SPP.
 
-In the ordinary Path integrator with RR, a fully transmissive smooth first surface can also split the HDR lighting calculation. Each draw follows transmission, front reflection and, at a second eligible interface, internal reflection. Their Fresnel weights sum to one. The glass keeps its actual roughness. Both light transport and guide splitting respect the material's split exclusion.
+For Path with RR, each camera sample follows one lighting path through smooth glass. In uncached Local and Megakernel tracing without ReSTIR PT, the first two eligible pure-glass events use a balanced reflection and transmission draw with Fresnel compensation. Index matching and total internal reflection remain deterministic. The material split exclusion only affects the RR guide walks. At 1 SPP, check for noise in dark interiors and reflections.
 
-**SPP counts camera samples.** Each sample uses its original random sequence. Resolving up to three branches on eligible glass costs additional tracing time. Tileink sends one combined HDR image to one RR evaluation and keeps no additional temporal image. RAW, Hybrid, wavefront queues, caustic fanout, caches and reservoir estimators keep their existing sampling policies.
+**SPP counts camera samples.** Each mode sends one combined HDR image to one RR evaluation and keeps no additional temporal image. RAW, Hybrid, wavefront queues, caustic fanout, caches and reservoir estimators keep their existing sampling policies.
 
 Rust viewports use `RayFilter::Rtxpt(RayModel::F)` or `RayFilter::Rtxpt(RayModel::Default)`. For standalone `GpuRayFilter` use, set `GpuTransport.rtxpt_guides` before tracing. The reference worker accepts `TRACE_FX=rr` and `TRACE_FX=rr-f`.
 

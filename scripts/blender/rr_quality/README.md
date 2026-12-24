@@ -4,6 +4,8 @@
 
 ## Run a check
 
+Run `--case automotive --backend dx12 vulkan --check` to compare single-path glass with the accepted multibranch image limits at 1 and 4 SPP. The thresholds remain fixed even where the current renderer exceeds them. The [experiment log](../../../docs/native/experiments/rr-layers.md) reports the differences.
+
 Build the [Blender workers and RR runtime](../README.md#build-and-run) for the code being tested. Use a supported RTX device and the RR bridge with separate surface and reflection motion. In PowerShell from a writable repository root, select only the cases and backends affected by the change.
 
 ```powershell

@@ -120,6 +120,8 @@ In Blender under **Render Properties → Tileink → Ray filter**, select **RR �
 
 Tileink still traces the scene. Tileink combines surface, reflection and transmission guides for one RR evaluation using the [RTXPT input layout](https://github.com/NVIDIA-RTX/RTXPT/blob/303b408ab81790a5051abd7573830b7a4112eb8e/Rtxpt/Sample.cpp#L3712-L3776). Hit distances stay in the shader. There is no residual adjustment or separate sunlight resolve. Path uses one jittered guide position even at multiple SPP.
 
+Path with RR follows one lighting path per camera sample through glass. RR can still trace reflection and transmission separately to locate surfaces and read their materials. The material split option affects only the guides. Dark interiors and reflections can show noise or color bleed at 1 SPP. Increase SPP when you need more stable details.
+
 ## Headless tests
 
 Use `studio.game_app()` for manual calls to `App::update` or `studio.game_app_with` for additional plugin setup before initialization finishes. Both include unsaved edits and defer Startup until the first update. The desktop runner handles its own plugin initialization.

@@ -270,8 +270,19 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
         w=(0.2f*w+0.01f)*float3(1,float(mirror),float(behind));
         w+=0.05f*float3(float(!takeT&&!takeR),float(takeR),float(takeT));
         w/=w.x+w.y+w.z;
-        normal=w.x*normal+w.y*reflected.normal+w.z*transmitted.normal;
-        rough=w.x*rough+w.y*reflected.roughness+w.z*transmitted.roughness;
+        float3 geometry=w;
+#if TI_STRATIFY_GLASS
+        // A dim receiver with high transmission can otherwise hide the
+        // reflected contour. Keep color weights independent to avoid
+        // counting receiver albedo twice. Neither estimate enters HDR.
+        if(behind && mirror && l.glass==1){
+            float r=reflected.weight*ti_rtxpt_mean(reflected.diffuse+reflected.specular)+ti_rtxpt_mean(reflected.stable);
+            float t=transmitted.weight*ti_rtxpt_mean(transmitted.diffuse+transmitted.specular)+ti_rtxpt_mean(transmitted.stable);
+            geometry=float3(w.x,r,t)/(w.x+r+t);
+        }
+#endif
+        normal=geometry.x*normal+geometry.y*reflected.normal+geometry.z*transmitted.normal;
+        rough=geometry.x*rough+geometry.y*reflected.roughness+geometry.z*transmitted.roughness;
         diffuse=w.x*diffuse+w.y*reflected.diffuse+w.z*transmitted.diffuse;
         specular=w.x*specular+w.y*reflected.specular+w.z*transmitted.specular;
     }

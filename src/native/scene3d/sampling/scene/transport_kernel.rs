@@ -81,6 +81,7 @@ pub(super) struct Features {
     pub compact: bool,
     pub blue: bool,
     pub rtxpt: bool,
+    pub stratify_glass: bool,
     pub guided: bool,
     pub signals: Signals,
     pub volume: bool,
@@ -471,6 +472,7 @@ pub(super) fn kernel(
         signals,
         guided,
         rtxpt,
+        stratify_glass,
         volume,
         open_only,
         single_solid,
@@ -599,6 +601,9 @@ pub(super) fn kernel(
     } else {
         "#define TI_RTXPT 0\n"
     });
+    if rtxpt && stratify_glass {
+        specialization.push_str("#define TI_STRATIFY_GLASS 1\n");
+    }
     if let Some(pt) = restir_pt {
         use std::fmt::Write as _;
         writeln!(
@@ -952,6 +957,7 @@ mod tests {
             compact: false,
             blue: false,
             rtxpt: true,
+            stratify_glass: false,
             guided: true,
             signals: Signals::Split,
             volume: true,
