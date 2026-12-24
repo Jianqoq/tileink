@@ -67,6 +67,33 @@ class SourceMaterialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _tracks(dict(animations=[dict(channels=[self.channel])]))
 
+    def test_touching_shells_preserve_volume_in_any_face_order(self):
+        material = dict(self.material, TransmissionFactor=1., ThinSurface=False,
+                        VolumeAttenuationDistance=.75, VolumeAttenuationColor=[.5, .2, .1])
+        override = self.overrides / self.name
+        override.write_text(json.dumps(material))
+        # Two tetrahedra touch along (0, 1). The two forward edges can
+        # arrive before either of their reverse edges in the triangle stream.
+        points = [(0,0,0), (0,1,0), (1,0,0), (0,0,1), (-1,0,0), (0,0,-1)]
+        faces = [(0,1,2), (0,2,3), (0,3,1), (1,3,2),
+                 (0,1,4), (0,4,5), (0,5,1), (1,5,4)]
+        def resolve(order):
+            data = b''.join(struct.pack('<3f20x', *points[i]) for j in order for i in faces[j])
+            (self.root / '1.bin').write_bytes(data)
+            obj = dict(material=dict(source_material=['Shape','coating']), geometry=1)
+            import_scene(dict(objects=[obj], images=[]), self.root, self.scene)
+            return obj['material']
+
+        interleaved = [0,4,1,5,2,6,3,7]
+        for order in (range(8), interleaved):
+            solid = resolve(order)
+            self.assertEqual(solid['thickness'], 1.)
+            self.assertEqual(solid['distance'], .75)
+            self.assertEqual(solid['attenuation'], [.5, .2, .1])
+        self.assertIsNone(resolve(interleaved[:-1])['distance'])
+        override.write_text(json.dumps(dict(material, ThinSurface=True)))
+        self.assertIsNone(resolve(interleaved)['distance'])
+
     def test_scene_overrides_and_fallback_do_not_alias(self):
         material = dict(self.material, Roughness=.1, TransmissionFactor=1.,
                         VolumeAttenuationDistance=.75, VolumeAttenuationColor=[.5, .2, .1])

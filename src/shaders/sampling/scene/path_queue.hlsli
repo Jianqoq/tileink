@@ -25,7 +25,7 @@ void ti_save(uint id,TiPath x){
     path_state.Store4(addr+32,uint4(asuint(x.view),x.media.depth));
     path_state.Store4(addr+48,asuint(float4(x.hit.uv,x.cone)));
     path_state.Store4(addr+64,uint4(asuint(x.log_pdf),asuint(x.survival),x.atoms,asuint(x.hit.t)));
-    [loop]for(uint i=0;i<x.media.depth;i++)
+    [loop]for(uint i=0;i<ti_media_entries(x.media.depth);i++)
         path_state.Store2(addr+80+8*i,uint2(x.media.ids[i],asuint(x.media.indices[i])));
 }
 TiPath ti_load_path(uint id,uint2 pixel,uint bounce){
@@ -62,7 +62,7 @@ TiPath ti_load_path(uint id,uint2 pixel,uint bounce){
     x.hit.t=asfloat(meta.w);
     x.view=asfloat(v.xyz);x.media.depth=v.w;
     x.log_pdf=asfloat(meta.x);x.survival=asfloat(meta.y);x.atoms=meta.z;
-    [loop]for(uint i=0;i<x.media.depth;i++){
+    [loop]for(uint i=0;i<ti_media_entries(x.media.depth);i++){
         uint2 medium=path_state.Load2(addr+80+8*i);
         x.media.ids[i]=medium.x;x.media.indices[i]=asfloat(medium.y);
     }

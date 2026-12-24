@@ -16,8 +16,21 @@ TiMedia ti_media(float exterior){
     m.exterior=exterior;
     return m;
 }
+// A mesh may contain overlapping shells of the same medium. Keep the
+// winding depth across queries, even when the one-instance specialization
+// needs only a single physical (instance, IOR) pair.
+uint ti_media_entries(uint depth){
+#if TI_SINGLE_SOLID
+    return min(depth,1u);
+#else
+    return depth;
+#endif
+}
+uint ti_media_top(uint depth){
+    return max(1u,ti_media_entries(depth))-1u;
+}
 float ti_current_ior(TiMedia m){
-    return m.depth>0u?m.indices[max(1u,m.depth)-1u]:m.exterior;
+    return m.depth>0u?m.indices[ti_media_top(m.depth)]:m.exterior;
 }
 struct TiInterface {
     float from_ior,to_ior;
@@ -32,23 +45,19 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
     t.slot=0u;
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
     if(volume){
-#if TI_SINGLE_SOLID
-        if(front)t.op=m.depth==0u?1u:4u;
-        else{
-            t.op=m.depth==0u?3u:2u;
-            if(m.depth==0u)t.from_ior=ior;
-            t.to_ior=m.exterior;
-        }
-#else
         if(front){
             t.op=m.depth<8u?1u:4u;
-            [loop]for(uint j=0;j<m.depth;j++)if(m.ids[j]==object_id)t.op=4u;
         }else if(m.depth==0u){
             t.op=3u;
             t.from_ior=ior;
             t.to_ior=m.exterior;
         }else{
-            // Last entered wins. Leaving a buried volume changes the
+#if TI_SINGLE_SOLID
+            t.op=2u;
+            t.to_ior=m.depth>1u?t.from_ior:m.exterior;
+#else
+            // Pop the most recent matching entry, even for overlapping
+            // shells in one mesh. Leaving a buried volume changes the
             // membership, but there is no optical boundary at that point.
             t.op=4u;
             [loop]for(uint j=0;j<m.depth;j++)if(m.ids[j]==object_id){
@@ -56,8 +65,8 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
                 t.op=2u;
                 t.to_ior=j+1u<m.depth?t.from_ior:(j>0?m.indices[max(j,1u)-1u]:m.exterior);
             }
-        }
 #endif
+        }
     }
 #endif
     return t;
@@ -95,9 +104,10 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
 #endif
     }
     if(t.op==1u){
-        m.ids[m.depth]=object_id;
-        m.indices[m.depth]=t.to_ior;
         m.depth++;
+        uint top=ti_media_top(m.depth);
+        m.ids[top]=object_id;
+        m.indices[top]=t.to_ior;
     }
 #endif
     return true;
@@ -155,8 +165,8 @@ float3 ti_scatter_origin(TiHit hit,bool through,bool solid,float3 view,bool arri
 float3 ti_depart(TiHit hit,bool through,bool solid){
     return ti_scatter_origin(hit,through,solid,0,false);
 }
-// Trace backward from the first hit. An odd number of crossings of a
-// closed shell puts the incident ray inside it. Reverse the recovered
+// Trace backward from the first hit. Each unmatched exit adds one
+// containing shell, including overlapping shells. Reverse the recovered
 // list so the nearest entry takes priority. No per-instance CPU state.
 bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
     TiMedia pending=ti_media(m.exterior);

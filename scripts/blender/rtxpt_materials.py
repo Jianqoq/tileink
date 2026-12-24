@@ -119,20 +119,23 @@ def _source_uvs(folder, geometry):
 def _closed(path):
     # Blender splits vertices along UV seams. Test directed edges by position
     # on the very triangles submitted to the renderer, after material splits.
-    edges = set()
+    # Touching closed shells can use an edge more than once in each direction.
+    # Balance multiplicities so face order cannot change the medium type.
+    edges = {}
+    has_faces = False
     vertices = struct.iter_unpack("<3f20x", path.read_bytes())
     for a, b, c in zip(vertices, vertices, vertices, strict=True):
         if a == b or b == c or c == a:
             continue
+        has_faces = True
         for start, end in ((a, b), (b, c), (c, a)):
-            reverse = (end, start)
-            if reverse in edges:
-                edges.remove(reverse)
-            elif (start, end) in edges:
-                return False
+            edge, sign = ((start, end), 1) if start < end else ((end, start), -1)
+            balance = edges.get(edge, 0) + sign
+            if balance:
+                edges[edge] = balance
             else:
-                edges.add((start, end))
-    return not edges
+                del edges[edge]
+    return has_faces and not edges
 
 
 def import_scene(frame, folder, scene_file):

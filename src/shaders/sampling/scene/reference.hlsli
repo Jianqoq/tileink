@@ -700,7 +700,7 @@ float3 ti_reference(
 #endif
         uint enclosing=~0u;
 #if !TI_SURFACE_ONLY
-        if(!volume && media.depth>0u)enclosing=media.ids[media.depth-1u];
+        if(!volume && media.depth>0u)enclosing=media.ids[ti_media_top(media.depth)];
 #endif
 #if TI_TERMINAL_VISIBILITY
         // Continue to apply closest-ray alpha cutoffs and self-hit rejection.

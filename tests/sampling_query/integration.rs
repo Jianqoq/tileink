@@ -343,8 +343,8 @@ fn open_interfaces_refract_without_entering_the_same_volume_twice() -> Result<()
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
-    // Two disconnected front faces in one mesh. A closed-volume stack
-    // would reject the second crossing and drop the whole path.
+    // Two disconnected front faces in one mesh. They must remain distinct
+    // optical interfaces without accumulating a closed medium.
     let mut points = vertices().to_vec();
     points.extend(vertices().map(|mut p| {
         p.position[2] = 0.5;
@@ -1466,6 +1466,44 @@ fn polished_solid_is_passive_under_uniform_illumination() -> Result<()> {
     let pixels = measure(&ctx, &d, glass, &sky(&d, &[])?, true, 64)?;
     let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
     assert!(mean > 0.75 && mean < 1.05, "glass energy {mean}");
+    Ok(())
+}
+
+#[test]
+fn overlapping_shells_in_one_instance_absorb_over_the_union() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let glass = pbr::Material {
+        roughness: 0.,
+        metallic: 0.,
+        transmission: 1.,
+        thickness: 1.,
+        ior: 1.,
+        attenuation_distance: 1.,
+        attenuation_color: [0.25, 0.0625, 1.],
+        ..Default::default()
+    };
+    // Two slabs of the same medium, [0, 0.375] and [0.125, 0.5].
+    // The first back face must leave the second slab active.
+    let mut points = Vec::new();
+    for z in [0., 0.375, 0.125, 0.5] {
+        points.extend(vertices().map(|mut p| {
+            p.position[2] = z;
+            p
+        }));
+    }
+    let slab = [0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4];
+    let indices = [slab, slab.map(|i| i + 8)].concat();
+    let mesh = Mesh::new(&ctx, &points, &indices)?;
+    for p in measure_mesh(&ctx, &d, glass, &sky(&d, &[])?, &mesh, 4)? {
+        assert!(
+            (p[0] - 0.5).abs() < 1e-4 && (p[1] - 0.25).abs() < 1e-4,
+            "{p:?}"
+        );
+        assert!((p[2] - 1.).abs() < 1e-4, "{p:?}");
+    }
+    ctx.check_validation()?;
     Ok(())
 }
 

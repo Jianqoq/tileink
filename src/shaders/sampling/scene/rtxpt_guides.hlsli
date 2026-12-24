@@ -132,7 +132,7 @@ TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
         if(through && !ti_cross(media,boundary,start.obj))break;
         uint enclosing=~0u;
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
-        if(media.depth>0u)enclosing=media.ids[media.depth-1u];
+        if(media.depth>0u)enclosing=media.ids[ti_media_top(media.depth)];
 #endif
         TiHit h;
         if(!ti_trace_from(from,dir,0,3.402823466e38f,255u,uint2(start.obj,start.prim),enclosing,h)){

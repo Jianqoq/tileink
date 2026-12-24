@@ -8,7 +8,7 @@ TiVolume ti_volume(TiMedia media){
     TiVolume v=(TiVolume)0;
 #if !TI_STANDARD && !TI_OPEN_ONLY
     if(media.depth==0u)return v;
-    uint row=objects.Load(88+80*media.ids[media.depth-1u]);
+    uint row=objects.Load(88+80*media.ids[ti_media_top(media.depth)]);
     float4 filter=read_image(0,int2(9,row)),scatter=read_image(0,int2(11,row));
     v.absorption=-log(clamp(filter.rgb,1e-35f,1))*filter.w;
     v.rate=scatter.w;

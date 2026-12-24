@@ -230,7 +230,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     a0+=16;
 #endif
     media.depth=(hd.w>>2)&15u;
-    [loop]for(uint u=0;u<media.depth;u++){
+    [loop]for(uint u=0;u<ti_media_entries(media.depth);u++){
 #if TI_STANDARD && !TI_SINGLE_SOLID
         // Both ti_interior and ti_cross use the same palette IOR. Preserve
         // instance order, including nested objects sharing a material.
@@ -362,7 +362,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     path_state.Store3(at,asuint(origin));
     at+=16;
 #endif
-    [loop]for(uint u=0;u<media.depth;u++){
+    [loop]for(uint u=0;u<ti_media_entries(media.depth);u++){
 #if TI_STANDARD && !TI_SINGLE_SOLID
         path_state.Store(at+u*4,media.ids[u]);
 #else

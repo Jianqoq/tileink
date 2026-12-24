@@ -44,7 +44,7 @@ void ti_suspend(uint id,TiHit hit,bool found,float3 origin,float3 view,float3 be
     path_state.Store3(a+124,asuint(receiver_n));
     a+=144;
 #if !TI_SURFACE_ONLY
-    [loop]for(uint i=0;i<media.depth;i++)path_state.Store2(a+i*8,uint2(media.ids[i],asuint(media.indices[i])));
+    [loop]for(uint i=0;i<ti_media_entries(media.depth);i++)path_state.Store2(a+i*8,uint2(media.ids[i],asuint(media.indices[i])));
     a+=64;
 #endif
 #if !TI_NO_MAPS
@@ -86,7 +86,7 @@ void ti_resume(uint id,out TiHit hit,out bool found,out float3 origin,out float3
     receiver_n=asfloat(path_state.Load3(a+124));
     a+=144;
 #if !TI_SURFACE_ONLY
-    [loop]for(uint i=0;i<media.depth;i++){
+    [loop]for(uint i=0;i<ti_media_entries(media.depth);i++){
         uint2 e=path_state.Load2(a+i*8);media.ids[i]=e.x;media.indices[i]=asfloat(e.y);
     }
     a+=64;
