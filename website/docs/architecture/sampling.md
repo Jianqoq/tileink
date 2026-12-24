@@ -122,6 +122,14 @@ CPU 可用 `budget::History`，GPU 可使用 `GpuBudget` 的两个实例交替�
 
 低样本数下，历史可能从未命中稀有亮点。自适应分配对此没有误差保证。建议以固定模式作对照。
 
+## NEE-AT 直接光选灯
+
+DX12 和 Vulkan 的 `pbr::RaySettings::nee_at`、`GpuTransport::nee_at` 以及 Bevy 的 `rays::Options::nee_at` 默认关闭。开启时使用 Path、1 SPP、分层采样、联合 MIS 和 Local 或 Megakernel。可搭配 RR 和路径轮盘。请关闭 ReSTIR PT、辐射缓存、路径引导、焦散分裂、顶点合并和光子估计。Blender 可在相同条件下勾选 **NEE-AT**。场景播放器接受 `--nee-at` 和 `--no-nee-at`。
+
+全局表结合灯光功率和上一帧的贡献反馈，给每个有效光源保留至少一个位置。局部表按 8×8 像素分组，重投影通过物体和深度检查后参与选灯。每次随机选灯先评估四个候选，再对选中的一个校正权重并检查可见性。直接光和反弹命中使用相同的选灯概率。上一帧只影响选灯，当前帧重新计算可见性和光照。`nee_at_history_index()` 返回可用的连续反馈帧数，重置时为 0，关闭或不足两个光源时为 `None`。
+
+PBR 的自发光贴图在两种选灯方式下都进入直接光采样。三角形内四个等面积区域的中心用于估算功率，照明时按实际采样点插值 UV 并读取贴图。底层显式 `MeshLight` 仍使用调用方提供的恒定辐亮度。
+
 ## ReSTIR PT Enhanced
 
 在原生 DX12 和 Vulkan 上，`pbr::RaySettings::restir_pt` 和 `GpuTransport::restir_pt` 默认为 `None`。使用 Path、每像素 1 个分层样本、联合 MIS 和 Local 或 Megakernel 时，可以设为 `Some(RestirPtEnhanced::default())`。关闭辐射缓存、路径引导、焦散分裂、顶点合并和光子估计。可与俄罗斯轮盘、RR 配合。独立高采样参考图请保留 `None`。
@@ -288,7 +296,7 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 
 `rotated` 接收从贴图到世界的绝对旋转四元数，分量顺序为 XYZW。旋转复用 GPU 上的经纬图与重要性分布，采样方向和反查密度使用同一朝向。使用原生光追视口时，将贴图传给 `Renderer3D::set_ray_environment`，传入 `None` 恢复 `RaySettings::environment`。
 
-网格灯支持每个实例一种发光颜色，直接读取场景中已变形的三角形。天空采用经纬图，顶端朝 +Y，经度从 +X 向 +Z 增加。传入空网格列表或 `set_environment(None)` 可分别移除。解析灯、网格三角形与天空共用最多 1,048,576 个有效叶子。查询视图变化时，包含网格灯的组合表会重新生成。每盏解析灯的 `importance` 调整选中倾向，不改写发光颜色。
+显式 MeshLight 支持每个实例一种发光颜色，直接读取场景中已变形的三角形。天空采用经纬图，顶端朝 +Y，经度从 +X 向 +Z 增加。传入空网格列表或 `set_environment(None)` 可分别移除。解析灯、网格三角形与天空共用最多 1,048,576 个有效叶子。查询视图变化时，包含网格灯的组合表会重新生成。每盏解析灯的 `importance` 调整选中倾向，不改写发光颜色。
 
 ### 选灯输出和权重
 

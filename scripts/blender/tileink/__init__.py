@@ -100,6 +100,10 @@ class Settings(bpy.types.PropertyGroup):
     )
     samples: IntProperty(update=update_settings, name="Samples", default=1, min=1, max=4096)
     bounces: IntProperty(update=update_settings, name="Bounces", default=6, min=0, max=32)
+    nee_at: BoolProperty(
+        name="NEE-AT", default=False, update=update_settings,
+        description="Learn which lights contribute globally and near each pixel. Requires independent Path, one sample and no radiance cache",
+    )
     restir_pt: BoolProperty(
         name="ReSTIR PT Enhanced", default=False, update=update_settings,
         description="Reuse direct and indirect light paths. Requires Path, 1 sample and no radiance cache",
@@ -224,7 +228,10 @@ class RenderPanel(bpy.types.Panel):
         for key in ("samples", "bounces", "filter", "cache"):
             self.layout.prop(settings, key)
         row = self.layout.row()
-        row.enabled = restir_available(settings)
+        row.enabled = restir_available(settings) and not settings.restir_pt
+        row.prop(settings, "nee_at")
+        row = self.layout.row()
+        row.enabled = restir_available(settings) and not settings.nee_at
         row.prop(settings, "restir_pt")
         if settings.restir_pt:
             if restir_available(settings):
@@ -338,7 +345,9 @@ class TileinkEngine(bpy.types.RenderEngine):
         try:
             camera = camera_for(scene, depsgraph, size)
             settings = scene.tileink
-            temporal = settings.restir_pt and restir_available(settings) and settings.restir_history > 0
+            temporal = restir_available(settings) and (
+                settings.nee_at or (settings.restir_pt and settings.restir_history > 0)
+            )
             sequence = self.is_animation and (settings.filter != "Off" or temporal)
             continuous = False
             if self.is_animation:

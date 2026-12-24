@@ -162,6 +162,8 @@ pub(crate) struct RenderRequest {
     #[serde(default)]
     path_roulette: bool,
     restir_pt: Option<PathReuse>,
+    #[serde(default)]
+    pub nee_at: bool,
     roulette_threshold: Option<f32>,
     pub filter: Filter,
     mode: Mode,
@@ -806,6 +808,7 @@ impl Session {
             single_frame: f.single_frame,
             bounces: f.bounces,
             path_roulette: f.path_roulette,
+            nee_at: f.nee_at,
             restir_pt: f.restir_pt.as_ref().map(|pt| pbr::RestirPtEnhanced {
                 max_history: pt.max_history,
                 spatial_reuse: pt.spatial_reuse,
@@ -975,6 +978,8 @@ impl Session {
             "orca_seed_pixels":seeds.map(|(_,_,count)|count),
             "orca_effective_percent":seeds.map(|(_,_,count)|100.*f64::from(count)/f64::from(w*h)),
             "subpixel":plan.subpixel_visibility,"direct":format!("{:?}",plan.direct)});
+        reply["nee_at"] = settings.nee_at.into();
+        reply["nee_at_history_index"] = self.renderer.nee_at_history_index().into();
         reply["restir_pt"] = settings
             .restir_pt
             .map(|pt| {

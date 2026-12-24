@@ -159,6 +159,8 @@ pub struct GpuTransport {
     cache: super::RadianceCache,
     /// Optional path reuse for a single stratified Path sample.
     pub restir_pt: Option<RestirPtEnhanced>,
+    /// Temporal direct-light feedback, independent of path reuse.
+    pub nee_at: bool,
     /// Split diffuse-to-glossy paths at their first relay. Optional because
     /// extra suffix draws cost GPU time even when the light is not visible.
     pub caustic_splitting: bool,
@@ -222,6 +224,7 @@ impl GpuTransport {
             schedule: PathSchedule::default(),
             cache: super::RadianceCache::Native,
             restir_pt: None,
+            nee_at: false,
             caustic_splitting: false,
             photon_radius: 0.,
             vertex_merging: false,
@@ -255,7 +258,12 @@ impl GpuTransport {
         };
         if let Some(pt) = self.restir_pt {
             pt.validate()?;
-            if settings.mode != TransportMode::Path
+        }
+        if self.nee_at && self.restir_pt.is_some() {
+            return Err(invalid("choose either NEE-AT or ReSTIR PT"));
+        }
+        if (self.nee_at || self.restir_pt.is_some())
+            && (settings.mode != TransportMode::Path
                 || !matches!(
                     self.schedule,
                     PathSchedule::Local | PathSchedule::Megakernel
@@ -267,13 +275,13 @@ impl GpuTransport {
                 || self.path_guiding
                 || self.vertex_merging
                 || self.photon_radius > 0.
-                || frame_seeds.is_some()
-            {
-                return Err(invalid(
-                    "ReSTIR PT requires one stratified, uncached Path sample with joint MIS",
-                ));
-            }
+                || frame_seeds.is_some())
+        {
+            return Err(invalid(
+                "adaptive light or path reuse requires one stratified, uncached Path sample with joint MIS",
+            ));
         }
+        self.core.nee_at = self.nee_at;
         self.core.restir_pt = self.restir_pt;
         if frame_seeds.is_some()
             && (settings.mode != TransportMode::Path
@@ -338,9 +346,10 @@ impl GpuTransport {
         hits: &NativeTexture,
         settings: TransportSettings,
     ) -> Result<NativeSubmission> {
-        if self.restir_pt.is_some() {
-            return Err(invalid("ReSTIR PT requires Path transport"));
+        if self.nee_at || self.restir_pt.is_some() {
+            return Err(invalid("NEE-AT and ReSTIR PT require Path transport"));
         }
+        self.core.nee_at = false;
         self.core.restir_pt = None;
         if self.cache.frame_seeds(primary.extent().1)?.is_some() {
             return Err(invalid("frame cache requires Path transport"));
@@ -406,6 +415,11 @@ impl GpuTransport {
     }
     pub(in crate::native::scene3d) fn accumulation_bytes(&self) -> u64 {
         self.core.accumulation_bytes()
+    }
+    /// Number of consecutive frames with an available NEE-AT bank.
+    #[must_use]
+    pub fn nee_at_history_index(&self) -> Option<u32> {
+        self.core.nee_at_history_index()
     }
     /// Consecutive frames with a previous bank available to the resampler.
     /// Zero after a reset, None without temporal reuse. Per-pixel validity is checked on GPU.

@@ -23,6 +23,8 @@ mod light_secondary;
 mod light_selection;
 #[path = "sampling_query/lights.rs"]
 mod lights;
+#[path = "sampling_query/nee_at.rs"]
+mod nee_at;
 #[path = "sampling_query/plugins.rs"]
 mod plugins;
 #[path = "sampling_query/pose_lod.rs"]

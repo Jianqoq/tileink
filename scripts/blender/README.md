@@ -48,6 +48,10 @@ For Path with RR, each camera sample follows one lighting path through smooth gl
 
 Rust viewports use `RayFilter::Rtxpt(RayModel::F)` or `RayFilter::Rtxpt(RayModel::Default)`. For standalone `GpuRayFilter` use, set `GpuTransport.rtxpt_guides` before tracing. The reference worker accepts `TRACE_FX=rr` and `TRACE_FX=rr-f`.
 
+### NEE-AT
+
+Select **Path**, **Samples 1**, and **Radiance cache Off**. Disable **ReSTIR PT Enhanced** before enabling **NEE-AT**. A fresh frame uses the global power distribution. A continuous sequence learns per-light preferences and reprojects local lists. At each stochastic direct-light event, four candidates compete for at most one shadow ray. The Blender worker reports the requested mode in `nee_at` and the age of compatible feedback in `nee_at_history_index`. Export with `export_player.py --nee-at` or use `scene_player --nee-at` to override an existing package. Use `--no-nee-at` for the original tree sampler. Textured emission participates in direct sampling with either setting.
+
 ### ReSTIR PT Enhanced
 
 From version 0.1.10, choose **Path**, **Samples 1** and **Radiance cache Off**, then enable **ReSTIR PT Enhanced**. The checkbox defaults to off. Blender retains the settings but suspends reuse in other configurations. Spatial reuse pairs pixels in groups whose boundaries shift between frames.
@@ -148,7 +152,7 @@ See the [material compatibility audit](materials.md) for supported connections, 
 
 * Each session owns a local child process, a private temporary directory, a scene cache and at most one in-flight request. The process reads versioned JSON on stdin, local mesh and texture files named by numeric IDs and one optional HDR environment. The only per-frame readback is a scene-linear float image. Stdout carries status and errors. No network service or project scripts are required.
 * The dependency graph supplies evaluated meshes, curves, text, surfaces and instances. For each material slot, the bridge exports positions, corner normals and the active UV map in local space. Camera and transform edits reuse GPU meshes. Material edits update instance parameters. Ocean waves can update a shared pose in place. Changing grid resolution requires a new bind mesh. Studio's own spectral ocean, physics and hull contacts are separate.
-* The bridge reads a subset of Principled BSDF and constant Emission. Unsupported links on Principled inputs generally produce a warning. Some settings, including Volume and Displacement connections, are ignored silently. The bridge supports a constant background or an equirectangular environment with yaw, point, spot, sun and rectangular lamps. Disk and ellipse lamps are approximated by rectangles. Complex shader networks, volumes, simulation attributes such as foam, arbitrary camera projection, render borders and multi-pass compositing are outside this version.
+* The bridge reads a subset of Principled BSDF and Emission, including directly connected emission color textures. Unsupported links on Principled inputs generally produce a warning. Some settings, including Volume and Displacement connections, are ignored silently. The bridge supports a constant background or an equirectangular environment with yaw, point, spot, sun and rectangular lamps. Disk and ellipse lamps are approximated by rectangles. Complex shader networks, volumes, simulation attributes such as foam, arbitrary camera projection, render borders and multi-pass compositing are outside this version.
 * The viewport reuses the worker until a backend change, cancellation or failure. It redraws on edits, without a continuous progressive render loop. Scene export, file exchange, linear image readback and Blender display are additional host costs. Native frame rates measure the separate renderer workload.
 
 ### Generated geometry and foliage

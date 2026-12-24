@@ -58,6 +58,11 @@ pub struct GpuPathSampler {
 
 pub(super) const PATH_LIBRARY: &str = concat!(
     include_str!("../../../../shaders/sampling/scene/env_draw.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/emitter_map.hlsli"),
+    "\n#if TI_NEE_AT\n#define AT_SIZE settings.region.xy\n#define AT_LIGHTS settings.region.z\n",
+    include_str!("../../../../shaders/sampling/scene/nee_layout.hlsli"),
+    include_str!("../../../../shaders/sampling/scene/nee_at.hlsli"),
+    "\n#endif\n",
     include_str!("../../../../shaders/sampling/scene/light_segment.hlsli"),
     include_str!("../../../../shaders/sampling/scene/light_bvh.hlsli"),
     include_str!("../../../../shaders/sampling/scene/media.hlsli"),

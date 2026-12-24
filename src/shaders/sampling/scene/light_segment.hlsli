@@ -7,7 +7,7 @@ struct TiEmitterRay {
     uint2 endpoint;
     float3 emission;
 };
-TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv){
+TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool evaluate=true){
     TiEmitterRay r=(TiEmitterRay)0;
     r.endpoint=uint2(~0u,~0u);
     r.emission=TI_LOAD(emitters,ti_emitter_at(key,0)).xyz;
@@ -41,8 +41,14 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv){
             float2 bary=t*float2(1.0f-unit.y,unit.y);
             delta+=b.xyz*(bary.x-1.0f/3.0f)+edge_v*(bary.y-1.0f/3.0f);
             area_vector*=0.5f;
-            r.endpoint=uint2(TI_LOAD(emitters,ti_emitter_at(key,4)).yz);
-            r.emission*=ti_coverage(r.endpoint.x,r.endpoint.y,bary,false);
+            if(evaluate){
+                float4 source=TI_LOAD(emitters,ti_emitter_at(key,4));
+                r.endpoint=uint2(source.yz);
+                r.emission*=ti_coverage(r.endpoint.x,r.endpoint.y,bary,false);
+#if TI_INTEGRATE
+                r.emission*=ti_emitter_modulation(source,bary);
+#endif
+            }
         }
     }
     float r2=dot(delta,delta);

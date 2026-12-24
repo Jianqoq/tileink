@@ -140,9 +140,11 @@ pub(super) fn configured_kernel<'a>(
                 B::TextureTable(descriptors.pages),
             ),
             "next_queue" | "local_counts" | "path_state" | "frame_grid" | "pt_output"
-            | "launch" | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
+            | "nee_output" | "launch" | "photon_grid" | "guide_slots" => {
+                (R::Buffer, B::ReadWriteBuffer)
+            }
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "path_table" | "raw_data" | "objects" | "worklist" | "pt_prior" => {
+            "path_table" | "raw_data" | "objects" | "worklist" | "pt_prior" | "nee_prior" => {
                 (R::Buffer, B::ReadBuffer)
             }
             "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),

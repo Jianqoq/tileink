@@ -62,6 +62,9 @@ pub struct RaySettings {
     pub cache: RadianceCache,
     /// `ReSTIR` PT Enhanced for a single stratified Path sample. Disabled by default.
     pub restir_pt: Option<RestirPtEnhanced>,
+    /// Learn direct-light probabilities from the previous frame (one-sample Path).
+    /// Does not reuse radiance, visibility or complete paths.
+    pub nee_at: bool,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
     pub caustic_branches: u32,
@@ -90,6 +93,7 @@ impl Default for RaySettings {
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             cache: RadianceCache::Native,
             restir_pt: None,
+            nee_at: false,
             filter: None,
             caustics: false,
             caustic_branches: 2,
@@ -121,6 +125,16 @@ impl RaySettings {
     /// The full-coverage cache bypass is normalized before validation.
     #[must_use]
     pub fn supports_restir_pt(self) -> bool {
+        !self.nee_at && self.independent_sample()
+    }
+
+    /// Can the current transport produce one feedback record per pixel?
+    #[must_use]
+    pub fn supports_nee_at(self) -> bool {
+        self.restir_pt.is_none() && self.independent_sample()
+    }
+
+    fn independent_sample(self) -> bool {
         self.mode == TransportMode::Path
             && matches!(
                 self.schedule,
@@ -221,6 +235,11 @@ impl RaySettings {
             || self.mode == TransportMode::Reference
         {
             return Err(invalid("invalid live ray settings"));
+        }
+        if self.nee_at && !self.supports_nee_at() {
+            return Err(invalid(
+                "NEE-AT requires independent, uncached 1 SPP Path with joint MIS",
+            ));
         }
         if let Some(pt) = self.restir_pt {
             pt.validate()?;
@@ -364,17 +383,14 @@ impl Viewport {
         let relit = self.lights.update(sources)?;
         let mesh = &mut self.mesh_lights;
         mesh.clear();
+        let mut mapped = false;
         for item in scene.instances {
             let m = scene
                 .materials
                 .get(item.material)
                 .ok_or_else(|| invalid("missing ray material"))?;
-            // Textured emission is evaluated at the hit. A constant triangle
-            // proposal must never replace its spatially varying radiance.
-            if m.emissive_strength > 0.
-                && m.emissive != [0.; 3]
-                && m.maps[super::Slot::Emissive as usize].is_none()
-            {
+            if m.emissive_strength > 0. && m.emissive != [0.; 3] {
+                mapped |= m.maps[super::Slot::Emissive as usize].is_some();
                 mesh.push(MeshLight {
                     instance: item.motion_id,
                     emission: m.emissive.map(|c| c * m.emissive_strength),
@@ -382,7 +398,7 @@ impl Viewport {
                 });
             }
         }
-        self.lights.set_mesh_lights(mesh)?;
+        self.lights.set_material_lights(mesh, mapped)?;
         if changed || relit {
             self.reset();
         }
@@ -705,6 +721,17 @@ impl Renderer3D {
         frame
     }
 
+    /// Number of consecutive frames with compatible NEE-AT feedback.
+    /// A valid view can still reject individual pixels at occlusion boundaries.
+    #[must_use]
+    pub fn nee_at_history_index(&self) -> Option<u32> {
+        self.rays
+            .as_ref()
+            .filter(|v| v.ready)?
+            .transport
+            .nee_at_history_index()
+    }
+
     /// Frame index of the current `ReSTIR` PT history, independent of denoising.
     /// Individual reprojections can still be rejected on the GPU.
     #[must_use]
@@ -913,9 +940,12 @@ impl Scene<'_> {
             || viewport.settings.restir_pt != settings.restir_pt;
         viewport.transport.set_path_entry(renderer.path_entry);
         viewport.transport.restir_pt = settings.restir_pt;
+        viewport.transport.nee_at = settings.nee_at;
         if viewport.plan.motion != RayMotion::Secondary {
-            let temporal = settings.restir_pt.is_some_and(|pt| pt.max_history > 0);
+            let temporal =
+                settings.nee_at || settings.restir_pt.is_some_and(|pt| pt.max_history > 0);
             if temporal
+                || viewport.settings.nee_at
                 || viewport
                     .settings
                     .restir_pt
@@ -929,6 +959,34 @@ impl Scene<'_> {
             viewport.reset();
         }
         viewport.render(SceneInput::Full(self), target, view, lights)
+    }
+}
+
+#[test]
+fn nee_at_requires_an_independent_feedback_record() {
+    let s = RaySettings {
+        nee_at: true,
+        ..Default::default()
+    };
+    assert!(s.supports_nee_at());
+    assert!(s.validate().is_ok());
+    for bad in [
+        RaySettings { samples: 2, ..s },
+        RaySettings {
+            mode: TransportMode::Hybrid,
+            ..s
+        },
+        RaySettings {
+            joint_mis: false,
+            ..s
+        },
+        RaySettings {
+            restir_pt: Some(RestirPtEnhanced::default()),
+            ..s
+        },
+    ] {
+        assert!(!bad.supports_nee_at());
+        assert!(bad.validate().is_err());
     }
 }
 

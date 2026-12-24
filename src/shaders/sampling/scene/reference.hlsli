@@ -179,6 +179,28 @@ void ti_primary_guides(uint2 p,uint index,TiHit hit,float3 view,float4 m[16],TiL
     signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
 }
 
+#if TI_NEE_AT
+void ti_at_begin(uint2 p,TiHit h){
+    uint tile=0;
+    if(TI_RAW(18).x!=0u){
+        float3 previous;
+        float2 motion=ti_surface_motion(p,h,previous);
+        float2 q=floor(float2(p)+0.5f+motion);
+        if(all(q>=0) && all(q<settings.region.xy)){
+            uint2 donor=uint2(q);
+            uint2 meta=nee_prior.Load2(ti_at_pixel(donor));
+            float w=dot(asfloat(TI_RAW(16)),float4(previous,1));
+            if(meta.x==h.obj+1u && w>0 && abs(asfloat(meta.y)-w)<=0.02f*w){
+                tile=ti_at_tile(donor,settings.region.w-1u);
+            }
+        }
+    }
+    float current=dot(asfloat(TI_RAW(11)),float4(h.position,1));
+    nee_output.Store2(ti_at_pixel(p),uint2(h.obj+1u,asuint(current)));
+    nee_output.Store(ti_at_pixel(p)+16u,tile);
+    ti_at_load(tile);
+}
+#endif
 float3 ti_reference(
     uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
@@ -217,6 +239,13 @@ float3 ti_reference(
     bool prior_connectable=false;
 #endif
     uint start=0;
+#if TI_NEE_AT
+#if TI_LOCAL_RESUME
+    ti_at_load(nee_output.Load(ti_at_pixel(p)+16u));
+#else
+    nee_output.Store4(ti_at_pixel(p),0);
+#endif
+#endif
 #if TI_LOCAL_RESUME
     start=TI_LOCAL_SPLIT+1u;
     ti_local_load(local_address,hit,view,beta,radiance,cone,atom,receiver,receiver_n,
@@ -295,6 +324,9 @@ float3 ti_reference(
         else signals.other_surface=!ti_same_surface(p,hit);
 #endif
 #endif
+#if TI_NEE_AT
+        ti_at_begin(p,hit);
+#endif
 #if (!TI_STANDARD || !TI_NO_MAPS) && !TI_LINEAR_REPEAT && !TI_LINEAR_MAPS
         // Unmapped and fixed level-zero materials never use the footprint.
         frame=ti_camera_frame(hit.position,view,hit.normal);
@@ -357,6 +389,9 @@ float3 ti_reference(
             if(config.x!=0u){
                 float3 sky_light=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,sky_mass);
                 radiance+=sky_light;
+#if TI_NEE_AT
+                if(!atom)ti_at_offer(p,2u*bounce+1u,settings.region.z-1u,sky_light);
+#endif
 #if TI_RESTIR_PT
                 endpoint+=sky_light;
 #endif
@@ -396,7 +431,13 @@ float3 ti_reference(
             face=uint2(~0u,~0u);
             TiConnection c=ti_connect(hit,true,true,p,bounce,index);
             x.pdf=0.079577471546f;
-            if(c.weight>0)radiance+=beta*x.pdf*ti_incident(c,x.pdf,v);
+            if(c.weight>0){
+                float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);
+#if TI_NEE_AT
+                ti_at_offer(p,2u*bounce,c.key,direct);
+#endif
+                radiance+=direct;
+            }
             x.dir=ti_phase_direction(pair_u);
             x.spread=1;
             origin=hit.position;
@@ -405,6 +446,9 @@ float3 ti_reference(
             bool registered;
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
             radiance+=emission_weight*beta*le;
+#if TI_NEE_AT
+            if(registered && !atom)ti_at_offer(p,2u*bounce+1u,ti_at_hit_id,emission_weight*beta*le);
+#endif
 #endif
             float4 m[16],uv;
             // Keep raster positions, including edge fallbacks. A camera
@@ -655,6 +699,9 @@ float3 ti_reference(
                 contribution*=visibility;
                 matte*=visibility;
 #endif
+#if TI_NEE_AT
+                ti_at_offer(p,2u*bounce,c.key,contribution);
+#endif
                 radiance+=contribution;
 #endif
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
@@ -715,6 +762,9 @@ float3 ti_reference(
             origin=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,bounce>0u && media.depth>0u);
 #endif
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
+#if TI_NEE_AT
+            ti_at_offer(p,2u*bounce,c.key,nee);
+#endif
             radiance+=nee;
 #if TI_RESTIR_PT
             if(pt_surface && sky_mass>=0){

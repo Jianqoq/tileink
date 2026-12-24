@@ -31,6 +31,7 @@ struct Options {
     file: PathBuf,
     size: [u32; 2],
     filter: Option<Filter>,
+    nee_at: Option<bool>,
     smoke: Option<PathBuf>,
 }
 
@@ -48,6 +49,7 @@ impl Options {
         let mut args = env::args_os().skip(1);
         let mut file = None;
         let mut filter = None;
+        let mut nee_at = None;
         let mut size = [1280, 720];
         let mut smoke = None;
         while let Some(arg) = args.next() {
@@ -55,6 +57,8 @@ impl Options {
                 Some("--size") => {
                     size = dimensions(&args.next().ok_or("Missing size")?.to_string_lossy())?;
                 }
+                Some("--nee-at") => nee_at = Some(true),
+                Some("--no-nee-at") => nee_at = Some(false),
                 Some("--raw") => filter = Some(Filter::Off),
                 Some("--rr") => filter = Some(Filter::RtxptF),
                 Some("--smoke") => {
@@ -64,7 +68,7 @@ impl Options {
                 }
                 Some("--help" | "-h") => {
                     println!(
-                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--smoke folder]"
+                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--nee-at | --no-nee-at] [--smoke folder]"
                     );
                     return Ok(None);
                 }
@@ -83,6 +87,7 @@ impl Options {
             file: file.canonicalize()?,
             size,
             filter,
+            nee_at,
             smoke,
         }))
     }
@@ -172,6 +177,9 @@ pub fn run() -> Result {
     let mut frame: RenderRequest = serde_json::from_slice(&fs::read(&opt.file)?)?;
     if let Some(filter) = opt.filter {
         frame.filter = filter;
+    }
+    if let Some(enabled) = opt.nee_at {
+        frame.nee_at = enabled;
     }
     frame.single_frame = false;
     frame.reset = true;

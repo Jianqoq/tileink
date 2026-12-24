@@ -98,6 +98,8 @@ pub struct Options {
     pub adaptive_target_error: f32,
     /// Reuse one stratified Path sample. None preserves independent tracing.
     pub restir_pt: Option<PathReuse>,
+    /// Learn per-view direct-light probabilities from visible contributions.
+    pub nee_at: bool,
     pub cache: Cache,
     pub orca_seed_percent: f32,
     pub orca_voxel_size: f32,
@@ -132,6 +134,7 @@ impl Default for Options {
             sampling: Pattern::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             restir_pt: None,
+            nee_at: false,
             cache: Cache::Native,
             orca_seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
             orca_voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
@@ -164,6 +167,9 @@ impl Options {
             && self.key >= 0.
             && (-20.0..=20.0).contains(&self.exposure)
             && self.environment.iter().all(|c| c.is_finite() && *c >= 0.)
+            && (!self.nee_at
+                || self.mode == Mode::Off
+                || self.settings().is_some_and(RaySettings::supports_nee_at))
             && self.restir_pt.is_none_or(|pt| {
                 (pt.spatial_reuse || pt.max_history != 0)
                     && (self.mode == Mode::Off
@@ -229,6 +235,7 @@ impl Options {
                 Pattern::Adaptive => PathSampling::Adaptive,
                 Pattern::BlueNoise => PathSampling::BlueNoise,
             },
+            nee_at: self.nee_at,
             restir_pt: self.restir_pt.map(|p| RestirPtEnhanced {
                 spatial_reuse: p.spatial_reuse,
                 max_history: u32::from(p.max_history),

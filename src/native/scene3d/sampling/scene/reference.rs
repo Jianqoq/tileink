@@ -1,6 +1,7 @@
 //! Independent high-sample estimator. Reuse the sampling implementation,
 //! without temporal lighting caches or a denoiser in reference mode.
 mod frame_cache;
+mod nee_at;
 mod reservoir;
 
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
@@ -42,6 +43,8 @@ pub struct GpuReferenceTracer {
     frame_grid: Option<frame_cache::Grid>,
     pub(super) restir_pt: Option<super::RestirPtEnhanced>,
     reservoirs: Option<reservoir::History>,
+    pub(super) nee_at: bool,
+    feedback: Option<nee_at::History>,
     frame_seed: Option<ShaderPipeline>,
     local_resume: Option<(
         ShaderPipeline,
@@ -101,6 +104,8 @@ impl GpuReferenceTracer {
             frame_grid: None,
             restir_pt: None,
             reservoirs: None,
+            nee_at: false,
+            feedback: None,
             frame_seed: None,
             local_resume: None,
             photons: None,
@@ -162,6 +167,11 @@ impl GpuReferenceTracer {
         Some(self.kernel.as_ref()?.1.fused_entry.unwrap_or_default())
     }
 
+    pub(super) fn nee_at_history_index(&self) -> Option<u32> {
+        self.published?;
+        self.feedback.as_ref()?.index()
+    }
+
     pub(super) fn restir_history_index(&self) -> Option<u32> {
         self.published?;
         self.reservoirs.as_ref()?.index()
@@ -181,6 +191,7 @@ impl GpuReferenceTracer {
                 .reservoirs
                 .as_ref()
                 .map_or(0, reservoir::History::bytes)
+            + self.feedback.as_ref().map_or(0, nee_at::History::bytes)
     }
 
     pub(super) fn guides(&self) -> Option<&NativeTexture> {
@@ -318,7 +329,7 @@ impl GpuReferenceTracer {
         }
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
         let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
-        let set = lights.resolve(scene)?;
+        let set = lights.resolve_material(scene, Some(palette))?;
         let deferred = self.deferred_direct;
         // Deferred Hybrid handles the complete first surface in screen order.
         // General wavefront and adaptive queues cannot resume its lobe sums
@@ -455,6 +466,7 @@ impl GpuReferenceTracer {
             inline_path,
             frame_cache: input.frame_seeds.map(|s| s.grid(size)),
             restir_pt: self.restir_pt,
+            nee_at: self.nee_at && set.active > 1,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             pt_shuffle: self.restir_pt.is_some_and(|pt| pt.max_history > 0)
                 && context.adapter.supports_compute_shuffle(),
@@ -844,7 +856,22 @@ impl GpuReferenceTracer {
         } else {
             self.rtxpt_atlas = None;
         }
-        let surface_motion = stamp.is_some();
+        let feedback_stamp = if features.nee_at {
+            let s = reservoir::Stamp::capture(primary, &set, input.settings, self.roulette_scale)?;
+            let continuous = nee_at::History::prepare(
+                &mut self.feedback,
+                &scene.map.adapter,
+                size,
+                set.active,
+                &s,
+            )?;
+            raw[18][0] = u32::from(continuous);
+            Some(s)
+        } else {
+            self.feedback = None;
+            None
+        };
+        let surface_motion = stamp.is_some() || feedback_stamp.is_some();
         if self.rtxpt || surface_motion {
             if let Some((camera, snapshot)) = primary.prior_view()
                 && (!self.rtxpt
@@ -878,9 +905,7 @@ impl GpuReferenceTracer {
             if surface_motion && raw[12][0] == 0 {
                 // A changing mesh without a retained pose cannot supply
                 // an inverse correspondence, even if frame IDs match.
-                if stamp.is_some() {
-                    raw[18][0] = 0;
-                }
+                raw[18][0] = 0;
                 let vp = primary
                     .snapshot()
                     .ok_or_else(|| invalid("missing current projection"))?
@@ -1271,6 +1296,13 @@ impl GpuReferenceTracer {
                     } else {
                         None
                     };
+                    let feedback = if let Some(history) = &self.feedback {
+                        let (banks, config) = history.bind(&mut b, tree, frame, raw[18][0])?;
+                        args.extend(banks);
+                        Some((history, banks[1], config))
+                    } else {
+                        None
+                    };
                     let queue_at = args.len();
                     args.extend(layers);
                     args.extend_from_slice(&geometry);
@@ -1304,6 +1336,9 @@ impl GpuReferenceTracer {
                         }
                     } else {
                         b.record(step, &args)?;
+                    }
+                    if let Some((history, next, config)) = feedback {
+                        history.finish(&mut b, next, config)?;
                     }
                     if let Some((history, next)) = pt {
                         history.finish(&mut b, next)?;
@@ -1339,6 +1374,9 @@ impl GpuReferenceTracer {
             }
             let last = b.submit()?;
             if first == limit {
+                if let (Some(history), Some(s)) = (&mut self.feedback, feedback_stamp) {
+                    history.publish(s, raw[18][0] != 0);
+                }
                 if let (Some(history), Some(stamp)) = (&mut self.reservoirs, stamp) {
                     history.publish(stamp, raw[18][0] != 0);
                 }

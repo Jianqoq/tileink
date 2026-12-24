@@ -43,6 +43,8 @@ fn reclaim((_, set): (Weak<()>, Rc<LightSet>)) -> Option<Storage> {
 #[derive(Default)]
 pub(super) struct Sources {
     meshes: Vec<MeshLight>,
+    mapped: bool,
+    map_revision: RefCell<Weak<()>>,
     spare: RefCell<Option<Storage>>,
     pub environment: Option<super::GpuEnvironment>,
     pub(super) prepared: RefCell<Option<(Weak<()>, Rc<LightSet>)>>,
@@ -60,7 +62,15 @@ impl GpuLights {
     /// # Errors
     /// Invalid radiance or duplicate instance.
     pub fn set_mesh_lights(&mut self, meshes: &[MeshLight]) -> Result<()> {
-        if meshes == self.extra.meshes {
+        self.set_material_lights(meshes, false)
+    }
+
+    pub(in crate::native::scene3d) fn set_material_lights(
+        &mut self,
+        meshes: &[MeshLight],
+        mapped: bool,
+    ) -> Result<()> {
+        if meshes == self.extra.meshes && mapped == self.extra.mapped {
             return Ok(());
         }
         let mut ids = std::collections::HashSet::new();
@@ -69,6 +79,7 @@ impl GpuLights {
                 return Err(invalid("invalid mesh light"));
             }
         }
+        self.extra.mapped = mapped;
         self.extra.meshes.clear();
         self.extra.meshes.extend_from_slice(meshes);
         self.release_analytic_cache();
@@ -81,6 +92,16 @@ impl GpuLights {
     }
 
     pub(super) fn resolve(&self, scene: &QueryView) -> Result<Rc<LightSet>> {
+        self.resolve_material(scene, None)
+    }
+
+    pub(super) fn resolve_material(
+        &self,
+        scene: &QueryView,
+        palette: Option<&super::material::Evaluation>,
+    ) -> Result<Rc<LightSet>> {
+        let palette = palette.filter(|_| self.extra.mapped);
+        let revision = palette.map_or_else(Weak::new, |m| Rc::downgrade(&m.revision));
         let env = self.extra.environment.as_ref();
         if self.extra.meshes.is_empty() && env.is_none() {
             return Ok(Rc::clone(&self.base));
@@ -88,6 +109,7 @@ impl GpuLights {
         let identity = Rc::downgrade(&scene.identity);
         if let Some((old, set)) = self.extra.prepared.borrow().as_ref()
             && (self.extra.meshes.is_empty() || old.ptr_eq(&identity))
+            && self.extra.map_revision.borrow().ptr_eq(&revision)
         {
             return Ok(Rc::clone(set));
         }
@@ -162,18 +184,28 @@ impl GpuLights {
             ranges.push([0; 4]);
         }
         let mut inputs = vec!["emitters", "raw_data"];
-        inputs.extend(super::INPUTS);
-        if scene.descriptors().masks != 0 {
-            inputs.push("opacity_maps");
-        }
-        let extra = format!("{}\n{ADDRESS}", super::QUERY);
+        let mut layout = scene.descriptors();
+        let maps = if let Some(m) = palette {
+            layout.pages = m.pages_count();
+            concat!(
+                "\n#define TI_PATH_SURFACE 1\n#define TI_BUILD_MAPS 1\n",
+                include_str!("../../../../shaders/sampling/scene/maps.hlsli"),
+                include_str!("../../../../shaders/surface.hlsli"),
+                "\n",
+                include_str!("../../../../shaders/sampling/scene/emitter_map.hlsli")
+            )
+        } else {
+            ""
+        };
+        layout.append_inputs(&mut inputs, palette.is_some());
+        let extra = format!("{}\n{ADDRESS}\n{maps}", super::QUERY);
         let kernel = indexed_kernel(
             extent,
             &inputs,
             &resident::prelude(&extra),
             "",
             include_str!("../../../../shaders/sampling/scene/mesh_light.hlsli"),
-            scene.descriptors(),
+            layout,
         )?;
         let mut b = NativeShaderBatch::new(&device.context);
         let mut args = vec![
@@ -182,6 +214,9 @@ impl GpuLights {
             b.buffer(bytemuck::cast_slice(&ranges).to_vec())?,
         ];
         args.extend(scene.bind(&mut b)?);
+        if let Some(m) = palette {
+            m.append(&mut b, &mut args)?;
+        }
         args.push(b.overwrite_texture(&output)?);
         b.record(&kernel, &args)?;
 
@@ -210,6 +245,7 @@ impl GpuLights {
         }
         let _job = b.submit()?;
         let set = Rc::new(set);
+        self.extra.map_revision.replace(revision);
         self.extra
             .prepared
             .replace(Some((identity, Rc::clone(&set))));

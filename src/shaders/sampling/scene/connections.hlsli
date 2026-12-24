@@ -24,12 +24,16 @@ float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,f
             if(h.prim>=range.z)return 0;
             registered=true;
             uint k=range.y+h.prim;
+#if TI_NEE_AT
+            ti_at_hit_id=k;
+#endif
             float4 e=TI_LOAD(emitters,ti_emitter_at(k,0));
             float3 u=TI_LOAD(emitters,ti_emitter_at(k,2)).xyz;
             float3 v=TI_LOAD(emitters,ti_emitter_at(k,3)).xyz;
             float projected=-dot(dir,cross(u,v))*0.5f;
             if(e.w==5)projected=abs(projected);
             if(projected<=0)return 0;
+            e.rgb*=ti_emitter_modulation(TI_LOAD(emitters,ti_emitter_at(k,4)),h.uv);
             return e.rgb*ti_coverage(h.obj,h.prim,h.uv,false)*(atom?1:ti_power(pdf,ti_source_mass(k,receiver,n)*h.t*h.t/projected));
         }
     }
@@ -119,14 +123,13 @@ struct TiConnection {
     // Negative reserves the connection for the sun.
     float sky_mass;
     uint id;
-#if TI_RESTIR_PT
+#if TI_RESTIR_PT || TI_NEE_AT
     uint key;
 #endif
 };
-TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight,uint frame){
+TiConnection ti_candidate(TiHit h,bool volume,bool transmit,float2 u,float2 uv,bool exact){
     TiConnection c=(TiConnection)0;
     if(settings.region.z==0u)return c;
-    float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
     float weight;
 #if TI_DECODED_AXIS
     // Only the base color can be textured. The decoded thin-sheet
@@ -149,7 +152,6 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     }else
 #endif
     {
-        float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
         if(settings.region.z>1u)key=ti_light_bvh(h.position,axis,u,weight);
     }
 #endif
@@ -168,7 +170,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     if(!sky_remaining)
 #endif
         c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
-#if TI_RESTIR_PT
+#if TI_RESTIR_PT || TI_NEE_AT
     c.key=key;
 #endif
 #if TI_CONNECTION_PROFILE
@@ -185,6 +187,40 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&
        (volume||transmit||dot(h.normal,c.ray.direction)>0))c.weight=weight;
     return c;
+}
+TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight,uint frame){
+    float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
+    float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
+#if TI_NEE_AT
+    // Stratify over the two lookup tables. Candidates share one visibility
+    // query. The reservoir changes only the contribution multiplier, never
+    // the proposal mass used by the complementary BSDF estimator.
+    TiConnection selected=(TiConnection)0;
+    float sum=0, chosen=0;
+    uint seed=ti_pcg(ti_at_pixel(p)^ti_pcg(frame)^ti_pcg(depth+0xb5297a4du));
+    [loop]for(uint j=0u;j<4u;++j){
+        float2 choice=float2((float(j)+u.x)*0.25f,frac(u.y+float(j)*0.61803399f));
+        float2 surface=frac(uv+float(j)*float2(0.75487767f,0.56984029f));
+        TiConnection candidate=ti_candidate(h,volume,transmit,choice,surface,exact);
+        if(candidate.weight<=0)continue;
+        TiEmitterRay ray=candidate.ray;
+        float solid=ray.density>0?rcp(ray.density):
+            (ray.distance_to_light>3e38f?1:rcp(max(1e-20f,ray.distance_to_light*ray.distance_to_light)));
+        float cosine=volume?1.0f:abs(dot(h.normal,ray.direction));
+        float score=ti_luma(ray.emission)*ray.cone*candidate.weight*solid*max(1e-4f,cosine);
+        score=clamp(score,1e-20f,1e30f);
+        sum+=score;
+        float r=float(ti_pcg(seed+j)>>8u)*(1.0f/16777216.0f);
+        if(chosen==0 || r*sum<score){
+            chosen=score;
+            selected=candidate;
+        }
+    }
+    if(chosen>0)selected.weight*=0.25f*sum/chosen;
+    return selected;
+#else
+    return ti_candidate(h,volume,transmit,u,uv,exact);
+#endif
 }
 TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,bool exact,bool daylight=false){
     return ti_propose_at(h,volume,transmit,p,depth,index,exact,daylight,settings.region.w);

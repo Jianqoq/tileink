@@ -781,6 +781,10 @@ class SceneCache:
                 self.programs[key].frame(request, [streams[part[2]] for part in self.geometry[key]])
                 for key, request in jobs.items()
             ]
+        if settings.nee_at and restir_available(settings):
+            if settings.restir_pt:
+                raise ValueError("Choose either NEE-AT or ReSTIR PT")
+            result["nee_at"] = True
         if settings.restir_pt and restir_available(settings):
             if not settings.restir_spatial and not settings.restir_history:
                 raise ValueError("ReSTIR PT needs spatial reuse or a nonzero history limit")

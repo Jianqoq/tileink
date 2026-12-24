@@ -101,7 +101,7 @@ Omit the scene path to open a file picker. The default uses DX12, Path, 1 SPP an
 
 ## Render in Blender
 
-Connect the Color output of an Image Texture directly to the Emission Color input on Principled BSDF or the Color input on an Emission shader. Use default UVs, flat projection and repeat addressing. Strength scales the linear color. Rays sample the emission map on hits. Direct mesh-light sampling currently covers uniform emitters only.
+Connect the Color output of an Image Texture directly to the Emission Color input on Principled BSDF or the Color input on an Emission shader. Use default UVs, flat projection and repeat addressing. Strength scales the linear color. Textured emitters participate in direct-light sampling. Both direct samples and ray hits read the emission color at the corresponding UVs.
 
 From the repository root on Windows, run `./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"` with your local Blender path. Install `target/blender/tileink-windows-x64.zip` from disk in Preferences and select Tileink as the render engine. Choose DX12 or Vulkan, then use Rendered shading in a perspective viewport or press F12. Final renders support centered perspective cameras, square pixels and a subset of Principled BSDF inputs.
 

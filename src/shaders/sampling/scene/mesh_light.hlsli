@@ -33,6 +33,22 @@ ti_triangle_edges(range.z,prim,a,e,f);
 TI_STORE(ti_emitter_at(key,0),float4(asfloat(rgb.xyz),4.0f+float(rgb.w)));
 TI_STORE(ti_emitter_at(key,1),float4(a+(e+f)/3.0f,0));
 TI_STORE(ti_emitter_at(key,2),float4(e,0));
-TI_STORE(ti_emitter_at(key,3),float4(f,1));
-TI_STORE(ti_emitter_at(key,4),float4(float(range.w),float(range.z),float(prim),0));
+float scale=1;
+uint material=0;
+#if TI_BUILD_MAPS && defined(TI_PATH_IMAGES)
+uint row=objects.Load(88u+80u*range.z);
+if(row<TI_ROWS(0).y && read_image(0,int2(32,row)).z>0){
+    material=row+1u;
+    // Four equal-area subtriangle centroids estimate power only. Even a
+    // missed bright texel retains support in the defensive tree proposal.
+    float3 mean=0.25f*(ti_emissive_map(row,range.z,prim,float2(1,1)/6)
+        +ti_emissive_map(row,range.z,prim,float2(4,1)/6)
+        +ti_emissive_map(row,range.z,prim,float2(1,4)/6)
+        +ti_emissive_map(row,range.z,prim,float2(1,1)/3));
+    float3 emission=asfloat(rgb.xyz);
+    scale=ti_luma(emission*mean)/max(1e-20f,ti_luma(emission));
+}
+#endif
+TI_STORE(ti_emitter_at(key,3),float4(f,scale));
+TI_STORE(ti_emitter_at(key,4),float4(float(range.w),float(range.z),float(prim),float(material)));
 }

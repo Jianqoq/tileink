@@ -37,7 +37,9 @@ float4 ti_emit_photon(uint2 p){
     else{
         uv=sqrt(uv.x)*float2(1-uv.y,uv.y);
         origin+=(uv.x-1.0f/3)*a+(uv.y-1.0f/3)*b;
-        face=uint2(TI_LOAD(emitters,ti_emitter_at(key,4)).yz);
+        float4 source=TI_LOAD(emitters,ti_emitter_at(key,4));
+        face=uint2(source.yz);
+        le.rgb*=ti_emitter_modulation(source,uv);
         area*=.5f;
         if(le.w==5){
             if(ti_photon_pair(seed).x<.5f)normal=-normal;

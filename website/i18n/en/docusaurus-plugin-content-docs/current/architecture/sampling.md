@@ -124,6 +124,14 @@ Use `budget::History` on the CPU or alternate two `GpuBudget` instances on the G
 
 Rare events can be absent from a short history. Compare adaptive results against fixed counts before using them.
 
+## NEE-AT light sampling
+
+On DX12 and Vulkan, enable `pbr::RaySettings::nee_at`, `GpuTransport::nee_at` or Bevy's `rays::Options::nee_at`. All default to off. Use Path, a single stratified sample, joint MIS and the Local or Megakernel schedule. RR and path roulette are compatible. Disable ReSTIR PT, radiance caches, path guiding, caustic splitting, vertex merging and photon estimation. Blender exposes **NEE-AT** under the same conditions. The scene player accepts `--nee-at` and `--no-nee-at`.
+
+The global distribution combines light power and last frame's feedback while reserving at least one entry for each active source. A reprojected 8×8 tile contributes local preferences after object and depth checks. Four candidates compete for at most one visibility ray per stochastic direct-light sample. Both direct and BSDF estimates use the same proposal probabilities. Visibility and radiance are recomputed each frame. `nee_at_history_index()` returns zero on a reset and `None` when off or when fewer than two lights are active.
+
+Both samplers support emissive textures on PBR materials. Four subtriangle centroids estimate each triangle's power. Direct samples and ray hits evaluate the texture at the actual interpolated UVs.
+
 ## ReSTIR PT Enhanced
 
 On native DX12 and Vulkan, `pbr::RaySettings::restir_pt` and `GpuTransport::restir_pt` default to `None`. Set either field to `Some(RestirPtEnhanced::default())` for Path with one stratified sample per pixel, joint MIS and Local or Megakernel scheduling. Disable radiance caching, path guiding, caustic splitting, vertex merging and photon estimation. Russian roulette and RR remain available. Leave this setting at `None` for independent high-sample reference images.
@@ -286,7 +294,7 @@ lights.set_environment(Some(sky.rotated(q.to_array())?))?;
 
 `rotated` takes an absolute map-to-world quaternion in XYZW order. Rotation reuses the GPU panorama and importance distribution. Sampling and inverse PDF evaluation use the same orientation. For a native ray viewport, pass the map to `Renderer3D::set_ray_environment`. Pass `None` to restore `RaySettings::environment`.
 
-Each mesh has constant emission. Each triangle, analytic source and active sky takes one of up to 1,048,576 leaves. Pass an empty mesh list or `set_environment(None)` to remove these sources. A new query scene regenerates the combined table if mesh lights are present.
+Each explicit MeshLight has constant emission. Each triangle, analytic source and active sky takes one of up to 1,048,576 leaves. Pass an empty mesh list or `set_environment(None)` to remove these sources. A new query scene regenerates the combined table if mesh lights are present.
 
 The output consists of three vertically stacked RGBA32F planes.
 

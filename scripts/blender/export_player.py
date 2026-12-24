@@ -59,6 +59,7 @@ def export(args):
     scene.tileink.bounces = 6
     scene.tileink.filter = "RR_RTXPT_F" if args.rr else "Off"
     scene.tileink.path_roulette = scene.tileink.restir_pt = False
+    scene.tileink.nee_at = args.nee_at
     scene.tileink.cache = 'Off'
     scene.tileink.ray_geometry, scene.tileink.tlas_mode = 'Tileink', 'Standard'
     scene.tileink.lod_mode = 'Original'
@@ -79,6 +80,7 @@ def export(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--nee-at", action="store_true", help="Use two-level adaptive light sampling")
     parser.add_argument("--rr", action="store_true", help="Default to RR preset F instead of RAW")
     parser.add_argument("--open-sheets", action="store_true", help="Mark glass on open meshes as thin-walled")
     parser.add_argument("--max-texture-edge", type=int, default=0, help="Limit LDR texture dimensions in memory")

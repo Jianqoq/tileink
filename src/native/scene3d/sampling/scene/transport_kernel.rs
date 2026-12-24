@@ -64,6 +64,7 @@ pub(super) struct Features {
     pub frame_cache: Option<super::radiance::SeedGrid>,
     pub restir_pt: Option<super::RestirPtEnhanced>,
     pub pt_shuffle: bool,
+    pub nee_at: bool,
     pub tile_record: bool,
     pub film: bool,
     pub film_single: bool,
@@ -454,6 +455,7 @@ pub(super) fn kernel(
         frame_cache,
         restir_pt,
         pt_shuffle,
+        nee_at,
         tile_record,
         film,
         film_single,
@@ -543,7 +545,7 @@ pub(super) fn kernel(
     }
     if rtxpt {
         inputs.extend(["prior_pose", "secondary_out"]);
-    } else if restir_pt.is_some_and(|pt| pt.max_history > 0) {
+    } else if nee_at || restir_pt.is_some_and(|pt| pt.max_history > 0) {
         inputs.push("prior_pose");
     }
     if guided {
@@ -585,6 +587,9 @@ pub(super) fn kernel(
     if restir_pt.is_some_and(|pt| pt.max_history > 0) {
         inputs.extend(["pt_prior", "pt_output"]);
     }
+    if nee_at {
+        inputs.extend(["nee_prior", "nee_output"]);
+    }
     if queued {
         inputs.extend(["path_state", "local_counts"]);
     }
@@ -601,6 +606,9 @@ pub(super) fn kernel(
     } else {
         "#define TI_RTXPT 0\n"
     });
+    if nee_at {
+        specialization.push_str("#define TI_NEE_AT 1\n");
+    }
     if rtxpt && stratify_glass {
         specialization.push_str("#define TI_STRATIFY_GLASS 1\n");
     }
@@ -949,6 +957,7 @@ mod tests {
             frame_cache: None,
             restir_pt: None,
             pt_shuffle: false,
+            nee_at: false,
             tile_record: false,
             film: false,
             film_single: false,

@@ -16,7 +16,7 @@ float ti_node_score(uint node,float3 pos,float3 n){
             uint key=uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
             uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
             if(kind>=2u){
-                TiEmitterRay r=ti_light_ray(key,kind,pos,0);
+                TiEmitterRay r=ti_light_ray(key,kind,pos,0,false);
                 if(kind==2u)factor*=r.cone;
                 else if(r.distance_to_light<=0.0f)factor=0.0f;
             }
@@ -72,7 +72,11 @@ uint ti_walk_bvh(float3 pos,float3 n,float2 u,uint known,out float weight){
     return uint(TI_LOAD(light_tree,ti_node_at(node,2)).x)-1u;
 }
 uint ti_light_bvh(float3 pos,float3 n,float2 u,out float weight){
+#if TI_NEE_AT
+    return ti_at_draw(u,weight);
+#else
     return ti_walk_bvh(pos,n,u,~0u,weight);
+#endif
 }
 #if TI_INTEGRATE
 float ti_source_mass(uint key,float3 pos,float3 n){
@@ -81,10 +85,14 @@ float ti_source_mass(uint key,float3 pos,float3 n){
     return 1;
 #else
     if(TI_RAW(17).x==0u||settings.region.z<=1u)return 1;
+#if TI_NEE_AT
+    return ti_at_mass(key);
+#else
     uint leaf=uint(TI_LOAD(light_tree,ti_node_at(settings.layout_info.w+key,2)).y);
     float inverse;
     ti_walk_bvh(pos,n,0,leaf,inverse);
     return rcp(inverse);
+#endif
 #endif
 }
 #endif

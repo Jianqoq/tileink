@@ -111,7 +111,7 @@ cargo run --release --example scene_player -- target/scene-player/Demo
 
 ## 在 Blender 使用 Tileink
 
-Image Texture 的 Color 输出可直接连接到 Principled 的 Emission Color 或 Emission 节点的 Color。使用默认 UV、平面投影和重复寻址，强度乘在线性颜色上。光线命中时会读取发光贴图，目前直接光采样仅支持恒定发光的网格。
+Image Texture 的 Color 输出可直接连接到 Principled 的 Emission Color 或 Emission 节点的 Color。使用默认 UV、平面投影和重复寻址，强度乘在线性颜色上。带发光贴图的网格也参与直接光采样。采样点与光线命中点都按实际 UV 读取发光颜色。
 
 在 Windows 仓库根目录运行 `./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe"`，按本机安装位置调整路径。在 Blender 偏好设置中从磁盘安装 `target/blender/tileink-windows-x64.zip`，将渲染引擎切换为 Tileink。选择 DX12 或 Vulkan，使用透视视口的渲染模式预览，或用 F12 输出全帧。当前支持居中的透视相机、方形像素和部分 Principled BSDF 输入。
 
