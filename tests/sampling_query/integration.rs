@@ -819,6 +819,82 @@ fn smooth_reflections_move_independently_of_the_receiver() -> Result<()> {
 }
 
 #[test]
+fn rtxpt_resolves_both_smooth_glass_branches_per_camera_sample() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    // A red sky reflected over a green receiver. Inspect HDR *before* RR:
+    // a stochastic choice of one lobe loses one of the two colors at 1 SPP.
+    for roughness in [0., 0.02] {
+        let materials = [
+            pbr::Material {
+                color: [1.; 4],
+                metallic: 0.,
+                roughness,
+                transmission: 1.,
+                ior: 1.5,
+                thickness: 0.,
+                ..Default::default()
+            },
+            pbr::Material {
+                color: [0., 1., 0., 1.],
+                workflow: pbr::Workflow::Unlit,
+                ..Default::default()
+            },
+        ];
+        let instances = [0, 1].map(|i| pbr::Instance {
+            motion_id: i + 1,
+            material: i as usize,
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::Z * (0.25 + i as f32 * 0.25)),
+        });
+        let scene = pbr::Scene {
+            instances: &instances,
+            materials: &materials,
+            atlas: &atlas,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let mut cache = QueryCache::new(&d);
+        let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+        let mut hits = GpuVisibility::new(&d, [3, 3])?;
+        hits.set_materials(&atlas, &materials)?;
+        hits.enable_secondary_motion();
+        hits.run(view, PrimaryCamera::default())?.wait()?;
+        let mut lights = GpuLights::new(&d, &[])?;
+        lights.set_environment(Some(GpuEnvironment::from_latlong(
+            &d,
+            [1, 1],
+            &[[1., 0., 0.]],
+        )?))?;
+        let mut transport = GpuTransport::new(&hits)?;
+        transport.rtxpt_guides = true;
+        for schedule in [PathSchedule::Local, PathSchedule::Megakernel] {
+            transport.schedule = schedule;
+            transport
+                .render(view, &hits, &lights, TransportSettings::default())?
+                .wait()?;
+            let rgba = d.read_f32(transport.output().unwrap())?[4];
+            // Thin sheet at normal incidence, F = 2 F0 / (1 + F0).
+            let f = 2. * 0.04 / 1.04;
+            assert!(
+                (rgba[0] - f).abs() < 0.001
+                    && (rgba[1] - (1. - f)).abs() < 0.001
+                    && rgba[2] == 0.
+                    && rgba[3] == 1.,
+                "{schedule:?}, roughness {roughness}: {rgba:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

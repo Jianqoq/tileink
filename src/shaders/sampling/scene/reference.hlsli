@@ -179,7 +179,18 @@ void ti_primary_guides(uint2 p,uint index,TiHit hit,float3 view,float4 m[16],TiL
     signals.f0=lerp(r*r*saturate(m[4].rgb*m[4].w),saturate(m[0].rgb),saturate(m[1].x));
 }
 
-float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
+// The ordinary RR integrator can resolve both smooth camera branches inline.
+// Reservoirs, photon estimators and queues that suspend every bounce own
+// a single continuation and therefore retain their native estimators.
+#if TI_RTXPT && !TI_ROUGH_BASE && !TI_LOCAL_RESUME && !TI_PRIMARY_QUEUE && !TI_WAVEFRONT && \
+    !TI_FRAME_CACHE && !TI_RESTIR_PT && !TI_GUIDING && !TI_PHOTONS && !TI_VCM && !TI_SIGNALS && !TI_SPATIAL
+#define TI_RR_LAYERS 1
+float3 ti_reference_layer(uint layer,inout uint guide,out float2 reflectance,
+#else
+#define TI_RR_LAYERS 0
+float3 ti_reference(
+#endif
+    uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
     ,uint local_address
 #endif
@@ -188,6 +199,12 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
 ){
     pending=false;
+#if TI_RR_LAYERS
+    reflectance=0;
+    bool writeGuides=layer==0u;
+#else
+    const bool writeGuides=true;
+#endif
 #if TI_FRAME_CACHE
     TiFrameVertex seed=(TiFrameVertex)0;
 #endif
@@ -252,7 +269,7 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
         view=-normalize(ray);
 #if TI_RTXPT
-        if(index==0u){
+        if(index==0u && writeGuides){
             // Until a finite surface replaces this sample the environment
             // is at infinity. Camera translation must not move the sky.
             uint2 row=uint2(0,settings.region.y);
@@ -502,7 +519,16 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 signals.split=true;
 #endif
             float3 matte;
-            if(TI_FIRST_HIT(bounce))ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);
+            if(TI_FIRST_HIT(bounce)){
+                if(writeGuides)ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);
+#if TI_RR_LAYERS
+                // Publish hit distance only from the matching guide prefix.
+                if(writeGuides)guide=signals.rr_branch;
+                if((layer==1u && (guide&3u)==ti_rr_mirror) ||
+                   (layer==2u && (guide&15u)==(ti_rr_through|(ti_rr_mirror<<2u))))
+                    signals.rr_branch=guide;
+#endif
+            }
 #if TI_GUIDING || TI_PHOTONS
             float4 proposal=0,alternate=0;
             // World-space photons also guide receivers behind transparent
@@ -681,6 +707,20 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #else
 #if TI_ROUGH_BASE && (((!defined(__spirv__) || TI_FUSED_LOCAL) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT))
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
+#elif TI_RR_LAYERS
+            // A second interface on the transmitted prefix can contribute a
+            // third layer (internal reflection). Stop splitting after that.
+            bool front=bounce==0u;
+            bool second=bounce==1u && reflectance.x>0 && layer!=1u;
+            bool decompose=(front || second) && !hybrid && TI_RAW(5).w==0u &&
+                l.glass==1 && l.eta!=1 && ti_rr_split(uint(m[1].w),m[1].y);
+            uint branch=layer==(front?1u:2u)?2u:1u;
+            float fresnel;
+            x=ti_sample_lobe(l,hit.normal,view,pair_u,choices,false,decompose?branch:0u,fresnel);
+            if(decompose){
+                if(front)reflectance.x=fresnel;
+                else reflectance.y=fresnel;
+            }
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
 #endif
@@ -755,6 +795,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         // Keep correlated branches together. The sparse adaptive tail is
         // already compacted. Both must resolve the hit even at the cut.
         bool keep_inline=signals.split;
+#if TI_RR_LAYERS
+        keep_inline=keep_inline || reflectance.x>0;
+#endif
 #if TI_COMPACT
         keep_inline=keep_inline || index!=settings.options.w;
 #endif
@@ -907,3 +950,36 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
     return radiance;
 }
+
+#if TI_RR_LAYERS
+float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
+#if TI_CLUSTERED
+    ,uint2 cluster
+#endif
+){
+    float3 total=0;
+    float2 f=0;
+    bool ok=true;
+    uint guide=0,arms=1;
+    [loop]for(uint arm=0;arm<arms;arm++){
+        float2 r;
+        float3 sampleRGB=ti_reference_layer(arm,guide,r,p,index,valid,signals,pending
+#if TI_CLUSTERED
+            ,cluster
+#endif
+        );
+        if(arm==0u){
+            if(r.x==0)return sampleRGB;
+            f=r;
+            arms=f.y>0?3u:2u;
+        }
+        ok=ok && valid;
+        // TT, R and TR share the same micro-normals. The BSDF/PDF
+        // ratio already cancels the stochastic Fresnel selection.
+        float weight=arm==1u?f.x:(1-f.x)*(arm==0u?1-f.y:f.y);
+        total+=sampleRGB*weight;
+    }
+    valid=ok;
+    return total;
+}
+#endif

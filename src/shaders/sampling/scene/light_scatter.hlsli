@@ -14,7 +14,9 @@ float ti_atom(TiLobes l,float3 view,bool coat,bool through){
 // rough_only is a compile-time choice in the Local camera integrator.
 // It excludes only tail, coat, glass, sheen and mirror events. The back
 // diffuse lobe keeps the same interval and the same hemisphere tests.
-TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only=false){
+TiScatter ti_sample_lobe(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only,
+                         uint layer,out float reflectance){
+    reflectance=0;
     TiScatter x=(TiScatter)0;
     float3 v=ti_local_view(l,view);
     if(v.z<=0)return x;
@@ -72,6 +74,13 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
 #endif
             if(glass){
                 float f=l.eta==1?0:ti_interface_f(l,l.thin!=0u?v.z:dot(v,h));
+                // RTXPT's delta lobes are ordered transmission, reflection.
+                // Condition on the same sampled micro-normal for both arms.
+                // Keep the original marginal density for MIS with direct light.
+                if(layer!=0u && f>0.001f && f<0.999f){
+                    reflectance=f;
+                    choices.y=layer==1u?1.f:0.f;
+                }
                 if(choices.y>=f){
                     x.through=1u;
 #if TI_ROULETTE
@@ -93,6 +102,10 @@ TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
     x.pdf=x.delta!=0u?ti_atom(l,view,top,x.through!=0u):ti_bsdf_pdf(l,view,x.dir,g);
     if(!(x.pdf>0 && isfinite(x.pdf)))return (TiScatter)0;
     return x;
+}
+TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only=false){
+    float unused;
+    return ti_sample_lobe(l,g,view,u,choices,rough_only,0u,unused);
 }
 #if TI_PREFIX==4
 TiFootprint ti_scattered_frame(TiFootprint f,float3 view,TiLobes l,float3 dn[2],TiScatter x,TiHit hit){
