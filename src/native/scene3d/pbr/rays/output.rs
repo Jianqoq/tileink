@@ -1,13 +1,79 @@
-//! Map scene-linear radiance to the native display target once, after filtering.
+//! Scene-linear radiance stays untouched until the native display pass.
 use super::{NativeContext, NativeSubmission, NativeTexture, Result, invalid};
 use crate::{
-    NativeShaderBatch, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderKernel,
-    ShaderPass, ShaderPipeline, ShaderResource, ShaderResourceKind as R, ShaderSources,
-    ShaderTextureFormat as F,
+    NativeShaderBatch, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderExtent,
+    ShaderKernel, ShaderPass, ShaderPipeline, ShaderResource, ShaderResourceKind as R,
+    ShaderSources, ShaderTextureFormat as F,
 };
 use std::time::Instant;
+
+/// SDR response curve applied before the single linear-to-sRGB conversion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(any(feature = "dx12", feature = "vulkan"), derive(serde::Deserialize))]
+pub enum RayToneMap {
+    /// Tileink's original ACES approximation.
+    #[default]
+    Aces,
+    /// Hable filmic response with a softer toe.
+    Hable,
+}
+
+/// Post-reconstruction settings for the native ray viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(
+    any(feature = "dx12", feature = "vulkan"),
+    derive(serde::Deserialize),
+    serde(default, deny_unknown_fields)
+)]
+pub struct RayDisplay {
+    pub tone_map: RayToneMap,
+    /// Optional [minimum, maximum] automatic gain in stops before compensation.
+    /// The log-average luminance is metered on the GPU for each frame.
+    /// Total gain in automatic mode is limited to +/-6 stops.
+    pub auto_exposure: Option<[f32; 2]>,
+}
+
+impl RayDisplay {
+    pub(super) fn validate(self) -> Result<()> {
+        if let Some([lo, hi]) = self.auto_exposure
+            && !(lo.is_finite() && hi.is_finite() && lo <= hi)
+        {
+            return Err(invalid("invalid automatic exposure limits"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Display {
+    settings: RayDisplay,
+    pipeline: ShaderPipeline,
+}
+impl Display {
+    pub(super) fn new(size: [u32; 2], settings: RayDisplay) -> Result<Self> {
+        Ok(Self {
+            settings,
+            pipeline: pipeline(size, settings)?,
+        })
+    }
+    pub(super) fn update(&mut self, size: [u32; 2], settings: RayDisplay) -> Result<()> {
+        if self.settings.tone_map != settings.tone_map
+            || self.settings.auto_exposure.is_some() != settings.auto_exposure.is_some()
+        {
+            self.pipeline = pipeline(size, settings)?;
+        }
+        self.settings = settings;
+        Ok(())
+    }
+}
+
+// Meter a bilinearly resampled image. For each axis, keep the largest
+// power of two that fits the source without upsampling it.
+fn meter_size([w, h]: [u32; 2]) -> [u32; 2] {
+    [w, h].map(|n| 1 << n.max(1).ilog2())
+}
+
 pub(super) fn submit(
-    encode: &ShaderPipeline,
+    encode: &Display,
     ctx: &NativeContext,
     color: &NativeTexture,
     exposure: f32,
@@ -16,55 +82,116 @@ pub(super) fn submit(
 ) -> Result<()> {
     let start = Instant::now();
     let mut b = NativeShaderBatch::new(ctx);
+    let [lo, hi] = encode.settings.auto_exposure.unwrap_or_default();
+    let (w, h) = color.size();
+    let [mw, mh] = meter_size([w, h]);
     let args = [
-        b.buffer(bytemuck::bytes_of(&[exposure, 0., 0., 0.]).to_vec())?,
+        b.buffer(bytemuck::bytes_of(&[exposure, lo, hi, 1.0 / (mw as f32 * mh as f32)]).to_vec())?,
         b.import_texture(color)?,
         b.overwrite_texture(target)?,
     ];
-    b.record(encode, &args)?;
+    b.record(&encode.pipeline, &args)?;
     jobs.push(b.submit()?.measured("Ray display", start, 0));
     Ok(())
 }
-pub(super) fn pipeline([w, h]: [u32; 2]) -> Result<ShaderPipeline> {
-    let source = include_str!("../../../../shaders/sampling/scene/ray_output.hlsl").to_owned();
-    let names = ["Params", "source", "display"];
-    let mut resources = vec![];
-    let mut bindings = vec![];
-    for (i, name) in names.iter().enumerate() {
-        let (kind, usage) = if i == 0 {
-            (B::Uniform(16), R::Buffer)
-        } else if i == 1 {
-            (B::Texture, R::Texture(F::Rgba32Float))
-        } else {
-            (B::WriteTexture(F::Rgba8Unorm), R::Texture(F::Rgba8Unorm))
-        };
-        resources.push(ShaderResource::External {
-            index: i,
-            kind: usage,
-        });
-        bindings.push(ShaderBinding {
-            slot: i as u32,
-            name: (*name).into(),
+
+fn pass(
+    source: String,
+    group: [u32; 3],
+    grid: [u32; 3],
+    args: &[(&str, B, usize)],
+) -> Result<ShaderPass> {
+    let bindings = args
+        .iter()
+        .enumerate()
+        .map(|(slot, &(name, kind, _))| ShaderBinding {
+            slot: slot as u32,
+            name: name.into(),
             kind,
-        });
-    }
+        })
+        .collect();
     let kernel = ShaderKernel::new(
         ShaderSources {
             hlsl: Some(source),
             metal: None,
         },
         "main",
-        [8, 8, 1],
+        group,
         bindings,
     )
     .map_err(|e| invalid(&e.to_string()))?;
-    ShaderPipeline::new(
-        resources,
-        vec![ShaderPass {
-            kernel,
-            bindings: (0..names.len()).map(|i| (i as u32, i)).collect(),
-            dispatch: ShaderDispatch::Groups([w.div_ceil(8), h.div_ceil(8), 1]),
-        }],
-    )
-    .map_err(|e| invalid(&e.to_string()))
+    Ok(ShaderPass {
+        kernel,
+        bindings: args
+            .iter()
+            .enumerate()
+            .map(|(slot, arg)| (slot as u32, arg.2))
+            .collect(),
+        dispatch: ShaderDispatch::Groups(grid),
+    })
+}
+
+fn pipeline([w, h]: [u32; 2], settings: RayDisplay) -> Result<ShaderPipeline> {
+    let mut resources: Vec<_> = [
+        R::Buffer,
+        R::Texture(F::Rgba32Float),
+        R::Texture(F::Rgba8Unorm),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, kind)| ShaderResource::External { index, kind })
+    .collect();
+    let mut passes = Vec::new();
+    let mut output = vec![
+        ("Params", B::Uniform(16), 0),
+        ("source", B::Texture, 1),
+        ("display", B::WriteTexture(F::Rgba8Unorm), 2),
+    ];
+    let mut defines = String::new();
+    if settings.auto_exposure.is_some() {
+        let meter = include_str!("../../../../shaders/sampling/scene/ray_meter.hlsl");
+        let tiles = meter_size([w, h]).map(|n| n.div_ceil(16));
+        for size in [tiles, [1, 1]] {
+            resources.push(ShaderResource::Texture {
+                extent: ShaderExtent::Fixed(size),
+                format: F::R32Float,
+            });
+        }
+        resources.push(ShaderResource::Sampler(crate::ShaderSampler::Linear));
+        passes.push(pass(
+            meter.into(),
+            [16, 16, 1],
+            [tiles[0], tiles[1], 1],
+            &[
+                ("source", B::Texture, 1),
+                ("tile", B::WriteTexture(F::R32Float), 3),
+                ("bilinear", B::Sampler, 5),
+            ],
+        )?);
+        passes.push(pass(
+            format!("#define RESOLVE_METER 1\n{meter}"),
+            [256, 1, 1],
+            [1, 1, 1],
+            &[
+                ("sums", B::Texture, 3),
+                ("gain", B::WriteTexture(F::R32Float), 4),
+                ("Params", B::Uniform(16), 0),
+            ],
+        )?);
+        output[0] = ("gain", B::Texture, 4);
+        defines.push_str("#define AUTO_EXPOSURE 1\n");
+    }
+    if settings.tone_map == RayToneMap::Hable {
+        defines.push_str("#define HABLE 1\n");
+    }
+    defines.push_str(include_str!(
+        "../../../../shaders/sampling/scene/ray_output.hlsl"
+    ));
+    passes.push(pass(
+        defines,
+        [8, 8, 1],
+        [w.div_ceil(8), h.div_ceil(8), 1],
+        &output,
+    )?);
+    ShaderPipeline::new(resources, passes).map_err(|e| invalid(&e.to_string()))
 }

@@ -11,6 +11,7 @@ use std::time::Instant;
 
 mod output;
 use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
+pub use output::{RayDisplay, RayToneMap};
 type Result<T> = std::result::Result<T, NativeError>;
 
 /// Ownership of first-surface lighting. Secondary hits always use ray transport.
@@ -72,7 +73,7 @@ pub struct RaySettings {
     pub joint_mis: bool,
     /// Constant linear RGB fallback when no ray environment is assigned.
     pub environment: [f32; 3],
-    /// Display-only exposure in stops.
+    /// Display-only exposure in stops, or compensation when automatic metering is enabled.
     pub exposure: f32,
 }
 impl Default for RaySettings {
@@ -287,7 +288,7 @@ pub(in crate::native::scene3d) struct Viewport {
     plan: RayPlan,
     active_direct: DirectLighting,
     screen_materials: bool,
-    display: crate::ShaderPipeline,
+    display: output::Display,
     index: u32,
     generation: u64,
     ready: bool,
@@ -302,6 +303,7 @@ impl Viewport {
         settings: RaySettings,
         environment: Option<GpuEnvironment>,
         plugins: &[Box<dyn RayPlugin>],
+        display: RayDisplay,
     ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
         let mut queries = QueryCache::new(&device);
@@ -359,7 +361,7 @@ impl Viewport {
             // Only an explicit plugin request needs the full screen atlas.
             screen_materials: plan.motion != RayMotion::None
                 && plugins.iter().any(|p| p.needs_screen_materials()),
-            display: output::pipeline(size)?,
+            display: output::Display::new(size, display)?,
             size,
             settings,
             transport,
@@ -560,6 +562,21 @@ impl Viewport {
 }
 
 impl Renderer3D {
+    /// Set display processing for full and resident ray frames, including after resize.
+    /// The linear output, light transport and reconstruction history remain intact.
+    /// # Errors
+    /// Rejects invalid stop ranges or a failed display pipeline change.
+    pub fn set_ray_display(&mut self, display: RayDisplay) -> Result<()> {
+        if display != self.ray_display {
+            display.validate()?;
+            if let Some(v) = &mut self.rays {
+                v.display.update(v.size, display)?;
+            }
+            self.ray_display = display;
+        }
+        Ok(())
+    }
+
     /// Override the ray viewport's constant sky, including after resizing.
     /// Reuse a rotated map to relight without reallocating the viewport.
     /// Passing `None` restores the fallback from `RaySettings`.
@@ -941,6 +958,7 @@ impl Scene<'_> {
                 settings,
                 renderer.ray_environment.clone(),
                 &renderer.ray_plugins,
+                renderer.ray_display,
             )?));
         }
         let viewport = renderer

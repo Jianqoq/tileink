@@ -160,6 +160,8 @@ pub(crate) struct RenderRequest {
     #[serde(default)]
     display_exposure: f32,
     #[serde(default)]
+    display: pbr::RayDisplay,
+    #[serde(default)]
     path_roulette: bool,
     restir_pt: Option<PathReuse>,
     #[serde(default)]
@@ -800,6 +802,11 @@ impl Session {
             .copied()
             .map(|(l, e)| Light::new(l.into(), e))
             .collect();
+        self.renderer.set_ray_display(if viewport {
+            f.display
+        } else {
+            pbr::RayDisplay::default()
+        })?;
         let settings = pbr::RaySettings {
             exposure: if viewport { f.display_exposure } else { 0. },
             geometry,

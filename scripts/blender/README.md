@@ -30,7 +30,11 @@ The Rust app loads a static bridge v2 package locally. Leave out the path to cho
 
 The export keeps source image dimensions by default. The bridge groups materials with shared maps and uploads large texture sets across atlas pages. The maps for one material must fit together on one page. Masked surfaces also need opacity bindings. If the scene exceeds the device's memory or available bindings, use `--max-texture-edge N` at export to limit LDR image sizes explicitly.
 
-The optional `--open-sheets` marks transmissive materials on open meshes as thin walls for this export, including other uses of a shared material. These options do not save changes to the blend file. The player reads Blender exposure in stops and uses Tileink's display transform. Blender color management and compositing stay in Blender.
+The optional `--open-sheets` marks transmissive materials on open meshes as thin walls for this export, including other uses of a shared material. These options do not save changes to the blend file. By default the player reads Blender exposure in stops and uses the original ACES approximation. Blender color management and compositing stay in Blender.
+
+For an outdoor camera with automatic metering, append `--tone-map Hable --auto-exposure -4 6 --exposure 0.6` to the **export** command. The player meters a downsampled view of the entire HDR frame on the GPU each frame and adds the exposure compensation after limiting the metered gain. Compensation defaults to zero with automatic metering. Without metering, `--exposure` sets a fixed gain in stops. These controls leave linear render output unchanged.
+
+In an existing manifest the same camera settings are `"display": {"tone_map":"Hable","auto_exposure":[-4,6]}, "display_exposure":0.6`. Remove the auto exposure range to use fixed exposure. The choices for the tone curve are `Aces` and `Hable`.
 
 Hold the right mouse button to look around. Use WASD to move, Q/E to descend or ascend, Shift to move faster and Home to restore the camera. F1 toggles the overlay with presented frames per second and mean frame time over each half-second interval. F12 saves the clean frame in the working directory. Esc exits. Normal presentation stays on the GPU. For a short hidden-window check, `--smoke target/scene-player/check` presents 16 frames and saves the initial view, a moved view and the composited HUD.
 

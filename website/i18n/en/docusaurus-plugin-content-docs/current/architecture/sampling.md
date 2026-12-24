@@ -124,6 +124,20 @@ Use `budget::History` on the CPU or alternate two `GpuBudget` instances on the G
 
 Rare events can be absent from a short history. Compare adaptive results against fixed counts before using them.
 
+## Exposure and tone mapping in the ray viewport
+
+The DX12 and Vulkan ray viewports default to fixed exposure and the ACES approximation. For a camera moving between indoor and outdoor lighting, this example selects the Hable curve and limits automatic gain to −4 through +6 stops.
+
+```rust
+renderer.set_ray_display(pbr::RayDisplay {
+    tone_map: pbr::RayToneMap::Hable,
+    auto_exposure: Some([-4.0, 6.0]),
+})?;
+settings.exposure = 0.6;
+```
+
+In automatic mode, `RaySettings::exposure` is exposure compensation. After reconstruction the GPU meters the current HDR frame at reduced resolution using log-average luminance. It limits automatic gain before adding compensation and caps total gain at ±6 stops. With `auto_exposure: None`, the exposure is fixed. Both modes encode sRGB once for display and preserve the linear `ray_output()` and reconstruction history.
+
 ## NEE-AT light sampling
 
 On DX12 and Vulkan, enable `pbr::RaySettings::nee_at`, `GpuTransport::nee_at` or Bevy's `rays::Options::nee_at`. All default to off. Use Path, a single stratified sample, joint MIS and the Local or Megakernel schedule. RR and path roulette are compatible. Disable ReSTIR PT, radiance caches, path guiding, caustic splitting, vertex merging and photon estimation. Blender exposes **NEE-AT** under the same conditions. The scene player accepts `--nee-at` and `--no-nee-at`.

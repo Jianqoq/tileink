@@ -122,6 +122,20 @@ CPU 可用 `budget::History`，GPU 可使用 `GpuBudget` 的两个实例交替�
 
 低样本数下，历史可能从未命中稀有亮点。自适应分配对此没有误差保证。建议以固定模式作对照。
 
+## 光追视口曝光与色调映射
+
+DX12 和 Vulkan 的光追视口默认使用固定曝光和 ACES 近似曲线。若相机要在室内和室外之间切换，可以在 `Renderer3D` 上选择自动曝光。下例使用 Hable 曲线，并将自动增益限制在 −4 到 +6 档。
+
+```rust
+renderer.set_ray_display(pbr::RayDisplay {
+    tone_map: pbr::RayToneMap::Hable,
+    auto_exposure: Some([-4.0, 6.0]),
+})?;
+settings.exposure = 0.6;
+```
+
+在自动模式下，`RaySettings::exposure` 表示曝光补偿。GPU 在重建后对当帧 HDR 画面缩图测光，计算对数平均亮度，先限制自动增益，再加补偿，总增益限制在 ±6 档。设为 `auto_exposure: None` 时直接使用固定曝光。两种模式都只在显示时转换一次 sRGB，不更改 `ray_output()` 的线性数据或重建历史。
+
 ## NEE-AT 直接光选灯
 
 DX12 和 Vulkan 的 `pbr::RaySettings::nee_at`、`GpuTransport::nee_at` 以及 Bevy 的 `rays::Options::nee_at` 默认关闭。开启时使用 Path、1 SPP、分层采样、联合 MIS 和 Local 或 Megakernel。可搭配 RR 和路径轮盘。请关闭 ReSTIR PT、辐射缓存、路径引导、焦散分裂、顶点合并和光子估计。Blender 可在相同条件下勾选 **NEE-AT**。场景播放器接受 `--nee-at` 和 `--no-nee-at`。

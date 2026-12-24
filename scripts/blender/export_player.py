@@ -1,6 +1,7 @@
 """Export a static evaluated scene for the native Tileink scene player."""
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -67,7 +68,10 @@ def export(args):
     cache = tileink.SceneCache(dst)
     size = [scene.render.resolution_x, scene.render.resolution_y]
     frame = cache.export(graph, tileink.camera_for(graph.scene_eval, graph, size), size)
-    frame["display_exposure"] = scene.view_settings.exposure
+    frame["display_exposure"] = args.exposure
+    if args.exposure is None:
+        frame["display_exposure"] = scene.view_settings.exposure if args.auto_exposure is None else 0.
+    frame["display"] = {"tone_map": args.tone_map, "auto_exposure": args.auto_exposure}
     if frame.get("gpu_poses"):
         raise ValueError("Bake simulation geometry before exporting a static scene")
     for warning in sorted(cache.warnings):
@@ -80,11 +84,23 @@ def export(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--tone-map", choices=("Aces", "Hable"), default="Aces",
+                        help="SDR display curve for the native viewport")
+    parser.add_argument("--auto-exposure", type=float, nargs=2, metavar=("MIN", "MAX"),
+                        help="Meter in the native player with these stop limits")
+    parser.add_argument("--exposure", type=float,
+                        help="Fixed exposure or automatic exposure compensation in stops")
     parser.add_argument("--nee-at", action="store_true", help="Use two-level adaptive light sampling")
     parser.add_argument("--rr", action="store_true", help="Default to RR preset F instead of RAW")
     parser.add_argument("--open-sheets", action="store_true", help="Mark glass on open meshes as thin-walled")
     parser.add_argument("--max-texture-edge", type=int, default=0, help="Limit LDR texture dimensions in memory")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    if options.auto_exposure is not None:
+        lo, hi = options.auto_exposure
+        if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+            parser.error("Automatic exposure needs finite ordered limits")
+    if options.exposure is not None and not -20 <= options.exposure <= 20:
+        parser.error("Exposure must be between -20 and 20 stops")
     tileink.register()
     try:
         export(options)

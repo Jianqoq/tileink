@@ -3,6 +3,121 @@ use super::*;
 use tileink::scene3d::{Msaa, pbr};
 
 #[test]
+fn ray_display_meters_linear_output_without_changing_it() -> Result<()> {
+    use tileink::scene3d::{
+        Renderer3D, View,
+        pbr::{RayDisplay, RayToneMap},
+    };
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    for limits in [[2., -2.], [0., f32::NAN], [f32::NEG_INFINITY, 0.]] {
+        assert!(
+            renderer
+                .set_ray_display(RayDisplay {
+                    auto_exposure: Some(limits),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+    }
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            emissive: [1., 0.5, 0.25],
+            emissive_strength: 0.05,
+            ..Default::default()
+        }],
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            model: Mat4::from_scale(Vec3::splat(0.2)),
+            material: 0,
+            geometry: &chain,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    // Non-power-of-two input with a partial 16x16 tile in the metering grid.
+    let size = [43, 13];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mut original = None;
+    for (tone_map, auto_exposure) in [
+        (RayToneMap::Aces, None),
+        (RayToneMap::Hable, Some([-4., 6.])),
+        (RayToneMap::Hable, Some([-1., 1.])),
+        (RayToneMap::Aces, Some([0., 0.])),
+        (RayToneMap::Hable, None),
+    ] {
+        renderer.set_ray_display(RayDisplay {
+            tone_map,
+            auto_exposure,
+        })?;
+        let settings = pbr::RaySettings {
+            exposure: 0.6,
+            bounces: 0,
+            environment: [0.002; 3],
+            single_frame: true,
+            ..Default::default()
+        };
+        scene
+            .render_rays(&mut renderer, &target, size, View::default(), settings, &[])?
+            .wait()?;
+        let hdr = d.read_f32(renderer.ray_output().unwrap())?;
+        assert!(hdr.iter().any(|c| c[0] > 0.04) && hdr.iter().any(|c| c[0] < 0.003));
+        assert_eq!(original.get_or_insert_with(|| hdr.clone()), &hdr);
+        let luminance = |x: usize, y: usize| {
+            let p = hdr[y * 43 + x];
+            0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+        };
+        let mut log = 0.;
+        for j in 0..8 {
+            for i in 0..32 {
+                let u = (i as f32 + 0.5) * 43. / 32. - 0.5;
+                let v = (j as f32 + 0.5) * 13. / 8. - 0.5;
+                let (x, y) = (u as usize, v as usize);
+                let row = |k| luminance(x, k) * (1. - u.fract()) + luminance(x + 1, k) * u.fract();
+                let value = row(y) * (1. - v.fract()) + row(y + 1) * v.fract();
+                log += value.max(0.0001).log2() / (32. * 8.);
+            }
+        }
+        let stops = auto_exposure.map_or(settings.exposure, |[lo, hi]| {
+            ((0.042_f32.log2() - log).clamp(lo, hi) + settings.exposure).clamp(-6., 6.)
+        });
+        let pixels = target.readback()?.readback()?.pixels;
+        for (src, dst) in hdr.iter().zip(pixels) {
+            let x = src[0] * stops.exp2();
+            let mapped = match tone_map {
+                RayToneMap::Aces => x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14),
+                RayToneMap::Hable => {
+                    let response = |v: f32| {
+                        (v * (0.22 * v + 0.03) + 0.002) / (v * (0.22 * v + 0.3) + 0.06) - 1. / 30.
+                    };
+                    response(2. * x) / response(5.1)
+                }
+            };
+            let encoded = if mapped <= 0.003_130_8 {
+                12.92 * mapped
+            } else {
+                1.055 * mapped.powf(1. / 2.4) - 0.055
+            };
+            let expected = (255. * encoded).round() as u8;
+            assert!(
+                dst.to_le_bytes()[0].abs_diff(expected) <= 1,
+                "{tone_map:?} at {stops}: {dst:#x} vs {expected}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn live_view_tracks_material_and_light_edits_and_rejects_stale_output() -> Result<()> {
     use tileink::scene3d::{Renderer3D, View};
     let Some((ctx, d)) = device()? else {
