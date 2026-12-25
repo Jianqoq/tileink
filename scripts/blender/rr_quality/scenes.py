@@ -396,6 +396,30 @@ def glazing():
     light("SUN", 1.5, (1., -.7, 4.), (-.15, .5, -1.))
 
 
+def mirror_pan():
+    """A planar mirror, fixed marks and two reflected depths during a lateral move."""
+    camera((0., -5., 1.5), (0., 0., 1.5))
+    metal = material("Polished metal", (.82, .81, .79), rough=0., metal=1.)
+    # Guide hints are renderer metadata. The same optical surface is used in Cycles.
+    if hasattr(metal, "tileink_guides"):
+        metal.tileink_guides.dominant = "Surface"
+        metal.tileink_guides.block_motion = "AutoLow"
+    dark = material("Dark rails", (.018, .022, .028))
+    paint = material("Panel", (.8, .69, .5))
+    mark = material("Surface ink", (.87, .035, .42))
+    box(dark, (0., .07, 1.5), (4.5, .10, 2.49))
+    box(metal, (0., .01, 1.5), (4.28, .02, 2.30))
+    for x in (-.55, -.23, .16, .52):
+        box(mark, (x, -.004, 2.19), (.065, .008, .32))
+    # All of these lie behind the eye and are visible only via reflection.
+    box(paint, (0., -11., 1.5), (20., .2, 12.))
+    for i in range(-4, 5):
+        box(dark, (i*.78, -10., 1.5), (.09, .08, 8.))
+        box(dark, (i*.79+.21, -6., 1.5), (.033, .06, 1.42))
+    box(dark, (0., -6., .85), (9., .06, .04))
+    light("SUN", 2., (-3., -6., 5.), (.3, -1., -.7))
+
+
 def covered():
     # The luminaires stay visible to the camera. A clear closed cover
     # intercepts the path from each luminous patch to the painted wall.
@@ -407,7 +431,7 @@ def covered():
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
              sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
-             fixture_normal=fixture_normal, relight=relight)
+             fixture_normal=fixture_normal, relight=relight, mirror_pan=mirror_pan)
 
 
 def create(name):
@@ -453,6 +477,8 @@ def pose(name, frame):
         camera.matrix_world = Matrix.Rotation(angle, 4, 'Z') @ Matrix(camera["reference_matrix"])
     if name == "courtyard":
         bpy.context.scene.camera.location.x = offset*.018
+    if name == "mirror_pan":
+        bpy.context.scene.camera.location.x = offset*.035
     if name == "grove":
         bpy.data.objects["Crown 4"].location.x = offset*.066
     bpy.context.view_layer.update()

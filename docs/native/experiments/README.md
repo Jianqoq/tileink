@@ -15,6 +15,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
 | 独立 Demo 的 DX12 约 80 FPS，历史记录约 108 FPS | [编译器查找、提前提交与窗口计时](bistro-demo-launch.md)。同一程序分开测光照与窗口吞吐。 |
+| Bistro 立镜移动时倒影抖动、字迹拖影 | [镜面运动与倒影运动](bistro-mirror-motion.md)。主运动矢量、反射运动矢量和 RR 前颜色的独立对照。 |
 | Bistro 每 0.4 秒重复重建、网格灯熄灭 | [发光动画和历史连续性](bistro-emission-history.md)。两后端 11 次切换，保留 RR 和重映射选灯分别对照。 |
 | SHaRC 单开、更新路径预算和 RR 前后误差 | [Bistro 双后端与 RTXPT 对照](bistro-rtxpt.md#sharc-bistro-results)。包含稀疏更新、选灯、异常亮度与回传的分项记录。对照时区分缓存写入、续段节省和整帧耗时，单独检查路面。 |
 | Bistro 外景全分辨率路径成本、薄玻璃反射 | [原始材质的路径分解与实测](bistro-transport.md)、[共享 UV 表之后的 RTXPT 对照](bistro-rtxpt.md)。区分官方子采样、等采样对照、无回读帧时间和离线校验。另附[线程与像素任务分位数](bistro-workload.csv)及[各执行点的 warp 活跃线程数](bistro-warp.csv)。 |

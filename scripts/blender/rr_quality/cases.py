@@ -15,7 +15,7 @@ def pose_id(name, frame):
         return 11 if 11 <= frame < 23 else 24
     if name == "grove":
         return min(26, max(24, frame))
-    if name == "courtyard":
+    if name in ("courtyard", "mirror_pan"):
         return min(24, frame)
     return 24
 
@@ -29,6 +29,7 @@ FRAMES = {
     "relight": (10, 11, 12, 18, 22, 23, 24, RUN_FRAMES),
     "covered": (8, 24, RUN_FRAMES),
     "glazing": (8, 24, RUN_FRAMES),
+    "mirror_pan": (23, 24, RUN_FRAMES),
     "housing": (8, 24, RUN_FRAMES),
     "fixture_side": (8, 24, RUN_FRAMES),
     "fixture_normal": (8, 24, RUN_FRAMES),
@@ -57,6 +58,10 @@ REGIONS = {
                       reflection=(642, 890, 1275, 1078), slats=(685, 117, 1212, 294)),
     "glazing": dict(single_pane=(88, 60, 921, 1010), double_pane=(1000, 60, 1832, 1010),
                     reflected_rail=(120, 602, 1760, 650), clear_sky=(245, 118, 401, 434)),
+    "mirror_pan": dict(reflected_bars=(370, 400, 1540, 685),
+                       deep_reflection=(380, 690, 1540, 850),
+                       surface_marks=(682, 192, 1250, 347),
+                       frame_edge=(96, 134, 180, 947)),
     "sign": dict(lamp=(942, 446, 978, 468), pool=(951, 494, 969, 510),
                  falloff=(912, 474, 1008, 544), unlit_side=(1028, 494, 1046, 510)),
     "fixture_side": dict(side=(967, 513, 975, 528), support=(978, 519, 988, 523),
@@ -75,7 +80,7 @@ REGIONS["relight"] = dict(REGIONS["sign"], distant_rails=(1152, 175, 1432, 322))
 REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
 LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal", "relight")
 
-LOCAL_CASES = (*LIGHT_CASES, "glazing")
+LOCAL_CASES = (*LIGHT_CASES, "glazing", "mirror_pan")
 
 
 def ref_name(name, frame):

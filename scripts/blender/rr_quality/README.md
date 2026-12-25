@@ -39,7 +39,14 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | fixture_side | Oblique view of a dark housing and metal support next to a bright panel, with a side light behind both surfaces | 8, 24, 30 | 24 |
 | fixture_normal | Same oblique fixture with fine tangent-space ridges on the glossy housing and metal support | 8, 24, 30 | 24 |
 | glazing | Clear single and double panes, reflected sky and rails, and interior trim | 8, 24, 30 | 24 |
+| mirror_pan | Lateral motion past a polished mirror, reflected bars at two distances, fixed marks and frame edge | 23, 24, 30 | 23, 24 |
 | automotive | Front and rear glass, reflected wall joints, neighboring flat glass, side window and mirror housing | 24, 30 | 24 |
+
+### Mirror motion
+
+Run `--case mirror_pan --backend dx12 vulkan --check`. The camera moves 35 mm per frame through frame 24, then stops. Only the reflection shows the rails behind the camera. The mirror uses the Surface and AutoLow guide settings. Check motion between frames 23 and 24 separately from the settled result at frame 30. The foreground marks are opaque geometry. The [Bistro diagnosis](../../../docs/native/experiments/bistro-mirror-motion.md) also checks emissive ink sharing a material with a reflection.
+
+Keep both Cycles 4096 SPP references locally. To rebuild them run the reference command below with `--case mirror_pan` and a fresh directory. Verify both digests before installing `mirror_pan-23.exr` and `mirror_pan-24.exr`. The 60 rows and 220 limits capture the current renderer, including its known motion error.
 
 ### Clear windows
 
