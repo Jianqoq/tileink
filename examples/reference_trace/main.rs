@@ -1,8 +1,5 @@
 //! Trace the exact evaluated triangles and camera exported from Blender.
 //! Outputs linear, top-left, little-endian RGB32F, never display-encoded RGB.
-#[cfg(all(windows, feature = "dx12"))]
-mod agility;
-
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[path = "../../tests/support/graphics.rs"]
 mod graphics;

@@ -9,8 +9,8 @@ try {
     if ($AgilitySdk) {
         $manifest = Join-Path $AgilitySdk "Microsoft.Direct3D.D3D12.nuspec"
         $package = ([xml](Get-Content -LiteralPath $manifest -Raw)).package.metadata
-        if ($package.id -ne "Microsoft.Direct3D.D3D12" -or $package.version -notmatch '^1\.620\.\d+$') {
-            throw "Expected the extracted Microsoft.Direct3D.D3D12 retail 1.620 package"
+        if ($package.id -ne "Microsoft.Direct3D.D3D12" -or $package.version -ne "1.620.1") {
+            throw "Expected the extracted Microsoft.Direct3D.D3D12 retail 1.620.1 package"
         }
         $core = Join-Path $AgilitySdk "build/native/bin/x64/D3D12Core.dll"
         $signature = Get-AuthenticodeSignature -LiteralPath $core
@@ -29,15 +29,12 @@ try {
     }
     foreach ($backend in "dx12", "vulkan") {
         if ($backend -eq "dx12" -and $AgilitySdk) {
-            # Both D3D12 and NGX need to see the same core from process start.
+            # The worker selects this core before creating its first device.
             $runtime = Join-Path $bin "Tileink.D3D12.620"
             New-Item -ItemType Directory -Force -Path $runtime | Out-Null
             Copy-Item -LiteralPath $core -Destination $runtime
-            cargo rustc --locked --release --no-default-features --features dx12 --example reference_trace -- `
-                '-Clink-arg=/EXPORT:D3D12SDKVersion,DATA' '-Clink-arg=/EXPORT:D3D12SDKPath,DATA'
-        } else {
-            cargo build --locked --release --no-default-features --features $backend --example reference_trace
         }
+        cargo build --locked --release --no-default-features --features $backend --example reference_trace
         if ($LASTEXITCODE -ne 0) { throw "Failed to build $backend" }
         $exe = Join-Path $metadata.target_directory "release/examples/reference_trace.exe"
         Copy-Item -LiteralPath $exe -Destination (Join-Path $bin "$backend.exe")

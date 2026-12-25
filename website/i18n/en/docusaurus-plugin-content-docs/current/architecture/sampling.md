@@ -182,7 +182,7 @@ Use `device.supports_ray_queries()` to check for DXR 1.1 or Vulkan inline querie
 
 For deforming meshes that share a repeating alpha mask with a positive cutoff, Tileink can use opacity micromaps to discard fully transparent regions. The original shader still evaluates leaf edges and uncertain regions. Vertex position updates reuse the maps. A change to the transparent regions triggers a rebuild. Continuous blending keeps its original evaluation.
 
-Vulkan requires the opacity micromap extension enabled at device creation. DX12 requires DXR 1.2 and a runtime that supports the pipeline flag for existing shaders. The host selects its runtime at startup. Pass an extracted Microsoft Agility SDK 1.620 package to the Blender build script with `-AgilitySdk` to export the SDK version and path from the DX12 worker and deploy `Tileink.D3D12.620/D3D12Core.dll` alongside it. Imported devices retain the host runtime. Unsupported devices keep the original per-hit tests.
+Vulkan requires the opacity micromap extension enabled at device creation. DX12 requires DXR 1.2 and a runtime that supports the pipeline flag. Windows x64 MSVC builds of the Demo, Blender worker and shared test host prefer the verified Agility SDK 1.620.1 beside the executable or in the user toolchain cache. A missing or mismatched core selects the system runtime. Eligible DX12 continuation shaders automatically use an available DXC 1.9. Devices without hardware reordering or micromaps retain the corresponding ordinary paths. Imported devices retain the host runtime.
 
 ```rust
 use tileink::scene3d::sampling::{

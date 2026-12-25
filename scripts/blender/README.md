@@ -136,9 +136,9 @@ With the two worker paths set, run the focused Blender check on a machine suppor
 blender --background --factory-startup --python-exit-code 1 --python scripts/blender/test_ray_clusters.py
 ```
 
-### Optional DX12 runtime for opacity micromaps
+### Automatic DX12 runtime selection
 
-With Microsoft.Direct3D.D3D12 1.620 extracted to `target/agilitysdk`, you can build a separate local zip for DXR 1.2 opacity micromaps.
+The DX12 worker and Demo automatically select the verified Microsoft.Direct3D.D3D12 1.620.1 runtime from the application directory or local toolchain cache. See [DX12 setup and fallback](../../docs/native/toolchain-discovery.md#windows-dx12-performance-runs). To build a separate local zip with the runtime already beside the worker, extract 1.620.1 to `target/agilitysdk`.
 
 ```powershell
 ./scripts/ps1/build_blender.ps1 -Blender "F:/Blender/blender.exe" -AgilitySdk "target/agilitysdk"
@@ -146,15 +146,12 @@ With Microsoft.Direct3D.D3D12 1.620 extracted to `target/agilitysdk`, you can bu
 
 Install `target/blender-620/tileink-windows-x64.zip` from disk. This version packages Microsoft's signed x64 `D3D12Core.dll` and exports the SDK selection from the DX12 executable at startup. The renderer and NGX share the same runtime. The standard package and any system-wide settings stay unchanged. A worker path override takes precedence over the bundled worker.
 
-Tileink Demo can use this runtime. After staging the Microsoft package above, build with the `agility` feature and put the runtime folder next to the executable. Adjust the path if you set `CARGO_TARGET_DIR`.
+With the per-user runtime installed, the default Demo build needs no additional flags. Adjust the path if you set `CARGO_TARGET_DIR`.
 
 ```powershell
-cargo build --locked --release --manifest-path ../tileink_demo/Cargo.toml --features agility
+cargo build --locked --release --manifest-path ../tileink_demo/Cargo.toml
 if ($LASTEXITCODE) { throw "Demo build failed" }
 $player = "../tileink_demo/target/release"
-$runtime = "$player/Tileink.D3D12.620"
-New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-Copy-Item -LiteralPath "target/blender-620/tileink/bin/Tileink.D3D12.620/D3D12Core.dll" -Destination $runtime
 & "$player/tileink_demo.exe" target/scene-player/Demo --rr
 ```
 

@@ -27,11 +27,16 @@ pub fn resolve(explicit: Option<PathBuf>, cache_roots: &[PathBuf]) -> io::Result
         // A typo in an explicit override must still fail in Dxc::discover.
         return Ok(path);
     }
-    let candidates: Vec<_> = candidates(cache_roots, "dxc-v1.8.2502").collect();
-    candidates.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
+    // Preserve the validated ordinary toolchain when both are installed.
+    // A Windows DX12 host with just the SM 6.9 toolchain can also run.
+    let mut paths: Vec<_> = candidates(cache_roots, "dxc-v1.8.2502").collect();
+    if cfg!(all(windows, feature = "dx12", target_arch = "x86_64")) {
+        paths.extend(candidates(cache_roots, "dxc-v1.9.2609"));
+    }
+    paths.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
         io::Error::other(format!(
             "native DXC not found; set TILEINK_NATIVE_DXC_PATH to an absolute compiler path, or install DXC v1.8.2502 in a default cache. Searched: {}",
-            candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+            paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
         ))
     })
 }

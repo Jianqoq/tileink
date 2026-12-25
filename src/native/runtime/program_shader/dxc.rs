@@ -124,7 +124,7 @@ pub(super) fn ser_compiler(
 // A ray queue can only be consumed by an SM 6.9 hit library. Keep the
 // original pair of inline kernels when the optional compiler is absent.
 #[cfg(feature = "dx12")]
-pub(in crate::native) fn has_hit_compiler() -> bool {
+pub(crate) fn has_hit_compiler() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| probe_hit_compiler().unwrap_or(false))
 }

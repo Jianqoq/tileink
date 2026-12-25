@@ -62,6 +62,21 @@ fn explicit_override_is_authoritative_even_when_missing() {
 }
 
 #[test]
+#[cfg(all(windows, feature = "dx12", target_arch = "x86_64"))]
+fn dx12_supports_an_sm69_only_install_without_changing_ordinary_shader_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let roots = [temp.path().to_owned()];
+    let new = roots[0].join("dxc-v1.9.2609/bin/x64/dxc.exe");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::write(&new, b"new").unwrap();
+    assert_eq!(toolchain::resolve(None, &roots).unwrap(), new);
+    let old = executable(&roots[0]);
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, b"ordinary").unwrap();
+    assert_eq!(toolchain::resolve(None, &roots).unwrap(), old);
+}
+
+#[test]
 fn missing_defaults_report_searched_paths_and_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let roots = [temp.path().join("toolchains")];

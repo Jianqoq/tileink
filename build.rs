@@ -11,6 +11,23 @@ mod gpu_constants;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rustc-check-cfg=cfg(tileink_native_runtime)");
     let platform = std::env::var("CARGO_CFG_TARGET_OS")?;
+    // The standalone DX12 hosts publish their SDK selection before D3D12
+    // loads. Never change linker options in a downstream application's EXE.
+    if cfg!(feature = "dx12")
+        && platform == "windows"
+        && std::env::var("CARGO_CFG_TARGET_ENV")? == "msvc"
+        && std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support/graphics/agility.rs")
+            .is_file()
+    {
+        for group in ["examples", "tests"] {
+            // Cargo applies these flags to the group. CPU-only binaries
+            // have no D3D12 imports, so LINK discards the unused delay load.
+            println!("cargo:rustc-link-arg-{group}=/IGNORE:4199");
+            println!("cargo:rustc-link-arg-{group}=delayimp.lib");
+            println!("cargo:rustc-link-arg-{group}=/DELAYLOAD:d3d12.dll");
+        }
+    }
     if (platform == "windows" && cfg!(any(feature = "dx12", feature = "vulkan")))
         || (platform == "macos" && cfg!(feature = "metal"))
     {
