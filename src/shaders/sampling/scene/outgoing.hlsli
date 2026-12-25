@@ -1,8 +1,15 @@
 #if TI_HIT_QUEUE
-// Both passes use the same record. One slot belongs to one path in one
-// tile. Bytes 0..11 contain the pixel and padding. Bytes 12..143 hold
-// conditional state. Bytes 144..223 carry the five payload vectors once.
-// After dequeue the vectors travel as shader arguments, not through VRAM.
+// Group layout in bytes per path: one pixel ID, five payload planes,
+// then the infrequently used per-path records (64 media + 48 derivatives
+// + 20 contact). Keep the original 224-byte allocation including padding.
+// The 64 IDs start at a 256-byte boundary. SER changes lane membership,
+// so addresses are always derived from the original dispatch slot.
+uint ti_payload_address(uint slot,uint plane){
+    return (slot&~255u)+64u*4u+(slot&255u)*4u+plane*(64u*16u);
+}
+uint ti_side_address(uint slot){
+    return (slot&~255u)+64u*(4u+5u*16u)+(slot&255u)/4u*132u;
+}
 #if defined(__spirv__) || !TI_HIT_DRIVEN
 struct TiRayState { uint4 words[5]; };
 #else

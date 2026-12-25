@@ -6,8 +6,8 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
     pending=false;
     signals=(TiSignals)0;
     TiRayState path;
-    uint addr=local_address+12u;
-    [unroll]for(uint i=0;i<5u;i++)path.words[i]=path_state.Load4(local_address+144u+16u*i);
+    uint addr=ti_side_address(local_address);
+    [unroll]for(uint i=0;i<5u;i++)path.words[i]=path_state.Load4(ti_payload_address(local_address,i));
     [loop]while((path.words[1].w&ti_end)==0u){
         uint state=path.words[1].w;
         uint depth=(state>>8u)&15u;

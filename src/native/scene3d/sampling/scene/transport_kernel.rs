@@ -1046,8 +1046,31 @@ mod tests {
         };
         assert!(f.can_queue_rays(layout));
         assert_eq!(f.local_stride(layout), 224);
-        // 12-byte header, 8 media pairs, 4 differentials, contact and payload.
-        assert_eq!(12 + 8 * 8 + 4 * 12 + 20 + 5 * 16, f.local_stride(layout));
+        // Every 8x8 resume group starts with 64 contiguous pixel IDs.
+        // Check the last padded tile too. SER can permute all 64 owners.
+        let stride = f.local_stride(layout);
+        assert_eq!(LOCAL_SIDE % 8, 0);
+        assert_eq!(stride * 64 % 256, 0);
+        let side_bytes = 8 * 8 + 4 * 12 + 20;
+        let per_tile = LOCAL_SIDE.pow(2);
+        let tiles = local_grid(size)[0];
+        let mut used = vec![false; (tiles * per_tile * stride / 4) as usize];
+        let mut claim = |start: u32, bytes: u32| {
+            assert_eq!(start % 4, 0);
+            for word in start / 4..(start + bytes) / 4 {
+                assert!(!std::mem::replace(&mut used[word as usize], true));
+            }
+        };
+        for rank in 0..tiles * per_tile {
+            let slot = (rank & !63) * stride + (rank & 63) * 4;
+            let group = slot & !255;
+            let lane = (slot & 255) / 4;
+            claim(slot, 4);
+            for plane in 0..5 {
+                claim(group + 256 + (plane * 64 + lane) * 16, 16);
+            }
+            claim(group + 64 * 84 + lane * side_bytes, side_bytes);
+        }
         for other in [
             Features {
                 area_only: false,
@@ -1115,6 +1138,12 @@ mod tests {
                     text.contains("#define TI_HIT_QUEUE 1"),
                     pass != Pass::CameraGuides
                 );
+                if pass != Pass::CameraGuides {
+                    assert!(text.contains("Store4(ti_payload_address(slot,i)"));
+                    assert!(text.contains("Load4(ti_payload_address(local_address,i)"));
+                    assert!(text.contains("ti_side_address(local_address)"));
+                    assert!(text.contains("ti_side_address(slot)"));
+                }
                 assert_eq!(
                     text.contains("#define TI_HIT_DRIVEN 1"),
                     pass == Pass::LocalResume

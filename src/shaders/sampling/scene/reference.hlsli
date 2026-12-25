@@ -241,8 +241,7 @@ void ti_load_media(uint4 words,inout TiMedia media){
 }
 #endif
 #if TI_HIT_DRIVEN
-// The first 16 bytes remain the original queue header, including the
-// screen pixel. After unpacking we reuse the rest of this lane's slot.
+// Recover the same 8x8 group and rank as ti_local_pop, also after SER.
 uint ti_hit_slot(){
     uint2 p=DispatchRaysIndex().xy;
     uint lane=(p.x&7u)+8u*(p.y&7u);
@@ -264,7 +263,7 @@ TiMedia ti_read_stack(uint address,uint count){
 [shader("closesthit")]
 void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttributes attr){
     uint slot=ti_hit_slot();
-    uint addr=slot+12u;
+    uint addr=ti_side_address(slot);
     uint pixel=path_state.Load(slot);
     uint2 p=uint2(pixel%settings.region.x,pixel/settings.region.x);
     TiHit hit=(TiHit)0;
@@ -914,11 +913,11 @@ float3 ti_reference(
             uint rank;
             local_counts.InterlockedAdd(tile*4,1u,rank);
             uint slot=ti_local_slot(tile,rank);
-            uint addr=slot+12u;
+            uint addr=ti_side_address(slot);
             path_state.Store(slot,p.x+p.y*settings.region.x);
             TiRayState path;
             ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals);
-            [unroll]for(uint i=0;i<5u;i++)path_state.Store4(slot+144u+16u*i,path.words[i]);
+            [unroll]for(uint i=0;i<5u;i++)path_state.Store4(ti_payload_address(slot,i),path.words[i]);
             pending=true;
             return 0;
         }
