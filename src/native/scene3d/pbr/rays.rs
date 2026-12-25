@@ -149,6 +149,25 @@ impl RaySettings {
     pub fn uses_path_roulette(self) -> bool {
         self.path_roulette && self.bounces >= 2 && self.mode == TransportMode::Path
     }
+    fn primary_layout(self, plan: RayPlan, plugins: &[Box<dyn RayPlugin>]) -> PrimaryLayout {
+        // RTXPT reconstructs motion from the actual path hit and retained
+        // poses. The public hit atlas remains necessary for independent
+        // screen-space consumers and adaptive or guided sampling.
+        if self.mode == TransportMode::Path
+            && (plan.motion == RayMotion::None
+                || (plan.motion == RayMotion::Secondary
+                    && !plan.split_signals
+                    && !self.path_guiding
+                    && self.sampling != PathSampling::Adaptive
+                    && plugins
+                        .iter()
+                        .all(|p| !p.needs_primary_hits() && !p.needs_screen_materials())))
+        {
+            PrimaryLayout::Camera
+        } else {
+            PrimaryLayout::Full
+        }
+    }
     fn primary_source(self, plan: RayPlan) -> PrimarySource {
         let raw = plan.passes == 0 && plan.motion == RayMotion::None;
         // Only the private viewport can let a single Local invocation own
@@ -255,12 +274,7 @@ impl Viewport {
         // deformation is not a set of CPU instance transform edits.
         queries.policy.pose_top_refits = Some(queries.policy.max_refits);
         let plan = RayPlan::resolve(settings, plugins)?;
-        // Keep the public four-plane contract for plugins and temporal
-        // consumers. Only the private RAW viewport may omit motion.
-        let layout = match (settings.mode, plan.motion) {
-            (TransportMode::Path, RayMotion::None) => PrimaryLayout::Camera,
-            _ => PrimaryLayout::Full,
-        };
+        let layout = settings.primary_layout(plan, plugins);
         let mut hits = GpuVisibility::for_view(&device, size, layout)?;
         match plan.motion {
             RayMotion::Secondary => hits.enable_secondary_motion(),
@@ -940,6 +954,69 @@ fn path_roulette_requires_an_eligible_suffix() {
     }
     s.mode = TransportMode::Reference;
     assert!(!s.uses_path_roulette());
+}
+
+#[test]
+fn path_camera_reuses_rr_visibility_only_without_atlas_readers() {
+    // An external effect can need primary depth without material attributes.
+    struct Depth;
+    impl RayPlugin for Depth {
+        fn name(&self) -> &'static str {
+            "depth"
+        }
+        fn stage(&self) -> super::plugins::RayStage {
+            super::plugins::RayStage::LinearEffect
+        }
+        fn needs_screen_materials(&self) -> bool {
+            false
+        }
+        fn create(
+            &self,
+            _: &NativeContext,
+            _: [u32; 2],
+        ) -> Result<Box<dyn super::plugins::RayPass>> {
+            unreachable!()
+        }
+    }
+    let base = RaySettings {
+        mode: TransportMode::Path,
+        ..RaySettings::default()
+    };
+    let filter = RayFilter::Rtxpt(RayModel::F);
+    let rr = RaySettings {
+        filter: Some(filter),
+        ..base
+    };
+    let choose = |settings: RaySettings, plugins: &[Box<dyn RayPlugin>]| {
+        let plan = RayPlan::resolve(settings, plugins).unwrap();
+        settings.primary_layout(plan, plugins)
+    };
+    for samples in [1, 4] {
+        assert!(choose(RaySettings { samples, ..rr }, &[]) == PrimaryLayout::Camera);
+        assert!(
+            choose(RaySettings { samples, ..base }, &[Box::new(filter)]) == PrimaryLayout::Camera
+        );
+    }
+    assert!(choose(rr, &[Box::new(Depth)]) == PrimaryLayout::Full);
+    assert!(
+        choose(
+            RaySettings {
+                path_guiding: true,
+                ..rr
+            },
+            &[]
+        ) == PrimaryLayout::Full
+    );
+    assert!(
+        choose(
+            RaySettings {
+                samples: 4,
+                sampling: PathSampling::Adaptive,
+                ..rr
+            },
+            &[]
+        ) == PrimaryLayout::Full
+    );
 }
 
 #[test]

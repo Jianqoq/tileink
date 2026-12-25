@@ -883,10 +883,11 @@ impl GpuReferenceTracer {
             let hits = if primary.layout == super::PrimaryLayout::Camera
                 || primary.source.traces_camera()
             {
-                // No shader variant in this mode reads primary_hits.
-                // Bind an initialized SRV without allocating another atlas.
+                // RTXPT gets motion from the actual guide hit and prior pose.
+                // Split signals, guiding and allocation still sample primary_hits.
+                // Keep an initialized binding for variants that do not read it.
                 if input.settings.mode != super::TransportMode::Path
-                    || guided_output
+                    || self.split
                     || self.guiding
                     || adaptive
                 {

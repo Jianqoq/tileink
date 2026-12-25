@@ -8,6 +8,8 @@ The built-in `RayFilter::Rtxpt` uses combined HDR and the camera path's RTXPT gu
 
 A custom filter requests separate diffuse and specular signals with `needs_split_radiance()` and a screen material atlas with `needs_screen_materials()`. Both default to true. Filters requesting secondary motion can access the four-plane guide atlas via `TransportSignals.rtxpt` when using the signals API. Color effects alone do not request reconstruction guides.
 
+Plugins that read the primary hit atlas keep the default `needs_primary_hits() == true`. The built-in RR filter opts out because it gets depth, normals and motion from path hits. Path can skip the separate camera pass when all plugins opt out of both hits and screen materials, no split signals are requested, and neither path guiding nor adaptive sampling needs the atlas. The renderer still retains camera and animated mesh poses for reprojection.
+
 The source-level [Rust API](../../src/native/scene3d/pbr/plugins.rs) accepts trusted, linked implementations. It has no dynamic Rust ABI. For a built-in filter, use either the existing `RaySettings.filter` or register a filter in a chain, never both.
 
 ```rust

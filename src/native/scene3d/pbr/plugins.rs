@@ -26,6 +26,12 @@ pub enum RayStage {
 pub trait RayPlugin {
     fn name(&self) -> &'static str;
     fn stage(&self) -> RayStage;
+    /// Whether this pass reads the screen-space hit atlas from `RayFrame::primary`.
+    /// Opting out lets Path generate only reconstruction guides when no
+    /// other pass needs the atlas. Camera and pose history remain available.
+    fn needs_primary_hits(&self) -> bool {
+        true
+    }
     /// A filter may opt out of the separate screen material and attribute
     /// atlases when it gets all its guides from the lighting pass.
     fn needs_screen_materials(&self) -> bool {
@@ -58,6 +64,8 @@ pub trait RayPlugin {
 /// full-resolution RGBA32F target. Preserve valid sample fraction in alpha.
 pub struct RayFrame<'a> {
     pub color: &'a NativeTexture,
+    /// Only read the hit atlas if the plugin requests it with
+    /// [`RayPlugin::needs_primary_hits`].
     pub primary: &'a GpuVisibility,
     pub transport: &'a GpuTransport,
     pub camera: FilterCamera,
@@ -89,6 +97,9 @@ pub trait RayPass {
 }
 
 impl RayPlugin for RayFilter {
+    fn needs_primary_hits(&self) -> bool {
+        false
+    }
     fn supports_sparse_lighting(&self) -> bool {
         true
     }
