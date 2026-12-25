@@ -31,9 +31,10 @@ void ti_pack_ray(out TiRayState path,uint addr,uint bounce,TiMedia media,
     float3 radiance,float3 origin,TiSignals signals){
     // The footprint direction changes on scatter. Project it onto
     // the receiving tangent plane only once the intersection is known.
-    [loop]for(uint j=0u;j<media.depth;j++){
-        path_state.Store2(addr+j*8u,uint2(media.ids[j],asuint(media.indices[j])));
-    }
+    // Keep the slot stride used by hit_dispatch. The queued path recovers
+    // the IOR from the same instance row as the camera guide.
+    [loop]for(uint j=0u;j<media.depth;j++)
+        path_state.Store(addr+j*8u,media.ids[j]);
     if(x.delta!=0u){
         TiHit future=(TiHit)0;
         future.t=-1;

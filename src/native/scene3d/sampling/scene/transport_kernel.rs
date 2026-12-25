@@ -1072,6 +1072,17 @@ mod tests {
             claim(group + 64 * 84 + lane * side_bytes, side_bytes);
         }
         for other in [
+            // The hit queue reconstructs the entire IOR stack from instance
+            // rows. Neither varying IORs nor a single physical stack slot
+            // satisfy that representation.
+            Features {
+                core_maps: false,
+                ..f
+            },
+            Features {
+                single_solid: true,
+                ..f
+            },
             Features {
                 area_only: false,
                 ..f
@@ -1143,6 +1154,8 @@ mod tests {
                     assert!(text.contains("Load4(ti_payload_address(local_address,i)"));
                     assert!(text.contains("ti_side_address(local_address)"));
                     assert!(text.contains("ti_side_address(slot)"));
+                    assert!(text.contains("path_state.Store(addr+j*8u,media.ids[j])"));
+                    assert!(text.contains("m.ids[j]=path_state.Load(address+j*8u)"));
                 }
                 assert_eq!(
                     text.contains("#define TI_HIT_DRIVEN 1"),

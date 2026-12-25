@@ -234,8 +234,10 @@ void ti_load_media(uint4 words,inout TiMedia media){
         if(id==0u)break;
         uint obj=id-1u;
         media.ids[i]=obj;
+#if !TI_HIT_QUEUE
         uint row=objects.Load(88u+80u*obj);
         media.indices[i]=max(1.0f,read_image(0,int2(3,row)).z);
+#endif
         media.depth++;
     }
 }
@@ -253,11 +255,8 @@ uint ti_hit_slot(){
 TiMedia ti_read_stack(uint address,uint count){
     TiMedia m=ti_media(asfloat(TI_RAW(1).x));
     m.depth=count;
-    [loop]for(uint j=0;j<count;j++){
-        uint2 v=path_state.Load2(address+j*8);
-        m.ids[j]=v.x;
-        m.indices[j]=asfloat(v.y);
-    }
+    [loop]for(uint j=0;j<count;j++)
+        m.ids[j]=path_state.Load(address+j*8u);
     return m;
 }
 [shader("closesthit")]

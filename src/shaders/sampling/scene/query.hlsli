@@ -392,6 +392,20 @@ void ti_query_segment(inout TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q, RayDesc ray,
 #endif
     uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
     q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
+#if TI_HIT_QUEUE && TI_SURFACE_OFFSET && !defined(__spirv__)
+    // On DXIL keep the contact state out of the ordinary traversal loop.
+    // A separated origin removes the departure test, never the alpha test.
+    [branch]if(source.x==~0u && enclosing==~0u){
+        while(q.Proceed()){
+#if !TI_TRIANGLE_QUERY
+            if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+#endif
+            uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
+            if(ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
+        }
+        return;
+    }
+#endif
     while(q.Proceed()){
 #if !TI_TRIANGLE_QUERY
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;

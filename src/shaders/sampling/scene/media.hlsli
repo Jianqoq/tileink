@@ -29,8 +29,19 @@ uint ti_media_entries(uint depth){
 uint ti_media_top(uint depth){
     return max(1u,ti_media_entries(depth))-1u;
 }
+#if TI_HIT_QUEUE
+float ti_stack_ior(TiMedia m,uint i){
+    // can_queue_rays requires core maps. These cannot change the palette
+    // IOR, so the instance alone identifies it, including after a buried exit.
+    uint row=objects.Load(88u+80u*m.ids[i]);
+    return max(1.0f,read_image(0,int2(3,row)).z);
+}
+#else
+// Index the local array directly, without passing a second copy of TiMedia.
+#define ti_stack_ior(stack,slot) stack.indices[slot]
+#endif
 float ti_current_ior(TiMedia m){
-    return m.depth>0u?m.indices[ti_media_top(m.depth)]:m.exterior;
+    return m.depth>0u?ti_stack_ior(m,ti_media_top(m.depth)):m.exterior;
 }
 struct TiInterface {
     float from_ior,to_ior;
@@ -62,7 +73,7 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
             [loop]for(uint j=m.depth;j>0u;j--)if(m.ids[j-1u]==object_id){
                 t.slot=j-1u;
                 t.op=2u;
-                t.to_ior=j<m.depth?t.from_ior:(j>1u?m.indices[max(j,2u)-2u]:m.exterior);
+                t.to_ior=j<m.depth?t.from_ior:(j>1u?ti_stack_ior(m,max(j,2u)-2u):m.exterior);
                 return t;
             }
             // A back face can lack an entry, e.g. liquid touching glass.
@@ -77,6 +88,9 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
 #endif
     return t;
 }
+#if !TI_HIT_QUEUE
+#undef ti_stack_ior
+#endif
 // An oriented open interface refracts once. Its back face swaps the two
 // indices. There is no closed region to push, pop or infer by ray parity.
 TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bool volume,float flags){
