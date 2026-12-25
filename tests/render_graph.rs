@@ -10,6 +10,37 @@ use graphics::context;
 use tileink::*;
 
 #[test]
+fn sampled_gpu_timing_reaches_existing_resources_and_excludes_other_contexts()
+-> Result<(), Box<dyn Error>> {
+    let mut ctx = context()?;
+    if !ctx.capabilities().gpu_timestamps {
+        assert!(ctx.gpu_timing_control().is_err());
+        return Ok(());
+    }
+    let present = ctx.clone();
+    let clock = ctx.gpu_timing_control()?;
+    let scene = ctx.create_texture(8, 8)?;
+    let ui = present.create_texture(8, 8)?;
+    let upload = |texture: &NativeTexture| texture.upload_rgba8(vec![255; 8 * 8 * 4]);
+    let idle = upload(&scene)?;
+    clock.set_enabled(true);
+    let timed = upload(&scene)?;
+    let separate = upload(&ui)?;
+    ctx.set_gpu_timing(false)?;
+    let detached = upload(&ctx.create_texture(8, 8)?)?;
+    let still_timed = upload(&scene)?;
+    clock.set_enabled(false);
+    assert!(idle.wait_with_gpu_time()?.is_none());
+    assert!(timed.wait_with_gpu_time()?.is_some());
+    assert!(separate.wait_with_gpu_time()?.is_none());
+    assert!(detached.wait_with_gpu_time()?.is_none());
+    assert!(still_timed.wait_with_gpu_time()?.is_some());
+    assert!(upload(&scene)?.wait_with_gpu_time()?.is_none());
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn retained_graph_output_cannot_reenter_as_an_independent_input() -> Result<(), Box<dyn Error>> {
     use GraphResource::{Imported, Persistent};
     let ctx = context()?;

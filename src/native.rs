@@ -85,6 +85,8 @@ pub mod scene3d;
 mod submission;
 mod target;
 mod texture;
+#[cfg(tileink_native_runtime)]
+pub use context::NativeGpuTiming;
 pub use context::{
     NativeCapabilities, NativeContext, NativeContextOptions, NativeError, NativeMemory,
 };

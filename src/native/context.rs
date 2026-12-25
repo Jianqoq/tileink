@@ -55,12 +55,27 @@ impl Error for NativeError {
     }
 }
 
+/// Controls optional per-submission timestamps for one family of context handles.
+/// See [`NativeContext::gpu_timing_control`].
+#[cfg(tileink_native_runtime)]
+#[derive(Clone, Debug)]
+pub struct NativeGpuTiming(std::rc::Rc<std::cell::Cell<bool>>);
+
+#[cfg(tileink_native_runtime)]
+impl NativeGpuTiming {
+    /// Change timing for subsequent submissions. Outstanding tickets keep their
+    /// original timestamps. Explicit pass profiling and internal clocks are independent.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.0.set(enabled);
+    }
+}
+
 /// A shared native device and serialized queue owner. Clones preserve logical device identity.
 #[derive(Clone)]
 pub struct NativeContext {
     backend: NativeBackend,
     #[cfg(tileink_native_runtime)]
-    timing: bool,
+    timing: Option<NativeGpuTiming>,
     #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
     profile: bool,
     #[cfg(tileink_native_runtime)]
@@ -157,8 +172,30 @@ impl NativeContext {
                 "GPU timestamps unavailable".into(),
             ));
         }
-        self.timing = enabled;
+        self.timing =
+            enabled.then(|| NativeGpuTiming(std::rc::Rc::new(std::cell::Cell::new(true))));
         Ok(())
+    }
+
+    /// Start an independently switchable timestamp group, initially disabled.
+    ///
+    /// Call before constructing renderers and textures. They inherit this handle's
+    /// control, as do future clones. Older clones (e.g. a presentation context)
+    /// keep their own timing policy. Calling [`Self::set_gpu_timing`] detaches
+    /// only that handle and its future clones from the group.
+    ///
+    /// # Errors
+    /// Returns an error if the queue has no GPU timestamps.
+    #[cfg(tileink_native_runtime)]
+    pub fn gpu_timing_control(&mut self) -> Result<NativeGpuTiming, NativeError> {
+        if !self.capabilities().gpu_timestamps {
+            return Err(NativeError::Initialization(
+                "GPU timestamps unavailable".into(),
+            ));
+        }
+        let timing = NativeGpuTiming(std::rc::Rc::default());
+        self.timing = Some(timing.clone());
+        Ok(timing)
     }
     #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
     /// Enable per-command diagnostics on this handle and future clones.
@@ -191,7 +228,7 @@ impl NativeContext {
             geometry_pool: std::rc::Rc::default(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             mega_geometry: std::rc::Rc::default(),
-            timing: false,
+            timing: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             profile: false,
         }
@@ -203,7 +240,8 @@ impl NativeContext {
         batch: &super::runtime::compute::ComputeBatch,
     ) -> Result<super::NativeSubmission, NativeError> {
         use crate::native::runtime::adapter::SubmitError;
-        let timed = self.timing || batch.clock_output.is_some();
+        let timed =
+            self.timing.as_ref().is_some_and(|timer| timer.0.get()) || batch.clock_output.is_some();
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let timed = timed || self.profile;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]

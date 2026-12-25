@@ -4,6 +4,22 @@ title: 调试与性能分析
 
 # 调试与性能分析
 
+## 间隔采集 GPU 时间
+
+交互应用可以只给抽样帧写时间戳。在创建 3D 渲染器和纹理前，先从显示用的上下文克隆独立句柄。
+
+```rust
+let mut scene = display_context.clone();
+let clock = scene.gpu_timing_control()?;
+let renderer = tileink::scene3d::Renderer3D::new(&scene);
+clock.set_enabled(sample_this_frame);
+```
+
+在每帧提交前切换开关。用这个句柄创建的场景资源会一起切换，原显示上下文保持原来的设置。
+计时取决于提交时的开关。提前提交一帧时，随帧保留采样标记，再对相应的提交调用
+`wait_with_gpu_time()`。驱动必须支持 `gpu_timestamps`。内部计时与显式逐命令分析单独控制。
+间隔采集适合监看，测量 P95 和最慢帧时应连续采集整个测量区间。
+
 ## 检查单帧
 
 ```rust

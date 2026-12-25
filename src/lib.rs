@@ -104,6 +104,8 @@ pub use text::{
 
 #[cfg(any(feature = "dx12", feature = "vulkan", feature = "metal"))]
 mod native;
+#[cfg(tileink_native_runtime)]
+pub use native::NativeGpuTiming;
 #[cfg(any(feature = "dx12", feature = "vulkan", feature = "metal"))]
 pub use native::{
     BackendUnavailable, BackendUnavailableReason, NativeBackend, NativeCapabilities, NativeContext,

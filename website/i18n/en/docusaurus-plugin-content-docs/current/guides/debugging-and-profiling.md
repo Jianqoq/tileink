@@ -5,6 +5,25 @@ title: Debugging and profiling
 
 # Debugging and profiling
 
+## Sampling GPU time at intervals
+
+An interactive app can request timestamps on selected frames. Clone the presentation
+context before creating scene renderers and textures.
+
+```rust
+let mut scene = display_context.clone();
+let clock = scene.gpu_timing_control()?;
+let renderer = tileink::scene3d::Renderer3D::new(&scene);
+clock.set_enabled(sample_this_frame);
+```
+
+Switch the clock before submitting each frame. Resources created from the scene handle
+inherit this control. The original display context keeps its own policy. Track the flag
+with each queued frame and call `wait_with_gpu_time()` for the sampled submissions.
+This requires `gpu_timestamps`. Internal clocks and explicit per-command profiling
+remain independent. Use interval sampling for monitoring. Measure every frame in
+the benchmark window when reporting P95 and worst-frame times.
+
 ## Inspect a frame
 
 ```rust
