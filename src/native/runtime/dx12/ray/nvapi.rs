@@ -8,7 +8,7 @@ struct Driver {
     caps: Caps,
     query: unsafe extern "C" fn(u32) -> Ptr,
 }
-pub(super) const fn version<T>() -> u32 {
+pub(in crate::native) const fn version<T>() -> u32 {
     (1 << 16) | size_of::<T>() as u32
 }
 fn api() -> Option<&'static Driver> {
@@ -45,7 +45,7 @@ pub(super) fn supports(device: Ptr, kind: u32) -> bool {
     status == 0 && caps & 1 != 0
 }
 
-pub(super) fn lookup(id: u32) -> Option<Ptr> {
+pub(in crate::native) fn lookup(id: u32) -> Option<Ptr> {
     // SAFETY: The process-wide module and its query function stay loaded.
     std::ptr::NonNull::new(unsafe { (api()?.query)(id) }).map(std::ptr::NonNull::as_ptr)
 }

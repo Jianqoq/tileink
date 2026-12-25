@@ -19,12 +19,14 @@ use windows::{
 };
 #[path = "dx12_copy.rs"]
 mod copy;
+use tileink::native_interop::reflex::{Marker, Mode, Reflex};
 struct Frame {
     copy: copy::Commands,
     completion: u64,
     rendering: Option<NativeSubmission>,
 }
 pub struct Host {
+    reflex: Option<Reflex>,
     image: Option<NativeTexture>,
     source: Option<ID3D12Resource>,
     frames: Vec<Frame>,
@@ -95,6 +97,7 @@ impl Host {
                 });
             }
             let mut this = Self {
+                reflex: None,
                 image: None,
                 source: None,
                 frames,
@@ -181,6 +184,21 @@ impl Host {
     }
 }
 impl super::Host for Host {
+    fn begin_reflex(&mut self, _size: [u32; 2], mode: Mode) -> Result {
+        if self.reflex.is_none() && mode != Mode::Off {
+            self.reflex = Some(
+                Reflex::dx12(&self.device)
+                    .ok_or("NVIDIA Reflex unavailable on this DX12 driver")?,
+            );
+        }
+        if let Some(ref mut r) = self.reflex {
+            r.begin_frame(mode)?;
+        }
+        Ok(())
+    }
+    fn reflex(&self) -> Option<&Reflex> {
+        self.reflex.as_ref()
+    }
     fn preserves_target(&self) -> bool {
         true
     }
@@ -260,10 +278,17 @@ impl super::Host for Host {
             )?;
             self.serial += 1;
             // Completion covers host copy commands, beyond Tileink's own fence.
+            if let Some(r) = &self.reflex {
+                r.mark(Marker::RenderEnd)?;
+                r.mark(Marker::PresentStart)?;
+            }
             self.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
             self.queue.Signal(&self.fence, self.serial)?;
             frame.completion = self.serial;
             self.unconfirmed = false;
+            if let Some(r) = &self.reflex {
+                r.mark(Marker::PresentEnd)?;
+            }
         }
         Ok(())
     }

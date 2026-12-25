@@ -3,6 +3,8 @@
 pub mod dx12;
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub mod metal;
+#[cfg(all(windows, any(feature = "dx12", feature = "vulkan")))]
+pub mod reflex;
 #[cfg(all(target_os = "windows", feature = "vulkan"))]
 pub mod vulkan;
 

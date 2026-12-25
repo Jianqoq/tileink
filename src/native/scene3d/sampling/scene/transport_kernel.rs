@@ -151,7 +151,6 @@ impl Features {
             && !self.rough_base
             && !self.linear_repeat
             && !self.terminal_visibility
-            && self.frame_cache.is_none()
             && self.inline_stride(layout) >= 224
     }
     fn local_receiver(self) -> bool {
@@ -238,7 +237,8 @@ impl Features {
         self.local_rows != 0
             && !self.fused
             && !self.fused_surface_path()
-            && self.frame_cache.is_none()
+            && (self.frame_cache.is_none()
+                || (self.nee_feedback && self.volume && self.rtxpt && self.local_single))
     }
 
     // The independent camera pass reuses the lighting target for eight
@@ -551,9 +551,8 @@ pub(super) fn kernel(
         photons,
     } = features;
     let local = local_rows != 0;
-    // The seed has a different extent and owns no queue. The suffix
-    // consumes accepted work only and must not look up the grid twice.
-    let frame_cache = frame_cache.filter(|_| pass != Pass::LocalResume);
+    // Only the producer tests camera pixel ownership. The continuation
+    // sees exactly the paths the producer kept and can query deeper hits.
     let queued =
         features.uses_local_queue() && !matches!(pass, Pass::FrameSeed | Pass::CameraGuides);
     let fused = fused && integrate;
@@ -607,10 +606,14 @@ pub(super) fn kernel(
         }
     }
     if frame_cache.is_some() {
-        if !local || queued || compact || guided || photons || !integrate {
+        if !local || compact || guided || photons || !(integrate || queued) {
             return Err(super::invalid("incompatible frame cache consumer"));
         }
-        inputs.push("frame_grid");
+        inputs.push(if pass == Pass::FrameSeed {
+            "frame_grid"
+        } else {
+            "cache_read"
+        });
     }
     if nee_feedback {
         inputs.extend(["nee_prior", "nee_output"]);
@@ -664,7 +667,7 @@ pub(super) fn kernel(
         }
         specialization.push_str(match pass {
             Pass::CameraGuides => "#define TI_PREPARE_GUIDES 1\n",
-            Pass::Integrate => "#define TI_REUSE_GUIDES 1\n",
+            Pass::Integrate | Pass::FrameSeed => "#define TI_REUSE_GUIDES 1\n",
             Pass::LocalResume => "#define TI_REUSE_GUIDES 1\n#define TI_GUIDE_SUFFIX 1\n",
             _ => "",
         });
@@ -675,12 +678,24 @@ pub(super) fn kernel(
     if rtxpt && stratify_glass {
         specialization.push_str("#define TI_STRATIFY_GLASS 1\n");
     }
-    if let Some(grid) = frame_cache {
+    if let Some(grid) = frame_cache.filter(|_| pass != Pass::CameraGuides) {
         specialization.push_str("#define TI_FRAME_CACHE 1\n");
+        if grid.kind.orca() {
+            specialization.push_str("#define TI_ORCA 1\n");
+        }
+        if grid.kind.sharc() {
+            use std::fmt::Write as _;
+            writeln!(
+                specialization,
+                "#define TI_SHARC 1\n#define TI_SHARC_BYTES {}u",
+                super::radiance::SHARC_BYTES
+            )
+            .map_err(|_| super::invalid("SHaRC specialization"))?;
+        }
         if pass == Pass::FrameSeed {
             specialization.push_str("#define TI_FRAME_SEED 1\n");
         } else {
-            specialization.push_str("#define TI_FRAME_SEED 0\n");
+            specialization.push_str("#define TI_FRAME_SEED 0\n#define frame_grid cache_read\n");
         }
         if let Some([x, y]) = grid.cell {
             // A uniform partition needs no per-lane integer divisions
@@ -901,6 +916,9 @@ pub(super) fn kernel(
                 "\n#if !TI_EMIT\n",
                 "\n#if TI_FRAME_CACHE\n",
                 include_str!("../../../../shaders/sampling/scene/frame_cache.hlsli"),
+                "\n#if TI_SHARC\n",
+                include_str!("../../../../shaders/sampling/scene/sharc.hlsli"),
+                "\n#endif\n",
                 "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/outgoing.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),

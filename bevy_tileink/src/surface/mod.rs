@@ -13,6 +13,19 @@ mod metal;
 mod vulkan;
 pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 pub trait Host {
+    #[cfg(windows)]
+    #[allow(dead_code, reason = "Only input-driven hosts request Reflex")]
+    fn begin_reflex(
+        &mut self,
+        size: [u32; 2],
+        mode: tileink::native_interop::reflex::Mode,
+    ) -> Result;
+    #[cfg(windows)]
+    #[allow(
+        dead_code,
+        reason = "Only input-driven hosts mark simulation and rendering"
+    )]
+    fn reflex(&self) -> Option<&tileink::native_interop::reflex::Reflex>;
     fn preserves_target(&self) -> bool;
     fn context(&self) -> &NativeContext;
     fn acquire(&mut self, size: [u32; 2]) -> Result<NativeTexture>;

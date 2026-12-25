@@ -84,6 +84,8 @@ pub struct Options {
     /// Predicted standard error of log2(1 + luminance) after early stopping.
     pub adaptive_target_error: f32,
     pub cache: Cache,
+    /// World-space temporal reuse, independent of the ORCA settings.
+    pub sharc: bool,
     pub orca_seed_percent: f32,
     pub orca_voxel_size: f32,
     pub denoise: Denoise,
@@ -115,6 +117,7 @@ impl Default for Options {
             sampling: Pattern::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             cache: Cache::Native,
+            sharc: false,
             orca_seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
             orca_voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
             denoise: Denoise::Off,
@@ -147,10 +150,10 @@ impl Options {
                     && self.orca_seed_percent <= 100.
                     && self.orca_voxel_size > 0.
                     && self.orca_voxel_size.is_normal()
-                    && self.orca_voxel_size.recip().is_normal()
-                    && (self.orca_seed_percent == 100.
-                        || self.mode == Mode::Off
-                        || self.settings().is_some_and(|v| v.supports_orca()))))
+                    && self.orca_voxel_size.recip().is_normal()))
+            && (self.mode == Mode::Off
+                || (!self.sharc && (self.cache == Cache::Native || self.orca_seed_percent == 100.))
+                || self.settings().is_some_and(|v| v.supports_radiance_cache()))
     }
     pub fn settings(self) -> Option<RaySettings> {
         let mut settings = RaySettings {
@@ -195,7 +198,8 @@ impl Options {
                     seed_percent: self.orca_seed_percent,
                     voxel_size: self.orca_voxel_size,
                 },
-            },
+            }
+            .with_sharc(self.sharc),
             filter: match self.denoise {
                 Denoise::Off => None,
                 Denoise::RR => Some(RayFilter::Rtxpt(match self.model {
@@ -206,7 +210,11 @@ impl Options {
                 })),
             },
         };
-        if settings.filter.is_some() && settings.samples == 1 && settings.uses_nee_feedback() {
+        if settings.filter.is_some()
+            && settings.samples == 1
+            && settings.uses_nee_feedback()
+            && settings.cache == RadianceCache::Native
+        {
             settings.lighting_rate = RayLightingRate::from_percent(self.trace_percent)?;
         }
         Some(settings)
@@ -313,6 +321,14 @@ mod tests {
             GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR
         );
         v.mode = Mode::Path;
+        assert!(!v.sharc);
+        v.sharc = true;
+        assert!(v.valid());
+        assert_eq!(v.settings().unwrap().cache, RadianceCache::Sharc);
+        v.samples = 2;
+        assert!(!v.valid());
+        v.samples = 1;
+        v.sharc = false;
         assert_eq!(
             v.orca_seed_percent,
             RadianceCache::DEFAULT_ORCA_SEED_PERCENT
@@ -321,6 +337,15 @@ mod tests {
         assert!(v.valid());
         v.orca_seed_percent = 3.;
         assert!(v.valid());
+        v.sharc = true;
+        let combined = v.settings().unwrap().cache;
+        assert!(combined.uses_sharc());
+        assert_eq!(combined.orca_settings(), Some((3., v.orca_voxel_size)));
+        assert_eq!(
+            serde_json::from_str::<Options>(&serde_json::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+        v.sharc = false;
         v.path_roulette = true;
         assert!(v.valid() && v.settings().unwrap().path_roulette);
         v.path_roulette = false;

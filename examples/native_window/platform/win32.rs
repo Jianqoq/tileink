@@ -100,11 +100,18 @@ impl Window {
             Ok(())
         }
     }
+    #[allow(dead_code, reason = "Hosts that consume input use pump_with directly")]
     pub fn pump(&self) -> bool {
+        self.pump_with(|_| {})
+    }
+    pub fn pump_with(&self, mut on_message: impl FnMut(&MSG)) -> bool {
         // SAFETY: MSG storage is initialized; the main-thread loop dispatches only messages returned by Windows.
         unsafe {
             let mut m = MSG::default();
             while PeekMessageW(&raw mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.hwnd == self.hwnd {
+                    on_message(&m);
+                }
                 let _ = TranslateMessage(&raw const m);
                 DispatchMessageW(&raw const m);
             }

@@ -14,6 +14,8 @@ mod blender;
 #[cfg(all(windows, tileink_native_runtime))]
 mod controls;
 #[cfg(all(windows, tileink_native_runtime))]
+mod panel;
+#[cfg(all(windows, tileink_native_runtime))]
 #[path = "../native_window/platform.rs"]
 mod platform;
 #[cfg(all(windows, tileink_native_runtime))]

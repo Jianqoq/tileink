@@ -65,7 +65,7 @@ pub struct RaySettings {
     /// Starts after the first indirect hit, preserves camera SPP and the
     /// bounce limit, and can increase noise. Each glass transmission is
     /// protected only for its own segment. Disabled by default.
-    /// ORCA seeds always trace independently to the configured limit.
+    /// Cache update paths always trace independently to the configured limit.
     pub path_roulette: bool,
     /// Path throughput at which continuation becomes certain when
     /// `path_roulette` is enabled. Lower thresholds keep more indirect
@@ -122,16 +122,21 @@ impl RaySettings {
     /// Preserves the original survival probability of four times throughput.
     pub const DEFAULT_ROULETTE_THRESHOLD: f32 = 0.25;
 
-    /// Whether an active frame-local cache can share diffuse suffixes.
-    /// Full coverage bypasses the cache before checking these conditions.
+    /// Whether the path can share diffuse suffixes via ORCA or `SHaRC`.
     #[must_use]
-    pub fn supports_orca(self) -> bool {
+    pub fn supports_radiance_cache(self) -> bool {
         self.mode == TransportMode::Path
             && self.samples == 1
             && self.bounces >= 2
             && self.sampling == PathSampling::Stratified
             && !self.caustics
             && !self.path_guiding
+            && self.lighting_rate == RayLightingRate::Full
+    }
+
+    #[must_use]
+    pub fn supports_orca(self) -> bool {
+        self.supports_radiance_cache()
     }
 
     /// Can the current transport produce one feedback record per pixel?
@@ -142,7 +147,6 @@ impl RaySettings {
             && self.joint_mis
             && !self.caustics
             && !self.path_guiding
-            && self.cache == RadianceCache::Native
     }
 
     #[must_use]
@@ -202,15 +206,17 @@ impl RaySettings {
             return Err(invalid("invalid live ray settings"));
         }
         if self.lighting_rate != RayLightingRate::Full
-            && !(self.samples == 1 && self.uses_nee_feedback())
+            && !(self.samples == 1
+                && self.uses_nee_feedback()
+                && self.cache == RadianceCache::Native)
         {
             return Err(invalid(
                 "sparse lighting requires RR with one stratified, uncached Path sample and joint MIS",
             ));
         }
-        if matches!(self.cache, RadianceCache::Orca { .. }) && !self.supports_orca() {
+        if self.cache != RadianceCache::Native && !self.supports_radiance_cache() {
             return Err(invalid(
-                "frame cache requires independent Local Path, 1 stratified sample and at least two bounces",
+                "ORCA and SHaRC require full Local Path lighting, 1 stratified sample and at least two bounces",
             ));
         }
 
@@ -918,6 +924,20 @@ fn sparse_lighting_keeps_independent_single_sample_contract() {
 fn nee_at_falls_back_to_frame_distribution_for_shared_records() {
     let s = RaySettings::default();
     assert!(s.uses_nee_feedback());
+    assert!(
+        RaySettings {
+            cache: RadianceCache::Sharc,
+            ..s
+        }
+        .uses_nee_feedback()
+    );
+    assert!(
+        RaySettings {
+            cache: RadianceCache::Sharc.with_orca(true),
+            ..s
+        }
+        .uses_nee_feedback()
+    );
     assert!(RaySettings { samples: 4, ..s }.uses_nee_feedback());
     for shared in [
         RaySettings {
@@ -1051,8 +1071,47 @@ fn path_camera_needs_one_independent_sample_and_one_matching_guide_owner() {
             },
             ..enabled
         };
-        cached.validate().unwrap();
-        assert_eq!(choose(cached), choose(s));
+        for cache in [
+            cached.cache,
+            RadianceCache::Sharc,
+            cached.cache.with_sharc(true),
+        ] {
+            let active = RaySettings { cache, ..cached };
+            active.validate().unwrap();
+            assert_eq!(choose(active), choose(s));
+            assert!(
+                RaySettings {
+                    samples: 4,
+                    ..active
+                }
+                .validate()
+                .is_err()
+            );
+            assert!(
+                RaySettings {
+                    bounces: 1,
+                    ..active
+                }
+                .validate()
+                .is_err()
+            );
+            assert!(
+                RaySettings {
+                    caustics: true,
+                    ..active
+                }
+                .validate()
+                .is_err()
+            );
+            assert!(
+                RaySettings {
+                    path_guiding: true,
+                    ..active
+                }
+                .validate()
+                .is_err()
+            );
+        }
         assert!(
             !RaySettings {
                 path_guiding: true,

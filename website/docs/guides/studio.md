@@ -106,7 +106,13 @@ Windows 上可先把当前帧导出到空目录，之后独立运行 `scene_play
 cargo run --release --example scene_player -- target/scene-player/Demo
 ```
 
-省略场景路径可打开文件选择器。默认使用 DX12、全路径追踪、1 SPP 和六次反弹，Vulkan 构建加上 `--no-default-features --features vulkan`。配置本地 RR 桥接后，可以在场景路径后加 `--rr` 启用 RR F。按住鼠标右键转向，WASD 移动，Q/E 升降，Home 回到初始机位，F1 切换帧率显示，F12 保存无界面截图。
+省略场景路径可打开文件选择器。默认使用 DX12、全路径追踪、1 SPP 和六次反弹，Vulkan 构建加上 `--no-default-features --features vulkan`。配置本地 RR 桥接后，可以在场景路径后加 `--rr` 启用 RR F。按住鼠标右键转向，WASD 移动，Q/E 升降，Home 回到初始机位。
+
+在播放器中按 **F12** 打开或关闭设置面板。用鼠标在 **Rendering** 页调整重建模式、每像素样本数、反弹上限、光照像素比例、路径轮盘、缓存、Reflex 和提前提交。**Save PNG** 只保存场景画面。Blender 自身的 F12 渲染键保持不变。
+
+**3D GPU** 取最近最多 60 帧的场景 GPU 平均耗时换算帧率，包含重建和显示变换，排除面板绘制与呈现。**Presented** 按实际呈现调用间隔统计，包含界面与等待。**Tuning & timing** 页提供分阶段 GPU 耗时、P95、曝光和缓存参数。仅切换面板不会重置 RR 历史。
+
+可在启动时指定 `--reflex` 或 `--reflex-boost`。默认关闭，驱动不支持时继续关闭。Boost 可能增加功耗。
 
 如果 Blender 场景保留了 glTF 导入后的 UV、模型和材质名，可在导出命令后加 `--rtxpt-scene "D:/Assets/demo.scene.json"`。在材质上设置 `RTXPTModel`，改过名的材质还要填写原名 `RTXPTMaterial`。导出器优先读取场景专用材质，再查同级 `Materials` 库。匹配的材质使用原始 BC7 贴图层级和正面发光，未匹配的沿用 Blender 材质。匹配的 SampleGame 集合保留初始姿态、灯光开关、半径和聚光衰减。播放器循环播放阶跃式自发光关键帧，物体和解析灯的控制器保持初始状态。
 
@@ -136,9 +142,9 @@ Blender 选择 RTX 后，可通过 **Cluster source** 指定分组。默认读�
 
 原生分辨率的 DLSS RR 需要本地运行库。Off 直接输出未降噪的图像。视口还需要导出场景和回读图像，帧率与原生渲染有差异。
 
-要在全路径追踪中试用当帧辐射缓存，在 Blender 中选择 **Transport → Path**、**Samples → 1**、**Bounces → 2 或更高**，再将 **Radiance cache** 从默认的 **Off** 改成 **ORCA (experimental)**。**ORCA seed pixels** 手动指定完整采样的种子像素比例，初始值为 6.25%。**ORCA cell size** 决定最细网格在场景中的边长，初始值为 0.0625。两项都不会随帧率自动调整。
+在 Blender 中选择 **Samples → 1**、**Bounces → 2 或更高** 和 **Lighting pixels → 100%**。**ORCA** 和 **SHaRC** 是独立的实验性开关，默认均关闭。**ORCA seed pixels** 手动指定完整采样的种子像素比例，初始值为 6.25%。**ORCA cell size** 决定最细网格在场景中的边长，初始值为 0.0625。两项都不会随帧率自动调整。
 
-以 1080p 为例，6.25% 选出 129,600 个种子像素。所有像素仍独立追踪相机光线。满足材质条件的次级命中可以复用种子的间接光，查不到就继续追踪。该选项可能损失局部间接光细节。选择 **100%** 或 **Off** 可完全绕过此缓存，保留原始采样和反弹上限。ORCA 只使用当前帧的数据，RR 仍可使用历史。
+以 1080p 为例，6.25% 选出 129,600 个种子像素。所有像素仍独立追踪相机光线。满足材质条件的次级命中可以复用种子的间接光，查不到就继续追踪。该选项可能损失局部间接光细节。ORCA 只复用当前帧。SHaRC 允许在连续帧之间复用世界空间间接光。两者同开时共享一批种子路径。将 ORCA 比例调为 100% 只会绕过 ORCA。需要独立路径时请关闭两个缓存，RR 仍可使用自身历史。
 
 ### RTXPT 引导
 

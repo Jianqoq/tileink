@@ -8,6 +8,7 @@ use super::Result;
 use ash::{Entry, vk};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::rc::Rc;
+use tileink::native_interop::reflex::{Marker, Mode, Reflex};
 use tileink::{
     NativeContext, NativeSubmission, NativeTexture,
     native_interop::vulkan::{ContextDescriptor, TextureDescriptor},
@@ -67,6 +68,9 @@ impl Drop for Swapchain {
     }
 }
 pub struct Host {
+    // The controller must release its timeline before the swapchain or device.
+    reflex: Option<Reflex>,
+    low_latency: bool,
     images: Vec<NativeTexture>,
     pending: Vec<Option<NativeSubmission>>,
     initialized: Vec<bool>,
@@ -174,6 +178,7 @@ impl Host {
                 queue,
                 swapchain_api,
             });
+            let low_latency = features.supports_reflex();
             let context = features.import(ContextDescriptor {
                 entry: owner.platform.entry.clone(),
                 instance: owner.platform.instance.clone(),
@@ -187,6 +192,8 @@ impl Host {
                 owner: std::rc::Rc::<Device>::clone(&owner),
             })?;
             let this = Self {
+                reflex: None,
+                low_latency,
                 images: Vec::new(),
                 pending: vec![None, None],
                 initialized: Vec::new(),
@@ -200,12 +207,14 @@ impl Host {
             Ok(this)
         }
     }
-    fn resize(&mut self, size: [u32; 2]) -> Result {
+    fn resize(&mut self, size: [u32; 2], latency: bool) -> Result {
         self.retire()?;
         // SAFETY: The host retires pending frames before resize; queried capabilities bound the replacement swapchain and image views.
         unsafe {
             self.images.clear();
+            self.reflex = None;
             self.swapchain = None;
+            self.size = [0; 2];
             let owner = &self.device;
             let capabilities = owner
                 .platform
@@ -239,22 +248,24 @@ impl Host {
             .into_iter()
             .find(|flag| capabilities.supported_composite_alpha.contains(*flag))
             .ok_or("no composite alpha mode")?;
-            let handle = owner.swapchain_api.create_swapchain(
-                &vk::SwapchainCreateInfoKHR::default()
-                    .surface(owner.platform.surface)
-                    .min_image_count(count)
-                    .image_format(format.format)
-                    .image_color_space(format.color_space)
-                    .image_extent(extent)
-                    .image_array_layers(1)
-                    .image_usage(usage)
-                    .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-                    .pre_transform(capabilities.current_transform)
-                    .composite_alpha(alpha)
-                    .present_mode(vk::PresentModeKHR::FIFO)
-                    .clipped(true),
-                None,
-            )?;
+            let mut info = vk::SwapchainCreateInfoKHR::default()
+                .surface(owner.platform.surface)
+                .min_image_count(count)
+                .image_format(format.format)
+                .image_color_space(format.color_space)
+                .image_extent(extent)
+                .image_array_layers(1)
+                .image_usage(usage)
+                .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .pre_transform(capabilities.current_transform)
+                .composite_alpha(alpha)
+                .present_mode(vk::PresentModeKHR::FIFO)
+                .clipped(true);
+            let mut pace = vk::SwapchainLatencyCreateInfoNV::default().latency_mode_enable(true);
+            if latency {
+                info = info.push_next(&mut pace);
+            }
+            let handle = owner.swapchain_api.create_swapchain(&info, None)?;
             let mut swapchain = Swapchain {
                 device: std::rc::Rc::clone(owner),
                 handle,
@@ -289,6 +300,13 @@ impl Host {
                         owner: std::rc::Rc::<Swapchain>::clone(&swapchain),
                     })?);
             }
+            if latency {
+                self.reflex = Some(Reflex::vulkan(
+                    &owner.platform.instance,
+                    &owner.device,
+                    handle,
+                )?);
+            }
             self.swapchain = Some(swapchain);
             self.size = size;
             Ok(())
@@ -310,6 +328,23 @@ impl Host {
     }
 }
 impl super::Host for Host {
+    fn begin_reflex(&mut self, size: [u32; 2], mode: Mode) -> Result {
+        if mode != Mode::Off {
+            if !self.low_latency {
+                return Err("VK_NV_low_latency2 or its dependencies unavailable".into());
+            }
+            if self.reflex.is_none() || self.size != size {
+                self.resize(size, true)?;
+            }
+        }
+        if let Some(ref mut r) = self.reflex {
+            r.begin_frame(mode)?;
+        }
+        Ok(())
+    }
+    fn reflex(&self) -> Option<&Reflex> {
+        self.reflex.as_ref()
+    }
     fn preserves_target(&self) -> bool {
         false
     }
@@ -322,7 +357,7 @@ impl super::Host for Host {
     )]
     fn acquire(&mut self, size: [u32; 2]) -> Result<NativeTexture> {
         if self.size != size {
-            self.resize(size)?;
+            self.resize(size, self.reflex.is_some())?;
         }
         if let Some(submission) = self.pending[self.slot].take() {
             submission.wait()?;
@@ -343,7 +378,7 @@ impl super::Host for Host {
             ) {
                 Ok(image) => image,
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                    self.resize(size)?;
+                    self.resize(size, self.reflex.is_some())?;
                     self.device.swapchain_api.acquire_next_image(
                         self.swapchain
                             .as_ref()
@@ -422,13 +457,31 @@ impl super::Host for Host {
         // SAFETY: The host retains the swapchain and finished semaphore; rendering signals that semaphore before queue presentation consumes it.
         unsafe {
             let finished = [swapchain.finished[self.image]];
-            match self.device.swapchain_api.queue_present(
-                self.device.queue,
-                &vk::PresentInfoKHR::default()
-                    .wait_semaphores(&finished)
-                    .swapchains(&[swapchain.handle])
-                    .image_indices(&[self.image as u32]),
-            ) {
+            let handles = [swapchain.handle];
+            let indices = [self.image as u32];
+            let mut info = vk::PresentInfoKHR::default()
+                .wait_semaphores(&finished)
+                .swapchains(&handles)
+                .image_indices(&indices);
+            let ids;
+            let mut present_id;
+            if let Some(r) = &self.reflex
+                && let Some(id) = r.frame_id()
+            {
+                ids = [id];
+                present_id = vk::PresentIdKHR::default().present_ids(&ids);
+                info = info.push_next(&mut present_id);
+                r.mark(Marker::RenderEnd)?;
+                r.mark(Marker::PresentStart)?;
+            }
+            let result = self
+                .device
+                .swapchain_api
+                .queue_present(self.device.queue, &info);
+            if let Some(r) = &self.reflex {
+                r.mark(Marker::PresentEnd)?;
+            }
+            match result {
                 Ok(_) => {}
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.size = [0; 2],
                 Err(error) => return Err(error.into()),

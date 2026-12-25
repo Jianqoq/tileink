@@ -8,7 +8,7 @@ if(!ti_lighting_tile(p,lane))return;
 p=ti_lighting_pixel(p);
 #endif
 #endif
-#if TI_FRAME_CACHE
+#if TI_FRAME_CACHE && !TI_LOCAL_RESUME
 // Evaluate cell ownership in absolute screen coordinates in every band.
 if(!ti_frame_pixel(p))return;
 #endif

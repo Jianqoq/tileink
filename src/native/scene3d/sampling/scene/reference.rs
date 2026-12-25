@@ -43,6 +43,7 @@ pub struct GpuReferenceTracer {
     pub(super) nee_feedback: bool,
     feedback: Option<nee_at::History>,
     prepass: Option<ShaderPipeline>,
+    seed_pass: Option<ShaderPipeline>,
     local_resume: Option<LocalResume>,
     photons: Option<super::photons::Photons>,
     pub(super) photon_radius: f32,
@@ -184,6 +185,7 @@ impl GpuReferenceTracer {
             nee_feedback: false,
             feedback: None,
             prepass: None,
+            seed_pass: None,
             local_resume: None,
             photons: None,
             photon_radius: 0.,
@@ -440,11 +442,8 @@ impl GpuReferenceTracer {
         // An open boundary changes direction and IOR at the hit but never
         // owns a segment of participating media. Include secondary surfaces
         // in both proofs, even if the current camera cannot see them.
-        let local_path = local
-            && input.settings.mode == super::TransportMode::Path
-            && input.frame_seeds.is_none()
-            && !self.guiding
-            && !photons;
+        let local_path =
+            local && input.settings.mode == super::TransportMode::Path && !self.guiding && !photons;
         let linear_maps = local_path && palette.linear_maps;
         let distant_maps = linear_maps && lights.distant_only(&set);
         let concentrated_sky = lights
@@ -523,8 +522,7 @@ impl GpuReferenceTracer {
                 && !self.guiding
                 && !self.split
                 && !photons
-                && self.caustics == 1
-                && input.frame_seeds.is_none(),
+                && self.caustics == 1,
             signals: if self.split {
                 Signals::Split
             } else {
@@ -677,14 +675,14 @@ impl GpuReferenceTracer {
                 dispatch.local_rows = queue.rows;
             }
             let step = kernel(size, layout, dispatch, Pass::Integrate)?;
-            let prepass = if features.prepare_guides {
-                Some(kernel(size, layout, features, Pass::CameraGuides)?)
-            } else {
-                features
-                    .frame_cache
-                    .map(|grid| kernel(grid.extent, layout, features, Pass::FrameSeed))
-                    .transpose()?
-            };
+            let prepass = features
+                .prepare_guides
+                .then(|| kernel(size, layout, features, Pass::CameraGuides))
+                .transpose()?;
+            let seed_pass = features
+                .frame_cache
+                .map(|grid| kernel(grid.extent, layout, features, Pass::FrameSeed))
+                .transpose()?;
 
             let emission = if photons {
                 Some(super::photons::Photons::new(
@@ -701,6 +699,7 @@ impl GpuReferenceTracer {
                 .transpose()?;
             self.local_resume = resume;
             self.prepass = prepass;
+            self.seed_pass = seed_pass;
             self.photons = emission;
             self.kernel = Some((layout, features, step));
         }
@@ -746,10 +745,21 @@ impl GpuReferenceTracer {
                 }));
             }
         }
+        let mut cache_stamp = None;
         if let Some(seeds) = input.frame_seeds {
-            let grid =
-                frame_cache::Grid::prepare(&mut self.frame_grid, &scene.map.adapter, seeds.count)?;
-            raw[18] = [seeds.count, seeds.rows, grid.slots(), seeds.scale.to_bits()];
+            let grid = frame_cache::Grid::prepare(&mut self.frame_grid, &scene.map.adapter, seeds)?;
+            // NEE-AT owns row 18.xy. Adaptive sampling and cache seeds
+            // are mutually exclusive, so share row 22.xy instead.
+            debug_assert!(!adaptive);
+            raw[22][..2].copy_from_slice(&[seeds.count, seeds.rows]);
+            raw[18][2..].copy_from_slice(&[grid.slots(), seeds.scale.to_bits()]);
+            if seeds.kind.sharc() {
+                cache_stamp = Some(frame_cache::Stamp::new(
+                    nee_at::Stamp::capture(primary, input.settings, self.roulette_scale)?,
+                    &set,
+                    &scene.identity,
+                ));
+            }
         } else {
             self.frame_grid = None;
         }
@@ -1167,9 +1177,13 @@ impl GpuReferenceTracer {
                 if let Some([list, _]) = tail {
                     args.push(list);
                 }
-                if let Some(grid) = &self.frame_grid {
-                    args.push(grid.clear(&mut b)?);
-                }
+                let cache = if let Some(grid) = &self.frame_grid {
+                    let buffer = grid.bind(&mut b, cache_stamp.as_ref())?;
+                    args.push(buffer);
+                    Some((grid, buffer))
+                } else {
+                    None
+                };
                 if let Some((_, banks, _)) = feedback {
                     args.extend(banks);
                 }
@@ -1180,6 +1194,12 @@ impl GpuReferenceTracer {
                 // coordinates and finish before the first Local band.
                 if let Some(prepass) = &self.prepass {
                     b.record(prepass, &args)?;
+                }
+                if let Some(seed) = &self.seed_pass {
+                    b.record(seed, &args)?;
+                }
+                if let Some((grid, buffer)) = cache {
+                    grid.resolve(&mut b, buffer)?;
                 }
                 if let Some(resume) = &self.local_resume {
                     let [cols, rows] = local_grid(size);
@@ -1231,6 +1251,9 @@ impl GpuReferenceTracer {
             }
             let last = b.submit()?;
             if first == limit {
+                if let Some(grid) = &mut self.frame_grid {
+                    grid.publish(cache_stamp);
+                }
                 if let (Some(history), Some(s)) = (&mut self.feedback, feedback_stamp) {
                     history.publish(s, raw[18][0] != 0);
                 }

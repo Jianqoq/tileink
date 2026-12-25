@@ -187,6 +187,7 @@ def export(args):
     scene.tileink.path_roulette = args.roulette
     scene.tileink.trace_percent = str(args.trace_percent)
     scene.tileink.cache = 'Off'
+    scene.tileink.sharc = False
     scene.tileink.ray_geometry, scene.tileink.tlas_mode = 'Tileink', 'Standard'
     scene.tileink.lod_mode = 'Original'
     size = [scene.render.resolution_x, scene.render.resolution_y]

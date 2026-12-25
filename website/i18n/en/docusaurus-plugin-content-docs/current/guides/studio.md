@@ -96,7 +96,13 @@ On Windows, export the current frame into an empty folder. Keep the meshes and t
 cargo run --release --example scene_player -- target/scene-player/Demo
 ```
 
-Omit the scene path to open a file picker. The default uses DX12, Path, 1 SPP and six bounces. For Vulkan add `--no-default-features --features vulkan` before `--example`. With a local RR bridge configured, append `--rr` after the scene path for RR F. Hold the right mouse button to look around, use WASD to move and Q/E to change height. Home restores the starting view, F1 toggles the FPS display and F12 saves a clean frame.
+Omit the scene path to open a file picker. The default uses DX12, Path, 1 SPP and six bounces. For Vulkan add `--no-default-features --features vulkan` before `--example`. With a local RR bridge configured, append `--rr` after the scene path for RR F. Hold the right mouse button to look around, use WASD to move and Q/E to change height. Home restores the starting view.
+
+In the standalone player press **F12** to open or close the settings panel. **Rendering** controls reconstruction, samples per pixel, bounces, lighting percentage, roulette, caches, Reflex and queue ahead. **Save PNG** captures the scene without the panel. Blender’s own F12 render command is unchanged.
+
+**3D GPU** converts mean scene GPU time over up to 60 completed renders to FPS. It includes reconstruction and display conversion and excludes the overlay and presentation. **Presented** measures intervals between presents, including UI work and waits. **Tuning & timing** shows the stage breakdown and GPU P95 alongside exposure and cache controls. Opening or closing the panel preserves RR history.
+
+Use `--reflex` or `--reflex-boost` to enable pacing at launch. Reflex defaults to off and stays off on unsupported drivers. Boost may increase power consumption.
 
 For a Blender scene preserving imported glTF UVs and names, append `--rtxpt-scene "D:/Assets/demo.scene.json"` to the export command. Set `RTXPTModel` on each material and supply its original `RTXPTMaterial` name if renamed. The exporter checks scene overrides before the adjacent `Materials` library. Matched materials use the original BC7 mip chains and front-facing emission. Unmatched materials retain their Blender inputs. Matching SampleGame collections preserve their initial pose, light states, emitter radii and spot falloff. The player loops stepped emission keys while props and analytic controllers remain at their initial state.
 
@@ -126,9 +132,9 @@ In Blender, **Cluster source** in RTX mode reads the evaluated mesh’s integer 
 
 Native DLSS RR requires a local runtime. Off sends raw radiance to display. Viewport timing includes scene export and readback.
 
-To try the experimental current-frame cache in Blender, select **Path**, **1 sample**, and **2 or more bounces**. Set **Radiance cache** to **ORCA (experimental)**. **ORCA seed pixels** is a manual percentage. **ORCA cell size** sets the finest cell edge in scene units and defaults to 0.0625.
+In Blender, select **1 sample**, **2 or more bounces** and **100% lighting**. The **ORCA** and **SHaRC** experimental switches are independent and default to off. **ORCA seed pixels** is a manual percentage. **ORCA cell size** sets the finest cell edge in scene units and defaults to 0.0625.
 
-At 1920 × 1080 the default 6.25% selects 129,600 seed pixels. Each pixel traces its own camera ray. Eligible diffuse secondary hits can reuse indirect light within the frame. A cache miss continues tracing. Sharing can soften indirect detail. For full paths use **Off** or **100%**.
+At 1920 × 1080 the default 6.25% selects 129,600 seed pixels. Each pixel traces its own camera ray. Eligible diffuse secondary hits can reuse indirect light within the frame. A cache miss continues tracing. Sharing can soften indirect detail. SHaRC can reuse world-space indirect light across frames. Enabling both uses one set of seed paths. A 100% ORCA budget bypasses only ORCA. Disable both for independent paths. RR keeps its own history.
 
 ### RTXPT guidance
 

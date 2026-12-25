@@ -45,6 +45,7 @@ fn replay_limit(t: &vk::PhysicalDeviceDescriptorIndexingProperties<'_>) -> u32 {
     reason = "independent logical device capabilities"
 )]
 pub(in crate::native) struct Enabled {
+    pub low_latency: bool,
     pub executable_stats: bool,
     pub shader_objects: bool,
     pub ray_generation: bool,
@@ -275,6 +276,33 @@ pub(in crate::native) unsafe fn create(
         if present.is_some() {
             table_extensions.push(ash::khr::swapchain::NAME.as_ptr());
         }
+        // Only a presenting host can use Reflex. Requesting the capability
+        // does not turn on pacing or boost. Both stay opt-in per swapchain.
+        let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+        let mut ids = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+        let low_latency = present.is_some()
+            && api >= vk::API_VERSION_1_2
+            && instance
+                .get_physical_device_properties(physical)
+                .api_version
+                >= vk::API_VERSION_1_2
+            && has(ash::nv::low_latency2::NAME)
+            && has(ash::khr::present_id::NAME)
+            && {
+                instance.get_physical_device_features2(
+                    physical,
+                    &mut vk::PhysicalDeviceFeatures2::default()
+                        .push_next(&mut timeline)
+                        .push_next(&mut ids),
+                );
+                timeline.timeline_semaphore != 0 && ids.present_id != 0
+            };
+        if low_latency {
+            table_extensions.extend([
+                ash::khr::present_id::NAME.as_ptr(),
+                ash::nv::low_latency2::NAME.as_ptr(),
+            ]);
+        }
         let maintenance_required = present.is_some_and(|p| p.swapchain_maintenance);
         let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
         if maintenance_required {
@@ -385,6 +413,10 @@ pub(in crate::native) unsafe fn create(
             .enabled_features(&core)
             .queue_create_infos(&queues)
             .enabled_extension_names(&table_extensions);
+        if low_latency {
+            ids.p_next = std::ptr::null_mut();
+            device_info = device_info.push_next(&mut timeline).push_next(&mut ids);
+        }
         if ray_generation {
             rays = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default()
                 .ray_tracing_pipeline(true);
@@ -436,6 +468,7 @@ pub(in crate::native) unsafe fn create(
             instance.create_device(physical, &device_info, None)?,
             texture_tables,
             Enabled {
+                low_latency,
                 executable_stats,
                 shader_objects,
                 ray_generation,

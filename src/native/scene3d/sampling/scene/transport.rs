@@ -190,15 +190,14 @@ impl GpuTransport {
         } else {
             self.cache.frame_seeds(primary.extent().1)?
         };
-        let independent = !(settings.mode != TransportMode::Path
-            || self.sampling != PathSampling::Stratified
-            || !self.joint_mis
-            || self.caustic_splitting
-            || self.path_guiding
-            || self.vertex_merging
-            || self.photon_radius > 0.
-            || frame_seeds.is_some());
-        self.core.nee_feedback = independent;
+        // The disjoint cache passes still own exactly one vote per pixel.
+        self.core.nee_feedback = settings.mode == TransportMode::Path
+            && self.sampling == PathSampling::Stratified
+            && self.joint_mis
+            && !self.caustic_splitting
+            && !self.path_guiding
+            && !self.vertex_merging
+            && self.photon_radius <= 0.;
         if frame_seeds.is_some()
             && (settings.mode != TransportMode::Path
                 || settings.rays.samples != 1
@@ -255,7 +254,7 @@ impl GpuTransport {
         self.core.output()?;
         Some(&self.core.adaptive.as_ref()?.moments.samples[0])
     }
-    /// Select independent paths or a same-frame spatial cache.
+    /// Select independent paths or reuse diffuse light via ORCA, `SHaRC` or both.
     pub const fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
     }

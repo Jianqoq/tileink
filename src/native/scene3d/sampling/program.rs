@@ -145,7 +145,7 @@ pub(super) fn configured_kernel<'a>(
             "next_queue" | "local_counts" | "path_state" | "frame_grid" | "nee_output"
             | "launch" | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" => {
+            "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read" => {
                 (R::Buffer, B::ReadBuffer)
             }
             "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),

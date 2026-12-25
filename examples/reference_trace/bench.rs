@@ -25,7 +25,7 @@ pub(super) fn cache() -> Result<RadianceCache> {
         }
     }
     match env::var("TRACE_CACHE").as_deref() {
-        Ok("orca") => Ok(RadianceCache::Orca {
+        Ok(mode @ ("orca" | "orca+sharc")) => Ok(RadianceCache::Orca {
             seed_percent: parameter(
                 "TRACE_ORCA_SEED_PERCENT",
                 RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
@@ -34,7 +34,9 @@ pub(super) fn cache() -> Result<RadianceCache> {
                 "TRACE_ORCA_VOXEL_SIZE",
                 RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
             )?,
-        }),
+        }
+        .with_sharc(mode == "orca+sharc")),
+        Ok("sharc") => Ok(RadianceCache::Sharc),
         Err(env::VarError::NotPresent) | Ok("off") => Ok(RadianceCache::Native),
         _ => Err("invalid TRACE_CACHE".into()),
     }

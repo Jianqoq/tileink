@@ -132,6 +132,12 @@ pub unsafe fn create_presentation_device(
 }
 
 impl PresentationFeatures {
+    /// Whether the device enabled NV low latency 2, present IDs and timeline semaphores.
+    #[must_use]
+    pub const fn supports_reflex(&self) -> bool {
+        self.enabled.low_latency
+    }
+
     /// Import the device associated with this negotiation. The actual descriptor
     /// indexing and semaphore flags replace the values in `descriptor`.
     ///
@@ -151,7 +157,7 @@ impl PresentationFeatures {
             ));
         }
         descriptor.texture_tables = self.tables;
-        descriptor.timeline_semaphores = false;
+        descriptor.timeline_semaphores = self.enabled.low_latency;
         NativeContext::import_vulkan(descriptor, self.enabled)
     }
 }

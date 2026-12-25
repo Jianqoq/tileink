@@ -1,11 +1,15 @@
-// ORCA-style, same-frame reuse. A buffer-only clear precedes the two
-// disjoint camera dispatches. Each output pixel has exactly one owner.
-// Only a seed inserts radiance. No reconstructed path can feed itself.
+// Disjoint camera dispatches. Each output pixel has exactly one owner.
+// Only full seeds insert radiance. No reconstructed path can feed itself.
+#if TI_ORCA
 struct TiFrameVertex {
     float3 position,normal,prefix,throughput;
     uint material;
-    bool specular;
 };
+#endif
+
+bool ti_frame_diffuse(float4 m[16],TiLobes l){
+    return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && l.alpha.x*l.alpha.y>=0.01500625f;
+}
 
 bool ti_frame_pixel(inout uint2 p){
     uint2 size=settings.region.xy;
@@ -18,7 +22,7 @@ bool ti_frame_pixel(inout uint2 p){
     uint col=cell.x,row=cell.y;
     uint2 lo=cell*extent;
 #else
-    uint2 plan=TI_RAW(18).xy; // seed count, stratified rows
+    uint2 plan=TI_RAW(22).xy; // seed count, stratified rows
     // Divide the exact budget among rows, spreading the remainder evenly.
     // The inverse floor partition assigns a unique cell to every pixel.
     uint row=seed?p.y:((p.y+1u)*plan.y-1u)/size.y;
@@ -40,6 +44,7 @@ bool ti_frame_pixel(inout uint2 p){
     return seed || any(p!=selected);
 }
 
+#if TI_ORCA
 static const uint TI_FRAME_LEVELS=5u;
 
 // Every matching cell has the same coarsest parent and material. A set
@@ -59,7 +64,7 @@ uint2 ti_frame_mask(float3 position,uint material){
 
 // A bounded probe failure is a cache miss. Use independent hashes for the
 // address and identity. Keep different materials and normal bins separate.
-uint ti_frame_slot(float3 position,float3 n,uint material,uint level,bool insert){
+uint ti_frame_slot(float3 position,float3 n,uint material,uint level){
     float3 voxel=floor(position*(asfloat(TI_RAW(18).w)/float(1u<<level)));
     if(!all(abs(voxel)<2147483648.0f))return ~0u;
     uint3 q=asuint(int3(voxel));
@@ -71,20 +76,25 @@ uint ti_frame_slot(float3 position,float3 n,uint material,uint level,bool insert
     [loop]for(uint j=0;j<6u;j++){
         uint a=24u*((slot+j)&mask);
         uint old;
-        if(insert)frame_grid.InterlockedCompareExchange(a,0u,tag,old);
-        else old=frame_grid.Load(a);
-        if(old==tag || (insert && old==0u))return a;
-        if(!insert && old==0u)break;
+#if TI_FRAME_SEED
+        frame_grid.InterlockedCompareExchange(a,0u,tag,old);
+        if(old==tag || old==0u)return a;
+#else
+        old=frame_grid.Load(a);
+        if(old==tag)return a;
+        if(old==0u)break;
+#endif
     }
     return ~0u;
 }
 
+#if !TI_FRAME_SEED
 bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 result){
     result=0;
     uint2 cover=ti_frame_mask(position,material);
     if((frame_grid.Load(cover.x)&cover.y)==0u)return false;
     [loop]for(uint k=0;k<TI_FRAME_LEVELS;k++){
-        uint a=ti_frame_slot(position,normal,material,k,false);
+        uint a=ti_frame_slot(position,normal,material,k);
         if(a==~0u)continue;
         uint4 z=frame_grid.Load4(a+4u);
         if(z.w>0u && (frame_grid.Load(a+20u)&1u)==0u){
@@ -95,11 +105,7 @@ bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 resu
     return false;
 }
 
-// Keep exactly the same material gate in the seed, full and queued paths.
-bool ti_frame_diffuse(float4 m[16],TiLobes l){
-    return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && l.alpha.x*l.alpha.y>=0.01500625f;
-}
-
+#else
 void ti_frame_insert(TiFrameVertex v,float3 radiance){
     // Only the suffix belongs to the cell. Reject overflow for the entire
     // cell rather than darkening HDR samples by clamping their energy.
@@ -109,7 +115,7 @@ void ti_frame_insert(TiFrameVertex v,float3 radiance){
     uint2 cover=ti_frame_mask(v.position,v.material);
     frame_grid.InterlockedOr(cover.x,cover.y);
     [loop]for(uint k=0;k<TI_FRAME_LEVELS;k++){
-        uint a=ti_frame_slot(v.position,v.normal,v.material,k,true);
+        uint a=ti_frame_slot(v.position,v.normal,v.material,k);
         if(a==~0u)continue;
         uint x,y,z;
         frame_grid.InterlockedAdd(a+4u,add.x,x);
@@ -119,3 +125,5 @@ void ti_frame_insert(TiFrameVertex v,float3 radiance){
         if(overflow || any(uint3(x,y,z)>~add))frame_grid.InterlockedOr(a+20u,1u);
     }
 }
+#endif
+#endif

@@ -141,7 +141,7 @@ In automatic mode, `RaySettings::exposure` is exposure compensation. After recon
 
 `pbr::Material::exclude_from_nee` defaults to false. Opting in passes direct light through a cover while keeping camera and continuation visibility. This artistic control can bias lighting.
 
-NEE-AT selects lights on DX12 and Vulkan. Forward draws and reverse MIS use matching discrete probabilities from current light power. One light takes unit probability. A pair can use exact local scores. ORCA, adaptive, guided and offline paths use proposals independent of previous feedback.
+NEE-AT selects lights on DX12 and Vulkan. Forward draws and reverse MIS use matching discrete probabilities from current light power. One light takes unit probability. A pair can use exact local scores. Single-sample stratified paths can still supply feedback during cache updates and lookups. Adaptive, guided and offline paths use proposals independent of previous feedback.
 
 Stratified Path with joint MIS and no cache, guiding or caustic branching enables local feedback. All samples share the current table. Feedback advances once per frame. Nearby triangles of comparable power and consistent orientation can share a sampling entry. Sampling resolves the original triangle, texture and visibility. Edits respond to current power.
 
@@ -162,13 +162,15 @@ All modes support emissive textures on PBR materials. Four subtriangle centroids
 
 Selected pixels rotate over time. Their lighting receives inverse probability weighting. Lower rates add noise, especially on moving edges, highlights and newly visible surfaces. Switching rates resets RR history. At 1080p, 75% permits up to 1,555,200 lighting paths while still producing guides for 2,073,600 pixels. Only part of the rendering cost scales with the percentage.
 
-Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radiance caching, path guiding and caustic branches. External plugins opt in through `supports_sparse_lighting`. Use **Lighting pixels** in Blender or press **F2** in the scene player. ORCA has a separate seed percentage that controls how many paths populate the indirect lighting cache.
+Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radiance caching, path guiding and caustic branches. External plugins opt in through `supports_sparse_lighting`. Use **Lighting pixels** in Blender or open **F12 → Rendering → Lighting pixels** in the scene player. ORCA has a separate seed percentage that controls how many paths populate the indirect lighting cache.
 
-## ORCA current-frame indirect light cache
+## ORCA and SHaRC indirect lighting caches
 
 `RadianceCache::Native` is the default and appears as Off in the UI. Pass `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` to `GpuTransport::set_cache` or set `pbr::RaySettings::cache`. The percentage controls the seed pixel count. The cell size gives the finest grid spacing in scene units. Every pixel traces a camera ray. Eligible diffuse secondary hits can share indirect light from this frame’s seeds. Misses continue tracing. Sharing can alter indirect detail. Use Off for reference frames.
 
-Use Path, stratified sampling, 1 SPP and at least two bounces. Disable guiding, caustic splitting and photons. Roulette applies only to paths outside the seed set. Set a positive percentage up to 100%. At 100% the renderer bypasses the cache. Temporal denoising retains its own history.
+Use Path, stratified sampling, 1 SPP and at least two bounces. Disable guiding, caustic splitting and photons. Roulette applies only to paths outside the seed set. Set a positive percentage up to 100%. A 100% seed budget bypasses only ORCA. Temporal denoising retains its own history.
+
+Use `RadianceCache::Native.with_orca(true).with_sharc(true)` for both caches. On its own, `RadianceCache::Sharc` uses 4% of pixels to update a world-space hash. Consecutive frames can reuse diffuse radiance indexed by position, distance level, normal, material and albedo. When combined, both use the same ORCA seed set. Lookup tries the current frame first, then history on a miss. Each path can substitute its remaining radiance only once. This is an independent implementation without an NVIDIA cache SDK dependency. Memory and performance depend on the workload.
 
 For eligible binary cutouts with shared RR guides, seed pixels trace to completion. At the first indirect hit, only paths that still need tracing enter the continuation queue. Off requires no cache grid.
 

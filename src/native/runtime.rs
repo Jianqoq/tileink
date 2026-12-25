@@ -16,6 +16,8 @@ pub(crate) use dx12::timing::Timer;
 pub(crate) use vulkan::timing::Timer;
 #[cfg(feature = "dx12")]
 mod dx12;
+#[cfg(feature = "dx12")]
+pub(in crate::native) use dx12::ray::nvapi;
 #[cfg(feature = "metal")]
 pub(crate) use metal::graphics::Timer;
 pub(super) mod graphics;

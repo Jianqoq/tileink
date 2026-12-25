@@ -1,4 +1,6 @@
-"""Run with Blender --factory-startup -b --python-exit-code 1 -P scripts/blender/test_orca.py.
+"""Check the ORCA and SHaRC switches in the native worker and Blender UI.
+
+Run with Blender --factory-startup -b --python-exit-code 1 -P scripts/blender/test_orca.py.
 
 Set TILEINK_BLENDER_DX12 and TILEINK_BLENDER_VULKAN to the release workers.
 Pass -- --rr to check RR history, fused primary hits and sampling fallbacks.
@@ -21,6 +23,7 @@ def exercise(backend):
     settings.samples = 1
     settings.bounces = 6
     settings.filter = "Off"
+    settings.sharc = False
     settings.orca_voxel_size = 0.125
     worker = tileink.Worker(backend)
     scene = tileink.SceneCache(worker.root)
@@ -32,6 +35,7 @@ def exercise(backend):
         graph = bpy.context.evaluated_depsgraph_get()
         request = scene.export(graph, tileink.camera_for(graph.scene_eval, graph, size), size)
         assert request["cache"] == cache
+        assert request.get("sharc", False) == settings.sharc
         if cache == "Orca":
             assert request["orca_seed_percent"] == percent
             assert request["orca_voxel_size"] == 0.125
@@ -50,6 +54,20 @@ def exercise(backend):
         raw = export("Off")
         reference, off = draw(raw, reset=True)
         assert not off["orca_active"] and off["orca_seed_pixels"] is None
+        assert not off["sharc_active"] and off["sharc_seed_pixels"] is None
+        settings.sharc = True
+        hashed = export("Off")
+        _, info = draw(hashed, reset=True)
+        assert not info["orca_active"] and info["sharc_active"], info
+        assert info["sharc_seed_pixels"] == int(0.04 * np.prod(size) + 0.5)
+        both = export("Orca")
+        _, info = draw(both, reset=True)
+        assert info["orca_active"] and info["sharc_active"], info
+        assert info["sharc_seed_pixels"] == info["orca_seed_pixels"] == int(np.prod(size) / 16 + 0.5)
+        _, info = draw(both, reset=True, orca_seed_percent=100.)
+        assert not info["orca_active"] and info["sharc_active"], info
+        assert info["sharc_seed_pixels"] == int(0.04 * np.prod(size) + 0.5)
+        settings.sharc = False
         for percent in (3., 6.25, 99., 100.):
             request = export("Orca", percent)
             pixels, info = draw(request, reset=True)
@@ -74,11 +92,13 @@ def exercise(backend):
         assert info["orca_seed_percent"] == 6.25 and info["orca_voxel_size"] == 0.0625
         for changes in (dict(orca_seed_percent=0.), dict(orca_seed_percent=101.),
                         dict(orca_voxel_size=0.), dict(samples=2), dict(bounces=1),
-                        dict(mode="Hybrid")):
+                        dict(cache="Off", sharc=True, samples=2), dict(sharc=True, bounces=1),
+                        dict(sharc=True, trace_percent=50), dict(mode="Hybrid")):
             try:
                 draw(default, **changes)
             except RuntimeError as error:
-                assert any(t in str(error) for t in ("ORCA", "frame cache")), error
+                expected = ("Hybrid",) if "mode" in changes else ("ORCA", "frame cache", "Sparse lighting")
+                assert any(t in str(error) for t in expected), error
             else:
                 raise AssertionError(changes)
         full = export("Orca", 100.)
@@ -86,6 +106,12 @@ def exercise(backend):
         b, info = draw(full, samples=2, reset=True)
         assert not info["orca_active"] and np.array_equal(a, b)
         if "--rr" in sys.argv:
+            for request in (hashed, both, hashed, raw):
+                for index in range(2):
+                    _, info = draw(request, filter="RR_RTXPT_F", reset=False)
+                    assert info["history_index"] == index, info
+                    assert info["sharc_active"] == request.get("sharc", False)
+                    assert info["orca_active"] == (request["cache"] == "Orca")
             for history, request in enumerate((raw, full, raw)):
                 _, info = draw(request, filter="RR_RTXPT_F", reset=history == 0)
                 assert info["history_index"] == history and not info["orca_active"], info
@@ -120,12 +146,14 @@ def exercise(backend):
                     _, info = draw(mapped, objects=objects, path_roulette=active, reset=True)
                     stages = info["timing"]["stages_ms"]
                     assert info["path_roulette"] is active and info["orca_active"], info
-                    assert "Primary visibility" in stages, (backend, side, shape, active, stages)
+                    # The combined transport now owns the camera hit and its RR guides.
+                    # Neither the cache update nor the lookup needs a second visibility pass.
+                    assert "Primary visibility" not in stages, (backend, side, shape, active, stages)
                     assert "Raster visibility" not in stages, stages
                     assert "Ray transport" in stages and "RTXPT Ray Reconstruction" in stages, stages
     finally:
         worker.close()
-    print("PASS ORCA", backend, flush=True)
+    print("PASS ORCA / SHaRC", backend, flush=True)
 
 
 if "--rr" in sys.argv:
@@ -136,6 +164,13 @@ try:
     scene = bpy.context.scene
     scene.render.engine = "TILEINK"
     assert scene.tileink.cache == "Off"
+    assert not scene.tileink.orca and not scene.tileink.sharc
+    scene.tileink.orca = True
+    assert scene.tileink.cache == "Orca" and not scene.tileink.sharc
+    scene.tileink.sharc = True
+    scene.tileink.orca = False
+    assert scene.tileink.cache == "Off" and scene.tileink.sharc
+    scene.tileink.sharc = False
     assert [(v.identifier, v.value) for v in scene.tileink.bl_rna.properties["cache"].enum_items] == [("Off", 0), ("Orca", 3)]
     assert scene.tileink.orca_seed_percent == 6.25 and scene.tileink.orca_voxel_size == 0.0625
     bpy.ops.mesh.primitive_plane_add(size=20, location=(0, 0, -1.001))

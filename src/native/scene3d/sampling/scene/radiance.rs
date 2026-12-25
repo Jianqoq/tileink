@@ -1,5 +1,7 @@
-//! Frame-local indirect light sharing. No temporal history or external SDK.
+//! Optional indirect light reuse. Only `SHaRC` keeps world-space history.
 use super::{Result, invalid};
+
+pub(super) const SHARC_BYTES: u32 = 40;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub enum RadianceCache {
@@ -14,18 +16,44 @@ pub enum RadianceCache {
         /// Smallest cell size in world units.
         voxel_size: f32,
     },
+    /// Spatially hashed radiance accumulated across successive frames of one view.
+    Sharc,
+    /// ORCA first, then the temporal hash on a miss. Both use the same seed paths.
+    OrcaSharc {
+        /// Percentage of pixels used by the shared seed pass.
+        seed_percent: f32,
+        /// ORCA's finest cell in world units. `SHaRC` uses its own distance scale.
+        voxel_size: f32,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CacheKind {
+    Orca,
+    Sharc,
+    Both,
+}
+impl CacheKind {
+    pub const fn orca(self) -> bool {
+        !matches!(self, Self::Sharc)
+    }
+    pub const fn sharc(self) -> bool {
+        !matches!(self, Self::Orca)
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) struct FrameSeeds {
+    pub kind: CacheKind,
     pub count: u32,
     pub rows: u32,
     pub scale: f32,
 }
 
-// The kernel key depends only on work coverage and uniformity. Two
-// different percentages can share a pipeline when their dispatches match.
+// The key also selects which cache routines are compiled into the kernel.
+// Different percentages can share a pipeline when their dispatches match.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SeedGrid {
+    pub kind: CacheKind,
     pub extent: [u32; 2],
     pub cell: Option<[u32; 2]>,
 }
@@ -33,6 +61,7 @@ impl FrameSeeds {
     pub fn grid(self, [w, h]: [u32; 2]) -> SeedGrid {
         let cols = self.count.div_ceil(self.rows);
         SeedGrid {
+            kind: self.kind,
             extent: [cols, self.rows],
             cell: (self.count.is_multiple_of(self.rows)
                 && w.is_multiple_of(cols)
@@ -47,6 +76,62 @@ impl RadianceCache {
     pub const DEFAULT_ORCA_SEED_PERCENT: f32 = 6.25;
     /// Smallest cell in scene units. Larger levels double its side length.
     pub const DEFAULT_ORCA_VOXEL_SIZE: f32 = 0.0625;
+    /// One rotating full path per 5x5 cell where the viewport divides evenly.
+    pub const SHARC_SEED_PERCENT: f32 = 4.;
+
+    #[must_use]
+    pub const fn uses_sharc(self) -> bool {
+        matches!(self, Self::Sharc | Self::OrcaSharc { .. })
+    }
+
+    /// Returns the ORCA seed percentage and cell size when enabled.
+    #[must_use]
+    pub const fn orca_settings(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Orca {
+                seed_percent,
+                voxel_size,
+            }
+            | Self::OrcaSharc {
+                seed_percent,
+                voxel_size,
+            } => Some((seed_percent, voxel_size)),
+            _ => None,
+        }
+    }
+
+    /// Toggle spatial hashing without changing the ORCA controls.
+    #[must_use]
+    pub const fn with_sharc(self, enabled: bool) -> Self {
+        match (self.orca_settings(), enabled) {
+            (Some((seed_percent, voxel_size)), true) => Self::OrcaSharc {
+                seed_percent,
+                voxel_size,
+            },
+            (Some((seed_percent, voxel_size)), false) => Self::Orca {
+                seed_percent,
+                voxel_size,
+            },
+            (None, true) => Self::Sharc,
+            (None, false) => Self::Native,
+        }
+    }
+
+    /// Enable ORCA with the current or default settings, or disable it independently.
+    #[must_use]
+    pub const fn with_orca(self, enabled: bool) -> Self {
+        if !enabled {
+            Self::Native.with_sharc(self.uses_sharc())
+        } else if self.orca_settings().is_some() {
+            self
+        } else {
+            Self::Orca {
+                seed_percent: Self::DEFAULT_ORCA_SEED_PERCENT,
+                voxel_size: Self::DEFAULT_ORCA_VOXEL_SIZE,
+            }
+            .with_sharc(self.uses_sharc())
+        }
+    }
 
     /// Exact number of seed pixels, rounded to the nearest pixel (minimum one).
     /// This is the seed budget. Misses and unsuitable materials still trace full paths.
@@ -62,12 +147,17 @@ impl RadianceCache {
     }
 
     pub(super) fn frame_seeds(self, size: [u32; 2]) -> Result<Option<FrameSeeds>> {
-        let Self::Orca {
-            voxel_size,
-            seed_percent,
-        } = self
-        else {
-            return Ok(None);
+        let (kind, seed_percent, voxel_size) = match self {
+            Self::Native => return Ok(None),
+            Self::Sharc => (CacheKind::Sharc, Self::SHARC_SEED_PERCENT, 1.),
+            Self::Orca {
+                seed_percent,
+                voxel_size,
+            } => (CacheKind::Orca, seed_percent, voxel_size),
+            Self::OrcaSharc {
+                seed_percent,
+                voxel_size,
+            } => (CacheKind::Both, seed_percent, voxel_size),
         };
         let count = Self::orca_seed_count(seed_percent, size)?;
         let scale = voxel_size.recip();
@@ -78,6 +168,9 @@ impl RadianceCache {
         }
         let [w, h] = size;
         if count == w * h {
+            if kind == CacheKind::Both {
+                return Self::Sharc.frame_seeds(size);
+            }
             return Ok(None);
         }
         // Each row has floor(count/rows) or ceil(count/rows) nonempty
@@ -86,17 +179,66 @@ impl RadianceCache {
             .sqrt()
             .round() as u32)
             .clamp(count.div_ceil(w), count.min(h));
-        Ok(Some(FrameSeeds { count, rows, scale }))
+        Ok(Some(FrameSeeds {
+            kind,
+            count,
+            rows,
+            scale,
+        }))
     }
 
     pub(in crate::native::scene3d) fn for_view(self, size: [u32; 2]) -> Result<Self> {
         // A full seed budget performs exactly the Native calculation. Reusing
         // the canonical settings avoids a pointless viewport/history reset.
-        if matches!(self, Self::Orca { .. }) && self.frame_seeds(size)?.is_none() {
-            return Ok(Self::Native);
-        }
-        Ok(self)
+        Ok(match self.frame_seeds(size)? {
+            None => Self::Native,
+            Some(s) if s.kind == CacheKind::Sharc => Self::Sharc,
+            Some(_) => self,
+        })
     }
+}
+
+#[test]
+fn radiance_cache_switches_are_independent_and_share_one_seed_batch() {
+    use RadianceCache as C;
+    let size = [1920, 1080];
+    let standalone = C::Native.with_sharc(true);
+    let orca = C::Orca {
+        seed_percent: 3.,
+        voxel_size: 0.125,
+    };
+    let both = orca.with_sharc(true);
+    assert_eq!(both.with_sharc(false), orca);
+    assert_eq!(both.with_orca(false), standalone);
+    assert_eq!(both.with_orca(true), both);
+    assert_eq!(
+        standalone.with_orca(true),
+        C::Native.with_orca(true).with_sharc(true)
+    );
+    assert_eq!(standalone.with_sharc(false), C::Native);
+    let seeds = both.frame_seeds(size).unwrap().unwrap();
+    assert_eq!(seeds.count, 62_208);
+    assert_eq!(seeds.scale, 8.);
+    assert_eq!(seeds.grid(size).kind, CacheKind::Both);
+    assert_eq!(standalone.frame_seeds(size).unwrap().unwrap().count, 82_944);
+    assert_eq!(
+        C::OrcaSharc {
+            seed_percent: 100.,
+            voxel_size: 0.125
+        }
+        .for_view(size)
+        .unwrap(),
+        C::Sharc
+    );
+    assert_eq!(both.for_view([1, 1]).unwrap(), C::Native);
+    assert!(
+        C::OrcaSharc {
+            seed_percent: 2.,
+            voxel_size: f32::NAN
+        }
+        .for_view(size)
+        .is_err()
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 mod cluster;
 mod compact;
 mod micromap;
-mod nvapi;
+pub(in crate::native) mod nvapi;
 mod partition;
 mod pose;
 mod workspace;

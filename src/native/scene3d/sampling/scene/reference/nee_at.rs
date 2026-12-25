@@ -36,7 +36,7 @@ impl Stamp {
             ],
         })
     }
-    fn follows_camera(&self, prior: &Self) -> bool {
+    pub(super) fn follows_camera(&self, prior: &Self) -> bool {
         self.serial == prior.serial.wrapping_add(1)
             && self.frame == prior.frame.wrapping_add(1)
             && self.stream.ptr_eq(&prior.stream)

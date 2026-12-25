@@ -222,8 +222,8 @@ pub(crate) enum Filter {
 enum Mode {
     Path,
 }
-#[derive(Deserialize)]
-enum Cache {
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+pub(crate) enum Cache {
     Off,
     Orca,
 }
@@ -262,13 +262,13 @@ pub(crate) struct RenderRequest {
     pub samples: u32,
     pub bounces: u32,
     #[serde(default)]
-    display_exposure: f32,
+    pub display_exposure: f32,
     #[serde(default)]
     display: pbr::RayDisplay,
     #[serde(default)]
     pub path_roulette: bool,
     pub trace_percent: Option<u32>,
-    roulette_threshold: Option<f32>,
+    pub roulette_threshold: Option<f32>,
     pub filter: Filter,
     #[serde(default)]
     pub queue_ahead: bool,
@@ -281,9 +281,11 @@ pub(crate) struct RenderRequest {
     lod_cache_mib: Option<u32>,
     #[serde(flatten)]
     profiling: FrameProfiling,
-    cache: Cache,
-    orca_seed_percent: Option<f32>,
-    orca_voxel_size: Option<f32>,
+    pub cache: Cache,
+    #[serde(default)]
+    pub sharc: bool,
+    pub orca_seed_percent: Option<f32>,
+    pub orca_voxel_size: Option<f32>,
     #[serde(default)]
     pub single_frame: bool,
     pub reset: bool,
@@ -465,10 +467,42 @@ pub(crate) struct Session {
     pub target: Option<NativeTexture>,
     material_rows: Vec<(u64, usize)>,
     pending: Option<Vec<tileink::NativeSubmission>>,
+    /// Completed viewport render only. The host has not submitted its overlay
+    /// or presentation yet. A queued view reports the previous render.
+    pub viewport_gpu: Option<ViewportGpu>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ViewportGpu {
+    pub setup: f64,
+    pub transport: f64,
+    pub reconstruction: f64,
+    pub display: f64,
+}
+
+impl ViewportGpu {
+    fn measure(jobs: impl Iterator<Item = tileink::NativeSubmission>) -> Result<Option<Self>> {
+        let mut complete = true;
+        let mut gpu = Self::default();
+        for job in jobs {
+            let stage = match job.pass_info().map(|p| p.0) {
+                Some("Ray transport") => &mut gpu.transport,
+                Some("RTXPT Ray Reconstruction") => &mut gpu.reconstruction,
+                Some("Ray display") => &mut gpu.display,
+                _ => &mut gpu.setup,
+            };
+            if let Some(duration) = job.wait_with_gpu_time()? {
+                *stage += duration.as_secs_f64() * 1000.;
+            } else {
+                complete = false;
+            }
+        }
+        Ok((complete && gpu.transport > 0.).then_some(gpu))
+    }
 }
 impl RenderRequest {
     pub(crate) fn can_subsample(&self) -> bool {
-        self.filter != Filter::Off && self.samples == 1 && matches!(self.cache, Cache::Off)
+        self.filter != Filter::Off && self.samples == 1 && self.cache == Cache::Off && !self.sharc
     }
 }
 
@@ -493,6 +527,7 @@ impl Session {
             target: None,
             material_rows: Vec::new(),
             pending: None,
+            viewport_gpu: None,
         }
     }
     fn assets(&mut self, ctx: &NativeContext, dir: &Path, f: &RenderRequest) -> Result<usize> {
@@ -828,12 +863,9 @@ impl Session {
                     .orca_voxel_size
                     .unwrap_or(RadianceCache::DEFAULT_ORCA_VOXEL_SIZE),
             },
-        };
-        let seeds = if let RadianceCache::Orca {
-            seed_percent,
-            voxel_size,
-        } = cache
-        {
+        }
+        .with_sharc(f.sharc);
+        let seeds = if let Some((seed_percent, voxel_size)) = cache.orca_settings() {
             Some((
                 seed_percent,
                 voxel_size,
@@ -1079,9 +1111,15 @@ impl Session {
             Some(result.submissions)
         };
         if viewport {
-            for job in completed.into_iter().flatten() {
-                job.wait()?;
-            }
+            self.viewport_gpu = if profile {
+                let producer = self.programs.submission.take();
+                ViewportGpu::measure(producer.into_iter().chain(completed.into_iter().flatten()))?
+            } else {
+                for job in completed.into_iter().flatten() {
+                    job.wait()?;
+                }
+                None
+            };
             self.animation_start
                 .get_or_insert_with(std::time::Instant::now);
             self.resident = Some(layout);
@@ -1174,7 +1212,11 @@ impl Session {
             "trace_percent":settings.lighting_rate.percent(),
             "path_roulette":settings.uses_path_roulette(),
             "roulette_threshold":settings.uses_path_roulette().then_some(settings.roulette_threshold),
-            "orca_active":matches!(plan.cache,RadianceCache::Orca{..}),
+            "orca_active":plan.cache.orca_settings().is_some(),
+            "sharc_active":plan.cache.uses_sharc(),
+            "sharc_seed_pixels":if plan.cache.uses_sharc() {
+                Some(RadianceCache::orca_seed_count(plan.cache.orca_settings().map_or(RadianceCache::SHARC_SEED_PERCENT,|v|v.0),f.size)?)
+            }else{None},
             "orca_seed_percent":seeds.map(|(pct,_,_)|pct),
             "orca_voxel_size":seeds.map(|(_,size,_)|size),
             "orca_seed_pixels":seeds.map(|(_,_,count)|count),

@@ -102,7 +102,7 @@ class Settings(bpy.types.PropertyGroup):
     path_roulette: BoolProperty(
         name="Russian roulette", default=False, update=update_settings,
         description="Randomly terminate weak paths after the first indirect hit and reweight survivors. "
-                    "Can increase noise. Requires Path and 2+ bounces. ORCA seeds skip roulette",
+                    "Can increase noise. Requires Path and 2+ bounces. Radiance cache seeds skip roulette",
     )
     roulette_threshold: FloatProperty(
         name="Survival threshold", default=0.25, min=0.0001, max=1.0, precision=6,
@@ -130,12 +130,22 @@ class Settings(bpy.types.PropertyGroup):
         ],
     )
     cache: EnumProperty(
-        update=update_settings, name="Radiance cache", default="Off",
+        update=update_settings, name="ORCA", default="Off",
         # Preserve serialized identifiers. Retired numeric values must never activate reuse.
         items=[
-            ("Off", "Off", "Trace independent paths", 0),
+            ("Off", "Off", "Disable same-frame reuse", 0),
             ("Orca", "ORCA (experimental)", "Share diffuse path tails within one frame. Requires Path, 1 SPP and at least two bounces", 3),
         ],
+    )
+    # Keep the original enum as the single source of truth for older .blend files.
+    orca: BoolProperty(
+        name="ORCA", description="Reuse diffuse light within this frame",
+        get=lambda self: self.cache == "Orca",
+        set=lambda self, enabled: setattr(self, "cache", "Orca" if enabled else "Off"),
+    )
+    sharc: BoolProperty(
+        name="SHaRC", default=False, update=update_settings,
+        description="Reuse world-space indirect light across frames. Can run alongside ORCA",
     )
     orca_seed_percent: FloatProperty(
         name="ORCA seed pixels", subtype="PERCENTAGE",
@@ -225,8 +235,11 @@ class RenderPanel(bpy.types.Panel):
                 section.prop(settings, "lod_cache_mib")
             if rtx and settings.cluster_source != "Auto":
                 section.label(text="Explicit groups keep original detail", icon="INFO")
-        for key in ("samples", "bounces", "filter", "cache"):
+        for key in ("samples", "bounces", "filter"):
             self.layout.prop(settings, key)
+        caches = self.layout.row(align=True)
+        caches.prop(settings, "orca")
+        caches.prop(settings, "sharc")
         row = self.layout.row()
         row.enabled = sparse_lighting_available(settings)
         row.prop(settings, "trace_percent")
@@ -241,10 +254,11 @@ class RenderPanel(bpy.types.Panel):
             self.layout.prop(settings, "orca_seed_percent")
             if settings.orca_seed_percent < 100.0:
                 self.layout.prop(settings, "orca_voxel_size")
-                if settings.samples != 1 or settings.bounces < 2:
-                    self.layout.label(text="Requires Path, 1 SPP, 2+ bounces", icon="ERROR")
             else:
-                self.layout.label(text="Full paths, cache bypassed")
+                self.layout.label(text="100% bypasses ORCA")
+        if settings.sharc or (settings.orca and settings.orca_seed_percent < 100.0):
+            if settings.samples != 1 or settings.bounces < 2:
+                self.layout.label(text="Requires Path, 1 SPP, 2+ bounces", icon="ERROR")
 
 
 def camera_for(scene, graph, size):

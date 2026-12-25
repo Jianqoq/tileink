@@ -505,6 +505,8 @@ fn frame_cache_preserves_direct_light_and_native_guides() -> Result<()> {
             seed_percent: 6.25,
             voxel_size: 0.125,
         },
+        RadianceCache::Sharc,
+        RadianceCache::Sharc.with_orca(true),
     ] {
         let settings = pbr::RaySettings {
             mode: TransportMode::Path,
