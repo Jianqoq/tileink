@@ -72,7 +72,7 @@ impl InstanceKey {
             f32::from_bits(revision),
             f32::from_bits(self.alpha | (u32::from(skip) << 31)),
             f32::from_bits(self.material as u32),
-            f32::from_bits(self.uv_pattern),
+            f32::from_bits(opacity.uv_word(self.slot, self.uv_pattern)),
         ]
     }
 }

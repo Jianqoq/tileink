@@ -5,6 +5,8 @@ mod clusters;
 mod continuations;
 #[path = "sampling_query/coverage.rs"]
 mod coverage;
+#[path = "sampling_query/cutouts.rs"]
+mod cutouts;
 #[path = "support/graphics.rs"]
 mod graphics;
 #[path = "sampling_query/integration.rs"]

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 mod aa;
 mod mesh_layout;
-use mesh_layout::MeshLayout;
+use mesh_layout::{CutoutSupport, MeshLayout};
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) mod mega;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -82,6 +82,8 @@ pub struct Mesh {
     // need a byte per triangle. Shading keeps using the original UVs.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     opacity_faces: Option<Rc<[u8]>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    opacity_charts: Option<Rc<crate::native::runtime::ray::opacity::charts::Charts>>,
     primitive_id: graphics::PrimitiveId,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     cluster_width: u32,
@@ -289,11 +291,12 @@ impl Mesh {
         attributes: Option<&[pbr::Attributes]>,
         groups: ClusterSource<'_>,
     ) -> Result<Self, NativeError> {
-        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        let allow_faces = context.adapter.opacity_micromaps();
-        #[cfg(feature = "metal")]
-        let allow_faces = false;
-        let layout = MeshLayout::inspect(vertices, indices, attributes.is_some(), allow_faces)?;
+        let layout = MeshLayout::inspect(
+            vertices,
+            indices,
+            attributes.is_some(),
+            CutoutSupport::new(context),
+        )?;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let settings = context.mega_geometry_settings();
         #[cfg(any(feature = "dx12", feature = "vulkan"))]

@@ -124,7 +124,7 @@ With the two worker paths set, run the focused Blender check on a machine suppor
 blender --background --factory-startup --python-exit-code 1 --python scripts/blender/test_ray_clusters.py
 ```
 
-### Optional DX12 runtime for foliage
+### Optional DX12 runtime for opacity micromaps
 
 With Microsoft.Direct3D.D3D12 1.620 extracted to `target/agilitysdk`, you can build a separate local zip for DXR 1.2 opacity micromaps.
 
@@ -133,6 +133,22 @@ With Microsoft.Direct3D.D3D12 1.620 extracted to `target/agilitysdk`, you can bu
 ```
 
 Install `target/blender-620/tileink-windows-x64.zip` from disk. This version packages Microsoft's signed x64 `D3D12Core.dll` and exports the SDK selection from the DX12 executable at startup. The renderer and NGX share the same runtime. The standard package and any system-wide settings stay unchanged. A worker path override takes precedence over the bundled worker.
+
+The standalone player can opt into the same runtime. After the build above verifies and stages the Microsoft package, run these commands from the repository root. Keep the runtime folder beside the new executable. The ordinary player uses the system runtime.
+
+```powershell
+cargo rustc --locked --release --no-default-features --features dx12 --example scene_player -- `
+    '-Clink-arg=/EXPORT:D3D12SDKVersion,DATA' '-Clink-arg=/EXPORT:D3D12SDKPath,DATA'
+if ($LASTEXITCODE) { throw "Player build failed" }
+$player = "target/scene-player/dx12-620"
+$runtime = "$player/Tileink.D3D12.620"
+New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+Copy-Item -LiteralPath "target/blender-620/tileink/bin/Tileink.D3D12.620/D3D12Core.dll" -Destination $runtime
+Copy-Item -LiteralPath "target/release/examples/scene_player.exe" -Destination $player
+& "$player/scene_player.exe" target/scene-player/Demo --rr
+```
+
+Both DX12 and Vulkan use hardware opacity micromaps when supported for eligible posed meshes and for rigid cutouts with repeated UV triangles and compatible BC7 alpha tests. Unknown coverage still goes through the shader. No export flag is needed.
 
 ### Optional NVIDIA bridge
 

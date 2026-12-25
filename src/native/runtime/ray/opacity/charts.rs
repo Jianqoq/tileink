@@ -1,0 +1,232 @@
+//! Static cutouts with repeated, arbitrary UV triangles. The chart table
+//! never depends on the material, so it can survive edits to the atlas.
+use super::{MAP_BYTES, N, bc7::Bounds, index};
+use std::{collections::HashMap, rc::Rc};
+
+type UvTriangle = [[f32; 2]; 3];
+pub(in crate::native) struct Charts {
+    uv: Box<[UvTriangle]>,
+    faces: Box<[u16]>,
+    pub(in crate::native) map_eligible: bool,
+}
+
+impl Charts {
+    /// Limit micromaps plus indices to the cost of the unindexed vertices.
+    /// Small meshes can still share the scene's compact UV lookup even
+    /// when baking a micromap per UV triangle would be too expensive.
+    pub(in crate::native) fn collect(
+        triangles: &[[u32; 3]],
+        vertex_bytes: usize,
+        uv: impl Fn(u32) -> [f32; 2],
+    ) -> Option<Self> {
+        let map_limit = triangles.len() * (3 * vertex_bytes - 2) / MAP_BYTES;
+        // Allow one small (32 KiB) index and UV table per mesh. Stop
+        // scanning unrelated high-entropy meshes once neither budget fits.
+        let small_limit = (32usize * 1024).saturating_sub(triangles.len().div_ceil(8) * 16) / 32;
+        let budget = map_limit.max(small_limit).min(i16::MAX as usize);
+        if budget == 0 || triangles.is_empty() {
+            return None;
+        }
+        let mut ids = HashMap::new();
+        let mut unique = Vec::new();
+        let mut faces = Vec::with_capacity(triangles.len());
+        for face in triangles {
+            let corners = face.map(&uv);
+            let bits = corners.map(|c| c.map(f32::to_bits));
+            let next = unique.len();
+            let id = *ids.entry(bits).or_insert(next);
+            if id == next {
+                if next >= budget {
+                    return None;
+                }
+                unique.push(corners);
+            }
+            faces.push(id as u16);
+        }
+        Some(Self {
+            map_eligible: unique.len() <= map_limit,
+            uv: unique.into(),
+            faces: faces.into(),
+        })
+    }
+
+    pub(in crate::native) fn triangles(&self) -> usize {
+        self.faces.len()
+    }
+
+    pub(in crate::native) fn rows(&self) -> usize {
+        self.faces.len().div_ceil(8) + 2 * self.uv.len()
+    }
+
+    /// Eight ordered triangle indices per row followed by two rows per
+    /// unique triangle. Retain the vertex bits, including signed zero.
+    pub(in crate::native) fn append(&self, data: &mut Vec<[f32; 4]>) {
+        let start = data.len();
+        data.resize(start + self.faces.len().div_ceil(8), [0.; 4]);
+        bytemuck::cast_slice_mut(&mut data[start..])[..self.faces.len()]
+            .copy_from_slice(&self.faces);
+        for &[[a, b], [c, d], [e, f]] in &self.uv {
+            data.extend([[a, b, c, d], [e, f, 0., 0.]]);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct AlphaTest {
+    bounds: Rc<Bounds>,
+    limit: u8,
+}
+impl PartialEq for AlphaTest {
+    fn eq(&self, other: &Self) -> bool {
+        self.limit == other.limit && Rc::ptr_eq(&self.bounds, &other.bounds)
+    }
+}
+impl Eq for AlphaTest {}
+
+impl AlphaTest {
+    pub(in crate::native) fn new(bounds: Rc<Bounds>, factor: f32, cutoff: f32) -> Option<Self> {
+        // Equality passes the shader's alpha test. Include headroom for
+        // floating point interpolation and multiplication before rejecting.
+        let rejects = |a: u8| factor * (f32::from(a) / 255.) + 64. * f32::EPSILON < cutoff;
+        if !rejects(bounds.lowest()) {
+            return None;
+        }
+        let limit = (bounds.lowest()..=255).rev().find(|&a| rejects(a))?;
+        Some(Self { bounds, limit })
+    }
+    fn write_map(&self, corners: UvTriangle, dst: &mut [u8]) {
+        let size = self.bounds.size().map(f64::from);
+        let axis = |k: usize| {
+            let [a, b, c] = corners.map(|uv| f64::from(uv[k]) * size[k]);
+            let magnitude = a.abs().max(b.abs()).max(c.abs()).max(size[k]);
+            // Wide or ill-conditioned coordinates are left to the shader.
+            // This also bounds the signed, unwrapped texel interval below.
+            if !magnitude.is_finite() || magnitude >= f64::from(1 << 28) {
+                return None;
+            }
+            let guard = 32. * f64::from(f32::EPSILON) * magnitude + 1e-4;
+            let du = (b - a) / N as f64;
+            let dv = (c - a) / N as f64;
+            let min = 0f64.min(du).min(dv) - guard;
+            let max = 0f64.max(du).max(dv) + guard;
+            Some(move |u: usize, v: usize, upper: usize| {
+                let origin = a - 0.5 + du * u as f64 + dv * v as f64;
+                // The upper triangle reflects the lower one about the
+                // diagonal. Include both neighbours of the bilinear filter.
+                let (lo, hi) = if upper == 0 {
+                    (origin + min, origin + max)
+                } else {
+                    (origin + du + dv - max, origin + du + dv - min)
+                };
+                (lo.floor() as i32, hi.floor() as i32 + 1)
+            })
+        };
+        let (Some(x), Some(y)) = (axis(0), axis(1)) else {
+            return;
+        };
+        for v in 0..N {
+            for u in 0..N - v {
+                for upper in 0..=usize::from(u + v + 1 < N) {
+                    let (l, r) = x(u, v, upper);
+                    let (t, b) = y(u, v, upper);
+                    if self.bounds.transparent([l, t], [r, b], self.limit) {
+                        let i = index(u, v, upper);
+                        dst[i / 4] &= !(3 << (2 * (i % 4)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct Indexed {
+    pub charts: Rc<Charts>,
+    pub test: AlphaTest,
+}
+
+impl PartialEq for Indexed {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.charts, &other.charts) && self.test == other.test
+    }
+}
+impl Eq for Indexed {}
+
+impl Indexed {
+    pub(super) fn bake(&self, count: u32) -> (Vec<u8>, Vec<u16>) {
+        debug_assert_eq!(self.charts.faces.len(), count as usize);
+        let mut maps = vec![0xaa; self.charts.uv.len() * MAP_BYTES];
+        for (&uv, dst) in self
+            .charts
+            .uv
+            .iter()
+            .zip(maps.as_chunks_mut::<MAP_BYTES>().0)
+        {
+            self.test.write_map(uv, dst);
+        }
+        (maps, self.charts.faces.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutout_map_index_preserves_corner_order_and_caps_low_reuse() {
+        let tris = [[0u32, 1, 2], [2, 1, 0], [3, 4, 5]].repeat(16);
+        let uv = |i| [[-0.1, 0.], [0.3, 2.75], [0.6, -2.5]][(i % 3u32) as usize];
+        assert!(!Charts::collect(&tris[..12], 32, uv).unwrap().map_eligible);
+        let unique: Vec<_> = (0..2048).map(|i| [i, 0, 1]).collect();
+        assert!(Charts::collect(&unique, 32, |i| [i as f32, 0.]).is_none());
+        let charts = Charts::collect(&tris, 32, uv).unwrap();
+        assert!(charts.map_eligible);
+        assert_eq!(charts.uv.len(), 2);
+        for (index, src) in charts.faces.iter().zip(&tris) {
+            assert_eq!(charts.uv[usize::from(*index)], src.map(uv));
+        }
+    }
+
+    #[test]
+    fn cutout_map_bounds_rotated_triangles_and_diagonals_at_repeat_seams() {
+        let mut bytes = 64u128.to_le_bytes().repeat(16 * 8);
+        for i in (1..128).step_by(5) {
+            bytes[i * 16] = 1; // RGB-only block, opaque
+        }
+        let bounds = Bounds::new([64, 32], &bytes).unwrap();
+        assert!(AlphaTest::new(bounds.clone(), 1., 1. / 255.).is_none());
+        let test = AlphaTest::new(bounds, 1., 0.5).unwrap();
+        let corners = [[-0.51, -1.5], [1.0, 1.25], [-0.13, 0.375]];
+        let mut map = [0xaa; MAP_BYTES];
+        test.write_map(corners, &mut map);
+        let mut transparent = 0;
+        for y in 0..N {
+            for x in 0..(N - y) {
+                for top in 0..=usize::from(x + y + 1 < N) {
+                    let i = index(x, y, top);
+                    if (map[i / 4] >> (2 * (i % 4))) & 3 != 0 {
+                        continue;
+                    }
+                    transparent += 1;
+                    // Independent brute-force check of the four texels at
+                    // each vertex of the lower or reflected upper triangle.
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+                        let u = (x + (dx ^ top)) as f32 / N as f32;
+                        let v = (y + (dy ^ top)) as f32 / N as f32;
+                        let texel = |k: usize, n: f32| {
+                            let [a, b, c] = corners.map(|uv| uv[k]);
+                            let t = (a * (1. - u - v) + b * u + c * v) * n - 0.5;
+                            (t.floor() as i32).rem_euclid(n as i32) as usize
+                        };
+                        for s in [texel(0, 64.), (texel(0, 64.) + 1) % 64] {
+                            for t in [texel(1, 32.), (texel(1, 32.) + 1) % 32] {
+                                assert_eq!(bytes[(t / 4 * 16 + s / 4) * 16], 64);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(transparent > 0 && transparent < N * N);
+    }
+}

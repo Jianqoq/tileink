@@ -206,6 +206,7 @@ impl Mesh {
             pose_levels: None,
             uv_pattern: 0,
             opacity_faces: None,
+            opacity_charts: None,
             primitive_id: crate::native::runtime::graphics::PrimitiveId::Hardware,
         })
     }

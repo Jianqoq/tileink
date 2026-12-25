@@ -196,7 +196,9 @@ for view_projection in cameras {
 
 `clas_pool_mib` 与 `geometry_pool_mib` 默认各 2048 MiB，按需增长。零会关闭对应的闲置保留。当前帧和未完成的命令保留所需资源，可以超过目标。`ctx.mega_geometry_usage()` 分别报告簇加速数据及受管顶点、索引的逻辑字节。纹理、图集、临时缓冲、TLAS 和 RR 另计。
 
-可通过 `SamplingDevice::supports_opacity_micromaps()` 确认硬件能力。受支持的动态镂空网格使用 Tileink 烘焙的不透明度微贴图（OMM）。UV0 各分量为 0 或 1 时，角点顺序可以不规则。只跳过能证明完全透明的区域，其他位置仍由着色器判断。`view.opacity_mapped_triangles()` 不重复统计共享网格和姿态的实例。
+可通过 `SamplingDevice::supports_opacity_micromaps()` 确认硬件能力。Tileink 为符合条件的镂空网格烘焙不透明度微贴图（OMM）。动态网格支持分量为 0 或 1 的 UV0 角点，顺序可以不规则。普通静态三角形可以复用任意形状的 UV 三角形，要求重复率足以抵消微图和索引的存储成本，且所有共享实例的 BC7 透明度测试兼容。仅跳过能证明完全透明的区域。遇到不确定的覆盖、互相冲突的实例或不支持微图的设备，仍由着色器逐次判断。`view.opacity_mapped_triangles()` 不重复统计共享网格和姿态的实例。
+
+共享 UV 表只需硬件光线查询，无需设备支持 OMM。当所有需要透明度测试的网格都能复用静态 UV0、使用重复寻址的块压缩硬裁剪贴图，且附加表平均不超过每三角形 8 字节时，Local 会从共享表读取三个角点的原始浮点 UV。变形网格、顶点透明度和高开销布局继续读取原顶点。
 
 **几何精度与光追结构可独立选择。** 用 `Mesh::with_continuous_lod(ctx, vertices, indices, attributes)?` 为网格创建层级。`pbr::Scene::max_error_pixels` 为零时保留原始三角形。正值允许光栅和光追共用一组完整的细化页。`Renderer3D::ray_scene()` 返回上一次光追绘制实际用到的几何，独立的 `Scene::queries` 仍遵循调用方的查询策略。简化后，命中实例 ID 仍指向原对象，三角形编号属于当前页。
 

@@ -10,6 +10,8 @@ mod paging;
 pub(super) struct Image {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) alpha_bounds: Option<std::rc::Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) block_bounds: Option<std::rc::Rc<crate::native::runtime::ray::opacity::BlockBounds>>,
     pub(super) base: [u32; 4],
     pub(super) mips: [u32; 4],
 }
@@ -183,6 +185,8 @@ impl Atlas {
             .map(|i| Image {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 alpha_bounds: None,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                block_bounds: None,
                 base: [0, i * h, w, h],
                 mips: [0; 4],
             })
@@ -330,7 +334,19 @@ impl Atlas {
                     format,
                     levels,
                 } => {
-                    rects.push(Page::append(&mut pages, format, levels, size)?);
+                    let rect = Page::append(&mut pages, format, levels, size)?;
+                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                    let rect = if format == BlockFormat::Bc7 && ctx.adapter.opacity_micromaps() {
+                        Image {
+                            block_bounds: crate::native::runtime::ray::opacity::BlockBounds::new(
+                                size, &levels[0],
+                            ),
+                            ..rect
+                        }
+                    } else {
+                        rect
+                    };
+                    rects.push(rect);
                     continue;
                 }
             };
@@ -357,6 +373,8 @@ impl Atlas {
                 }
             }
             rects.push(Image {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                block_bounds: None,
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 alpha_bounds: if ctx.adapter.opacity_micromaps() {
                     // Geometry is chosen after upload. Keep conservative partial
@@ -439,6 +457,17 @@ impl Atlas {
         self.at(self.slot(index))
             .lookup(m.maps[0]?.image)?
             .alpha_bounds
+            .clone()
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::scene3d) fn block_bounds(
+        &self,
+        index: usize,
+        m: &super::Material,
+    ) -> Option<std::rc::Rc<crate::native::runtime::ray::opacity::BlockBounds>> {
+        self.at(self.slot(index))
+            .lookup(m.maps[0]?.image)?
+            .block_bounds
             .clone()
     }
     /// Reuse the same UV encoding and resident texture as raster alpha tests.

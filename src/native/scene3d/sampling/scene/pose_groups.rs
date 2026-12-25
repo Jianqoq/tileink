@@ -24,7 +24,7 @@ pub(super) fn plan(build: &Build, keys: &[InstanceKey]) -> Option<Rc<PoseGroups>
         .map(|m| {
             let eligible = m.pose.is_some() && !m.clustered && m.cached.is_none();
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            let eligible = eligible && m.pose.as_ref().is_some_and(|p| p.cutout.is_none());
+            let eligible = eligible && m.pose.is_some() && m.cutout.is_none();
             if eligible { m.indices / 3 } else { 0 }
         })
         .collect::<Vec<_>>();

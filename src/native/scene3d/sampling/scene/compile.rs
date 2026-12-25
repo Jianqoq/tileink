@@ -6,6 +6,8 @@ use super::{
     invalid,
     opacity::Opacity,
 };
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+use crate::native::runtime::ray::opacity::{Corners, Cutout, charts::Indexed};
 use crate::native::runtime::ray::{Build, MeshInput, PoseInput};
 use std::{
     collections::{HashMap, HashSet},
@@ -46,6 +48,8 @@ pub(super) fn compile<'a>(
         refit: false,
     };
     let mut slots = HashMap::new();
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mut uv_slots = opacity.block_cutouts.then(std::collections::BTreeMap::new);
     // An index buffer shared by several LODs can be a member of different
     // compound BLAS. Keep one slot per leading cut, sharing the underlying
     // geometry, pose staging and history in all cases.
@@ -89,8 +93,6 @@ pub(super) fn compile<'a>(
             return Err(invalid("degenerate query triangles"));
         }
         let pose = chain.stream.map(|s| PoseInput {
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            cutout: None,
             source: Rc::clone(&s.storage),
             bounds: Rc::clone(&s.bounds),
             version: s.storage.version.get(),
@@ -155,7 +157,7 @@ pub(super) fn compile<'a>(
                 geometry.account(&d.context.mega_geometry.geometry);
             }
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            let pose = pose.map(|mut input| {
+            let cutout = if pose.is_some() {
                 if alpha != 0
                     && (mesh.uv_pattern != 0 || mesh.opacity_faces.is_some())
                     && let Some(tiles) = tiles.get_or_init(|| {
@@ -165,19 +167,34 @@ pub(super) fn compile<'a>(
                         )
                     })
                 {
-                    input.cutout = Some(crate::native::runtime::ray::opacity::Cutout {
+                    Some(Cutout::Corners(Corners {
                         tiles: Rc::clone(tiles),
                         pattern: mesh.uv_pattern,
                         faces: mesh.opacity_faces.clone(),
-                    });
+                    }))
+                } else {
+                    None
                 }
-                input
-            });
+            } else if !clustered
+                && mesh.lod.is_none()
+                && let Some(charts) = &mesh.opacity_charts
+                && charts.map_eligible
+                && let Some(test) = opacity.block_test(alpha)
+            {
+                Some(Cutout::Indexed(Indexed {
+                    charts: Rc::clone(charts),
+                    test: test.clone(),
+                }))
+            } else {
+                None
+            };
             if let Some(input) = &pose {
                 has_pose = true;
                 tangent_pose |= input.stride() != 32;
             }
             build.meshes.push(MeshInput {
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                cutout,
                 geometry: Rc::clone(&geometry),
                 vertices: mesh.vertices as u32,
                 indices: mesh.count,
@@ -203,6 +220,7 @@ pub(super) fn compile<'a>(
                         let slot = *prior.get(&key)?;
                         let m = &old.inputs[slot];
                         (m.pose.is_none()
+                            && m.cutout.is_none()
                             && m.clustered == clustered
                             && old.map.groups.as_ref()?.widths[slot] == 1)
                             .then(|| Rc::clone(&old.map.native.bottom[slot]))
@@ -227,13 +245,31 @@ pub(super) fn compile<'a>(
         {
             lead = grouped.then_some(leading_cut.unwrap_or(slot));
         }
+        // The fast UV lookup replaces vertex fetches for all candidates.
+        // It may only cover immutable primary UVs in original face order.
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if alpha != 0
+            && let Some(bindings) = &mut uv_slots
+        {
+            if build.meshes[slot].pose.is_none()
+                && mesh.lod.is_none()
+                && let Some(charts) = &mesh.opacity_charts
+            {
+                bindings.insert(slot, charts);
+            } else {
+                uv_slots = None;
+            }
+        }
         // A BLAS is shared by every placement with the same immutable
         // geometry and pose. One opaque placement disqualifies the slot.
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        if alpha == 0
-            && let Some(input) = &mut build.meshes[slot].pose
+        if let Some(cutout) = &build.meshes[slot].cutout
+            && match cutout {
+                Cutout::Corners(_) => alpha == 0,
+                Cutout::Indexed(indexed) => opacity.block_test(alpha) != Some(&indexed.test),
+            }
         {
-            input.cutout = None;
+            build.meshes[slot].cutout = None;
         }
         let index = keys.len();
         if let Some(parent) = chain.motion_anchor {
@@ -271,12 +307,20 @@ pub(super) fn compile<'a>(
             a,
             b,
             c,
-            keys[index].metadata(0, &opacity),
+            [0.; 4],
         ]);
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    if has_pose && let Some(old) = reuse {
-        invalidate_changed_cutouts(&mut build, old);
+    let opacity = {
+        invalidate_changed_cutouts(&mut build, reuse);
+        let mut opacity = opacity;
+        if let Some(bindings) = uv_slots {
+            opacity.bind_uvs(bindings);
+        }
+        opacity
+    };
+    for (key, row) in keys.iter().zip(data[1..].as_chunks_mut::<5>().0) {
+        row[4] = key.metadata(0, &opacity);
     }
     // Build the physical placement map before serializing the object table.
     // Compound runs exclude endpoint proposals and virtual page aliases.
@@ -455,16 +499,20 @@ fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> 
 }
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-fn invalidate_changed_cutouts(build: &mut Build, reuse: &QueryView) {
+fn invalidate_changed_cutouts(build: &mut Build, reuse: Option<&QueryView>) {
     // The same vertex stream may be rebound with different opacity. A
     // refit cannot replace the visibility mask embedded in the old BLAS.
     for mesh in &mut build.meshes {
-        if let Some(pose) = &mesh.pose
-            && let Some(old) = mesh.previous.and_then(|i| reuse.inputs[i].pose.as_ref())
-            && old.cutout != pose.cutout
+        if mesh.cutout.is_some() {
+            mesh.cached = None;
+        }
+        if let Some(old) = mesh
+            .previous
+            .and_then(|i| reuse.map(|view| &view.inputs[i]))
+            && old.cutout != mesh.cutout
         {
             mesh.previous = None;
-            mesh.refresh = true;
+            mesh.refresh = mesh.pose.is_some();
         }
     }
 }

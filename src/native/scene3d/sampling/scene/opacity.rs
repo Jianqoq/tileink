@@ -3,7 +3,17 @@
 use super::super::super::pbr;
 use super::{Result, invalid};
 use crate::NativeTexture;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+use crate::native::runtime::ray::opacity::charts::{AlphaTest, Charts};
 use std::rc::Rc;
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+struct UvBinding {
+    slot: usize,
+    offset: u32,
+    charts: Rc<Charts>,
+}
+
 #[derive(Default)]
 pub(super) struct Opacity {
     pub rows: Vec<[f32; 4]>,
@@ -16,6 +26,13 @@ pub(super) struct Opacity {
     /// Every mask is a hard cutoff on a repeating 4x4 block texture.
     /// This proof only changes when the opacity table changes.
     pub block_cutouts: bool,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    block_tests: std::collections::HashMap<u32, AlphaTest>,
+    // Derived on structural builds. Material equality alone is sufficient
+    // for a transform edit, but reusing object storage also requires the
+    // same mesh bindings and the same offsets in its immutable tail.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    uv_bindings: Vec<UvBinding>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     alpha_bounds: Option<Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
     // Derived from the immutable source image and rectangle. A changed
@@ -55,6 +72,76 @@ fn closed(m: &pbr::Material) -> bool {
 }
 
 impl Opacity {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn bind_uvs(&mut self, slots: std::collections::BTreeMap<usize, &Rc<Charts>>) {
+        let rows = slots.values().map(|c| c.rows()).sum::<usize>();
+        let triangles = slots.values().map(|c| c.triangles()).sum::<usize>();
+        // The whole scene must amortize the table to at most one UV per
+        // triangle. Keep even the last byte address within the shader ABI.
+        let start = self.rows.len() + 1;
+        if rows > triangles / 2 || start + rows + 5 * super::EXACT > u32::MAX as usize / 16 {
+            return;
+        }
+        let mut offset = start;
+        for (slot, charts) in slots {
+            self.uv_bindings.push(UvBinding {
+                slot,
+                offset: offset as u32,
+                charts: Rc::clone(charts),
+            });
+            offset += charts.rows();
+        }
+    }
+
+    pub(super) const fn has_uv_table(&self) -> bool {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            !self.uv_bindings.is_empty()
+        }
+        #[cfg(feature = "metal")]
+        {
+            false
+        }
+    }
+
+    pub(super) fn uv_word(&self, slot: usize, pattern: u32) -> u32 {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Ok(i) = self.uv_bindings.binary_search_by_key(&slot, |b| b.slot) {
+            return self.uv_bindings[i].offset;
+        }
+        #[cfg(feature = "metal")]
+        let _ = slot;
+        pattern
+    }
+
+    pub(super) fn same_storage(&self, other: &Self) -> bool {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if self.uv_bindings.len() != other.uv_bindings.len()
+            || self
+                .uv_bindings
+                .iter()
+                .zip(&other.uv_bindings)
+                .any(|(a, b)| {
+                    a.slot != b.slot || a.offset != b.offset || !Rc::ptr_eq(&a.charts, &b.charts)
+                })
+        {
+            return false;
+        }
+        self == other
+    }
+
+    pub(super) fn append(&self, data: &mut Vec<[f32; 4]>) {
+        data.extend(&self.rows);
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        for binding in &self.uv_bindings {
+            binding.charts.append(data);
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn block_test(&self, alpha: u32) -> Option<&AlphaTest> {
+        self.block_tests.get(&alpha)
+    }
     /// A single regular atlas with repeating power-of-two masks can use
     /// integer wrapping and a fixed descriptor for all candidate hits.
     pub fn repeat_bilinear(&self) -> bool {
@@ -188,6 +275,14 @@ impl Opacity {
                 f32::from(m.blend && m.cutoff.is_none()),
             ]);
             out.rows.extend(rows);
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if let Some(record) = out.rows.last_chunk::<5>()
+                && block_cutout(record)
+                && let Some(bounds) = scene.atlas.block_bounds(i, m)
+                && let Some(test) = AlphaTest::new(bounds, m.color[3], cutoff)
+            {
+                out.block_tests.insert(out.indices[i], test);
+            }
         }
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         if let Some(index) = out.indices.iter().position(|&i| i != 0)
@@ -205,6 +300,51 @@ impl Opacity {
             !out.rows.is_empty() && out.rows.as_chunks::<5>().0.iter().all(block_cutout);
         Ok(out)
     }
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+fn cutout_map_packed_uvs_follow_slots_and_invalidate_stale_storage() {
+    let faces = [[0, 1, 2], [2, 1, 0]].repeat(17);
+    let coords = [[-0., 3.], [0.125, 0.25], [-0.75, 1.75]];
+    let source = |tris: &[[u32; 3]], shift: usize| {
+        Rc::new(Charts::collect(tris, 32, |i| coords[(i as usize + shift) % 3]).unwrap())
+    };
+    let a = source(&faces, 0);
+    let b = source(&faces[..33], 1);
+    let table = |second: &Rc<Charts>| {
+        let mut opacity = Opacity {
+            rows: vec![[0.; 4]; 5],
+            block_cutouts: true,
+            ..Default::default()
+        };
+        opacity.bind_uvs([(19, second), (2, &a)].into());
+        opacity
+    };
+    let opacity = table(&b);
+    assert!(opacity.has_uv_table());
+    assert!(opacity.same_storage(&table(&b)));
+    // Equal row counts and cutoffs do not imply equal corner data.
+    assert!(!opacity.same_storage(&table(&source(&faces[..33], 2))));
+    assert_eq!(opacity.uv_word(3, 1234), 1234);
+    let mut packed = vec![[0.; 4]; 16];
+    opacity.append(&mut packed);
+    let words: &[u32] = bytemuck::cast_slice(&packed);
+    for (slot, count, shift) in [(2, 34, 0), (19, 33, 1)] {
+        let start = 15 + opacity.uv_word(slot, 0) as usize;
+        assert!(start >= 21);
+        for (prim, tri) in faces[..count].iter().enumerate() {
+            let pair = words[start * 4 + prim / 2];
+            let chart = (pair >> (16 * (prim & 1))) & 65535;
+            let row = start + count.div_ceil(8) + 2 * chart as usize;
+            let expected = tri.map(|i| coords[(i as usize + shift) % 3].map(f32::to_bits));
+            assert_eq!(&words[row * 4..row * 4 + 6], expected.as_flattened());
+        }
+    }
+    // Charting a mesh with no reuse would cost more than reading a UV.
+    let mut dense = Opacity::default();
+    dense.bind_uvs([(0, &source(&faces[..2], 0))].into());
+    assert!(!dense.has_uv_table());
 }
 
 #[test]

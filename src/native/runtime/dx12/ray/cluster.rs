@@ -139,6 +139,7 @@ impl Ops {
         plan: Rc<Plan>,
         prior: Option<&Storage>,
         poses: &[Option<Pose>],
+        masks: &[Option<super::MaskBinding>],
         bottom: &[Rc<Bottom>],
     ) -> Result<Rc<Self>> {
         if let Some(old) = prior
@@ -181,9 +182,7 @@ impl Ops {
                     vertices: bottom[i].animation.as_ref().map_or(base, |a| a.address),
                     indices,
                     stride: m.vertex_stride(),
-                    opacity: pose
-                        .and_then(|p| p.mask.as_ref())
-                        .map(|mask| mask.addresses()),
+                    opacity: masks[i].as_ref().map(|b| b.map.addresses()),
                 }
             },
         )?;

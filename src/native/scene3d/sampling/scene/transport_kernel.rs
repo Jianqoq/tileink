@@ -26,6 +26,7 @@ pub(super) enum LightSelection {
 pub(super) enum MaskSampling {
     General,
     BlockCutouts,
+    IndexedCutouts,
     Repeat,
     CornerRepeat,
     PackedCorners,
@@ -33,7 +34,9 @@ pub(super) enum MaskSampling {
 }
 impl MaskSampling {
     pub(super) fn for_scene(scene: &super::QueryView, local: bool, linear_repeat: bool) -> Self {
-        if local && scene.opacity.block_cutouts {
+        if local && scene.opacity.has_uv_table() {
+            Self::IndexedCutouts
+        } else if local && scene.opacity.block_cutouts {
             Self::BlockCutouts
         } else if scene.extended || !scene.opacity.repeat_bilinear() {
             Self::General
@@ -633,7 +636,13 @@ pub(super) fn kernel(
     if masks == MaskSampling::CornerRepeat || masks.packed() {
         specialization.push_str("#define TI_PATTERNED_UV 1\n");
     }
-    if masks == MaskSampling::BlockCutouts {
+    if masks == MaskSampling::IndexedCutouts {
+        specialization.push_str("#define TI_INDEXED_CUTOUTS 1\n");
+    }
+    if matches!(
+        masks,
+        MaskSampling::BlockCutouts | MaskSampling::IndexedCutouts
+    ) {
         specialization.push_str("#define TI_BLOCK_CUTOUTS 1\n");
     } else if masks != MaskSampling::General {
         specialization.push_str("#define TI_REPEAT_BILINEAR 1\n");

@@ -123,7 +123,7 @@ impl Maintenance {
         }
         for (slot, m) in build.meshes.iter().enumerate() {
             let width = build.width(slot);
-            if width == 0 || m.pose.as_ref().is_none_or(|p| p.cutout.is_some()) || m.clustered {
+            if width == 0 || m.pose.is_none() || m.cutout.is_some() || m.clustered {
                 continue;
             }
             let triangles = build.meshes[slot..slot + width]

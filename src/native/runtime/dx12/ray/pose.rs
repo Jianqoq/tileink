@@ -10,8 +10,6 @@ pub(in crate::native::runtime::dx12) struct Pose {
     pub(in crate::native::runtime::dx12) bytes: u32,
     width: u32,
     pub(super) previous: bool,
-    pub(super) mask: Option<Rc<micromap::Mask>>,
-    pub(super) bake: bool,
     upload: Option<Rc<Dx12Allocation>>,
 }
 impl Pose {
@@ -52,8 +50,6 @@ impl Pose {
             width,
             vertices,
             previous: old.is_some() && refresh,
-            mask: old.and_then(|p| p.mask.clone()),
-            bake: false,
         })
     }
     pub(super) fn record_batch<'a>(

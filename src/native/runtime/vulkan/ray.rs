@@ -289,9 +289,8 @@ impl Vulkan {
                 .geometry
                 .addresses(poses[i].as_ref().map(Pose::buffer), address);
             let micromap = m
-                .pose
+                .cutout
                 .as_ref()
-                .and_then(|p| p.cutout.as_ref())
                 .filter(|_| self.enabled.opacity_micromaps)
                 .map(|cutout| micromap::Mask::new(self, cutout, count, m.cluster_uv_order()))
                 .transpose()?;

@@ -136,9 +136,11 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     float4 m=ti_table(objects,i);
 #if !TI_PATTERNED_UV
     float4 layout_info=ti_table(objects,row);
+#if !TI_INDEXED_CUTOUTS
     uint stride=uint(abs(layout_info.w))&255u;
     uint slot=uint(layout_info.x)*3u;
     uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+#endif
 #endif
     float3 weights=float3(1.0f-bary.x-bary.y,bary);
     float opacity=m.x;
@@ -164,6 +166,15 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 #else
     opacity*=ti_repeat_alpha(uint4(ti_table(objects,i+1u)),uv);
 #endif
+#elif TI_INDEXED_CUTOUTS
+    uint addr=asuint(ti_table(objects,0u).z)+asuint(ti_table(objects,row+4u).w);
+    uint chart=(objects.Load(addr*16u+(prim>>1u)*4u)>>((prim&1u)*16u))&65535u;
+    addr+=(uint(layout_info.y)+7u)/8u+2u*chart;
+    // Match the vertex path's unrolled Load2 loop. Manually spelling out
+    // the terms changes SPIR-V contraction at the cutoff boundary.
+    float2 uv=0;
+    [unroll]for(uint k=0;k<3;k++)uv+=weights[k]*asfloat(objects.Load2(addr*16u+8u*k));
+    opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
 #else
     if(stride>32u){
         float alpha=0;

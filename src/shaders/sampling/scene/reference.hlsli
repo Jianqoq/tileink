@@ -1,6 +1,11 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
 #define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES)
+// In the first DXIL lighting pass the two directions use the same
+// surface. Keep one copy of the response code in the instruction cache.
+#if TI_REUSE_GUIDES && TI_SIMPLE_LOBES && !TI_LOCAL_RESUME && !defined(__spirv__)
+#define TI_PAIRED_RESPONSE 1
+#endif
 #ifndef TI_INLINE_PATH
 #define TI_INLINE_PATH 0
 #endif
@@ -635,6 +640,9 @@ float3 ti_reference(
                     local_weight*=ti_camera_share(reserved,bounce);
 #endif
                 float3 li=local_weight*ti_incident(c,density,outgoing);
+#if TI_PAIRED_RESPONSE
+                nee=beta*li;
+#else
                 float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
 #if TI_DEFER_VISIBILITY
                 nee=contribution;
@@ -657,6 +665,7 @@ float3 ti_reference(
                 radiance+=contribution;
 #endif
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
+#endif
             }
             float2 choices=ti_path_sample(p,domains.x,bounce,index);
             // Four-way fanout stratifies the Fresnel decision with a common
@@ -719,7 +728,20 @@ float3 ti_reference(
             // material does not stay live across traversal. A rejected
             // continuation still contributes its direct illumination.
             float3 f=0;
+#if TI_PAIRED_RESPONSE
+            [loop]for(uint i=0u;i<2u;++i){
+                bool direct=i==0u;
+                if(direct?c.weight<=0:x.pdf<=0)continue;
+                float3 response=ti_response(m,l,hit.normal,view,direct?c.ray.direction:x.dir,
+                                            !direct && x.delta!=0u,matte);
+                if(direct){
+                    if(TI_FIRST_HIT(bounce))signals.diffuse+=nee*matte;
+                    nee*=response;
+                }else f=response;
+            }
+#else
             if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+#endif
 #if TI_SURFACE_OFFSET
             if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
 #else

@@ -1,6 +1,30 @@
 //! Skip a microtriangle only if every possible filtered alpha fails the
 //! cutoff for every material using the shared mask.
 use std::rc::Rc;
+mod bc7;
+pub(in crate::native) mod charts;
+pub(in crate::native) use bc7::Bounds as BlockBounds;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::native) enum Cutout {
+    Corners(Corners),
+    Indexed(charts::Indexed),
+}
+impl Cutout {
+    pub(in crate::native) fn bake_ordered(
+        &self,
+        count: u32,
+        order: Option<&[u8]>,
+    ) -> (Vec<u8>, Vec<u16>) {
+        match self {
+            Self::Corners(c) => c.bake_ordered(count, order),
+            Self::Indexed(c) => {
+                debug_assert!(order.is_none());
+                c.bake(count)
+            }
+        }
+    }
+}
 
 pub(in crate::native) const LEVEL: u32 = 6;
 const N: usize = 1 << LEVEL;
@@ -86,7 +110,7 @@ impl AlphaBounds {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(in crate::native) struct Cutout {
+pub(in crate::native) struct Corners {
     pub tiles: Tiles,
     pub pattern: u32,
     pub faces: Option<Rc<[u8]>>,
@@ -126,7 +150,7 @@ const fn axis(bits: u32, [w, u, v]: [usize; 3]) -> usize {
 }
 
 pub(in crate::native) const MAP_BYTES: usize = N * N / 4;
-impl Cutout {
+impl Corners {
     fn write_map(&self, uv: u32, dst: &mut [u8]) {
         // Four-state encoding, 10 = unknown (shader decides), 00 = transparent.
         dst.fill(0xaa);
@@ -196,7 +220,7 @@ mod tests {
         let labels = [9, 7, 7, 2, 9, 7, 2];
         let (partition, _) =
             Partition::create(&(0..21).collect::<Vec<_>>(), &labels, Some(&faces)).unwrap();
-        let mask = Cutout {
+        let mask = Corners {
             tiles: Rc::new(std::array::from_fn(|i| (1u64 << i).wrapping_sub(1))),
             pattern: 0,
             faces: Some(faces.clone()),
@@ -225,7 +249,7 @@ mod tests {
     }
     #[test]
     fn cutout_map_all_binary_triangles_reuse_the_same_dictionary() {
-        let mask = Cutout {
+        let mask = Corners {
             tiles: Rc::new([0x3333_1111_ffff_0000; N]),
             pattern: 0,
             faces: Some((0..64).chain((0..64).rev()).collect()),
@@ -294,7 +318,7 @@ mod tests {
             assert_eq!(tiles[y] & (1 << x), 0);
         }
         let code = (1 << 2) | (2 << 4);
-        let mask = Cutout {
+        let mask = Corners {
             tiles,
             pattern: code | (code << 12),
             faces: None,

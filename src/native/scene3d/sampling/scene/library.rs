@@ -85,7 +85,9 @@ impl Library {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         for (input, bottom) in build.meshes.iter().zip(&map.native.bottom) {
             let reused = input.previous.is_some() && input.compact.is_none();
-            if reused || input.pose.is_some() || input.cached.is_some() {
+            // The detached library has no material key. A BLAS with
+            // embedded transparency can only be reused by a matching view.
+            if reused || input.pose.is_some() || input.cutout.is_some() || input.cached.is_some() {
                 continue;
             }
             if input.clustered && input.clas_pool.limit() == 0 {

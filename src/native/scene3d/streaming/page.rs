@@ -1,6 +1,6 @@
 //! Source handles are immutable. Clones share both a decode and its GPU page.
 //! The worker owns only host data and an exclusive, unsubmitted upload.
-use super::super::{MeshLayout, graphics};
+use super::super::{CutoutSupport, MeshLayout, graphics};
 use super::{Geometry, Mesh, NativeContext, NativeError, Vertex, invalid};
 use crate::native::runtime::ray::Lod;
 use bytemuck::Zeroable;
@@ -141,7 +141,7 @@ impl MeshPage {
     pub(super) fn decode(
         &self,
         upload: graphics::Transfer,
-        allow_faces: bool,
+        cutouts: CutoutSupport,
         scratch: Option<Scratch>,
     ) -> Result<Decoded, String> {
         let recycled = scratch.is_some();
@@ -181,7 +181,7 @@ impl MeshPage {
         // Write exclusively owned staging while inspecting the same host
         // data. No GPU can consume a transfer before validation succeeds.
         let (layout, filled) = rayon::join(
-            || MeshLayout::decode(&v, &i, allow_faces),
+            || MeshLayout::decode(&v, &i, cutouts),
             || {
                 upload
                     .write(bytemuck::cast_slice(&v), bytemuck::cast_slice(&i))

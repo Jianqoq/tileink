@@ -18,8 +18,6 @@ pub(in crate::native) struct Placement {
 /// Raster, BLAS construction and ray hits share the same vertex layout.
 #[derive(Clone)]
 pub(in crate::native) struct PoseInput {
-    #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub cutout: Option<opacity::Cutout>,
     pub source: Rc<super::pose::Storage>,
     /// Follows pose updates even when the geometry slot survives a refit.
     pub bounds: Rc<Cell<Option<[glam::Vec3; 2]>>>,
@@ -92,6 +90,9 @@ impl Lod {
 /// are object-space position. CLAS gathers indexed positions on the GPU.
 #[derive(Clone)]
 pub(in crate::native) struct MeshInput {
+    /// Micromaps belong to the BLAS, including rigid geometry without a pose.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub cutout: Option<opacity::Cutout>,
     pub geometry: Rc<super::graphics::Geometry>,
     pub stride: u32,
     pub vertices: u32,

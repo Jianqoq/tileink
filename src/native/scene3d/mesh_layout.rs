@@ -4,6 +4,31 @@ use super::{
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 use super::{Rc, ray_clusters};
 
+// The compact UV lookup only needs inline ray queries. Pose-specific
+// corner tables, on the other hand, are consumed by the micromap baker.
+#[derive(Clone, Copy)]
+pub(super) struct CutoutSupport {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    indexed_uvs: bool,
+    micromaps: bool,
+}
+impl CutoutSupport {
+    pub(super) fn new(context: &NativeContext) -> Self {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            Self {
+                indexed_uvs: context.adapter.ray_queries(),
+                micromaps: context.adapter.opacity_micromaps(),
+            }
+        }
+        #[cfg(feature = "metal")]
+        {
+            let _ = context;
+            Self { micromaps: false }
+        }
+    }
+}
+
 // Everything needed after retiring the immutable vertex and index slices.
 // Device creation stays on the renderer thread even for a worker-decoded mesh.
 pub(super) struct MeshLayout {
@@ -15,6 +40,8 @@ pub(super) struct MeshLayout {
     uv_pattern: u32,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) opacity_faces: Option<Box<[u8]>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    opacity_charts: Option<crate::native::runtime::ray::opacity::charts::Charts>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     cluster_width: u32,
     extended: bool,
@@ -33,14 +60,14 @@ impl MeshLayout {
         vertices: &[Vertex],
         indices: &[u32],
         extended: bool,
-        allow_faces: bool,
+        cutouts: CutoutSupport,
     ) -> Result<Self, NativeError> {
         Mesh::validate(vertices, indices)?;
         Ok(Self::new(
             vertices,
             indices,
             extended,
-            allow_faces,
+            cutouts,
             Self::measure(vertices, indices),
         ))
     }
@@ -58,7 +85,7 @@ impl MeshLayout {
     pub(super) fn decode(
         vertices: &[Vertex],
         indices: &[u32],
-        allow_faces: bool,
+        cutouts: CutoutSupport,
     ) -> Result<Self, String> {
         use rayon::prelude::*;
         if !Self::valid_size(vertices.len(), indices.len()) {
@@ -89,20 +116,20 @@ impl MeshLayout {
         if result.1 == 0 {
             return Err("streamed ray mesh has no usable triangles".into());
         }
-        Ok(Self::new(vertices, indices, false, allow_faces, result))
+        Ok(Self::new(vertices, indices, false, cutouts, result))
     }
 
     fn new(
         vertices: &[Vertex],
         indices: &[u32],
         extended: bool,
-        allow_faces: bool,
+        cutouts: CutoutSupport,
         (bounds, usable_faces): (visibility::Bounds, usize),
     ) -> Self {
         let (uv_pattern, opacity_faces) = if extended {
             (0, None)
         } else {
-            Mesh::opacity_layout(vertices, indices, allow_faces)
+            Mesh::opacity_layout(vertices, indices, cutouts.micromaps)
         };
         #[cfg(feature = "metal")]
         let _ = opacity_faces;
@@ -119,6 +146,16 @@ impl MeshLayout {
             uv_pattern,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             opacity_faces,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            opacity_charts: if cutouts.indexed_uvs && !extended {
+                crate::native::runtime::ray::opacity::charts::Charts::collect(
+                    indices.as_chunks::<3>().0,
+                    size_of::<Vertex>(),
+                    |i| vertices[i as usize].uv,
+                )
+            } else {
+                None
+            },
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             cluster_width: ray_clusters::choose(vertices, indices),
             extended,
@@ -149,6 +186,8 @@ impl MeshLayout {
             uv_pattern: self.uv_pattern,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             opacity_faces: self.opacity_faces.map(Rc::from),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            opacity_charts: self.opacity_charts.map(Rc::new),
             extended: self.extended,
         }
     }
@@ -177,8 +216,12 @@ mod tests {
         let mut indices = [0, 1, 2].repeat(4096);
         indices.extend_from_slice(&[2, 1, 3, 1, 1, 1]);
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
-        let decode = |v: &[Vertex], i: &[u32]| pool.install(|| MeshLayout::decode(v, i, true));
-        let original = MeshLayout::inspect(&vertices, &indices, false, true)?;
+        let cutouts = CutoutSupport {
+            indexed_uvs: true,
+            micromaps: true,
+        };
+        let decode = |v: &[Vertex], i: &[u32]| pool.install(|| MeshLayout::decode(v, i, cutouts));
+        let original = MeshLayout::inspect(&vertices, &indices, false, cutouts)?;
         let streamed = decode(&vertices, &indices)?;
         assert_eq!(streamed.usable_faces, 4097);
         assert_eq!(original.usable_faces, streamed.usable_faces);
@@ -186,6 +229,37 @@ mod tests {
         assert_eq!(original.uv_pattern, streamed.uv_pattern);
         assert_eq!(original.opacity_faces, streamed.opacity_faces);
         assert_eq!(original.cluster_width, streamed.cluster_width);
+        let mut original_uvs = vec![];
+        original
+            .opacity_charts
+            .as_ref()
+            .unwrap()
+            .append(&mut original_uvs);
+        let mut streamed_uvs = vec![];
+        streamed
+            .opacity_charts
+            .as_ref()
+            .unwrap()
+            .append(&mut streamed_uvs);
+        assert_eq!(original_uvs, streamed_uvs);
+        let no_omm = CutoutSupport {
+            indexed_uvs: true,
+            micromaps: false,
+        };
+        let query_only = pool.install(|| MeshLayout::decode(&vertices, &indices, no_omm))?;
+        assert!(query_only.opacity_faces.is_none());
+        let mut query_uvs = vec![];
+        query_only.opacity_charts.unwrap().append(&mut query_uvs);
+        assert_eq!(original_uvs, query_uvs);
+        let raster = CutoutSupport {
+            indexed_uvs: false,
+            micromaps: false,
+        };
+        assert!(
+            MeshLayout::inspect(&vertices, &indices, false, raster)?
+                .opacity_charts
+                .is_none()
+        );
         assert!(original.primitive_id == streamed.primitive_id);
         assert!(decode(&vertices, &[0, 0, 0]).is_err());
         indices.push(0);

@@ -80,9 +80,9 @@ pub(super) fn prepare(
     let revision = reuse.map_or(1, |v| v.revision.wrapping_add(1));
     let start = 1 + 5 * cap;
     data[0][2] = f32::from_bits((start - 1) as u32);
-    let Some(old) = reuse.filter(|v| v.capacity() == cap && v.opacity == *opacity) else {
+    let Some(old) = reuse.filter(|v| v.capacity() == cap && v.opacity.same_storage(opacity)) else {
         data.resize(start, [0.; 4]);
-        data.extend(&opacity.rows);
+        opacity.append(&mut data);
         let bytes = bytemuck::cast_slice(&data).to_vec();
         let buffer =
             Buffer::new(&d.context.adapter, bytes.len()).map_err(crate::NativeError::Recording)?;

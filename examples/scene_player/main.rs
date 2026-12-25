@@ -1,5 +1,8 @@
 //! A native player for static snapshots of the evaluated Blender bridge scene.
 
+#[cfg(all(windows, feature = "dx12"))]
+#[path = "../reference_trace/agility.rs"]
+mod agility;
 #[cfg(all(windows, tileink_native_runtime))]
 mod app;
 #[cfg(all(windows, tileink_native_runtime))]

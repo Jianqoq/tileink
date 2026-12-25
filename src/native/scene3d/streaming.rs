@@ -12,8 +12,8 @@ mod page;
 pub use page::MeshPage;
 
 use super::{
-    Geometry, Mesh, NativeContext, NativeError, Renderer3D, SceneFrame, Vertex, View, graphics,
-    invalid,
+    CutoutSupport, Geometry, Mesh, NativeContext, NativeError, Renderer3D, SceneFrame, Vertex,
+    View, graphics, invalid,
     sampling::{
         SamplingDevice,
         scene::{Light, QueryCache},
@@ -106,7 +106,7 @@ impl Entry {
     fn start(
         &mut self,
         pool: &ThreadPool,
-        allow_faces: bool,
+        cutouts: CutoutSupport,
         upload: graphics::Transfer,
         scratch: Option<page::Scratch>,
     ) {
@@ -114,10 +114,8 @@ impl Entry {
         let (tx, rx) = mpsc::sync_channel(1);
         self.state = State::Reading(rx);
         pool.spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                page.decode(upload, allow_faces, scratch)
-            }))
-            .unwrap_or_else(|_| Err("mesh reader panicked".into()));
+            let result = catch_unwind(AssertUnwindSafe(|| page.decode(upload, cutouts, scratch)))
+                .unwrap_or_else(|_| Err("mesh reader panicked".into()));
             let _ = tx.send(result);
         });
     }
@@ -155,7 +153,7 @@ pub struct GeometryStream {
     budget: budget::Budget,
     demand: budget::Demand,
     stats: StreamStats,
-    allow_faces: bool,
+    cutouts: CutoutSupport,
     // The Vulkan buffers in the pool must be destroyed before the adapter.
     device: SamplingDevice,
     context: NativeContext,
@@ -209,7 +207,7 @@ impl GeometryStream {
             staging: Rc::new(RefCell::new(graphics::UploadCache::new(
                 usize::try_from(limits.host_bytes).unwrap_or(usize::MAX),
             ))),
-            allow_faces: context.adapter.opacity_micromaps(),
+            cutouts: CutoutSupport::new(context),
         })
     }
 
@@ -298,7 +296,7 @@ impl GeometryStream {
         if let Some(s) = &cached {
             self.scratch_bytes -= s.bytes();
         }
-        p.start(&self.pool, self.allow_faces, upload, cached);
+        p.start(&self.pool, self.cutouts, upload, cached);
         self.decoding_bytes += p.workspace();
         self.trim_host();
         Ok(())

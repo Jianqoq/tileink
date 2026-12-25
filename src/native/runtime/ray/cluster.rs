@@ -270,7 +270,7 @@ impl Plan {
                     .ok_or("RTX Mega Geometry position stream exceeds 4 GiB")?;
                 Some(offset)
             };
-            let omm = micromaps && m.pose.as_ref().is_some_and(|p| p.cutout.is_some());
+            let omm = micromaps && m.cutout.is_some();
             // Keep native micromap descriptors on the direct build path.
             // Reinstantiating them from templates increased traversal time.
             // Position changes still compact to just the affected clusters.

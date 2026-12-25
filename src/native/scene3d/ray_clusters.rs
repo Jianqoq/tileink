@@ -117,6 +117,7 @@ impl Mesh {
             usable_faces: self.usable_faces,
             uv_pattern: self.uv_pattern,
             opacity_faces: self.opacity_faces.clone(),
+            opacity_charts: self.opacity_charts.clone(),
             primitive_id: self.primitive_id,
             cluster_width: TRIANGLES,
             ray_partition: Some(partition),

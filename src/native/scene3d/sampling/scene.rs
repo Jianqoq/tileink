@@ -214,19 +214,14 @@ impl QueryView {
     pub const fn stats(&self) -> SceneStats {
         self.stats
     }
-    /// Unique posed triangles using hardware opacity micromaps. Instances of
-    /// the same bind mesh and pose share the map and count only once.
+    /// Triangles using hardware opacity micromaps. Instances sharing the
+    /// same rigid mesh or the same mesh and pose count only once.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[must_use]
     pub fn opacity_mapped_triangles(&self) -> u64 {
         self.inputs
             .iter()
-            .filter(|input| {
-                input
-                    .pose
-                    .as_ref()
-                    .is_some_and(|pose| pose.cutout.is_some())
-            })
+            .filter(|input| input.cutout.is_some())
             .map(|input| u64::from(input.indices / 3))
             .sum()
     }

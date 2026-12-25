@@ -82,6 +82,8 @@ impl Page {
         Ok(Image {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             alpha_bounds: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            block_bounds: None,
             base: [16384 + slot as u32 + opaque, start as u32, w, h],
             mips: [bw, bh, page.pitch, levels.len() as u32 - 1],
         })

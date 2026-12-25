@@ -41,6 +41,14 @@ impl QueryView {
         }
         let mut added_ids = std::collections::HashSet::new();
         for key in &changes.add {
+            // New material bindings can invalidate a shared BLAS micromap
+            // or introduce an uncharted mesh into the all-charted variant.
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            if self.inputs[key.slot].cutout.is_some()
+                || (key.alpha != 0 && self.opacity.has_uv_table())
+            {
+                return Ok(false);
+            }
             if self.ids.contains(&key.id) || !added_ids.insert(key.id) {
                 return Err(invalid("duplicate query instance ID"));
             }

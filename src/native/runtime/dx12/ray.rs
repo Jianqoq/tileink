@@ -21,7 +21,12 @@ use windows::{
 };
 type Inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS;
 type Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
+struct MaskBinding {
+    map: Rc<micromap::Mask>,
+    bake: bool,
+}
 pub(crate) struct Storage {
+    masks: Vec<Option<MaskBinding>>,
     pub(in crate::native) maintenance: std::cell::OnceCell<Rc<super::super::Timer>>,
     pub(super) views: Rc<RefCell<super::compute_tables::GeometryViews>>,
     pub(in crate::native::runtime) has_omm: bool,
@@ -132,11 +137,12 @@ impl Dx12 {
         let mut parts = Vec::new();
         let mut compact = Vec::new();
         let mut poses = Vec::new();
+        let mut masks = Vec::with_capacity(data.meshes.len());
         let mut streams = data.pose_buffers(|p| Pose::allocate(device, p))?;
         let mut bottom = Vec::with_capacity(data.meshes.len());
         for (i, m) in data.meshes.iter().enumerate() {
             let previous = prior.zip(m.previous);
-            let mut pose = m
+            let pose = m
                 .pose
                 .as_ref()
                 .zip(streams[i].take())
@@ -149,20 +155,27 @@ impl Dx12 {
                     )
                 })
                 .transpose()?;
-            if previous.is_none()
-                && let Some(p) = &mut pose
-                && let Some(cutout) = m.pose.as_ref().and_then(|input| input.cutout.as_ref())
-            {
-                p.mask = Some(micromap::Mask::new(
-                    device,
-                    cutout,
-                    m.indices / 3,
-                    m.cluster_uv_order(),
-                    prebuild,
-                    &mut max_scratch,
-                )?);
-                p.bake = true;
-            }
+            let mask = if let Some((old, slot)) = previous {
+                old.masks[slot].as_ref().map(|b| MaskBinding {
+                    map: Rc::clone(&b.map),
+                    bake: false,
+                })
+            } else if let Some(cutout) = &m.cutout {
+                Some(MaskBinding {
+                    map: micromap::Mask::new(
+                        device,
+                        cutout,
+                        m.indices / 3,
+                        m.cluster_uv_order(),
+                        prebuild,
+                        &mut max_scratch,
+                    )?,
+                    bake: true,
+                })
+            } else {
+                None
+            };
+            masks.push(mask);
             poses.push(pose);
             if let Some((old, slot)) = previous
                 && data.width(i) == 1
@@ -265,7 +278,7 @@ impl Dx12 {
             let level = if let Some((old, slot)) = previous {
                 Rc::clone(&old.bottom[slot])
             } else {
-                let mask = poses[i].as_ref().and_then(|p| p.mask.as_deref());
+                let mask = masks[i].as_ref().map(|b| b.map.as_ref());
                 let [size, scratch] =
                     micromap::with_geometry(&g, mask, |g| prebuild(&blas(g, poses[i].is_some())));
                 let handle =
@@ -277,7 +290,7 @@ impl Dx12 {
             geometry.push((i, g));
         }
         let clusters = cluster_plan
-            .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &bottom))
+            .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &masks, &bottom))
             .transpose()?;
         let count = data.native_count() as u32;
         let metadata = data.metadata(|m| partition::address(&bottom[m].handle));
@@ -325,7 +338,8 @@ impl Dx12 {
             maintenance: std::cell::OnceCell::new(),
             views,
             clusters,
-            has_omm: poses.iter().flatten().any(|p| p.mask.is_some()),
+            has_omm: masks.iter().any(Option::is_some),
+            masks,
             poses,
             report: RefCell::new(report),
             compact: RefCell::new(compact),
@@ -380,8 +394,13 @@ impl Storage {
                 .flatten()
                 .map(|p| {
                     u64::from(seen.insert(Rc::as_ptr(&p.vertices) as usize)) * u64::from(p.bytes)
-                        + p.mask.as_ref().map_or(0, |m| m.bytes)
                 })
+                .sum::<u64>()
+            + self
+                .masks
+                .iter()
+                .flatten()
+                .map(|binding| binding.map.bytes)
                 .sum::<u64>()
     }
     pub(in crate::native) fn bytes(&self) -> [u64; 3] {
@@ -445,12 +464,12 @@ impl Storage {
         }
         if let Some(ops) = &self.clusters {
             for slot in &ops.plan.slots {
-                if let Some(p) = &self.poses[slot.index] {
+                if self.poses[slot.index].is_some() {
                     buffer::uav_barrier(list, &self.bottom[slot.index].handle);
-                    if let Some(m) = &p.mask
-                        && p.bake
+                    if let Some(m) = &self.masks[slot.index]
+                        && m.bake
                     {
-                        m.record(build);
+                        m.map.record(build);
                         buffer::uav_barrier(list, &self.work.scratch);
                     }
                 }
@@ -529,11 +548,10 @@ impl Storage {
                 if posed.is_some() {
                     buffer::uav_barrier(list, dst);
                 }
-                let mask = posed.and_then(|p| p.mask.as_deref());
-                if let Some(m) = mask
-                    && posed.is_some_and(|p| p.bake)
-                {
-                    m.record(build);
+                let binding = self.masks[*slot].as_ref();
+                let mask = binding.map(|b| b.map.as_ref());
+                if let Some(m) = binding.filter(|b| b.bake) {
+                    m.map.record(build);
                     buffer::uav_barrier(list, &self.work.scratch);
                 }
                 micromap::with_geometry(g, mask, |g| {
