@@ -8,8 +8,9 @@ if(!ti_lighting_tile(p,lane))return;
 p=ti_lighting_pixel(p);
 #endif
 #endif
-#if TI_FRAME_CACHE && !TI_LOCAL_RESUME
-// Evaluate cell ownership in absolute screen coordinates in every band.
+#if TI_FRAME_CACHE && !TI_LOCAL_RESUME && (TI_FRAME_SEED || !TI_SHARC)
+// The SHaRC update does not own any output pixel. Only standalone ORCA
+// assigns its seed paths to a disjoint subset of the camera image.
 if(!ti_frame_pixel(p))return;
 #endif
 #if !TI_COMPACT || TI_LOCAL_RESUME
@@ -26,7 +27,7 @@ else if(any(p>=settings.region.xy))return;
 if(any(p>=settings.region.xy))return;
 #endif
 // Only the owner of the completed pixel writes its result.
-#if (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || (TI_STANDALONE)
+#if (TI_SHARC && TI_FRAME_SEED) || (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || TI_STANDALONE
 bool valid,pending;
 TiSignals g;
 float3 sample_rgb=ti_reference(p,0u,valid,g,pending
@@ -34,7 +35,11 @@ float3 sample_rgb=ti_reference(p,0u,valid,g,pending
     ,local_address
 #endif
 );
-#if TI_PREPARE_GUIDES
+#if TI_SHARC && TI_FRAME_SEED
+// Only the cache owns this result. The camera still needs the encoded
+// hit or medium stack in dst, including on a sky miss or invalid sample.
+return;
+#elif TI_PREPARE_GUIDES
 // A valid path already stored its hit, stack or sky marker.
 if(!valid)TI_STORE(p,float4(0,0,0,0));
 #if TI_SPARSE_LIGHTING

@@ -76,8 +76,9 @@ impl RadianceCache {
     pub const DEFAULT_ORCA_SEED_PERCENT: f32 = 6.25;
     /// Smallest cell in scene units. Larger levels double its side length.
     pub const DEFAULT_ORCA_VOXEL_SIZE: f32 = 0.0625;
-    /// One rotating full path per 5x5 cell where the viewport divides evenly.
-    pub const SHARC_SEED_PERCENT: f32 = 4.;
+    /// One extra update path per 8×8 cell for an evenly divisible viewport.
+    /// The camera still samples every pixel. Joint updates use ORCA's budget.
+    pub const SHARC_SEED_PERCENT: f32 = 100. / 64.;
 
     #[must_use]
     pub const fn uses_sharc(self) -> bool {
@@ -220,7 +221,9 @@ fn radiance_cache_switches_are_independent_and_share_one_seed_batch() {
     assert_eq!(seeds.count, 62_208);
     assert_eq!(seeds.scale, 8.);
     assert_eq!(seeds.grid(size).kind, CacheKind::Both);
-    assert_eq!(standalone.frame_seeds(size).unwrap().unwrap().count, 82_944);
+    let updates = standalone.frame_seeds(size).unwrap().unwrap();
+    assert_eq!(updates.count, 32_400);
+    assert_eq!(updates.grid(size).cell, Some([8, 8]));
     assert_eq!(
         C::OrcaSharc {
             seed_percent: 100.,

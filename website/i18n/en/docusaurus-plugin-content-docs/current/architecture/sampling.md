@@ -170,9 +170,9 @@ Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radia
 
 Use Path, stratified sampling, 1 SPP and at least two bounces. Disable guiding, caustic splitting and photons. Roulette applies only to paths outside the seed set. Set a positive percentage up to 100%. A 100% seed budget bypasses only ORCA. Temporal denoising retains its own history.
 
-Use `RadianceCache::Native.with_orca(true).with_sharc(true)` for both caches. On its own, `RadianceCache::Sharc` uses 4% of pixels to update a world-space hash. Consecutive frames can reuse diffuse radiance indexed by position, distance level, normal, material and albedo. When combined, both use the same ORCA seed set. Lookup tries the current frame first, then history on a miss. Each path can substitute its remaining radiance only once. This is an independent implementation without an NVIDIA cache SDK dependency. Memory and performance depend on the workload.
+Use `RadianceCache::Native.with_orca(true).with_sharc(true)` for both caches. On its own, `RadianceCache::Sharc` traces one update path per 64 pixels on average, or 32,400 at 1080p. Updates can reuse the prepared primary hit, limit outliers using scene brightness and propagate lighting to the three preceding vertices. A valid estimate from an earlier frame can end an update early. The grid uses world position, distance level and geometric normal orientation. When the camera translates, new cells can borrow history from an adjacent level. Every pixel still gets a camera path. Reuse requires an eligible indirect surface and a sufficiently wide ray footprint.
 
-For eligible binary cutouts with shared RR guides, seed pixels trace to completion. At the first indirect hit, only paths that still need tracing enter the continuation queue. Off requires no cache grid.
+With both caches enabled, the ORCA percentage sets the shared update budget. Updates can reuse SHaRC history. Rendering tries ORCA first and SHaRC on a miss. Each path can substitute its remaining radiance only once. This independent implementation requires no NVIDIA cache SDK. Its speed depends on how many bounces the cache saves. Off allocates no cache grid.
 
 ## GPU scene queries
 

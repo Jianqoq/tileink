@@ -756,6 +756,7 @@ impl GpuReferenceTracer {
             if seeds.kind.sharc() {
                 cache_stamp = Some(frame_cache::Stamp::new(
                     nee_at::Stamp::capture(primary, input.settings, self.roulette_scale)?,
+                    primary.ray_origin()?,
                     &set,
                     &scene.identity,
                 ));
@@ -1153,6 +1154,7 @@ impl GpuReferenceTracer {
                         args.extend(inputs);
                     }
                 }
+                let signal_slot = args.len();
                 if features.film_single {
                     if guide_height != 0 {
                         args.push(aux[0]);
@@ -1160,6 +1162,7 @@ impl GpuReferenceTracer {
                 } else if self.split {
                     args.extend([if first == 0 { sky } else { aux[1 - slot] }, aux[slot]]);
                 }
+                let pose_slot = args.len();
                 if let Some(inputs) = optics {
                     args.extend(inputs);
                 }
@@ -1190,16 +1193,39 @@ impl GpuReferenceTracer {
                 let queue_at = args.len();
                 args.extend_from_slice(&geometry);
                 args.push(images[slot]);
-                // Both the seed grid and primary guides use absolute
-                // coordinates and finish before the first Local band.
+                // The sparse update can read the same primary hit, medium
+                // stack and NEE-AT list as the camera lighting pass. SHaRC
+                // never writes these slots, even when paired with ORCA.
                 if let Some(prepass) = &self.prepass {
                     b.record(prepass, &args)?;
                 }
                 if let Some(seed) = &self.seed_pass {
-                    b.record(seed, &args)?;
+                    // Only a prepared primary is an image input to SHaRC.
+                    let inputs = if cache_stamp.is_some() && self.prepass.is_none() {
+                        &args[..args.len() - 1]
+                    } else {
+                        &args[..]
+                    };
+                    if cache_stamp.is_some() && (optics.is_some() || signal_slot != pose_slot) {
+                        // Omit both kinds of guide output. A previous pose
+                        // may still be needed by NEE-AT with or without RR.
+                        let mut update = Vec::with_capacity(inputs.len());
+                        update.extend_from_slice(&inputs[..signal_slot]);
+                        if let Some([previous_pose, _]) = optics {
+                            if surface_motion {
+                                update.push(previous_pose);
+                            }
+                            update.extend_from_slice(&inputs[pose_slot + 2..]);
+                        } else {
+                            update.extend_from_slice(&inputs[pose_slot..]);
+                        }
+                        b.record(seed, &update)?;
+                    } else {
+                        b.record(seed, inputs)?;
+                    }
                 }
                 if let Some((grid, buffer)) = cache {
-                    grid.resolve(&mut b, buffer)?;
+                    grid.resolve(&mut b, buffer, cache_stamp.as_ref())?;
                 }
                 if let Some(resume) = &self.local_resume {
                     let [cols, rows] = local_grid(size);

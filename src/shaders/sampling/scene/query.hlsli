@@ -220,7 +220,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 #endif
 // The queued integrator has a complete set of surface attributes here.
 // Only use hardware acceptance where shadow coverage is provably binary.
-#if TI_REUSE_GUIDES && defined(TI_DIRECT_MASK) && !TI_REUSE_EDGES && (defined(TI_OPAQUE_SCENE) || TI_BLOCK_CUTOUTS)
+#if (TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)) && defined(TI_DIRECT_MASK) && !TI_REUSE_EDGES && (defined(TI_OPAQUE_SCENE) || TI_BLOCK_CUTOUTS)
 #define TI_SURFACE_OFFSET 1
 #endif
 // DXIL can keep the first triangle live until attribute interpolation.

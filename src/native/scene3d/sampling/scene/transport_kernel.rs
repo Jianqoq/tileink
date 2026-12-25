@@ -208,7 +208,7 @@ impl Features {
             && !self.photons
             && self.standard
             // Cached paths only fuse for the fixed-map RR surface producer.
-            // Its seed and lookup kernels can both publish final guides.
+            // ORCA can own selected output pixels. SHaRC only writes cache data.
             // Keep general cache consumers on their existing visibility path.
             && ((layout.pages == 0 && self.frame_cache.is_none())
                 || (self.linear_repeat && self.terminal_visibility && !self.volume));
@@ -550,19 +550,26 @@ pub(super) fn kernel(
         vcm,
         photons,
     } = features;
+    // Sparse updates estimate radiance only. Camera reconstruction owns
+    // the full-resolution pass and its complete set of guide outputs.
+    let sharc_update = pass == Pass::FrameSeed && frame_cache.is_some_and(|g| g.kind.sharc());
+    let rtxpt = rtxpt && !sharc_update;
     let local = local_rows != 0;
     // Only the producer tests camera pixel ownership. The continuation
     // sees exactly the paths the producer kept and can query deeper hits.
     let queued =
         features.uses_local_queue() && !matches!(pass, Pass::FrameSeed | Pass::CameraGuides);
     let fused = fused && integrate;
-    let raygen = (fused || (queued && prepare_guides)) && entry == PathEntry::RayGeneration;
+    // A fused view may use RayGen. Its sparse update has no image output
+    // to bind to the RayGen launch and must keep the buffer-only dispatch.
+    let raygen =
+        !sharc_update && (fused || (queued && prepare_guides)) && entry == PathEntry::RayGeneration;
     let hit = queued && raygen && hit_resume && features.can_queue_rays(layout);
     let reorder = raygen && pass == Pass::LocalResume && reorder_resume;
     if pass == Pass::LocalResume && !queued {
         return Err(super::invalid("Local resume requires a continuation queue"));
     }
-    let split = signals != Signals::Color;
+    let split = signals != Signals::Color && !sharc_update;
     let mut inputs = vec![
         "emitters",
         "light_distribution",
@@ -661,7 +668,9 @@ pub(super) fn kernel(
             specialization.push_str("#define TI_NEE_SEGMENT_FOOTPRINT 1\n");
         }
     }
-    if prepare_guides && rtxpt {
+    // Reading a prepared primary does not require the RR output bindings.
+    // SHaRC owns a separate update dispatch even on the all-pixel path.
+    if prepare_guides && (rtxpt || sharc_update) {
         if raygen {
             specialization.push_str("#define TI_RAYGEN_QUEUE 1\n");
         }
@@ -684,13 +693,7 @@ pub(super) fn kernel(
             specialization.push_str("#define TI_ORCA 1\n");
         }
         if grid.kind.sharc() {
-            use std::fmt::Write as _;
-            writeln!(
-                specialization,
-                "#define TI_SHARC 1\n#define TI_SHARC_BYTES {}u",
-                super::radiance::SHARC_BYTES
-            )
-            .map_err(|_| super::invalid("SHaRC specialization"))?;
+            specialization.push_str("#define TI_SHARC 1\n");
         }
         if pass == Pass::FrameSeed {
             specialization.push_str("#define TI_FRAME_SEED 1\n");
@@ -917,6 +920,7 @@ pub(super) fn kernel(
                 "\n#if TI_FRAME_CACHE\n",
                 include_str!("../../../../shaders/sampling/scene/frame_cache.hlsli"),
                 "\n#if TI_SHARC\n",
+                include_str!("../../../../shaders/sampling/scene/sharc_grid.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/sharc.hlsli"),
                 "\n#endif\n",
                 "\n#endif\n",
@@ -941,6 +945,8 @@ pub(super) fn kernel(
             Launch::HitGeneration
         } else if raygen {
             Launch::RayGeneration
+        } else if sharc_update && !prepare_guides {
+            Launch::BufferUpdate
         } else {
             Launch::Compute("")
         },
@@ -1783,6 +1789,37 @@ mod tests {
             PathEntry::RayGeneration.resolve(|| true),
             PathEntry::RayGeneration
         );
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn frame_cache_sharc_update_has_no_output_in_a_ray_generation_view() {
+        use super::super::radiance::RadianceCache;
+        use crate::native::runtime::program_shader::{KernelExecution, dxc, pipeline};
+
+        let size = [1920, 1080];
+        let (layout, mut features) = cutout_fixture(NativeBackend::Vulkan, Signals::Color, size);
+        features.fused = true;
+        features.entry = PathEntry::RayGeneration;
+        let grid = RadianceCache::Sharc
+            .frame_seeds(size)
+            .unwrap()
+            .unwrap()
+            .grid(size);
+        features.frame_cache = Some(grid);
+        let program = kernel(grid.extent, layout, features, Pass::FrameSeed).unwrap();
+        let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+        pipeline::prewarm(&mut batch, &program, false);
+        let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+            &program.passes[0].kernel.code
+        else {
+            unreachable!()
+        };
+        let src = native.get().unwrap();
+        assert_eq!(src.execution, KernelExecution::Compute);
+        let has = |name| src.interface_bindings.iter().any(|b| b.name == name);
+        assert!(has("frame_grid") && !has("dst"));
+        dxc::compile_batch(&[src], "spirv").unwrap();
     }
 
     #[cfg(feature = "vulkan")]

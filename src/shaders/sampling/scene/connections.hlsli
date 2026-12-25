@@ -195,6 +195,13 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     TiConnection selected=(TiConnection)0;
     float sum=0, chosen=0;
     uint seed=ti_pcg(ti_at_pixel(p)^ti_pcg(frame)^ti_pcg(depth+0xb5297a4du)^(index*0x7feb352du));
+#if TI_SHARC && TI_FRAME_SEED
+    // Each available distribution contributes once to the sparse update.
+    // Keep both the proposal mass and the actual stratum counts in MIS.
+    uint spatialDraws=uint(ti_at_seed!=0u);
+    uint localDraws=uint(ti_at_slots!=0u);
+    uint draws=1u+spatialDraws+localDraws;
+#else
 #if TI_AT_PREFETCH
     TiAtBatch batch=ti_at_batch(u.y);
 #endif
@@ -203,6 +210,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     // possible. Small new lights can be absent from every screen-space vote.
     uint spatialDraws=uint(ti_at_seed!=0u);
     uint localDraws=ti_at_slots!=0u?ti_at_slots-spatialDraws:0u;
+#endif
     uint multiplicity=0;
     [loop]for(uint j=0u;j<draws;++j){
         // Choose the stratum by integer index. Float rounding at a boundary
@@ -212,7 +220,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
         bool spatial=j<spatialDraws;
         bool screen=!spatial && j<spatialDraws+localDraws;
         float weight;
-#if TI_AT_PREFETCH
+#if TI_AT_PREFETCH && !(TI_SHARC && TI_FRAME_SEED)
         uint entry=batch.front.x;
         batch.front=uint3(batch.front.yz,batch.back.x);
         batch.back.x=batch.back.y;

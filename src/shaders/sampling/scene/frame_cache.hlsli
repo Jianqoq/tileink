@@ -1,5 +1,5 @@
-// Disjoint camera dispatches. Each output pixel has exactly one owner.
-// Only full seeds insert radiance. No reconstructed path can feed itself.
+// The ORCA-only path can reuse its full seed pixels. SHaRC updates
+// are separate paths and query only previously resolved lighting.
 #if TI_ORCA
 struct TiFrameVertex {
     float3 position,normal,prefix,throughput;

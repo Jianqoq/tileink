@@ -14,6 +14,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
+| SHaRC 单开、更新路径预算和 RR 前后误差 | [Bistro 双后端与 RTXPT 对照](bistro-rtxpt.md#sharc-bistro-results)。包含稀疏更新、选灯、异常亮度与回传的分项记录。对照时区分缓存写入、续段节省和整帧耗时，单独检查路面。 |
 | Bistro 外景全分辨率路径成本、薄玻璃反射 | [原始材质的路径分解与实测](bistro-transport.md)、[共享 UV 表之后的 RTXPT 对照](bistro-rtxpt.md)。区分官方子采样、等采样对照、无回读帧时间和离线校验。另附[线程与像素任务分位数](bistro-workload.csv)及[各执行点的 warp 活跃线程数](bistro-warp.csv)。 |
 | 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
 | 自动曝光、Hable、Bistro 外景偏暗 | [同一帧 HDR 与两后端显示对照](bistro-display.md)。缩图测光与 Hable 一起使用后，中位亮度与 RTXPT 相差不到 0.3 级，灯下招牌仍偏暗。|

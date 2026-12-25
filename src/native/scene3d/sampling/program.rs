@@ -39,6 +39,8 @@ pub(super) fn indexed_kernel(
 
 pub(super) enum Launch<'a> {
     Compute(&'a str),
+    /// The update is complete in its storage buffers and needs no image slot.
+    BufferUpdate,
     RayGeneration,
     HitGeneration,
 }
@@ -114,7 +116,7 @@ pub(super) fn configured_kernel<'a>(
     let launch = launch.into();
     let groups = match launch {
         Launch::Compute(g) => g,
-        Launch::RayGeneration | Launch::HitGeneration => "",
+        Launch::BufferUpdate | Launch::RayGeneration | Launch::HitGeneration => "",
     };
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
@@ -174,12 +176,14 @@ pub(super) fn configured_kernel<'a>(
     }
     // A full table plus blue noise can consume the last scalar slot.
     // The output is also a UAV, so it may use an array interior.
-    let dst = free
-        .next()
-        .or_else(|| array_uavs.next())
-        .ok_or_else(exhausted)?;
-    slots.push((dst, "dst", B::WriteTexture(FORMAT)));
-    kinds.push(R::Texture(FORMAT));
+    if !matches!(launch, Launch::BufferUpdate) {
+        let dst = free
+            .next()
+            .or_else(|| array_uavs.next())
+            .ok_or_else(exhausted)?;
+        slots.push((dst, "dst", B::WriteTexture(FORMAT)));
+        kinds.push(R::Texture(FORMAT));
+    }
     // Inline queries require globally declared resources before their helpers.
     let (header, functions) = prelude
         .split_once("// TI_SCENE_FUNCTIONS")
@@ -296,7 +300,7 @@ pub(super) fn configured_kernel<'a>(
         "sampling_step"
     };
     let signature = match launch {
-        Launch::Compute(_) => concat!(
+        Launch::Compute(_) | Launch::BufferUpdate => concat!(
             "[numthreads(8,8,1)] void sampling_step(",
             "uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){\n",
         ),

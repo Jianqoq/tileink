@@ -1,6 +1,6 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
-#define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES)
+#define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED))
 // In the first DXIL lighting pass the two directions use the same
 // surface. Keep one copy of the response code in the instruction cache.
 #if TI_REUSE_GUIDES && TI_SIMPLE_LOBES && !TI_LOCAL_RESUME && !defined(__spirv__)
@@ -131,7 +131,7 @@ float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,fl
 #endif
     float mass=ti_source_mass(key,receiver,n);
     float3 value=beta*ti_environment(dir)*ti_power(pdf,mass*density);
-#if TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
     ti_at_offer(pixel,event,key,value);
 #endif
     return value;
@@ -333,15 +333,14 @@ float3 ti_reference(
 #endif
 ){
     pending=false;
-#if TI_FRAME_CACHE && !TI_LOCAL_RESUME
+#if TI_ORCA && !TI_LOCAL_RESUME
     bool specular_primary=false;
 #endif
 #if TI_ORCA && TI_FRAME_SEED
     TiFrameVertex seed=(TiFrameVertex)0;
 #endif
 #if TI_SHARC && TI_FRAME_SEED
-    TiSharcSeed observations[3];
-    uint observed=0;
+    TiRcUpdate update=ti_rc_begin();
 #endif
     signals=(TiSignals)0;
     valid=true;
@@ -386,7 +385,11 @@ float3 ti_reference(
 #endif
         // Sample zero stays at the guide location on filtered paths.
         uint film_index=index&0x3fffffffu;
+#if TI_REUSE_GUIDES
+        float2 u=0.5f;
+#else
         float2 u=(!TI_SIGNALS && !TI_RTXPT)?ti_path_sample(p,config.w,0,index):float2(0.5f,0.5f);
+#endif
         if(TI_RAW(4).x!=0u && film_index!=0u)u=ti_path_sample(p,config.w,0,film_index);
         float far_t;
         float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
@@ -542,7 +545,7 @@ float3 ti_reference(
             x.pdf=0.079577471546f;
             if(c.weight>0){
                 float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);
-#if TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
                 ti_at_offer(p,2u*bounce,c.key,direct);
 #endif
                 radiance+=direct;
@@ -555,7 +558,7 @@ float3 ti_reference(
             bool registered;
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
             radiance+=emission_weight*beta*le;
-#if TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
             if(registered && !atom)ti_at_offer(p,2u*bounce+1u,ti_at_hit_id,emission_weight*beta*le);
 #endif
 #endif
@@ -605,69 +608,76 @@ float3 ti_reference(
             m[8].w=0;
 #endif
             TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
+#if TI_SHARC && TI_FRAME_SEED
+            // A reusable estimate has no outgoing view direction. Broaden
+            // narrow update lobes without turning a delta into a rough BSDF.
+            if(m[1].y>0.0f && m[8].z==0)m[1].y=max(m[1].y,0.4f);
+#endif
             l=ti_material_lobes(m,hit.normal,view,boundary);
 #if TI_RTXPT
             if(signals.rr_branch>=ti_rr_tracking)
                 ti_rr_receiver(p,hit.t,m[1].y>=0.04f || l.diffuse+l.back+l.sheen>1e-5f,signals);
 #endif
-#if TI_FRAME_CACHE && (!TI_LOCAL_RESUME || TI_SHARC)
-            // Leave the camera response, glossy highlights, transmission
-            // and medium boundaries on the independent path. A miss keeps
-            // the original ray, sample addresses and entire bounce budget.
-#if !TI_LOCAL_RESUME
+#if TI_ORCA && !TI_LOCAL_RESUME
             float alpha2=l.alpha.x*l.alpha.y;
             if(bounce==0u)specular_primary=m[1].x>0.5f || alpha2<0.0016f || m[8].z>0 || m[8].w>0;
-            bool eligible=bounce==1u && !specular_primary;
-#else
-            bool eligible=false;
-#endif
-#if TI_SHARC
-            eligible=eligible || (bounce>1u && bounce<settings.features.y);
-#endif
-            if(eligible && !atom && media.depth==0u &&
+            if(bounce==1u && !specular_primary && !atom && media.depth==0u &&
                ti_frame_diffuse(m,l) && all(beta>1e-5f)){
                 uint material=objects.Load(88+80*hit.obj);
-#if TI_ORCA && !TI_LOCAL_RESUME
-                if(bounce==1u){
 #if TI_FRAME_SEED
-                    seed.position=hit.position;
-                    seed.normal=l.n;
-                    seed.material=material;
-                    seed.prefix=radiance;
-                    seed.throughput=beta;
-#else
-                    float3 suffix;
-                    if(ti_frame_lookup(hit.position,l.n,material,suffix)){
-                        radiance+=beta*suffix;
-                        break;
-                    }
-#endif
-                }
-#endif
+                seed.position=hit.position;
+                seed.normal=l.n;
+                seed.material=material;
 #if TI_SHARC
-                float side=ti_sharc_side(hit.position);
-                // Never substitute a cache value for a sub-cell ray footprint.
-                if(bounce<settings.features.y && hit.t>side && cone.x>=side){
-#if TI_FRAME_SEED
-                    if(observed<3u){
-                        uint slot=ti_sharc_find(hit.position,l.n,material,m[0].rgb,side);
-                        if(slot!=~0u){
-                            observations[observed].address=slot;
-                            observations[observed].prefix=radiance;
-                            observations[observed].throughput=beta;
-                            ++observed;
-                        }
-                    }
-#else
-                    float3 cached;
-                    uint slot=ti_sharc_find(hit.position,l.n,material,m[0].rgb,side);
-                    if(ti_sharc_lookup(slot,cached)){
-                        radiance+=beta*cached;
-                        break;
-                    }
+                // ORCA receives the entire suffix independently of
+                // the finite window used for SHaRC propagation.
+                update.sum=0;
+                update.weight=1;
 #endif
+                seed.prefix=radiance;
+                seed.throughput=beta;
+#else
+                float3 suffix;
+                if(ti_frame_lookup(hit.position,l.n,material,suffix)){
+                    radiance+=beta*suffix;
+                    break;
                 }
 #endif
+            }
+#endif
+#if TI_SHARC && TI_FRAME_SEED
+            // The sparse pass also learns from primary hits. Emission and
+            // segment lights are view dependent and travel upstream only.
+            if(bounce<=settings.features.y && media.depth==0u && m[8].z==0 && m[8].w==0 &&
+               (m[1].y>0 || l.diffuse+l.back+l.sheen>0) && all(beta>1e-5f)){
+                uint level=ti_rc_level(hit.position);
+                uint id=ti_rc_insert(ti_rc_surface(hit.position,hit.normal,level));
+                float3 tint=ti_rc_material(m,l.eta);
+                uint rng=ti_pcg(p.x+settings.region.x*p.y);
+                rng=ti_pcg(rng^ti_pcg(settings.region.w)^ti_pcg(bounce));
+                float3 suffix;
+                if(bounce>=(2u+(rng&1u)) && ti_sharc_lookup(id,suffix)){
+                    radiance+=beta*suffix*tint;
+                    break;
+                }
+                update.current=id;
+                update.beforeDirect=radiance;
+                update.arrival=beta*tint;
+            }
+#elif TI_SHARC
+            // Judge the incoming footprint at each indirect receiver. An
+            // earlier glossy event need not disqualify a later broad ray.
+            if(bounce>0u && media.depth==0u && bounce<settings.features.y &&
+               m[8].z==0 && m[8].w==0 && l.diffuse+l.back+l.sheen>0){
+                uint level=ti_rc_level(hit.position);
+                float side=ti_rc_side(level);
+                if(hit.t>side*sqrt(3.0f) && cone.x>3.5f*side){
+                    float3 cached;
+                    if(ti_sharc_lookup(ti_rc_find(ti_rc_surface(hit.position,hit.normal,level)),cached)){
+                        radiance+=beta*cached*ti_rc_material(m,l.eta);
+                        break;
+                    }
+                }
             }
 #endif
 #if !TI_STANDALONE && !TI_FILM_SINGLE && !TI_LOCAL_SINGLE
@@ -681,8 +691,10 @@ float3 ti_reference(
             float3 matte;
             if(TI_FIRST_HIT(bounce)){
 #if TI_REUSE_GUIDES
+#if TI_RTXPT
                 ti_rr_resume(p,signals);
                 if(signals.rr_branch!=0u)ti_rr_set_track(p,0u,0);
+#endif
 #else
                 ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);
 #if TI_PREPARE_GUIDES
@@ -741,7 +753,7 @@ float3 ti_reference(
                && !(l.glass==1 && l.alpha.y==0)
 #endif
             ){
-#if TI_REUSE_GUIDES
+#if TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
 #elif TI_INLINE_PATH
                 {
@@ -813,7 +825,7 @@ float3 ti_reference(
                 contribution*=visibility;
                 matte*=visibility;
 #endif
-#if TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
                 ti_at_offer(p,2u*bounce,c.key,contribution);
 #endif
                 radiance+=contribution;
@@ -903,7 +915,7 @@ float3 ti_reference(
 #else
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
 #endif
-#if TI_NEE_FEEDBACK
+#if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
             ti_at_offer(p,2u*bounce,c.key,nee);
 #endif
             radiance+=nee;
@@ -937,7 +949,15 @@ float3 ti_reference(
             }
             eta=x.through!=0u && l.thin==0u?l.eta:1;
         }
+#if TI_SHARC && TI_FRAME_SEED
+        ti_rc_contribute(update,radiance);
+        ti_rc_advance(update,beta);
+        radiance=0;
         if(!any(beta>0))break;
+        beta=1;
+#else
+        if(!any(beta>0))break;
+#endif
 #if TI_ROULETTE
         // Continuations from shaded indirect vertices get one independent
         // draw per outgoing segment, before observing its next hit.
@@ -1109,13 +1129,17 @@ float3 ti_reference(
 #if TI_PRIMARY_QUEUE && TI_LOCAL_RESUME
     ti_finish_guides(local_address,signals,primary,fraction);
 #endif
+#if TI_FRAME_SEED && TI_SHARC
+    if(valid){
+        ti_rc_contribute(update,radiance);
+        ti_rc_measure(update.meter);
+    }
+#if TI_ORCA
+    radiance=update.sum;
+#endif
+#endif
 #if TI_FRAME_SEED && TI_ORCA
     if(valid && all(seed.throughput>0))ti_frame_insert(seed,radiance);
-#endif
-#if TI_FRAME_SEED && TI_SHARC
-    [unroll]for(uint j=0u;j<3u;++j){
-        if(valid && j<observed)ti_sharc_accumulate(observations[j],radiance);
-    }
 #endif
     signals.diffuse+=fraction*(radiance-primary);
 #if TI_SPARSE_LIGHTING
