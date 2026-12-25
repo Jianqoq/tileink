@@ -103,12 +103,38 @@ float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
 
 
 
-// Both inline misses and misses at the Local queue cut use exactly the
-// same competing sky density and throughput multiplication order.
-float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n){
+#if TI_SKY_QUADS
+uint ti_sky_patch(float3 dir){
+    float2 uv=ti_env_square(ti_sky_rotate(dir,-settings.sky_rotation.xyz));
+    uint2 xy=min(TI_ENV_SIDE-1u,uint2(uv*float(TI_ENV_SIDE)));
+    uint base=settings.region.z-TI_ENV_COUNT;
+    uint4 first=uint4(TI_LOAD(emitters,ti_emitter_at(base+(xy.y>>8u),4)));
+    uint key=first[xy.x>>8u];
+    for(uint bit=128u;key>=TI_ENV_COUNT && bit!=0u;bit>>=1u){
+        uint4 links=uint4(TI_LOAD(emitters,ti_emitter_at(base+(key-TI_ENV_COUNT),4)));
+        uint2 pair=(xy.y&bit)?links.zw:links.xy;
+        key=(xy.x&bit)?pair.y:pair.x;
+    }
+    return base+key;
+}
+#endif
+// A continuation sees the original HDRI. Both MIS and the feedback
+// record need the same emitter that could have proposed this direction.
+float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n,uint2 pixel,uint event){
     if(atom)return beta*ti_environment(dir);
-    float mass=ti_source_mass(settings.region.z-1u,receiver,n);
-    return beta*ti_environment(dir)*ti_power(pdf,mass*ti_sky_mixture(dir,n,ti_sky_density(dir),true));
+#if TI_SKY_QUADS
+    uint key=ti_sky_patch(dir);
+    float density=TI_LOAD(emitters,ti_emitter_at(key,1)).w;
+#else
+    uint key=settings.region.z-1u;
+    float density=ti_sky_mixture(dir,n,ti_sky_density(dir),true);
+#endif
+    float mass=ti_source_mass(key,receiver,n);
+    float3 value=beta*ti_environment(dir)*ti_power(pdf,mass*density);
+#if TI_NEE_FEEDBACK
+    ti_at_offer(pixel,event,key,value);
+#endif
+    return value;
 }
 
 #if TI_ROULETTE
@@ -382,11 +408,7 @@ float3 ti_reference(
         beta*=ti_beer(v,min(distance,free_path),false);
         if(!volume && !found){
             if(config.x!=0u){
-                float3 sky_light=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n);
-                radiance+=sky_light;
-#if TI_NEE_FEEDBACK
-                if(!atom)ti_at_offer(p,2u*bounce+1u,settings.region.z-1u,sky_light);
-#endif
+                radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,p,2u*bounce+1u);
             }
             break;
         }
@@ -866,12 +888,8 @@ float3 ti_reference(
             signals.segments=float(bounce+2u);
             if(bounce==0u)signals.distance=65504.0f;
             if(config.x!=0u){
-                float3 sky_light=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
-                    hit.position,ti_proposal_axis(hit,false));
-                radiance+=sky_light;
-#if TI_NEE_FEEDBACK
-                if(x.delta==0u)ti_at_offer(p,2u*bounce+3u,settings.region.z-1u,sky_light);
-#endif
+                radiance+=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
+                    hit.position,ti_proposal_axis(hit,false),p,2u*bounce+3u);
             }
             break;
         }
@@ -924,11 +942,7 @@ float3 ti_reference(
         // At this cut every surviving hit was queued. Resolve the sky
         // miss using the same MIS weight as the next loop iteration.
         if(config.x!=0u){
-            float3 sky_light=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n);
-            radiance+=sky_light;
-#if TI_NEE_FEEDBACK
-            if(!atom)ti_at_offer(p,2u*bounce+3u,settings.region.z-1u,sky_light);
-#endif
+            radiance+=ti_sky_miss(beta,-view,atom,prev_pdf,receiver,receiver_n,p,2u*bounce+3u);
         }
     }while(false);
 #else

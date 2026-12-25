@@ -166,6 +166,7 @@ pub struct GpuLights {
 }
 
 pub(super) struct LightSet {
+    pub sky_patches: bool,
     /// Instance masks and compact emitter ranges for BSDF hits.
     pub mesh_ranges: Vec<[u32; 4]>,
     pub mesh_pages: u32,
@@ -212,6 +213,7 @@ impl GpuLights {
         let data = device.upload([width as u32, rows as u32], &values)?;
         Ok(Self {
             base: Rc::new(LightSet {
+                sky_patches: false,
                 mesh_ranges: Vec::new(),
                 mesh_pages: 0,
                 device: device.clone(),
@@ -233,6 +235,7 @@ impl GpuLights {
     pub(super) fn release_analytic_cache(&mut self) {
         if self.base.distribution.get().is_some() || self.base.grid.borrow().is_some() {
             self.base = Rc::new(LightSet {
+                sky_patches: false,
                 mesh_ranges: Vec::new(),
                 mesh_pages: 0,
                 device: self.base.device.clone(),

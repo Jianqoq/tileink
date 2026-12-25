@@ -270,7 +270,7 @@ impl GpuReferenceTracer {
         }
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
         let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
-        let set = lights.resolve_material(scene, Some(palette))?;
+        let set = lights.resolve_material(scene, Some(palette), self.nee_feedback)?;
         let mut lamps = [0u32; 2];
         if local_lighting && lights.base.active <= 64 {
             for (i, lamp) in lights
@@ -370,6 +370,7 @@ impl GpuReferenceTracer {
             inline_path,
             frame_cache: input.frame_seeds.map(|s| s.grid(size)),
             nee_feedback: self.nee_feedback && set.active > 1,
+            sky_patches: set.sky_patches,
             // Fixed-level paths can omit the cone from their continuation.
             // Fixed-level paths use the incoming segment for light reuse.
             nee_segment_footprint: (palette.standard && layout.pages == 0)
@@ -469,6 +470,7 @@ impl GpuReferenceTracer {
             },
             // A sky with zero cosine weight can use the same draw as any leaf.
             cdf_tree: (single_path || guided_output)
+                && !set.sky_patches
                 && local_lighting
                 && local
                 && set.active > 1

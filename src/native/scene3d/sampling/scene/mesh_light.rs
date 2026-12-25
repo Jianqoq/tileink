@@ -2,7 +2,9 @@
 //! Upload one range per mesh, never a second CPU copy of its triangles.
 use super::super::{program::indexed_kernel, resident};
 use super::{
-    GpuLights, QueryView, Result, invalid,
+    GpuLights, QueryView, Result,
+    environment::PATCH_COUNT,
+    invalid,
     light::LightSet,
     light_distribution::{ADDRESS, BLOCK},
 };
@@ -121,13 +123,14 @@ impl GpuLights {
     }
 
     pub(super) fn resolve(&self, scene: &QueryView) -> Result<Rc<LightSet>> {
-        self.resolve_material(scene, None)
+        self.resolve_material(scene, None, false)
     }
 
     pub(super) fn resolve_material(
         &self,
         scene: &QueryView,
         palette: Option<&super::material::Evaluation>,
+        nee_feedback: bool,
     ) -> Result<Rc<LightSet>> {
         let palette = palette.filter(|_| self.extra.mapped);
         let revision = palette.map_or_else(Weak::new, |m| Rc::downgrade(&m.revision));
@@ -136,9 +139,23 @@ impl GpuLights {
             return Ok(Rc::clone(&self.base));
         }
         let identity = Rc::downgrade(&scene.identity);
+        // Public one-light queries and reference integration use the exact
+        // latlong CDF. Only the path sampler learns individual sky regions.
+        let partition = nee_feedback && env.is_some_and(super::GpuEnvironment::can_partition);
+        let fits =
+            |first: u32| partition && first != 0 && first + PATCH_COUNT <= (BLOCK * BLOCK) as u32;
         if let Some((old, set)) = self.extra.prepared.borrow().as_ref()
             && (self.extra.meshes.is_empty() || old.ptr_eq(&identity))
             && self.extra.map_revision.borrow().ptr_eq(&revision)
+            && set.sky_patches
+                == fits(
+                    set.active
+                        - if set.sky_patches {
+                            PATCH_COUNT
+                        } else {
+                            u32::from(env.is_some())
+                        },
+                )
         {
             return Ok(Rc::clone(set));
         }
@@ -175,9 +192,15 @@ impl GpuLights {
             let [r, g, b] = m.emission.map(f32::to_bits);
             ranges.push([r, g, b, u32::from(m.two_sided)]);
         }
-        if env.is_some() {
-            count += 1;
-        }
+        let patches = env
+            .filter(|_| fits(count))
+            .map(super::GpuEnvironment::patches)
+            .transpose()?;
+        count += if patches.is_some() {
+            PATCH_COUNT
+        } else {
+            u32::from(env.is_some())
+        };
         if count as usize > BLOCK * BLOCK {
             return Err(invalid("no slot for environment"));
         }
@@ -214,6 +237,10 @@ impl GpuLights {
             ranges.push([0; 4]);
         }
         let mut inputs = vec!["emitters", "raw_data"];
+        if patches.is_some() {
+            inputs.push("sky_cells");
+            cfg[1][3] = PATCH_COUNT;
+        }
         let mut layout = scene.descriptors();
         let maps = if let Some(m) = palette {
             layout.pages = m.pages_count();
@@ -228,7 +255,11 @@ impl GpuLights {
             ""
         };
         layout.append_inputs(&mut inputs, palette.is_some());
-        let extra = format!("{}\n{ADDRESS}\n{maps}", super::QUERY);
+        let extra = format!(
+            "#define TI_SKY_QUADS {}\n{}\n{ADDRESS}\n{maps}",
+            u32::from(patches.is_some()),
+            super::QUERY
+        );
         let kernel = indexed_kernel(
             extent,
             &inputs,
@@ -243,6 +274,9 @@ impl GpuLights {
             b.import_texture(&self.base.data)?,
             b.buffer(bytemuck::cast_slice(&ranges).to_vec())?,
         ];
+        if let Some(atlas) = patches {
+            args.push(b.import_texture(atlas)?);
+        }
         args.extend(scene.bind(&mut b)?);
         if let Some(m) = palette {
             m.append(&mut b, &mut args)?;
@@ -251,6 +285,7 @@ impl GpuLights {
         b.record(&kernel, &args)?;
 
         let set = LightSet {
+            sky_patches: patches.is_some(),
             mesh_pages: mesh_ranges.len() as u32 - cfg[1][0],
             mesh_ranges,
             device: device.clone(),

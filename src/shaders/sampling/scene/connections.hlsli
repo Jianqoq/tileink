@@ -92,6 +92,16 @@ float ti_sky_mixture(float3 d,float3 axis,float pdf,bool miss=false){
 }
 TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     TiEmitterRay r=(TiEmitterRay)0;
+#if TI_SKY_QUADS
+    float4 patch=TI_LOAD(emitters,ti_emitter_at(key,1));
+    float2 uv=patch.xy+u*patch.z;
+    r.direction=ti_sky_rotate(ti_env_direction(uv),settings.sky_rotation.xyz);
+    r.density=patch.w;
+    r.emission=TI_LOAD(emitters,ti_emitter_at(key,0)).rgb;
+    r.distance_to_light=3.402823466e38f;
+    r.endpoint=uint2(~0u,~0u);
+    r.cone=1.0f;
+#else
     // A two-sided receiver uses the same sky draw with no cosine term.
     float mix_cos=TI_RAW(17).x!=0u && any(axis!=0)?asfloat(TI_RAW(22).z):0;
     if(u.x<mix_cos){
@@ -111,6 +121,7 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
         r=ti_light_ray(key,6u,float3(0,0,0),u-0.5f);
     }
     r.density=ti_sky_mixture(r.direction,axis,r.density);
+#endif
     return r;
 }
 // The same direct-light proposal also weights an escaping BSDF sample.
@@ -140,7 +151,7 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
     c.key=key;
 #endif
 #if TI_CONNECTION_PROFILE
-    c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
+    c.id=kind==6u?0u:uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
 #if !TI_CDF_TREE
     if(kind==6u)

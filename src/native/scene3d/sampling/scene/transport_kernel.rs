@@ -66,6 +66,7 @@ pub(super) struct Features {
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
     pub nee_feedback: bool,
+    pub sky_patches: bool,
     pub nee_segment_footprint: bool,
     pub tile_record: bool,
     pub film_single: bool,
@@ -459,6 +460,7 @@ pub(super) fn kernel(
         inline_path,
         frame_cache,
         nee_feedback,
+        sky_patches,
         nee_segment_footprint,
         tile_record,
         film_single,
@@ -590,6 +592,10 @@ pub(super) fn kernel(
     });
     if nee_feedback {
         specialization.push_str("#define TI_NEE_FEEDBACK 1\n");
+        if sky_patches {
+            specialization.push_str(super::environment::PATCH_DEFINES);
+            specialization.push('\n');
+        }
         if nee_segment_footprint {
             specialization.push_str("#define TI_NEE_SEGMENT_FOOTPRINT 1\n");
         }
@@ -916,6 +922,7 @@ mod tests {
             inline_path: false,
             frame_cache: None,
             nee_feedback: false,
+            sky_patches: false,
             nee_segment_footprint: false,
             tile_record: false,
             film_single: false,

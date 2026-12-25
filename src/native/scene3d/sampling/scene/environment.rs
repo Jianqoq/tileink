@@ -4,7 +4,13 @@ use super::super::resident;
 use super::{GpuLights, Result, SamplingDevice, invalid};
 use crate::{NativeContext, NativeShaderBatch, NativeTexture};
 use glam::Quat;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+};
+
+mod quadrants;
+pub(super) use quadrants::{PATCH_COUNT, PATCH_DEFINES};
 
 // All orientations share one resident distribution. Only a change between
 // standalone draws and compensated MIS requires another pair of scans.
@@ -13,6 +19,7 @@ struct SkyProposal {
     square_scale: f32,
     cutoff: f32,
     compensated: Cell<bool>,
+    patches: OnceCell<NativeTexture>,
 }
 
 #[derive(Clone)]
@@ -167,6 +174,7 @@ impl GpuEnvironment {
                 square_scale,
                 cutoff,
                 compensated: Cell::new(false),
+                patches: OnceCell::new(),
             }),
             mean: mean as f32,
             active: peak > 0.,

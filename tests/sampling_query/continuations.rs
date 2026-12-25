@@ -367,10 +367,14 @@ fn local_nee_at_tracks_sky_mixture_changes_without_changing_draws() -> Result<()
     let broad = GpuEnvironment::from_latlong(&d, [256, 1], &rgb)?;
     rgb[64] = [4096., 0., 0.];
     let narrow = GpuEnvironment::from_latlong(&d, [256, 1], &rgb)?;
+    let mut hdr = vec![[1., 0., 0.]; 1024 * 512];
+    hdr[..1024 * 8].fill([8192., 0., 0.]);
+    let partitioned = GpuEnvironment::from_latlong(&d, [1024, 512], &hdr)?;
+    let rotated = partitioned.rotated(glam::Quat::from_rotation_x(0.5).to_array())?;
     let mut local = Renderer3D::new(&ctx);
     let size = [41, 33];
     let target = ctx.create_texture(size[0], size[1])?;
-    for sky in [&narrow, &broad, &narrow] {
+    for sky in [&narrow, &broad, &partitioned, &rotated, &narrow] {
         let render = |r: &mut Renderer3D| -> Result<_> {
             r.set_ray_environment(Some(sky.clone()))?;
             let settings = pbr::RaySettings {

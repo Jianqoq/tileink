@@ -8,6 +8,21 @@ if(key<settings.region.w){
     }
     return;
 }
+#if TI_SKY_QUADS
+if(key+settings.options.w>=settings.region.z){
+    uint cell=key+settings.options.w-settings.region.z;
+    float4 c=TI_LOAD(sky_cells,uint2(cell,0));
+    float4 rect=TI_LOAD(sky_cells,uint2(cell,1));
+    // Match the tree's scalar importance while retaining linear RGB.
+    float scale=rect.z*rect.z*(c.w/max(1e-30f,ti_luma(c.xyz)));
+    TI_STORE(ti_emitter_at(key,0),float4(c.xyz,6));
+    TI_STORE(ti_emitter_at(key,1),rect);
+    TI_STORE(ti_emitter_at(key,2),float4(0,0,0,0));
+    TI_STORE(ti_emitter_at(key,3),float4(0,0,0,scale));
+    TI_STORE(ti_emitter_at(key,4),TI_LOAD(sky_cells,uint2(cell,2)));
+    return;
+}
+#else
 if(settings.options.y!=0u && key+1u==settings.region.z){
     // The directional MIS proposal can omit the diffuse background.
     // Light selection always uses the full solid-angle integral.
@@ -19,6 +34,7 @@ if(settings.options.y!=0u && key+1u==settings.region.z){
     TI_STORE(ti_emitter_at(key,4),float4(float(settings.options.y),0,0,0));
     return;
 }
+#endif
 uint lo=0u,hi=settings.options.x;
 while(lo+1u<hi){
     uint mid=(lo+hi)/2u;
