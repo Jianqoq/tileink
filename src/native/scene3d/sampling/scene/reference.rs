@@ -385,6 +385,7 @@ impl GpuReferenceTracer {
             fused: false,
             entry: super::PathEntry::Compute,
             reorder_resume: false,
+            hit_resume: false,
             fixed_level_queue: false,
             // single_sun excludes extended binds. A uniform stride helps
             // DXIL here but regressed the measured SPIR-V lighting kernels.
@@ -544,6 +545,8 @@ impl GpuReferenceTracer {
             });
             features.reorder_resume = features.entry == super::PathEntry::RayGeneration
                 && context.adapter.supports_ray_reordering();
+            features.hit_resume =
+                features.can_queue_rays(layout) && context.adapter.supports_hit_execution();
         }
         // Only external consumers of separated lighting need this atlas.
         let guide_height = if self.split {

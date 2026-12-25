@@ -1,10 +1,12 @@
 use super::super::*;
 use crate::native::{runtime::compute::Pass, shaders::BindingKind};
 
+mod trace;
 struct BoundSet {
     pipeline: std::sync::Weak<compute_pipeline::Handles>,
     set: vk::DescriptorSet,
     geometry: std::rc::Weak<()>,
+    trace: Option<Box<trace::Recording>>,
 }
 
 /// Moves from a frame into its context cache only after a successful fence wait.
@@ -18,6 +20,7 @@ pub(crate) struct Commands {
     pub command: vk::CommandBuffer,
     counts: [u32; 7],
     sets: u32,
+    late_bindings: bool,
     bound: Vec<Option<BoundSet>>,
 }
 
@@ -28,6 +31,7 @@ impl Commands {
         passes: &[Pass],
         cached: Option<Self>,
         reuse: bool,
+        replay: bool,
     ) -> Result<Self> {
         let mut this = if let Some(cached) = cached {
             // SAFETY: Only completed slots enter the free cache; this owner exclusively resets their command pool and fence.
@@ -41,12 +45,14 @@ impl Commands {
         };
         if !reuse && !passes.is_empty() {
             this.bound.clear();
-            this.prepare_descriptors(passes)?;
-            if passes.iter().any(|p| {
-                p.bindings
-                    .iter()
-                    .any(|(b, _)| b.kind == BindingKind::Read && b.count > 1)
-            }) {
+            this.prepare_descriptors(passes, replay)?;
+            if replay
+                || passes.iter().any(|p| {
+                    p.bindings
+                        .iter()
+                        .any(|(b, _)| b.kind == BindingKind::Read && b.count > 1)
+                })
+            {
                 this.bound.resize_with(passes.len(), || None);
             }
         }
@@ -97,9 +103,36 @@ impl Commands {
                 pipeline: std::sync::Arc::downgrade(pipeline),
                 set,
                 geometry: tag,
+                trace: None,
             });
         }
         Ok((set, false))
+    }
+
+    // Reuse is local to this fence-retired slot. compatible() already checked
+    // the pipeline identity, and descriptor_set() rewrites this same set.
+    pub(in crate::native::runtime::vulkan) fn replay_trace(
+        &mut self,
+        index: usize,
+        family: u32,
+        pipeline: &compute_pipeline::Pipeline,
+        grid: [u32; 3],
+    ) -> Result<()> {
+        let slot = self.bound[index].as_mut().ok_or("missing trace bindings")?;
+        let trace = trace::Recording::prepare(
+            &mut slot.trace,
+            &self.device,
+            family,
+            pipeline,
+            slot.set,
+            grid,
+        )?;
+        // SAFETY: The slot owns both command buffers. Each pass has one
+        // dispatch. The next pass rebinds all state after execute_commands.
+        unsafe {
+            self.device.cmd_execute_commands(self.command, &[trace]);
+        }
+        Ok(())
     }
 
     /// This command slot and the binary semaphore are recycled only when
@@ -124,6 +157,7 @@ impl Commands {
             command: vk::CommandBuffer::null(),
             counts: [0; 7],
             sets: 0,
+            late_bindings: false,
             bound: vec![],
         };
         // SAFETY: The live device and compute queue family define owned command-pool, fence and command-buffer allocations.
@@ -143,7 +177,7 @@ impl Commands {
         Ok(this)
     }
 
-    fn prepare_descriptors(&mut self, passes: &[Pass]) -> Result<()> {
+    fn prepare_descriptors(&mut self, passes: &[Pass], replay: bool) -> Result<()> {
         let mut counts = [0u32; 7];
         for pass in passes {
             for binding in pass.artifact().bindings {
@@ -170,6 +204,7 @@ impl Commands {
         }
         let sets = u32::try_from(passes.len())?;
         if self.descriptors != vk::DescriptorPool::null()
+            && self.late_bindings == replay
             && sets <= self.sets
             && counts
                 .iter()
@@ -213,6 +248,11 @@ impl Commands {
         unsafe {
             let pool = self.device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
+                    .flags(if replay {
+                        vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND
+                    } else {
+                        vk::DescriptorPoolCreateFlags::empty()
+                    })
                     .max_sets(sets)
                     .pool_sizes(&sizes),
                 None,
@@ -222,6 +262,7 @@ impl Commands {
         }
         self.counts = counts;
         self.sets = sets;
+        self.late_bindings = replay;
         Ok(())
     }
 

@@ -557,15 +557,14 @@ impl Frame {
                 };
                 let (set, retained) = this.commands.descriptor_set(index, pipeline, geometry)?;
                 this.write_bindings(batch, pass, set, grids[index], retained)?;
-                pipeline.bind(command);
-                device.cmd_bind_descriptor_sets(
-                    command,
-                    pipeline.bind_point(),
-                    pipeline.layout,
-                    0,
-                    &[set],
-                    &[],
-                );
+                // Query instrumentation stays inline: secondary buffers do
+                // not inherit pipeline-statistics queries on these devices.
+                if pipeline.replay_trace && sample.is_none() && pass.dispatch_args.is_none() {
+                    this.commands
+                        .replay_trace(index, family, pipeline, pass.grid)?;
+                    continue;
+                }
+                pipeline.bind(command, set);
                 if let Some(s) = sample {
                     s.begin(command)?;
                 }

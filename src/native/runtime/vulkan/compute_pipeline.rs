@@ -16,6 +16,7 @@ pub type Pipeline = Arc<Handles>;
 
 #[derive(Clone)]
 pub(super) struct Programs {
+    replay_descriptors: u32,
     objects: Option<Arc<Objects>>,
     rays: Option<Arc<raygen::Support>>,
 }
@@ -27,6 +28,7 @@ impl Programs {
         device: &ash::Device,
     ) -> Self {
         Self {
+            replay_descriptors: enabled.replay_descriptors,
             objects: enabled
                 .shader_objects
                 .then(|| Arc::new(Objects::new(instance, physical, device))),
@@ -46,6 +48,7 @@ impl Programs {
 pub struct Handles {
     device: ash::Device,
     pub bindings: vk::DescriptorSetLayout,
+    pub replay_trace: bool,
     pub layout: vk::PipelineLayout,
     program: Program,
     // Switching the acceleration descriptor changes the pipeline layout,
@@ -65,14 +68,14 @@ impl Handles {
             None
         }
     }
-    pub(super) fn bind_point(&self) -> vk::PipelineBindPoint {
+    fn bind_point(&self) -> vk::PipelineBindPoint {
         if self.ray_generation().is_some() {
             vk::PipelineBindPoint::RAY_TRACING_KHR
         } else {
             vk::PipelineBindPoint::COMPUTE
         }
     }
-    pub(super) fn bind(&self, command: vk::CommandBuffer) {
+    pub(super) fn bind(&self, command: vk::CommandBuffer, set: vk::DescriptorSet) {
         // SAFETY: Frame retains this state through completion. The device
         // and compatible layout belong to the recording compute queue.
         unsafe {
@@ -87,6 +90,14 @@ impl Handles {
                         .cmd_bind_pipeline(command, self.bind_point(), kernel.pipeline);
                 }
             }
+            self.device.cmd_bind_descriptor_sets(
+                command,
+                self.bind_point(),
+                self.layout,
+                0,
+                &[set],
+                &[],
+            );
         }
     }
 }
@@ -173,7 +184,18 @@ fn create(
     )?;
     // SAFETY: Reflection validates layouts and shader entry; live same-device handles and creation descriptors remain owned through pipeline creation.
     unsafe {
+        let hit = artifact.entry == "sampling_hit";
+        let replay_trace = hit
+            && rays.is_some()
+            && !partitioned
+            && artifact
+                .bindings
+                .iter()
+                .map(|b| u64::from(b.count))
+                .sum::<u64>()
+                <= u64::from(programs.replay_descriptors);
         let mut result = Handles {
+            replay_trace,
             device: device.clone(),
             bindings: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
@@ -192,13 +214,23 @@ fn create(
                         descriptor(b.kind)
                     })
                     .descriptor_count(b.count)
-                    .stage_flags(stage_flags)
+                    .stage_flags(if hit {
+                        stage_flags | vk::ShaderStageFlags::CLOSEST_HIT_KHR
+                    } else {
+                        stage_flags
+                    })
             })
             .collect();
-        result.bindings = device.create_descriptor_set_layout(
-            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-            None,
-        )?;
+        let mut info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        let (flags, mut late);
+        if replay_trace {
+            flags = vec![vk::DescriptorBindingFlags::UPDATE_AFTER_BIND; bindings.len()];
+            late = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
+            info = info
+                .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
+                .push_next(&mut late);
+        }
+        result.bindings = device.create_descriptor_set_layout(&info, None)?;
         result.layout = device.create_pipeline_layout(
             &vk::PipelineLayoutCreateInfo::default().set_layouts(&[result.bindings]),
             None,
@@ -211,6 +243,11 @@ fn create(
             .iter()
             .map(|&b| u32::from_le_bytes(b))
             .collect();
+        let words = if hit {
+            raygen::invoke_committed(&words)?
+        } else {
+            words
+        };
         if prepared.execution == KernelExecution::ShaderObject
             && let Some(api) = &programs.objects
         {
@@ -241,6 +278,7 @@ fn create(
                 partitioned,
                 result.layout,
                 stage,
+                hit,
             );
             device.destroy_shader_module(shader, None);
             result.program = Program::RayGeneration(kernel?);

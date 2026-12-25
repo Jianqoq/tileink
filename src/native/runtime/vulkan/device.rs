@@ -15,6 +15,28 @@ fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family()
     assert_eq!(request.priorities(2), None);
 }
 
+// Each hit dispatch uses one set and one TLAS. Bound the entire set by
+// the smallest per-type limit so a stricter device can still record inline.
+fn replay_limit(t: &vk::PhysicalDeviceDescriptorIndexingProperties<'_>) -> u32 {
+    [
+        t.max_update_after_bind_descriptors_in_all_pools,
+        t.max_per_stage_update_after_bind_resources,
+        t.max_per_stage_descriptor_update_after_bind_uniform_buffers,
+        t.max_per_stage_descriptor_update_after_bind_storage_buffers,
+        t.max_per_stage_descriptor_update_after_bind_sampled_images,
+        t.max_per_stage_descriptor_update_after_bind_storage_images,
+        t.max_per_stage_descriptor_update_after_bind_samplers,
+        t.max_descriptor_set_update_after_bind_uniform_buffers,
+        t.max_descriptor_set_update_after_bind_storage_buffers,
+        t.max_descriptor_set_update_after_bind_sampled_images,
+        t.max_descriptor_set_update_after_bind_storage_images,
+        t.max_descriptor_set_update_after_bind_samplers,
+    ]
+    .into_iter()
+    .min()
+    .unwrap_or_default()
+}
+
 /// Only capabilities actually enabled on the logical device may be used.
 /// A raw import has no proof of support for multiDrawIndirect.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +48,8 @@ pub(in crate::native) struct Enabled {
     pub executable_stats: bool,
     pub shader_objects: bool,
     pub ray_generation: bool,
+    pub hit_execution: bool,
+    pub replay_descriptors: u32,
     pub statistics: bool,
     pub ray_queries: bool,
     pub opacity_micromaps: bool,
@@ -232,6 +256,10 @@ pub(in crate::native) unsafe fn create(
         if ngx {
             table_extensions.extend(import.map(std::ffi::CStr::as_ptr));
         }
+        let late_bindings = indexing.descriptor_binding_uniform_buffer_update_after_bind != 0
+            && indexing.descriptor_binding_storage_buffer_update_after_bind != 0
+            && indexing.descriptor_binding_sampled_image_update_after_bind != 0
+            && indexing.descriptor_binding_storage_image_update_after_bind != 0;
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
             .shader_sampled_image_array_non_uniform_indexing(texture_tables)
             .shader_storage_buffer_array_non_uniform_indexing(ray_queries)
@@ -291,8 +319,7 @@ pub(in crate::native) unsafe fn create(
         if shader_objects {
             table_extensions.push(ash::ext::shader_object::NAME.as_ptr());
         }
-        // Fused Local cutouts and fixed-level, distant-lit Path can select this stage.
-        // It uses inline ray queries, never invocation reorder or TraceRay.
+        // Ray generation is available separately from committed-hit dispatch.
         let mut rays = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default();
         let ray_generation =
             shader_objects && opacity_micromaps && has(ash::khr::ray_tracing_pipeline::NAME) && {
@@ -305,6 +332,55 @@ pub(in crate::native) unsafe fn create(
         if ray_generation {
             table_extensions.push(ash::khr::ray_tracing_pipeline::NAME.as_ptr());
         }
+        // ash 0.38 predates EXT. The EXT feature struct has the same
+        // fields as the NV predecessor and its own structure type.
+        let mut reorder = vk::PhysicalDeviceRayTracingInvocationReorderFeaturesNV {
+            s_type: vk::StructureType::from_raw(1_000_581_000),
+            ..Default::default()
+        };
+        let extension = c"VK_EXT_ray_tracing_invocation_reorder";
+        if ray_generation && has(extension) {
+            instance.get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut reorder),
+            );
+            if reorder.ray_tracing_invocation_reorder != 0 {
+                table_extensions.push(extension.as_ptr());
+            }
+        }
+        let hit_execution = reorder.ray_tracing_invocation_reorder != 0;
+        // A recorded trace can survive descriptor rewrites only if *every*
+        // descriptor kind in its set supports update-after-bind.
+        let mut replay_descriptors = 0;
+        if hit_execution && late_bindings {
+            let mut acceleration = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+            instance.get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut acceleration),
+            );
+            if acceleration.descriptor_binding_acceleration_structure_update_after_bind != 0 {
+                let mut tables = vk::PhysicalDeviceDescriptorIndexingProperties::default();
+                let mut top = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
+                instance.get_physical_device_properties2(
+                    physical,
+                    &mut vk::PhysicalDeviceProperties2::default()
+                        .push_next(&mut tables)
+                        .push_next(&mut top),
+                );
+                if top.max_per_stage_descriptor_update_after_bind_acceleration_structures > 0
+                    && top.max_descriptor_set_update_after_bind_acceleration_structures > 0
+                {
+                    replay_descriptors = replay_limit(&tables);
+                    structure =
+                        structure.descriptor_binding_acceleration_structure_update_after_bind(true);
+                    indexing = indexing
+                        .descriptor_binding_uniform_buffer_update_after_bind(true)
+                        .descriptor_binding_storage_buffer_update_after_bind(true)
+                        .descriptor_binding_sampled_image_update_after_bind(true)
+                        .descriptor_binding_storage_image_update_after_bind(true);
+                }
+            }
+        }
         let mut device_info = vk::DeviceCreateInfo::default()
             .enabled_features(&core)
             .queue_create_infos(&queues)
@@ -313,6 +389,9 @@ pub(in crate::native) unsafe fn create(
             rays = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default()
                 .ray_tracing_pipeline(true);
             device_info = device_info.push_next(&mut rays);
+            if hit_execution {
+                device_info = device_info.push_next(&mut reorder);
+            }
         }
         if shader_objects {
             objects.p_next = std::ptr::null_mut();
@@ -360,6 +439,8 @@ pub(in crate::native) unsafe fn create(
                 executable_stats,
                 shader_objects,
                 ray_generation,
+                hit_execution,
+                replay_descriptors,
                 statistics: core.pipeline_statistics_query != 0,
                 ray_queries,
                 opacity_micromaps,

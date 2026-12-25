@@ -240,6 +240,87 @@ void ti_load_media(uint4 words,inout TiMedia media){
     }
 }
 #endif
+#if TI_HIT_DRIVEN
+// The first 16 bytes remain the original queue header, including the
+// screen pixel. After unpacking we reuse the rest of this lane's slot.
+uint ti_hit_slot(){
+    uint2 p=DispatchRaysIndex().xy;
+    uint lane=(p.x&7u)+8u*(p.y&7u);
+    p.y+=asuint(settings.gates.z);
+    uint2 group=(p%TI_LOCAL_SIDE)/8u;
+    uint rank=(group.y*(TI_LOCAL_SIDE/8u)+group.x)*64u+lane;
+    return ti_local_slot(ti_local_tile(p),rank);
+}
+TiMedia ti_read_stack(uint address,uint count){
+    TiMedia m=ti_media(asfloat(TI_RAW(1).x));
+    m.depth=count;
+    [loop]for(uint j=0;j<count;j++){
+        uint2 v=path_state.Load2(address+j*8);
+        m.ids[j]=v.x;
+        m.indices[j]=asfloat(v.y);
+    }
+    return m;
+}
+[shader("closesthit")]
+void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttributes attr){
+    uint slot=ti_hit_slot();
+    uint addr=slot+12u;
+    uint pixel=path_state.Load(slot);
+    uint2 p=uint2(pixel%settings.region.x,pixel/settings.region.x);
+    TiHit hit=(TiHit)0;
+    hit.obj=InstanceID();
+    hit.prim=PrimitiveIndex();
+#if TI_POSE_GROUPS
+    hit.obj+=GeometryIndex();
+#elif TI_CLUSTERED_BLAS
+    hit.prim+=GeometryIndex();
+#endif
+    hit.uv=attr.barycentrics;
+    hit.t=RayTCurrent();
+    float3 incoming=WorldRayDirection();
+    ti_resolve_geometry(hit,incoming,true);
+    uint flags=path.words[1].w;
+    TiMedia media=ti_read_stack(addr,(flags>>8u)&15u);
+    float3 view=-incoming;
+    uint bounce=flags&255u;
+    const uint index=0u;
+    uint3 domains=asuint(settings.gates.xyz);
+    uint4 config=TI_RAW(0);
+    bool valid=true,found=true;
+    TiSignals signals=(TiSignals)0;
+    float3 origin=0;
+    float3 beta=asfloat(path.words[0].xyz);
+    float3 radiance=asfloat(path.words[1].xyz);
+    float prev_pdf=asfloat(path.words[0].w);
+    float3 receiver=0,receiver_n=0,primary=0,fraction=0;
+    bool atom=(flags&ti_delta)!=0;
+    float2 cone;
+    TiFootprint frame=(TiFootprint)0;
+    cone=asfloat(path.words[4].xy);
+    cone.x+=hit.t*cone.y;
+    if(atom){
+        frame.dx=asfloat(path_state.Load3(addr+64u));
+        frame.dy=asfloat(path_state.Load3(addr+76u));
+        frame.vx=asfloat(path_state.Load3(addr+88u));
+        frame.vy=asfloat(path_state.Load3(addr+100u));
+        frame.dx=ti_on_plane(frame.dx+hit.t*frame.vx,-view,hit.normal);
+        frame.dy=ti_on_plane(frame.dy+hit.t*frame.vy,-view,hit.normal);
+    }
+    signals.rr_branch=path.words[4].z;
+    signals.rr_t=asfloat(path.words[4].w);
+    ti_at_list=path.words[2].w&~3u;
+    ti_at_slots=path.words[2].w&3u;
+    ti_at_length=asfloat(path.words[3].w);
+    ti_at_seed=0;
+    ti_at_scatter(hit.t,cone.x);
+    // Match the feedback and guide encoding at the Local handover.
+    if(bounce==TI_LOCAL_SPLIT+1u){
+        ti_at_length=asfloat(asuint(ti_at_length)&~3u);
+        ti_rr_suspend(p,signals);
+        ti_rr_resume(p,signals);
+    }
+    do{
+#else
 float3 ti_reference(
     uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
@@ -374,6 +455,7 @@ float3 ti_reference(
     [loop]for(uint bounce=0u;bounce==0u;bounce++){
 #else
     [loop]for(uint bounce=start;bounce<=settings.features.y+1u;bounce++){
+#endif
 #endif
         signals.segments=float(bounce+1u);
 #if TI_SURFACE_ONLY || TI_OPEN_ONLY
@@ -765,7 +847,9 @@ float3 ti_reference(
             if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
 #endif
 #if TI_SURFACE_OFFSET
+#if !TI_HIT_DRIVEN
             if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
+#endif
 #else
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
 #endif
@@ -815,6 +899,28 @@ float3 ti_reference(
             key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
             if(ti_unit(ti_pcg(key^bounce))>=p_continue)break;
             beta/=p_continue;
+        }
+#endif
+#if TI_HIT_DRIVEN
+        ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals);
+        return;
+    }while(false);
+    path.words[1]=uint4(asuint(radiance),ti_end|(valid?0u:ti_invalid));
+}
+#else
+#if TI_HIT_QUEUE
+        if(bounce==TI_LOCAL_SPLIT && !signals.split){
+            uint tile=ti_local_tile(p);
+            uint rank;
+            local_counts.InterlockedAdd(tile*4,1u,rank);
+            uint slot=ti_local_slot(tile,rank);
+            uint addr=slot+12u;
+            path_state.Store(slot,p.x+p.y*settings.region.x);
+            TiRayState path;
+            ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals);
+            [unroll]for(uint i=0;i<5u;i++)path_state.Store4(slot+144u+16u*i,path.words[i]);
+            pending=true;
+            return 0;
         }
 #endif
         TiHit target;
@@ -965,3 +1071,5 @@ float3 ti_reference(
 #endif
     return radiance;
 }
+
+#endif

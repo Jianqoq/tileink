@@ -226,6 +226,16 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
         }
     }
     if(chosen>0){
+        if(selected.ray.endpoint.x!=~0u){
+            float2 bary=asfloat(selected.ray.endpoint);
+            selected.ray.emission=TI_LOAD(emitters,ti_emitter_at(selected.key,0)).xyz;
+            ti_mesh_endpoint(selected.key,bary,selected.ray);
+            if(!any(selected.ray.emission>0))selected.weight=0;
+        }
+#if TI_HIT_DRIVEN && TI_SURFACE_OFFSET
+        if(selected.weight<=0 || ti_surface_visibility(h,selected.ray)==0)
+            return (TiConnection)0;
+#endif
         // Score using the source distribution. Apply the balance
         // heuristic once, with the actual count of that source's draws.
         selected.mass=ti_at_mass(selected.key);
@@ -237,13 +247,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
             if(ti_at_leader(selected.key,rec)+1u==ti_at_seed)
                 combined+=rcp(float(ti_at_width(rec)));
         }
-        selected.weight=(sum/chosen)/(float(multiplicity)*combined);
-        if(selected.ray.endpoint.x!=~0u){
-            float2 bary=asfloat(selected.ray.endpoint);
-            selected.ray.emission=TI_LOAD(emitters,ti_emitter_at(selected.key,0)).xyz;
-            ti_mesh_endpoint(selected.key,bary,selected.ray);
-            if(!any(selected.ray.emission>0))selected.weight=0;
-        }
+        if(selected.weight>0)selected.weight=(sum/chosen)/(float(multiplicity)*combined);
     }
     return selected;
 #else

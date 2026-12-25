@@ -36,7 +36,26 @@ fn ray_export(lines: &[&str], entry: &str) -> io::Result<()> {
     };
     let mut entries = node("!dx.entryPoints")?.split(", ");
     let global = node(entries.next().unwrap_or_default())?;
-    let export = node(entries.next().unwrap_or_default())?;
+    let mut export = None;
+    let mut closest = false;
+    for id in entries.by_ref() {
+        let candidate = node(id)?;
+        if entry == "sampling_hit" && candidate.contains("?ti_closest_vertex@@") && !closest {
+            let props = node(candidate.rsplit_once(", ").unwrap_or_default().1)?;
+            require(
+                props.contains("i32 8, i32 10"),
+                "expected triangle closest hit",
+            )?;
+            closest = true;
+        } else {
+            require(
+                export.replace(candidate).is_none(),
+                "unexpected shader export",
+            )?;
+        }
+    }
+    require(closest == (entry == "sampling_hit"), "missing hit stage")?;
+    let export = export.unwrap_or_default();
     require(
         global.starts_with("null, !\"\", ") && entries.next().is_none(),
         "DXIL library exports",

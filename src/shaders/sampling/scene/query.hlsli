@@ -382,6 +382,31 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 #define TI_TRIANGLE_QUERY 0
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_NONE
 #endif
+void ti_query_segment(inout TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q, RayDesc ray,
+                      uint mask,uint2 source,uint enclosing,float3 departure,bool any_blocker){
+    float3 o=ray.Origin,d=ray.Direction;
+#ifdef TI_OPAQUE_SCENE
+    uint primary_flags=RAY_FLAG_FORCE_OPAQUE;
+#else
+    uint primary_flags=RAY_FLAG_NONE;
+#endif
+    uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
+    q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
+    while(q.Proceed()){
+#if !TI_TRIANGLE_QUERY
+        if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+#endif
+        uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
+        float2 uv=q.CandidateTriangleBarycentrics();
+        // A new camera segment has no departure triangle. Keep all
+        // endpoint and folded-edge checks on continuation rays.
+        if(source.x!=~0u && ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o,departure))continue;
+        if(enclosing!=~0u && id.x==enclosing && id.x!=source.x){
+            if(ti_inward_contact(id,o,d,q.CandidateTriangleRayT()))continue;
+        }
+        if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
+    }
+}
 bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h,float3 departure=0,bool any_blocker=false){
     h=(TiHit)0;
 #ifdef TI_DIRECT_MASK
@@ -407,27 +432,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     }
 #endif
     TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q;
-#ifdef TI_OPAQUE_SCENE
-    uint primary_flags=RAY_FLAG_FORCE_OPAQUE;
-#else
-    uint primary_flags=RAY_FLAG_NONE;
-#endif
-    uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
-    q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
-    while(q.Proceed()){
-#if !TI_TRIANGLE_QUERY
-        if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-#endif
-        uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
-        float2 uv=q.CandidateTriangleBarycentrics();
-        // A new camera segment has no departure triangle. Keep all
-        // endpoint and folded-edge checks on continuation rays.
-        if(source.x!=~0u && ti_self(id,uv,source,d*q.CandidateTriangleRayT(),o,uint2(~0u,~0u),0.0f,o,departure))continue;
-        if(enclosing!=~0u && id.x==enclosing && id.x!=source.x){
-            if(ti_inward_contact(id,o,d,q.CandidateTriangleRayT()))continue;
-        }
-        if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
-    }
+    ti_query_segment(q,ray,mask,source,enclosing,departure,any_blocker);
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
 #if TI_FUSED_LOCAL || TI_DISTANT_PATH
     // The terminal visibility query only consumes the hit bit.
@@ -510,5 +515,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
 #undef TI_BINARY_SEGMENT
 }
+#if !TI_HIT_DRIVEN
 #undef TI_PRIMITIVE_FLAGS
 #undef TI_TRIANGLE_QUERY
+#endif

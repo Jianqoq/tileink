@@ -56,7 +56,7 @@ impl Resources {
         let has_uploads = uploads != 0;
         let has_storage = stores != 0;
         let mut cached = if has_uploads {
-            staging.acquire(uploads)
+            staging.acquire_uploads(uploads)
         } else {
             Vec::new().into()
         };

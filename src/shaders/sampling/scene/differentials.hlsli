@@ -37,7 +37,12 @@ void ti_propagate_axis(inout float3 dp,inout float3 dv,float3 incoming,float3 n,
         if(abs(t)<1e-5f){dv=0;dp=0;return;}
         dv=eta*dv+(eta*eta*c/t-eta)*dc*n+(t-eta*c)*dn;
     }
+#if !TI_HIT_DRIVEN
+#if TI_HIT_QUEUE
+    if(target.t>=0)
+#endif
     dp=ti_on_plane(dp+target.t*dv,d,target.normal);
+#endif
 }
 TiFootprint ti_propagate(TiFootprint f,float3 view,float3 n,float3 dn[2],float3 dir,float eta,
                          bool transmit,bool smooth_event,TiHit target){

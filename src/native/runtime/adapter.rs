@@ -570,6 +570,19 @@ impl Adapter {
         }
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn supports_hit_execution(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => {
+                device.reorders_threads() && super::program_shader::dxc::has_hit_compiler()
+            }
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(device) => device.enabled.hit_execution,
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => false,
+        }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(in crate::native) fn supports_ray_reordering(&self) -> bool {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]

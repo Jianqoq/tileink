@@ -61,6 +61,9 @@ fn validate_inner(
     )?;
     let mut r = Reflection::default();
     let mut cursor = 5;
+    let hit_module = raygen && entry == "sampling_hit";
+    let mut hit = false;
+    let mut marker = false;
     while cursor < words.len() {
         let count = (words[cursor] >> 16) as usize;
         let opcode = words[cursor] & 65535;
@@ -76,6 +79,14 @@ fn validate_inner(
             (6, [id, member, name @ ..]) => {
                 r.member_names.insert((*id, *member), string(name)?);
             }
+            (15, [5316, _, name @ ..]) if hit_module => {
+                require(
+                    !hit && string(name)? == "ti_closest_vertex",
+                    "closest-hit export",
+                )?;
+                hit = true;
+            }
+            (4445, _) if hit_module && !marker => marker = true,
             (15, [model, id, name @ ..]) => {
                 require(
                     *model == if raygen { 5313 } else { 5 },
@@ -113,7 +124,7 @@ fn validate_inner(
         cursor += count;
     }
     require(
-        r.entries.len() == 1 && r.entries[0].1 == entry,
+        (!hit_module || (hit && marker)) && r.entries.len() == 1 && r.entries[0].1 == entry,
         "SPIR-V entry",
     )?;
     if raygen {

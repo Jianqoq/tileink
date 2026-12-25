@@ -121,6 +121,59 @@ pub(super) fn ser_compiler(
         .find(|dxc| dxc.identity["version"].as_str().is_some_and(supports_sm69)))
 }
 
+// A ray queue can only be consumed by an SM 6.9 hit library. Keep the
+// original pair of inline kernels when the optional compiler is absent.
+#[cfg(feature = "dx12")]
+pub(in crate::native) fn has_hit_compiler() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| probe_hit_compiler().unwrap_or(false))
+}
+#[cfg(feature = "dx12")]
+fn probe_hit_compiler() -> Result<bool> {
+    let tools = resolve_compilers(true)?;
+    Ok(
+        tools.alternate.as_ref().unwrap_or(&tools.compiler).identity["version"]
+            .as_str()
+            .is_some_and(supports_sm69),
+    )
+}
+struct Compilers {
+    compiler: compiler::Dxc,
+    alternate: Option<compiler::Dxc>,
+    user_cache: Option<PathBuf>,
+}
+fn resolve_compilers(need_ser: bool) -> Result<Compilers> {
+    let user_cache = env::var_os("LOCALAPPDATA")
+        .or_else(|| env::var_os("XDG_CACHE_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")));
+    let roots = toolchain::cache_roots(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        Path::new(env!("OUT_DIR")),
+        env!("TILEINK_BUILD_TARGET"),
+        user_cache.clone(),
+    );
+    let explicit = env::var_os("TILEINK_NATIVE_DXC_PATH").map(PathBuf::from);
+    let path = toolchain::resolve(explicit, &roots)?;
+    let compiler = compiler::Dxc::discover(&path)?;
+    // Keep SPIR-V, the camera and ordinary DXIL on the pinned toolchain.
+    // A process using both backends may provide a second DXC just for SER.
+    let alternate = if need_ser {
+        ser_compiler(
+            &path,
+            compiler.identity["version"].as_str().unwrap_or_default(),
+            &roots,
+            env::var_os("TILEINK_NATIVE_SER_DXC_PATH").map(PathBuf::from),
+        )?
+    } else {
+        None
+    };
+    Ok(Compilers {
+        compiler,
+        alternate,
+        user_cache,
+    })
+}
 fn use_ser(execution: KernelExecution, version: &str) -> bool {
     execution == KernelExecution::ReorderableRayGeneration && supports_sm69(version)
 }
@@ -170,35 +223,15 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let user_cache = env::var_os("LOCALAPPDATA")
-        .or_else(|| env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")));
-    let roots = toolchain::cache_roots(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        Path::new(env!("OUT_DIR")),
-        env!("TILEINK_BUILD_TARGET"),
-        user_cache.clone(),
-    );
-    let explicit = env::var_os("TILEINK_NATIVE_DXC_PATH").map(PathBuf::from);
-    let path = toolchain::resolve(explicit, &roots)?;
-    let compiler = compiler::Dxc::discover(&path)?;
-    // Keep SPIR-V, the camera and ordinary DXIL on the pinned toolchain.
-    // A process using both backends may provide a second DXC just for SER.
-    let alternate = if target == "dxil"
+    let need_ser = target == "dxil"
         && sources
             .iter()
-            .any(|s| s.execution == KernelExecution::ReorderableRayGeneration)
-    {
-        ser_compiler(
-            &path,
-            compiler.identity["version"].as_str().unwrap_or_default(),
-            &roots,
-            env::var_os("TILEINK_NATIVE_SER_DXC_PATH").map(PathBuf::from),
-        )?
-    } else {
-        None
-    };
+            .any(|s| s.execution == KernelExecution::ReorderableRayGeneration);
+    let Compilers {
+        compiler,
+        alternate,
+        user_cache,
+    } = resolve_compilers(need_ser)?;
     let ser = alternate.as_ref().unwrap_or(&compiler);
     let version = ser.identity["version"].as_str().unwrap_or_default();
     for (job, source) in jobs.iter_mut().zip(sources) {

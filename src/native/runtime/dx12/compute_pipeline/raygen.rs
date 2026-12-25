@@ -1,5 +1,4 @@
-//! One DXR shader record per cached pipeline. The integrator uses inline
-//! queries, so it never dispatches a hit, miss or callable shader.
+//! DXR shader tables for inline queries and optional committed triangle hits.
 use super::super::{Dx12, Result, buffer};
 use crate::native::shaders::ShaderArtifact;
 use std::mem::ManuallyDrop;
@@ -34,6 +33,7 @@ impl Dx12 {
 pub(in crate::native::runtime::dx12) struct Kernel {
     state: ID3D12StateObject,
     table: ID3D12Resource,
+    invoke: bool,
 }
 
 impl Kernel {
@@ -54,8 +54,9 @@ impl Kernel {
         let mut root = D3D12_GLOBAL_ROOT_SIGNATURE {
             pGlobalRootSignature: ManuallyDrop::new(Some(signature.clone())),
         };
+        let invoke = shader.entry == "sampling_hit";
         let config = D3D12_RAYTRACING_SHADER_CONFIG {
-            MaxPayloadSizeInBytes: 0,
+            MaxPayloadSizeInBytes: if invoke { 80 } else { 0 },
             MaxAttributeSizeInBytes: 8,
         };
         // DXR 1.2 ALLOW_OPACITY_MICROMAPS is not yet in windows 0.62.
@@ -65,7 +66,19 @@ impl Kernel {
             MaxTraceRecursionDepth: 1,
             Flags: D3D12_RAYTRACING_PIPELINE_FLAGS(if omm { ALLOW_OPACITY_MICROMAPS } else { 0 }),
         };
+        let group_name = HSTRING::from("TiSurfaceGroup");
+        let closest_name = HSTRING::from("ti_closest_vertex");
+        let group = D3D12_HIT_GROUP_DESC {
+            HitGroupExport: windows::core::PCWSTR(group_name.as_ptr()),
+            Type: D3D12_HIT_GROUP_TYPE_TRIANGLES,
+            ClosestHitShaderImport: windows::core::PCWSTR(closest_name.as_ptr()),
+            ..Default::default()
+        };
         let parts = [
+            D3D12_STATE_SUBOBJECT {
+                Type: D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP,
+                pDesc: (&raw const group).cast(),
+            },
             D3D12_STATE_SUBOBJECT {
                 Type: D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY,
                 pDesc: (&raw const library).cast(),
@@ -83,6 +96,7 @@ impl Kernel {
                 pDesc: (&raw const pipeline).cast(),
             },
         ];
+        let parts = &parts[usize::from(!invoke)..];
         let desc = D3D12_STATE_OBJECT_DESC {
             Type: D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
             NumSubobjects: parts.len() as u32,
@@ -108,15 +122,37 @@ impl Kernel {
                 D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES as usize,
             )
         };
+        let mut records = [0u8; 96];
+        records[..record.len()].copy_from_slice(record);
+        if invoke {
+            // SAFETY: Copy the single triangle group's handle during state ownership.
+            let hit = unsafe { properties.GetShaderIdentifier(&group_name) };
+            if hit.is_null() {
+                return Err("missing closest-hit identifier".into());
+            }
+            // SAFETY: GetShaderIdentifier returned a non-null identifier of
+            // the API-defined size. The state object remains live during this copy.
+            let identifier = unsafe {
+                std::slice::from_raw_parts(
+                    hit.cast::<u8>(),
+                    D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES as usize,
+                )
+            };
+            records[64..].copy_from_slice(identifier);
+        }
         let table = buffer::create(
             device,
-            D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT as usize,
+            if invoke { 96 } else { 64 },
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             D3D12_RESOURCE_FLAG_NONE,
-            Some(record),
+            Some(if invoke { &records } else { record }),
         )?;
-        Ok(Self { state, table })
+        Ok(Self {
+            state,
+            table,
+            invoke,
+        })
     }
 
     pub(in crate::native::runtime::dx12) fn launch(
@@ -127,13 +163,22 @@ impl Kernel {
         let [width, height] = dimensions(grid).ok_or("invalid DXR ray-generation grid")?;
         let dxr: ID3D12GraphicsCommandList4 = list.cast()?;
         // SAFETY: The global root signature and descriptor tables are already
-        // bound. The committed buffer is aligned for a single shader record.
+        // bound. The optional hit table starts at a separate 64-byte boundary.
         unsafe {
             dxr.SetPipelineState1(&self.state);
             dxr.DispatchRays(&D3D12_DISPATCH_RAYS_DESC {
                 RayGenerationShaderRecord: D3D12_GPU_VIRTUAL_ADDRESS_RANGE {
                     StartAddress: self.table.GetGPUVirtualAddress(),
                     SizeInBytes: u64::from(D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES),
+                },
+                HitGroupTable: if self.invoke {
+                    D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE {
+                        StartAddress: self.table.GetGPUVirtualAddress() + 64,
+                        SizeInBytes: 32,
+                        StrideInBytes: 32,
+                    }
+                } else {
+                    D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE::default()
                 },
                 Width: width,
                 Height: height,

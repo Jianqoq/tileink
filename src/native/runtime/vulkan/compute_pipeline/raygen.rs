@@ -1,5 +1,4 @@
-//! One ray-generation record for the fused Local integrator. All traversal is
-//! inline, so there are no hit, miss or callable shader records.
+//! Inline traversal with an optional closest-hit record for committed hits.
 use super::super::{
     compute_memory::{Arena, align},
     upload::Upload,
@@ -42,6 +41,7 @@ pub(in crate::native::runtime::vulkan) struct Kernel {
     pub(super) pipeline: vk::Pipeline,
     _table: Arena,
     record: vk::StridedDeviceAddressRegionKHR,
+    surface: vk::StridedDeviceAddressRegionKHR,
 }
 
 impl Support {
@@ -80,6 +80,10 @@ impl Support {
         self.limits.supports(dims)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The hit group and partitioned layout are independent pipeline properties."
+    )]
     pub(super) fn load(
         self: &Arc<Self>,
         device: &ash::Device,
@@ -88,6 +92,7 @@ impl Support {
         partitioned: bool,
         layout: vk::PipelineLayout,
         stage: vk::PipelineShaderStageCreateInfo<'_>,
+        hit: bool,
     ) -> Result<Box<Kernel>> {
         let group = vk::RayTracingShaderGroupCreateInfoKHR::default()
             .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
@@ -95,10 +100,24 @@ impl Support {
             .closest_hit_shader(vk::SHADER_UNUSED_KHR)
             .any_hit_shader(vk::SHADER_UNUSED_KHR)
             .intersection_shader(vk::SHADER_UNUSED_KHR);
+        let stages = [
+            stage,
+            stage
+                .stage(vk::ShaderStageFlags::CLOSEST_HIT_KHR)
+                .name(c"ti_closest_vertex"),
+        ];
+        let groups = [
+            group,
+            group
+                .ty(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP)
+                .general_shader(vk::SHADER_UNUSED_KHR)
+                .closest_hit_shader(1),
+        ];
+        let n = if hit { 2 } else { 1 };
         let desc = vk::RayTracingPipelineCreateInfoKHR::default()
             .flags(vk::PipelineCreateFlags::RAY_TRACING_OPACITY_MICROMAP_EXT)
-            .stages(std::slice::from_ref(&stage))
-            .groups(std::slice::from_ref(&group))
+            .stages(&stages[..n])
+            .groups(&groups[..n])
             .max_pipeline_ray_recursion_depth(1)
             .layout(layout);
         // SAFETY: Stage and layout are validated, same-device handles.
@@ -121,7 +140,7 @@ impl Support {
                 )
             },
         )?;
-        let (table, record) = match self.table(device, pipeline) {
+        let (table, record) = match self.table(device, pipeline, hit) {
             Ok(table) => table,
             Err(error) => {
                 // SAFETY: This pipeline has not yet been published or recorded.
@@ -135,6 +154,15 @@ impl Support {
             owner: Arc::clone(self),
             pipeline,
             _table: table,
+            surface: if hit {
+                vk::StridedDeviceAddressRegionKHR {
+                    device_address: record.device_address
+                        + align(record.stride, u64::from(self.base_alignment))?,
+                    ..record
+                }
+            } else {
+                vk::StridedDeviceAddressRegionKHR::default()
+            },
             record,
         }))
     }
@@ -143,6 +171,7 @@ impl Support {
         &self,
         device: &ash::Device,
         pipeline: vk::Pipeline,
+        hit: bool,
     ) -> Result<(Arena, vk::StridedDeviceAddressRegionKHR)> {
         let stride = align(
             u64::from(self.handle_size),
@@ -152,16 +181,18 @@ impl Support {
         if stride == 0 || stride > u64::from(self.max_stride) || base == 0 {
             return Err("invalid ray-generation record layout".into());
         }
+        let pitch = if hit { align(stride, base)? } else { 0 };
+        let count = 1 + u32::from(hit);
         let arena = Arena::new(
             device,
             &self.memory,
-            &[stride + base - 1],
+            &[stride + pitch + base - 1],
             vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR
                 | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
         // SAFETY: The buffer was allocated with device-address support. The
-        // sole general group is at index 0, and has the reported handle size.
+        // general group is first, followed by the optional triangle group.
         let (address, handle) = unsafe {
             (
                 device.get_buffer_device_address(
@@ -170,8 +201,8 @@ impl Support {
                 self.api.get_ray_tracing_shader_group_handles(
                     pipeline,
                     0,
-                    1,
-                    self.handle_size as usize,
+                    count,
+                    (count * self.handle_size) as usize,
                 )?,
             )
         };
@@ -180,8 +211,10 @@ impl Support {
         }
         let start = align(address, base)?;
         let offset = usize::try_from(start - address)?;
-        let mut bytes = vec![0u8; offset + usize::try_from(stride)?];
-        bytes[offset..][..handle.len()].copy_from_slice(&handle);
+        let mut bytes = vec![0u8; offset + usize::try_from(stride + pitch)?];
+        for (i, record) in handle.chunks_exact(self.handle_size as usize).enumerate() {
+            bytes[offset + i * pitch as usize..][..record.len()].copy_from_slice(record);
+        }
         let mut upload = Upload::new();
         upload.push(&bytes, 1)?;
         arena.write(&upload)?;
@@ -209,13 +242,13 @@ impl Kernel {
             .ok_or("invalid Local ray-generation grid")?;
         let empty = vk::StridedDeviceAddressRegionKHR::default();
         // SAFETY: The frame retains the pipeline and its immutable table.
-        // No TraceRay or ExecuteCallable instruction can access other tables.
+        // Only the explicit hit dispatch can access the optional second record.
         unsafe {
             self.owner.api.cmd_trace_rays(
                 command,
                 &self.record,
                 &empty,
-                &empty,
+                &self.surface,
                 &empty,
                 width,
                 height,
@@ -244,4 +277,154 @@ fn local_ray_generation_checks_padded_dispatch_limits() {
     ] {
         assert_eq!(limits.dimensions(invalid), None);
     }
+}
+
+const fn instruction(count: u32, opcode: u32) -> u32 {
+    (count << 16) | opcode
+}
+
+// DXC 1.8 for SPIR-V has no HitObject::FromRayQuery intrinsic. The
+// sampling_hit library marks the sole dispatch by passing the committed
+// instance index as the mask. Require a direct SSA link to that query.
+// Never launch a second ray or accept a general TraceRay operation.
+pub(super) fn invoke_committed(input: &[u32]) -> Result<Vec<u32>> {
+    let mut words = input.get(..5).ok_or("missing SPIR-V header")?.to_vec();
+    let id = words[3];
+    words[3] = id.checked_add(5).ok_or("SPIR-V id overflow")?;
+    let mut queries = std::collections::HashMap::new();
+    let mut at = 5;
+    let mut ext = false;
+    let mut attrs = 0;
+    let mut calls = 0;
+    let mut hit_entry = None;
+    let mut raygen = false;
+    let mut types = false;
+    words.extend([0x20011, 5388]); // ShaderInvocationReorderEXT
+    while at < input.len() {
+        let ins = input[at];
+        let n = (ins >> 16) as usize;
+        if n == 0 || at + n > input.len() {
+            return Err("invalid hit module".into());
+        }
+        let op = ins & 0xffff;
+        let a = &input[at..at + n];
+        at += n;
+        if !ext && op != 17 {
+            let name = b"SPV_EXT_shader_invocation_reorder\0\0\0";
+            words.push(instruction(1 + name.len() as u32 / 4, 10));
+            for &c in name.as_chunks::<4>().0 {
+                words.push(u32::from_le_bytes(c));
+            }
+            ext = true;
+        }
+        if op == 54 && n == 5 {
+            raygen = Some(a[2]) == hit_entry;
+            queries.clear();
+        }
+        match op {
+            15 if n >= 4 && a[1] == 5313 => {
+                words.push(ins + (2 << 16));
+                words.extend(&a[1..]);
+                words.extend([id + 2, id + 4]);
+                hit_entry = Some(a[2]);
+                continue;
+            }
+            32 if n == 4 && a[2] == 5339 => attrs = a[3],
+            54 if !types => {
+                if attrs == 0 {
+                    return Err("missing triangle attributes".into());
+                }
+                // The two variables are used only by the ray-generation entry.
+                // See SPV_EXT_shader_invocation_reorder, OpHitObjectRecordFromQueryEXT.
+                words.extend([instruction(2, 5313), id]); // OpTypeHitObjectEXT
+                words.extend([instruction(4, 32), id + 1, 6, id]); // Private pointer
+                words.extend([instruction(4, 59), id + 1, id + 2, 6]);
+                words.extend([instruction(4, 32), id + 3, 5411, attrs]); // HitObjectAttributeEXT
+                words.extend([instruction(4, 59), id + 3, id + 4, 5411]);
+                types = true;
+            }
+            6020 if n == 5 => {
+                queries.insert(a[2], a[3]);
+            }
+            4445 if raygen && n == 12 => {
+                let q = *queries
+                    .get(&a[3])
+                    .ok_or("hit dispatch has no committed ray query")?;
+                // Record from the committed query, reorder with the termination
+                // bit, and invoke. No OpTraceRayKHR may remain in this module.
+                words.extend([instruction(5, 5304), id + 2, q, a[4], id + 4]);
+                words.extend([instruction(4, 5315), id + 2, a[5], a[6]]);
+                words.extend([instruction(3, 5319), id + 2, a[11]]);
+                calls += 1;
+                continue;
+            }
+            4445 | 4446 => return Err("unexpected call in hit pipeline".into()),
+            _ => {}
+        }
+        words.extend(a);
+    }
+    if hit_entry.is_none() || !types || calls != 1 {
+        return Err("expected a single committed hit call".into());
+    }
+    Ok(words)
+}
+
+#[cfg(test)]
+#[test]
+fn hit_execution_reuses_query_and_rejects_unlinked_traces() {
+    let mut words = vec![
+        0x07230203,
+        0x10500,
+        0,
+        32,
+        0,
+        0x20011,
+        4472,
+        0x4000f,
+        5313,
+        3,
+        0,
+        0x40020,
+        4,
+        5339,
+        6,
+        0x50036,
+        1,
+        3,
+        0,
+        2,
+        instruction(5, 6020),
+        2,
+        12,
+        10,
+        8,
+    ];
+    // Marker operands include committed index, SBT record, terminal hint, bit count, payload.
+    let call = [instruction(12, 4445), 5, 9, 12, 9, 14, 8, 7, 11, 9, 11, 13];
+    assert!(invoke_committed(&words).is_err());
+    words.extend(call);
+    let lowered = invoke_committed(&words).unwrap();
+    assert!(lowered.ends_with(&[
+        instruction(5, 5304),
+        34,
+        10,
+        9,
+        36,
+        instruction(4, 5315),
+        34,
+        14,
+        8,
+        instruction(3, 5319),
+        34,
+        13
+    ]));
+    assert!(!lowered.contains(&call[0]));
+    let i = words.len() - call.len();
+    words[i + 3] = 11;
+    assert!(invoke_committed(&words).is_err());
+    words[i + 3] = 12;
+    words.extend(call);
+    assert!(invoke_committed(&words).is_err());
+    assert!(invoke_committed(&words[..i + 2]).is_err());
+    assert!(invoke_committed(&[]).is_err());
 }

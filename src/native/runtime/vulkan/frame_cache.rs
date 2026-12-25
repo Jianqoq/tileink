@@ -53,7 +53,8 @@ impl Cache {
             })
             .or_else(|| self.commands.len().checked_sub(1));
         let cached = preferred.map(|index| self.commands.swap_remove(index));
-        Commands::prepare(device, family, passes, cached, matched.is_some())
+        let replay = matched.is_none() && passes.iter().any(|p| pipelines[p.key()].replay_trace);
+        Commands::prepare(device, family, passes, cached, matched.is_some(), replay)
     }
 
     pub(super) fn acquire_storage(

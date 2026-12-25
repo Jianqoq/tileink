@@ -40,6 +40,7 @@ pub(super) fn indexed_kernel(
 pub(super) enum Launch<'a> {
     Compute(&'a str),
     RayGeneration,
+    HitGeneration,
 }
 impl<'a> From<&'a str> for Launch<'a> {
     fn from(value: &'a str) -> Self {
@@ -113,7 +114,7 @@ pub(super) fn configured_kernel<'a>(
     let launch = launch.into();
     let groups = match launch {
         Launch::Compute(g) => g,
-        Launch::RayGeneration => "",
+        Launch::RayGeneration | Launch::HitGeneration => "",
     };
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
@@ -289,21 +290,28 @@ pub(super) fn configured_kernel<'a>(
             writeln!(dx, "groupshared {decl}").map_err(|_| invalid("shader declaration"))?;
         }
     }
-    dx.push_str(match launch {
+    let entry = if matches!(launch, Launch::HitGeneration) {
+        "sampling_hit"
+    } else {
+        "sampling_step"
+    };
+    let signature = match launch {
         Launch::Compute(_) => concat!(
             "[numthreads(8,8,1)] void sampling_step(",
             "uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){\n",
         ),
         // One invocation owns a full pixel path, independent of wave order.
-        Launch::RayGeneration => {
+        Launch::RayGeneration | Launch::HitGeneration => {
             // SV_GroupIndex for the logical 8x8 block, independent of wave order.
+            writeln!(dx, "[shader(\"raygeneration\")] void {entry}(){{")
+                .map_err(|_| invalid("ray generation entry"))?;
             concat!(
-                "[shader(\"raygeneration\")] void sampling_step(){\n",
                 "uint2 p=DispatchRaysIndex().xy;\n",
                 "uint lane=(p.x&7u)+8u*(p.y&7u);\n",
             )
         }
-    });
+    };
+    dx.push_str(signature);
     metal.push_str(
         "uint2 p [[thread_position_in_grid]],uint lane [[thread_index_in_threadgroup]]){\n",
     );
@@ -321,7 +329,7 @@ pub(super) fn configured_kernel<'a>(
             hlsl: Some(dx),
             metal: (!inputs.contains(&"scene_as")).then_some(metal),
         },
-        "sampling_step",
+        entry,
         size,
         &kinds,
         slots,

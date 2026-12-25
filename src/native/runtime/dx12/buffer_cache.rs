@@ -1,4 +1,5 @@
 //! Available buffers from a fence-confirmed frame, kept separate by heap type.
+use std::{rc::Rc, thread};
 use windows::Win32::Graphics::Direct3D12::*;
 
 /// Keep small power-of-two buckets. Bulk transfers otherwise nearly double
@@ -36,22 +37,73 @@ pub(super) struct Pool {
     idle: Vec<Buffer>,
     peak_frame_capacity: u64,
     acquisitions: u8,
+    releasing: Option<Rc<Release>>,
+}
+
+// Releasing a bulk upload can unmap hundreds of MiB on the recording
+// thread. Only fence-retired cache entries reach here. Keep at most one
+// batch outstanding per pool and join it when the last owner goes away.
+struct Release(Option<thread::JoinHandle<()>>);
+
+impl Release {
+    fn retire<T: Send + 'static>(slot: &mut Option<Rc<Self>>, buffers: Vec<T>) {
+        if buffers.is_empty()
+            || slot
+                .as_ref()
+                .is_some_and(|old| old.0.as_ref().is_some_and(|task| !task.is_finished()))
+        {
+            // Backpressure: drop inline if the previous release is still busy.
+            return;
+        }
+        // On spawn failure the closure drops its resources synchronously.
+        *slot = thread::Builder::new()
+            .name("tileink-upload-release".into())
+            .spawn(move || drop(buffers))
+            .ok()
+            .map(|task| Rc::new(Self(Some(task))));
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            let _ = task.join();
+        }
+    }
 }
 
 impl Pool {
+    pub fn acquire_uploads(&mut self, count: usize) -> Available {
+        self.acquire_inner(count, true)
+    }
+
     pub fn acquire(&mut self, count: usize) -> Available {
+        self.acquire_inner(count, false)
+    }
+
+    fn acquire_inner(&mut self, count: usize, uploads: bool) -> Available {
         // A small dispatch can keep taking a bulk setup buffer forever.
         // Include retired sets skipped by best fit, never in-flight resources.
         // Two windows protect recurring large submissions during resize.
         self.acquisitions += 1;
         if self.acquisitions == 8 {
             self.acquisitions = 0;
-            let keep = |b: &mut Buffer| b.capacity < 8 << 20 || std::mem::take(&mut b.useful);
-            self.idle.retain_mut(keep);
-            self.frames.retain_mut(|set| {
-                set.retain_mut(keep);
-                !set.is_empty()
-            });
+            let expired = |b: &mut Buffer| b.capacity >= 8 << 20 && !std::mem::take(&mut b.useful);
+            let mut retired = Vec::new();
+            for set in self
+                .frames
+                .iter_mut()
+                .chain(std::iter::once(&mut self.idle))
+            {
+                let stale = set.extract_if(.., expired);
+                if uploads {
+                    retired.extend(stale);
+                } else {
+                    stale.for_each(drop);
+                }
+            }
+            self.frames.retain(|set| !set.is_empty());
+            Release::retire(&mut self.releasing, retired);
         }
         // A geometry submission can use thousands of short-lived buffers,
         // followed by post effects using just one. LIFO swaps their sets
@@ -181,7 +233,31 @@ impl Readbacks {
 #[cfg(test)]
 mod memory_cache_tests {
     use super::super::{Dx12, Result, storage};
-    use super::Pool;
+    use super::{Pool, Release};
+    #[test]
+    fn expired_bulk_upload_release_is_off_thread_and_bounded() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+        struct Label(mpsc::Sender<thread::ThreadId>, Option<mpsc::Receiver<()>>);
+        impl Drop for Label {
+            fn drop(&mut self) {
+                let _ = self.0.send(thread::current().id());
+                if let Some(gate) = &self.1 {
+                    let _ = gate.recv_timeout(Duration::from_secs(5));
+                }
+            }
+        }
+        let (send, ids) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let mut slot = None;
+        Release::retire(&mut slot, vec![Label(send.clone(), Some(wait))]);
+        assert_ne!(ids.recv().unwrap(), thread::current().id());
+        Release::retire(&mut slot, vec![Label(send, None)]);
+        assert_eq!(ids.recv().unwrap(), thread::current().id());
+        resume.send(()).unwrap();
+        drop(slot);
+    }
 
     #[test]
     fn transfer_buckets_cover_requests_without_doubling_bulk_packets() {

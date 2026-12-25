@@ -76,6 +76,7 @@ pub(super) struct Features {
     pub fused: bool,
     pub entry: PathEntry,
     pub reorder_resume: bool,
+    pub hit_resume: bool,
     pub fixed_level_queue: bool,
     pub vertex_fetch: VertexFetch,
     pub progressive: bool,
@@ -134,6 +135,25 @@ pub(super) fn local_grid(size: [u32; 2]) -> [u32; 2] {
     size.map(|n| n.div_ceil(LOCAL_SIDE))
 }
 impl Features {
+    // This queue carries an outgoing ray, not an accepted vertex. Its
+    // 224-byte record has space for eight nested IORs and full derivatives.
+    // Analytic panels, participating media and variable sample indices
+    // require additional segment data that the inline path already owns.
+    pub(super) fn can_queue_rays(self, layout: Layout) -> bool {
+        self.prepare_guides
+            && self.can_prepare_guides(0)
+            && self.entry == PathEntry::RayGeneration
+            && self.area_only
+            && self.sky_patches
+            && !self.sparse_lighting
+            && !self.nee_segment_footprint
+            && !self.linear_maps
+            && !self.rough_base
+            && !self.linear_repeat
+            && !self.terminal_visibility
+            && self.frame_cache.is_none()
+            && self.local_stride(layout) >= 224
+    }
     fn local_receiver(self) -> bool {
         self.lights != LightSelection::SkyOnly || !self.area_only
     }
@@ -446,6 +466,7 @@ pub(super) fn kernel(
             fused: false,
             entry: PathEntry::Compute,
             reorder_resume: false,
+            hit_resume: false,
             fixed_level_queue: false,
             vertex_fetch: VertexFetch::General,
             opaque: false,
@@ -477,6 +498,7 @@ pub(super) fn kernel(
         fused,
         entry,
         reorder_resume,
+        hit_resume,
         fixed_level_queue,
         vertex_fetch,
         progressive,
@@ -527,6 +549,7 @@ pub(super) fn kernel(
         features.uses_local_queue() && !matches!(pass, Pass::FrameSeed | Pass::CameraGuides);
     let fused = fused && integrate;
     let raygen = (fused || (queued && prepare_guides)) && entry == PathEntry::RayGeneration;
+    let hit = queued && raygen && hit_resume && features.can_queue_rays(layout);
     let reorder = raygen && pass == Pass::LocalResume && reorder_resume;
     if pass == Pass::LocalResume && !queued {
         return Err(super::invalid("Local resume requires a continuation queue"));
@@ -588,7 +611,18 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
-    if reorder {
+    if hit {
+        specialization.push_str("#define TI_HIT_QUEUE 1\n");
+        if pass == Pass::LocalResume {
+            specialization.push_str("#define TI_HIT_DRIVEN 1\n");
+            if reorder {
+                specialization.push_str(
+                    "#define TI_INVOKE_REORDER(hit,last) dx::MaybeReorderThread(hit,last,1u)\n",
+                );
+            }
+        }
+    }
+    if reorder && !hit {
         specialization.push_str(
             "#if TI_DXR_REORDER\n#define TI_REORDER_HIT(last) dx::MaybeReorderThread(uint(last),1u)\n#endif\n",
         );
@@ -852,7 +886,9 @@ pub(super) fn kernel(
                 "\n#if TI_FRAME_CACHE\n",
                 include_str!("../../../../shaders/sampling/scene/frame_cache.hlsli"),
                 "\n#endif\n",
+                include_str!("../../../../shaders/sampling/scene/outgoing.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/hit_dispatch.hlsli"),
                 "\n#endif\n"
             )
         ),
@@ -867,7 +903,9 @@ pub(super) fn kernel(
         },
         &inputs,
         &header,
-        if raygen {
+        if hit && pass == Pass::LocalResume {
+            Launch::HitGeneration
+        } else if raygen {
             Launch::RayGeneration
         } else {
             Launch::Compute("")
@@ -951,6 +989,7 @@ mod tests {
             fused: false,
             entry: PathEntry::Compute,
             reorder_resume: false,
+            hit_resume: false,
             fixed_level_queue: false,
             vertex_fetch: VertexFetch::General,
             progressive: true,
@@ -983,6 +1022,114 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn hit_execution_pairs_a_complete_queue_with_its_consumer() {
+        let size = [83, 47];
+        let (layout, _) = cutout_fixture(NativeBackend::Dx12, Signals::Color, size);
+        let f = Features {
+            area_only: true,
+            sky_patches: true,
+            local_single: true,
+            local_rows: 1,
+            core_maps: true,
+            no_scattering: true,
+            nee_feedback: true,
+            signals: Signals::Color,
+            adaptive: false,
+            photons: false,
+            guided: false,
+            prepare_guides: true,
+            entry: PathEntry::RayGeneration,
+            hit_resume: true,
+            ..full_features()
+        };
+        assert!(f.can_queue_rays(layout));
+        assert_eq!(f.local_stride(layout), 224);
+        // 12-byte header, 8 media pairs, 4 differentials, contact and payload.
+        assert_eq!(12 + 8 * 8 + 4 * 12 + 20 + 5 * 16, f.local_stride(layout));
+        for other in [
+            Features {
+                area_only: false,
+                ..f
+            },
+            Features {
+                no_scattering: false,
+                ..f
+            },
+            Features {
+                entry: PathEntry::Compute,
+                ..f
+            },
+            Features {
+                local_single: false,
+                ..f
+            },
+            Features {
+                rough_base: true,
+                ..f
+            },
+            Features {
+                nee_feedback: false,
+                ..f
+            },
+            Features {
+                sparse_lighting: true,
+                ..f
+            },
+            Features {
+                linear_maps: true,
+                ..f
+            },
+            Features {
+                sky_patches: false,
+                ..f
+            },
+        ] {
+            assert!(!other.can_queue_rays(layout));
+        }
+        for reorder_resume in [false, true] {
+            for pass in [Pass::CameraGuides, Pass::Integrate, Pass::LocalResume] {
+                let program = kernel(
+                    size,
+                    layout,
+                    Features {
+                        reorder_resume,
+                        ..f
+                    },
+                    pass,
+                )
+                .unwrap();
+                let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+                crate::native::runtime::program_shader::pipeline::prewarm(
+                    &mut batch, &program, false,
+                );
+                let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                    &program.passes[0].kernel.code
+                else {
+                    unreachable!()
+                };
+                let source = native.get().unwrap();
+                let text = source.text(false).unwrap();
+                assert_eq!(
+                    text.contains("#define TI_HIT_QUEUE 1"),
+                    pass != Pass::CameraGuides
+                );
+                assert_eq!(
+                    text.contains("#define TI_HIT_DRIVEN 1"),
+                    pass == Pass::LocalResume
+                );
+                assert_eq!(
+                    source.entry.as_ref() == "sampling_hit",
+                    pass == Pass::LocalResume
+                );
+                assert_eq!(
+                    text.contains("MaybeReorderThread"),
+                    reorder_resume && pass == Pass::LocalResume
+                );
+            }
+        }
+    }
     #[test]
     fn camera_guide_preparation_requires_a_single_draw_and_lossless_stack() {
         let f = Features {
