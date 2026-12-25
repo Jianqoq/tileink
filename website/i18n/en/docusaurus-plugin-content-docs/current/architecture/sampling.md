@@ -34,7 +34,7 @@ For 1 SPP Path renders that prepare RR guides separately and use an NEE-AT Local
 
 A surviving path enters the queue once. The second pass traces the remaining bounces in a loop. On DX12, only this pass requests shader execution reordering (SER). It requires DXR 1.2, Shader Model 6.9, confirmed hardware reordering and a compatible compiler. SER preserves the sample count and bounce limit. Vulkan and other DX12 devices use ordinary RayGen when available.
 
-The pinned DXC 1.8 uses ordinary RayGen. Set `TILEINK_NATIVE_SER_DXC_PATH` to the absolute path of a compatible DXC 1.9 or newer executable to compile just the DX12 SER pass. Other shaders and Vulkan keep their existing toolchain. Without this override the second pass checks the version of the regular DXC.
+On SER-capable DX12 devices, the continuation uses the regular DXC if it supports SM 6.9. With the pinned 1.8 compiler, Tileink automatically looks for a side-by-side installation of `dxc-v1.9.2609`. On Windows x64, run `python .github/actions/setup-dxc/install.py --ser` from the repository root to install it. Without a compatible compiler the continuation uses ordinary RayGen. An explicit absolute path in `TILEINK_NATIVE_SER_DXC_PATH` takes precedence and an invalid override is an error. The first pass, Vulkan and other shaders keep the regular compiler.
 
 Call `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` to request RayGen. Unsupported devices, grids or algorithms use Compute. `renderer.ray_entry()` reports the entry used by the last published image. Changing the preference preserves history.
 

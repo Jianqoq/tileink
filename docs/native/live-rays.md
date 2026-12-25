@@ -120,7 +120,7 @@ DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。�
 
 每条需要继续的光路只入队一次，后续反弹在第二段内连续计算。DX12 仅在第二段使用着色器执行重排序（SER），要求 DXR 1.2、SM 6.9、驱动确认能实际重排，且编译器支持 SM 6.9。重排保持采样数和反弹上限。未满足条件的 DX12 设备和 Vulkan 在支持 RayGen 时都用普通双段。
 
-项目固定的 DXC 1.8 默认走普通双段。可将 `TILEINK_NATIVE_SER_DXC_PATH` 设为兼容的 DXC 1.9 或更新版本的绝对路径，仅供支持 SER 的 DX12 续段使用。其他程序和 Vulkan 继续用原工具链。未设置时，续段使用常规 DXC 并检查其版本。
+支持 SER 的 DX12 续段优先使用已兼容 SM 6.9 的常规 DXC。常规编译器为项目固定的 1.8 时，自动查找并存的 `dxc-v1.9.2609`。Windows x64 在仓库根目录运行 `python .github/actions/setup-dxc/install.py --ser` 即可安装。缺少可用的新版时自动使用普通双段。`TILEINK_NATIVE_SER_DXC_PATH` 可显式指定续段编译器的绝对路径，优先级最高，路径无效会报错。首段、Vulkan 和其他程序继续使用常规编译器。
 
 调用 `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` 可请求 RayGen。设备、调度尺寸或算法不支持时使用 Compute。`renderer.ray_entry()` 返回最近一次输出实际使用的入口，切换偏好不会清空历史。
 

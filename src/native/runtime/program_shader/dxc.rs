@@ -82,10 +82,7 @@ pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> 
 
 // The pinned DXC 1.8 has no release SM 6.9 target. Older or unidentified
 // compilers keep the original inline query implementation.
-fn use_ser(execution: KernelExecution, version: &str) -> bool {
-    if execution != KernelExecution::ReorderableRayGeneration {
-        return false;
-    }
+fn supports_sm69(version: &str) -> bool {
     let Some(version) = version.trim().strip_prefix("dxcompiler.dll: ") else {
         return false;
     };
@@ -97,6 +94,35 @@ fn use_ser(execution: KernelExecution, version: &str) -> bool {
         ),
         (Some(1), Some(9..)) | (Some(2..), Some(_))
     )
+}
+
+pub(super) fn ser_compiler(
+    path: &Path,
+    current_version: &str,
+    roots: &[PathBuf],
+    explicit: Option<PathBuf>,
+) -> std::io::Result<Option<compiler::Dxc>> {
+    // Explicit overrides are authoritative, including a deliberate pin to 6.5.
+    if let Some(other) = explicit {
+        return if other == path {
+            Ok(None)
+        } else {
+            compiler::Dxc::discover(&other).map(Some)
+        };
+    }
+    if supports_sm69(current_version) {
+        return Ok(None);
+    }
+    // This optional toolchain is only probed on a DXR device with SER. Skip
+    // partial installs before starting dxc.exe, which needs its adjacent DLL.
+    Ok(toolchain::candidates(roots, "dxc-v1.9.2609")
+        .filter(|p| p != path && p.is_file() && p.with_file_name("dxcompiler.dll").is_file())
+        .filter_map(|p| compiler::Dxc::discover(&p).ok())
+        .find(|dxc| dxc.identity["version"].as_str().is_some_and(supports_sm69)))
+}
+
+fn use_ser(execution: KernelExecution, version: &str) -> bool {
+    execution == KernelExecution::ReorderableRayGeneration && supports_sm69(version)
 }
 
 #[test]
@@ -119,7 +145,7 @@ struct Job<'a> {
     flags: Vec<String>,
     interface: abi::Interface,
     ray_generation: bool,
-    compiler: &'a compiler::Dxc,
+    ser: Option<&'a compiler::Dxc>,
 }
 
 /// Validate each required compiler once per non-empty set of misses. Repeating discovery
@@ -130,6 +156,20 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
     if sources.is_empty() {
         return Ok(Vec::new());
     }
+    // Invalid source and entry kinds must fail before probing either compiler.
+    let mut jobs = sources
+        .iter()
+        .map(|source| -> Result<_> {
+            Ok(Job {
+                text: source.text(false)?,
+                entry: &source.entry,
+                flags: flags(source, target)?,
+                ray_generation: source.execution.is_ray_generation(),
+                interface: interface(source),
+                ser: None,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let user_cache = env::var_os("LOCALAPPDATA")
         .or_else(|| env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
@@ -150,37 +190,24 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
             .iter()
             .any(|s| s.execution == KernelExecution::ReorderableRayGeneration)
     {
-        env::var_os("TILEINK_NATIVE_SER_DXC_PATH")
-            .map(PathBuf::from)
-            .filter(|p| p != &path)
-            .map(|p| compiler::Dxc::discover(&p))
-            .transpose()?
+        ser_compiler(
+            &path,
+            compiler.identity["version"].as_str().unwrap_or_default(),
+            &roots,
+            env::var_os("TILEINK_NATIVE_SER_DXC_PATH").map(PathBuf::from),
+        )?
     } else {
         None
     };
     let ser = alternate.as_ref().unwrap_or(&compiler);
     let version = ser.identity["version"].as_str().unwrap_or_default();
-    let jobs = sources
-        .iter()
-        .map(|source| -> Result<_> {
-            let mut flags = flags(source, target)?;
-            let dxc = if use_ser(source.execution, version) {
-                flags[1] = "lib_6_9".into();
-                flags.push("-DTI_DXR_REORDER=1".into());
-                ser
-            } else {
-                &compiler
-            };
-            Ok(Job {
-                text: source.text(false)?,
-                entry: &source.entry,
-                flags,
-                ray_generation: source.execution.is_ray_generation(),
-                interface: interface(source),
-                compiler: dxc,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    for (job, source) in jobs.iter_mut().zip(sources) {
+        if use_ser(source.execution, version) {
+            job.flags[1] = "lib_6_9".into();
+            job.flags.push("-DTI_DXR_REORDER=1".into());
+            job.ser = Some(ser);
+        }
+    }
     let root = env::var_os("TILEINK_NATIVE_SHADER_CACHE_DIR").map_or_else(
         || {
             user_cache
@@ -190,18 +217,26 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
         PathBuf::from,
     );
     let cache = cache::ShaderCache::new(root);
-    super::jobs::run(&jobs, true, |job| compile_one(job, target, &cache))
+    super::jobs::run(&jobs, true, |job| {
+        compile_one(job, target, &compiler, &cache)
+    })
 }
 
-fn compile_one(job: &Job<'_>, target: &str, cache: &cache::ShaderCache) -> Result<Compiled> {
+fn compile_one(
+    job: &Job<'_>,
+    target: &str,
+    default: &compiler::Dxc,
+    cache: &cache::ShaderCache,
+) -> Result<Compiled> {
     let Job {
         text,
         entry,
         flags,
         interface,
         ray_generation,
-        compiler,
+        ser,
     } = job;
+    let compiler = ser.unwrap_or(default);
     let recipe = serde_json::to_vec(
         &serde_json::json!({"compiler":compiler.identity,"flags":flags,"target":target,"entry":entry}),
     )?;

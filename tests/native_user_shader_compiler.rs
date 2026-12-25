@@ -28,7 +28,12 @@ use tileink::{ShaderBindingKind, ShaderTextureFormat};
 )] // The standalone DXC test crate omits the driver cache-hit consumer.
 #[path = "../build/native/cache.rs"]
 mod cache;
+#[path = "../src/native/runtime/program_shader/execution.rs"]
+mod execution;
+use execution::KernelExecution;
+
 struct NativeSource {
+    execution: KernelExecution,
     entry: std::rc::Rc<str>,
     interface_bindings: std::rc::Rc<[tileink::ShaderBinding]>,
     workgroup: [u32; 3],
@@ -65,6 +70,7 @@ fn empty_batch_needs_no_toolchain() -> Result<()> {
 #[test]
 fn compute_flags_keep_precise_math_without_ray_extensions() -> Result<()> {
     let source = NativeSource {
+        execution: KernelExecution::Compute,
         entry: "shade".into(),
         workgroup: [8, 8, 1],
         hlsl: None,
@@ -81,6 +87,7 @@ fn compute_flags_keep_precise_math_without_ray_extensions() -> Result<()> {
 #[test]
 fn missing_hlsl_source_is_reported_before_toolchain_discovery() {
     let source = NativeSource {
+        execution: KernelExecution::Compute,
         entry: "paint".into(),
         interface_bindings: std::rc::Rc::from([]),
         workgroup: [256, 1, 1],
@@ -95,6 +102,7 @@ fn missing_hlsl_source_is_reported_before_toolchain_discovery() {
 fn dynamic_user_interface_preserves_names_slots_precision_and_workgroup() {
     use tileink::{ShaderBinding as B, ShaderBindingKind as K, ShaderTextureFormat as F};
     let source = NativeSource {
+        execution: KernelExecution::Compute,
         entry: "custom".into(),
         workgroup: [16, 8, 1],
         hlsl: None,
@@ -164,6 +172,7 @@ fn spirv_storage_rows_require_tightly_packed_uint_vectors() -> Result<()> {
         ("float4", false),
     ] {
         let source = NativeSource {
+            execution: KernelExecution::Compute,
             entry: "write_row".into(),
             interface_bindings: std::rc::Rc::from([tileink::ShaderBinding {
                 name: "rows".into(),

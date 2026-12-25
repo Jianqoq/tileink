@@ -4,11 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn resolve(explicit: Option<PathBuf>, cache_roots: &[PathBuf]) -> io::Result<PathBuf> {
-    if let Some(path) = explicit {
-        // A typo in an explicit override must still fail in Dxc::discover.
-        return Ok(path);
-    }
+pub fn candidates<'a>(
+    cache_roots: &'a [PathBuf],
+    release: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
     let bin = if cfg!(target_os = "windows") {
         if cfg!(target_arch = "aarch64") {
             "bin/arm64/dxc.exe"
@@ -18,10 +17,17 @@ pub fn resolve(explicit: Option<PathBuf>, cache_roots: &[PathBuf]) -> io::Result
     } else {
         "bin/dxc"
     };
-    let candidates: Vec<_> = cache_roots
+    cache_roots
         .iter()
-        .map(|root| root.join("dxc-v1.8.2502").join(bin))
-        .collect();
+        .map(move |root| root.join(release).join(bin))
+}
+
+pub fn resolve(explicit: Option<PathBuf>, cache_roots: &[PathBuf]) -> io::Result<PathBuf> {
+    if let Some(path) = explicit {
+        // A typo in an explicit override must still fail in Dxc::discover.
+        return Ok(path);
+    }
+    let candidates: Vec<_> = candidates(cache_roots, "dxc-v1.8.2502").collect();
     candidates.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
         io::Error::other(format!(
             "native DXC not found; set TILEINK_NATIVE_DXC_PATH to an absolute compiler path, or install DXC v1.8.2502 in a default cache. Searched: {}",

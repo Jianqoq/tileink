@@ -1,4 +1,4 @@
-use super::{NativeSource, compile, runtime_dxc};
+use super::{KernelExecution, NativeSource, compile, runtime_dxc};
 use std::{fs, path::Path, process::Command, rc::Rc};
 use tileink::{ShaderBinding, ShaderBindingKind};
 
@@ -71,6 +71,7 @@ fn in_worker(name: &str, run: impl FnOnce(&Path)) {
 
 fn source(text: &str) -> NativeSource {
     NativeSource {
+        execution: KernelExecution::Compute,
         entry: "paint".into(),
         workgroup: [256, 1, 1],
         hlsl: Some(text.into()),
@@ -104,6 +105,61 @@ fn cached_error(root: &Path, mode: &str, expected: &str) {
     assert_eq!(first.key, reused.key);
     assert_eq!(first.bytes, reused.bytes);
     assert_eq!(compiles(root), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn ser_discovery_respects_overrides_and_skips_incomplete_or_old_compilers() {
+    in_worker(
+        "ser_discovery_respects_overrides_and_skips_incomplete_or_old_compilers",
+        |root| {
+            let ordinary = root.join("dxc.exe");
+            let roots = [root.join("target cache"), root.join("user cache")];
+            let candidate = |index: usize| {
+                roots[index]
+                    .join("dxc-v1.9.2609/bin")
+                    .join(if cfg!(target_arch = "aarch64") {
+                        "arm64"
+                    } else {
+                        "x64"
+                    })
+                    .join("dxc.exe")
+            };
+            let old = "dxcompiler.dll: 1.8.2502";
+            let select = |version, override_path| {
+                runtime_dxc::ser_compiler(&ordinary, version, &roots, override_path)
+            };
+            assert!(select(old, None).unwrap().is_none());
+            for index in 0..2 {
+                let exe = candidate(index);
+                fs::create_dir_all(exe.parent().unwrap()).unwrap();
+                fs::copy(&ordinary, exe).unwrap();
+            }
+            assert!(select(old, None).unwrap().is_none());
+            assert!(
+                !root.join("calls").exists(),
+                "do not launch an incomplete install"
+            );
+            fs::copy(
+                root.join("dxcompiler.dll"),
+                candidate(1).with_file_name("dxcompiler.dll"),
+            )
+            .unwrap();
+            assert!(
+                select(old, None).unwrap().is_none(),
+                "unknown compiler version"
+            );
+            fs::write(root.join("mode"), "sm69").unwrap();
+            let dxc = select(old, None).unwrap().expect("complete cached DXC");
+            assert_eq!(
+                dxc.identity["version"].as_str().unwrap().trim(),
+                "dxcompiler.dll: 1.9.2609.5"
+            );
+            assert!(select("dxcompiler.dll: 1.9.2609", None).unwrap().is_none());
+            assert!(select(old, Some(ordinary.clone())).unwrap().is_none());
+            assert!(select(old, Some(root.join("missing.exe"))).is_err());
+        },
+    );
 }
 
 #[test]

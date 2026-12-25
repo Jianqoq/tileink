@@ -54,6 +54,29 @@ class DxcInstallerTest(unittest.TestCase):
                     f"https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/{name}",
                     timeout=60)
 
+    def test_windows_ser_install_preserves_the_general_compiler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            env = workspace / "environment"
+            compiler = "bin/x64/dxc.exe"
+            data = self.archive("Windows", compiler)
+            digest = hashlib.sha256(data).hexdigest()
+            host = "Windows", "X64"
+            with patch.dict(os.environ, RUNNER_OS="Windows", RUNNER_ARCH="X64",
+                            GITHUB_WORKSPACE=directory, GITHUB_ENV=str(env)), \
+                    patch.dict(installer.PACKAGES, {host: ("base.zip", digest, compiler)}), \
+                    patch.dict(installer.SER_PACKAGES, {host: ("ser.zip", digest, compiler)}), \
+                    patch.object(installer, "urlopen", side_effect=[io.BytesIO(data), io.BytesIO(data)]) as fetch, \
+                    patch.object(installer.subprocess, "run") as probe:
+                installer.main()
+            base = (workspace / "target/toolchains/dxc-v1.8.2502" / compiler).resolve()
+            ser = (workspace / "target/toolchains/dxc-v1.9.2609" / compiler).resolve()
+            self.assertTrue(base.is_file() and ser.is_file())
+            self.assertTrue(fetch.call_args_list[1].args[0].endswith("/v1.9.2609/ser.zip"))
+            self.assertEqual([call.args[0] for call in probe.call_args_list],
+                             [[str(path), "--version"] for path in (base, ser)])
+            self.assertEqual(env.read_text(), f"TILEINK_NATIVE_DXC_PATH={base}\n")
+
     def test_checksum_failure_never_uses_an_existing_compiler(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)

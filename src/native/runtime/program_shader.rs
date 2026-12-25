@@ -5,6 +5,8 @@ mod brushes;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(crate) mod dxc;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod execution;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) mod jobs;
 mod layout;
 pub(crate) mod pipeline;
@@ -22,24 +24,8 @@ pub(crate) fn config_layout() -> &'static [crate::native::shaders::UniformLayout
 }
 use std::rc::Rc;
 
-/// Execution belongs to the internal kernel, never to a shader name or a
-/// substring in application-supplied HLSL. Each kind has its own cache key.
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum KernelExecution {
-    #[default]
-    Compute,
-    ShaderObject,
-    RayGeneration,
-    /// A DXR library with an optional SM 6.9 implementation and a 6.5 path.
-    ReorderableRayGeneration,
-}
-#[cfg(any(feature = "dx12", feature = "vulkan"))]
-impl KernelExecution {
-    pub(crate) const fn is_ray_generation(self) -> bool {
-        matches!(self, Self::RayGeneration | Self::ReorderableRayGeneration)
-    }
-}
+pub(crate) use execution::KernelExecution;
 #[derive(Debug)]
 pub(crate) struct NativeSource {
     pub(crate) key: String,

@@ -22,6 +22,7 @@ fn main() {
         .unwrap();
     let mode = fs::read_to_string(root.join("mode")).unwrap();
     match operation {
+        "version" if mode == "sm69" => println!("dxcompiler.dll: 1.9.2609.5"),
         "version" => println!("controlled DXC process fixture"),
         "reflect" => match mode.as_str() {
             "reflection-failure" => {
