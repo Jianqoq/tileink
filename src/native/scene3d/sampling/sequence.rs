@@ -24,7 +24,7 @@ const fn scramble(x: u32, key: u32) -> u32 {
 }
 
 // Pascal matrix over GF(2), applied to a bit-reversed index.
-fn pascal(mut v: u32) -> u32 {
+pub(super) fn pascal(mut v: u32) -> u32 {
     for (bits, mask) in [
         (1, 0xaaaa_aaaa),
         (2, 0xcccc_cccc),
@@ -89,15 +89,22 @@ pub(super) fn sobol_pair(v: u32) -> [f32; 2] {
     [unit(v), unit(pascal(v))]
 }
 
+pub(super) const fn address_key(
+    seed: u32,
+    domain: super::Domain,
+    bounce: u32,
+    dimension: u32,
+) -> u32 {
+    pcg(pcg(pcg(pcg(seed) ^ domain as u32) ^ bounce) ^ dimension)
+}
+
 impl Sampler {
     fn words(self, addr: Address, sample: u32, triple: bool) -> Option<[u32; 3]> {
         let ix = self.index(sample)?;
         let n = ix as u32;
         let [x, y] = addr.pixel;
         let epoch = (ix >> 32) as u32;
-        let key = pcg(
-            pcg(pcg(pcg(self.seed ^ epoch) ^ addr.domain as u32) ^ addr.bounce) ^ addr.dimension,
-        );
+        let key = address_key(self.seed ^ epoch, addr.domain, addr.bounce, addr.dimension);
         let point = pcg(pcg(key ^ x) ^ y);
         // Unused lanes in an adaptive block must not permanently exclude
         // the same leading strata. XOR permutes aligned dyadic sub-blocks

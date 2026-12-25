@@ -5,7 +5,8 @@ uint2 ti_at_bound(int2 q){return uint2(clamp(q,0,int2(extent)-1));}
 uint2 ti_at_read(int2 q){return records.Load2(ti_at_pixel(ti_at_bound(q))+8u);}
 uint ti_at_global(uint h){
     uint n=records.Load(ti_at_counts());
-    return 1u+records.Load(ti_at_proxies()+4u*(ti_at_hash(h)%n));
+    uint proxy=records.Load(ti_at_proxies()+4u*(ti_at_hash(h)%n));
+    return 1u+ti_at_first(proxy&TI_AT_RUN_MASK);
 }
 [numthreads(8,8,1)]
 void nee_neighborhood(uint2 cell:SV_DispatchThreadID){
@@ -26,7 +27,8 @@ uint2 ti_at_near(int2 q){
     return records.Load2(ti_at_pixel(ti_at_bound(q)&~1u)+16u);
 }
 uint ti_at_compact(uint id){
-    return 1u+ti_at_leader(id-1u,records.Load(ti_at_counts()+4u*id));
+    uint rec=records.Load(ti_at_counts()+4u*id);
+    return ti_at_run(ti_at_leader(id-1u,rec),ti_at_width(rec));
 }
 groupshared uint keys[128];
 [numthreads(8,8,1)]
@@ -62,7 +64,7 @@ void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_G
     [unroll]for(uint pair=0;pair<2u;pair++){
         uint i=lane+pair*64u;
         uint key=keys[i];
-        // Pack one-based ID and multiplicity. Every duplicate reports
+        // Pack run and multiplicity. Every duplicate reports
         // the same mass, no matter which index the sampler visited.
         uint lo=0,hi=0;
         [unroll]for(uint k=128u;k>0;k>>=1){

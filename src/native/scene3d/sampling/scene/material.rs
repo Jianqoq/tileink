@@ -92,6 +92,128 @@ fn repeated_core(row: &[[f32; 4]]) -> bool {
     })
 }
 
+// A fixed palette has no graph. Reuse its instruction space for the
+// four map descriptors, 16 mip offsets per map and a presence mask.
+// The unmodified header remains authoritative for edits and other passes.
+const _: () = assert!(pbr::MATERIAL_HEADER == 96);
+fn map_directory(row: &mut [[f32; 4]], page_size: impl Fn(usize) -> (u32, u32)) -> bool {
+    let (header, directory) = row.split_at_mut(pbr::MATERIAL_HEADER);
+    let mut mask = 0u32;
+    for (channel, slot) in [0, 1, 2, 4].into_iter().enumerate() {
+        let i = 16 + 4 * slot;
+        let [x, y, w, h] = header[i].map(|v| v as u32);
+        if w == 0 {
+            continue;
+        }
+        let flags = header[i + 2][3] as u32;
+        let meta = header[i + 3].map(|v| v as u32);
+        if [x, w, h, flags].into_iter().any(|v| v > 0xffff) || h == 0 {
+            return false;
+        }
+        // The shader addresses both atlas types in units of blocks.
+        // RGBA pages use one texel per block and separate linear/sRGB tails.
+        let compressed = x >= 16384;
+        let (pitch, last, side, start) = if compressed {
+            (meta[2], meta[3], 4, y)
+        } else {
+            let Some(page) = (flags >> 8).checked_sub(1) else {
+                return false;
+            };
+            let (width, height) = page_size(page as usize);
+            // All valid offsets on a single row are smaller than width.
+            let pitch = if height == 1 {
+                width.next_power_of_two()
+            } else {
+                width
+            };
+            (pitch, w.max(h).ilog2(), 1, x + y * width)
+        };
+        if !pitch.is_power_of_two() || pitch > 0xffff || last >= 16 {
+            return false;
+        }
+        mask |= 1 << channel;
+        directory[channel] = [
+            x | (flags << 16),
+            start,
+            w | (h << 16),
+            pitch | (last << 16),
+        ]
+        .map(f32::from_bits);
+        let mut offset = start;
+        for level in 0..=last as usize {
+            if !compressed && level == 1 {
+                let spec_gloss = header[1][3] as u32 & 8 != 0;
+                let srgb = slot == 0 || slot == 4 || (slot == 1 && spec_gloss);
+                let k = 2 * usize::from(srgb);
+                offset = meta[k] + meta[k + 1] * pitch;
+            }
+            directory[4 + 4 * channel + level / 4][level % 4] = f32::from_bits(offset);
+            offset += (w >> level).max(1).div_ceil(side) * (h >> level).max(1).div_ceil(side);
+        }
+    }
+    directory[20][0] = f32::from_bits(mask);
+    true
+}
+
+#[test]
+fn core_repeat_directory_preserves_channels_and_narrow_block_mips() {
+    let mut row = [[0.; 4]; 120];
+    row[20] = [16392., 25., 63., 5.];
+    row[22][3] = 14. * 256. + 58.;
+    row[23] = [4., 4., 1024., 5.];
+    row[32] = [15., 3., 101., 92.];
+    row[34][3] = 256. + 4.;
+    let header = row[..96].to_vec();
+    assert!(map_directory(&mut row, |_| (256, 128)));
+    assert_eq!(&row[..96], &header);
+    assert_eq!(row[116][0].to_bits(), 0b1010);
+    assert_eq!(
+        row[97].map(f32::to_bits),
+        [16392 | (3642 << 16), 25, 63 | (5 << 16), 1024 | (5 << 16)]
+    );
+    assert_eq!(row[104].map(f32::to_bits), [25, 57, 65, 69]);
+    assert_eq!(row[105].map(f32::to_bits), [71, 72, 0, 0]);
+    assert_eq!(row[99][2].to_bits(), 101 | (92 << 16));
+    row[23][3] = 16.;
+    assert!(!map_directory(&mut row, |_| (256, 128)));
+    row[23][3] = 5.;
+    row[32][2] = 65536.;
+    assert!(!map_directory(&mut row, |_| (256, 128)));
+}
+
+#[test]
+fn core_repeat_directory_tracks_rgba_page_pitch_and_color_space() {
+    let mut row = [[0.; 4]; 120];
+    for slot in [0, 1, 2, 4] {
+        let i = 16 + 4 * slot;
+        row[i] = [13., 1., 9., 2.];
+        row[i + 2][3] = 2. * 256. + 58.;
+        row[i + 3] = [15., 3., 6., 4.];
+    }
+    let size = |page| {
+        assert_eq!(page, 1);
+        (16, 8)
+    };
+    assert!(map_directory(&mut row, size));
+    assert_eq!(row[96][1].to_bits(), 29);
+    assert_eq!(row[96][3].to_bits(), 16 | (3 << 16));
+    assert_eq!(row[100].map(f32::to_bits), [29, 70, 74, 76]);
+    assert_eq!(row[104].map(f32::to_bits), [29, 63, 67, 69]);
+    assert_eq!(row[108], row[104]);
+    assert_eq!(row[112], row[100]);
+    row[1][3] = 8.;
+    assert!(map_directory(&mut row, size));
+    assert_eq!(row[104], row[100]);
+    assert!(!map_directory(&mut row, |_| (17, 8)));
+    row[16] = [10., 0., 1., 1.];
+    for slot in [1, 2, 4] {
+        row[16 + 4 * slot] = [0.; 4];
+    }
+    assert!(map_directory(&mut row, |_| (11, 1)));
+    assert_eq!(row[96][3].to_bits(), 16);
+    assert_eq!(row[100][0].to_bits(), 10);
+}
+
 #[test]
 fn core_repeat_checks_each_bound_slot_and_block_layout() {
     let mut row = [[0.; 4]; 36];
@@ -244,6 +366,39 @@ fn fixed_base_rejects_mips_transforms_and_other_pages() {
     }
 }
 
+// ti_evaluate consumes the specular/glossiness tint when reconstructing
+// base color and metallic weight. Only the residual dielectric RGB is white.
+// The intensity in the fourth component is independent of this proof.
+fn white_specular_factor(m: &pbr::Material) -> bool {
+    m.shader.is_none()
+        && m.maps[pbr::Slot::SpecularColor as usize].is_none()
+        && (m.workflow == pbr::Workflow::SpecularGlossiness || m.specular_color == [1.; 3])
+}
+
+#[test]
+fn white_specular_depends_on_the_evaluated_workflow() {
+    let mut m = pbr::Material {
+        specular: 0.3,
+        ..Default::default()
+    };
+    assert!(white_specular_factor(&m));
+    m.specular_color = [0.45, 0.6, 1.];
+    assert!(!white_specular_factor(&m));
+    m.workflow = pbr::Workflow::SpecularGlossiness;
+    assert!(white_specular_factor(&m));
+    m.maps[pbr::Slot::SpecularColor as usize] = Some(pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [crate::scene3d::AddressMode::Repeat; 2],
+        nearest: false,
+        minification: pbr::Minification::Linear,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    });
+    assert!(!white_specular_factor(&m));
+}
+
 fn dark_surface(m: &pbr::Material) -> bool {
     m.workflow != pbr::Workflow::Unlit && m.emissive == [0.; 3] && m.shader.is_none()
 }
@@ -293,9 +448,20 @@ impl Evaluation {
         let mut data = &self.data[16..];
         for (i, m) in materials.iter().enumerate() {
             let row = atlas.query_material(i, m, &mut images)?;
-            let Some(rest) = data.strip_prefix(bytemuck::cast_slice(&row)) else {
+            let Some((cached, rest)) = data.split_at_checked(std::mem::size_of_val(row.as_slice()))
+            else {
                 return Ok(false);
             };
+            // The directory is derived entirely from the fixed header.
+            // Graph materials additionally compare every instruction.
+            let count = if m.shader.is_none() {
+                pbr::MATERIAL_HEADER
+            } else {
+                row.len()
+            };
+            if !cached.starts_with(bytemuck::cast_slice(&row[..count])) {
+                return Ok(false);
+            }
             data = rest;
         }
         Ok(data.is_empty()
@@ -337,13 +503,16 @@ impl Evaluation {
         let mut images = Vec::new();
         let mut data = vec![0; 16];
         let mut linear_repeat = true;
-        let mut core_repeat = true;
+        let core_palette = materials.iter().all(core_maps);
+        let mut core_repeat = core_palette;
         let mut white_specular = true;
         for (i, m) in materials.iter().enumerate() {
-            let row = atlas.query_material(i, m, &mut images)?;
+            let mut row = atlas.query_material(i, m, &mut images)?;
             linear_repeat &= linear_base(&row);
-            core_repeat &= repeated_core(&row);
-            white_specular &= m.specular_color == [1.; 3];
+            core_repeat = core_repeat
+                && repeated_core(&row)
+                && map_directory(&mut row, |page| images[page].size());
+            white_specular &= white_specular_factor(m);
             data[0..4].copy_from_slice(&(row.len() as u32).to_ne_bytes());
             data.extend_from_slice(bytemuck::cast_slice(&row));
         }
@@ -414,7 +583,7 @@ impl Evaluation {
             && images[0].size[0].is_power_of_two();
         let dark_emission =
             (images.is_empty() || base_map_only) && materials.iter().all(dark_surface);
-        let core_maps = !images.is_empty() && !base_map_only && materials.iter().all(core_maps);
+        let core_maps = !images.is_empty() && !base_map_only && core_palette;
         let linear_maps = !images.is_empty() && !base_map_only && materials.iter().all(linear_maps);
         // Maps modulate these lobes but cannot turn on a zero factor.
         // The linear-map and base-map kernels both retain diffuse transmission.
@@ -456,7 +625,7 @@ impl Evaluation {
                 .any(|m| m.thickness > 0. && !m.open_interface),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
-            white_specular: base_map_only && white_specular,
+            white_specular: (base_map_only || core_maps) && white_specular,
             dark_emission,
             base_map_only,
             linear_maps,

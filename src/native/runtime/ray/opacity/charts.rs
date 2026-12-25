@@ -75,10 +75,13 @@ impl Charts {
 pub(in crate::native) struct AlphaTest {
     bounds: Rc<Bounds>,
     limit: u8,
+    opaque: Option<u8>,
 }
 impl PartialEq for AlphaTest {
     fn eq(&self, other: &Self) -> bool {
-        self.limit == other.limit && Rc::ptr_eq(&self.bounds, &other.bounds)
+        self.opaque == other.opaque
+            && self.limit == other.limit
+            && Rc::ptr_eq(&self.bounds, &other.bounds)
     }
 }
 impl Eq for AlphaTest {}
@@ -92,7 +95,14 @@ impl AlphaTest {
             return None;
         }
         let limit = (bounds.lowest()..=255).rev().find(|&a| rejects(a))?;
-        Some(Self { bounds, limit })
+        // Keep equality and the rounding interval on the shader path.
+        let opaque =
+            (limit..=255).find(|&a| factor * (f32::from(a) / 255.) > cutoff + 64. * f32::EPSILON);
+        Some(Self {
+            bounds,
+            limit,
+            opaque,
+        })
     }
     fn write_map(&self, corners: UvTriangle, dst: &mut [u8]) {
         let size = self.bounds.size().map(f64::from);
@@ -107,16 +117,20 @@ impl AlphaTest {
             let guard = 32. * f64::from(f32::EPSILON) * magnitude + 1e-4;
             let du = (b - a) / N as f64;
             let dv = (c - a) / N as f64;
-            let min = 0f64.min(du).min(dv) - guard;
-            let max = 0f64.max(du).max(dv) + guard;
-            Some(move |u: usize, v: usize, upper: usize| {
-                let origin = a - 0.5 + du * u as f64 + dv * v as f64;
+            let min = 0f64.min(du).min(dv);
+            let max = 0f64.max(du).max(dv);
+            Some(move |u: usize, v: usize, upper: usize, scale: f64| {
+                let origin = a - 0.5 + du * scale * u as f64 + dv * scale * v as f64;
+                // The rounding guard is in texels and must not shrink with the triangle.
+                let min = min * scale - guard;
+                let max = max * scale + guard;
                 // The upper triangle reflects the lower one about the
                 // diagonal. Include both neighbours of the bilinear filter.
                 let (lo, hi) = if upper == 0 {
                     (origin + min, origin + max)
                 } else {
-                    (origin + du + dv - max, origin + du + dv - min)
+                    let opposite = origin + du * scale + dv * scale;
+                    (opposite - max, opposite - min)
                 };
                 (lo.floor() as i32, hi.floor() as i32 + 1)
             })
@@ -124,14 +138,34 @@ impl AlphaTest {
         let (Some(x), Some(y)) = (axis(0), axis(1)) else {
             return;
         };
+        let clear = |u, v, upper, scale| {
+            let (l, r) = x(u, v, upper, scale);
+            let (t, b) = y(u, v, upper, scale);
+            self.bounds.transparent([l, t], [r, b], self.limit)
+        };
         for v in 0..N {
             for u in 0..N - v {
                 for upper in 0..=usize::from(u + v + 1 < N) {
-                    let (l, r) = x(u, v, upper);
-                    let (t, b) = y(u, v, upper);
-                    if self.bounds.transparent([l, t], [r, b], self.limit) {
+                    // Opposite corners of a bounding box can be outside the
+                    // triangle. Refine once at bake time, keeping one GPU state.
+                    // The cell at the right-angle vertex contains both orientations.
+                    let (a, b) = (2 * u, 2 * v);
+                    if clear(u, v, upper, 1.)
+                        || (clear(a + 1, b, upper, 0.5)
+                            && clear(a, b + 1, upper, 0.5)
+                            && clear(a + upper, b + upper, 0, 0.5)
+                            && clear(a + upper, b + upper, 1, 0.5))
+                    {
                         let i = index(u, v, upper);
                         dst[i / 4] &= !(3 << (2 * (i % 4)));
+                    } else if let Some(threshold) = self.opaque {
+                        let (l, r) = x(u, v, upper, 1.);
+                        let (t, b) = y(u, v, upper, 1.);
+                        if self.bounds.opaque([l, t], [r, b], threshold) {
+                            // The initial unknown state is 10. Flip both bits to 01.
+                            let i = index(u, v, upper);
+                            dst[i / 4] ^= 3 << (2 * (i % 4));
+                        }
                     }
                 }
             }
@@ -185,6 +219,45 @@ mod tests {
         for (index, src) in charts.faces.iter().zip(&tris) {
             assert_eq!(charts.uv[usize::from(*index)], src.map(uv));
         }
+    }
+
+    #[test]
+    fn cutout_map_separates_opposite_sides_of_the_diagonal() {
+        // The first cell covers 16 x 16 texels. The two triangles have the
+        // same bounding box, but only one can sample the opaque corner.
+        let corners = [[0., 0.], [16., 0.], [0., 16.]];
+        for (block, expected) in [(3 * 16 + 3, [0, 2]), (0, [2, 0]), (16 + 2, [2, 2])] {
+            let mut bytes = 64u128.to_le_bytes().repeat(16 * 16);
+            bytes[16 * block] = 1;
+            let bounds = Bounds::new([64, 64], &bytes).unwrap();
+            let test = AlphaTest::new(bounds, 1., 0.5).unwrap();
+            let mut map = [0xaa; MAP_BYTES];
+            test.write_map(corners, &mut map);
+            for (upper, state) in expected.into_iter().enumerate() {
+                let i = index(0, 0, upper);
+                assert_eq!((map[i / 4] >> (2 * (i % 4))) & 3, state);
+            }
+        }
+    }
+
+    #[test]
+    fn cutout_map_accepts_only_proven_opaque_footprints() {
+        let mut bytes = 64u128.to_le_bytes().repeat(2);
+        bytes[16] = 1;
+        let bounds = Bounds::new([8, 4], &bytes).unwrap();
+        let covered = AlphaTest::new(bounds.clone(), 1., 0.5).unwrap();
+        let equal = AlphaTest::new(bounds, 0.5, 0.5).unwrap();
+        let bake = |test: &AlphaTest, u| {
+            let mut map = [0xaa; MAP_BYTES];
+            test.write_map([[u, 0.25]; 3], &mut map);
+            map
+        };
+        assert_eq!(bake(&covered, 0.75), [0x55; MAP_BYTES]);
+        assert_eq!(bake(&covered, -0.25), [0x55; MAP_BYTES]);
+        assert_eq!(bake(&covered, 0.5), [0xaa; MAP_BYTES]);
+        assert_eq!(bake(&covered, 1.), [0xaa; MAP_BYTES]);
+        assert_eq!(bake(&equal, 0.75), [0xaa; MAP_BYTES]);
+        assert_eq!(bake(&covered, 0.25), [0; MAP_BYTES]);
     }
 
     #[test]

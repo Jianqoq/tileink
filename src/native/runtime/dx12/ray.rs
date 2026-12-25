@@ -75,11 +75,11 @@ fn blas(g: &Geometry, posed: bool) -> Inputs {
         Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: g },
     }
 }
-// Match Vulkan's smaller fast-build layout on frequently updated top levels.
+// Use the same traversal preference for sizing, initial builds and refits.
 fn tlas(addr: u64, n: u32) -> Inputs {
     Inputs {
         Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
             | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
         NumDescs: n,
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
@@ -293,7 +293,10 @@ impl Dx12 {
             .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &masks, &bottom))
             .transpose()?;
         let count = data.native_count() as u32;
-        let metadata = data.metadata(|m| partition::address(&bottom[m].handle));
+        let metadata = data.metadata(
+            |i| masks[i].is_some(),
+            |m| partition::address(&bottom[m].handle),
+        );
         let previous = data.reusable_top();
         let standard = data.standard_sizes(|| prebuild(&tlas(0, count)));
         let ops = data

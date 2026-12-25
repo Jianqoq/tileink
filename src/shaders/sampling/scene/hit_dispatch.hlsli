@@ -12,14 +12,14 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         uint state=path.words[1].w;
         uint depth=(state>>8u)&15u;
         uint bounce=state&255u;
-        uint enclosing=depth==0u?~0u:path_state.Load(addr+ti_media_top(depth)*8u);
+        uint enclosing=depth==0u?~0u:path_state.Load(addr+ti_media_top(depth)*4u);
         float3 d=asfloat(path.words[3].xyz);
         float3 o=asfloat(path.words[2].xyz);
         float3 departure=0;
         uint2 source=uint2(~0u,~0u);
         if((state&ti_contact)!=0u){
-            source=path_state.Load2(addr+112u);
-            departure=asfloat(path_state.Load3(addr+120u));
+            source=path_state.Load2(addr+80u);
+            departure=asfloat(path_state.Load3(addr+88u));
         }
         RayDesc ray;
         ray.Origin=o;ray.Direction=d;ray.TMin=0;ray.TMax=3.402823466e38f;

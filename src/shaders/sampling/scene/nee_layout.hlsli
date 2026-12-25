@@ -34,6 +34,17 @@ uint ti_at_cell(int3 cell,float pitch){
 uint ti_at_width(uint record){return 1u<<(record>>24);}
 uint ti_at_leader(uint key,uint record){return key&~(ti_at_width(record)-1u);}
 
+// Twice the midpoint of a nonempty aligned run. Because first is a
+// multiple of width, its lowest set bit gives the width without a second
+// table lookup. Disjoint runs keep their order and zero stays reserved.
+uint ti_at_run(uint first,uint width){return 2u*first+width;}
+uint ti_at_span(uint run){return run&(~run+1u);}
+uint ti_at_first(uint run){return (run&(run-1u))>>1u;}
+// At most 2^20 sources. An unusually large ticket count escapes to the
+// original 24-bit count without rounding the selection probability.
+static const uint TI_AT_RUN_MASK=0x1fffffu;
+static const uint TI_AT_COUNT_ESCAPE=2047u;
+
 // One weighted light identifier, independent of the radiance estimator.
 // Top bit identifies a vote for global sampling only.
 static const uint TI_AT_FAR=0x80000000u;

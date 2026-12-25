@@ -266,6 +266,10 @@ fn nee_at_fill_partitions_skewed_runs_and_a_partial_page() -> Result<()> {
         let run = match key {
             63 => 31_001,
             64 => 123,
+            65..=127 => 0,
+            128 => 2046,
+            129 => 2047,
+            130 => 2048,
             _ if key + 1 == LIGHTS => 1_231,
             _ if key.is_multiple_of(4) => 1,
             _ => 0,
@@ -273,7 +277,12 @@ fn nee_at_fill_partitions_skewed_runs_and_a_partial_page() -> Result<()> {
         let page = pages + (key / 64) as usize;
         words[page] += run;
         words[ends + key as usize] = words[page];
-        expected.extend(std::iter::repeat_n(key, run as usize));
+        let exponent = if key == 64 { 6u32 } else { 0u32 };
+        words[ends - LIGHTS as usize + key as usize] = run | (exponent << 24);
+        expected.extend(std::iter::repeat_n(
+            (key, 1u32 << exponent, run),
+            run as usize,
+        ));
     }
     let mut batch = NativeShaderBatch::new(&ctx);
     let params = batch
@@ -290,7 +299,16 @@ fn nee_at_fill_partitions_skewed_runs_and_a_partial_page() -> Result<()> {
         .map_err(NativeError::Recording)?;
     let data = ctx.submit_compute(&batch.batch)?.readback()?;
     let result: &[u32] = bytemuck::cast_slice(&data[0]);
-    assert_eq!(&result[proxies..proxies + expected.len()], expected);
+    for (&proxy, &(first, width, count)) in result[proxies..].iter().zip(&expected) {
+        let code = proxy & 0x1f_ffff;
+        assert_eq!(code & code.wrapping_neg(), width);
+        assert_eq!((code - width) / 2, first);
+        assert_eq!(proxy >> 21, count.min(2047));
+        assert_eq!(
+            result[ends - LIGHTS as usize + first as usize] & 0xff_ffff,
+            count
+        );
+    }
     assert!(
         result[proxies + expected.len()..]
             .iter()
@@ -355,12 +373,20 @@ fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<(
     );
     let list = &words[tiles..tiles + 128];
     assert!(list.is_sorted());
+    let light = |entry: u32| {
+        let code = entry >> 8;
+        assert_ne!(code, 0);
+        let width = code & code.wrapping_neg();
+        let leader = (code - width) / 2;
+        assert_eq!(width, 1 << (runs[leader as usize] >> 24));
+        leader + 1
+    };
     // A single bright vote must not suppress the entire receiver tile.
     for key in [1, 3, 4] {
-        assert!(list.iter().any(|entry| entry >> 8 == key));
+        assert!(list.iter().any(|&entry| light(entry) == key));
     }
     for group in list.chunk_by(|a, b| a >> 8 == b >> 8) {
-        assert!(matches!(group[0] >> 8, 1 | 3 | 4));
+        assert!(matches!(light(group[0]), 1 | 3 | 4));
         assert!(
             group
                 .iter()

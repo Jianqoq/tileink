@@ -74,6 +74,7 @@ pub use material::{
     DominantBounce, Map, Material, Minification, MotionBlock, RtxptGuides, Slot, Workflow,
 };
 use material::{Row, WIDTH};
+pub(super) const MATERIAL_HEADER: usize = material::GRAPH_OFFSET;
 
 pub struct Instance<'a> {
     /// Unique and stable within this viewport across frames. Used for reconstruction and motion blur.

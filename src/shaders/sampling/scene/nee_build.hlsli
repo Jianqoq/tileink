@@ -200,7 +200,11 @@ void nee_fill(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
         for(uint i=first+lane;i<last;i+=64u){
             uint id=0;
             [unroll]for(uint k=32;k!=0;k>>=1)if(sums[id+k-1u]<=i)id+=k;
-            records.Store(ti_at_proxies()+4u*(offset+i),page*64u+id);
+            uint light=page*64u+id;
+            uint ticket=records.Load(ti_at_counts()+4u*(light+1u));
+            uint run=ti_at_run(light,ti_at_width(ticket));
+            uint count=min(TI_AT_COUNT_ESCAPE,ticket&0xffffffu);
+            records.Store(ti_at_proxies()+4u*(offset+i),run|(count<<21u));
         }
         GroupMemoryBarrierWithGroupSync();
         offset=next;

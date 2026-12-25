@@ -985,6 +985,118 @@ fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
 }
 
 #[test]
+fn repeated_bc7_mips_keep_the_short_axis_after_it_reaches_one_texel() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let format = pbr::BlockFormat::Bc7;
+    if !format.supported(&ctx) {
+        return Ok(());
+    }
+    // Constant BC7 mode 6 blocks. Only the final level is green. The
+    // preceding levels end in partial blocks and keep shrinking in X.
+    let levels = (0..6)
+        .map(|level| {
+            let channel = if level == 5 { 21 } else { 7 };
+            let block = 64u128 | (0x3fff << channel) | (0xffff << 49);
+            let w = (63usize >> level).div_ceil(4);
+            let h = (5usize >> level).max(1).div_ceil(4);
+            block.to_le_bytes().repeat(w * h)
+        })
+        .collect::<Vec<_>>();
+    let (atlas, upload) = pbr::Atlas::upload_images(
+        &ctx,
+        &[pbr::AtlasImage::Blocks {
+            size: [63, 5],
+            format,
+            levels: &levels,
+        }],
+    )?;
+    upload.wait()?;
+    let mesh = Mesh::new(
+        &ctx,
+        &vertices().map(|mut v| {
+            v.uv = [v.position[0] * 64., v.position[1]];
+            v
+        }),
+        &[0, 2, 1, 2, 0, 3],
+    )?;
+    check_green_repeated_map(&ctx, &d, &atlas, &mesh, pbr::Minification::LinearMipNearest)
+}
+
+#[test]
+fn repeated_rgba_linear_reads_beyond_first_atlas_row() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // The last quarter is green and lies past the 16384-texel page pitch.
+    // The header holds mip origins, so only the directory has this pitch.
+    let mut texels = [255, 0, 0, 255].repeat(256 * 96);
+    texels.extend([0, 255, 0, 255].repeat(256 * 32));
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [([256, 128], texels.as_slice())])?;
+    upload.wait()?;
+    let mesh = Mesh::new(
+        &ctx,
+        &vertices().map(|mut v| {
+            v.uv = [0.5, -0.125];
+            v
+        }),
+        &[0, 2, 1, 2, 0, 3],
+    )?;
+    check_green_repeated_map(&ctx, &d, &atlas, &mesh, pbr::Minification::Linear)
+}
+
+fn check_green_repeated_map(
+    ctx: &NativeContext,
+    d: &SamplingDevice,
+    atlas: &pbr::Atlas,
+    mesh: &Mesh,
+    minification: pbr::Minification,
+) -> Result<()> {
+    let chain = LodChain::new(mesh);
+    let mut material = pbr::Material {
+        color: [1.; 4],
+        workflow: pbr::Workflow::Unlit,
+        ..Default::default()
+    };
+    material.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+        minification,
+        ..repeated_color_map()
+    });
+    // Exercise the fixed directory, not the base-only sampler.
+    material.maps[pbr::Slot::Surface as usize] = material.maps[pbr::Slot::Base as usize];
+    let scene = pbr::Scene {
+        instances: &[pbr::Instance {
+            motion_id: 1,
+            material: 0,
+            geometry: &chain,
+            model: Mat4::from_translation(Vec3::Z * 0.5),
+        }],
+        materials: &[material],
+        atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(d, [9, 7])?;
+    hits.set_materials(atlas, scene.materials)?;
+    hits.enable_secondary_motion();
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let lights = sky(d, &[Light::lux([0., 0., 1.], [1.; 3])])?;
+    let mut path = GpuTransport::new(&hits)?;
+    path.rtxpt_guides = true;
+    path.sampling = PathSampling::Stratified;
+    path.render(view, &hits, &lights, TransportSettings::default())?
+        .wait()?;
+    let pixel = d.read_f32(path.output().unwrap())?[3 * 9 + 4];
+    assert!(pixel[1] > 0.99 && pixel[0] < 0.01, "{pixel:?}");
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn camera_guide_queue_matches_compute_on_partial_tiles() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
@@ -1039,7 +1151,7 @@ fn camera_guide_queue_matches_compute_on_partial_tiles() -> Result<()> {
     hits.enable_secondary_motion();
     hits.run(view, PrimaryCamera::default())?.wait()?;
     let lights = sky(&d, &[Light::lux([0., 0., 1.], [1.; 3])])?;
-    let run = |entry| -> Result<_> {
+    let run = |entry, frame, seed| -> Result<_> {
         let mut t = GpuTransport::new(&hits)?;
         t.rtxpt_guides = true;
         t.sampling = PathSampling::Stratified;
@@ -1048,21 +1160,27 @@ fn camera_guide_queue_matches_compute_on_partial_tiles() -> Result<()> {
         }
         let mut options = TransportSettings::default();
         options.rays.max_bounces = 4;
+        options.frame = frame;
+        options.rays.seed = seed;
         t.render(view, &hits, &lights, options)?.wait()?;
         Ok((t.active_entry(), d.read_f32(t.output().unwrap())?))
     };
-    let (entry, expected) = run(Some(PathEntry::Compute))?;
-    assert_eq!(entry, Some(PathEntry::Compute));
-    assert!(expected.iter().any(|p| (p[0] - expected[0][0]).abs() > 0.1));
-    let (automatic, actual) = run(None)?;
-    let (preferred, _) = run(Some(PathEntry::RayGeneration))?;
-    assert_eq!(automatic, preferred);
-    if std::env::var_os("TILEINK_REQUIRE_RAY_GENERATION").is_some() {
-        assert_eq!(automatic, Some(PathEntry::RayGeneration));
-    }
-    for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
-        for c in 0..4 {
-            assert!((a[c] - b[c]).abs() < 0.0001, "pixel {i}: {a:?} vs {b:?}");
+    // The hit queue precomputes the Sobol pair and per-bounce keys.
+    // Frame zero alone would mask a missing second coordinate.
+    for (frame, seed) in [(0, 42), (0x8123_4567, 0xfedc_ba98)] {
+        let (entry, expected) = run(Some(PathEntry::Compute), frame, seed)?;
+        assert_eq!(entry, Some(PathEntry::Compute));
+        assert!(expected.iter().any(|p| (p[0] - expected[0][0]).abs() > 0.1));
+        let (automatic, actual) = run(None, frame, seed)?;
+        let (preferred, _) = run(Some(PathEntry::RayGeneration), frame, seed)?;
+        assert_eq!(automatic, preferred);
+        if std::env::var_os("TILEINK_REQUIRE_RAY_GENERATION").is_some() {
+            assert_eq!(automatic, Some(PathEntry::RayGeneration));
+        }
+        for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+            for c in 0..4 {
+                assert!((a[c] - b[c]).abs() < 0.0001, "pixel {i}: {a:?} vs {b:?}");
+            }
         }
     }
     Ok(())

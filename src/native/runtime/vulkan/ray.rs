@@ -114,13 +114,8 @@ fn info(
     dynamic: bool,
     g: &[Geometry],
 ) -> vk::AccelerationStructureBuildGeometryInfoKHR<'_> {
-    // Dynamic top levels are built or refitted every frame. Keep the
-    // smaller fast-build layout for them, retaining fast-trace for meshes.
-    let mut flags = if kind == Kind::TOP_LEVEL {
-        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
-    } else {
-        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
-    };
+    // A traversal-optimized TLAS can still be refitted as instances move.
+    let mut flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE;
     if kind == Kind::TOP_LEVEL || dynamic {
         flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
     } else {
@@ -411,7 +406,7 @@ impl Vulkan {
             .enumerate()
             .map(|(i, _)| blas_address(i))
             .collect::<Vec<_>>();
-        let metadata = data.metadata(|i| addresses[i]);
+        let metadata = data.metadata(|i| bottom[i].handle.micromap.is_some(), |i| addresses[i]);
         let previous = data.reusable_top();
         let mut alignment =
             u64::from(properties.min_acceleration_structure_scratch_offset_alignment);

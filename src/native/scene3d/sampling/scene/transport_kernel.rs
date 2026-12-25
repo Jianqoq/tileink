@@ -136,7 +136,7 @@ pub(super) fn local_grid(size: [u32; 2]) -> [u32; 2] {
 }
 impl Features {
     // This queue carries an outgoing ray, not an accepted vertex. Its
-    // 224-byte record has space for eight nested IORs and full derivatives.
+    // record has space for eight nested instance IDs and full derivatives.
     // Analytic panels, participating media and variable sample indices
     // require additional segment data that the inline path already owns.
     pub(super) fn can_queue_rays(self, layout: Layout) -> bool {
@@ -152,7 +152,7 @@ impl Features {
             && !self.linear_repeat
             && !self.terminal_visibility
             && self.frame_cache.is_none()
-            && self.local_stride(layout) >= 224
+            && self.inline_stride(layout) >= 224
     }
     fn local_receiver(self) -> bool {
         self.lights != LightSelection::SkyOnly || !self.area_only
@@ -388,6 +388,15 @@ impl Features {
 
     // Keep in sync with local_continuation.hlsli. No half precision conversion.
     pub(super) fn local_stride(self, layout: Layout) -> u32 {
+        if self.hit_resume && self.can_queue_rays(layout) {
+            // One pixel ID and five uint4 planes, then eight instance IDs,
+            // four float3 derivatives and the source face + departure.
+            return 4 + 5 * 16 + 8 * 4 + 4 * 12 + 20;
+        }
+        self.inline_stride(layout)
+    }
+
+    fn inline_stride(self, layout: Layout) -> u32 {
         if self.local_cone() {
             debug_assert!(self.rough_base && !self.volume);
             if self.film_single {
@@ -613,6 +622,13 @@ pub(super) fn kernel(
     let mut specialization = String::new();
     if hit {
         specialization.push_str("#define TI_HIT_QUEUE 1\n");
+        use std::fmt::Write as _;
+        writeln!(
+            specialization,
+            "#define TI_HIT_STRIDE {}u",
+            features.local_stride(layout)
+        )
+        .map_err(|_| super::invalid("hit queue stride specialization"))?;
         if pass == Pass::LocalResume {
             specialization.push_str("#define TI_HIT_DRIVEN 1\n");
             if reorder {
@@ -1045,13 +1061,21 @@ mod tests {
             ..full_features()
         };
         assert!(f.can_queue_rays(layout));
-        assert_eq!(f.local_stride(layout), 224);
+        assert_eq!(f.local_stride(layout), 184);
+        assert_eq!(
+            Features {
+                hit_resume: false,
+                ..f
+            }
+            .local_stride(layout),
+            224
+        );
         // Every 8x8 resume group starts with 64 contiguous pixel IDs.
         // Check the last padded tile too. SER can permute all 64 owners.
         let stride = f.local_stride(layout);
         assert_eq!(LOCAL_SIDE % 8, 0);
         assert_eq!(stride * 64 % 256, 0);
-        let side_bytes = 8 * 8 + 4 * 12 + 20;
+        let side_bytes = 8 * 4 + 4 * 12 + 20;
         let per_tile = LOCAL_SIDE.pow(2);
         let tiles = local_grid(size)[0];
         let mut used = vec![false; (tiles * per_tile * stride / 4) as usize];
@@ -1062,15 +1086,20 @@ mod tests {
             }
         };
         for rank in 0..tiles * per_tile {
-            let slot = (rank & !63) * stride + (rank & 63) * 4;
+            let base = rank / per_tile * per_tile * stride;
+            let slot = base + ((rank % per_tile) & !63) * 84 + (rank & 63) * 4;
             let group = slot & !255;
             let lane = (slot & 255) / 4;
             claim(slot, 4);
             for plane in 0..5 {
                 claim(group + 256 + (plane * 64 + lane) * 16, 16);
             }
-            claim(group + 64 * 84 + lane * side_bytes, side_bytes);
+            let tile = slot / (per_tile * stride) * (per_tile * stride);
+            let index = (slot - tile) / (84 * 64) * 64 + lane;
+            assert_eq!(index, rank % per_tile);
+            claim(tile + per_tile * 84 + index * side_bytes, side_bytes);
         }
+        assert!(used.into_iter().all(|word| word));
         for other in [
             // The hit queue reconstructs the entire IOR stack from instance
             // rows. Neither varying IORs nor a single physical stack slot
@@ -1122,13 +1151,20 @@ mod tests {
         ] {
             assert!(!other.can_queue_rays(layout));
         }
-        for reorder_resume in [false, true] {
+        for (reorder_resume, vertex_fetch) in [
+            (false, VertexFetch::General),
+            (false, VertexFetch::Rigid32),
+            (true, VertexFetch::Rigid32),
+            (true, VertexFetch::Mixed32),
+            (true, VertexFetch::General),
+        ] {
             for pass in [Pass::CameraGuides, Pass::Integrate, Pass::LocalResume] {
                 let program = kernel(
                     size,
                     layout,
                     Features {
                         reorder_resume,
+                        vertex_fetch,
                         ..f
                     },
                     pass,
@@ -1146,6 +1182,14 @@ mod tests {
                 let source = native.get().unwrap();
                 let text = source.text(false).unwrap();
                 assert_eq!(
+                    text.contains("#define TI_BASIC_VERTEX 1"),
+                    vertex_fetch != VertexFetch::General
+                );
+                assert_eq!(
+                    text.contains("#define TI_UNIFORM_POSE_STRIDE 1"),
+                    vertex_fetch != VertexFetch::General
+                );
+                assert_eq!(
                     text.contains("#define TI_HIT_QUEUE 1"),
                     pass != Pass::CameraGuides
                 );
@@ -1154,8 +1198,9 @@ mod tests {
                     assert!(text.contains("Load4(ti_payload_address(local_address,i)"));
                     assert!(text.contains("ti_side_address(local_address)"));
                     assert!(text.contains("ti_side_address(slot)"));
-                    assert!(text.contains("path_state.Store(addr+j*8u,media.ids[j])"));
-                    assert!(text.contains("m.ids[j]=path_state.Load(address+j*8u)"));
+                    assert!(text.contains("#define TI_HIT_STRIDE 184u"));
+                    assert!(text.contains("path_state.Store(addr+j*4u,media.ids[j])"));
+                    assert!(text.contains("m.ids[j]=path_state.Load(address+j*4u)"));
                 }
                 assert_eq!(
                     text.contains("#define TI_HIT_DRIVEN 1"),

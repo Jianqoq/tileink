@@ -32,7 +32,7 @@ void ti_finish_material(TiHit hit,uint row,float4 attr[9],inout float4 m[16],out
 }
 // Explicit missing-row failure. Never read an unrelated screen-space texel
 // when the ray goes off screen or crosses a second object.
-bool ti_path_material(inout TiHit hit,float3 view,float diameter,TiFootprint footprint,out float3 dn[2],out float4 m[16],out float4 uv,out float3 departure,bool rebuild=false){
+bool ti_path_material(inout TiHit hit,float3 view,float diameter,inout TiFootprint footprint,out float3 dn[2],out float4 m[16],out float4 uv,out float3 departure,bool rebuild=false){
     departure=0;
     dn[0]=dn[1]=0;
     [unroll]for(uint i=0;i<16;i++)m[i]=0;

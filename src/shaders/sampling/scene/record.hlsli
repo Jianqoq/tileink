@@ -26,7 +26,9 @@ void write_instance(uint4 meta, uint4 a, uint4 b, uint4 d,
     // Opaque compound BLASes share a compact, one-based record address.
     // The logical instance ID still selects the transform and hit attributes.
     bool packed=meta.y!=0u && (meta.y>>31)==0u;
-    uint flags=(meta.y >> 31) << 3;
+    // 10: force an alpha test. 11: the attached four-state micromap
+    // determines opacity, with unknown cells still tested in the shader.
+    uint flags=uint((meta.y>>30u)==2u)<<3u;
     // Inline DXR queries do not dispatch a hit group. Keep the instance ID
     // intact and carry the cutout UV bits in the hit group contribution.
 #ifdef __spirv__

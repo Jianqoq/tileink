@@ -45,8 +45,8 @@ uint ti_local_slot(uint tile,uint rank){
     // A resume group consumes 64 neighboring IDs, then five uint4 planes.
     // Return the byte address of the ID. The tile and band both start on
     // group boundaries, including the partially covered viewport edges.
-    uint first=(tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE+(rank&~63u);
-    return first*TI_RAW(3).w+(rank&63u)*4u;
+    uint first=(tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE*TI_HIT_STRIDE;
+    return first+(rank&~63u)*84u+(rank&63u)*4u;
 #elif TI_LOCAL_SHORT
     return (tile-asuint(settings.gates.w))*TI_LOCAL_SIDE*TI_LOCAL_SIDE+rank;
 #elif TI_LOCAL_FILTER

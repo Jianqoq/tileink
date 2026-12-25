@@ -75,12 +75,14 @@ float ti_at_mass(uint key){
     float mass=ti_at_global_mass(key);
     if(ti_at_slots!=0u){
         uint rec=nee_prior.Load(ti_at_counts()+4u*(key+1u));
-        mass+=ti_at_tile_mass(ti_at_leader(key,rec)+1u)/float(ti_at_width(rec));
+        uint run=ti_at_run(ti_at_leader(key,rec),ti_at_width(rec));
+        mass+=ti_at_tile_mass(run)/float(ti_at_width(rec));
     }
     return mass;
 }
-uint ti_at_draw(float2 u,out float weight,bool local=false,bool spatial=false){
-    float member=min(0.99999994f,u.x);
+static const float2 ti_at_step=float2(0.41421356f,0.61803399f);
+uint ti_at_resolve(float x,uint proxy,uint total,bool local,bool spatial,out float weight){
+    float member=min(0.99999994f,x);
     if(spatial){
         uint first=ti_at_seed-1u;
         uint size=ti_at_width(ti_at_record(first));
@@ -88,18 +90,54 @@ uint ti_at_draw(float2 u,out float weight,bool local=false,bool spatial=false){
         return first+uint(member*float(size));
     }
     if(local){
-        uint entry=nee_prior.Load(ti_at_list+4u*min(127u,uint(u.y*128u)));
-        uint id=entry>>8;
-        uint count=ti_at_width(nee_prior.Load(ti_at_counts()+4u*id));
-        weight=128.0f*float(count)/float(entry&255u);
-        return id-1u+uint(member*float(count));
+        uint run=proxy>>8;
+        uint count=ti_at_span(run);
+        weight=128.0f*float(count)/float(proxy&255u);
+        return ((run-count)>>1u)+uint(member*float(count));
     }
-    uint total=nee_output.Load(ti_at_counts());
-    uint first=nee_output.Load(ti_at_proxies()+4u*min(total-1u,uint(u.y*float(total))));
-    uint rec=ti_at_record(first);
-    weight=float(total)*float(ti_at_width(rec))/float(rec&0xffffffu);
-    return first+uint(member*float(ti_at_width(rec)));
+    uint run=proxy&TI_AT_RUN_MASK;
+    uint width=ti_at_span(run);
+    uint first=(run-width)>>1u;
+    uint count=proxy>>21u;
+    [branch]if(count==TI_AT_COUNT_ESCAPE)count=ti_at_record(first)&0xffffffu;
+    weight=float(total)*float(width)/float(count);
+    return first+uint(member*float(width));
 }
+uint ti_at_draw(float2 u,out float weight,bool local=false,bool spatial=false){
+    uint total=0,proxy=0;
+    if(!spatial){
+        if(local)proxy=nee_prior.Load(ti_at_list+4u*min(127u,uint(u.y*128u)));
+        else{
+            total=nee_output.Load(ti_at_counts());
+            proxy=nee_output.Load(ti_at_proxies()+4u*min(total-1u,uint(u.y*float(total))));
+        }
+    }
+    return ti_at_resolve(u.x,proxy,total,local,spatial,weight);
+}
+#if TI_HIT_QUEUE && !TI_HIT_DRIVEN && defined(__spirv__)
+#define TI_AT_PREFETCH 1
+// The last two slots always come from the global table. The first three
+// share a source because the tile budget is either zero or three. A
+// spatial proposal can replace slot zero without shifting any other draw.
+struct TiAtBatch { uint3 front; uint2 back; uint total; };
+TiAtBatch ti_at_batch(float y){
+    TiAtBatch batch;
+    batch.total=nee_output.Load(ti_at_counts());
+    uint base=ti_at_proxies();
+    float2 q=frac(y+float2(3,4)*ti_at_step.y);
+    uint2 b=base+4u*min(batch.total-1u,uint2(q*float(batch.total)));
+    batch.back=uint2(nee_output.Load(b.x),nee_output.Load(b.y));
+    float3 p=frac(y+float3(0,1,2)*ti_at_step.y);
+    if(ti_at_slots!=0u){
+        uint3 a=ti_at_list+4u*min(127u,uint3(p*128.0f));
+        batch.front=uint3(nee_prior.Load(a.x),nee_prior.Load(a.y),nee_prior.Load(a.z));
+    }else{
+        uint3 a=base+4u*min(batch.total-1u,uint3(p*float(batch.total)));
+        batch.front=uint3(nee_output.Load(a.x),nee_output.Load(a.y),nee_output.Load(a.z));
+    }
+    return batch;
+}
+#endif
 // Weighted reservoir over the actual visible contributions along this path.
 // No extra ray and no prior radiance enters this frame's estimator.
 void ti_at_offer(uint2 p,uint event,uint key,float3 value){

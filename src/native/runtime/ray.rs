@@ -407,7 +407,11 @@ impl Build {
             self.instances.len()
         }
     }
-    pub(super) fn metadata(&self, mut address: impl FnMut(usize) -> u64) -> Vec<[u32; 4]> {
+    pub(super) fn metadata(
+        &self,
+        has_map: impl Fn(usize) -> bool,
+        mut address: impl FnMut(usize) -> u64,
+    ) -> Vec<[u32; 4]> {
         self.instances
             .iter()
             .filter_map(|p| {
@@ -419,7 +423,16 @@ impl Build {
                     debug_assert!(p.opacity_corners.is_none());
                     g.records[p.index] + 1
                 } else {
-                    p.opacity_corners.map_or(0, |uv| (1 << 31) | uv)
+                    p.opacity_corners.map_or(0, |uv| {
+                        // Only these charts prove the complete alpha test. Extended
+                        // vertices may multiply alpha again. Keep the corner code
+                        // for rays that explicitly request non-opaque candidates.
+                        let mesh = &self.meshes[p.mesh];
+                        let mapped = mesh.stride == 32
+                            && matches!(mesh.cutout, Some(opacity::Cutout::Indexed(_)))
+                            && has_map(p.mesh);
+                        (1 << 31) | (u32::from(mapped) << 30) | uv
+                    })
                 };
                 let va = address(p.mesh);
                 Some([

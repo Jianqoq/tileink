@@ -87,3 +87,16 @@ float2 ti_path_sample_at(uint2 p,uint domain,uint bounce,uint index,uint frame){
 float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
     return ti_path_sample_at(p,domain,bounce,index,settings.region.w);
 }
+
+// Only the four dimension-zero draws at a path vertex share this table.
+// Keep the camera, termination and all other sampling routes independent.
+float2 ti_vertex_sample(uint2 p,uint domain,uint column,uint bounce,uint index,uint frame){
+#if TI_HIT_QUEUE && TI_PROGRESSIVE
+    uint key=TI_RAW(26u+bounce)[column];
+    uint pointKey=ti_pcg(ti_pcg(key^p.x)^p.y);
+    uint v=TI_REVERSE(frame);
+    return ti_to_unit(ti_owen(uint3(v,TI_RAW(25u).x,0),pointKey)).xy;
+#else
+    return ti_path_sample_at(p,domain,bounce,index,frame);
+#endif
+}

@@ -233,12 +233,15 @@ void ti_load_media(uint4 words,inout TiMedia media){
         uint id=(ids[i>>1u]>>(15u*(i&1u)))&32767u;
         if(id==0u)break;
         uint obj=id-1u;
+#if TI_HIT_QUEUE
+        // The camera guide serializes the outermost medium first.
+        ti_push_instance(media,obj);
+#else
         media.ids[i]=obj;
-#if !TI_HIT_QUEUE
         uint row=objects.Load(88u+80u*obj);
         media.indices[i]=max(1.0f,read_image(0,int2(3,row)).z);
-#endif
         media.depth++;
+#endif
     }
 }
 #endif
@@ -256,7 +259,7 @@ TiMedia ti_read_stack(uint address,uint count){
     TiMedia m=ti_media(asfloat(TI_RAW(1).x));
     m.depth=count;
     [loop]for(uint j=0;j<count;j++)
-        m.ids[j]=path_state.Load(address+j*8u);
+        m.ids[j]=path_state.Load(address+j*4u);
     return m;
 }
 [shader("closesthit")]
@@ -276,7 +279,9 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     hit.uv=attr.barycentrics;
     hit.t=RayTCurrent();
     float3 incoming=WorldRayDirection();
+#if !TI_DEFER_HIT_PLANE
     ti_resolve_geometry(hit,incoming,true);
+#endif
     uint flags=path.words[1].w;
     TiMedia media=ti_read_stack(addr,(flags>>8u)&15u);
     float3 view=-incoming;
@@ -297,12 +302,14 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     cone=asfloat(path.words[4].xy);
     cone.x+=hit.t*cone.y;
     if(atom){
-        frame.dx=asfloat(path_state.Load3(addr+64u));
-        frame.dy=asfloat(path_state.Load3(addr+76u));
-        frame.vx=asfloat(path_state.Load3(addr+88u));
-        frame.vy=asfloat(path_state.Load3(addr+100u));
+        frame.dx=asfloat(path_state.Load3(addr+32u));
+        frame.dy=asfloat(path_state.Load3(addr+44u));
+        frame.vx=asfloat(path_state.Load3(addr+56u));
+        frame.vy=asfloat(path_state.Load3(addr+68u));
+#if !TI_DEFER_HIT_PLANE
         frame.dx=ti_on_plane(frame.dx+hit.t*frame.vx,-view,hit.normal);
         frame.dy=ti_on_plane(frame.dy+hit.t*frame.vy,-view,hit.normal);
+#endif
     }
     signals.rr_branch=path.words[4].z;
     signals.rr_t=asfloat(path.words[4].w);
@@ -500,7 +507,7 @@ float3 ti_reference(
         float3 dn[2],departure=0;
         TiLobes l=(TiLobes)0;
         float eta=1;
-        float2 pair_u=ti_path_sample(p,domains.y,bounce,index);
+        float2 pair_u=ti_vertex_sample(p,domains.y,3u,bounce,index,settings.region.w);
         if(volume){
 #if TI_RTXPT
             signals.rr_branch=0u;
@@ -769,7 +776,7 @@ float3 ti_reference(
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
 #endif
             }
-            float2 choices=ti_path_sample(p,domains.x,bounce,index);
+            float2 choices=ti_vertex_sample(p,domains.x,2u,bounce,index,settings.region.w);
             // Four-way fanout stratifies the Fresnel decision with a common
             // random rotation. Correlate no other suffix dimensions.
             if(signals.split && bounce==1u && TI_RAW(5).w==3u)

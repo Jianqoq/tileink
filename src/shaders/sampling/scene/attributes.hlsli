@@ -4,7 +4,7 @@ float3 safe_unit(float3 v,float3 fallback){
 }
 // Shared by the primary reconstruction and the resident path queries.
 #ifdef TI_PATH_SURFACE
-void ti_attributes(inout TiHit hit,bool rebuild,float3 view,float diameter,TiFootprint footprint,
+void ti_attributes(inout TiHit hit,bool rebuild,float3 view,float diameter,inout TiFootprint footprint,
                    out float3 dn[2],out float3 departure,out float4 result[9]){
     float4 id=float4(float(hit.obj),float(hit.prim),hit.uv);
     float3 vertex_n[3];
@@ -87,7 +87,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     float3 e=mul(m,x[1]-x[0]),f=mul(m,x[2]-x[0]);
 #endif
 #ifdef TI_PATH_SURFACE
-#if TI_RESOLVE_AT_MATERIAL
+#if TI_RESOLVE_AT_MATERIAL || TI_DEFER_HIT_PLANE
     // Reuse these three positions, including the current pose, for both
     // the anchored hit and the departure plane used by self-hit rejection.
 #if TI_ORDERED_MATH
@@ -98,6 +98,14 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #endif
 #endif
     float3 g=hit.normal;
+#if TI_DEFER_HIT_PLANE
+    // Advance both differentials once, before choosing the mip and
+    // propagating the same footprint through a later specular interface.
+    if(rebuild){
+        footprint.dx=ti_on_plane(footprint.dx+hit.t*footprint.vx,-view,g);
+        footprint.dy=ti_on_plane(footprint.dy+hit.t*footprint.vy,-view,g);
+    }
+#endif
     float3 axis_x=safe_unit(cross(g,view),normalize(cross(abs(view.z)<0.9?float3(0,0,1):float3(0,1,0),view)));
     float3 axis_y=cross(view,axis_x);
 #endif
@@ -140,9 +148,17 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     float2 du=uv[1].xy-uv[0].xy,dv=uv[2].xy-uv[0].xy;
     float signUV=du.x*dv.y-du.y*dv.x<0?-1:1;
     float3 axis=abs(n.y)<0.95?float3(0,1,0):float3(1,0,0);
+#if TI_UNIFORM_POSE_STRIDE && (TI_HIT_QUEUE || TI_PREPARE_GUIDES)
+    // Basic vertices have no tangent. Constant V gives a zero numerator
+    // and uses the same orthogonal fallback as any degenerate tangent.
+    float3 ts=0;
+    const bool generated=true;
+    [branch]if(du.y!=0 || dv.y!=0)ts=(e*dv.y-f*du.y)*signUV;
+#else
     float3 ts=mul(m,tangent.xyz);
     bool generated=dot(ts,ts)<1e-16f || tangent.w==0;
     if(generated)ts=(e*dv.y-f*du.y)*signUV;
+#endif
     ts=safe_unit(ts-n*dot(n,ts),normalize(cross(axis,n)));
     result[1]=float4(ts,generated?signUV*facing:sign(tangent.w)*orientation*flip);
     [unroll] for(uint j=0;j<2;j++){

@@ -335,6 +335,11 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
 // The sun/sky continuation has no medium, panel, mesh emitter or ray
 // differential that could consume geometry before material evaluation.
 #define TI_RESOLVE_AT_MATERIAL ((TI_LOCAL_CONE && TI_SINGLE_CUTOUT) || TI_DISTANT_PATH)
+// In the SPIR-V closest-hit stage the first consumer of the triangle
+// plane is the footprint projection. It can share the attribute fetch.
+#if TI_HIT_DRIVEN && defined(__spirv__)
+#define TI_DEFER_HIT_PLANE 1
+#endif
 void ti_resolve_edges(inout TiHit h,float3 d,bool anchor,float3 a,float3 e,float3 f){
     // Re-anchor at the primitive. o + d*t can lie on the opposite side
     // after a long ray is rounded, especially at a tangent.

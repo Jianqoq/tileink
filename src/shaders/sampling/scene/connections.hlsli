@@ -154,7 +154,13 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
     c.id=kind==6u?0u:uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
 #if !TI_CDF_TREE
+#if TI_SKY_SUFFIX
+    // Use the same contiguous suffix as ti_sky_patch. The branch can
+    // execute before the emitter type arrives from the texture.
+    [branch]if(key>=settings.region.z-TI_ENV_COUNT)
+#else
     if(kind==6u)
+#endif
         c.ray=ti_environment_draw(key,uv,axis);
     else
 #endif
@@ -180,8 +186,8 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #else
     float3 axis=ti_proposal_axis(h,volume);
 #endif
-    float2 uv=ti_path_sample_at(p,settings.layout_info.y,depth,index,frame);
-    float2 u=ti_path_sample_at(p,settings.layout_info.x,depth,index,frame);
+    float2 uv=ti_vertex_sample(p,settings.layout_info.y,1u,depth,index,frame);
+    float2 u=ti_vertex_sample(p,settings.layout_info.x,0u,depth,index,frame);
 #if TI_NEE_FEEDBACK
     // Stratify over the active distributions. Candidates share one visibility
     // query. The reservoir changes only the contribution multiplier, never
@@ -189,6 +195,9 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     TiConnection selected=(TiConnection)0;
     float sum=0, chosen=0;
     uint seed=ti_pcg(ti_at_pixel(p)^ti_pcg(frame)^ti_pcg(depth+0xb5297a4du)^(index*0x7feb352du));
+#if TI_AT_PREFETCH
+    TiAtBatch batch=ti_at_batch(u.y);
+#endif
     const uint draws=5u;
     // Reserve one local draw for a light near the actual receiver when
     // possible. Small new lights can be absent from every screen-space vote.
@@ -198,12 +207,19 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     [loop]for(uint j=0u;j<draws;++j){
         // Choose the stratum by integer index. Float rounding at a boundary
         // must never change which PDF or draw count belongs to a sample.
-        float2 choice=frac(u+float(j)*float2(0.41421356f,0.61803399f));
+        float2 choice=frac(u+float(j)*ti_at_step);
         float2 surface=frac(uv+float(j)*float2(0.75487767f,0.56984029f));
         bool spatial=j<spatialDraws;
         bool screen=!spatial && j<spatialDraws+localDraws;
         float weight;
+#if TI_AT_PREFETCH
+        uint entry=batch.front.x;
+        batch.front=uint3(batch.front.yz,batch.back.x);
+        batch.back.x=batch.back.y;
+        uint key=ti_at_resolve(choice.x,entry,batch.total,screen,spatial,weight);
+#else
         uint key=ti_at_draw(choice,weight,screen,spatial);
+#endif
         TiConnection candidate=ti_light_candidate(h,volume,transmit,axis,key,weight,surface);
         if(candidate.weight<=0)continue;
         TiEmitterRay ray=candidate.ray;

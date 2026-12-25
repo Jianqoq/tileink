@@ -88,15 +88,22 @@ float2 uv_for(SAMPLE_IMAGE params,Varying v,int row,int slot) {
 int4 mip_rect(SAMPLE_IMAGE pixels,int4 rect,int4 meta,uint level,bool srgb) {
 #ifdef HAS_BLOCKS
     if(rect.x>=16384){
-        for(uint i=0;i<level;i++){
 #if TI_CORE_REPEAT
-            int2 blocks=(rect.zw+3)>>2;
+        // Derive each 4x4 block footprint independently. A narrow side
+        // must still occupy one texel after the other side keeps shrinking.
+        uint2 size=uint2(rect.zw);
+        for(uint i=0u;i<level;++i){
+            uint2 blocks=(max(1u,size>>i)+3u)>>2u;
+            rect.y+=int(blocks.x*blocks.y);
+        }
+        rect.zw=int2(max(1u,size>>level));
 #else
+        for(uint i=0;i<level;i++){
             int2 blocks=(rect.zw+meta.xy-1)/meta.xy;
-#endif
             rect.y+=blocks.x*blocks.y;
             rect.zw=max(rect.zw/2,int2(1,1));
         }
+#endif
     }else
 #endif
     if(level>0) {
@@ -117,20 +124,23 @@ float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint f
     // The core sampler is bilinear within one mip. Compute the address
     // of the entire footprint together, including wrap and page crossings.
     int2 q=int2(floor(pos-0.5f));
-    uint x=wrap_coord(q.x,rect.z,1u),y=wrap_coord(q.y,rect.w,1u);
+    // Test the selected mip itself. Non-power-of-two images can have
+    // power-of-two tails. The mask also wraps negative coordinates.
+    uint2 period=uint2(rect.zw);
+    uint2 taps=uint2(q)&(period-1u);
+    if(any((period&(period-1u))!=0u))
+        taps=uint2(wrap_coord(q.x,rect.z,1u),wrap_coord(q.y,rect.w,1u));
+    uint x=taps.x,y=taps.y;
     uint2 adj=uint2(x+1u==uint(rect.z)?0u:x+1u,y+1u==uint(rect.w)?0u:y+1u);
     uint4 xx=uint4(x,adj.x,x,adj.x),yy=uint4(y,y,adj.y,adj.y);
     float2 w=pos-0.5f-float2(q);
-    if(rect.x>=16384) {
-        uint4 i=uint(rect.y)+(yy>>2u)*((uint(rect.z)+3u)>>2u)+(xx>>2u);
-        xx=(i&(uint(meta.z)-1u))*4u+(xx&3u);
-        yy=(i>>firstbithigh(uint(meta.z)))*4u+(yy&3u);
-    }else{
-        uint pitch=uint(dimensions(pixels).x);
-        uint4 i=uint(rect.x)+uint(rect.y)*pitch+yy*uint(rect.z)+xx;
-        xx=i%pitch;
-        yy=i/pitch;
-    }
+    // The directory supplies a linear base and power-of-two page pitch
+    // in 4x4 blocks for compressed maps or 1x1 blocks for RGBA maps.
+    uint shift=rect.x>=16384?2u:0u;
+    uint mask=(1u<<shift)-1u;
+    uint4 i=uint(rect.y)+(yy>>shift)*((uint(rect.z)+mask)>>shift)+(xx>>shift);
+    xx=((i&(uint(meta.z)-1u))<<shift)+(xx&mask);
+    yy=((i>>firstbithigh(uint(meta.z)))<<shift)+(yy&mask);
     float4 t[4];
     [unroll]for(uint k=0;k<4;k++)t[k]=TI_IMAGES[NonUniformResourceIndex(layer-1)].Load(int3(xx[k],yy[k],0));
     // Keep all taps in the same FP evaluation order. DXC can fold the
@@ -160,9 +170,19 @@ float4 mip_sample(PAGES SAMPLE_IMAGE pixels,int4 rect,int4 meta,float2 uv,uint f
 #endif
 }
 float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,int slot,bool srgb) {
+#if TI_CORE_REPEAT && defined(TI_PATH_IMAGES)
+    // Fixed palettes put base, surface, normal and emission in the
+    // otherwise unused graph area. Keep the full atlas offsets.
+    uint channel=min(3,slot);
+    uint4 entry=asuint(READ(params,int2(96u+channel,row)));
+    if(entry.z==0u)return 1.0f;
+    int4 rect=int4(entry.x&65535u,entry.y,entry.z&65535u,entry.z>>16u);
+    uint flags=entry.x>>16u;
+#else
     int4 rect=int4(READ(params,int2(16+slot*4,row)));
     if(rect.z==0)return float4(1,1,1,1);
     uint flags=uint(READ(params,int2(18+slot*4,row)).w);
+#endif
 #ifdef TI_MATERIAL
     pixels=flags>>8;
     layer=pixels;
@@ -173,12 +193,16 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
 #else
     float2 uv=uv_for(params,v,row,slot);
 #endif
-#if TI_LINEAR_MAPS
-    // Same level and filter on both sides of the magnification boundary.
-    // Retain each map's page, wrap modes, UV transform and color space.
-    return mip_sample(WITH_PAGES pixels,rect,int4(READ(params,int2(19+slot*4,row))),uv,flags,srgb,false);
+#if TI_CORE_REPEAT && defined(TI_PATH_IMAGES)
+    int4 meta=int4(4,4,entry.w&65535u,entry.w>>16u);
 #else
     int4 meta=int4(READ(params,int2(19+slot*4,row)));
+#endif
+#if TI_LINEAR_MAPS
+    // A linear-only palette can also use the fixed directory. Keep the
+    // page pitch paired with its linear offset even when no mip is read.
+    return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,false);
+#else
 #if TI_CORE_MAPS
     // Resolve the rectangle first. The compact palette admits only
     // bilinear or nearest-level bilinear. Share one set of four taps.
@@ -206,9 +230,20 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
     float major2=0.5f*(a+c+d);
 #if TI_CORE_MAPS
         if(major2>1.0f && max(rect.z,rect.w)>1){
+#if TI_CORE_REPEAT && defined(TI_PATH_IMAGES)
+            float last=float(meta.w);
+#else
             float last=rect.x>=16384?float(meta.w):floor(log2(max(size.x,size.y)));
+#endif
             float lod=clamp(log2(sqrt(major2))+READ(params,int2(12,row)).z,0.0f,last);
-            rect=mip_rect(pixels,rect,meta,uint(floor(lod+0.5f)),srgb);
+            uint level=uint(floor(lod+0.5f));
+#if TI_CORE_REPEAT && defined(TI_PATH_IMAGES)
+            uint4 offsets=asuint(READ(params,int2(100u+channel*4u+(level>>2u),row)));
+            rect.y=int(offsets[level&3u]);
+            rect.zw=int2(max(1u,uint2(rect.zw)>>level));
+#else
+            rect=mip_rect(pixels,rect,meta,level,srgb);
+#endif
         }
     }
     return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,false);

@@ -153,7 +153,8 @@ TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
 #endif
         float4 m[16],uv;
         float3 dn[2],departure;
-        if(!ti_path_material(h,-dir,cone.x,(TiFootprint)0,dn,m,uv,departure,true))break;
+        TiFootprint footprint=(TiFootprint)0;
+        if(!ti_path_material(h,-dir,cone.x,footprint,dn,m,uv,departure,true))break;
         basis=mul(basis,ti_rtxpt_basis(n,dir,incoming,through));
         uint flags=uint(m[1].w);
         bool unlit=(flags&2u)!=0u;

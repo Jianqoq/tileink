@@ -16,17 +16,24 @@ void ti_mesh_endpoint(uint key,float2 bary,inout TiEmitterRay r){
     r.emission*=ti_emitter_modulation(source,bary);
 #endif
 }
+#if TI_HIT_QUEUE && TI_SKY_QUADS && !TI_CDF_TREE && defined(__spirv__)
+#define TI_SKY_SUFFIX 1
+#endif
 TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool evaluate=true,bool estimate=false){
     TiEmitterRay r=(TiEmitterRay)0;
     r.endpoint=uint2(~0u,~0u);
     r.emission=TI_LOAD(emitters,ti_emitter_at(key,0)).xyz;
     float4 a=TI_LOAD(emitters,ti_emitter_at(key,1));
+    // The hit queue always routes the sky patch suffix through
+    // ti_environment_draw. Its rays never use the panorama CDF here.
+#if !TI_SKY_SUFFIX
     if(kind==6u){
         ti_sky_sample(uv+0.5f,r.direction,r.emission,r.density);
         r.distance_to_light=3.402823466e38f;
         r.cone=1.0f;
         return r;
     }
+#endif
 #if !TI_DISTANT
     if(kind==0u)
 #endif

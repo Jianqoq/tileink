@@ -5,6 +5,7 @@ mod nee_at;
 
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
+use crate::native::runtime::{adapter::Adapter, compute::PrivateScratch};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline};
 
 #[derive(Clone, Copy, Debug)]
@@ -42,10 +43,7 @@ pub struct GpuReferenceTracer {
     pub(super) nee_feedback: bool,
     feedback: Option<nee_at::History>,
     prepass: Option<ShaderPipeline>,
-    local_resume: Option<(
-        ShaderPipeline,
-        crate::native::runtime::compute::PrivateScratch,
-    )>,
+    local_resume: Option<LocalResume>,
     photons: Option<super::photons::Photons>,
     pub(super) photon_radius: f32,
     pub(super) vertex_merging: bool,
@@ -80,6 +78,95 @@ pub(super) const ROUTES: Sequences =
 use super::transport_kernel::{
     Features, LOCAL_SIDE, LightSelection, MaskSampling, Pass, Signals, kernel, local_grid,
 };
+
+struct LocalResume {
+    pipeline: ShaderPipeline,
+    storage: PrivateScratch,
+    rows: u32,
+}
+
+impl LocalResume {
+    fn new(adapter: &Adapter, size: [u32; 2], layout: Layout, features: Features) -> Result<Self> {
+        let cols = local_grid(size)[0];
+        let row_bytes = cols
+            .checked_mul(LOCAL_SIDE.pow(2))
+            .and_then(|n| n.checked_mul(features.local_stride(layout)))
+            .ok_or_else(|| invalid("local path row exceeds 32-bit addressing"))?;
+        let allocate = |height| {
+            let bytes = row_bytes
+                .checked_mul(height)
+                .ok_or_else(|| invalid("local path state exceeds 32-bit addressing"))?;
+            PrivateScratch::new(adapter, bytes as usize).map_err(crate::NativeError::Recording)
+        };
+        // Query once per kernel variant. Keep the original band if the driver
+        // cannot provide a budget, dispatch a larger grid or reserve its storage.
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if features.hit_resume
+            && features.local_rows < local_grid(size)[1]
+            && let Some(memory) = adapter.memory_usage()
+        {
+            let free = memory.budget_bytes.saturating_sub(memory.used_bytes);
+            let capacity = (free / 8).min(u64::from(adapter.limits().storage_buffer_bytes));
+            let height = merged_band_rows(
+                local_grid(size)[1],
+                features.local_rows,
+                capacity as u32 / row_bytes,
+            );
+            let wide = Features {
+                local_rows: height,
+                ..features
+            };
+            if height > features.local_rows
+                && adapter.supports_local_ray_generation(wide.local_size(size))
+                && let Ok(storage) = allocate(height)
+            {
+                return Ok(Self {
+                    pipeline: kernel(size, layout, wide, Pass::LocalResume)?,
+                    storage,
+                    rows: height,
+                });
+            }
+        }
+        Ok(Self {
+            pipeline: kernel(size, layout, features, Pass::LocalResume)?,
+            storage: allocate(features.local_rows)?,
+            rows: features.local_rows,
+        })
+    }
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn merged_band_rows(rows: u32, original: u32, capacity: u32) -> u32 {
+    // Reserve only enough rows to reduce the number of producer/consumer pairs.
+    let batches = rows.div_ceil(capacity.max(original));
+    if batches < rows.div_ceil(original) {
+        rows.div_ceil(batches)
+    } else {
+        original
+    }
+}
+
+#[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]
+#[test]
+fn hit_execution_merges_only_when_a_dispatch_can_be_saved() {
+    assert_eq!(merged_band_rows(27, 9, 0), 9);
+    assert_eq!(merged_band_rows(27, 9, 13), 9);
+    assert_eq!(merged_band_rows(27, 9, 14), 14);
+    assert_eq!(merged_band_rows(27, 9, 26), 14);
+    assert_eq!(merged_band_rows(27, 9, 27), 27);
+    assert_eq!(merged_band_rows(1, 1, u32::MAX), 1);
+    for rows in 1..80_u32 {
+        for capacity in 1..=rows {
+            let original = rows.min(9);
+            let height = merged_band_rows(rows, original, capacity);
+            assert!((original..=capacity.max(original)).contains(&height));
+            assert_eq!(rows.div_ceil(height), rows.div_ceil(capacity.max(original)));
+            if height > original {
+                assert!(rows.div_ceil(height) < rows.div_ceil(height - 1));
+            }
+        }
+    }
+}
 
 impl GpuReferenceTracer {
     /// # Errors
@@ -387,8 +474,7 @@ impl GpuReferenceTracer {
             reorder_resume: false,
             hit_resume: false,
             fixed_level_queue: false,
-            // single_sun excludes extended binds. A uniform stride helps
-            // DXIL here but regressed the measured SPIR-V lighting kernels.
+            // A pose can change the normal offset even with a 32-byte stride.
             vertex_fetch: if single_sun
                 && local
                 && scene.vertex_fetch == super::VertexFetch::Mixed32
@@ -526,9 +612,10 @@ impl GpuReferenceTracer {
         }
         // Scalar dielectric energy benefits DXIL and the fused SPIR-V
         // entry. Keep full RGB for tinted palettes and queued Vulkan paths.
-        features.white_specular = local_cutout
-            && palette.white_specular
-            && (context.backend() == crate::NativeBackend::Dx12 || features.fused);
+        let dx12 = context.backend() == crate::NativeBackend::Dx12;
+        features.white_specular = palette.white_specular
+            && ((local_cutout && (dx12 || features.fused))
+                || (dx12 && features.prepare_guides && features.simple_lobes));
         if primary.source.traces_camera() && guided_output {
             return Err(invalid(
                 "inline camera does not support reconstruction guides",
@@ -547,6 +634,11 @@ impl GpuReferenceTracer {
                 && context.adapter.supports_ray_reordering();
             features.hit_resume =
                 features.can_queue_rays(layout) && context.adapter.supports_hit_execution();
+            // The camera pass and both lighting passes read the same geometry.
+            // Classify every bound mesh, including off-camera reflectors.
+            if features.hit_resume {
+                features.vertex_fetch = scene.vertex_fetch;
+            }
         }
         // Only external consumers of separated lighting need this atlas.
         let guide_height = if self.split {
@@ -576,7 +668,15 @@ impl GpuReferenceTracer {
             .as_ref()
             .is_none_or(|(l, f, _)| *f != features || !l.supports(layout))
         {
-            let step = kernel(size, layout, features, Pass::Integrate)?;
+            let resume = features
+                .uses_local_queue()
+                .then(|| LocalResume::new(&scene.map.adapter, size, layout, features))
+                .transpose()?;
+            let mut dispatch = features;
+            if let Some(queue) = &resume {
+                dispatch.local_rows = queue.rows;
+            }
+            let step = kernel(size, layout, dispatch, Pass::Integrate)?;
             let prepass = if features.prepare_guides {
                 Some(kernel(size, layout, features, Pass::CameraGuides)?)
             } else {
@@ -599,22 +699,7 @@ impl GpuReferenceTracer {
             self.allocator = adaptive
                 .then(|| kernel(size, layout, features, Pass::Allocate))
                 .transpose()?;
-            self.local_resume = if features.uses_local_queue() {
-                let bytes = (local_grid(size)[0] * features.local_rows)
-                    .checked_mul(LOCAL_SIDE.pow(2))
-                    .and_then(|n| n.checked_mul(features.local_stride(layout)))
-                    .ok_or_else(|| invalid("local path state exceeds 32-bit addressing"))?;
-                // The renderer already serializes its submissions. A single, exact-sized
-                // allocation can outlive every band and frame of this kernel variant.
-                let scratch = crate::native::runtime::compute::PrivateScratch::new(
-                    &scene.map.adapter,
-                    bytes as usize,
-                )
-                .map_err(crate::NativeError::Recording)?;
-                Some((kernel(size, layout, features, Pass::LocalResume)?, scratch))
-            } else {
-                None
-            };
+            self.local_resume = resume;
             self.prepass = prepass;
             self.photons = emission;
             self.kernel = Some((layout, features, step));
@@ -625,6 +710,11 @@ impl GpuReferenceTracer {
             .ok_or_else(|| invalid("missing reference shader"))?
             .2;
         let [reverse, mask] = primary.camera_flags()?;
+        let frame = if input.settings.mode == super::TransportMode::Reference {
+            0
+        } else {
+            input.settings.frame
+        };
         let mut raw = vec![[0u32; 4]; 23];
         raw[4][0] = u32::from(self.subpixel);
         if features.rtxpt {
@@ -640,6 +730,21 @@ impl GpuReferenceTracer {
             };
             raw.resize(24, [0; 4]);
             raw.push(depth.to_array().map(f32::to_bits));
+            if features.hit_resume && features.progressive {
+                // One path per pixel, so the frame is the entire Sobol index.
+                // ti_vertex_sample still scrambles each point independently.
+                use super::super::sequence::{address_key, pascal};
+                raw.push([pascal(frame.reverse_bits()), 0, 0, 0]);
+                let domains = [
+                    Domain::LightChoice,
+                    Domain::LightSurface,
+                    Domain::ScatterChoice,
+                    Domain::ScatterDirection,
+                ];
+                raw.extend((0..=options.max_bounces).map(|bounce| {
+                    domains.map(|domain| address_key(sampler.seed, domain, bounce, 0))
+                }));
+            }
         }
         if let Some(seeds) = input.frame_seeds {
             let grid =
@@ -805,11 +910,6 @@ impl GpuReferenceTracer {
                 && set.mesh_ranges.is_empty()
                 && raw[3][2] == 0,
         );
-        let frame = if input.settings.mode == super::TransportMode::Reference {
-            0
-        } else {
-            input.settings.frame
-        };
         cfg[0] = [size[0], size[1], set.active, frame];
         cfg[1] = [sampler.seed, sampler.bits, ROUTES.packed(), 0];
         // Row 5.xy belongs to the IES directory, even when it is empty.
@@ -995,8 +1095,9 @@ impl GpuReferenceTracer {
             let local_state = self
                 .local_resume
                 .as_ref()
-                .map(|(_, scratch)| {
-                    scratch
+                .map(|queue| {
+                    queue
+                        .storage
                         .bind(&mut b.batch)
                         .map(crate::NativeShaderResource)
                         .map_err(crate::NativeError::Recording)
@@ -1080,7 +1181,7 @@ impl GpuReferenceTracer {
                 if let Some(prepass) = &self.prepass {
                     b.record(prepass, &args)?;
                 }
-                if let Some((resume, _)) = &self.local_resume {
+                if let Some(resume) = &self.local_resume {
                     let [cols, rows] = local_grid(size);
                     let count = cols
                         .checked_mul(rows)
@@ -1090,7 +1191,7 @@ impl GpuReferenceTracer {
                     // initialized before the suffix can consume it.
                     let counts = b.buffer(vec![0; count as usize * 4])?;
                     args.splice(queue_at..queue_at, [state, counts]);
-                    for row in (0..rows).step_by(features.local_rows as usize) {
+                    for row in (0..rows).step_by(resume.rows as usize) {
                         // gates.zw address the current band and its first counter.
                         // Keep pixel coordinates and sample domains global.
                         if row != 0 {
@@ -1099,7 +1200,7 @@ impl GpuReferenceTracer {
                             args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                         }
                         b.record(step, &args)?;
-                        b.record(resume, &args)?;
+                        b.record(&resume.pipeline, &args)?;
                     }
                 } else {
                     b.record(step, &args)?;

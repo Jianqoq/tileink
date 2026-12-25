@@ -81,7 +81,14 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     [unroll]for(int j=0;j<20;j++)tex[j]=1;
     // Share a single filter body. Keep the results statically indexed
     // so the material array can still be scalarized.
+#if TI_CORE_REPEAT && defined(TI_PATH_IMAGES)
+    uint present=asuint(READ(0,int2(116,row)).x);
+    [loop]while(present!=0u){
+        int k=firstbitlow(present);
+        present&=present-1u;
+#else
     [loop]for(int k=0;k<4;++k){
+#endif
         int j=k==3?4:k;
         float4 value=mapped(0,0,0,v,row,j,j==0 || j==4 || (j==1 && sg));
         if(k==0)tex[0]=value;

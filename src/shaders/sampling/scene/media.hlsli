@@ -27,9 +27,21 @@ uint ti_media_entries(uint depth){
 #endif
 }
 uint ti_media_top(uint depth){
+#if TI_HIT_QUEUE
+    return 0u;
+#else
     return max(1u,ti_media_entries(depth))-1u;
+#endif
 }
 #if TI_HIT_QUEUE
+// Hit shaders need the current instance on every segment. Keep it in
+// slot zero so the common read does not index eight live IDs by depth.
+// Both insertion sites check capacity before calling this helper.
+void ti_push_instance(inout TiMedia m,uint id){
+    [unroll]for(uint i=7u;i>0u;i--)m.ids[i]=m.ids[i-1u];
+    m.ids[0]=id;
+    m.depth++;
+}
 float ti_stack_ior(TiMedia m,uint i){
     // can_queue_rays requires core maps. These cannot change the palette
     // IOR, so the instance alone identifies it, including after a buried exit.
@@ -70,12 +82,21 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
             // Pop the most recent matching entry, even for overlapping
             // shells in one mesh. Leaving a buried volume changes the
             // membership, but there is no optical boundary at that point.
+#if TI_HIT_QUEUE
+            [loop]for(uint j=0u;j<m.depth;j++)if(m.ids[j]==object_id){
+                t.slot=j;
+                t.op=2u;
+                t.to_ior=j>0u?t.from_ior:(m.depth>1u?ti_stack_ior(m,1u):m.exterior);
+                return t;
+            }
+#else
             [loop]for(uint j=m.depth;j>0u;j--)if(m.ids[j-1u]==object_id){
                 t.slot=j-1u;
                 t.op=2u;
                 t.to_ior=j<m.depth?t.from_ior:(j>1u?ti_stack_ior(m,max(j,2u)-2u):m.exterior);
                 return t;
             }
+#endif
             // A back face can lack an entry, e.g. liquid touching glass.
             // Infer its incident IOR as for an unpaired exit into air.
             // The ray leaves into the current medium without popping it.
@@ -124,10 +145,14 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
 #endif
     }
     if(t.op==1u){
+#if TI_HIT_QUEUE
+        ti_push_instance(m,object_id);
+#else
         m.depth++;
         uint top=ti_media_top(m.depth);
         m.ids[top]=object_id;
         m.indices[top]=t.to_ior;
+#endif
     }
 #endif
     return true;

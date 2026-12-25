@@ -1,14 +1,18 @@
 #if TI_HIT_QUEUE
-// Group layout in bytes per path: one pixel ID, five payload planes,
-// then the infrequently used per-path records (64 media + 48 derivatives
-// + 20 contact). Keep the original 224-byte allocation including padding.
+// Each tile starts with groups of 64 IDs and five payload planes (84 B
+// per path). Side records follow all groups in the tile. Store only IDs
+// for the eight nested media, then 48 B of derivatives and 20 B of contact.
 // The 64 IDs start at a 256-byte boundary. SER changes lane membership,
 // so addresses are always derived from the original dispatch slot.
 uint ti_payload_address(uint slot,uint plane){
     return (slot&~255u)+64u*4u+(slot&255u)*4u+plane*(64u*16u);
 }
 uint ti_side_address(uint slot){
-    return (slot&~255u)+64u*(4u+5u*16u)+(slot&255u)/4u*132u;
+    const uint count=TI_LOCAL_SIDE*TI_LOCAL_SIDE;
+    const uint bytes=TI_HIT_STRIDE*count;
+    uint tile=(slot/bytes)*bytes;
+    uint rank=(slot-tile)/(84u*64u)*64u+((slot&255u)/4u);
+    return tile+84u*count+rank*100u;
 }
 #if defined(__spirv__) || !TI_HIT_DRIVEN
 struct TiRayState { uint4 words[5]; };
@@ -34,19 +38,19 @@ void ti_pack_ray(out TiRayState path,uint addr,uint bounce,TiMedia media,
     // Keep the slot stride used by hit_dispatch. The queued path recovers
     // the IOR from the same instance row as the camera guide.
     [loop]for(uint j=0u;j<media.depth;j++)
-        path_state.Store(addr+j*8u,media.ids[j]);
+        path_state.Store(addr+j*4u,media.ids[j]);
     if(x.delta!=0u){
         TiHit future=(TiHit)0;
         future.t=-1;
         frame=ti_scattered_frame(frame,view,l,dn,x,future);
-        path_state.Store3(addr+64u,asuint(frame.dx));
-        path_state.Store3(addr+76u,asuint(frame.dy));
-        path_state.Store3(addr+88u,asuint(frame.vx));
-        path_state.Store3(addr+100u,asuint(frame.vy));
+        path_state.Store3(addr+32u,asuint(frame.dx));
+        path_state.Store3(addr+44u,asuint(frame.dy));
+        path_state.Store3(addr+56u,asuint(frame.vx));
+        path_state.Store3(addr+68u,asuint(frame.vy));
     }
     if(face.x!=~0u){
-        path_state.Store2(addr+112u,face);
-        path_state.Store3(addr+120u,asuint(departure));
+        path_state.Store2(addr+80u,face);
+        path_state.Store3(addr+88u,asuint(departure));
     }
     cone.y=min(2.0f,cone.y*eta+x.spread);
     uint flags=(bounce+1u)|(media.depth<<8u)|(x.delta!=0u?ti_delta:0u)|(face.x!=~0u?ti_contact:0u);

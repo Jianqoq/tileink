@@ -1,19 +1,20 @@
 //! Conservative alpha bounds over immutable BC7 mip-zero blocks. No texel
 //! readback or decompressed copy. All BC7 interpolation is convex within a
-//! subset, so its highest expanded alpha endpoint bounds every texel.
+//! subset, so the expanded alpha endpoints bound every texel.
 //! <https://learn.microsoft.com/windows/win32/direct3d11/bc7-format-mode-reference>
 
 use std::{cell::OnceCell, rc::Rc};
 
-fn maximum(block: &[u8; 16]) -> u8 {
+fn interval(block: &[u8; 16]) -> (u8, u8) {
     let mode = block[0].trailing_zeros();
     let bits = u128::from_le_bytes(*block);
-    // Use the upper edge of each endpoint's quantization interval. This
+    // Include both edges of the endpoint quantization interval. This
     // includes either P-bit value and any replicated low bits.
     let pair = |offset: u32, width: u32| {
         let mask = (1u8 << (8 - width)) - 1;
-        let endpoint = |i| (((bits >> i) as u8) << (8 - width)) | mask;
-        endpoint(offset).max(endpoint(offset + width))
+        let endpoint = |i| ((bits >> i) as u8) << (8 - width);
+        let (a, b) = (endpoint(offset), endpoint(offset + width));
+        (a.min(b), a.max(b) | mask)
     };
     match mode {
         4 | 5 => {
@@ -27,8 +28,13 @@ fn maximum(block: &[u8; 16]) -> u8 {
             }
         }
         6 => pair(49, 7),
-        7 => pair(74, 5).max(pair(84, 5)),
-        _ => u8::MAX, // RGB-only modes and the reserved encoding
+        7 => {
+            let (a, b) = pair(74, 5);
+            let (c, d) = pair(84, 5);
+            (a.min(c), b.max(d))
+        }
+        0..=3 => (255, 255),
+        _ => (0, 255), // Reserved encoding: never make a hardware decision.
     }
 }
 
@@ -36,6 +42,7 @@ pub(in crate::native) struct Bounds {
     size: [u32; 2],
     lowest: u8,
     base: Box<[u8]>,
+    minimum: Box<[u8]>,
     coarser: OnceCell<Vec<Box<[u8]>>>,
 }
 
@@ -46,13 +53,15 @@ impl Bounds {
         {
             return None;
         }
-        let base: Box<[u8]> = bytes.as_chunks::<16>().0.iter().map(maximum).collect();
+        let (minimum, base): (Vec<_>, Vec<_>) =
+            bytes.as_chunks::<16>().0.iter().map(interval).unzip();
         let lowest = *base.iter().min()?;
         (lowest < u8::MAX).then(|| {
             Rc::new(Self {
                 size,
                 lowest,
-                base,
+                base: base.into(),
+                minimum: minimum.into(),
                 coarser: OnceCell::new(),
             })
         })
@@ -85,10 +94,35 @@ impl Bounds {
         levels
     }
 
-    /// Inclusive bounds in unwrapped texel coordinates. Choose a cell size
-    /// covering the span, so at most two cells along each axis can intersect.
+    // Use a bounded scan for both cutout decisions. Increasing the
+    // footprint beyond the scan limit can only produce an unknown state.
+    fn all_blocks(&self, lo: [i32; 2], hi: [i32; 2], matches: impl Fn(usize) -> bool) -> bool {
+        let [w, h] = self.size.map(|d| d as usize / 4);
+        for y in (lo[1] >> 2)..=(hi[1] >> 2) {
+            let row = (y as usize & (h - 1)) * w;
+            for x in (lo[0] >> 2)..=(hi[0] >> 2) {
+                if !matches(row + (x as usize & (w - 1))) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    pub(super) fn opaque(&self, lo: [i32; 2], hi: [i32; 2], threshold: u8) -> bool {
+        (hi[0] - lo[0]).max(hi[1] - lo[1]) <= 64
+            && self.all_blocks(lo, hi, |i| self.minimum[i] >= threshold)
+    }
+
+    /// Inclusive bounds in unwrapped texel coordinates. For small footprints
+    /// visit only the intersected BC7 blocks. A coarser cell may also contain
+    /// opaque texels outside the filter footprint.
     pub(super) fn transparent(&self, lo: [i32; 2], hi: [i32; 2], limit: u8) -> bool {
         let span = (hi[0] - lo[0]).max(hi[1] - lo[1]) as u32;
+        // Bound the exact scan to at most 9 x 9 blocks including partial
+        // blocks at the ends. Keep the constant-time lookup for large spans.
+        if span > 4 && span <= 32 {
+            return self.all_blocks(lo, hi, |i| self.base[i] <= limit);
+        }
         let shift = span.max(4).next_power_of_two().ilog2();
         let grid = if shift == 2 {
             &self.base
@@ -121,8 +155,10 @@ mod tests {
     fn cutout_map_bounds_both_subsets_and_rotated_alpha() {
         // Opaque RGB modes and the reserved encoding must never disappear.
         for tag in [0u128, 1, 2, 4, 8] {
-            assert_eq!(maximum(&tag.to_le_bytes()), 255);
+            assert_eq!(interval(&tag.to_le_bytes()).1, 255);
         }
+        assert_eq!(interval(&[0; 16]), (0, 255));
+        assert_eq!(interval(&[1; 16]), (255, 255));
         for (mode, width) in [(4u32, 5u32), (5, 7)] {
             for rotation in 0..=3u32 {
                 let header = (1u128 << mode) | (u128::from(rotation) << (mode + 1));
@@ -131,17 +167,17 @@ mod tests {
                 } else {
                     (8 + 2 * width * (rotation - 1), width)
                 };
-                assert!(maximum(&header.to_le_bytes()) < 8);
+                assert!(interval(&header.to_le_bytes()).1 < 8);
                 for endpoint in 0..=1 {
                     let block = header | (((1u128 << bits) - 1) << (offset + endpoint * bits));
-                    assert_eq!(maximum(&block.to_le_bytes()), 255);
+                    assert_eq!(interval(&block.to_le_bytes()), (0, 255));
                 }
             }
         }
         for (mode, offset, count, bits) in [(6, 49, 2, 7), (7, 74, 4, 5)] {
             for i in 0..count {
                 let block = (1u128 << mode) | (((1u128 << bits) - 1) << (offset + bits * i));
-                assert_eq!(maximum(&block.to_le_bytes()), 255);
+                assert_eq!(interval(&block.to_le_bytes()), (0, 255));
             }
         }
     }
@@ -150,6 +186,15 @@ mod tests {
         let mut bytes = 64u128.to_le_bytes().repeat(8 * 4);
         bytes[16 * (8 + 2)] = 1; // opaque at [8..12,4..8]
         let bounds = Bounds::new([32, 16], &bytes).unwrap();
+        assert!(bounds.opaque([8, 4], [11, 7], 255));
+        assert!(bounds.opaque([-24, -12], [-21, -9], 255));
+        assert!(!bounds.opaque([8, 4], [12, 7], 128));
+        assert!(!bounds.opaque([8, 4], [40, 7], 128));
+        // The footprint starts just beyond the opaque block in the same
+        // reduction cell. Wrapping must give the same answer.
+        assert!(bounds.transparent([12, 4], [18, 6], 127));
+        assert!(bounds.transparent([-20, -12], [-14, -10], 127));
+        assert!(!bounds.transparent([-21, -12], [-14, -10], 127));
         assert!(!bounds.transparent([0, 0], [15, 12], 127));
         assert!(!bounds.transparent([-24, -12], [-23, -11], 127));
         assert!(!bounds.transparent([39, 19], [40, 20], 127));
