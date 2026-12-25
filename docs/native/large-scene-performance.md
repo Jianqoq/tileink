@@ -288,7 +288,7 @@ overlap. The timeline still displays their individual durations.
 
 ## 9. Breakwater
 
-[Breakwater](../../games/breakwater/README.md) is an original Studio
+[Breakwater](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/games/breakwater/README.md) is an original Studio
 project. It reuses four village designs across 49 islands with dwellings,
 trees, piers and lighthouses. Six ferries move alongside the pilot and
 the launch. The game covers roughly 1.7 km per side. Its 244,638 reported

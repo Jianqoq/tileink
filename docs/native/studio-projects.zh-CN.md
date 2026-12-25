@@ -1,5 +1,7 @@
 # Tileink Studio 工程、动画与发布
 
+将私有仓库 [bevy_tileink](https://github.com/Jianqoq/bevy_tileink)、[tileink_runtime](https://github.com/Jianqoq/tileink_runtime) 和 [tileink_viewer](https://github.com/Jianqoq/tileink_viewer) 与 `tileink` 并排检出。游戏模型保存在本地。以下命令从 `tileink` 根目录运行。
+
 ## 迁移旧场景
 
 Studio、游戏预览和独立运行时共用[无光照材质](surface-materials.zh-CN.md)。请保留旧工程的副本。载入时忽略旧的 `lighting` 和 `sampling.rays` 设置，再次保存时这些设置会消失。旧实体如果仍引用 `bevy_tileink::PointEmitter` 等已移除的组件，载入会提示组件未注册。打开文件前，只移除对应的组件记录，保留实体、变换和其他组件。引用了这些类型的游戏代码也需要同步更新。
@@ -51,7 +53,7 @@ Studio、游戏预览和独立运行时共用[无光照材质](surface-materials
 
 给实体添加 Animator，按时间记录局部变换，拖动时间轴查看插值姿态。可直接编辑关键帧的位移、旋转和缩放。添加状态后，通过 **Link here** 选择目的状态。设定片段结束时自动跳转，或在游戏代码中调用 `Player::trigger` 触发。混合时长以秒为单位。导入的骨骼和形态动画继续由 Bevy 播放。
 
-为物体添加 Physics body，可选盒、球或胶囊碰撞体。静态、动态、运动学刚体和角色控制器都在播放世界中运行。游戏向 Motor 写入水平移动和跳跃请求。[控制器示例](../../tileink_runtime/README.md#physics)和 [Cloudstep](../../games/cloudstep/README.md) 分别演示角色滑移和感应范围检测。
+为物体添加 Physics body，可选盒、球或胶囊碰撞体。静态、动态、运动学刚体和角色控制器都在播放世界中运行。游戏向 Motor 写入水平移动和跳跃请求。[控制器示例](https://github.com/Jianqoq/tileink_runtime/blob/main/README.md#physics)和 [Cloudstep](https://github.com/Jianqoq/tileink_runtime/blob/main/games/cloudstep/README.md) 分别演示角色滑移和感应范围检测。
 
 ## 多场景、分区和烘焙
 
@@ -66,8 +68,8 @@ Studio、游戏预览和独立运行时共用[无光照材质](surface-materials
 在仓库根目录执行以下命令。第一条打开包含项目组件的 Studio，第二条直接启动游戏。
 
 ```powershell
-cargo run --release --manifest-path games/windglass/Cargo.toml --features editor --bin editor
-cargo run --release --manifest-path games/windglass/Cargo.toml --features desktop --bin game
+cargo run --release --manifest-path ../tileink_runtime/games/windglass/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path ../tileink_runtime/games/windglass/Cargo.toml --features desktop --bin game
 ```
 
 点击 **Play** 并把焦点放在 Game。按 **E** 与 Mira 交谈，沿沙路寻找三座风铃塔，靠近后按 **E** 点亮，再回营交付。**WASD** 移动，**Shift** 奔跑，空格跳跃，按住鼠标右键旋转相机，滚轮缩放，**R** 重开。
@@ -84,14 +86,14 @@ cargo run --release --manifest-path games/windglass/Cargo.toml --features deskto
 
 ## 发布当前平台的游戏
 
-将所有启动资源放入工程的资产目录。检查 `game.tkproject` 的 `scene` 指向已保存的启动场景。旧工程请先按[当前模板](../../tileink_runtime/src/project/template.rs)更新 `src/bin/game.rs`，使用 `Project::runtime` 在可执行文件旁查找工程清单。
+将所有启动资源放入工程的资产目录。检查 `game.tkproject` 的 `scene` 指向已保存的启动场景。旧工程请先按[当前模板](https://github.com/Jianqoq/tileink_runtime/blob/main/src/project/template.rs)更新 `src/bin/game.rs`，使用 `Project::runtime` 在可执行文件旁查找工程清单。
 
 使用 **File → Export game** 指定一个新目录，或在仓库根目录执行以下命令。
 
 ```powershell
-cargo run --release --manifest-path viewer/Cargo.toml -- --export-game MyGame MyGame-Release
+cargo run --release --manifest-path ../tileink_viewer/Cargo.toml -- --export-game MyGame MyGame-Release
 ```
 
 导出编译当前平台与图形后端的 Release 游戏，暂存可执行文件、清单、启动场景和资产目录，检查场景、分区和嵌套模型的文件引用，再整体移入新目录。已有目录、链接资产和越界的场景引用会被拒绝。模型内部的外部纹理、缓冲区和游戏代码自行读取的文件仍需随资产一起放置。请整体分发发布目录。打包不包含安装器或签名。
 
-[代码复审、性能数据和验证边界](audits/studio-projects.md) · [Studio 使用说明](../../viewer/README.md) · [原生组件测试](../../bevy_tileink/tests/native.rs)
+[代码复审、性能数据和验证边界](audits/studio-projects.md) · [Studio 使用说明](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md) · [原生组件测试](https://github.com/Jianqoq/bevy_tileink/blob/main/tests/native.rs)

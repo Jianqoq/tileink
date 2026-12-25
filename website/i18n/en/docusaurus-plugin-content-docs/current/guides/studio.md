@@ -4,13 +4,15 @@ title: Edit and run a Bevy game in Studio
 
 # Edit and run a Bevy game in Studio
 
+Place the private [bevy_tileink](https://github.com/Jianqoq/bevy_tileink), [tileink_runtime](https://github.com/Jianqoq/tileink_runtime) and [tileink_viewer](https://github.com/Jianqoq/tileink_viewer) checkouts next to `tileink`. Keep game assets local. Run the commands below from the `tileink` root.
+
 Cloudstep shares one project manifest, scene and Bevy plugin between its editor and desktop builds. Bevy owns entities, input, assets and animation. Tileink renders 3D, composites the Canvas UI and presents the frame. Studio uses gfx_ui and shadcn for desktop controls.
 
 Run the first command from the repository root to edit the game, or the second to play it directly.
 
 ```powershell
-cargo run --release --manifest-path games/cloudstep/Cargo.toml --features editor --bin editor
-cargo run --release --manifest-path games/cloudstep/Cargo.toml --features desktop --bin game
+cargo run --release --manifest-path ../tileink_runtime/games/cloudstep/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path ../tileink_runtime/games/cloudstep/Cargo.toml --features desktop --bin game
 ```
 
 The Windows build defaults to DX12. For Vulkan replace `--features editor` with `--no-default-features --features editor,vulkan`. Use `desktop,vulkan` for the standalone game.
@@ -43,7 +45,7 @@ Meshes use unlit base color. **Render → Sky** controls the sky background. **R
 
 On DX12 and Vulkan, compare **LOD error (px)** at 0 and 1 to try hierarchical meshlets on large opaque static meshes. Each level regroups meshlets across shared edges. Simplification considers normals, tangents, vertex color and four UV sets. The threshold estimates detail loss and cannot bound individual pixel colors. Coarser pieces stay visible until shared refinements are ready. A fast camera turn may briefly reveal coarser silhouettes. All levels share the original vertex stream. Only page indices need additional uploads. Compare candidate meshlets (`meshlets`) with indirect arguments per pass (`meshlet_commands`) in `SceneStats`.
 
-To test GPU traversal, launch Studio with `cargo run --release --manifest-path viewer/Cargo.toml --features streamed-geometry`. On DX12 or Vulkan, open a rigid opaque primitive with at least 8,192 triangles, disable MSAA and choose a positive **LOD error (px)**. Check `SceneStats.streamed_instances` to confirm activation. Compute shaders traverse the hierarchy, determine the visible triangle at each pixel and defer the material lookup until shading. The camera can render without permanently resident source vertices and indices. Each mesh may reserve up to 160 MiB of child pages, plus roots, visibility storage and temporary exact geometry. Transparency, deformation and MSAA can still require original geometry. This mode is opt-in. Its performance depends on the camera, hardware and scene.
+To test GPU traversal, launch Studio with `cargo run --release --manifest-path ../tileink_viewer/Cargo.toml --features streamed-geometry`. On DX12 or Vulkan, open a rigid opaque primitive with at least 8,192 triangles, disable MSAA and choose a positive **LOD error (px)**. Check `SceneStats.streamed_instances` to confirm activation. Compute shaders traverse the hierarchy, determine the visible triangle at each pixel and defer the material lookup until shading. The camera can render without permanently resident source vertices and indices. Each mesh may reserve up to 160 MiB of child pages, plus roots, visibility storage and temporary exact geometry. Transparency, deformation and MSAA can still require original geometry. This mode is opt-in. Its performance depends on the camera, hardware and scene.
 
 The renderer can spill exact geometry and refinement pages to disk using `Mesh::streamed_on_disk`. Resident parents cover asynchronous child reads. Passes requiring exact geometry may block on the first read. Each viewport can retain up to 256 MiB of frequently used exact meshes outside the child budget.
 
@@ -60,8 +62,8 @@ Press **1** or **2** at the Cloudstep title to select a route. Jump and press **
 Run either command from the repository root. The first opens Studio with the project plugin. The second runs the standalone game.
 
 ```powershell
-cargo run --release --manifest-path games/windglass/Cargo.toml --features editor --bin editor
-cargo run --release --manifest-path games/windglass/Cargo.toml --features desktop --bin game
+cargo run --release --manifest-path ../tileink_runtime/games/windglass/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path ../tileink_runtime/games/windglass/Cargo.toml --features desktop --bin game
 ```
 
 Choose **Play** and click Game. Press **E** to speak to Mira, follow the sandy paths to the three bells, press **E** at each one and return to camp. Move with **WASD**, run with **Shift**, jump with Space and orbit with the right mouse button. Scroll to zoom and press **R** to restart.
@@ -75,8 +77,8 @@ Choose **Play** and click Game. Press **E** to speak to Mira, follow the sandy p
 ## Pilot a launch in Breakwater
 
 ```powershell
-cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features editor --bin editor
-cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features desktop --bin game
+cargo run --locked --release --manifest-path ../tileink_runtime/games/breakwater/Cargo.toml --features editor --bin editor
+cargo run --locked --release --manifest-path ../tileink_runtime/games/breakwater/Cargo.toml --features desktop --bin game
 ```
 
 Press Play in Studio and focus Game. Use W and S to move ahead or reverse, A and D to steer. Six ferries travel between 49 islands. Select Launch and edit its Pilot component to change speed. Pausing freezes the boats and the weather clock together. Circular shallows limit docking and the boats use procedural motion.
@@ -93,14 +95,14 @@ On Windows, export the current frame into an empty folder. Keep the meshes and t
 
 ```powershell
 & "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
-cargo run --release --example scene_player -- target/scene-player/Demo
+cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo
 ```
 
-Omit the scene path to open a file picker. The default uses DX12, Path, 1 SPP and six bounces. For Vulkan add `--no-default-features --features vulkan` before `--example`. With a local RR bridge configured, append `--rr` after the scene path for RR F. Hold the right mouse button to look around, use WASD to move and Q/E to change height. Home restores the starting view.
+Check out the private [tileink_demo](https://github.com/Jianqoq/tileink_demo) repository beside Tileink. With no path, click the empty viewport to choose a local file or press F12 to add a folder. The default uses DX12, Path, 1 SPP and six bounces. For Vulkan add `--no-default-features --features vulkan` before `--manifest-path`. With a local RR bridge configured, append `--rr` after the scene path for RR F. Hold the right mouse button to look around, use WASD to move and Q/E to change height. Home restores the starting view.
 
 In the standalone player press **F12** to open or close the settings panel. **Rendering** controls reconstruction, samples per pixel, bounces, lighting percentage, roulette, caches, Reflex and queue ahead. **Save PNG** captures the scene without the panel. Blender’s own F12 render command is unchanged.
 
-**3D GPU** converts mean scene GPU time over up to 60 completed renders to FPS. It includes reconstruction and display conversion and excludes the overlay and presentation. **Presented** measures intervals between presents, including UI work and waits. **Tuning & timing** shows the stage breakdown and GPU P95 alongside exposure and cache controls. Opening or closing the panel preserves RR history.
+**3D GPU** converts mean scene GPU time over recent samples to FPS. It includes reconstruction and display conversion and excludes the overlay and presentation. **Presented** measures intervals between presents, including UI work and waits. **Tuning & timing** shows the stage breakdown and GPU P95 alongside exposure and cache controls. Set **Sample interval** in **Tuning & timing**. Pin either counter to keep it visible when the panel closes. **Run benchmark** times 30 consecutive frames after 30 warmup frames. Opening or closing the panel preserves RR history.
 
 Use `--reflex` or `--reflex-boost` to enable pacing at launch. Reflex defaults to off and stays off on unsupported drivers. Boost may increase power consumption.
 
@@ -152,7 +154,7 @@ Use `studio.game_app()` for manual calls to `App::update` or `studio.game_app_wi
 
 Windows builds can install FSR with `./scripts/ps1/install_fsr.ps1 -InstallDir target`. For DLSS SR, review the DLSS SDK license and use `./scripts/ps1/build_reconstruction.ps1 -AcceptDlssLicense -InstallDir target` with Vulkan headers.
 
-Open `games/headland/game.tkproject` with the Headland Studio build. Use W and S to walk, A and D to turn, Left Shift to run, and E to activate each of the three beacons. T shifts time by twelve hours and B changes the weather. Forest and coastline cells stream around the player.
+Open `../tileink_runtime/games/headland/game.tkproject` with the Headland Studio build. Use W and S to walk, A and D to turn, Left Shift to run, and E to activate each of the three beacons. T shifts time by twelve hours and B changes the weather. Forest and coastline cells stream around the player.
 
 Adjust **Fog density** under **Scene effects** or **Game effects**. The weather system uses the higher of the viewport and weather densities. Headland supplies 0.006 to 0.027 through weather, so setting the viewport slider to zero can leave visible fog.
 

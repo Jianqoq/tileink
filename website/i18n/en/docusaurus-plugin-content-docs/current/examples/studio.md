@@ -4,13 +4,15 @@ title: Bevy scene editor
 
 # Tileink Studio
 
+Place the private [bevy_tileink](https://github.com/Jianqoq/bevy_tileink), [tileink_runtime](https://github.com/Jianqoq/tileink_runtime) and [tileink_viewer](https://github.com/Jianqoq/tileink_viewer) checkouts next to `tileink`. Keep game assets local. Run the commands below from the `tileink` root.
+
 ## Play Cloudstep
 
 From the repository root, use the first command to edit the game or the second to play it directly.
 
 ```powershell
-cargo run --release --manifest-path games/cloudstep/Cargo.toml --features editor --bin editor
-cargo run --release --manifest-path games/cloudstep/Cargo.toml --features desktop --bin game
+cargo run --release --manifest-path ../tileink_runtime/games/cloudstep/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path ../tileink_runtime/games/cloudstep/Cargo.toml --features desktop --bin game
 ```
 
 Click Play and focus Game. Move with WASD, jump with Space, drag with the right mouse button to orbit and use the wheel to zoom. C resets the camera and R restarts the run. Collect five prisms and reach the summit gate. Stop to edit the Pilot component on Pip and tune speed and jump velocity.
@@ -28,10 +30,10 @@ The File menu and floating panels cast soft shadows. Docking removes panel shado
 Tileink Studio hosts Shadcn controls in a native gfx_ui window. Bevy ECS holds the hierarchy and transforms. Tileink draws the viewport, composites the UI and presents each frame. Cargo fetches the pinned dependencies on the first build. Run the following from the repository root. Windows defaults to DX12. Select one backend per build.
 
 ```powershell
-cargo run --release --manifest-path viewer/Cargo.toml
-cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.glb"
-cargo run --release --manifest-path viewer/Cargo.toml -- "C:\models\scene.tkscene"
-cargo run --release --manifest-path viewer/Cargo.toml --no-default-features --features vulkan
+cargo run --release --manifest-path ../tileink_viewer/Cargo.toml
+cargo run --release --manifest-path ../tileink_viewer/Cargo.toml -- "C:\models\scene.glb"
+cargo run --release --manifest-path ../tileink_viewer/Cargo.toml -- "C:\models\scene.tkscene"
+cargo run --release --manifest-path ../tileink_viewer/Cargo.toml --no-default-features --features vulkan
 ```
 
 ## Projects and distribution
@@ -51,7 +53,7 @@ Select **Settings** beside **File**. The sidebar searches appearance, viewport, 
 The standalone game shares the editor's scene loader and Bevy schedule.
 
 ```powershell
-cargo run --release --manifest-path tileink_runtime/Cargo.toml --example scene -- "C:\models\scene.tkscene"
+cargo run --release --manifest-path ../tileink_runtime/Cargo.toml --example scene -- "C:\models\scene.tkscene"
 ```
 
 ## Selection and editing
@@ -61,7 +63,7 @@ Use **File → Open** for glTF, GLB, OBJ with MTL or STL files. Drag to orbit an
 - The **Inspector** follows the selection. **Transform** edits local XYZ translation, rotation in degrees and per-axis scale. Press Enter to apply. **Material** edits the first primitive's shared material and displays the number of affected entities.
 - **Duplicate** creates an independently transformable subtree with its own visibility and shared geometry and materials. **Delete** removes a subtree. **Undo** and **Redo** restore edits.
 - Select **Move**, **Rotate** or **Scale** and drag the local handles. Each drag creates a single undo step. The grid is an editor overlay.
-- **Add component** lists registered Bevy components. Edit text, numbers, booleans and nested fields. Use JSON for collections. See the [registration example](https://github.com/Jianqoq/tileink/blob/main/viewer/README.md#component-inspector).
+- **Add component** lists registered Bevy components. Edit text, numbers, booleans and nested fields. Use JSON for collections. See the [registration example](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#component-inspector).
 - **File → Import model** adds an asset to the current scene. Find an existing instance in **Project assets** or use **+** to place another copy.
 - **Save** and **Save as** store the scene hierarchy, source references, material edits and view settings in `.tkscene`.
 - Meshes use unlit base color. **Render → Sky** controls the sky background. **Render → Water** controls waves, foam and absorption. Sky and water can be toggled independently.

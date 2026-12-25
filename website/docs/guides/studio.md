@@ -4,13 +4,15 @@ title: 用 Studio 编辑和运行 Bevy 游戏
 
 # 用 Studio 编辑和运行 Bevy 游戏
 
+将私有仓库 [bevy_tileink](https://github.com/Jianqoq/bevy_tileink)、[tileink_runtime](https://github.com/Jianqoq/tileink_runtime) 和 [tileink_viewer](https://github.com/Jianqoq/tileink_viewer) 与 `tileink` 并排检出。游戏模型保存在本地。以下命令从 `tileink` 根目录运行。
+
 Cloudstep 共用一份 `game.tkproject`、启动场景和 Bevy 游戏插件。Bevy 负责实体、输入、资产与动画。Tileink 负责 3D、Canvas 界面合成和呈现。Studio 的桌面控件使用 gfx_ui 和 shadcn。
 
 在仓库根目录选择一条命令，第一条打开编辑器，第二条启动独立游戏。
 
 ```powershell
-cargo run --release --manifest-path games/cloudstep/Cargo.toml --features editor --bin editor
-cargo run --release --manifest-path games/cloudstep/Cargo.toml --features desktop --bin game
+cargo run --release --manifest-path ../tileink_runtime/games/cloudstep/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path ../tileink_runtime/games/cloudstep/Cargo.toml --features desktop --bin game
 ```
 
 Windows 默认使用 DX12。验证 Vulkan 时，把 `--features editor` 换成 `--no-default-features --features editor,vulkan`，独立版同理使用 `desktop,vulkan`。
@@ -53,7 +55,7 @@ Windows 默认使用 DX12。验证 Vulkan 时，把 `--features editor` 换成 `
 | Overdraw | 在深度测试前统计每个像素覆盖的三角形，蓝色为一次，红色为六次或更多。不含透明等其他通道 |
 | Material cost | 按贴图槽和材质图指令估算，蓝色较少，红色较多。实际 GPU 时间请查 Profiler |
 
-需要测试 GPU 全层级选择时，用 `cargo run --release --manifest-path viewer/Cargo.toml --features streamed-geometry` 启动 Studio。在 DX12 或 Vulkan 上打开至少有 8192 个三角形的静态不透明图元，关闭 MSAA，设置正的 **LOD error (px)**。检查 `SceneStats.streamed_instances` 确认生效。GPU 从根页开始逐层选择细节，通过计算着色器确定每个像素可见的三角形，再读取材质属性。相机可见性通道无需常驻原始顶点和索引，但每个网格最多另配 160 MiB 子页，根页、可见性缓冲和临时精确网格需单独计入。透明、蒙皮或 MSAA 等路径仍可能用到原始网格。此模式默认关闭，实际收益随视角、硬件和场景而变。
+需要测试 GPU 全层级选择时，用 `cargo run --release --manifest-path ../tileink_viewer/Cargo.toml --features streamed-geometry` 启动 Studio。在 DX12 或 Vulkan 上打开至少有 8192 个三角形的静态不透明图元，关闭 MSAA，设置正的 **LOD error (px)**。检查 `SceneStats.streamed_instances` 确认生效。GPU 从根页开始逐层选择细节，通过计算着色器确定每个像素可见的三角形，再读取材质属性。相机可见性通道无需常驻原始顶点和索引，但每个网格最多另配 160 MiB 子页，根页、可见性缓冲和临时精确网格需单独计入。透明、蒙皮或 MSAA 等路径仍可能用到原始网格。此模式默认关闭，实际收益随视角、硬件和场景而变。
 
 渲染器可用 `Mesh::streamed_on_disk` 将精确几何和细节页暂存到磁盘。子页异步读取时继续绘制常驻父页。第一次需要精确几何的通道可能等待读盘。每个视口最多保留 256 MiB 常用精确网格，独立于子页预算。
 
@@ -70,8 +72,8 @@ Cloudstep 标题页按 **1** 或 **2** 选择路线。第二关 Moonrise 在起�
 在仓库根目录执行以下命令。第一条打开包含项目组件的 Studio，第二条直接启动游戏。
 
 ```powershell
-cargo run --release --manifest-path games/windglass/Cargo.toml --features editor --bin editor
-cargo run --release --manifest-path games/windglass/Cargo.toml --features desktop --bin game
+cargo run --release --manifest-path ../tileink_runtime/games/windglass/Cargo.toml --features editor --bin editor
+cargo run --release --manifest-path ../tileink_runtime/games/windglass/Cargo.toml --features desktop --bin game
 ```
 
 点击 **Play** 并把焦点放在 Game。按 **E** 与 Mira 交谈，沿沙路寻找三座风铃塔，靠近后按 **E** 点亮，再回营交付。**WASD** 移动，**Shift** 奔跑，空格跳跃，按住鼠标右键旋转相机，滚轮缩放，**R** 重开。
@@ -85,8 +87,8 @@ cargo run --release --manifest-path games/windglass/Cargo.toml --features deskto
 ## 在 Breakwater 群岛试航
 
 ```powershell
-cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features editor --bin editor
-cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --features desktop --bin game
+cargo run --locked --release --manifest-path ../tileink_runtime/games/breakwater/Cargo.toml --features editor --bin editor
+cargo run --locked --release --manifest-path ../tileink_runtime/games/breakwater/Cargo.toml --features desktop --bin game
 ```
 
 在 Studio 里点击 Play，聚焦 Game 视口。用 W、S 控制前进和倒车，A、D 转向。49 座岛屿之间有 6 艘渡船往返。选中 Launch 可调整 Pilot 的航速。暂停会同时冻结船只和天气时钟。岛屿使用圆形浅水区限制靠岸，船体起伏由程序驱动。
@@ -99,18 +101,18 @@ cargo run --locked --release --manifest-path games/breakwater/Cargo.toml --featu
 
 ## 用 Rust 窗口漫游 Blender 场景
 
-Windows 上可先把当前帧导出到空目录，之后独立运行 `scene_player`。保留 `scene.json` 同目录中的网格和贴图。运行时无需启动 Blender。
+Windows 上可先把当前帧导出到空目录，之后独立运行 [tileink_demo](https://github.com/Jianqoq/tileink_demo)。保留 `scene.json` 同目录中的网格和贴图。运行时无需启动 Blender。
 
 ```powershell
 & "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
-cargo run --release --example scene_player -- target/scene-player/Demo
+cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo
 ```
 
-省略场景路径可打开文件选择器。默认使用 DX12、全路径追踪、1 SPP 和六次反弹，Vulkan 构建加上 `--no-default-features --features vulkan`。配置本地 RR 桥接后，可以在场景路径后加 `--rr` 启用 RR F。按住鼠标右键转向，WASD 移动，Q/E 升降，Home 回到初始机位。
+将私有仓库 `tileink_demo` 也检出到同级目录。省略场景路径后，在空画面点击选择本地文件，或按 F12 添加文件夹。默认使用 DX12、全路径追踪、1 SPP 和六次反弹，Vulkan 构建加上 `--no-default-features --features vulkan`。配置本地 RR 桥接后，可以在场景路径后加 `--rr` 启用 RR F。按住鼠标右键转向，WASD 移动，Q/E 升降，Home 回到初始机位。
 
 在播放器中按 **F12** 打开或关闭设置面板。用鼠标在 **Rendering** 页调整重建模式、每像素样本数、反弹上限、光照像素比例、路径轮盘、缓存、Reflex 和提前提交。**Save PNG** 只保存场景画面。Blender 自身的 F12 渲染键保持不变。
 
-**3D GPU** 取最近最多 60 帧的场景 GPU 平均耗时换算帧率，包含重建和显示变换，排除面板绘制与呈现。**Presented** 按实际呈现调用间隔统计，包含界面与等待。**Tuning & timing** 页提供分阶段 GPU 耗时、P95、曝光和缓存参数。仅切换面板不会重置 RR 历史。
+**3D GPU** 取最近采样的场景 GPU 平均耗时换算帧率，包含重建和显示变换，排除面板绘制与呈现。**Presented** 按实际呈现调用间隔统计，包含界面与等待。**Tuning & timing** 页提供分阶段 GPU 耗时、P95、曝光和缓存参数。在 **Tuning & timing** 中用 **Sample interval** 调整采样间隔。可独立固定两个帧率，关闭面板后仍在左上角显示。**Run benchmark** 连续计时 30 帧，另有 30 帧预热。仅切换面板不会重置 RR 历史。
 
 可在启动时指定 `--reflex` 或 `--reflex-boost`。默认关闭，驱动不支持时继续关闭。Boost 可能增加功耗。
 
@@ -162,7 +164,7 @@ Blender 选择 RTX 后，可通过 **Cluster source** 指定分组。默认读�
 
 在 Windows 上运行 `./scripts/ps1/install_fsr.ps1 -InstallDir target` 安装 FSR。需要 DLSS 超分辨率时，先阅读 DLSS SDK 许可并安装 Vulkan 头文件，再运行 `./scripts/ps1/build_reconstruction.ps1 -AcceptDlssLicense -InstallDir target`。
 
-在 Studio 打开 `games/headland/game.tkproject`，用 W、S 前进或后退，A、D 转向，左 Shift 跑动，E 激活三座灯塔。T 切换昼夜，B 改变天气。树林和海岸扫描模型按角色位置流送。项目中的相机、区块和角色行为由 Headland 插件注册。
+在 Studio 打开 `../tileink_runtime/games/headland/game.tkproject`，用 W、S 前进或后退，A、D 转向，左 Shift 跑动，E 激活三座灯塔。T 切换昼夜，B 改变天气。树林和海岸扫描模型按角色位置流送。项目中的相机、区块和角色行为由 Headland 插件注册。
 
 在 **Scene effects** 或 **Game effects** 中调节 **Fog density**。天气系统会取视口浓度和天气浓度中的较大值。Headland 的天气会给出 0.006 到 0.027 的浓度，单独把视口滑块降为零仍可能有雾。
 

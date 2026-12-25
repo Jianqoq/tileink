@@ -71,7 +71,7 @@ FPS 按 1000 除以平均渲染毫秒数计算。计时从调用 render_rays 到
 
 ## RR 的实时历史（修复前基线）
 
-[RR 接口](../../build/nrd/rr.cpp)按帧索引是否为零设置 InReset。[历史检查](../../src/native/scene3d/sampling/scene/filter.rs)要求视口的数据流、帧序号和历史代数都能衔接。[Bevy 相机](../../bevy_tileink/src/rays.rs)使用连续模式，单独的 F12 出图每帧重置。连续帧也可能失去历史。
+[RR 接口](../../build/nrd/rr.cpp)按帧索引是否为零设置 InReset。[历史检查](../../src/native/scene3d/sampling/scene/filter.rs)要求视口的数据流、帧序号和历史代数都能衔接。[Bevy 相机](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/bevy_tileink/src/rays.rs)使用连续模式，单独的 F12 出图每帧重置。连续帧也可能失去历史。
 
 使用同一片森林和一条移动相机轨迹。DX12 先做五组 10 帧检查，记录送给 RR 的索引。
 

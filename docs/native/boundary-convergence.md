@@ -174,7 +174,7 @@ w  = Ω (0.75 Y + 0.25 Y² M1 / M2)
 
 | 阶段 | 当前能力和限制 |
 |---|---|
-| 场景更新与主可见性 | [Bevy 视口](../../bevy_tileink/src/gpu.rs)已有光追入口。此次通过原生程序回放相机、刚性物体、光源和环境的运动，执行 Raster visibility 和 G-buffer resolve。没有覆盖完整游戏循环、骨骼变形和流式加载尖峰。 |
+| 场景更新与主可见性 | [Bevy 视口](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/bevy_tileink/src/gpu.rs)已有光追入口。此次通过原生程序回放相机、刚性物体、光源和环境的运动，执行 Raster visibility 和 G-buffer resolve。没有覆盖完整游戏循环、骨骼变形和流式加载尖峰。 |
 | 光照与路径 | [Hybrid](../../src/native/scene3d/pbr/rays.rs)复用光栅首命中，在融合计算阶段求直接光并按需追踪阴影。反射、GI 和折射共用路径预算，Local 压紧存活路径。分量有独立滤波强度，未提供三套独立 SPP 与反弹预算。 |
 | 历史、重用与降噪 | [现有接口](live-rays.md)有运动向量、历史失效处理、分量空间滤波及可选的 NRD、原生 RR、ReSTIR、NRC、SHaRC。当前 Deferred 有兼容条件。选择外部滤波器、重用或缓存等配置会改走 Integrated。本次使用 Raw，未验证这些组合的帧率、闪烁或拖影。 |
 | 显示与集成 | 已跑通线性 HDR 到显示纹理。独立光栅海面、天空、雾没有全部接入光追积分器。测试没有计入游戏逻辑、UI 合成和窗口呈现，未测中端显卡或长时间显存波动。 |

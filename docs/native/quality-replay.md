@@ -1,8 +1,10 @@
 # Replay checks
 
+Run the commands below from [tileink_runtime](https://github.com/Jianqoq/tileink_runtime) with Tileink checked out as `../tileink`. The game and test driver live with the runtime. Keep the games’ local assets in that checkout.
+
 Compare native output with a candidate reconstruction mode. The [previous measurements](coast-performance.md) predate the unlit baseline and are unsuitable as regression thresholds for current builds.
 
-Run `./scripts/check_temporal.ps1 -Backend dx12 -Rounds 5` or `./scripts/check_temporal.ps1 -Backend vulkan -Rounds 5` from the repository root. Use Python 3 with NumPy and a release-capable Rust toolchain. The driver writes to `target/quality-<backend>`. Run devices sequentially. A saved game graphics profile may override the scene. Verify the attachment totals and disable overrides in the benchmark account before comparing. A previously built Breakwater quality executable can be supplied with `-Executable`.
+Run `./scripts/check_temporal.ps1 -Backend dx12 -Rounds 5` or `./scripts/check_temporal.ps1 -Backend vulkan -Rounds 5` from the runtime repository root. Use Python 3 with NumPy and a release-capable Rust toolchain. The driver writes to `target/quality-<backend>`. Run devices sequentially. A saved game graphics profile may override the scene. Verify the attachment totals and disable overrides in the benchmark account before comparing. A previously built Breakwater quality executable can be supplied with `-Executable`.
 
 The runner starts the Breakwater project with its Studio playback implementation. It waits for the streaming workers, draws 20 warmup frames and times 90 draws with a fixed scene clock. Peak managed process memory and GPU times come from the active backend. One static image and 16 forward-motion frames follow. The timing excludes readback, simulation and presentation. It measures steady viewport throughput. It cannot predict interactive window latency. The script alternates run order, uses medians for timing and compares the last captures to a 2 × 2 spatial supersampling reference.
 

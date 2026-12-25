@@ -6,7 +6,7 @@ These APIs use one native context and its submission queue. Build with exactly o
 
 `Canvas::push_viewport(rect, size, sampling, producer)` records an immutable frame identity in the scene. The native renderer invokes its producer with the actual window context, checks the returned texture, and retains the allocation while that recording is resident. A new scene recording publishes the next frame. A move or an unrelated UI repaint reuses the existing texture. The producer owns queue receipts and must retire them. Provide distinct output textures for simultaneous views and never return the current Canvas target.
 
-The [native viewer](../../viewer/README.md) binds a `gfx_ui::elements::CanvasScene` to a `CanvasView`. Its producer shares the window device and hands the GPU result directly to Canvas. This avoids both per-frame CPU pixels and a second rendering device. Independent `Renderer3D` instances can use different antialiasing modes on one Canvas.
+The [native viewer](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/viewer/README.md) binds a `gfx_ui::elements::CanvasScene` to a `CanvasView`. Its producer shares the window device and hands the GPU result directly to Canvas. This avoids both per-frame CPU pixels and a second rendering device. Independent `Renderer3D` instances can use different antialiasing modes on one Canvas.
 
 ## Bind a producer to Canvas
 

@@ -53,7 +53,7 @@ The first graph implementation reserved a dynamically indexed array of 25 RGB re
 
 Re-placing imported scenes previously reconstructed raw model nodes and dropped component edits. Library placement now duplicates a live subtree and reports a missing root after the last copy is deleted. Cell paths follow the owning scene across additive imports and saves. Export checks the reachable leaf documents and embedded model recipes. Extraction, streaming and presentation tolerate a temporarily detached window scene. Streaming still rebuilds the combined model on residency changes. It does not persist dynamic cell state.
 
-Static captures and live views now share the light budget and ordering, including fill and rim. A document revision and the source model guard worker commits. Regression coverage includes stale captures, undo, save, reload, independent diffuse and reflection weights, point and spot shadows, and emission under GTAO. The [lighting guide](../../../viewer/README.md#baked-lighting) lists the remaining capture approximations.
+Static captures and live views now share the light budget and ordering, including fill and rim. A document revision and the source model guard worker commits. Regression coverage includes stale captures, undo, save, reload, independent diffuse and reflection weights, point and spot shadows, and emission under GTAO. The [lighting guide](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/viewer/README.md#baked-lighting) lists the remaining capture approximations.
 
 ## GPU execution
 

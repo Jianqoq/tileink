@@ -2,7 +2,9 @@
 
 Tileink is a tile-based GPU renderer for Rust. It provides immediate `Canvas` recording and a transactional `RetainedScene`, with paths, text, images, gradients, layers, masks, filters, and SVG. An optional indexed 3D viewport shares native textures with both 2D paths.
 
-The native `Renderer3D` renders unlit meshes, material graphs, particles, sky, ocean and fog without a Bevy dependency. [bevy_tileink](bevy_tileink/README.md) adapts Bevy worlds for [Studio](viewer/README.md) and the standalone games.
+The native `Renderer3D` renders unlit meshes, material graphs, particles, sky, ocean and fog without a Bevy dependency. [bevy_tileink](https://github.com/Jianqoq/bevy_tileink/blob/main/README.md) adapts Bevy worlds for [Studio](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md) and the [runtime and games](https://github.com/Jianqoq/tileink_runtime). Check out the private application repositories alongside Tileink when using the sibling paths below.
+
+Use [Tileink Demo](https://github.com/Jianqoq/tileink_demo) on Windows to load [local scene packages](scripts/blender/README.md#standalone-scene-player-on-windows), fly through a full-window scene, or benchmark the renderer without an interface. Start it with `cargo run --release --manifest-path ../tileink_demo/Cargo.toml`. F12 toggles the settings overlay.
 
 Tileink’s [long-term goal](ROADMAP.md#项目长期目标) is to give high-quality offline rendering and real-time game rendering equal priority in its 3D renderer.
 
@@ -47,7 +49,7 @@ edges where the recorder retains them and runs only when requested.
 
 The [Blender extension](scripts/blender/README.md) provides a Tileink viewport and final renders on Windows. The [native ray plugin API](docs/native/render-plugins.md) exposes per-view reconstruction and ordered linear effects. It supports raw output and native DLSS Ray Reconstruction with RTXPT-style guides.
 
-Open the [interactive model viewer](viewer/README.md) with `cargo run --release --manifest-path viewer/Cargo.toml`. The independent application uses native gfx_ui and Shadcn controls. It accepts GLB, glTF, OBJ with MTL, and ASCII or binary STL. Its desktop and importer dependencies stay out of the renderer crate.
+Open the [interactive model viewer](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md) with `cargo run --release --manifest-path ../tileink_viewer/Cargo.toml`. The independent application uses native gfx_ui and Shadcn controls. It accepts GLB, glTF, OBJ with MTL, and ASCII or binary STL. Its desktop and importer dependencies stay out of the renderer crate.
 
 Run `cargo run --release --example texture_producer` to sample a moving GPU input in two rounded rectangles. The [native rendering guide](docs/native/texture-exchange.md) covers content versions, synchronization, graph lifetimes and the viewport API.
 

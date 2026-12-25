@@ -20,7 +20,7 @@ Standards had three findings, highest severity high for persistent output feedba
 The five findings above resulted in three changes.
 
 - Validate imports against both native allocation identities and persistent outputs retained from earlier frames before recording a pass. Clones share an import. Independent wrappers for a live allocation are rejected. Regression coverage lives in `tests/render_graph.rs` and `src/native/runtime/tests/interop_gpu.rs`.
-- Index the active resources in each batch. This removes repeated scans as the number of material textures grows. The [viewer verification notes](../../viewer/README.md#verification) give the workload, timing method and results.
+- Index the active resources in each batch. This removes repeated scans as the number of material textures grows. The [viewer verification notes](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/viewer/README.md#verification) give the workload, timing method and results.
 - Rebind transient passes when the visible material count changes. The HDR target and size-dependent attachments survive. The `changing_material_count_keeps_hdr_storage` test covers this behavior.
 
 The subsequent [layered material implementation](surface-materials.md) has separate tests for map transforms, transparency, transmission and view-local reconstruction. The review above describes the earlier renderer.

@@ -27,38 +27,40 @@ Tileink 的职责从接收绘制命令、渲染场景和 GPU 资源开始，到�
 
 ## 下一阶段　Bevy 场景编辑器与独立渲染后端
 
-**已接入**　[Tileink Studio](viewer/README.md) 从独立 Viewer 演进为 Bevy 场景编辑器。gfx_ui 和 Shadcn 负责原生窗口、自定义标题栏与控件。Bevy App、ECS 和 TransformPlugin 维护实体、父子关系与变换。Tileink 在同一设备上绘制 3D、合成界面并呈现。原有直接打开模型的方式保留，核心 crate 不依赖 Bevy 或编辑器。
+以下保留项目的实现记录。Tileink 仓库维护 2D 和 3D 渲染器。[Bevy 适配](https://github.com/Jianqoq/bevy_tileink)、[Studio](https://github.com/Jianqoq/tileink_viewer)、[运行时与游戏](https://github.com/Jianqoq/tileink_runtime)和[独立演示与性能测试](https://github.com/Jianqoq/tileink_demo)分别维护在私有仓库中。
 
-**运行时**　[bevy_tileink](bevy_tileink/README.md) 提供独立后端。[tileink_runtime](tileink_runtime/README.md) 让编辑器预览和独立游戏使用同一份场景、反射组件与 Bevy 调度。游戏窗口由 Bevy Winit 驱动。Tileink 负责 GPU 资源、绘制、合成和呈现。
+**已接入**　[Tileink Studio](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md) 从独立 Viewer 演进为 Bevy 场景编辑器。gfx_ui 和 Shadcn 负责原生窗口、自定义标题栏与控件。Bevy App、ECS 和 TransformPlugin 维护实体、父子关系与变换。Tileink 在同一设备上绘制 3D、合成界面并呈现。原有直接打开模型的方式保留，核心 crate 不依赖 Bevy 或编辑器。
+
+**运行时**　[bevy_tileink](https://github.com/Jianqoq/bevy_tileink/blob/main/README.md) 提供独立后端。[tileink_runtime](https://github.com/Jianqoq/tileink_runtime/blob/main/README.md) 让编辑器预览和独立游戏使用同一份场景、反射组件与 Bevy 调度。游戏窗口由 Bevy Winit 驱动。Tileink 负责 GPU 资源、绘制、合成和呈现。
 
 | 顺序 | 交付内容 | 验收依据 |
 | --- | --- | --- |
 | P0 已实施 | 审查原生资源生命周期、失败回收和纹理反馈。缓存管线与 Metal 着色器库，按连续实例合批，按需运行辅助通道。Viewer 固定远程依赖 | [审查与实测](docs/native/audits/studio-integration.md)。Windows 验证 DX12 和 Vulkan。Metal 真机后续单独验证 |
-| P0 编辑器首版 | 场景树与视口拾取联动，支持局部变换、共享材质、复制与删除子树、撤销重做、保存和重开 `.tkscene` | [场景测试](viewer/tests/editor.rs) 检查 ECS 传播、资产引用与无效文件。窗口测试覆盖拾取、编辑、缩放和 AA 切换 |
+| P0 编辑器首版 | 场景树与视口拾取联动，支持局部变换、共享材质、复制与删除子树、撤销重做、保存和重开 `.tkscene` | [场景测试](https://github.com/Jianqoq/tileink_viewer/blob/main/tests/editor.rs) 检查 ECS 传播、资产引用与无效文件。窗口测试覆盖拾取、编辑、缩放和 AA 切换 |
 | P0 已实施 | 独立适配 crate `bevy_tileink`。从 [native_window](examples/native_window) 提取同设备的呈现逻辑。Bevy 负责窗口事件，Tileink 负责图像获取、提交、呈现与重建 | 关闭默认绘制路径及其依赖的渲染插件。单窗口、单相机、一个旋转网格和 Canvas 叠加。验证缩放、最小化、恢复、重建与关闭，主循环无需 CPU 像素回读 |
-| P0 已实施 | [复审与架构调整](docs/native/audits/bevy-runtime.md)。按实体代际提取变换、层级可见性、灯光和模型实例，跟踪 Bevy 资产更新 | [提取测试](bevy_tileink/tests/extraction.rs) 验证父子变换、删除与 ID 复用。桌面示例验证最小化、材质变更和恢复 |
-| P0 已实施 | 编辑器与独立游戏共用场景入口，支持 Play、Pause、Step、Resume、Stop。设置页管理外观、视口、预览帧率及快捷键 | [运行时](tileink_runtime/tests/game.rs) 和[播放测试](tileink_runtime/tests/playback.rs) 验证场景一致性、固定步、停止隔离及重做历史 |
-| P0 已实施 | 工程、输入、资源热重载和 Scene / Game 双视口 | [工程运行时](tileink_runtime/README.md)共用模拟和静态 GPU 资源，每个视口独立维护相机、分辨率、AA 与历史 |
-| P0 已实施 | [架构复审](docs/native/audits/studio-projects.md)、Bevy 原生组件、场景创建与层级、可信工程的 Rust 自动重编译与会话恢复 | [组件测试](bevy_tileink/tests/native.rs)、[创建与恢复测试](tileink_runtime/tests/creation.rs)覆盖原生网格、材质、相机、灯光、撤销及未保存文档 |
+| P0 已实施 | [复审与架构调整](docs/native/audits/bevy-runtime.md)。按实体代际提取变换、层级可见性、灯光和模型实例，跟踪 Bevy 资产更新 | [提取测试](https://github.com/Jianqoq/bevy_tileink/blob/main/tests/extraction.rs) 验证父子变换、删除与 ID 复用。桌面示例验证最小化、材质变更和恢复 |
+| P0 已实施 | 编辑器与独立游戏共用场景入口，支持 Play、Pause、Step、Resume、Stop。设置页管理外观、视口、预览帧率及快捷键 | [运行时](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/game.rs) 和[播放测试](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/playback.rs) 验证场景一致性、固定步、停止隔离及重做历史 |
+| P0 已实施 | 工程、输入、资源热重载和 Scene / Game 双视口 | [工程运行时](https://github.com/Jianqoq/tileink_runtime/blob/main/README.md)共用模拟和静态 GPU 资源，每个视口独立维护相机、分辨率、AA 与历史 |
+| P0 已实施 | [架构复审](docs/native/audits/studio-projects.md)、Bevy 原生组件、场景创建与层级、可信工程的 Rust 自动重编译与会话恢复 | [组件测试](https://github.com/Jianqoq/bevy_tileink/blob/main/tests/native.rs)、[创建与恢复测试](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/creation.rs)覆盖原生网格、材质、相机、灯光、撤销及未保存文档 |
 | 3D 基线 | 无光照材质、天空、雾和水体 | [材质与背景隔离测试](tests/surface_materials.rs) |
 | P1 已实施 | 窗内停靠与浮动布局、预制体、动画预览、构建日志与终端、独立游戏目录导出 | [工作流和限制](docs/native/studio-projects.zh-CN.md)。预制体同步同一结构的值，发行目录包含启动场景与工程资源 |
-| P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节世界变换、逆绑定与形态权重。Tileink GPU 计算蒙皮矩阵，先做 Morph 再蒙皮，颜色、深度和运动通道共用变形结果 | [动画测试](tileink_runtime/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
-| P0 已实施 | [本轮架构复审](docs/native/audits/studio-game.md)、柔和浮层阴影与第三人称游戏 [Cloudstep](games/cloudstep/README.md) | Studio 和独立宿主共用关卡、输入与 Canvas HUD。自动回放覆盖通关、掉落重生与重新开始 |
-| P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](bevy_tileink/tests/compression.rs)。已支持 BC1–BC7、ETC2、EAC 和 ASTC LDR 原生块采样、保留源 mip、按设备能力选择 Basis 转码格式。[限制与回退](bevy_tileink/README.md) |
+| P1 动画已实施 | Bevy 求值关键帧、动画图和层级。适配层提取关节世界变换、逆绑定与形态权重。Tileink GPU 计算蒙皮矩阵，先做 Morph 再蒙皮，颜色、深度和运动通道共用变形结果 | [动画测试](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/animation.rs)与 [GPU 回读测试](src/native/scene3d/lifetime_tests.rs)。Windows DX12 与 Vulkan 已验证 |
+| P0 已实施 | [本轮架构复审](docs/native/audits/studio-game.md)、柔和浮层阴影与第三人称游戏 [Cloudstep](https://github.com/Jianqoq/tileink_runtime/blob/main/games/cloudstep/README.md) | Studio 和独立宿主共用关卡、输入与 Canvas HUD。自动回放覆盖通关、掉落重生与重新开始 |
+| P0 已实施 | Draco、Meshopt、Basis Universal 与 RGBA8 KTX2 导入，异步请求、依赖校验和共享模型缓存 | [压缩与缓存测试](https://github.com/Jianqoq/bevy_tileink/blob/main/tests/compression.rs)。已支持 BC1–BC7、ETC2、EAC 和 ASTC LDR 原生块采样、保留源 mip、按设备能力选择 Basis 转码格式。[限制与回退](https://github.com/Jianqoq/bevy_tileink/blob/main/README.md) |
 | P0 已实施 | 实例合批、逐通道视锥剔除、静态模型最多三级简化、DX12 和 Vulkan 上的大批量间接绘制 | [可见性回读测试](tests/scene_scale.rs)。GPU 生成可见实例和绘制参数，大批量不透明场景由 GPU 选择 LOD，CPU 负责网格绑定。小场景及 Metal 使用直接绘制 |
-| P0 已实施 | [资源与间接绘制审查](docs/native/audits/studio-resources.md)、Canvas 游戏 UI 和可视化编辑、1 万到 10 万实例压力测试 | [交互与编辑测试](tileink_runtime/tests/ui.rs)、[分项耗时与显存](docs/native/audits/scene-stress.md) |
-| P1 已实施 | 每视口独立控制 Bloom、景深、运动模糊和体积雾 | [处理顺序与限制](viewer/README.md#viewport-effects)、[像素回读测试](tests/core_materials.rs) |
-| P1 已实施 | Avian 碰撞体、刚体与角色控制，局部变换时间轴和状态切换，缩略图、多选、搜索与拖放材质 | [物理](tileink_runtime/tests/physics.rs)、[关键帧与混合](tileink_runtime/tests/timeline.rs)、[批量操作](tileink_runtime/tests/batch.rs) |
-| P2 已实施 | [Cloudstep](games/cloudstep/README.md) 第三人称游戏 | [真实输入回放](games/cloudstep/tests/game.rs)覆盖移动、脉冲战斗、受伤重试、暂停与通关。守卫使用物理查询与关键帧动画，游戏共用 Canvas 菜单和合成音效 |
-| P0 性能 | [内置 Profiler](viewer/README.md#profiler)、持久化绘制与增量上传、GPU LOD、当前帧 Hi-Z、批量姿态与动画 LOD | [双后端测量和回退边界](docs/native/audits/studio-production.md#measurements) |
-| P0 审查 | [热重载与历史、输入、动画缓存、角色控制和视口隔离](docs/native/audits/studio-production.md) | [重载](tileink_runtime/tests/reload.rs)、[视口](tileink_runtime/tests/views.rs)和[变换操作](viewer/tests/gizmo.rs)回归测试 |
-| P1 工作区 | 三面板停靠、调整尺寸、层级树折叠与右键菜单、资源缩略图网格、[可视化材质图](viewer/README.md#material-graph) | 节点编辑和自定义片元表达式共享 24 条指令的有界程序，接入预览、存档和游戏执行 |
-| P1 场景 | 异步叠加场景、嵌套预制体、按相机或角色加载世界分区 | [场景合并](tileink_runtime/tests/layers.rs)、[分区与卸载](tileink_runtime/tests/partition.rs)、[预制体](tileink_runtime/tests/prefab.rs) |
-| P2 游戏 | [Cloudstep 第二关 Moonrise](games/cloudstep/README.md)，加入冲刺、俯冲守卫、粒子、配乐和存档 | [按键回放](games/cloudstep/tests/game.rs)从第二座收集岛中断并读档，随后完成全部目标和终点 |
+| P0 已实施 | [资源与间接绘制审查](docs/native/audits/studio-resources.md)、Canvas 游戏 UI 和可视化编辑、1 万到 10 万实例压力测试 | [交互与编辑测试](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/ui.rs)、[分项耗时与显存](docs/native/audits/scene-stress.md) |
+| P1 已实施 | 每视口独立控制 Bloom、景深、运动模糊和体积雾 | [处理顺序与限制](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#viewport-effects)、[像素回读测试](tests/core_materials.rs) |
+| P1 已实施 | Avian 碰撞体、刚体与角色控制，局部变换时间轴和状态切换，缩略图、多选、搜索与拖放材质 | [物理](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/physics.rs)、[关键帧与混合](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/timeline.rs)、[批量操作](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/batch.rs) |
+| P2 已实施 | [Cloudstep](https://github.com/Jianqoq/tileink_runtime/blob/main/games/cloudstep/README.md) 第三人称游戏 | [真实输入回放](https://github.com/Jianqoq/tileink_runtime/blob/main/games/cloudstep/tests/game.rs)覆盖移动、脉冲战斗、受伤重试、暂停与通关。守卫使用物理查询与关键帧动画，游戏共用 Canvas 菜单和合成音效 |
+| P0 性能 | [内置 Profiler](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#profiler)、持久化绘制与增量上传、GPU LOD、当前帧 Hi-Z、批量姿态与动画 LOD | [双后端测量和回退边界](docs/native/audits/studio-production.md#measurements) |
+| P0 审查 | [热重载与历史、输入、动画缓存、角色控制和视口隔离](docs/native/audits/studio-production.md) | [重载](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/reload.rs)、[视口](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/views.rs)和[变换操作](https://github.com/Jianqoq/tileink_viewer/blob/main/tests/gizmo.rs)回归测试 |
+| P1 工作区 | 三面板停靠、调整尺寸、层级树折叠与右键菜单、资源缩略图网格、[可视化材质图](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#material-graph) | 节点编辑和自定义片元表达式共享 24 条指令的有界程序，接入预览、存档和游戏执行 |
+| P1 场景 | 异步叠加场景、嵌套预制体、按相机或角色加载世界分区 | [场景合并](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/layers.rs)、[分区与卸载](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/partition.rs)、[预制体](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/prefab.rs) |
+| P2 游戏 | [Cloudstep 第二关 Moonrise](https://github.com/Jianqoq/tileink_runtime/blob/main/games/cloudstep/README.md)，加入冲刺、俯冲守卫、粒子、配乐和存档 | [按键回放](https://github.com/Jianqoq/tileink_runtime/blob/main/games/cloudstep/tests/game.rs)从第二座收集岛中断并读档，随后完成全部目标和终点 |
 | P0 已实施 | [8,227 行复审与依赖修复](docs/native/audits/studio-open-world.md)、材质图异步预热和磁盘缓存、分区独立驻留与预算、嵌套拆分与独立面板窗口 | DX12 和 Vulkan 空应用缓存时，材质图交互分别为 385 和 344 ms。最终着色仍需等待编译完成。多显示器迁移与 Metal 真机待验 |
-| P1 已实施 | [地形编辑与分块 LOD](viewer/README.md#terrain)、[状态机、混合树、事件与 IK](viewer/README.md#animation-and-physics)、[GPU 粒子和导航](viewer/README.md#particles-and-navigation) | [动态避障与行为跟踪](tileink_runtime/tests/navigation.rs)。适用于单层地形、直线拖尾和一维动画混合 |
-| P2 已实施 | [Windglass](games/windglass/README.md) 开放山谷、向导、角色动画、探索与任务 | [按键通关回放](games/windglass/tests/quest.rs)覆盖非顺序激活、重复交互、交付、暂停与重开 |
-| 编辑器已实施 | [Bevy 自定义组件反射](viewer/tests/inspector.rs)、[三轴操作](viewer/tests/gizmo.rs)与[多资源场景](viewer/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
+| P1 已实施 | [地形编辑与分块 LOD](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#terrain)、[状态机、混合树、事件与 IK](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#animation-and-physics)、[GPU 粒子和导航](https://github.com/Jianqoq/tileink_viewer/blob/main/README.md#particles-and-navigation) | [动态避障与行为跟踪](https://github.com/Jianqoq/tileink_runtime/blob/main/tests/navigation.rs)。适用于单层地形、直线拖尾和一维动画混合 |
+| P2 已实施 | [Windglass](https://github.com/Jianqoq/tileink_runtime/blob/main/games/windglass/README.md) 开放山谷、向导、角色动画、探索与任务 | [按键通关回放](https://github.com/Jianqoq/tileink_runtime/blob/main/games/windglass/tests/quest.rs)覆盖非顺序激活、重复交互、交付、暂停与重开 |
+| 编辑器已实施 | [Bevy 自定义组件反射](https://github.com/Jianqoq/tileink_viewer/blob/main/tests/inspector.rs)、[三轴操作](https://github.com/Jianqoq/tileink_viewer/blob/main/tests/gizmo.rs)与[多资源场景](https://github.com/Jianqoq/tileink_viewer/blob/main/tests/multi_asset.rs)。文件菜单统一管理打开、导入、保存和另存为 | 自定义数据组件按类型注册。局部手柄支持非等比父变换。工程按源文件区分同名资源，重复实例共用网格和贴图 |
 
 **职责边界**　不在 Tileink 核心重复实现 ECS、游戏对象、通用资源服务器、动画状态机或编辑器交互。编辑器当前用 gfx_ui 驱动窗口，通用游戏宿主另由 Bevy 驱动。使用 Tileink 自己的 SurfaceMaterial，按组件提取 Bevy 网格、透视相机。保留 Tileink 现有的宿主自管输出契约，Bevy 后端由适配层统一管理呈现，同一窗口只能有一个呈现者。
 

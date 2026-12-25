@@ -19,7 +19,7 @@
 6. Probe visibility compares axial travel with directional depth moments before combining directions. This stops one open direction from overwhelming the blocked direction at a wall. A change in depth invalidates stale radiance during temporal reuse. The existing finite-bounce solver remains an approximation.
 7. The water footprint fades unresolved wave bands and retains slope variance for rough reflections. Cloud lighting includes a broad secondary lobe and the atmosphere includes bounded secondary scattering. Neither is a complete multiple-scattering transport solution. Wave animation contributes to raw temporal differences.
 8. [Replay methodology](../quality-replay.md) defines reference generation and alert thresholds.
-9. [Headland](../../../games/headland/README.md) uses authored streaming tiers. Its shoreline experiment compares all scans against near scans plus shelf proxies. The comparison keeps the additional renderer LOD cut disabled on both sides.
+9. [Headland](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/games/headland/README.md) uses authored streaming tiers. Its shoreline experiment compares all scans against near scans plus shelf proxies. The comparison keeps the additional renderer LOD cut disabled on both sides.
 
 ## Curved receivers
 

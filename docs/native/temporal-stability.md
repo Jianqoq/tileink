@@ -22,7 +22,7 @@ The original rigid glTF primitive remains usable by ordinary readers. In its `ex
 { "extras": { "tileinkLods": [{ "mesh": 12, "error": 0.02, "axis": "Z" }] } }
 ```
 
-See [the exporter](../../games/breakwater/tools/filtered.py), [asset validation](../../bevy_tileink/src/asset/lods.rs), [projection](../../src/native/scene3d/visibility.rs) and temporal resolve.
+See [the exporter](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/games/breakwater/tools/filtered.py), [asset validation](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/bevy_tileink/src/asset/lods.rs), [projection](../../src/native/scene3d/visibility.rs) and temporal resolve.
 
 ## Paired measurements
 

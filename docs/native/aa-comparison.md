@@ -68,7 +68,7 @@
 
 ## 复现
 
-按 [Viewer 说明](../../viewer/README.md)准备工作区。在仓库根目录运行以下命令，最后一个参数替换为本地模型路径。省略模型路径时使用瓷瓶。可通过 `TILEINK_NATIVE_GPU` 指定本机适配器。
+按 [Viewer 说明](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/viewer/README.md)准备工作区。在仓库根目录运行以下命令，最后一个参数替换为本地模型路径。省略模型路径时使用瓷瓶。可通过 `TILEINK_NATIVE_GPU` 指定本机适配器。
 
 ```powershell
 $env:RAYON_NUM_THREADS = '1'
@@ -78,7 +78,7 @@ cargo run --release --manifest-path viewer/Cargo.toml --example aa_compare --no-
 cargo run --release --manifest-path viewer/Cargo.toml --example aa_compare --no-default-features --features vulkan -- target/WaterBottle.glb
 ```
 
-[对比程序](../../viewer/examples/aa_compare.rs)把 JSON 写到标准输出。没有 GPU 时间戳或显存查询能力时对应字段为 `null`。不支持的 MSAA 档位标为 `supported: false`。
+[对比程序](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/viewer/examples/aa_compare.rs)把 JSON 写到标准输出。没有 GPU 时间戳或显存查询能力时对应字段为 `null`。不支持的 MSAA 档位标为 `supported: false`。
 
 ## 适用范围
 

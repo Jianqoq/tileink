@@ -1,6 +1,6 @@
 # 原生光追视口的 G-buffer 与资源生命周期
 
-本次沿 [Bevy 视口](../../bevy_tileink/src/gpu.rs) → [原生帧入口](../../src/native/scene3d/pbr/rays.rs) → [主可见性](../../src/native/scene3d/sampling/scene/visibility.rs) → [传输](../../src/native/scene3d/sampling/scene/reference.rs) → 显示与读回审查。覆盖 DX12 和 Vulkan，保持原生分辨率。性能基线取本次改动开始时的工作区，包含上一轮自适应和 HDRI 修改，构建前只加入相同的测量与读回逻辑。不能直接用更早的提交或只计积分器的测试替代。
+本次沿 [Bevy 视口](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/bevy_tileink/src/gpu.rs) → [原生帧入口](../../src/native/scene3d/pbr/rays.rs) → [主可见性](../../src/native/scene3d/sampling/scene/visibility.rs) → [传输](../../src/native/scene3d/sampling/scene/reference.rs) → 显示与读回审查。覆盖 DX12 和 Vulkan，保持原生分辨率。性能基线取本次改动开始时的工作区，包含上一轮自适应和 HDRI 修改，构建前只加入相同的测量与读回逻辑。不能直接用更早的提交或只计积分器的测试替代。
 
 [逐项 CSV](hybrid-gbuffer.csv) · [视口使用说明](live-rays.md) · [测量程序](../../scripts/reference/viewport_sweep.py) · [核对程序](../../scripts/reference/viewport_review.py) · [场景来源](native-hdri.md)
 

@@ -18,15 +18,15 @@ The worker requires a supported hardware ray query device and Tileink's normal s
 
 ### Standalone scene player on Windows
 
-Export one evaluated frame from a trusted Blender scene with an active perspective camera. Run these commands from the repository root. Use an empty output directory and keep the binary assets beside `scene.json`.
+Check out the private [tileink_demo](https://github.com/Jianqoq/tileink_demo) repository beside Tileink. Export one evaluated frame from a trusted Blender scene with an active perspective camera. Run these commands from the repository root. Use an empty output directory and keep the binary assets beside `scene.json`.
 
 ```powershell
 & "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
-cargo run --release --example scene_player -- target/scene-player/Demo --size 1280x720
-cargo run --release --no-default-features --features vulkan --example scene_player -- target/scene-player/Demo
+cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo --size 1280x720
+cargo run --release --no-default-features --features vulkan --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo
 ```
 
-The Rust app loads a static bridge v2 package locally. Leave out the path to choose a manifest in a file dialog. It uses the original mesh detail, Path, 1 SPP and six bounces. RAW is the default export. To use RR F, configure `TILEINK_DLSS_RR` with the absolute path to your local bridge and pass `--rr` at export or launch. Use `--raw` at launch to override the package. Bake plugin simulation geometry first. The player does not run Blender, simulation code or a timeline.
+The Rust app loads a bridge v2 package locally. Without a path, click the empty viewport to open a scene or press F12 to add a folder. It uses the original mesh detail, Path, 1 SPP and six bounces. RAW is the default export. To use RR F, configure `TILEINK_DLSS_RR` with the absolute path to your local bridge and pass `--rr` at export or launch. Use `--raw` at launch to override the package. Bake plugin simulation geometry first. The demo can replay exported emissive keyframes. It does not run Blender or re-evaluate simulations.
 
 For a Blender import retaining the original glTF UVs and source names, add `--rtxpt-scene "D:/Assets/demo.scene.json"` to the export command. Set `RTXPTModel` on the material and use `RTXPTMaterial` if the name changed. The importer checks `Materials/demo.scene/` before `Materials/` next to the JSON. It reads original 2D DX10 BC7 mip chains, restores the original V coordinate before tangent generation, and converts the specular/gloss maps at shading time. Keep the local asset tree intact during export. Materials without a match keep Blender inputs. The LDR resize option does not shrink the original DDS data. Use this option separately from `--rtxpt-materials`.
 
@@ -46,12 +46,13 @@ In an existing manifest the same camera settings are `"display": {"tone_map":"Ha
 
 To compare player appearance, meter each full HDR frame with the same camera settings before cropping. To compare light transport, use the original linear buffers or one shared fixed exposure. Label these comparisons separately. A fixed gain can differ substantially from the player’s automatic exposure.
 
-Hold the right mouse button to look around. Use WASD to move, Q/E to descend or ascend, Shift to move faster and Home to restore the camera. Esc exits. In the standalone player, **F12** opens and closes the settings panel. This leaves camera and RR history intact. In Blender, F12 still renders an image. Use **Save PNG** in the player to write a scene-only frame to the working directory. Normal presentation stays on the GPU.
+Hold the right mouse button to look around. Use WASD to move, Q/E to descend or ascend, Shift to move faster and Home to restore the camera. Esc exits. In the standalone player, **F12** opens and closes the settings panel. This leaves camera and RR history intact. In Blender, F12 still renders an image. Use **Save PNG** in the player to write a scene-only frame to `captures/` in the working directory. Normal presentation stays on the GPU.
 
 - **Rendering** controls reconstruction, samples per pixel, maximum bounces, lighting percentage, path roulette, ORCA, SHaRC, Reflex and queue ahead. Grayed controls indicate unavailable hardware or incompatible options. Use the mouse wheel over the panel on a short window.
-- **Tuning & timing** adjusts display exposure, roulette threshold and ORCA parameters. **3D GPU** divides 1,000 by the mean GPU milliseconds for completed scene submissions, including path tracing, RR and display conversion. The panel and presentation run separately. The rolling window covers at most 60 renders, with a GPU P95 and stage breakdown. Without timestamps this value stays unavailable. **Presented** uses elapsed time between presents, including the UI and waits.
+- **Tuning & timing** adjusts display exposure, roulette threshold and ORCA parameters. **3D GPU** divides 1,000 by the mean GPU milliseconds for completed scene submissions, including path tracing, RR and display conversion. The panel and presentation run separately. The timing tab shows stage averages over recent samples and P95 over up to 60 samples. Without timestamps this value stays unavailable. **Presented** uses elapsed time between presents, including the UI and waits.
 - Set `--reflex`, `--reflex-boost` or `--no-reflex` on startup. Reflex is off by default. The player uses NVAPI on DX12 or `VK_NV_low_latency2` on Vulkan and continues with Reflex disabled if the driver cannot enable it. Boost can draw more power. Use `--orca` / `--no-orca` and `--sharc` / `--no-sharc` independently to override the package.
-- For a short hidden-window check, `--smoke target/scene-player/check` presents 16 frames, toggles the panel and saves the initial view, moved view and both panel pages. File writes interrupt the presentation cadence.
+- **Sample interval** controls how often to measure scene GPU time (500 ms initially). Pin **3D GPU** and **Presented** independently. With the panel hidden and both counters unpinned, interactive timing is off.
+- **Run benchmark** warms up for 30 frames, then times 30 consecutive scene frames and saves a report in `benchmarks/`. For a repeatable headless run, use `cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo --size 1920x1080 --benchmark --warmup 30 --frames 30 --output report.json --snapshot image.png`. Choose new output names per run. Use `--rr` for RR F with a local bridge.
 
 ### DLSS Ray Reconstruction
 
@@ -77,9 +78,9 @@ Under Material → Tileink, **Ignore for direct light shadows** lets direct ligh
 
 **Lighting pixels** controls the fraction of pixels that trace lighting paths per frame. Choose 100% (default), 75%, 50% or 25%. RR runs at native resolution in DLAA mode for every choice. Camera visibility, visible emission and guides cover the whole frame. Selected pixels rotate and receive inverse probability weights for lighting. Low rates can cause noise or flicker on moving highlights and disocclusions. This setting is independent of output size.
 
-Use `--rr --trace-percent 75` with `export_player.py` or `scene_player`. Open **F12 → Rendering → Lighting pixels** in the player to choose a rate. For rates below 100%, select 1 SPP with RR and switch off both caches. Blender keeps the saved preference but exports 100% while other options conflict. A bridge request that explicitly sets an incompatible `trace_percent` fails validation. Older manifests default to 100%.
+Use `--rr --trace-percent 75` with `export_player.py` or `tileink_demo`. Open **F12 → Rendering → Lighting pixels** in the player to choose a rate. For rates below 100%, select 1 SPP with RR and switch off both caches. Blender keeps the saved preference but exports 100% while other options conflict. A bridge request that explicitly sets an incompatible `trace_percent` fails validation. Older manifests default to 100%.
 
-Both `export_player.py` and `scene_player` support `--max-bounces 0..32` and `--roulette` / `--no-roulette`. Export defaults to six secondary interactions and roulette enabled. The player uses the saved settings unless overridden. Regenerate old Hybrid exports as Path and remove retired light-selection flags.
+Both `export_player.py` and `tileink_demo` support `--max-bounces 0..32` and `--roulette` / `--no-roulette`. Export defaults to six secondary interactions and roulette enabled. The player uses the saved settings unless overridden. Regenerate old Hybrid exports as Path and remove retired light-selection flags.
 
 ### Ray geometry
 
@@ -113,7 +114,7 @@ The two pools accept 0–65536 MiB each. Allocations grow on demand. Zero disabl
 
 Tileink bakes supported posed cutouts on both ordinary and clustered ray geometry. Binary UV corners need no fixed triangle order. A mask only skips proven transparent coverage. Mixed opaque placements, arbitrary UVs and unsupported filters retain shader alpha testing. See the [measurements and Rust example](../../docs/native/mega-geometry-settings.md).
 
-Use `scene_player --queue-ahead` to submit one frame before waiting for the previous one. The player composites on the primary queue. This can raise throughput and increase input latency. The default waits for the current render.
+Use `tileink_demo --queue-ahead` to submit one frame before waiting for the previous one. The player composites on the primary queue. This can raise throughput and increase input latency. The default waits for the current render.
 
 The worker accepts `queue_ahead: true` for the same scheduling in static `timing_only` runs. It defaults to false. When `timing.frames_behind` is 1, GPU stages describe the preceding frame and `render_ms` includes waiting for it. Ignore the pipeline fill response with `timing.completed` false. Time a continuous sequence for throughput. Image readbacks drain pending work and always return the requested frame.
 
@@ -143,18 +144,16 @@ With Microsoft.Direct3D.D3D12 1.620 extracted to `target/agilitysdk`, you can bu
 
 Install `target/blender-620/tileink-windows-x64.zip` from disk. This version packages Microsoft's signed x64 `D3D12Core.dll` and exports the SDK selection from the DX12 executable at startup. The renderer and NGX share the same runtime. The standard package and any system-wide settings stay unchanged. A worker path override takes precedence over the bundled worker.
 
-The standalone player can opt into the same runtime. After the build above verifies and stages the Microsoft package, run these commands from the repository root. Keep the runtime folder beside the new executable. The ordinary player uses the system runtime.
+Tileink Demo can use this runtime. After staging the Microsoft package above, build with the `agility` feature and put the runtime folder next to the executable. Adjust the path if you set `CARGO_TARGET_DIR`.
 
 ```powershell
-cargo rustc --locked --release --no-default-features --features dx12 --example scene_player -- `
-    '-Clink-arg=/EXPORT:D3D12SDKVersion,DATA' '-Clink-arg=/EXPORT:D3D12SDKPath,DATA'
-if ($LASTEXITCODE) { throw "Player build failed" }
-$player = "target/scene-player/dx12-620"
+cargo build --locked --release --manifest-path ../tileink_demo/Cargo.toml --features agility
+if ($LASTEXITCODE) { throw "Demo build failed" }
+$player = "../tileink_demo/target/release"
 $runtime = "$player/Tileink.D3D12.620"
 New-Item -ItemType Directory -Force -Path $runtime | Out-Null
 Copy-Item -LiteralPath "target/blender-620/tileink/bin/Tileink.D3D12.620/D3D12Core.dll" -Destination $runtime
-Copy-Item -LiteralPath "target/release/examples/scene_player.exe" -Destination $player
-& "$player/scene_player.exe" target/scene-player/Demo --rr
+& "$player/tileink_demo.exe" target/scene-player/Demo --rr
 ```
 
 Both DX12 and Vulkan use hardware opacity micromaps when supported for eligible posed meshes and for rigid cutouts with repeated UV triangles and compatible BC7 alpha tests. Unknown coverage still goes through the shader. No export flag is needed.

@@ -29,7 +29,7 @@ GitHub's open Dependabot inventory at review time contained 78 alerts on the def
 
 The runtime now binds animated instances by placement, validates reload layouts before publishing, keeps animation scrubbing separate from game updates and retains all GPU receipts for a frame. The project handoff verifies the save destination and split mode. Floating panels and the File popup have ambient and contact shadows.
 
-[Cloudstep](../../../games/cloudstep/README.md) exercises the editor, input, standalone export and Canvas composition. A regression reproduces the missing game font database in a fresh renderer. The game emits outlines from the font database that performed shaping.
+[Cloudstep](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/games/cloudstep/README.md) exercises the editor, input, standalone export and Canvas composition. A regression reproduces the missing game font database in a fresh renderer. The game emits outlines from the font database that performed shaping.
 
 ### Cloudstep replay on DX12
 

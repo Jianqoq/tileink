@@ -29,5 +29,4 @@ mod platform;
     all(target_os = "windows", any(feature = "dx12", feature = "vulkan")),
     all(target_os = "macos", feature = "metal")
 ))]
-#[path = "../../bevy_tileink/src/surface/mod.rs"]
 mod surface;
