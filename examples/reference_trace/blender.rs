@@ -44,6 +44,9 @@ struct Instance {
     model: [f32; 16],
     material: Surface,
     emission_track: Option<usize>,
+    // An authored emitter remains two-sided at zero instantaneous power.
+    #[serde(default)]
+    emissive_surface: bool,
     gpu_material: Option<[u64; 2]>,
     // Optical properties can vary by object even when the mesh and
     // Blender material slots are shared. Some(0) is still a thin sheet.
@@ -138,6 +141,11 @@ mod source_tests {
         }))
         .unwrap();
         let plain = item.material_key();
+        assert!(!item.appearance().double_sided);
+        item.emissive_surface = true;
+        assert!(item.appearance().double_sided);
+        assert!(plain != item.material_key());
+        item.emissive_surface = false;
         item.material.spec_gloss = Some([0.5; 3]);
         let glossy = item.material_key();
         assert!(plain != glossy);
@@ -149,6 +157,7 @@ mod source_tests {
         let detailed = item.material_key();
         assert!(glossy != detailed);
         item.emission_track = Some(0);
+        assert!(item.appearance().double_sided);
         assert!(detailed != item.material_key());
         item.material.emission = [1.; 3];
         let both = item.material_key();
@@ -376,6 +385,7 @@ impl Instance {
                 texture,
                 spec_gloss.map(|rgb| rgb.map(f32::to_bits)),
                 self.emission_track,
+                self.emissive_surface,
                 emission_texture,
                 data_maps,
                 open_interface,
@@ -392,7 +402,9 @@ impl Instance {
         m.diffuse_transmission = self.thin_diffuse.unwrap_or(0.);
         m.cutoff = self.alpha_cutoff;
         m.blend = self.alpha_blend;
-        m.double_sided = self.material.emission != [0.; 3]
+        m.double_sided = self.emissive_surface
+            || self.emission_track.is_some()
+            || self.material.emission != [0.; 3]
             || m.open_interface
             || self.thin_diffuse.is_some()
             || m.cutoff.is_some()

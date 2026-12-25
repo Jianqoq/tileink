@@ -165,7 +165,16 @@ pub struct GpuLights {
     pub(super) extra: Sources,
 }
 
+/// Stable identities for the compact light keys. Analytic lights occupy the
+/// prefix, active instances follow in draw order and sky patches come last.
+#[derive(PartialEq, Eq)]
+pub(super) struct EmitterKeys {
+    pub analytic: u32,
+    pub meshes: Vec<(u64, std::ops::Range<u32>)>,
+}
+
 pub(super) struct LightSet {
+    pub keys: Rc<EmitterKeys>,
     pub sky_patches: bool,
     /// Instance masks and compact emitter ranges for BSDF hits.
     pub mesh_ranges: Vec<[u32; 4]>,
@@ -213,6 +222,10 @@ impl GpuLights {
         let data = device.upload([width as u32, rows as u32], &values)?;
         Ok(Self {
             base: Rc::new(LightSet {
+                keys: Rc::new(EmitterKeys {
+                    analytic: active as u32,
+                    meshes: Vec::new(),
+                }),
                 sky_patches: false,
                 mesh_ranges: Vec::new(),
                 mesh_pages: 0,
@@ -235,6 +248,7 @@ impl GpuLights {
     pub(super) fn release_analytic_cache(&mut self) {
         if self.base.distribution.get().is_some() || self.base.grid.borrow().is_some() {
             self.base = Rc::new(LightSet {
+                keys: Rc::clone(&self.base.keys),
                 sky_patches: false,
                 mesh_ranges: Vec::new(),
                 mesh_pages: 0,

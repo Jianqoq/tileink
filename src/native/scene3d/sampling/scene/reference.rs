@@ -815,13 +815,8 @@ impl GpuReferenceTracer {
         }
         let feedback_stamp = if features.nee_feedback {
             let s = nee_at::Stamp::capture(primary, input.settings, self.roulette_scale)?;
-            let continuous = nee_at::History::prepare(
-                &mut self.feedback,
-                &scene.map.adapter,
-                size,
-                set.active,
-                &s,
-            )?;
+            let continuous =
+                nee_at::History::prepare(&mut self.feedback, &scene.map.adapter, size, &set, &s)?;
             raw[18][0] = u32::from(continuous);
             raw[18][1] = u32::from(palette.has_glass && options.max_bounces >= 2);
             Some(s)

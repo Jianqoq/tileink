@@ -100,6 +100,7 @@ pub use update::{BuildPolicy, SceneStats, Update};
 mod diagnostic;
 mod material;
 pub use material::MaterialOutput;
+pub(in crate::native::scene3d) use material::PaletteChange;
 mod origin;
 pub use origin::SceneOrigin;
 mod motion;

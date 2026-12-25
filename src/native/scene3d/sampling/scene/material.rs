@@ -20,6 +20,8 @@ pub enum MaterialOutput {
 )]
 pub(super) struct Evaluation {
     pub revision: std::rc::Rc<()>,
+    // Changing emission invalidates light textures but leaves surface correspondence intact.
+    pub surface_revision: std::rc::Rc<()>,
     output: Option<MaterialPass>,
     table: Buffer,
     data: Vec<u8>,
@@ -440,17 +442,29 @@ fn rough_reflector_allows_diffuse_transmission_but_not_specular_events() {
     assert!(!rough_reflector(&m));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::native::scene3d) enum PaletteChange {
+    Unchanged,
+    Emission,
+    Surface,
+}
+
 impl Evaluation {
-    /// Match the actual encoded palette and texture identities. An atlas can
+    /// Compare the actual encoded palette and texture identities. An atlas can
     /// retain its first page across an edit to a different streamed segment.
-    pub(super) fn matches(&self, atlas: &pbr::Atlas, materials: &[pbr::Material]) -> Result<bool> {
+    pub(super) fn change(
+        &self,
+        atlas: &pbr::Atlas,
+        materials: &[pbr::Material],
+    ) -> Result<PaletteChange> {
         let mut images = Vec::new();
         let mut data = &self.data[16..];
+        let mut change = PaletteChange::Unchanged;
         for (i, m) in materials.iter().enumerate() {
             let row = atlas.query_material(i, m, &mut images)?;
             let Some((cached, rest)) = data.split_at_checked(std::mem::size_of_val(row.as_slice()))
             else {
-                return Ok(false);
+                return Ok(PaletteChange::Surface);
             };
             // The directory is derived entirely from the fixed header.
             // Graph materials additionally compare every instruction.
@@ -459,17 +473,32 @@ impl Evaluation {
             } else {
                 row.len()
             };
-            if !cached.starts_with(bytemuck::cast_slice(&row[..count])) {
-                return Ok(false);
+            let current: &[u8] = bytemuck::cast_slice(&row[..count]);
+            if !cached.starts_with(current) {
+                // Only RGB and strength may differ. UVs, maps, graph code and
+                // all BSDF parameters remain part of the compatibility check.
+                let start = pbr::EMISSION_ROW * size_of::<[f32; 4]>();
+                let end = start + size_of::<[f32; 4]>();
+                if cached[..start] != current[..start]
+                    || cached[end..current.len()] != current[end..]
+                {
+                    return Ok(PaletteChange::Surface);
+                }
+                change = PaletteChange::Emission;
             }
             data = rest;
         }
-        Ok(data.is_empty()
+        if data.is_empty()
             && images.len() == self.images.len()
             && images
                 .iter()
                 .zip(&self.images)
-                .all(|(a, b)| std::rc::Rc::ptr_eq(&a.state, &b.state)))
+                .all(|(a, b)| std::rc::Rc::ptr_eq(&a.state, &b.state))
+        {
+            Ok(change)
+        } else {
+            Ok(PaletteChange::Surface)
+        }
     }
     pub fn new(
         device: &SamplingDevice,
@@ -606,6 +635,7 @@ impl Evaluation {
                 .all(|m| m.thickness == 0. || m.attenuation_distance == f32::INFINITY);
         Ok(Self {
             revision: std::rc::Rc::new(()),
+            surface_revision: std::rc::Rc::new(()),
             output,
             linear_repeat,
             linear: std::cell::OnceCell::new(),

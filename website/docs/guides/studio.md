@@ -118,6 +118,8 @@ cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-p
 
 如果 Blender 场景保留了 glTF 导入后的 UV、模型和材质名，可在导出命令后加 `--rtxpt-scene "D:/Assets/demo.scene.json"`。在材质上设置 `RTXPTModel`，改过名的材质还要填写原名 `RTXPTMaterial`。导出器优先读取场景专用材质，再查同级 `Materials` 库。匹配的材质使用原始 BC7 贴图层级和正面发光，未匹配的沿用 Blender 材质。匹配的 SampleGame 集合保留初始姿态、灯光开关、半径和聚光衰减。播放器循环播放阶跃式自发光关键帧，物体和解析灯的控制器保持初始状态。
 
+实时 Path + RR 使用 NEE-AT 时，单独改变网格灯的发光颜色或强度会更新当前照明，并保留相机历史。灯光开关时，未变化的灯按实例和三角形继续使用选灯反馈。切换镜头或改动表面材质时仍会重置。
+
 播放器和 Blender 渲染进程按光线在表面覆盖的范围选择切线空间法线贴图层级，层内使用双线性过滤。近景保留原始分辨率。光照和 RR 引导使用同一份过滤后的法线，已有导出场景无需重新导出。
 
 ## 在 Blender 使用 Tileink

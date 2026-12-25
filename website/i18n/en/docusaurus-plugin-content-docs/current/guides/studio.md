@@ -108,6 +108,8 @@ Use `--reflex` or `--reflex-boost` to enable pacing at launch. Reflex defaults t
 
 For a Blender scene preserving imported glTF UVs and names, append `--rtxpt-scene "D:/Assets/demo.scene.json"` to the export command. Set `RTXPTModel` on each material and supply its original `RTXPTMaterial` name if renamed. The exporter checks scene overrides before the adjacent `Materials` library. Matched materials use the original BC7 mip chains and front-facing emission. Unmatched materials retain their Blender inputs. Matching SampleGame collections preserve their initial pose, light states, emitter radii and spot falloff. The player loops stepped emission keys while props and analytic controllers remain at their initial state.
 
+Realtime Path + RR with NEE-AT keeps camera history across mesh emission color and strength changes. When lights switch on or off, surviving lights retain their sampling feedback by instance and triangle. Camera cuts and changes to the surface material still reset history.
+
 The player and Blender worker choose the closest mip level for each tangent-space normal map using the ray footprint. Each level uses bilinear filtering. Close views retain full resolution. Lighting and RR guides use the same filtered normal, including in existing scene exports.
 
 ## Render in Blender

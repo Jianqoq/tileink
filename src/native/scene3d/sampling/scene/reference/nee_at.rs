@@ -1,5 +1,6 @@
 //! Per-view feedback, never radiance. The two banks are swapped only after
 //! successful submission. A bank ends with tile lists, votes and an integer global sampling table.
+use super::super::light::{EmitterKeys, LightSet};
 use super::{GpuVisibility, NativeShaderBatch, Result, invalid};
 use crate::{
     NativeError, NativeShaderResource, ShaderBindingKind as B, ShaderPipeline,
@@ -12,6 +13,7 @@ use std::rc::{Rc, Weak};
 pub(super) struct Stamp {
     stream: Weak<()>,
     palette: Weak<()>,
+    surface: Weak<()>,
     serial: u64,
     frame: u32,
     path: [u32; 4],
@@ -26,6 +28,7 @@ impl Stamp {
         Ok(Self {
             stream: Rc::downgrade(&primary.stream),
             palette: Rc::downgrade(&primary.palette()?.revision),
+            surface: Rc::downgrade(&primary.palette()?.surface_revision),
             serial: primary.serial,
             frame: settings.frame,
             path: [
@@ -37,10 +40,14 @@ impl Stamp {
         })
     }
     pub(super) fn follows_camera(&self, prior: &Self) -> bool {
+        // Radiance caches need both light and surface continuity.
+        self.palette.ptr_eq(&prior.palette) && self.follows_surface(prior)
+    }
+    fn follows_surface(&self, prior: &Self) -> bool {
         self.serial == prior.serial.wrapping_add(1)
             && self.frame == prior.frame.wrapping_add(1)
             && self.stream.ptr_eq(&prior.stream)
-            && self.palette.ptr_eq(&prior.palette)
+            && self.surface.ptr_eq(&prior.surface)
             && self.path == prior.path
     }
 }
@@ -66,6 +73,10 @@ fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
         (0, "limits", B::Uniform(48)),
         (1, "records", B::ReadWriteBuffer),
     ];
+    if entry == "nee_remap" {
+        kinds.extend([R::Buffer, R::Buffer]);
+        bindings.extend([(2, "history", B::ReadBuffer), (3, "mapping", B::ReadBuffer)]);
+    }
     if entry == "nee_counts" {
         kinds.extend([
             R::Buffer,
@@ -78,7 +89,9 @@ fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
             (4, "sources", B::Texture),
         ]);
     }
-    let body = if matches!(entry, "nee_neighborhood" | "nee_reduce") {
+    let body = if entry == "nee_remap" {
+        include_str!("../../../../../shaders/sampling/scene/nee_remap.hlsli")
+    } else if matches!(entry, "nee_neighborhood" | "nee_reduce") {
         include_str!("../../../../../shaders/sampling/scene/nee_reduce.hlsli")
     } else {
         include_str!("../../../../../shaders/sampling/scene/nee_build.hlsli")
@@ -112,7 +125,42 @@ cbuffer limits:register(b0) {{
     .map_err(|e| invalid(&e.to_string()))
 }
 
+// Votes are one-based. A zero in either direction means the emitter did
+// not survive this edit. Never assume equal key counts mean equal identity.
+fn key_map(old: &EmitterKeys, before: u32, new: &EmitterKeys, after: u32) -> Vec<u32> {
+    debug_assert_eq!(old.analytic, new.analytic);
+    let mut map = vec![0; 1 + before as usize + after as usize];
+    map[0] = before;
+    let (forward, reverse) = map[1..].split_at_mut(before as usize);
+    let mut keep = |src: std::ops::Range<u32>, dst: std::ops::Range<u32>| {
+        if src.len() == dst.len() {
+            for (i, j) in src.zip(dst) {
+                forward[i as usize] = j + 1;
+                reverse[j as usize] = i + 1;
+            }
+        }
+    };
+    keep(0..old.analytic, 0..new.analytic);
+    let offsets: std::collections::HashMap<_, _> = old.meshes.iter().cloned().collect();
+    for (id, range) in &new.meshes {
+        if let Some(previous) = offsets.get(id) {
+            keep(previous.clone(), range.clone());
+        }
+    }
+    let sky = |k: &EmitterKeys| k.meshes.last().map_or(k.analytic, |(_, range)| range.end);
+    keep(sky(old)..before, sky(new)..after);
+    map
+}
+
+struct Rekey {
+    previous: Buffer,
+    mapping: Vec<u32>,
+    shader: ShaderPipeline,
+}
+
 pub(super) struct History {
+    keys: Rc<EmitterKeys>,
+    rekey: Option<Rekey>,
     size: [u32; 2],
     lights: u32,
     clear: ShaderPipeline,
@@ -132,18 +180,36 @@ impl History {
         active: &mut Option<Self>,
         adapter: &Adapter,
         size: [u32; 2],
-        lights: u32,
+        set: &LightSet,
         stamp: &Stamp,
     ) -> Result<bool> {
-        if let Some(h) = active
-            .as_ref()
-            .filter(|h| h.size == size && h.lights == lights)
-        {
-            return Ok(h.last.as_ref().is_some_and(|s| stamp.follows_camera(s)));
+        let lights = set.active;
+        let current = active.as_ref().filter(|h| h.size == size);
+        if let Some(h) = current.filter(|h| h.lights == lights && h.keys == set.keys) {
+            return Ok(h.last.as_ref().is_some_and(|s| stamp.follows_surface(s)));
         }
         let bytes = bank_bytes(size, lights, adapter.limits().storage_buffer_bytes)?;
         let allocate = || Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording);
+        // A light edit can move a surviving instance to a new compact slot.
+        // Preserve only proposal votes. All energy, visibility and current
+        // proposal probabilities come from the new scene.
+        let (rekey, index) = if let Some(h) = current
+            && h.keys.analytic == set.keys.analytic
+            && h.last.as_ref().is_some_and(|s| stamp.follows_surface(s))
+        {
+            let remap = Rekey {
+                previous: h.banks[0].clone(),
+                mapping: key_map(&h.keys, h.lights, &set.keys, lights),
+                shader: kernel(size, "nee_remap")?,
+            };
+            (Some(remap), h.index)
+        } else {
+            (None, 0)
+        };
+        let continued = rekey.is_some();
         *active = Some(Self {
+            keys: Rc::clone(&set.keys),
+            rekey,
             size,
             lights,
             bytes,
@@ -158,9 +224,9 @@ impl History {
             reduce: kernel(size.map(|d| d + 7), "nee_reduce")?,
             banks: [allocate()?, allocate()?],
             last: None,
-            index: 0,
+            index,
         });
-        Ok(false)
+        Ok(continued)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -174,22 +240,8 @@ impl History {
         frame: u32,
         raw: &[[u32; 4]],
     ) -> Result<([NativeShaderResource; 2], NativeShaderResource)> {
-        let prior = if self.last.is_some() {
-            NativeShaderResource(
-                b.batch
-                    .read_buffer(&self.banks[0])
-                    .map_err(NativeError::Recording)?,
-            )
-        } else {
-            b.buffer(vec![0; 16])?
-        };
-        let next = NativeShaderResource(
-            b.batch
-                .overwrite_buffer(&self.banks[1])
-                .map_err(NativeError::Recording)?,
-        );
         let [w, h] = self.size;
-        let config = b.buffer(
+        let params = |frame| {
             bytemuck::cast_slice(&[
                 w,
                 h,
@@ -204,8 +256,43 @@ impl History {
                 raw[2][2],
                 0,
             ])
-            .to_vec(),
-        )?;
+            .to_vec()
+        };
+        let prior = if let Some(rekey) = &self.rekey
+            && raw[18][0] != 0
+        {
+            // Rebuild the local table and its exact multiplicities from the
+            // rekeyed votes, using the previous frame's tile origin.
+            let source = NativeShaderResource(
+                b.batch
+                    .read_buffer(&rekey.previous)
+                    .map_err(NativeError::Recording)?,
+            );
+            let prior = NativeShaderResource(
+                b.batch
+                    .overwrite_buffer(&self.banks[0])
+                    .map_err(NativeError::Recording)?,
+            );
+            let previous = b.buffer(params(frame.wrapping_sub(1)))?;
+            let mapping = b.buffer(bytemuck::cast_slice(&rekey.mapping).to_vec())?;
+            b.record(&rekey.shader, &[previous, prior, source, mapping])?;
+            self.finish(b, prior, previous)?;
+            prior
+        } else if self.last.is_some() {
+            NativeShaderResource(
+                b.batch
+                    .read_buffer(&self.banks[0])
+                    .map_err(NativeError::Recording)?,
+            )
+        } else {
+            b.buffer(vec![0; 16])?
+        };
+        let next = NativeShaderResource(
+            b.batch
+                .overwrite_buffer(&self.banks[1])
+                .map_err(NativeError::Recording)?,
+        );
+        let config = b.buffer(params(frame))?;
         b.record(&self.clear, &[config, next])?;
         b.record(&self.counts, &[config, next, prior, distribution, emitters])?;
         b.record(&self.offsets, &[config, next])?;
@@ -234,9 +321,93 @@ impl History {
         } else {
             0
         };
+        self.rekey = None;
         self.banks.swap(0, 1);
         self.last = Some(stamp);
     }
+}
+
+#[test]
+fn nee_at_rekey_respects_primitive_offsets_and_replacements_of_equal_size() {
+    let a = EmitterKeys {
+        analytic: 2,
+        meshes: vec![(20, 2..4), (30, 4..7), (40, 7..8)],
+    };
+    let b = EmitterKeys {
+        analytic: 2,
+        meshes: vec![(40, 2..3), (50, 3..5), (30, 5..8)],
+    };
+    let map = key_map(&a, 10, &b, 10);
+    assert_eq!(&map[..11], &[10, 1, 2, 0, 0, 6, 7, 8, 3, 9, 10]);
+    assert_eq!(&map[11..], &[1, 2, 8, 0, 0, 5, 6, 7, 9, 10]);
+    // A different primitive count or sky partition cannot reuse individual votes.
+    let c = EmitterKeys {
+        analytic: 2,
+        meshes: vec![(30, 2..4)],
+    };
+    let map = key_map(&a, 10, &c, 5);
+    assert_eq!(&map[1..11], &[1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&map[11..], &[1, 2, 0, 0, 0]);
+}
+
+#[test]
+fn nee_at_rekey_preserves_only_surviving_votes_across_table_sizes() -> Result<()> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    if !super::SamplingDevice::new(&ctx).supports_ray_queries() {
+        return Ok(());
+    }
+    // Keep a two-triangle lamp, remove 63 triangles before it, add a new lamp.
+    // Global-only votes stay global. The sky suffix changes absolute offsets.
+    let old = EmitterKeys {
+        analytic: 1,
+        meshes: vec![(11, 1..64), (12, 64..66)],
+    };
+    let new = EmitterKeys {
+        analytic: 1,
+        meshes: vec![(12, 1..3), (13, 3..4)],
+    };
+    let map = key_map(&old, 67, &new, 5);
+    let size = [3, 2];
+    let mut before = vec![0u32; bank_bytes(size, 67, u32::MAX)? as usize / 4];
+    let bins = 6 * 6 + 2 * 2 * 128;
+    let old_tags = bins + 3 * 67 + 2 + 2;
+    const FAR: u32 = 1 << 31;
+    for (i, key) in [65u32, 1, 15, FAR | 66, 67, 0].into_iter().enumerate() {
+        before[6 * i..6 * i + 4].copy_from_slice(&[37, 123, key, 1f32.to_bits()]);
+    }
+    for i in 0..67 {
+        before[old_tags + i] = 1000 + i as u32;
+    }
+    let mut batch = NativeShaderBatch::new(&ctx);
+    let prior = batch.buffer(bytemuck::cast_slice(&before).to_vec())?;
+    let out = batch.buffer(vec![0; bank_bytes(size, 5, u32::MAX)? as usize])?;
+    let mapping = batch.buffer(bytemuck::cast_slice(&map).to_vec())?;
+    let params =
+        batch.buffer(bytemuck::cast_slice(&[3u32, 2, 5, 2, 8, 1, 0, 1, 0, 0, 0, 0]).to_vec())?;
+    batch.record(&kernel(size, "nee_remap")?, &[params, out, prior, mapping])?;
+    batch.record(&kernel([2, 1], "nee_neighborhood")?, &[params, out])?;
+    batch.record(&kernel([10, 9], "nee_reduce")?, &[params, out])?;
+    batch
+        .batch
+        .readback(out.0)
+        .map_err(NativeError::Recording)?;
+    let data = ctx.submit_compute(&batch.batch)?.readback()?;
+    let words: &[u32] = bytemuck::cast_slice(&data[0]);
+    for (i, key) in [2, 1, 0, FAR | 3, 5, 0].into_iter().enumerate() {
+        let weight = if key == 0 { 0 } else { 1f32.to_bits() };
+        assert_eq!(&words[6 * i..6 * i + 4], &[37, 123, key, weight]);
+    }
+    assert_eq!(&words[bins..bins + 6], &[4, 1, 1, 1, 0, 1]);
+    let tags = bins + 3 * 5 + 2 + 1;
+    assert_eq!(&words[tags..tags + 5], &[1000, 1064, 1065, 0, 1066]);
+    for tile in words[36..bins].chunks_exact(128) {
+        assert!(tile.is_sorted());
+        for group in tile.chunk_by(|x, y| x >> 8 == y >> 8) {
+            assert!(matches!(group[0] >> 8, 1 | 3 | 5 | 7 | 9));
+            assert!(group.iter().all(|&x| (x & 255) as usize == group.len()));
+        }
+    }
+    Ok(())
 }
 
 #[test]

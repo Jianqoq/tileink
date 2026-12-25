@@ -89,6 +89,8 @@ def run_case(name, api, spp, refs, capture):
             if (request["samples"], request["mode"], request["filter"], request["bounces"]) != (
                     spp, "Path", "RR_RTXPT_F", cases.BOUNCES):
                 raise ValueError("Unexpected sampling configuration")
+            if name == "relight" and frame > 1 and request["reset"]:
+                raise RuntimeError(f"Unexpected camera reset on a lighting edit at frame {frame}")
             worker.start(request)
             pixels, info = worker.receive()
             if (info["history_index"] != frame-1 or info["rr_preset_hint"] != "F"

@@ -281,6 +281,31 @@ def sign():
                         ((-1., -1.5), (1., -1.5), (1., 1.5), (-1., 1.5))], [(0, 1, 2, 3)], lamp)
 
 
+def relight():
+    # The sign changes lighting twice. The narrow slats against a constant
+    # panel above it expose unrelated loss of reconstruction history.
+    sign()
+    lamps = bpy.context.scene.objects["Lamps"]
+    lamps.data.materials[0] = lamps.data.materials[0].copy()
+    lamp = lamps.data.materials[0].node_tree.nodes["Principled BSDF"].inputs
+    lamp["Emission Color"].default_value = (1., .68, .32, 1.)
+    # Author a real on/off curve. Its two values are the same as the two
+    # static lighting states used for the 4096 SPP references.
+    power = lamp["Emission Strength"]
+    for frame, value in ((10, 0.), (11, 40.), (22, 40.), (23, 0.)):
+        power.default_value = value
+        power.keyframe_insert(data_path="default_value", frame=frame)
+    back = material("Rail backing", (.035, .04, .055))
+    shader = back.node_tree.nodes["Principled BSDF"].inputs
+    shader["Emission Color"].default_value = (.45, .65, .85, 1.)
+    shader["Emission Strength"].default_value = 1.
+    box(back, (1.72, .065, 1.5), (1.6, .05, .9))
+    rail = material("Railing", (.02, .02, .025), rough=.35, metal=.75)
+    for i in range(37):
+        bar = box(rail, (1.015 + .039*i, -.05, 1.5), (.004 + .002*(i % 4), .02, .85))
+        bar.rotation_euler.y = .045
+
+
 def housing():
     # A finite emitter grazing a painted fascia casts the housing's shadow
     # to the right. Neither of the two paint probes includes the housing.
@@ -382,7 +407,7 @@ def covered():
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
              sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
-             fixture_normal=fixture_normal)
+             fixture_normal=fixture_normal, relight=relight)
 
 
 def create(name):
@@ -414,6 +439,12 @@ def pose(name, frame):
     # Frame 24 is the canonical pose. A pan ends there, then the camera
     # stops. The front layer in the grove subsequently reveals the rear.
     offset = cases.pose_id(name, frame) - 24
+    if name == "relight":
+        bpy.context.scene.frame_set(frame)
+        lamp = bpy.context.scene.objects["Lamps"].data.materials[0]
+        power = lamp.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"]
+        if power.default_value != (40. if cases.pose_id(name, frame) == 11 else 0.):
+            raise ValueError(f"Unexpected lamp power in frame {frame}")
     if name == "automotive":
         # Orbit the origin until the reference pose, then keep the
         # camera fixed. Only the first settled frame and frame 30 score.

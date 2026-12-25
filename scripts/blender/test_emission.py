@@ -86,6 +86,7 @@ def check(backend):
         excluded = [o["material"] for o in request["objects"] if o["material"].get("exclude_from_nee")]
         assert len(excluded) == 1 and not excluded[0]["rtxpt"]["exclude"]
         assert len({o["material"]["emission_texture"] for o in request["objects"]}) == 2
+        assert all(o["emissive_surface"] for o in request["objects"])
         worker.start(request)
         pixels, info = worker.receive()
         assert info["material_rows"] == 2
@@ -105,6 +106,18 @@ def check(backend):
             ior = props["ior"]
             f0 = props["spec"] * ((ior - 1.) / (ior + 1.))**2
             np.testing.assert_allclose(f0, .08 * level, atol=1e-7)
+        # An unpowered linked emitter keeps its sidedness. A keyframed
+        # non-emissive BSDF must not acquire that marker.
+        bsdf.inputs["Emission Strength"].default_value = 0.
+        dark, opts = cache.material(bpy.context.object, left, [])
+        assert opts["emissive_surface"] and dark["emission"] == [0., 0., 0.]
+        matte = bpy.data.materials.new("Matte")
+        if not matte.node_tree:
+            matte.use_nodes = True
+        inputs = matte.node_tree.nodes["Principled BSDF"].inputs
+        inputs["Roughness"].keyframe_insert(data_path="default_value", frame=1)
+        _, opts = cache.material(bpy.context.object, matte, [])
+        assert not opts.get("emissive_surface")
         bsdf.inputs["Transmission Weight"].default_value = 1.
         props, _ = cache.material(bpy.context.object, left, [])
         assert props["ior"] == 1.5 and props["spec"] == 1.
@@ -114,6 +127,7 @@ def check(backend):
         assert "emission_texture" not in fallback and cache.warnings
     finally:
         worker.close()
+        assert not worker.root.exists()
 
 
 tileink.register()

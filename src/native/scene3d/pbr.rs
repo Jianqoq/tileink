@@ -75,6 +75,7 @@ pub use material::{
 };
 use material::{Row, WIDTH};
 pub(super) const MATERIAL_HEADER: usize = material::GRAPH_OFFSET;
+pub(super) const EMISSION_ROW: usize = 2;
 
 pub struct Instance<'a> {
     /// Unique and stable within this viewport across frames. Used for reconstruction and motion blur.

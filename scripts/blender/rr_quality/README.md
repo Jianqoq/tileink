@@ -1,6 +1,6 @@
 # RR F detail regressions
 
-[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The bundled references are independent of Tileink. Automotive glass uses an optional local scene and reference. The five small-light cases use generated geometry and local references.
+[The runner](../test_rr_quality.py) exports generated Blender scenes to the Tileink workers and compares linear HDR pixels against the [saved Cycles references](reference/manifest.json). It renders the test inputs live. The bundled references are independent of Tileink. Automotive glass uses an optional local scene and reference. The six small-light cases use generated geometry and local references.
 
 ## Run a check
 
@@ -33,6 +33,7 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | studio | Glass, polished metal, satin, thin rails and two area lights | 8, 24, 30 | 24 |
 | thicket | 60 trees, 231,840 geometric leaves, 620 alpha-tested ferns and shaded ground | 8, 24, 30 | 24 |
 | sign | Small emissive lamps, light on paint, falloff and an adjacent control patch | 8, 24, 30 | 24 |
+| relight | Emission steps against a static sign and fine railings. Check lighting response, distant detail and history continuity. | 10, 11, 12, 18, 22, 23, 24, 30 | 11, 24 |
 | covered | Same sign under closed glass covers, including the glass edge | 8, 24, 30 | 24 |
 | housing | Light cast by a small emitter past an opaque fixture, its shadow edge and lit and occluded control regions | 8, 24, 30 | 24 |
 | fixture_side | Oblique view of a dark housing and metal support next to a bright panel, with a side light behind both surfaces | 8, 24, 30 | 24 |
@@ -45,6 +46,8 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 Run `--case glazing --backend dx12 vulkan --check` to check the diagonal pattern seen on the windows in Bistro. The panes face a dark room. The rails behind the camera are visible only in reflection. The case checks both layers against the same 4096 SPP Cycles pose at frames 8, 24 and 30. Its 60 rows add 220 fixed limits. Keep `reference/glazing-24.exr` local. See the [Bistro measurements](../../../docs/native/experiments/bistro-transport.md) for the effect on clear and rough glass.
 
 ### Small mesh lights
+
+Run `--case relight --backend dx12 vulkan --check` for switches of a mesh light. The lamps turn on at frame 11 and off at frame 23. The camera, surface parameters and rail geometry stay fixed. Compare against the lit and unlit states separately. Both the RR and NEE-AT history indices must advance once per submitted frame, including the switch frames. Keep both Cycles 4096 SPP images (`reference/relight-11.exr` and `reference/relight-24.exr`) locally. A partial pair fails validation.
 
 Run `--case sign covered --backend dx12 vulkan --check` to measure five tessellated lamps competing with bright windows with and without closed glass covers. Both 1 and 4 SPP use NEE-AT and check that feedback advances once per frame. Historical limits include the earlier 4 SPP distribution. The visible emitter and its projected light are scored separately. The initial 1 SPP limits keep the lower errors from the original and revised samplers. The latter exceeded 90 of 242 metrics against these fixed limits. See the [Bistro diagnosis](../../../docs/native/experiments/rr-small-lights.md) for the full scene.
 

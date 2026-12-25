@@ -12,7 +12,8 @@ uint ti_at_bins(){return ti_at_tiles()+ti_at_grid().x*ti_at_grid().y*512u;}
 uint ti_at_counts(){return ti_at_bins()+(AT_LIGHTS+1u)*4u;}
 uint ti_at_ends(){return ti_at_counts()+(AT_LIGHTS+1u)*4u;}
 uint ti_at_blocks(){return ti_at_ends()+AT_LIGHTS*4u;}
-uint ti_at_signatures(){return ti_at_blocks()+((AT_LIGHTS+63u)/64u)*4u;}
+uint ti_at_signatures_for(uint n){return ti_at_bins()+(3u*n+2u+(n+63u)/64u)*4u;}
+uint ti_at_signatures(){return ti_at_signatures_for(AT_LIGHTS);}
 uint ti_at_shapes(){return ti_at_signatures()+AT_LIGHTS*4u;}
 uint ti_at_seeds(){return ti_at_shapes()+AT_LIGHTS*16u;}
 uint ti_at_cells(){return min(4u*AT_LIGHTS,262144u);}

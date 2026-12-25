@@ -350,7 +350,16 @@ impl Viewport {
             }
         }
         self.lights.set_material_lights(mesh, mapped)?;
-        if changed {
+        if changed == PaletteChange::Emission
+            && !relit
+            && self.plan.motion == RayMotion::Secondary
+            && self.settings.uses_nee_feedback()
+        {
+            // The new palette revision already invalidates emitter tables
+            // and cache entries. The camera and surface guides still match.
+            self.plugins.emission_changed();
+            self.ready = false;
+        } else if changed != PaletteChange::Unchanged {
             self.reset();
         } else if relit {
             self.relight();

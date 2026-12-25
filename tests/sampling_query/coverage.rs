@@ -825,6 +825,106 @@ fn check_subpixel_visibility(mode: TransportMode) -> Result<()> {
     Ok(())
 }
 #[test]
+fn animated_mesh_emission_preserves_rr_history_and_relights_immediately() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let size = [161, 97];
+    let target = ctx.create_texture(size[0], size[1])?;
+    for samples in [1, 4] {
+        let mut renderer = Renderer3D::new(&ctx);
+        let red = [1., 0., 0.];
+        let blue = [0., 0., 1.];
+        for (emissive, strength, roughness, cut, age) in [
+            (red, 1., 0.6, false, 0),
+            (red, 1., 0.6, false, 1),
+            (red, 0., 0.6, false, 2),
+            (red, 2., 0.6, false, 3),
+            (blue, 1., 0.6, false, 4),
+            // A simultaneous surface edit must win over a lighting edit.
+            (blue, 0.5, 0.3, false, 0),
+            (red, 1., 0.3, false, 1),
+            (red, 0., 0.3, true, 0),
+        ] {
+            if cut {
+                renderer.reset_history();
+            }
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &[pbr::Material {
+                    emissive,
+                    emissive_strength: strength,
+                    roughness,
+                    color: [0., 0., 0., 1.],
+                    metallic: 0.,
+                    specular: 0.,
+                    ..Default::default()
+                }],
+                instances: &[pbr::Instance {
+                    geometry: &chain,
+                    model: Mat4::IDENTITY,
+                    motion_id: 1,
+                    material: 0,
+                }],
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    pbr::RaySettings {
+                        samples,
+                        bounces: 2,
+                        environment: [0.; 3],
+                        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                        ..Default::default()
+                    },
+                    &[
+                        Light::lux([0., 0., 1.], [0.2; 3]),
+                        Light::lux([1., 0., 1.], [0.1; 3]),
+                    ],
+                )?
+                .wait()?;
+            assert_eq!(
+                renderer.ray_history_index(),
+                Some(age),
+                "{samples} SPP at strength {strength}"
+            );
+            assert_eq!(
+                renderer.nee_at_history_index(),
+                Some(age),
+                "lost proposal history at {samples} SPP and strength {strength}"
+            );
+            let raw = device.read_f32(
+                renderer
+                    .ray_transport_output()
+                    .ok_or("missing relit transport")?,
+            )?;
+            let center = raw[raw.len() / 2];
+            for (got, expected) in center.into_iter().zip(emissive) {
+                assert!(
+                    (got - expected * strength).abs() < 0.001,
+                    "{samples} SPP: {center:?}"
+                );
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn local_path_filter_rebinds_camera_and_atlas_across_lighting_changes() -> Result<()> {
     check_local_filter_sources(TransportMode::Path)
 }
@@ -1407,12 +1507,15 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
         }
         let mut renderer = Renderer3D::new(&ctx);
         assert_eq!(renderer.ray_entry(), None);
-        // Lighting changes switch the same viewport between compact and
-        // public guides. Each second frame must use the previous object pose.
-        for (count, entry) in [
-            (1, PathEntry::Compute),
-            (2, PathEntry::RayGeneration),
-            (1, PathEntry::Compute),
+        // The number of lights does not determine atlas ownership. Test
+        // relighting without a separate visibility pass, then add and remove
+        // a consumer that needs it. Retain the second pose in both layouts.
+        for (count, entry, path_guiding) in [
+            (1, PathEntry::Compute, false),
+            (2, PathEntry::RayGeneration, false),
+            (1, PathEntry::Compute, false),
+            (2, PathEntry::Compute, true),
+            (1, PathEntry::Compute, false),
         ] {
             let previous = renderer.ray_entry();
             renderer.set_path_entry(entry);
@@ -1439,7 +1542,7 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
                     View::default(),
                     pbr::RaySettings {
                         mode,
-
+                        path_guiding,
                         filter: Some(filter),
                         ..Default::default()
                     },
@@ -1452,7 +1555,7 @@ fn check_local_filter_sources(mode: TransportMode) -> Result<()> {
                         .any(|j| j.pass_info().is_some_and(|pass| pass.0 == name))
                 };
                 assert!(has("Ray transport"));
-                assert!(has("Primary visibility"));
+                assert_eq!(has("Primary visibility"), path_guiding);
                 frame.wait()?;
                 assert_eq!(renderer.ray_history_index(), Some(pose));
                 // A two-sun Path pass may still support the requested entry.

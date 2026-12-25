@@ -36,6 +36,22 @@ def incoming(socket):
     return socket.links[0].from_node if socket.is_linked else None
 
 
+def emission_controlled(inputs):
+    """Emitter sidedness follows the wiring and animation, even on dark frames."""
+    sockets = (inputs["Emission Color"], inputs["Emission Strength"])
+    if any(socket.is_linked for socket in sockets):
+        return True
+    anim = sockets[0].id_data.original.animation_data
+    if anim is None:
+        return False
+    paths = {socket.path_from_id("default_value") for socket in sockets}
+    if any(curve.data_path in paths for curve in anim.drivers):
+        return True
+    from bpy_extras.anim_utils import action_get_channelbag_for_slot
+    bag = action_get_channelbag_for_slot(anim.action, anim.action_slot)
+    return bag is not None and any(curve.data_path in paths for curve in bag.fcurves)
+
+
 def scalar_input(socket, obj, depth=0):
     """Read spatially constant values without evaluating a shader per vertex."""
     if not socket.is_linked:
@@ -540,6 +556,7 @@ class SceneCache:
                     if socket.is_linked and socket.name not in supported:
                         self.warnings.add(f"{mat.name}: unsupported Emission link on {socket.name}")
                 result["color"] = [0.] * 3
+                return result, {"emissive_surface": True}
             else:
                 self.warnings.add(f"{mat.name}: using diffuse fallback")
             return result, {}
@@ -573,6 +590,8 @@ class SceneCache:
             supported.add("Subsurface Weight")
         if "alpha_cutoff" in options or "alpha_blend" in options:
             supported.add("Alpha")
+        if emission_controlled(inputs):
+            options["emissive_surface"] = True
         supported.update(self.emission(inputs["Emission Color"], inputs["Emission Strength"], obj, images, result))
         level = scalar_input(inputs["Specular IOR Level"], obj)
         if level is None:
@@ -631,6 +650,7 @@ class SceneCache:
         streams, claimed = {}, set()
         producers, jobs = {}, {}
         appearances = {}
+        surface_keys = {}
         mode = "RENDER" if graph.mode == "RENDER" else "PREVIEW"
         for instance in graph.object_instances:
             obj = instance.object
@@ -710,6 +730,14 @@ class SceneCache:
                         if guides.exclude_from_nee:
                             props["exclude_from_nee"] = True
                         appearances[material_key] = (props, opts)
+                    if appearances[material_key] is not None:
+                        props, _ = appearances[material_key]
+                        # The renderer classifies light-only edits and checks
+                        # the actual BSDF and atlas bindings. A reset here
+                        # would discard RR before it sees that distinction.
+                        if settings.filter.startswith("RR_RTXPT") and "emission" in props:
+                            props = {k: v for k, v in props.items() if k != "emission"}
+                        surface_keys[material_key] = props
                 if appearances[material_key] is None:
                     continue
                 # Keep motion identity independent of the evaluated mesh.
@@ -734,7 +762,7 @@ class SceneCache:
                 properties, options = appearances[material_key]
                 if bound and slot in bound.materials:
                     options["gpu_material"] = [bound.key, bound.materials[slot]]
-                surfaces[identity] = (properties, options)
+                surfaces[identity] = (surface_keys[material_key], options)
                 objects.append(dict(id=identities[identity], geometry=token, pose=pose, topology=layout, clusters=clusters,
                                     material=dict(properties, count=count), model=columns(matrix),
                                     **options))

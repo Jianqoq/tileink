@@ -272,13 +272,21 @@ impl GpuVisibility {
         &mut self,
         scene: &crate::scene3d::pbr::Scene<'_>,
         need_screen: bool,
-    ) -> Result<bool> {
-        if let Some(p) = &self.material
-            && p.image().is_some() == need_screen
-            && p.matches(scene.atlas, scene.materials)?
-        {
-            return Ok(false);
+    ) -> Result<super::PaletteChange> {
+        let change = match &self.material {
+            Some(p) if p.image().is_some() == need_screen => {
+                p.change(scene.atlas, scene.materials)?
+            }
+            _ => super::PaletteChange::Surface,
+        };
+        if change == super::PaletteChange::Unchanged {
+            return Ok(change);
         }
+        let surface = if change == super::PaletteChange::Emission {
+            Some(std::rc::Rc::clone(&self.palette()?.surface_revision))
+        } else {
+            None
+        };
         if need_screen {
             self.request_materials(
                 scene.atlas,
@@ -299,7 +307,10 @@ impl GpuVisibility {
             self.materials_ready = false;
             self.surface = None;
         }
-        Ok(true)
+        if let (Some(surface), Some(material)) = (surface, self.material.as_mut()) {
+            material.surface_revision = surface;
+        }
+        Ok(change)
     }
     pub(super) fn palette(&self) -> Result<&super::material::Evaluation> {
         self.material

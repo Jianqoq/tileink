@@ -300,7 +300,7 @@ impl Material {
             self.cutoff.unwrap_or(-1.),
             f32::from(u16::from(flags) | self.rtxpt.flags()),
         ];
-        row[2] = color(self.emissive, self.emissive_strength);
+        row[super::EMISSION_ROW] = color(self.emissive, self.emissive_strength);
         row[3] = [self.normal_scale, self.occlusion, self.ior, self.dispersion];
         row[4] = color(self.specular_color, self.specular);
         row[5] = [

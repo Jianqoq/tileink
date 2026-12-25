@@ -90,6 +90,11 @@ pub trait RayPass {
     }
     /// Also called after a partial failure, including a later effect failing.
     fn reset(&mut self) {}
+    /// The surface palette is unchanged except for emission factors. Temporal
+    /// filters that track lighting changes may retain their camera history.
+    fn emission_changed(&mut self) {
+        self.reset();
+    }
     /// Additional viewport texture storage, excluding the host-owned output.
     fn scratch_bytes_per_pixel(&self) -> u32 {
         0
@@ -265,6 +270,11 @@ impl Chain {
     pub(super) fn reset(&mut self) {
         for a in &mut self.0 {
             a.pass.reset();
+        }
+    }
+    pub(super) fn emission_changed(&mut self) {
+        for a in &mut self.0 {
+            a.pass.emission_changed();
         }
     }
     pub(super) fn bytes_per_pixel(&self) -> u64 {

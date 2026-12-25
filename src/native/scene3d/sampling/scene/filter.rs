@@ -169,6 +169,9 @@ impl RayPass for FilterPass {
         self.history = None;
         self.pending = None;
     }
+    // RR can follow lighting animation. A cut or a different visibility
+    // stream still rejects the previous frame in previous().
+    fn emission_changed(&mut self) {}
     fn history_index(&self) -> Option<u32> {
         self.history.as_ref().map(|h| h.frame.index)
     }

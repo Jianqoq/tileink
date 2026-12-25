@@ -161,6 +161,10 @@ impl GpuLights {
         }
         let mut ranges = Vec::new();
         let mut count = self.base.active;
+        let mut keys = super::light::EmitterKeys {
+            analytic: count,
+            meshes: Vec::with_capacity(self.extra.meshes.len()),
+        };
         let slots: std::collections::HashMap<_, _> = if self.extra.meshes.is_empty() {
             std::collections::HashMap::new()
         } else {
@@ -183,6 +187,7 @@ impl GpuLights {
             if count as usize > BLOCK * BLOCK {
                 return Err(invalid("mesh light distribution capacity exceeded"));
             }
+            keys.meshes.push((m.instance, first..count));
             ranges.push([
                 first,
                 count,
@@ -285,6 +290,7 @@ impl GpuLights {
         b.record(&kernel, &args)?;
 
         let set = LightSet {
+            keys: Rc::new(keys),
             sky_patches: patches.is_some(),
             mesh_pages: mesh_ranges.len() as u32 - cfg[1][0],
             mesh_ranges,

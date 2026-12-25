@@ -11,6 +11,8 @@ BACKENDS = ("dx12", "vulkan")
 
 # The view and geometry are constant wherever frames share a pose.
 def pose_id(name, frame):
+    if name == "relight":
+        return 11 if 11 <= frame < 23 else 24
     if name == "grove":
         return min(26, max(24, frame))
     if name == "courtyard":
@@ -24,6 +26,7 @@ FRAMES = {
     "courtyard": (23, 24, RUN_FRAMES),
     "studio": (8, 24, RUN_FRAMES),
     "sign": (8, 24, RUN_FRAMES),
+    "relight": (10, 11, 12, 18, 22, 23, 24, RUN_FRAMES),
     "covered": (8, 24, RUN_FRAMES),
     "glazing": (8, 24, RUN_FRAMES),
     "housing": (8, 24, RUN_FRAMES),
@@ -68,8 +71,9 @@ REGIONS = {
 
 
 REGIONS["covered"] = dict(REGIONS["sign"], cover=(943, 459, 977, 468))
+REGIONS["relight"] = dict(REGIONS["sign"], distant_rails=(1152, 175, 1432, 322))
 REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
-LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal")
+LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal", "relight")
 
 LOCAL_CASES = (*LIGHT_CASES, "glazing")
 
@@ -83,10 +87,13 @@ def select_cases(selection=None, *, baking=False, folder=Path(__file__).resolve(
     names = list(POSES if selection is None else selection)
     for name in LOCAL_CASES:
         if name in names and not baking:
-            path = folder / "reference" / ref_name(name, 24)
-            if not path.is_file():
+            paths = {folder / "reference" / ref_name(name, frame) for frame in POSES[name]}
+            missing = sorted(p for p in paths if not p.is_file())
+            if missing:
+                if len(missing) != len(paths):
+                    raise FileNotFoundError(f"Incomplete RR reference set: {missing}")
                 if selection is not None:
-                    raise FileNotFoundError(f"Local RR reference missing: {path}")
+                    raise FileNotFoundError(f"Local RR reference missing: {missing[0]}")
                 names.remove(name)
     if "automotive" not in names:
         return names

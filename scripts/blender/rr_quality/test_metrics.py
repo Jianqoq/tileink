@@ -42,6 +42,20 @@ class QualityTests(unittest.TestCase):
                 if frame != min(poses):
                     self.assertIn(cases.pose_id(name, frame-1), poses.values())
 
+    def test_relight_requires_both_states_and_scores_each_transition(self):
+        self.assertEqual([cases.pose_id("relight", i) for i in (10, 11, 22, 23)],
+                         [24, 11, 11, 24])
+        self.assertIn("relight", cases.LIGHT_CASES)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            ref = folder / "reference"
+            ref.mkdir()
+            (ref / "relight-11.exr").touch()
+            with self.assertRaisesRegex(FileNotFoundError, "relight-24"):
+                cases.select_cases(folder=folder)
+            (ref / "relight-24.exr").touch()
+            self.assertEqual(cases.select_cases(["relight"], folder=folder), ["relight"])
+
     def test_sign_requires_local_reference_except_during_baking(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

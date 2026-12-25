@@ -19,8 +19,10 @@ class Worker:
         self.root = Path(self.folder.name)
         self.log = self.root / "worker.log"
         with self.log.open("wb") as log:
+            # Driver helpers can inherit the working directory and outlive
+            # the worker. On Windows that would lock the exchange directory.
             self.child = subprocess.Popen(
-                [str(exe), "--blender", str(self.root)], cwd=self.root,
+                [str(exe), "--blender", str(self.root)], cwd=exe.parent,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
