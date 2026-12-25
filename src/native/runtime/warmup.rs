@@ -46,7 +46,10 @@ impl Capture {
                     #[cfg(any(feature = "dx12", feature = "vulkan"))]
                     shader_object: src.execution == program_shader::KernelExecution::ShaderObject,
                     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-                    ray_generation: src.execution == program_shader::KernelExecution::RayGeneration,
+                    ray_generation: src.execution.is_ray_generation(),
+                    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                    reorderable: src.execution
+                        == program_shader::KernelExecution::ReorderableRayGeneration,
                     entry: src.entry.to_string(),
                     workgroup: src.workgroup,
                     sources: ShaderSources {
@@ -77,6 +80,9 @@ struct Kernel {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ray_generation: bool,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reorderable: bool,
     sources: ShaderSources,
     entry: String,
     workgroup: [u32; 3],
@@ -122,8 +128,16 @@ impl Manifest {
     // An old shader-object manifest can use compute pipeline objects. A
     // ray-generation library needs a different entry point and binding table.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    pub(super) fn check_ray_generation(&self, supported: bool, omm: bool) -> Result<()> {
+    pub(super) fn check_ray_generation(
+        &self,
+        supported: bool,
+        omm: bool,
+        reorder: bool,
+    ) -> Result<()> {
         for (key, k) in &self.kernels {
+            if k.reorderable && (!k.ray_generation || !reorder) {
+                return Err("incompatible reorderable ray-generation pipeline manifest".into());
+            }
             if key.starts_with("omm/")
                 && (!omm
                     || !k
@@ -159,11 +173,12 @@ impl Manifest {
                 &mut kernel.code
             {
                 use program_shader::KernelExecution;
-                *execution = match (k.shader_object, k.ray_generation) {
-                    (false, false) => KernelExecution::Compute,
-                    (true, false) => KernelExecution::ShaderObject,
-                    (false, true) => KernelExecution::RayGeneration,
-                    (true, true) => return Err("ambiguous native kernel type".into()),
+                *execution = match (k.shader_object, k.ray_generation, k.reorderable) {
+                    (false, false, false) => KernelExecution::Compute,
+                    (true, false, false) => KernelExecution::ShaderObject,
+                    (false, true, false) => KernelExecution::RayGeneration,
+                    (false, true, true) => KernelExecution::ReorderableRayGeneration,
+                    _ => return Err("ambiguous native kernel type".into()),
                 };
             }
             pipeline::preload(&mut batch, &kernel, key.starts_with("ptlas/"));

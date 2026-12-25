@@ -26,7 +26,7 @@ mod dxil_reflection;
 mod spirv;
 #[path = "../../../../build/native/toolchain.rs"]
 mod toolchain;
-use super::{NativeSource, Result, cache};
+use super::{KernelExecution, NativeSource, Result, cache};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -51,7 +51,10 @@ pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> 
             flags.push("-fspv-extension=SPV_EXT_descriptor_indexing".into());
         }
     }
-    if source.execution == super::KernelExecution::RayGeneration {
+    if source.execution == KernelExecution::ReorderableRayGeneration && target != "dxil" {
+        return Err("reorderable ray generation requires DXR".into());
+    }
+    if source.execution.is_ray_generation() {
         if flags[1] != "cs_6_5" || source.workgroup != [8, 8, 1] {
             return Err("ray generation requires an 8x8 ray-query kernel".into());
         }
@@ -77,6 +80,38 @@ pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> 
     Ok(flags)
 }
 
+// The pinned DXC 1.8 has no release SM 6.9 target. Older or unidentified
+// compilers keep the original inline query implementation.
+fn use_ser(execution: KernelExecution, version: &str) -> bool {
+    if execution != KernelExecution::ReorderableRayGeneration {
+        return false;
+    }
+    let Some(version) = version.trim().strip_prefix("dxcompiler.dll: ") else {
+        return false;
+    };
+    let mut parts = version.split(['.', '(', ' ']);
+    matches!(
+        (
+            parts.next().and_then(|p| p.parse::<u32>().ok()),
+            parts.next().and_then(|p| p.parse::<u32>().ok())
+        ),
+        (Some(1), Some(9..)) | (Some(2..), Some(_))
+    )
+}
+
+#[test]
+fn reorder_compiler_requires_sm69_release() {
+    let current = "dxcompiler.dll: 1.9(5512-01b62ad4)(1.9.2609.5)";
+    let resume = KernelExecution::ReorderableRayGeneration;
+    assert!(use_ser(resume, current));
+    assert!(use_ser(resume, "dxcompiler.dll: 1.10.0"));
+    assert!(!use_ser(resume, "dxcompiler.dll: 1.8 - 1.9.0"));
+    assert!(!use_ser(resume, "unknown 1.9"));
+    assert!(!use_ser(KernelExecution::Compute, current));
+    assert!(!use_ser(KernelExecution::RayGeneration, current));
+    assert!(!use_ser(KernelExecution::ShaderObject, current));
+}
+
 // Never send Rc-backed application or device state to a compiler worker.
 struct Job<'a> {
     text: &'a str,
@@ -84,9 +119,10 @@ struct Job<'a> {
     flags: Vec<String>,
     interface: abi::Interface,
     ray_generation: bool,
+    compiler: &'a compiler::Dxc,
 }
 
-/// Validate the compiler once per non-empty set of misses. Repeating discovery
+/// Validate each required compiler once per non-empty set of misses. Repeating discovery
 /// (including DLL hashing) and compiling serially can leave the GPU idle long
 /// enough to downclock between the first deformation and visibility submissions.
 /// Rediscover on the next batch so toolchain replacement still changes cache keys.
@@ -94,18 +130,6 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
     if sources.is_empty() {
         return Ok(Vec::new());
     }
-    let jobs = sources
-        .iter()
-        .map(|source| -> Result<_> {
-            Ok(Job {
-                text: source.text(false)?,
-                entry: &source.entry,
-                flags: flags(source, target)?,
-                ray_generation: source.execution == super::KernelExecution::RayGeneration,
-                interface: interface(source),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
     let user_cache = env::var_os("LOCALAPPDATA")
         .or_else(|| env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
@@ -117,7 +141,46 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
         user_cache.clone(),
     );
     let explicit = env::var_os("TILEINK_NATIVE_DXC_PATH").map(PathBuf::from);
-    let compiler = compiler::Dxc::discover(&toolchain::resolve(explicit, &roots)?)?;
+    let path = toolchain::resolve(explicit, &roots)?;
+    let compiler = compiler::Dxc::discover(&path)?;
+    // Keep SPIR-V, the camera and ordinary DXIL on the pinned toolchain.
+    // A process using both backends may provide a second DXC just for SER.
+    let alternate = if target == "dxil"
+        && sources
+            .iter()
+            .any(|s| s.execution == KernelExecution::ReorderableRayGeneration)
+    {
+        env::var_os("TILEINK_NATIVE_SER_DXC_PATH")
+            .map(PathBuf::from)
+            .filter(|p| p != &path)
+            .map(|p| compiler::Dxc::discover(&p))
+            .transpose()?
+    } else {
+        None
+    };
+    let ser = alternate.as_ref().unwrap_or(&compiler);
+    let version = ser.identity["version"].as_str().unwrap_or_default();
+    let jobs = sources
+        .iter()
+        .map(|source| -> Result<_> {
+            let mut flags = flags(source, target)?;
+            let dxc = if use_ser(source.execution, version) {
+                flags[1] = "lib_6_9".into();
+                flags.push("-DTI_DXR_REORDER=1".into());
+                ser
+            } else {
+                &compiler
+            };
+            Ok(Job {
+                text: source.text(false)?,
+                entry: &source.entry,
+                flags,
+                ray_generation: source.execution.is_ray_generation(),
+                interface: interface(source),
+                compiler: dxc,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let root = env::var_os("TILEINK_NATIVE_SHADER_CACHE_DIR").map_or_else(
         || {
             user_cache
@@ -127,23 +190,17 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
         PathBuf::from,
     );
     let cache = cache::ShaderCache::new(root);
-    super::jobs::run(&jobs, true, |job| {
-        compile_one(job, target, &compiler, &cache)
-    })
+    super::jobs::run(&jobs, true, |job| compile_one(job, target, &cache))
 }
 
-fn compile_one(
-    job: &Job<'_>,
-    target: &str,
-    compiler: &compiler::Dxc,
-    cache: &cache::ShaderCache,
-) -> Result<Compiled> {
+fn compile_one(job: &Job<'_>, target: &str, cache: &cache::ShaderCache) -> Result<Compiled> {
     let Job {
         text,
         entry,
         flags,
         interface,
         ray_generation,
+        compiler,
     } = job;
     let recipe = serde_json::to_vec(
         &serde_json::json!({"compiler":compiler.identity,"flags":flags,"target":target,"entry":entry}),

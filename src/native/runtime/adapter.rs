@@ -569,6 +569,17 @@ impl Adapter {
             Device::Metal(_) => false,
         }
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn supports_ray_reordering(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(device) => device.reorders_threads(),
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(_) => false,
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => false,
+        }
+    }
     #[cfg(feature = "vulkan")]
     pub(in crate::native) fn supports_shader_objects(&self) -> bool {
         matches!(&*self.0.device.borrow(), Device::Vulkan(device) if device.enabled.shader_objects)

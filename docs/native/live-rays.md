@@ -116,6 +116,12 @@ Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 
 
 DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。符合条件的单样本 Path 可以在一次调度中完成相机求交、各次反弹和 RR 引导输出。各路径仍用硬件内联光追。省去队列后，驱动报告的显存用量仍可能增加。
 
+在 1 SPP 的 Path 中，独立准备 RR 相机引导并通过 Local 队列执行 NEE-AT 时，兼容设备默认用 RayGen 发射首段和续段光照。相机引导仍用 Compute。尺寸检查包含边缘补齐的区块。调用 `renderer.set_path_entry(pbr::PathEntry::Compute)` 可让两段都使用 Compute。不同入口可能有浮点舍入差异。
+
+每条需要继续的光路只入队一次，后续反弹在第二段内连续计算。DX12 仅在第二段使用着色器执行重排序（SER），要求 DXR 1.2、SM 6.9、驱动确认能实际重排，且编译器支持 SM 6.9。重排保持采样数和反弹上限。未满足条件的 DX12 设备和 Vulkan 在支持 RayGen 时都用普通双段。
+
+项目固定的 DXC 1.8 默认走普通双段。可将 `TILEINK_NATIVE_SER_DXC_PATH` 设为兼容的 DXC 1.9 或更新版本的绝对路径，仅供支持 SER 的 DX12 续段使用。其他程序和 Vulkan 继续用原工具链。未设置时，续段使用常规 DXC 并检查其版本。
+
 调用 `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` 可请求 RayGen。设备、调度尺寸或算法不支持时使用 Compute。`renderer.ray_entry()` 返回最近一次输出实际使用的入口，切换偏好不会清空历史。
 
 着色器根据当前材质表和光源选择变体。只有确认整个材质表无需实体介质栈时才省去体积计算，只有没有 IES 配光时才省去配光表查询。更改材质或配光会在下一次渲染时重新选择。

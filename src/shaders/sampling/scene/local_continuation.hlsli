@@ -272,7 +272,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     // Bits 2..5 hold the depth of the eight-entry medium stack.
 #endif
     uint tile=ti_local_tile(p);
-#if TI_ORDERED_MATH
+#if TI_RAYGEN_QUEUE
     // Adjacent ray-generation lanes need not belong to the same tile.
     uint rank;
     local_counts.InterlockedAdd(tile*4,1u,rank);

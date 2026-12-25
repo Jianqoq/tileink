@@ -14,7 +14,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
-| Bistro 外景全分辨率路径成本、薄玻璃反射 | [原始材质的路径分解与实测](bistro-transport.md)。区分官方子采样、等采样对照、无回读帧时间和离线校验。另附[线程与像素任务分位数](bistro-workload.csv)及[各执行点的 warp 活跃线程数](bistro-warp.csv)。 |
+| Bistro 外景全分辨率路径成本、薄玻璃反射 | [原始材质的路径分解与实测](bistro-transport.md)、[共享 UV 表之后的 RTXPT 对照](bistro-rtxpt.md)。区分官方子采样、等采样对照、无回读帧时间和离线校验。另附[线程与像素任务分位数](bistro-workload.csv)及[各执行点的 warp 活跃线程数](bistro-warp.csv)。 |
 | 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
 | 自动曝光、Hable、Bistro 外景偏暗 | [同一帧 HDR 与两后端显示对照](bistro-display.md)。缩图测光与 Hable 一起使用后，中位亮度与 RTXPT 相差不到 0.3 级，灯下招牌仍偏暗。|
 | NEE-AT 全路径、共享灯罩材质、选灯成本 | [Bistro 直接光与遮挡](bistro-nee-at.md)。含关灯、灯罩、RTXPT 局部表读回、灯簇朝向、五候选选灯对照、灯具法线贴图选级、RR 引导隔离，以及原始 BC7、灯具半径、阳台高光和拱廊墙面对照。额外保存发光三角形 UV 没有提速。|

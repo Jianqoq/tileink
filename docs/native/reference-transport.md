@@ -15,7 +15,13 @@ Path 和 Reference 都使用 Local。反弹上限低于 2 时直接完成采样�
 
 迁移旧版 Rust 调用时，移除路径调度枚举、调度字段、路径重采样配置及相应的历史帧查询。构造 `RaySettings` 时继续用 `mode` 选择 Path 或 Reference。直接光的 NEE-AT 选灯反馈和 RR 自身的重建历史各自独立，均可继续使用。低层批量射线查询统一调用 [`GpuQueries::run`](sampling.md)，稀疏输入也按原像素位置返回结果。
 
-融合的 Local 路径默认使用 `PathEntry::Compute`。通过 `GpuTransport::set_path_entry(PathEntry::RayGeneration)` 或 `GpuReferenceTracer::path_entry` 请求 RayGen。需要光追管线支持且尺寸符合限制，不兼容时保留 Compute。两个入口执行相同的内联查询与采样。调用 `active_entry()` 检查已发布图像的实际入口，尚无输出时返回 `None`。入口偏好变更不会重置降噪历史。
+融合的 Local 路径默认使用 `PathEntry::Compute`。当 1 SPP 的 Path 使用单独的 RR 相机引导、NEE-AT 和 Local 续追队列时，`GpuTransport` 在兼容设备上默认用 RayGeneration 发射两段光照，相机引导仍用 Compute。两段检查补齐边缘后的派发尺寸。
+
+每条需要继续的光路只入队一次，后续反弹在第二段内连续计算。DX12 仅在第二段使用着色器执行重排序（SER），要求 DXR 1.2、SM 6.9、驱动确认能实际重排，且编译器支持 SM 6.9。重排保持采样数和反弹上限。未满足条件的 DX12 设备和 Vulkan 在支持 RayGen 时都用普通双段。
+
+项目固定的 DXC 1.8 默认走普通双段。可将 `TILEINK_NATIVE_SER_DXC_PATH` 设为兼容的 DXC 1.9 或更新版本的绝对路径，仅供支持 SER 的 DX12 续段使用。其他程序和 Vulkan 继续用原工具链。未设置时，续段使用常规 DXC 并检查其版本。
+
+通过 `GpuTransport::set_path_entry` 可显式请求 Compute 或 RayGeneration。`GpuReferenceTracer::path_entry` 控制独立追踪器的融合入口。设备、算法或尺寸不支持时使用 Compute。两个入口保留相同的内联查询和采样。调用 `active_entry()` 检查已发布图像的实际光照入口，尚无输出时返回 `None`。切换偏好不会重置降噪历史。
 
 独立调用 `GpuVisibility::run` 使用硬件射线查询。引擎可用 `render_raster` 提供同相机、同实例槽和同三角形序号的四层 RGBA32F 可见性图集。依次写入朝向相机的单位几何法线及世界距离、实例和图元索引与透视校正重心坐标、前帧减当前帧的像素位移、世界坐标与命中标记。
 

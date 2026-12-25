@@ -21,6 +21,10 @@ fn dimensions([x, y, z]: [u32; 3]) -> Option<[u32; 2]> {
 }
 
 impl Dx12 {
+    pub(in crate::native::runtime) const fn reorders_threads(&self) -> bool {
+        self.gpu.ray_tier >= 12 && self.gpu.reorders_threads
+    }
+
     pub(in crate::native::runtime) fn supports_local_ray_generation(&self, size: [u32; 2]) -> bool {
         self.ray_queries() && supported(size)
     }

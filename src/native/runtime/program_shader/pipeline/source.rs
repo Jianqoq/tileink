@@ -35,6 +35,9 @@ fn make_source(kernel: &ShaderKernel) -> Rc<NativeSource> {
             // Keep the original byte tag so existing Vulkan manifests still
             // resolve. Device caches and shader binaries also key on the API.
             KernelExecution::RayGeneration => hash.update(b"vulkan-ray-generation"),
+            KernelExecution::ReorderableRayGeneration => {
+                hash.update(b"dxr-reorderable-ray-generation");
+            }
         }
         *execution
     };

@@ -71,8 +71,10 @@ pub(super) struct Features {
     pub film_single: bool,
     pub filtered_path: bool,
     pub standalone: bool,
-    // Some selects the fused shader body independently of how it is launched.
-    pub fused_entry: Option<PathEntry>,
+    // Launching the two queued lighting passes as rays keeps their queue.
+    pub fused: bool,
+    pub entry: PathEntry,
+    pub reorder_resume: bool,
     pub fixed_level_queue: bool,
     pub vertex_fetch: VertexFetch,
     pub progressive: bool,
@@ -213,7 +215,7 @@ impl Features {
 
     pub(super) const fn uses_local_queue(self) -> bool {
         self.local_rows != 0
-            && self.fused_entry.is_none()
+            && !self.fused
             && !self.fused_surface_path()
             && self.frame_cache.is_none()
     }
@@ -432,7 +434,9 @@ pub(super) fn kernel(
         Features {
             standalone: false,
             filtered_path: false,
-            fused_entry: None,
+            fused: false,
+            entry: PathEntry::Compute,
+            reorder_resume: false,
             fixed_level_queue: false,
             vertex_fetch: VertexFetch::General,
             opaque: false,
@@ -460,7 +464,9 @@ pub(super) fn kernel(
         film_single,
         filtered_path,
         standalone,
-        fused_entry,
+        fused,
+        entry,
+        reorder_resume,
         fixed_level_queue,
         vertex_fetch,
         progressive,
@@ -509,8 +515,9 @@ pub(super) fn kernel(
     let frame_cache = frame_cache.filter(|_| pass != Pass::LocalResume);
     let queued =
         features.uses_local_queue() && !matches!(pass, Pass::FrameSeed | Pass::CameraGuides);
-    let fused = fused_entry.is_some() && integrate;
-    let raygen = fused && fused_entry == Some(PathEntry::RayGeneration);
+    let fused = fused && integrate;
+    let raygen = (fused || (queued && prepare_guides)) && entry == PathEntry::RayGeneration;
+    let reorder = raygen && pass == Pass::LocalResume && reorder_resume;
     if pass == Pass::LocalResume && !queued {
         return Err(super::invalid("Local resume requires a continuation queue"));
     }
@@ -571,6 +578,11 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if reorder {
+        specialization.push_str(
+            "#if TI_DXR_REORDER\n#define TI_REORDER_HIT(last) dx::MaybeReorderThread(uint(last),1u)\n#endif\n",
+        );
+    }
     specialization.push_str(if rtxpt {
         "#define TI_RTXPT 1\n"
     } else {
@@ -583,6 +595,9 @@ pub(super) fn kernel(
         }
     }
     if prepare_guides && rtxpt {
+        if raygen {
+            specialization.push_str("#define TI_RAYGEN_QUEUE 1\n");
+        }
         specialization.push_str(match pass {
             Pass::CameraGuides => "#define TI_PREPARE_GUIDES 1\n",
             Pass::Integrate => "#define TI_REUSE_GUIDES 1\n",
@@ -865,7 +880,9 @@ pub(super) fn kernel(
                 &mut step.kernel.code
             {
                 use crate::native::runtime::program_shader::KernelExecution;
-                *execution = if raygen {
+                *execution = if reorder {
+                    KernelExecution::ReorderableRayGeneration
+                } else if raygen {
                     KernelExecution::RayGeneration
                 } else {
                     KernelExecution::ShaderObject
@@ -916,7 +933,9 @@ mod tests {
             open_only: false,
             single_solid: false,
             standalone: false,
-            fused_entry: None,
+            fused: false,
+            entry: PathEntry::Compute,
+            reorder_resume: false,
             fixed_level_queue: false,
             vertex_fetch: VertexFetch::General,
             progressive: true,
@@ -1010,6 +1029,78 @@ mod tests {
                 Features { compact: true, ..f },
             ] {
                 assert!(!other.can_prepare_guides(2));
+            }
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn camera_guide_queue_preserves_bands_and_launches_only_lighting_as_rays() {
+        use crate::native::runtime::program_shader::{KernelExecution, pipeline};
+        let size = [83, 47];
+        let (layout, _) = cutout_fixture(NativeBackend::Dx12, Signals::Color, size);
+        let mut f = Features {
+            local_single: true,
+            local_rows: 1,
+            core_maps: true,
+            no_scattering: true,
+            nee_feedback: true,
+            signals: Signals::Color,
+            adaptive: false,
+            photons: false,
+            guided: false,
+            ..full_features()
+        };
+        f.prepare_guides = f.can_prepare_guides(3);
+        assert!(f.prepare_guides);
+        assert_eq!(f.local_size(size), [120, 40]);
+        for pass in [Pass::CameraGuides, Pass::Integrate, Pass::LocalResume] {
+            let source = |entry, reorder_resume| {
+                let features = Features {
+                    entry,
+                    reorder_resume,
+                    ..f
+                };
+                assert!(features.uses_local_queue());
+                let program = kernel(size, layout, features, pass).unwrap();
+                let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+                pipeline::prewarm(&mut batch, &program, false);
+                let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                    &program.passes[0].kernel.code
+                else {
+                    unreachable!()
+                };
+                std::rc::Rc::clone(native.get().unwrap())
+            };
+            let cs = source(PathEntry::Compute, false);
+            let rt = source(PathEntry::RayGeneration, false);
+            let ser = source(PathEntry::RayGeneration, true);
+            assert_eq!(cs.execution, KernelExecution::Compute);
+            let lighting = pass != Pass::CameraGuides;
+            assert_eq!(rt.execution == KernelExecution::RayGeneration, lighting);
+            assert_eq!(cs.key != rt.key, lighting);
+            assert_eq!(ser.key != rt.key, pass == Pass::LocalResume);
+            assert_eq!(
+                ser.execution == KernelExecution::ReorderableRayGeneration,
+                pass == Pass::LocalResume
+            );
+            for shader in [&cs, &rt, &ser] {
+                let text = shader.text(false).unwrap();
+                assert_eq!(
+                    text.contains("MaybeReorderThread"),
+                    shader.execution == KernelExecution::ReorderableRayGeneration
+                );
+                assert_eq!(
+                    text.contains("#define TI_RAYGEN_QUEUE 1"),
+                    shader.execution.is_ray_generation()
+                );
+                assert!(!text.contains("#define TI_FUSED_LOCAL 1"));
+                for name in ["path_state", "local_counts"] {
+                    assert_eq!(
+                        shader.interface_bindings.iter().any(|b| b.name == name),
+                        lighting
+                    );
+                }
             }
         }
     }
@@ -1258,7 +1349,12 @@ mod tests {
         } else {
             &[false][..]
         } {
-            f.fused_entry = ray_generation.then_some(PathEntry::RayGeneration);
+            f.fused = ray_generation;
+            f.entry = if ray_generation {
+                PathEntry::RayGeneration
+            } else {
+                PathEntry::Compute
+            };
             let program = kernel(size, layout, f, Pass::Integrate).unwrap();
             let mut batch = crate::native::runtime::compute::ComputeBatch::new();
             pipeline::prewarm(&mut batch, &program, false);
@@ -1466,7 +1562,7 @@ mod tests {
                 assert_eq!(resume.execution, KernelExecution::Compute);
             }
             let producer = source(Pass::Integrate, f);
-            f.fused_entry = Some(PathEntry::default());
+            f.fused = true;
             assert!(!f.uses_local_queue());
             let compute = source(Pass::Integrate, f);
             assert_eq!(compute.execution, KernelExecution::Compute);
@@ -1476,7 +1572,7 @@ mod tests {
                     .unwrap()
                     .contains("#define TI_FUSED_LOCAL 1")
             );
-            f.fused_entry = Some(PathEntry::RayGeneration);
+            f.entry = PathEntry::RayGeneration;
             assert!(!f.uses_local_queue());
             assert!(kernel(size, layout, f, Pass::LocalResume).is_err());
             let rays = source(Pass::Integrate, f);

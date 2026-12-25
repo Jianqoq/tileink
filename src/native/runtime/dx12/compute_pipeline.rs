@@ -187,7 +187,7 @@ fn create(
             KernelExecution::Compute => {
                 Program::Compute(cached(identity, messages, shader.cache_key, layout, build)?)
             }
-            KernelExecution::RayGeneration => {
+            KernelExecution::RayGeneration | KernelExecution::ReorderableRayGeneration => {
                 Program::RayGeneration(raygen::Kernel::new(device, &signature, shader, omm)?)
             }
             KernelExecution::ShaderObject => return Err("Vulkan shader object on DX12".into()),

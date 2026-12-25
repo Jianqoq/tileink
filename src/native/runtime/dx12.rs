@@ -34,6 +34,7 @@ use windows::{
 struct GpuOwners {
     sdk: u32,
     ray_tier: i32,
+    reorders_threads: bool,
     compute_queue: std::cell::OnceCell<Option<AsyncCompute>>,
     compute_commands: Vec<command_cache::Commands>,
     memory_adapter: Option<IDXGIAdapter3>,

@@ -837,6 +837,11 @@ float3 ti_reference(
         // No differential needs the next normal before the split.
         if(found && (bounce!=TI_LOCAL_SPLIT || keep_inline))ti_resolve_geometry(target,x.dir,true);
 #else
+#ifdef TI_REORDER_HIT
+        // Repack surviving lanes before decoding the next hit. The bit
+        // separates final hits from paths that can scatter again.
+        if(found)TI_REORDER_HIT(bounce>=settings.features.y);
+#endif
         if(found)ti_resolve_geometry(target,x.dir,true);
 #endif
 #endif

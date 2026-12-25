@@ -121,7 +121,7 @@ float ti_surface_visibility(TiHit hit,TiEmitterRay light){
         ray.Direction+=(hit.position-ray.Origin)/light.distance_to_light;
     ray.TMin=0;
     ray.TMax=light.distance_to_light;
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    TI_RAY_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) q;
     q.TraceRayInline(scene_as,mesh?RAY_FLAG_FORCE_NON_OPAQUE:RAY_FLAG_NONE,TI_DIRECT_MASK,ray);
     while(q.Proceed()){
         uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));

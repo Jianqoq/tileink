@@ -64,6 +64,8 @@ fn shader_objects_and_pipelines_have_distinct_native_cache_entries() {
                 .any(|s| s == "-fspv-extension=SPV_KHR_ray_tracing"),
             target == "spirv"
         );
+        source.execution = super::KernelExecution::ReorderableRayGeneration;
+        assert_eq!(dxc::flags(source, target).is_ok(), target == "dxil");
     }
 }
 #[test]

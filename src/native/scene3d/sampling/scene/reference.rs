@@ -33,8 +33,10 @@ impl Default for ReferenceSettings {
 )]
 pub struct GpuReferenceTracer {
     pub(super) chunks: Option<Vec<NativeSubmission>>,
-    /// Preferred entry for compatible Local dispatches.
+    /// Preferred entry for fused Local dispatches.
     pub path_entry: super::PathEntry,
+    // The separate RR camera pipeline is available through GpuTransport.
+    pub(super) queued_entry: super::PathEntry,
     reset: Option<ShaderPipeline>,
     frame_grid: Option<frame_cache::Grid>,
     pub(super) nee_feedback: bool,
@@ -89,6 +91,7 @@ impl GpuReferenceTracer {
             adaptive_target_error: super::GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             chunks: None,
             path_entry: super::PathEntry::default(),
+            queued_entry: super::PathEntry::RayGeneration,
             reset: None,
             frame_grid: None,
             nee_feedback: false,
@@ -131,7 +134,7 @@ impl GpuReferenceTracer {
     #[must_use]
     pub fn active_entry(&self) -> Option<super::PathEntry> {
         self.published?;
-        Some(self.kernel.as_ref()?.1.fused_entry.unwrap_or_default())
+        Some(self.kernel.as_ref()?.1.entry)
     }
 
     pub(super) fn nee_at_history_index(&self) -> Option<u32> {
@@ -378,7 +381,9 @@ impl GpuReferenceTracer {
             film_single,
             filtered_path: false,
             standalone,
-            fused_entry: None,
+            fused: false,
+            entry: super::PathEntry::Compute,
+            reorder_resume: false,
             fixed_level_queue: false,
             // single_sun excludes extended binds. A uniform stride helps
             // DXIL here but regressed the measured SPIR-V lighting kernels.
@@ -496,17 +501,17 @@ impl GpuReferenceTracer {
             )?;
         }
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        {
-            features.fused_entry = features.fused_grid(context.backend(), size).map(|grid| {
-                self.path_entry
-                    .resolve(|| context.adapter.supports_local_ray_generation(grid))
-            });
+        if let Some(grid) = features.fused_grid(context.backend(), size) {
+            features.fused = true;
+            features.entry = self
+                .path_entry
+                .resolve(|| context.adapter.supports_local_ray_generation(grid));
         }
         // In these single-draw kernels every stratified domain uses
         // index zero of the per-pixel, per-bounce scrambled Owen net.
         features.prepare_guides = features.can_prepare_guides(scene.keys.len());
         features.progressive |= (local_cutout || features.prepare_guides)
-            && (features.local_single || features.fused_entry.is_some())
+            && (features.local_single || features.fused)
             && sampling == super::PathSampling::Stratified;
         // Large light sets can exceed the 64-light analytic mask. Only
         // intersectable rectangle lamps need the explicit segment loop.
@@ -520,23 +525,23 @@ impl GpuReferenceTracer {
         // entry. Keep full RGB for tinted palettes and queued Vulkan paths.
         features.white_specular = local_cutout
             && palette.white_specular
-            && (context.backend() == crate::NativeBackend::Dx12 || features.fused_entry.is_some());
+            && (context.backend() == crate::NativeBackend::Dx12 || features.fused);
         if primary.source.traces_camera() && guided_output {
             return Err(invalid(
                 "inline camera does not support reconstruction guides",
             ));
         }
         features.tile_record = features.can_pack_tile(context.backend(), scene.keys.len());
-        // The fused launch was checked at 8x8 granularity. A queue can pad
-        // a partial right or bottom tile to 40x40 and exceed the ray limit.
-        #[cfg(feature = "vulkan")]
-        if features.fused_entry == Some(super::PathEntry::RayGeneration)
-            && features.uses_local_queue()
-            && !context
-                .adapter
-                .supports_local_ray_generation(features.local_size(size))
-        {
-            features.fused_entry = Some(super::PathEntry::Compute);
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if features.prepare_guides {
+            // Both queue passes use complete tiles, even on partial edges.
+            features.entry = self.queued_entry.resolve(|| {
+                context
+                    .adapter
+                    .supports_local_ray_generation(features.local_size(size))
+            });
+            features.reorder_resume = features.entry == super::PathEntry::RayGeneration
+                && context.adapter.supports_ray_reordering();
         }
         // Only external consumers of separated lighting need this atlas.
         let guide_height = if self.split {

@@ -111,8 +111,8 @@ fn ray_generation_warmup_requires_a_matching_device_and_layout() -> Result<()> {
     let mut capture = Capture::default();
     capture.observe(&batch);
     let mut plan = Manifest::read(&capture.encode("Vulkan")?, "Vulkan")?;
-    plan.check_ray_generation(true, false)?;
-    assert!(plan.check_ray_generation(false, false).is_err());
+    plan.check_ray_generation(true, false, false)?;
+    assert!(plan.check_ray_generation(false, false, false).is_err());
     let replay = Manifest::batch(plan.kernels.clone())?;
     assert_eq!(batch.preloads[0].key(), replay.preloads[0].key());
     #[cfg(feature = "dx12")]
@@ -121,15 +121,37 @@ fn ray_generation_warmup_requires_a_matching_device_and_layout() -> Result<()> {
         let (key, pipeline) = masked.kernels.pop_first().unwrap();
         let masked_key = format!("omm/{key}");
         masked.kernels.insert(masked_key.clone(), pipeline);
-        assert!(masked.check_ray_generation(true, false).is_err());
-        masked.check_ray_generation(true, true)?;
+        assert!(masked.check_ray_generation(true, false, false).is_err());
+        masked.check_ray_generation(true, true, false)?;
         let replay = Manifest::batch(masked.kernels)?;
         assert_eq!(replay.preloads[0].key(), masked_key);
         assert!(replay.preloads[0].omm_key.is_some());
     }
+    // A changed execution flag under the old key must still be rejected.
+    let mut stale = plan.clone();
+    stale.kernels.values_mut().next().unwrap().reorderable = true;
+    assert!(Manifest::batch(stale.kernels).is_err());
+    let ShaderKernelCode::Source {
+        execution, native, ..
+    } = &mut kernel.code
+    else {
+        unreachable!()
+    };
+    *native = std::rc::Rc::default();
+    *execution = program_shader::KernelExecution::ReorderableRayGeneration;
+    let mut reorder_batch = ComputeBatch::new();
+    pipeline::preload(&mut reorder_batch, &kernel, false);
+    let mut capture = Capture::default();
+    capture.observe(&reorder_batch);
+    let restored = Manifest::read(&capture.encode("Dx12")?, "Dx12")?;
+    assert!(restored.check_ray_generation(true, false, false).is_err());
+    restored.check_ray_generation(true, false, true)?;
+    let replay = Manifest::batch(restored.kernels)?;
+    assert_eq!(replay.preloads[0].key(), reorder_batch.preloads[0].key());
+    assert_ne!(replay.preloads[0].key(), batch.preloads[0].key());
     let entry = plan.kernels.values_mut().next().unwrap();
     entry.shader_object = true;
-    assert!(plan.check_ray_generation(true, false).is_err());
+    assert!(plan.check_ray_generation(true, false, false).is_err());
     assert!(Manifest::batch(plan.kernels).is_err());
     Ok(())
 }

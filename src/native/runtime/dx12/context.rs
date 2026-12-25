@@ -130,6 +130,7 @@ impl Dx12 {
                 gpu: GpuOwners {
                     sdk,
                     ray_tier: features::ray_tier(&device),
+                    reorders_threads: features::reorders_threads(&device),
                     memory_adapter: adapter.cast().ok(),
                     frequency: queue.GetTimestampFrequency().unwrap_or_default(),
                     timers: super::timing::Pool::default(),
@@ -179,7 +180,11 @@ impl Dx12 {
         &mut self,
         mut plan: super::super::warmup::Manifest,
     ) -> Result<usize> {
-        plan.check_ray_generation(self.ray_queries(), self.opacity_micromaps())?;
+        plan.check_ray_generation(
+            self.ray_queries(),
+            self.opacity_micromaps(),
+            self.reorders_threads(),
+        )?;
         let device = self.gpu.device.clone();
         let identity = self.gpu.cache_identity.clone();
         let messages = self.gpu.messages.clone();

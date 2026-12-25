@@ -184,7 +184,7 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
     [loop]for(uint k=0;k<128u;k++){
         // Opaque panels cannot change medium membership. Filtering before
         // commit keeps even deep stacks of dry surfaces out of this budget.
-        RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
+        TI_RAY_QUERY(RAY_FLAG_FORCE_NON_OPAQUE) q;
 #ifdef TI_INTERIOR_MASK
         q.TraceRayInline(scene_as,RAY_FLAG_NONE,TI_INTERIOR_MASK,ray);
 #else

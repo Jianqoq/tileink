@@ -71,7 +71,7 @@ pub enum PathSampling {
     /// Owen nets with a spatiotemporal blue-noise digital shift for early vertices.
     BlueNoise,
 }
-/// Launch preference for a fused Local path. Both entries use inline ray
+/// Launch preference for a Local path. Both entries use inline ray
 /// queries, identical sampling and the same denoiser targets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PathEntry {
@@ -136,6 +136,7 @@ impl GpuTransport {
     /// sampling or discard scene resources or temporal history.
     pub const fn set_path_entry(&mut self, entry: PathEntry) {
         self.core.path_entry = entry;
+        self.core.queued_entry = entry;
     }
 
     /// Entry used for the most recently published radiance image.

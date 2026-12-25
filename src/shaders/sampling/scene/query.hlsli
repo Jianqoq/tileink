@@ -1,4 +1,10 @@
 #define TI_HARDWARE 1
+// SM 6.9 opts into micromaps per query. Older libraries use the PSO flag.
+#if TI_DXR_REORDER
+#define TI_RAY_QUERY(flags) RayQuery<flags, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>
+#else
+#define TI_RAY_QUERY(flags) RayQuery<flags>
+#endif
 // A compound instance points to its first logical object. Geometry order
 // matches the material/pose table. CLAS uses geometry IDs for triangles
 // instead and never shares this layout.
@@ -389,7 +395,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     // Only camera rays can commit opaque triangles without inspecting
     // candidates. Keep their traversal flags constant on both backends.
     if(source.x==~0u){
-        RayQuery<TI_PRIMITIVE_FLAGS | RAY_FLAG_FORCE_OPAQUE> primary;
+        TI_RAY_QUERY(TI_PRIMITIVE_FLAGS | RAY_FLAG_FORCE_OPAQUE) primary;
         primary.TraceRayInline(scene_as,0u,mask,ray);
         primary.Proceed();
         if(primary.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
@@ -400,7 +406,7 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         return true;
     }
 #endif
-    RayQuery<TI_PRIMITIVE_FLAGS> q;
+    TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q;
 #ifdef TI_OPAQUE_SCENE
     uint primary_flags=RAY_FLAG_FORCE_OPAQUE;
 #else
@@ -469,7 +475,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #else
     float tr=1.0f;
 #endif
-    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | TI_PRIMITIVE_FLAGS> q;
+    TI_RAY_QUERY(RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | TI_PRIMITIVE_FLAGS) q;
     q.TraceRayInline(scene_as,RAY_FLAG_NONE,mask,ray);
     while(q.Proceed()){
 #if !TI_TRIANGLE_QUERY

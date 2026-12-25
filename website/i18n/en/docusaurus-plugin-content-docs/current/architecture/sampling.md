@@ -30,6 +30,12 @@ Eligible Path configurations can specialize Local for a single directional light
 
 DX12 and Vulkan use `PathEntry::Compute` by default for fused Local paths. Eligible single-sample Path renders perform the camera query, all bounces and RR guide output in one dispatch. Both entries use inline ray queries. Removing the queue can still increase driver-reported device memory.
 
+For 1 SPP Path renders that prepare RR guides separately and use an NEE-AT Local queue, both lighting passes default to RayGen on compatible devices. Camera guides still use Compute. The dispatch limit applies to the padded tile grid. Call `renderer.set_path_entry(pbr::PathEntry::Compute)` to request Compute for both passes. The entry can affect floating-point rounding.
+
+A surviving path enters the queue once. The second pass traces the remaining bounces in a loop. On DX12, only this pass requests shader execution reordering (SER). It requires DXR 1.2, Shader Model 6.9, confirmed hardware reordering and a compatible compiler. SER preserves the sample count and bounce limit. Vulkan and other DX12 devices use ordinary RayGen when available.
+
+The pinned DXC 1.8 uses ordinary RayGen. Set `TILEINK_NATIVE_SER_DXC_PATH` to the absolute path of a compatible DXC 1.9 or newer executable to compile just the DX12 SER pass. Other shaders and Vulkan keep their existing toolchain. Without this override the second pass checks the version of the regular DXC.
+
 Call `renderer.set_path_entry(pbr::PathEntry::RayGeneration)` to request RayGen. Unsupported devices, grids or algorithms use Compute. `renderer.ray_entry()` reports the entry used by the last published image. Changing the preference preserves history.
 
 The current material palette and lights determine the shader variant. Volume work is omitted only when the entire palette needs no solid medium stack. Profile lookups are omitted when no IES profiles are bound. A change to the materials or profiles selects the corresponding variant on the next render.

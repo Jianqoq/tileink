@@ -59,3 +59,29 @@ pub(super) fn ray_tier(device: &ID3D12Device) -> i32 {
         }
     }
 }
+
+/// SM 6.9 exposes the instruction even on devices where it does nothing.
+/// windows 0.62 predates `D3D12_FEATURE_DATA_D3D12_OPTIONS22`.
+pub(super) fn reorders_threads(device: &ID3D12Device) -> bool {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Options22 {
+        actually_reorders: i32,
+        byte_offset_views: i32,
+        max_dispatch: u32,
+        max_mesh_dispatch: u32,
+    }
+    const OPTIONS22: D3D12_FEATURE = D3D12_FEATURE(65);
+    const SM_6_9: D3D_SHADER_MODEL = D3D_SHADER_MODEL(0x69);
+    let mut options = Options22::default();
+    let mut shader = D3D12_FEATURE_DATA_SHADER_MODEL {
+        HighestShaderModel: SM_6_9,
+    };
+    // SAFETY: both tags select the exact query record passed alongside.
+    unsafe {
+        check(device, OPTIONS22, &mut options)
+            && options.actually_reorders != 0
+            && check(device, D3D12_FEATURE_SHADER_MODEL, &mut shader)
+            && shader.HighestShaderModel.0 >= SM_6_9.0
+    }
+}

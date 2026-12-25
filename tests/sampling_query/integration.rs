@@ -985,6 +985,90 @@ fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
 }
 
 #[test]
+fn camera_guide_queue_matches_compute_on_partial_tiles() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // A patterned receiver behind two closed interfaces. The first two
+    // hits must agree on ownership of the queued third hit, even when a
+    // hardware wave spans several 40x40 screen regions.
+    let texels = [255, 32, 0, 255, 32, 240, 0, 255, 128, 64, 255, 255];
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [([3, 1], texels.as_slice())])?;
+    upload.wait()?;
+    let quad = vertices().map(|mut v| {
+        v.uv = [v.position[0] + 0.37 * v.position[1], v.position[1]];
+        v
+    });
+    let mesh = Mesh::new(&ctx, &quad, &[0, 2, 1, 2, 0, 3])?;
+    let chain = LodChain::new(&mesh);
+    let mut glass = pbr::Material {
+        color: [1.; 4],
+        metallic: 0.,
+        roughness: 0.,
+        transmission: 1.,
+        ior: 1.,
+        thickness: 0.01,
+        ..Default::default()
+    };
+    glass.maps[pbr::Slot::Surface as usize] = Some(repeated_color_map());
+    let mut target = pbr::Material {
+        color: [1.; 4],
+        workflow: pbr::Workflow::Unlit,
+        ..Default::default()
+    };
+    target.maps[pbr::Slot::Base as usize] = Some(repeated_color_map());
+    let materials = [glass, target];
+    let instances = [0, 1, 2].map(|i| pbr::Instance {
+        motion_id: i + 1,
+        material: usize::from(i == 2),
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::Z * (0.25 + i as f32 * 0.25)),
+    });
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut cache = QueryCache::new(&d);
+    let view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let mut hits = GpuVisibility::new(&d, [83, 47])?;
+    hits.set_materials(&atlas, &materials)?;
+    hits.enable_secondary_motion();
+    hits.run(view, PrimaryCamera::default())?.wait()?;
+    let lights = sky(&d, &[Light::lux([0., 0., 1.], [1.; 3])])?;
+    let run = |entry| -> Result<_> {
+        let mut t = GpuTransport::new(&hits)?;
+        t.rtxpt_guides = true;
+        t.sampling = PathSampling::Stratified;
+        if let Some(request) = entry {
+            t.set_path_entry(request);
+        }
+        let mut options = TransportSettings::default();
+        options.rays.max_bounces = 4;
+        t.render(view, &hits, &lights, options)?.wait()?;
+        Ok((t.active_entry(), d.read_f32(t.output().unwrap())?))
+    };
+    let (entry, expected) = run(Some(PathEntry::Compute))?;
+    assert_eq!(entry, Some(PathEntry::Compute));
+    assert!(expected.iter().any(|p| (p[0] - expected[0][0]).abs() > 0.1));
+    let (automatic, actual) = run(None)?;
+    let (preferred, _) = run(Some(PathEntry::RayGeneration))?;
+    assert_eq!(automatic, preferred);
+    if std::env::var_os("TILEINK_REQUIRE_RAY_GENERATION").is_some() {
+        assert_eq!(automatic, Some(PathEntry::RayGeneration));
+    }
+    for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+        for c in 0..4 {
+            assert!((a[c] - b[c]).abs() < 0.0001, "pixel {i}: {a:?} vs {b:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn specular_guide_tracks_transmitted_geometry_even_without_illumination() -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());

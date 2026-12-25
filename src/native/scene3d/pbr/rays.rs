@@ -665,10 +665,11 @@ impl Renderer3D {
             .nee_at_history_index()
     }
 
-    /// Choose the preferred entry for fused Local paths, including resident
-    /// pose updates. The default is [`PathEntry::Compute`].
+    /// Override the launch preference for compatible Local paths. Fused paths
+    /// default to compute. The two lighting passes that reuse RR camera hits
+    /// prefer ray generation when the device supports their padded extent.
     pub fn set_path_entry(&mut self, entry: PathEntry) {
-        self.path_entry = entry;
+        self.path_entry = Some(entry);
         if let Some(viewport) = self.rays.as_mut() {
             viewport.transport.set_path_entry(entry);
         }
@@ -848,7 +849,9 @@ impl Scene<'_> {
         let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
             || viewport.settings.lighting_rate != settings.lighting_rate
             || viewport.settings.roulette_threshold != settings.roulette_threshold;
-        viewport.transport.set_path_entry(renderer.path_entry);
+        if let Some(entry) = renderer.path_entry {
+            viewport.transport.set_path_entry(entry);
+        }
         if viewport.plan.motion != RayMotion::Secondary {
             let temporal = settings.uses_nee_feedback();
             if temporal || viewport.settings.uses_nee_feedback() {
