@@ -26,6 +26,10 @@ uint ti_local_tile(uint2 p){
 }
 #define TI_LOCAL_FILTER (TI_LOCAL_CONE && TI_FILM_SINGLE)
 #define TI_LOCAL_SHORT (TI_LOCAL_FIXED && !TI_LOCAL_FILTER)
+// Only hits enter this queue. Without analytic panels the previous
+// receiver is used only for emitter MIS. NEE-AT recovers its light mass
+// from the resumed distribution, leaving only the previous BSDF density.
+#define TI_LOCAL_PDF_ONLY (TI_NEE_FEEDBACK && TI_AREA_ONLY)
 // Each 8x8 group reads one contiguous plane per field. The shortest
 // color record uses three uint4 planes and one scalar. Filtered
 // records use five to seven uint4 planes. Keep in sync with local_stride.
@@ -180,10 +184,15 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     prev_pdf=1;
     frame=(TiFootprint)0;
 #if !TI_LOCAL_CONE && (!TI_SKY_ONLY || !TI_AREA_ONLY)
+#if TI_LOCAL_PDF_ONLY
+    prev_pdf=asfloat(path_state.Load(a0));
+    a0+=16;
+#else
     float4 inc=asfloat(path_state.Load4(a0));
     receiver=inc.xyz;prev_pdf=inc.w;
     receiver_n=asfloat(path_state.Load3(a0+16));
     a0+=32;
+#endif
 #endif
 #if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE && !TI_LINEAR_MAPS
     frame.dx=asfloat(path_state.Load3(a0));
@@ -225,7 +234,7 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     a0+=16;
 #endif
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
-#if !TI_STANDARD
+#if !TI_STANDARD && !TI_NO_SCATTERING
     origin=asfloat(path_state.Load3(a0));
     a0+=16;
 #endif
@@ -323,9 +332,14 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #endif
 #endif
 #if !TI_LOCAL_CONE && (!TI_SKY_ONLY || !TI_AREA_ONLY)
+#if TI_LOCAL_PDF_ONLY
+    path_state.Store(at,asuint(prev_pdf));
+    at+=16;
+#else
     path_state.Store4(at,asuint(float4(receiver,prev_pdf)));
     path_state.Store3(at+16,asuint(receiver_n));
     at+=32;
+#endif
 #endif
 #if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE && !TI_LINEAR_MAPS
     path_state.Store3(at,asuint(frame.dx));
@@ -357,7 +371,7 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     at+=16;
 #endif
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
-#if !TI_STANDARD
+#if !TI_STANDARD && !TI_NO_SCATTERING
     // Only free flight needs the origin of the preceding segment.
     path_state.Store3(at,asuint(origin));
     at+=16;

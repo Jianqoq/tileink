@@ -381,7 +381,8 @@ impl Features {
             return if self.fixed_level_queue { 56 } else { 64 };
         }
         let medium = if self.volume && !self.open_only {
-            // Standard materials still need IOR history but never free flight.
+            // Absorption and refraction still need the stack. Only free
+            // flight needs the origin of the segment crossing the queue.
             let stack = if self.single_solid {
                 16
             } else if self.standard {
@@ -389,9 +390,16 @@ impl Features {
             } else {
                 64
             };
-            stack + 16 * u32::from(!self.standard)
+            stack + 16 * u32::from(!self.standard && !self.no_scattering)
         } else {
             0
+        };
+        let receiver = if !self.local_receiver() {
+            0
+        } else if self.nee_feedback && self.area_only {
+            16 // Previous BSDF density, padded to the next float4.
+        } else {
+            32
         };
         // Fixed bilinear maps need neither the cone nor differentials.
         // Reconstruct position and normal from the committed triangle.
@@ -403,7 +411,7 @@ impl Features {
             } else {
                 80 * u32::from(layout.pages > 0 || !self.standard)
             }
-            + 32 * u32::from(self.local_receiver())
+            + receiver
             + if self.film_single {
                 64
             } else {
@@ -1745,6 +1753,25 @@ mod tests {
         assert_eq!(f.local_stride(layout), 208);
         f.standard = false;
         assert_eq!(f.local_stride(layout), 256);
+        // A resumed hit with NEE-AT and no analytic panels needs its MIS
+        // density but no receiver geometry. Free flight is independent.
+        let mut mesh = Features {
+            lights: LightSelection::NeeAt,
+            nee_feedback: true,
+            area_only: true,
+            no_scattering: true,
+            ..f
+        };
+        assert_eq!(mesh.local_stride(layout), 224);
+        mesh.no_scattering = false;
+        assert_eq!(mesh.local_stride(layout), 240);
+        mesh.area_only = false;
+        assert_eq!(mesh.local_stride(layout), 256);
+        mesh.area_only = true;
+        mesh.nee_feedback = false;
+        assert_eq!(mesh.local_stride(layout), 256);
+        mesh.no_scattering = true;
+        assert_eq!(mesh.local_stride(layout), 240);
         // General Local path with finite lights. Removing a closed medium
         // and changing the filter are independent changes to the record.
         f.linear_maps = true;

@@ -55,10 +55,16 @@ float ti_at_global_mass(uint key){
     return float(rec&0xffffffu)/(float(nee_output.Load(ti_at_counts()))*float(ti_at_width(rec)));
 }
 float ti_at_tile_mass(uint id){
-    uint lo=0;
-    [unroll]for(uint step=64u;step>0u;step/=2u){
-        uint packed=nee_prior.Load(ti_at_list+4u*(lo+step));
-        if((packed>>8)<=id)lo+=step;
+    // The tile contains 128 sorted keys, including repeated draws. First
+    // choose a half, then read all three pivots of each level in parallel.
+    // Using <= everywhere keeps the last matching key across a split.
+    uint lo=(nee_prior.Load(ti_at_list+256u)>>8)<=id?64u:0u;
+    [unroll]for(uint step=16u;step>0u;step/=4u){
+        uint p=ti_at_list+4u*lo;
+        uint left=nee_prior.Load(p+4u*step)>>8u;
+        uint mid=nee_prior.Load(p+8u*step)>>8u;
+        uint right=nee_prior.Load(p+12u*step)>>8u;
+        lo+=step*(uint(id>=left)+uint(id>=mid)+uint(id>=right));
     }
     uint entry=nee_prior.Load(ti_at_list+4u*lo);
     return (entry>>8)==id?float(entry&255u)/128.0f:0;
