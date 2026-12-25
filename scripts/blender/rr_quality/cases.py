@@ -15,7 +15,7 @@ def pose_id(name, frame):
         return 11 if 11 <= frame < 23 else 24
     if name == "grove":
         return min(26, max(24, frame))
-    if name in ("courtyard", "mirror_pan"):
+    if name in ("courtyard", "mirror_pan", "mirror_ink"):
         return min(24, frame)
     return 24
 
@@ -30,6 +30,7 @@ FRAMES = {
     "covered": (8, 24, RUN_FRAMES),
     "glazing": (8, 24, RUN_FRAMES),
     "mirror_pan": (23, 24, RUN_FRAMES),
+    "mirror_ink": (23, 24, RUN_FRAMES),
     "housing": (8, 24, RUN_FRAMES),
     "fixture_side": (8, 24, RUN_FRAMES),
     "fixture_normal": (8, 24, RUN_FRAMES),
@@ -76,11 +77,12 @@ REGIONS = {
 
 
 REGIONS["covered"] = dict(REGIONS["sign"], cover=(943, 459, 977, 468))
+REGIONS["mirror_ink"] = dict(REGIONS["mirror_pan"], luminous_arcs=(648, 407, 1272, 725))
 REGIONS["relight"] = dict(REGIONS["sign"], distant_rails=(1152, 175, 1432, 322))
 REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
 LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal", "relight")
 
-LOCAL_CASES = (*LIGHT_CASES, "glazing", "mirror_pan")
+LOCAL_CASES = (*LIGHT_CASES, "glazing", "mirror_pan", "mirror_ink")
 
 
 def ref_name(name, frame):

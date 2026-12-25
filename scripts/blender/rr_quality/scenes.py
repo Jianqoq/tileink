@@ -396,7 +396,7 @@ def glazing():
     light("SUN", 1.5, (1., -.7, 4.), (-.15, .5, -1.))
 
 
-def mirror_pan():
+def mirror_pan(*, luminous=False):
     """A planar mirror, fixed marks and two reflected depths during a lateral move."""
     camera((0., -5., 1.5), (0., 0., 1.5))
     metal = material("Polished metal", (.82, .81, .79), rough=0., metal=1.)
@@ -408,7 +408,31 @@ def mirror_pan():
     paint = material("Panel", (.8, .69, .5))
     mark = material("Surface ink", (.87, .035, .42))
     box(dark, (0., .07, 1.5), (4.5, .10, 2.49))
-    box(metal, (0., .01, 1.5), (4.28, .02, 2.30))
+    panel = box(metal, (0., .01, 1.5), (4.28, .02, 2.30))
+    if luminous:
+        # The same BSDF and UV island contain dark gaps, single-channel ink
+        # and overlapping reflection. Separate geometry cannot reproduce this.
+        import numpy as np
+        uv = panel.data.uv_layers.new()
+        for loop in panel.data.polygons[2].loop_indices:
+            x, _, z = panel.data.vertices[panel.data.loops[loop].vertex_index].co
+            uv.data[loop].uv = (x / 4.28 + .5, (z-1.5) / 2.30 + .5)
+        image = bpy.data.images.new("Luminous arcs", width=1024, height=512, float_buffer=True)
+        image.colorspace_settings.name = "Non-Color"
+        y, x = np.mgrid[:512, :1024]
+        radius = np.hypot((x-511.5)*4.28/1024, (y-155.5)*2.30/512)
+        rgba = np.zeros((512, 1024, 4), np.float32)
+        rgba[:, :, 3] = 1.
+        for i, rgb in enumerate(((0., 0., 1.), (0., 1., 0.), (1., .25, 0.), (1., 0., .5))):
+            rgba[(y >= 156) & (abs(radius-(.39+i*.10)) < .036), :3] = rgb
+        image.pixels.foreach_set(rgba.ravel())
+        image.update()
+        tree = metal.node_tree
+        tex = tree.nodes.new("ShaderNodeTexImage")
+        tex.image = image
+        inputs = tree.nodes["Principled BSDF"].inputs
+        tree.links.new(tex.outputs["Color"], inputs["Emission Color"])
+        inputs["Emission Strength"].default_value = 1.5
     for x in (-.55, -.23, .16, .52):
         box(mark, (x, -.004, 2.19), (.065, .008, .32))
     # All of these lie behind the eye and are visible only via reflection.
@@ -431,7 +455,8 @@ def covered():
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
              sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
-             fixture_normal=fixture_normal, relight=relight, mirror_pan=mirror_pan)
+             fixture_normal=fixture_normal, relight=relight, mirror_pan=mirror_pan,
+             mirror_ink=lambda: mirror_pan(luminous=True))
 
 
 def create(name):
@@ -477,7 +502,7 @@ def pose(name, frame):
         camera.matrix_world = Matrix.Rotation(angle, 4, 'Z') @ Matrix(camera["reference_matrix"])
     if name == "courtyard":
         bpy.context.scene.camera.location.x = offset*.018
-    if name == "mirror_pan":
+    if name in ("mirror_pan", "mirror_ink"):
         bpy.context.scene.camera.location.x = offset*.035
     if name == "grove":
         bpy.data.objects["Crown 4"].location.x = offset*.066

@@ -30,7 +30,8 @@ pub(super) fn record(
     constants.extend(vp(&frame.previous).transpose().to_cols_array_2d());
     let params = batch.buffer(bytemuck::cast_slice(&constants).to_vec())?;
     let combined = batch.import_texture(input.color)?;
-    let mut args = vec![params, batch.import_texture(layers)?, combined];
+    let atlas = batch.import_texture(layers)?;
+    let mut args = vec![params, atlas, combined];
     let (result, inputs) = pass
         .planes
         .split_last()
@@ -49,8 +50,11 @@ pub(super) fn record(
             images,
         })
         .map_err(NativeError::Recording)?;
-    // Preserve the transport's valid-sample fraction in alpha only.
-    batch.record(&pass.compose, &[filtered, combined, input.output])
+    // Reuse the same jitter and current-frame atlas for surface emission.
+    batch.record(
+        &pass.compose,
+        &[params, filtered, combined, atlas, input.output],
+    )
 }
 
 pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPipeline> {
@@ -88,8 +92,10 @@ pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPip
             )
         }
         FilterStage::Compose => {
+            bind("Params", B::Uniform(9 * 16), R::Buffer);
             bind("filtered", B::Texture, R::Texture(F::Rgba16Float));
             bind("combined", B::Texture, R::Texture(F::Rgba32Float));
+            bind("layers", B::Texture, R::Texture(F::Rgba32Float));
             bind(
                 "result",
                 B::WriteTexture(F::Rgba32Float),
@@ -146,5 +152,12 @@ fn rtxpt_uses_only_seven_guides_and_one_copy() {
         assert_eq!(bindings[slot + 3].name, name);
         assert_eq!(bindings[slot + 3].kind, B::WriteTexture(format));
     }
-    assert_eq!(copy.resources().len(), 3);
+    let compose = copy.passes()[0].kernel.bindings();
+    assert_eq!(compose.len(), 5);
+    for (slot, input) in [(0, 0), (2, 2), (3, 1)] {
+        assert_eq!(compose[slot].name, bindings[input].name);
+        assert_eq!(compose[slot].kind, bindings[input].kind);
+    }
+    assert_eq!(compose[1].name, "filtered");
+    assert_eq!(compose[4].kind, B::WriteTexture(F::Rgba32Float));
 }

@@ -38,7 +38,12 @@ void prepare(uint2 p : SV_DispatchThreadID){
     diffuse.rgb=float3(lo.x,hi.x,lo.y);
     float3 specular=float3(hi.y,lo.z,hi.z);
     float4 flow=layers[p+3*row];
-    if(receiver.w==0){
+    uint gb=asuint(receiver.w);
+    if((gb&0x80000000u)!=0){
+        uint sr=asuint(normal.w);
+        normal.w=f16tof32(sr&65535u);
+        color=max(0,color-f16tof32(uint3(sr>>16u,gb&65535u,(gb>>16u)&32767u)));
+    }else if(gb==0){
         // Sky and unlit primary hits have stable radiance and no BSDF.
         float3 stable=sqrt(color/(1+max(color.r,max(color.g,color.b))));
         float mean=dot(stable,1.f/3.f);

@@ -159,7 +159,14 @@ void ti_primary_guides(uint2 p,uint index,TiHit hit,float3 view,float4 m[16],TiL
     signals.albedo=saturate(m[0].rgb)*(1-saturate(m[1].x))*(1-saturate(m[8].z));
     float r=(1-l.eta)/(1+l.eta);
 #if TI_RTXPT
-    if(index==0u)ti_rtxpt_guides(p,hit,view,m,l,media,boundary,dn,signals.rr_branch);
+    float3 cameraEmission=signals.emission;
+#if TI_PREPARE_GUIDES && !TI_SPARSE_LIGHTING
+    // The following lighting dispatch already evaluates emitter visibility.
+    // Leave that fetch out of the camera-only kernel.
+    cameraEmission=0;
+#endif
+    if(index==0u)ti_rtxpt_guides(p,hit,view,m,l,media,boundary,dn,cameraEmission,signals.rr_branch);
+    else ti_rr_add_emission(p,signals.emission);
 #elif TI_SIGNALS
     if(index==0u && signals.roughness<0.3f && max(m[1].x,m[8].z)>0.5f){
         bool through=m[8].z>0.5f && m[1].x<0.5f;
@@ -692,6 +699,9 @@ float3 ti_reference(
             if(TI_FIRST_HIT(bounce)){
 #if TI_REUSE_GUIDES
 #if TI_RTXPT
+#if !TI_SPARSE_LIGHTING
+                ti_rr_add_emission(p,signals.emission);
+#endif
                 ti_rr_resume(p,signals);
                 if(signals.rr_branch!=0u)ti_rr_set_track(p,0u,0);
 #endif

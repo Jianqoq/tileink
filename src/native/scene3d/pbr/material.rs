@@ -67,6 +67,8 @@ pub enum DominantBounce {
     /// Prefer transmission through glass and reflection on pure mirrors.
     #[default]
     Auto,
+    /// Stay on the surface at a split. A unique ideal mirror can still
+    /// replace the primary surface unless motion is blocked or excluded.
     Surface,
     Reflection,
     Transmission,

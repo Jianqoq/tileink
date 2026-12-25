@@ -111,9 +111,16 @@ bool ti_rr_block(uint flags,float3 dn[2],uint2 p,uint vertex){
 bool ti_rr_split(uint flags,float rough){
     return (flags&512u)==0u && rough<0.04f;
 }
+// A unique delta reflection carries the primary layer with it. Dominance
+// selects between split paths and must not veto this unambiguous case.
+// Do not replace a solid interface, a mixed BSDF or a separate coat.
+bool ti_rr_can_replace(TiLobes l,bool blocked){
+    return !blocked && l.glass==0 && l.base>0 &&
+        l.diffuse+l.back+l.sheen+l.coat<=1e-5f;
+}
 TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
                             TiMedia media,TiInterface boundary,bool through,float3 throughput,
-                            uint2 pixel){
+                            uint2 pixel,bool primary){
     TiRtxptPlane result=(TiRtxptPlane)0;
     float3 n=first.n;
     float eta=first.eta,spread=max(first.alpha.x,first.alpha.y);
@@ -173,9 +180,9 @@ TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
         bool reflectable=ti_rtxpt_mean(bsdf.reflection)>0.001f;
         // Only reuse this layer when no non-delta component needs it.
         // A material's branch choice remains stable across Fresnel changes.
-        if(!unlit && step+1u<min(11u,settings.features.y) && ti_rr_split(flags,m[1].y)
-            && choice!=ti_rr_surface && (transmit || reflectable)
-            && l.diffuse+l.back+l.sheen<=1e-5f){
+        bool reuse=primary ? (reflectable && !transmit && ti_rr_can_replace(l,block)) :
+            (choice!=ti_rr_surface && (transmit || reflectable) && l.diffuse+l.back+l.sheen<=1e-5f);
+        if(!unlit && step+1u<min(11u,settings.features.y) && ti_rr_split(flags,m[1].y) && reuse){
             through=transmit && (choice==ti_rr_through || !reflectable);
             throughput*=through?bsdf.transmission:bsdf.reflection;
             eta=l.eta;
@@ -207,13 +214,14 @@ float ti_rr_pack(float2 v){
     return asfloat(h.x|(h.y<<16u));
 }
 void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
-                     TiMedia media,TiInterface boundary,float3 dn[2],out uint branch){
+                     TiMedia media,TiInterface boundary,float3 dn[2],float3 emission,out uint branch){
     uint2 row=uint2(0,settings.region.y);
     uint flags=uint(m[1].w);
     TiRtxptLobes bsdf=ti_rtxpt_bsdf(m,l,view);
     float rough=saturate(m[1].y);
     float3 stable=max(0,m[2].rgb*m[2].w);
     bool block=ti_rr_block(flags,dn,p,1u);
+    bool primary=ti_rr_can_replace(l,block);
     TiRtxptPlane reflected=(TiRtxptPlane)0;
     TiRtxptPlane transmitted=(TiRtxptPlane)0;
     [branch]if(ti_rr_split(flags,rough)){
@@ -221,12 +229,11 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
             bool through=i==1u;
             float3 energy=through?bsdf.transmission:bsdf.reflection;
             if(ti_rtxpt_mean(energy)<=0.001f)continue;
-            TiRtxptPlane layer=ti_rtxpt_follow(hit,l,-view,media,boundary,through,energy,p);
+            TiRtxptPlane layer=ti_rtxpt_follow(hit,l,-view,media,boundary,through,energy,p,primary);
             if(through)transmitted=layer;
             else reflected=layer;
         }
     }
-    stable+=reflected.stable+transmitted.stable;
     float3 displacement=ti_rtxpt_delta(hit);
     float3 pos=hit.position;
     float3 previous=pos+displacement;
@@ -238,10 +245,12 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     bool mirror=reflected.weight>0;
     bool behind=transmitted.weight>0;
     uint choice=ti_rr_dominant(flags,l);
-    bool replace=mirror && !behind && !block && choice==ti_rr_mirror &&
-        l.glass==0 && l.diffuse+l.sheen+l.back<=1e-5f;
+    bool replace=mirror && !behind && primary;
+    // The primary emitter stays on the real surface. Its radiance must
+    // not tint the albedo of the receiver behind the virtual camera.
+    stable=(replace?0:stable)+(reflected.stable+transmitted.stable);
     bool takeT=behind && choice==ti_rr_through;
-    bool takeR=mirror && (choice==ti_rr_mirror || (choice==ti_rr_through && !behind));
+    bool takeR=replace || (mirror && (choice==ti_rr_mirror || (choice==ti_rr_through && !behind)));
     branch=ti_rr_surface;
     if(takeT || takeR){
         TiRtxptPlane layer=reflected;
@@ -293,10 +302,37 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     float mean=ti_rtxpt_mean(reference);
     diffuse=lerp(diffuse,lerp(reference,0.5f,0.2f),mean/(ti_rtxpt_mean(diffuse)+sqrt(mean)+1e-7f));
     normal=dot(normal,normal)>1e-10f?normalize(normal):float3(0,0,1);
+    // Pack three half values alongside the half roughness. The receiver
+    // sign bit distinguishes PSR (including black ink gaps) from sky (0)
+    // and ordinary surfaces (1). Never test these packed words as floats.
+    float tag=1;
+    if(replace){
+        float3 e=emission/float(max(settings.features.z,1u));
+        rough=ti_rr_pack(float2(rough,e.x));
+        tag=asfloat(asuint(ti_rr_pack(e.yz))|0x80000000u);
+    }
     secondary_out[p]=float4(normal,rough);
     secondary_out[p+row]=float4(ti_rr_pack(diffuse.xy),ti_rr_pack(float2(diffuse.z,specular.x)),ti_rr_pack(specular.yz),depth);
-    secondary_out[p+2*row]=float4(previous,1);
+    secondary_out[p+2*row]=float4(previous,tag);
     secondary_out[p+3*row]=float4(flow,0,0);
+}
+
+// In a multi-sample film the first path owns motion, but each camera
+// sample owns only its share of the surface emission.
+void ti_rr_add_emission(uint2 p,float3 emission){
+    if(!any(emission>0))return;
+    uint2 q=p+uint2(0,2*settings.region.y);
+    float4 receiver=secondary_out[q];
+    uint gb=asuint(receiver.w);
+    if((gb&0x80000000u)==0)return;
+    float4 nr=secondary_out[p];
+    uint r=asuint(nr.w);
+    float3 sum=f16tof32(uint3(r>>16u,gb&65535u,(gb>>16u)&32767u))
+        +emission/float(settings.features.z);
+    nr.w=asfloat((r&65535u)|(f32tof16(min(sum.x,65504.f))<<16u));
+    receiver.w=asfloat(asuint(ti_rr_pack(sum.yz))|0x80000000u);
+    secondary_out[p]=nr;
+    secondary_out[q]=receiver;
 }
 
 // The main sampled path owns specular distance. The queue and the guide

@@ -12,6 +12,8 @@ The player waits for the current frame by default. With `--queue-ahead`, the CPU
 
 RR receives surface motion and reflection motion separately. Smooth interfaces can also contribute transmission information.
 
+Primary surface replacement (PSR) follows the reflected object when a mirror has one effective ideal reflection and allows virtual motion. Tileink separates camera-visible emission on that surface before RR, then composites it using the current frame's samples after a single reconstruction. This adds no history buffer. To anchor motion at a material's surface, set its motion block to `Full`.
+
 Enable `RaySettings::path_guiding` in the live viewport or use `TRACE_GUIDING=on` with `reference_trace live`. Guiding samples directions from the previous frame in world space. Keep the radiance cache off when guiding.
 
 Create one `scene::GpuTransport` per view. Live Path and offline Reference trace camera rays. Independent raster rendering remains available. Migrate legacy Hybrid requests to Path explicitly.

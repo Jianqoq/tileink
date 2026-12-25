@@ -46,6 +46,10 @@ pub struct TransportSignals<'a> {
     /// normal/roughness, diffuse albedo, F0 and unfiltered emission.
     pub split: Option<&'a NativeTexture>,
     /// Current-frame RTXPT guides when secondary motion is requested.
+    /// Use bit loads on the packed atlas. A set sign bit in the third
+    /// plane's W marks primary surface replacement. In this case plane
+    /// one's W holds half roughness and emission R (low, high). Plane
+    /// three's W holds half emission G and B with the tag bit cleared.
     pub rtxpt: Option<&'a NativeTexture>,
     /// Linear combined radiance and valid sample fraction.
     pub radiance: &'a NativeTexture,
